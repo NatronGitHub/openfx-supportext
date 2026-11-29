@@ -16,7 +16,7 @@
 #                of the helper (each names the commit it failed with): separate projects,
 #                each a test regression_<name> that configures and generates it.
 #
-# The regression tests also cover contracts that README.md and cmake/SupportExt.cmake promise
+# The regression tests also cover contracts that cmake/SupportExt.cmake promises
 # (the helper works whatever the consumer's policies, and when called from another directory
 # with imported targets the consumer created): never remove one as a bug that can't come back.
 #

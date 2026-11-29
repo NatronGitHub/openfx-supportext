@@ -42,30 +42,37 @@ projects in all three repositories.
 Requirements
 ------------
 
-- C++17 minimum; the consumers build SupportExt as C++17 to C++23.
+- C++17 minimum; the consumers build SupportExt as C++17 to C++23 (the
+  "C++ standard" row of the guide's
+  [Differences between the repositories](https://natron.readthedocs.io/en/rb-2.6/maintainers/guidelines.html#differences-between-the-repositories)).
 - The [NatronGitHub fork of openfx](https://github.com/NatronGitHub/openfx)
-  (the Natron extensions), at its `master` as CI uses (the overlay headers need
-  commit a61684fe or later).
-- Hosts that implement only OFX 1.4 must keep working: OFX 1.5 and Natron
-  features are optional, with a fallback (overlays keep an OpenGL V1 path).
+  (the Natron extensions), at its `master` as CI uses (96a53ac4 or later, whose
+  Support library sets the spec param defaults: ofxsGenerator, ofxsRamp,
+  ofxsTransform3x3 and ofxsTransformInteract `#error` without it).
+- OFX 1.4 hosts must keep working (the guide's
+  [OpenFX specification and ABI](https://natron.readthedocs.io/en/rb-2.6/maintainers/guidelines.html#openfx-specification-and-abi)):
+  here, the overlays keep an OpenGL V1 path.
 
 Checking a change
 -----------------
 
-The top-level `CMakeLists.txt` compile-checks every source; `tests/cmake`
-checks the CMake helper and that the modules link. With an openfx checkout
-`$O` of the NatronGitHub fork:
+The top-level `CMakeLists.txt`, configured on its own, compile-checks every
+source (with OpenGL and the OSMesa function table, without linking
+OSMesa), in C++17 with `-Wall -Wextra -Wno-unused-parameter` as errors (GCC
+and clang) by default. `tests/cmake` is a consumer project of the CMake helper
+(see its `CMakeLists.txt`): the `functional_*` tests build modules that check
+the helper's contracts (calls from another directory, sibling includes, a
+STATIC library linked into a module, modules linked without undefined
+symbols), and the `regression_*` tests configure separate projects for layouts
+that broke a past version of the helper. With an openfx checkout `$O` of the
+NatronGitHub fork (the ctest commands need CMake 3.20 or later):
 
 ```sh
 git clone https://github.com/NatronGitHub/openfx.git /tmp/openfx && O=/tmp/openfx
-cmake -S . -B /tmp/sx-check -DOPENFX_DIR=$O -DCMAKE_CXX_STANDARD=17 \
-  -DCMAKE_CXX_FLAGS="-Wall -Wextra -Wno-unused-parameter" -DCMAKE_COMPILE_WARNING_AS_ERROR=ON
-cmake --build /tmp/sx-check -j4
-cmake -S tests/cmake -B /tmp/sx-tests -DOPENFX_DIR=$O && cmake --build /tmp/sx-tests -j4
-# the regression projects are only configured, each on its own (oldpolicy needs CMake < 4):
-for t in visibility visibility_late visibility_twice; do
-  cmake -S tests/cmake/regression/$t -B /tmp/sx-reg-$t
-done
+cmake -S . -B /tmp/sx-check -DOPENFX_DIR=$O && cmake --build /tmp/sx-check -j4
+cmake -S tests/cmake -B /tmp/sx-tests -DOPENFX_DIR=$O
+CMAKE_BUILD_PARALLEL_LEVEL=4 ctest --test-dir /tmp/sx-tests -R functional_ --output-on-failure
+ctest --test-dir /tmp/sx-tests -R regression_ --output-on-failure  # oldpolicy is disabled with CMake 4
 ```
 
 - A changed header must compile on its own, with every extension enabled
@@ -78,10 +85,11 @@ done
   ```
 - Search the consumers (openfx-misc, openfx-io and openfx-arena, at a fresh
   `origin/master`) for every symbol you change.
-- CI (`ci.yml`) runs Linux and MSVC on ready pull requests (drafts run
-  none; maintainers can also start it on demand), and macOS on ready pull
-  requests. MSVC is a compile check; Linux and macOS also build openfx-misc
-  with the branch and render its plug-ins. `extended.yml` runs weekly. To
+- CI (`ci.yml`) runs Linux and MSVC on ready pull requests, then macOS once
+  they pass; drafts run none. Maintainers can also start it on demand
+  (`gh workflow run ci.yml --ref <branch>`), which runs Linux and MSVC only.
+  MSVC is a compile check; Linux and macOS also build openfx-misc with the
+  branch and render its plug-ins. `extended.yml` runs weekly. To
   check rendered output and OFX 1.4 hosts locally, from an openfx-misc clone
   with its submodules:
 
@@ -98,13 +106,13 @@ done
 Changing rendered output
 ------------------------
 
-A fix that changes the plausible output of existing projects is made
-switchable: the plug-in's old versions keep the old behaviour, and only its
-new versions get the fix. Crash, NaN and garbage fixes need no switch, and
+The rule is the guide's "Saved projects" row of
+[Differences between the repositories](https://natron.readthedocs.io/en/rb-2.6/maintainers/guidelines.html#differences-between-the-repositories);
 the maintainer decides borderline cases. Before "fixing" output that looks
 odd, ask whether it is intended: for example, DirBlur's reversed fading with
 a negative Amount is intended
 ([#20](https://github.com/NatronGitHub/openfx-supportext/pull/20)).
 
-SupportExt has no changelog file: the lines are in the `### CHANGELOG` section
-of each pull request's description.
+The changelog lines are in each pull request's description (the guide's
+"CHANGELOG" row of
+[Differences between the repositories](https://natron.readthedocs.io/en/rb-2.6/maintainers/guidelines.html#differences-between-the-repositories)).

@@ -69,8 +69,8 @@ jobs:
         # the top-level CMakeLists.txt: a compile check of every source, warnings as errors
         run: |
           set -eo pipefail
-          cmake -S . -B "$RUNNER_TEMP/supportext-check" -DOPENFX_DIR="$PWD/openfx" \
-            -DCMAKE_CXX_STANDARD=17 -DCMAKE_CXX_EXTENSIONS=OFF -DCMAKE_CXX_FLAGS="-Wall -Wextra -Wno-unused-parameter" -DCMAKE_COMPILE_WARNING_AS_ERROR=ON
+          # (its defaults: C++17, no extensions, -Wall -Wextra -Wno-unused-parameter as errors)
+          cmake -S . -B "$RUNNER_TEMP/supportext-check" -DOPENFX_DIR="$PWD/openfx"
           cmake --build "$RUNNER_TEMP/supportext-check" --parallel
       - name: CMake helper, functional tests
         id: functional
