@@ -49,7 +49,8 @@
 
 #include "ofxsMatrix2D.h"
 #include "ofxsTransform3x3.h"
-#include "ofxsPositionInteract.h"
+// Not ofxsPositionInteract.h: GCC emits its inline PointsInteract code when optimising,
+// which draws text, and TRANSFORM_INTERACT doesn't bring TEXT (openfx-misc#453).
 
 // the parameter ranges and default coordinate systems left to Support (DaVinci Resolve clamps params without a range)
 #ifndef OFXS_SUPPORT_HAS_SPEC_PARAM_DEFAULTS

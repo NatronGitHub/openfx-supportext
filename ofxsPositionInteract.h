@@ -48,9 +48,6 @@
 #include "ofxsOverlayDraw.h"
 #include "ofxsMacros.h"
 
-#define kDrawPointTrajectoryMaxPoints 1000
-#define kDrawPointTrajectoryMinStepsPerKey 8
-
 namespace OFX {
 
 /// The points of a Double2D param's animation curve, read from the host before any drawing:
