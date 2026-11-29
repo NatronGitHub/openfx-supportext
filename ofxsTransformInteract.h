@@ -257,16 +257,13 @@ protected:
     /// and with OpenGL only in V1 draws, and draws no shadow if d.usesDrawSuite().
     virtual bool drawOverlay(OFX::OverlayDraw &d, const OFX::DrawArgs &args);
 
+private:
     /// The copy of the drag values (_tpDrag) that a drag writes to the params: the translate of
     /// a translate drag, or the center of a center drag (with the translate that compensates
     /// it), rounded to the pixel scale's power of 10. The drag keeps the unrounded values, so
     /// that the rounding errors don't add up over the pen motions, as in RectangleInteract.
-    /// A subclass that writes the params of a drag itself (e.g. openfx-arena's Text, for a
-    /// relative Center) writes this copy only if _dragMoved and if the values it writes differ
-    /// from the params' values at penDown (_tpWritten, without Interactive Update).
     TransformParams roundedDragParams(const OfxPointD& pscale) const;
 
-private:
     void getTransformParams(double time, TransformParams& tp);
 
     /// Abandon a drag in progress without setting the params, and clear the hover state and the
