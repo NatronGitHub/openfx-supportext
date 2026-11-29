@@ -1724,38 +1724,101 @@ ofxsFilterInterpolate2DPrefilter(double fx,
         const int y = iy1 + j;
         ys[j] = ( !blackOutside || (rod.y1 <= y && y < rod.y2) ) ? (std::max)( bounds.y1, (std::min)(y, bounds.y2 - 1) ) : y;
     }
+    // the normalised weights: the output is sum_j ky[j] * (sum_i kx[i] * p(i, j)), row by row
+    for (int i = 0; i < nx; ++i) {
+        kx[i] /= sumx;
+    }
+    for (int j = 0; j < ny; ++j) {
+        ky[j] /= sumy;
+    }
+    // the taps outside the bounds are black (a zero sample): their offset in a row is -1, and their
+    // row has no pointer
+    const char* data = (const char*)srcImg->getPixelData();
+    const std::ptrdiff_t rowBytes = srcImg->getRowBytes();
+    const PIX* rows[kMaxTaps];
+    int offsets[kMaxTaps];
+    bool black = false;
+    for (int j = 0; j < ny; ++j) {
+        const bool in = (bounds.y1 <= ys[j]) && (ys[j] < bounds.y2);
+        rows[j] = in ? (const PIX*)( data + (ys[j] - bounds.y1) * rowBytes ) : NULL;
+        black |= !in;
+    }
+    for (int i = 0; i < nx; ++i) {
+        const bool in = (bounds.x1 <= xs[i]) && (xs[i] < bounds.x2);
+        offsets[i] = in ? (xs[i] - bounds.x1) * nComponents : -1;
+        black |= !in;
+    }
     double acc[nComponents];
     double vmin[nComponents];
     double vmax[nComponents];
     for (int c = 0; c < nComponents; ++c) {
         acc[c] = 0.;
-        vmin[c] = HUGE_VAL;
-        vmax[c] = -HUGE_VAL;
+        vmin[c] = black ? 0. : HUGE_VAL; // a black tap is a zero sample of the clamp range
+        vmax[c] = black ? 0. : -HUGE_VAL;
     }
     bool any = false;
-    for (int j = 0; j < ny; ++j) {
-        const int y = ys[j];
-        const double wj = ky[j] / sumy;
-        for (int i = 0; i < nx; ++i) {
-            const PIX* p = (const PIX*)srcImg->getPixelAddress(xs[i], y);
-            if (!p) {
-                // black outside: a zero sample
-                if (clamp) {
-                    for (int c = 0; c < nComponents; ++c) {
-                        vmin[c] = (std::min)(vmin[c], 0.);
-                        vmax[c] = (std::max)(vmax[c], 0.);
-                    }
+    if ( (bounds.x1 <= ix1) && (ix1 + nx <= bounds.x2) && (bounds.y1 <= iy1) && (iy1 + ny <= bounds.y2) ) {
+        // the whole footprint is inside the bounds (the usual case), so no tap is clamped: consecutive
+        // pixels in each row
+        any = true;
+        for (int j = 0; j < ny; ++j) {
+            const PIX* p = rows[j] + offsets[0];
+            // two partial sums (even and odd taps), to break the dependency chain of the additions
+            double r0[nComponents];
+            double r1[nComponents];
+            for (int c = 0; c < nComponents; ++c) {
+                r0[c] = 0.;
+                r1[c] = 0.;
+            }
+            int i = 0;
+            for (; i + 1 < nx; i += 2) {
+                for (int c = 0; c < nComponents; ++c) {
+                    r0[c] += kx[i] * p[i * nComponents + c];
+                    r1[c] += kx[i + 1] * p[(i + 1) * nComponents + c];
                 }
+            }
+            if (i < nx) {
+                for (int c = 0; c < nComponents; ++c) {
+                    r0[c] += kx[i] * p[i * nComponents + c];
+                }
+            }
+            for (int c = 0; c < nComponents; ++c) {
+                acc[c] += ky[j] * (r0[c] + r1[c]);
+            }
+            if (clamp) {
+                for (int i = 0; i < nx * nComponents; ++i) {
+                    const int c = i % nComponents;
+                    vmin[c] = (std::min)(vmin[c], (double)p[i]);
+                    vmax[c] = (std::max)(vmax[c], (double)p[i]);
+                }
+            }
+        }
+    } else {
+        for (int j = 0; j < ny; ++j) {
+            const PIX* row = rows[j];
+            if (!row) {
                 continue;
             }
-            any = true;
-            const double w = wj * kx[i] / sumx;
+            double r[nComponents];
             for (int c = 0; c < nComponents; ++c) {
-                acc[c] += w * p[c];
-                if (clamp) {
-                    vmin[c] = (std::min)(vmin[c], (double)p[c]);
-                    vmax[c] = (std::max)(vmax[c], (double)p[c]);
+                r[c] = 0.;
+            }
+            for (int i = 0; i < nx; ++i) {
+                if (offsets[i] < 0) {
+                    continue;
                 }
+                any = true;
+                const PIX* p = row + offsets[i];
+                for (int c = 0; c < nComponents; ++c) {
+                    r[c] += kx[i] * p[c];
+                    if (clamp) {
+                        vmin[c] = (std::min)(vmin[c], (double)p[c]);
+                        vmax[c] = (std::max)(vmax[c], (double)p[c]);
+                    }
+                }
+            }
+            for (int c = 0; c < nComponents; ++c) {
+                acc[c] += ky[j] * r[c];
             }
         }
     }
