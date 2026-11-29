@@ -57,7 +57,7 @@ protected:
     double _mix;
     bool _maskInvert;
     bool _prefilter; // prefilter when scaling down, instead of supersampling
-    bool _prefilterFast; // approximate the prefilter of the transforms that are not scale-only
+    bool _prefilterFast; // approximate the prefilter of the transforms that are not separable
 
 public:
 
@@ -106,7 +106,7 @@ public:
         _prefilter = v;
     }
 
-    // With the prefilter, approximate it for the transforms that are not scale-only (OfxsFilterPrefilterGrid)
+    // With the prefilter, approximate it for the transforms that are not separable (OfxsFilterPrefilterGrid)
     void setPrefilterFast(bool v)
     {
         _prefilterFast = v;
@@ -189,26 +189,16 @@ private:
         }
     }
 
-    // Prefilter Downscaling of a scale-only transform: the same result, in two passes per row
-    // (OfxsFilterPrefilterSeparable)
+    // Prefilter Downscaling of a scale-only or axis-swapping transform: the same result, in two passes per
+    // output row or column (OfxsFilterPrefilterSeparable)
     void multiThreadProcessImagesPrefilterSeparable(const OfxRectI &procWindow)
     {
-        if ( (procWindow.x2 <= procWindow.x1) || (procWindow.y2 <= procWindow.y1) ) {
-            return;
-        }
-        OfxsFilterPrefilterSeparable<PIX, nComponents, filter, clamp> separable(_invtransform[0], _srcImg, _blackOutside, procWindow.x1, procWindow.x2);
-        std::vector<float> tmpRow( (size_t)(procWindow.x2 - procWindow.x1) * nComponents );
-        for (int y = procWindow.y1; y < procWindow.y2; ++y) {
-            if ( _effect.abort() ) {
-                break;
-            }
-            separable.renderRow(y, &tmpRow[0]);
-            PIX *dstPix = (PIX *) _dstImg->getPixelAddress(procWindow.x1, y);
-            const float* tmpPix = &tmpRow[0];
-            for (int x = procWindow.x1; x < procWindow.x2; ++x, dstPix += nComponents, tmpPix += nComponents) {
-                ofxsMaskMix<PIX, nComponents, maxValue, masked>(tmpPix, x, y, _srcImg, _domask, _maskImg, (float)_mix, _maskInvert, dstPix);
-            }
-        }
+        OfxsFilterPrefilterSeparable<PIX, nComponents, filter, clamp> separable(_invtransform[0], _srcImg, _blackOutside, procWindow);
+        separable.render([this](int x, int y, const float* tmpPix) {
+                             PIX *dstPix = (PIX *) _dstImg->getPixelAddress(x, y);
+                             ofxsMaskMix<PIX, nComponents, maxValue, masked>(tmpPix, x, y, _srcImg, _domask, _maskImg, (float)_mix, _maskInvert, dstPix);
+                         },
+                         [this]() { return _effect.abort(); });
     }
 
     // Fast Prefiltering of the other transforms (OfxsFilterPrefilterGrid)
@@ -232,7 +222,7 @@ private:
         // (fewer sections in the object file, see cmake/SupportExt.cmake)
         if constexpr ( (filter != eFilterImpulse) && (filter != eFilterBox) ) {
             if ( _prefilter && _srcImg && _srcImg->getPixelData() ) {
-                if ( ofxsFilterIsAxisAligned(H) ) {
+                if ( ofxsFilterPrefilterIsSeparable(H) ) {
                     return multiThreadProcessImagesPrefilterSeparable(procWindow);
                 }
                 if ( _prefilterFast && (ofxsFilterPrefilterGridMinArea(filter) < HUGE_VAL) ) {

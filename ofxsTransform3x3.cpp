@@ -812,7 +812,7 @@ Transform3x3Plugin::getRegionOfDefinition(const RegionOfDefinitionArguments &arg
 // Prefilter Downscaling: the kernel of radius prefilterRadius is widened by the derivative of the
 // transform, up to kOfxsFilterPrefilterMaxWidth (ofxsFilterInterpolate2DPrefilter): the source RoI must
 // be expanded by R * (width - 1) source pixels more, returned here in canonical coordinates (x, y). With
-// Fast Prefiltering, the transforms that are not scale-only read up to ofxsFilterPrefilterGridReach(R,
+// Fast Prefiltering, the transforms that are not separable read up to ofxsFilterPrefilterGridReach(R,
 // width) source pixels from the sample where their area scale-down is at least gridMinArea
 // (OfxsFilterPrefilterGrid, ofxsFilterPrefilterGridMinArea; HUGE_VAL without Fast Prefiltering): the
 // tile's widths are within kOfxsFilterPrefilterGridWidthTolerance of its pixels'. The widths are bounded
@@ -847,7 +847,7 @@ Transform3x3Plugin::getPrefilterRoIExpansion(double time,
             const OfxPointD w = ofxsFilterPrefilterWidthsBound(transforms.invtransform[t], dstPixels);
             wx = (std::max)(wx, w.x);
             wy = (std::max)(wy, w.y);
-            grid |= !ofxsFilterIsAxisAligned(transforms.invtransform[t]);
+            grid |= !ofxsFilterPrefilterIsSeparable(transforms.invtransform[t]);
         }
         // in source pixels beyond the radius R that ofxsFilterExpandRoI adds
         double px = prefilterRadius * (wx - 1.);
