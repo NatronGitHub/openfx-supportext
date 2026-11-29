@@ -243,7 +243,6 @@ public:
         , _outerTopRightDragPos()
         , _controlDown(0)
         , _altDown(0)
-        , _dragMoved(false)
         , _centerDownPos()
         , _offsetDownPos()
         , _innerBtmLeftDownPos()
@@ -315,10 +314,8 @@ private:
     int _controlDown;
     int _altDown;
     bool ctrlDown() const;
-    // a pen motion of this drag changed a value; penUp sets the params only if, in addition,
-    // the values differ from those at penDown (the _...DownPos)
-    bool _dragMoved;
-    // the _...DragPos at penDown (from the params), so that a drag that comes back sets nothing
+    // the _...DragPos at penDown (from the params): penUp sets the params only if the dragged
+    // values differ, so that a click, or a drag that comes back, sets nothing
     OfxPointD _centerDownPos;
     OfxPointD _offsetDownPos;
     OfxPointD _innerBtmLeftDownPos;
