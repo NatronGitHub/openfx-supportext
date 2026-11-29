@@ -1558,12 +1558,23 @@ ofxsFilterInterpolate2DSuper(double fx,
 constexpr double kOfxsFilterPrefilterMaxWidth = 16.;
 
 // An upper bound of the widths of ofxsFilterInterpolate2DPrefilter() for the inverse transform H (in
-// pixel coordinates, from the output to the source) over the whole output: exact for an affine H (the
-// derivative is constant), kOfxsFilterPrefilterMaxWidth for a projective one, in [1, the cap].
+// pixel coordinates, from the output to the source) at the output points in dstRect (in the output pixel
+// coordinates of H), in [1, kOfxsFilterPrefilterMaxWidth]. Exact for an affine H (its derivative is
+// constant). For a projective one, with (X, Y, z) = H (x, y, 1), the width in x is (|N| / z) / z,
+// where N = (H(0,0) z - X H(2,0), H(0,1) z - X H(2,1)) is affine in (x, y) (the x y terms cancel). If
+// z > 0 at the corners of dstRect, it is over dstRect (z is affine), and both factors are largest at a
+// corner: 1 / z at the smallest z, and |N| / z because it is quasi-convex (|N| <= t z is convex for
+// any t). Their product, max |N| / z over the corners divided by min z, is thus a bound, at most
+// max z / min z times the largest width (|N| / z^2 itself may peak inside); the same in y with row 1
+// of H. That factor grows without bound as dstRect nears the horizon (min z -> 0), where the bound
+// reaches the cap; where z <= 0 at a corner (the horizon is in dstRect, or H is degenerate), the cap.
 inline OfxPointD
-ofxsFilterPrefilterWidthsBound(const OFX::Matrix3x3& H)
+ofxsFilterPrefilterWidthsBound(const OFX::Matrix3x3& H,
+                               const OfxRectD& dstRect)
 {
-    OfxPointD w = { kOfxsFilterPrefilterMaxWidth, kOfxsFilterPrefilterMaxWidth };
+    const double cap = kOfxsFilterPrefilterMaxWidth;
+    double wx = cap;
+    double wy = cap;
 
     if ( (H(2,0) == 0.) && (H(2,1) == 0.) && (H(2,2) != 0.) ) {
         // the same derivatives as the render, (H(0,0) z - x H(2,0)) / z^2 etc. with z = H(2,2)
@@ -1571,12 +1582,41 @@ ofxsFilterPrefilterWidthsBound(const OFX::Matrix3x3& H)
         const double Jxy = H(0,1) / H(2,2);
         const double Jyx = H(1,0) / H(2,2);
         const double Jyy = H(1,1) / H(2,2);
-        const double wx = std::sqrt(Jxx * Jxx + Jxy * Jxy);
-        const double wy = std::sqrt(Jyx * Jyx + Jyy * Jyy);
-        // NaN: the cap
-        w.x = (wx <= kOfxsFilterPrefilterMaxWidth) ? (std::max)(wx, 1.) : kOfxsFilterPrefilterMaxWidth;
-        w.y = (wy <= kOfxsFilterPrefilterMaxWidth) ? (std::max)(wy, 1.) : kOfxsFilterPrefilterMaxWidth;
+        wx = std::sqrt(Jxx * Jxx + Jxy * Jxy);
+        wy = std::sqrt(Jyx * Jyx + Jyy * Jyy);
+    } else {
+        double nx = 0.; // max |N| / z in x, then in y
+        double ny = 0.;
+        double zmin = HUGE_VAL;
+        bool positive = true;
+        for (int c = 0; c < 4 && positive; ++c) {
+            const double x = (c & 1) ? dstRect.x2 : dstRect.x1;
+            const double y = (c & 2) ? dstRect.y2 : dstRect.y1;
+            const double X = H(0,0) * x + H(0,1) * y + H(0,2);
+            const double Y = H(1,0) * x + H(1,1) * y + H(1,2);
+            const double z = H(2,0) * x + H(2,1) * y + H(2,2);
+            const double Nxx = H(0,0) * z - X * H(2,0);
+            const double Nxy = H(0,1) * z - X * H(2,1);
+            const double Nyx = H(1,0) * z - Y * H(2,0);
+            const double Nyy = H(1,1) * z - Y * H(2,1);
+            const double ncx = std::sqrt(Nxx * Nxx + Nxy * Nxy) / z;
+            const double ncy = std::sqrt(Nyx * Nyx + Nyy * Nyy) / z;
+            // false for a NaN or an infinite value (e.g. an infinite dstRect): the cap
+            positive = (z > 0.) && (z < HUGE_VAL) && (ncx < HUGE_VAL) && (ncy < HUGE_VAL);
+            nx = (std::max)(nx, ncx);
+            ny = (std::max)(ny, ncy);
+            zmin = (std::min)(zmin, z);
+        }
+        if (positive) {
+            wx = nx / zmin;
+            wy = ny / zmin;
+        }
     }
+    // NaN or infinite: the cap
+    const OfxPointD w = {
+        (wx <= cap) ? (std::max)(wx, 1.) : cap,
+        (wy <= cap) ? (std::max)(wy, 1.) : cap
+    };
 
     return w;
 }

@@ -816,38 +816,34 @@ Transform3x3Plugin::getRegionOfDefinition(const RegionOfDefinitionArguments &arg
 // Prefilter Downscaling: the kernel of radius prefilterRadius is widened by the derivative of the
 // transform, up to kOfxsFilterPrefilterMaxWidth (ofxsFilterInterpolate2DPrefilter): the source RoI must
 // be expanded by R * (width - 1) source pixels more, returned here in canonical coordinates (x, y). The
-// widths are bounded over the inverse transforms of the render, in the same pixel coordinates (PAR,
-// render scale), for both an unfielded and a fielded render (the field is not known in
-// getRegionsOfInterest): exact for an affine transform, the cap for a projective one (the largest
-// derivative of a homography over a rectangle is not always at its corners).
+// widths are bounded at the pixels of roi, over the inverse transforms of the render, in the same pixel
+// coordinates (PAR, render scale), for both an unfielded and a fielded render (the field is not known
+// in getRegionsOfInterest): exact for an affine transform (see ofxsFilterPrefilterWidthsBound). They
+// are those of this effect: a transform attached to the source image by the host may need a larger
+// footprint, which the render clamps to the source image it got.
 OfxPointD
 Transform3x3Plugin::getPrefilterRoIExpansion(double time,
                                              int view,
                                              const OfxPointD& renderScale,
+                                             const OfxRectD& roi,
                                              int prefilterRadius) const
 {
     const double srcPar = _srcClip->getPixelAspectRatio();
     const double dstPar = _dstClip->getPixelAspectRatio();
     double ex = 0.;
     double ey = 0.;
-    bool useCap = false;
-#if defined(OFX_EXTENSIONS_NUKE) && defined(ENABLE_HOST_TRANSFORM)
-    // A host that concatenates transforms may attach one to the source image (setupAndProcess()
-    // composes it with ours), and it is not known here: if it is projective (e.g. an upstream
-    // CornerPin), the bound below would be too small, so use the cap.
-    useCap = getImageEffectHostDescription()->canTransform;
-#endif
-    if (useCap) {
-        ex = prefilterRadius * (kOfxsFilterPrefilterMaxWidth - 1.) * srcPar / renderScale.x;
-        ey = prefilterRadius * (kOfxsFilterPrefilterMaxWidth - 1.) * 2. / renderScale.y;
-    }
-    for (int field = 0; field < 2 && !useCap; ++field) {
+    for (int field = 0; field < 2; ++field) {
         const bool fielded = (field == 1);
         const RenderInverseTransforms transforms = getRenderInverseTransforms(time, view, renderScale, fielded, srcPar, dstPar);
+        // the output pixels that cover roi (their centres are inside), in the pixel coordinates of the
+        // transforms (ofxsMatCanonicalToPixel)
+        const double sx = renderScale.x / dstPar;
+        const double sy = renderScale.y * (fielded ? 0.5 : 1.);
+        const OfxRectD dstPixels = { std::floor(roi.x1 * sx), std::floor(roi.y1 * sy), std::ceil(roi.x2 * sx), std::ceil(roi.y2 * sy) };
         double wx = 1.;
         double wy = 1.;
         for (size_t t = 0; t < transforms.invtransform.size(); ++t) {
-            const OfxPointD w = ofxsFilterPrefilterWidthsBound(transforms.invtransform[t]);
+            const OfxPointD w = ofxsFilterPrefilterWidthsBound(transforms.invtransform[t], dstPixels);
             wx = (std::max)(wx, w.x);
             wy = (std::max)(wy, w.y);
         }
@@ -940,7 +936,7 @@ Transform3x3Plugin::getRegionsOfInterest(const RegionsOfInterestArguments &args,
     // prefilter: widen srcRoI by the widened kernel (see getPrefilterRoIExpansion)
     const int prefilterRadius = ofxsFilterRadius(filter);
     if ( _prefilter && (prefilterRadius > 0) && _prefilter->getValueAtTime(time) ) {
-        const OfxPointD e = getPrefilterRoIExpansion(time, view, args.renderScale, prefilterRadius);
+        const OfxPointD e = getPrefilterRoIExpansion(time, view, args.renderScale, roi, prefilterRadius);
         ofxsFilterExpandRect(e.x, e.y, &srcRoI);
     }
 
