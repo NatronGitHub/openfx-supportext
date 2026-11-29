@@ -83,13 +83,28 @@ jobs:
         # RoI), each built by a test, then run
         run: |
           set -eo pipefail
-          cmake -S tests/cmake -B "$RUNNER_TEMP/supportext-cmake-tests" -DOPENFX_DIR="$PWD/openfx"
+          # Linux: CMake 3.31 from PyPI for regression_oldpolicy (CMake 4 rejects its 3.1
+          # policies), used (SX_CMAKE3) only when the runner's CMake is 4, so that the test runs
+          # whatever the runner's CMake; there, a missing CMake 3 makes that test fail
+          # (SX_REQUIRE_CMAKE3) instead of disabling it (#275)
+          cmake3=()
+          if [ "$RUNNER_OS" = Linux ]; then
+            cmake3=(-DSX_REQUIRE_CMAKE3=ON)
+            if python3 -m venv "$RUNNER_TEMP/cmake3" && "$RUNNER_TEMP/cmake3/bin/pip" install -q 'cmake==3.31.*'; then
+              cmake3+=("-DSX_CMAKE3=$RUNNER_TEMP/cmake3/bin/cmake")
+            else
+              # not fatal here: with a CMake 4 runner, regression_oldpolicy fails in the regression step
+              echo "::error::installing CMake 3.31 for regression_oldpolicy failed"
+            fi
+          fi
+          cmake -S tests/cmake -B "$RUNNER_TEMP/supportext-cmake-tests" -DOPENFX_DIR="$PWD/openfx" "${cmake3[@]}"
           CMAKE_BUILD_PARALLEL_LEVEL="$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 4)" \
             ctest --test-dir "$RUNNER_TEMP/supportext-cmake-tests" -R functional_ --output-on-failure --no-tests=error
       - name: CMake helper, regression tests
         # regression_*: past failures with consumer-created imported targets and old (3.1)
-        # policies, separate projects that are configured and generated only (oldpolicy is
-        # disabled with CMake 4: the Linux runner's CMake 3.x runs it, macOS's CMake 4 doesn't).
+        # policies, separate projects that are configured and generated only (oldpolicy, which
+        # needs a CMake 3, runs with the CMake 3.31 that the functional step installs on Linux;
+        # with CMake 4 and no CMake 3, as on macOS, it is disabled).
         # Also runs when the functional tests failed, so that a failure reports both kinds.
         if: ${{ !cancelled() && steps.functional.outcome != 'skipped' }}
         run: |
