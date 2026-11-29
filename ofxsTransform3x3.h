@@ -205,17 +205,31 @@ private:
 
     bool isIdentity(double time, OFX::Clip * &identityClip, double &identityTime);
 
+    // the parameters of the motion blur and directional blur that the RoD and RoI read
+    struct RegionBlurParams
+    {
+        bool invert = false;
+        double motionblur = 1.; // the motion blur quality (default for GodRays)
+        bool directionalBlur = false;
+        double amountFrom = 0.;
+        double amountTo = 1.;
+        double shutter = 0.;
+        ShutterOffsetEnum shutteroffset = eShutterOffsetCentered;
+        double shuttercustomoffset = 0.;
+
+        // motion blur from the shutter (not directional blur)
+        bool shutterBlurred() const
+        {
+            return shutter != 0. && !directionalBlur && motionblur != 0.;
+        }
+    };
+
+    RegionBlurParams getRegionBlurParams(double time) const;
+
     void transformRegion(const OfxRectD &rectFrom,
                          double time,
                          int view,
-                         bool invert,
-                         double motionblur,
-                         bool directionalBlur,
-                         double amountFrom,
-                         double amountTo,
-                         double shutter,
-                         ShutterOffsetEnum shutteroffset,
-                         double shuttercustomoffset,
+                         const RegionBlurParams &blur,
                          bool isIdentity,
                          OfxRectD *rectTo);
 
