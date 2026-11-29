@@ -19,9 +19,8 @@
  * ***** END LICENSE BLOCK ***** */
 
 /*
- * Comparison-only clamps for non-finite values, shared by the keyers (Keyer, ChromaKeyer, PIK,
- * Despill, Difference; issues #195 and #213), ofxsMaskMix.h and ofxsMerging.h, and the pixel sample
- * conversions of Keyer, ChromaKeyer, PIK, HueCorrect and Despill.
+ * Comparison-only clamps for non-finite values (openfx-misc #195 and #213), used by ofxsMaskMix.h,
+ * ofxsMerging.h and the plug-ins.
  *
  * NaN rule: no behaviour depends on detecting NaN (there is no isnan() test), every operation that
  * could produce NaN is guarded by checks on its inputs, and every finite value in range is
