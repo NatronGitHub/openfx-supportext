@@ -1666,7 +1666,24 @@ ofxsFilterInterpolate2DPrefilter(double fx,
         return;
     }
 
+    // The taps, clamped to the bounds of the source image without Black Outside. With it, only the pixels
+    // beyond the source RoD are black: a tap between the bounds and the RoD was not fetched (a transform
+    // the host attached to the source may need a larger footprint than the RoI) and is clamped to the
+    // bounds too; there is none when the RoI covers the footprint. Both rectangles are taken in the
+    // image's own pixel coordinates (the rows of a field image). Every image has a RoD (Support throws
+    // without kOfxImagePropRegionOfDefinition); an empty one (zeros) gives black outside the bounds.
     const OfxRectI& bounds = srcImg->getBounds();
+    const OfxRectI& rod = srcImg->getRegionOfDefinition();
+    int xs[kMaxTaps];
+    int ys[kMaxTaps];
+    for (int i = 0; i < nx; ++i) {
+        const int x = ix1 + i;
+        xs[i] = ( !blackOutside || (rod.x1 <= x && x < rod.x2) ) ? (std::max)( bounds.x1, (std::min)(x, bounds.x2 - 1) ) : x;
+    }
+    for (int j = 0; j < ny; ++j) {
+        const int y = iy1 + j;
+        ys[j] = ( !blackOutside || (rod.y1 <= y && y < rod.y2) ) ? (std::max)( bounds.y1, (std::min)(y, bounds.y2 - 1) ) : y;
+    }
     double acc[nComponents];
     double vmin[nComponents];
     double vmax[nComponents];
@@ -1677,17 +1694,10 @@ ofxsFilterInterpolate2DPrefilter(double fx,
     }
     bool any = false;
     for (int j = 0; j < ny; ++j) {
-        int y = iy1 + j;
-        if (!blackOutside) {
-            y = (std::max)( bounds.y1, (std::min)(y, bounds.y2 - 1) );
-        }
+        const int y = ys[j];
         const double wj = ky[j] / sumy;
         for (int i = 0; i < nx; ++i) {
-            int x = ix1 + i;
-            if (!blackOutside) {
-                x = (std::max)( bounds.x1, (std::min)(x, bounds.x2 - 1) );
-            }
-            const PIX* p = (const PIX*)srcImg->getPixelAddress(x, y);
+            const PIX* p = (const PIX*)srcImg->getPixelAddress(xs[i], y);
             if (!p) {
                 // black outside: a zero sample
                 if (clamp) {
