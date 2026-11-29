@@ -26,6 +26,7 @@
 #define MISC_TRANSFORMPROCESSOR_H
 
 #include <algorithm>
+#include <vector>
 
 #include "ofxsProcessing.H"
 #include "ofxsMatrix2D.h"
@@ -158,15 +159,65 @@ private:
     } // multiThreadProcessImages
 
 private:
+    // the source pixel of the output pixel (x, y) for the inverse transform H, in tmpPix
+    void transformPixel(const OFX::Matrix3x3& H,
+                        int x,
+                        int y,
+                        const OfxRectI& srcBounds,
+                        float* tmpPix) const
+    {
+        double fx, fy, J[4];
+        if ( !_srcImg || !ofxsFilterTransformPixel(H, x, y, srcBounds, _blackOutside, &fx, &fy, J) ) {
+            // the back-transformed point is at infinity (==0) or behind the camera (<0)
+            for (int c = 0; c < nComponents; ++c) {
+                tmpPix[c] = 0;
+            }
+        } else if (filter == eFilterImpulse) {
+            ofxsFilterInterpolate2D<PIX, nComponents, filter, clamp>(fx, fy, _srcImg, _blackOutside, tmpPix);
+        } else if (_prefilter) {
+            ofxsFilterInterpolate2DPrefilter<PIX, nComponents, filter, clamp>(fx, fy, J[0], J[1], J[2], J[3], _srcImg, _blackOutside, tmpPix);
+        } else {
+            ofxsFilterInterpolate2DSuper<PIX, nComponents, filter, clamp>(fx, fy, J[0], J[1], J[2], J[3], _srcImg, _blackOutside, tmpPix);
+        }
+    }
+
+    // Prefilter Downscaling of a scale-only transform: the same result, in two passes per row
+    // (OfxsFilterPrefilterSeparable)
+    void multiThreadProcessImagesPrefilterSeparable(const OfxRectI &procWindow)
+    {
+        if ( (procWindow.x2 <= procWindow.x1) || (procWindow.y2 <= procWindow.y1) ) {
+            return;
+        }
+        OfxsFilterPrefilterSeparable<PIX, nComponents, filter, clamp> separable(_invtransform[0], _srcImg, _blackOutside, procWindow.x1, procWindow.x2);
+        std::vector<float> tmpRow( (size_t)(procWindow.x2 - procWindow.x1) * nComponents );
+        for (int y = procWindow.y1; y < procWindow.y2; ++y) {
+            if ( _effect.abort() ) {
+                break;
+            }
+            separable.renderRow(y, &tmpRow[0]);
+            PIX *dstPix = (PIX *) _dstImg->getPixelAddress(procWindow.x1, y);
+            const float* tmpPix = &tmpRow[0];
+            for (int x = procWindow.x1; x < procWindow.x2; ++x, dstPix += nComponents, tmpPix += nComponents) {
+                ofxsMaskMix<PIX, nComponents, maxValue, masked>(tmpPix, x, y, _srcImg, _domask, _maskImg, (float)_mix, _maskInvert, dstPix);
+            }
+        }
+    }
+
     void multiThreadProcessImagesNoBlur(const OfxRectI &procWindow, const OfxPointD& rs)
     {
         unused(rs);
         float tmpPix[nComponents];
         const OFX::Matrix3x3 & H = _invtransform[0];
-        const int x1 = _srcImg ? _srcImg->getBounds().x1 : 0;
-        const int x2 = _srcImg ? _srcImg->getBounds().x2 : 0;
-        const int y1 = _srcImg ? _srcImg->getBounds().y1 : 0;
-        const int y2 = _srcImg ? _srcImg->getBounds().y2 : 0;
+        // the prefilter paths are not instantiated for Impulse and Box, which are not kernel filters
+        // (fewer sections in the object file, see cmake/SupportExt.cmake)
+        if constexpr ( (filter != eFilterImpulse) && (filter != eFilterBox) ) {
+            if ( _prefilter && _srcImg && _srcImg->getPixelData() ) {
+                if ( ofxsFilterIsAxisAligned(H) ) {
+                    return multiThreadProcessImagesPrefilterSeparable(procWindow);
+                }
+            }
+        }
+        const OfxRectI srcBounds = _srcImg ? _srcImg->getBounds() : OfxRectI{0, 0, 0, 0};
 
         for (int y = procWindow.y1; y < procWindow.y2; ++y) {
             if ( _effect.abort() ) {
@@ -175,52 +226,9 @@ private:
 
             PIX *dstPix = (PIX *) _dstImg->getPixelAddress(procWindow.x1, y);
 
-            // the coordinates of the center of the pixel in canonical coordinates
-            // see http://openfx.sourceforge.net/Documentation/1.3/ofxProgrammingReference.html#CanonicalCoordinates
-            OFX::Point3D canonicalCoords;
-            canonicalCoords.z = 1;
-            canonicalCoords.y = (double)y + 0.5;
-
             for (int x = procWindow.x1; x < procWindow.x2; ++x, dstPix += nComponents) {
                 // NON-GENERIC TRANSFORM
-
-                // the coordinates of the center of the pixel in canonical coordinates
-                // see http://openfx.sourceforge.net/Documentation/1.3/ofxProgrammingReference.html#CanonicalCoordinates
-                canonicalCoords.x = (double)x + 0.5;
-                OFX::Point3D transformed = H * canonicalCoords;
-                if ( !_srcImg || (transformed.z <= 0.) ) {
-                    // the back-transformed point is at infinity (==0) or behind the camera (<0)
-                    for (int c = 0; c < nComponents; ++c) {
-                        tmpPix[c] = 0;
-                    }
-                } else {
-                    double fx = transformed.z != 0 ? transformed.x / transformed.z : transformed.x;
-                    double fy = transformed.z != 0 ? transformed.y / transformed.z : transformed.y;
-                    if (filter == eFilterImpulse) {
-                        ofxsFilterInterpolate2D<PIX, nComponents, filter, clamp>(fx, fy, _srcImg, _blackOutside, tmpPix);
-                    } else {
-                        bool xinside = (x1 <= fx + 0.5 && fx - 0.5 < x2);
-                        bool yinside = (y1 <= fy + 0.5 && fy - 0.5 < y2);
-                        // the exact RoD of Transform3x3Plugin relies on this (no Jacobian, so no prefilter widening)
-                        if ( _blackOutside && !(xinside && yinside) ) {
-                            xinside = yinside = false;
-                        }
-
-                        // zz underflows to 0 for 0 < z < ~1.6e-162 (~1.5e-154 with flush-to-zero): no Jacobian then (plain
-                        // interpolation), instead of a division by 0
-                        const double zz = transformed.z * transformed.z;
-                        double Jxx = (xinside && zz != 0.) ? (H(0,0) * transformed.z - transformed.x * H(2,0)) / zz : 0.;
-                        double Jxy = (xinside && zz != 0.) ? (H(0,1) * transformed.z - transformed.x * H(2,1)) / zz : 0.;
-                        double Jyx = (yinside && zz != 0.) ? (H(1,0) * transformed.z - transformed.y * H(2,0)) / zz : 0;
-                        double Jyy = (yinside && zz != 0.) ? (H(1,1) * transformed.z - transformed.y * H(2,1)) / zz : 0.;
-                        if (_prefilter) {
-                            ofxsFilterInterpolate2DPrefilter<PIX, nComponents, filter, clamp>(fx, fy, Jxx, Jxy, Jyx, Jyy, _srcImg, _blackOutside, tmpPix);
-                        } else {
-                            ofxsFilterInterpolate2DSuper<PIX, nComponents, filter, clamp>(fx, fy, Jxx, Jxy, Jyx, Jyy, _srcImg, _blackOutside, tmpPix);
-                        }
-                    }
-                }
-
+                transformPixel(H, x, y, srcBounds, tmpPix);
                 ofxsMaskMix<PIX, nComponents, maxValue, masked>(tmpPix, x, y, _srcImg, _domask, _maskImg, (float)_mix, _maskInvert, dstPix);
             }
         }
@@ -232,10 +240,7 @@ private:
         float tmpPix[nComponents];
         const double maxErr2 = kTransform3x3ProcessorMotionBlurMaxError * kTransform3x3ProcessorMotionBlurMaxError; // maximum expected squared error
         const int maxIt = kTransform3x3ProcessorMotionBlurMaxIterations; // maximum number of iterations
-        const int x1 = _srcImg ? _srcImg->getBounds().x1 : 0;
-        const int x2 = _srcImg ? _srcImg->getBounds().x2 : 0;
-        const int y1 = _srcImg ? _srcImg->getBounds().y1 : 0;
-        const int y2 = _srcImg ? _srcImg->getBounds().y2 : 0;
+        const OfxRectI srcBounds = _srcImg ? _srcImg->getBounds() : OfxRectI{0, 0, 0, 0};
 
         // Monte Carlo integration, starting with at least 13 regularly spaced samples, and then low discrepancy
         // samples from the van der Corput sequence.
@@ -245,12 +250,6 @@ private:
             }
 
             PIX *dstPix = (PIX *) _dstImg->getPixelAddress(procWindow.x1, y);
-
-            // the coordinates of the center of the pixel in canonical coordinates
-            // see http://openfx.sourceforge.net/Documentation/1.3/ofxProgrammingReference.html#CanonicalCoordinates
-            OFX::Point3D canonicalCoords;
-            canonicalCoords.z = 1;
-            canonicalCoords.y = (double)y + 0.5;
 
             for (int x = procWindow.x1; x < procWindow.x2; ++x, dstPix += nComponents) {
                 double acc = 0.;
@@ -279,44 +278,7 @@ private:
                             t = (int)(van_der_corput<2>(seed) * _invtransformsize);
                         }
                         // NON-GENERIC TRANSFORM
-
-                        // the coordinates of the center of the pixel in canonical coordinates
-                        // see http://openfx.sourceforge.net/Documentation/1.3/ofxProgrammingReference.html#CanonicalCoordinates
-                        canonicalCoords.x = (double)x + 0.5;
-                        const OFX::Matrix3x3& H = _invtransform[t];
-                        OFX::Point3D transformed = H * canonicalCoords;
-                        if ( !_srcImg || (transformed.z <= 0.) ) {
-                            // the back-transformed point is at infinity (==0) or behind the camera (<0)
-                            for (int c = 0; c < nComponents; ++c) {
-                                tmpPix[c] = 0;
-                            }
-                        } else {
-                            double fx = transformed.z != 0 ? transformed.x / transformed.z : transformed.x;
-                            double fy = transformed.z != 0 ? transformed.y / transformed.z : transformed.y;
-                            if (filter == eFilterImpulse) {
-                                ofxsFilterInterpolate2D<PIX, nComponents, filter, clamp>(fx, fy, _srcImg, _blackOutside, tmpPix);
-                            } else {
-                                bool xinside = (x1 <= fx + 0.5 && fx - 0.5 < x2);
-                                bool yinside = (y1 <= fy + 0.5 && fy - 0.5 < y2);
-                                // the exact RoD of Transform3x3Plugin relies on this (no Jacobian, so no prefilter widening)
-                                if ( _blackOutside && !(xinside && yinside) ) {
-                                    xinside = yinside = false;
-                                }
-
-                                // zz underflows to 0 for 0 < z < ~1.6e-162 (~1.5e-154 with flush-to-zero): no Jacobian then (plain
-                                // interpolation), instead of a division by 0
-                                const double zz = transformed.z * transformed.z;
-                                double Jxx = (xinside && zz != 0.) ? (H(0,0) * transformed.z - transformed.x * H(2,0)) / zz : 0.;
-                                double Jxy = (xinside && zz != 0.) ? (H(0,1) * transformed.z - transformed.x * H(2,1)) / zz : 0.;
-                                double Jyx = (yinside && zz != 0.) ? (H(1,0) * transformed.z - transformed.y * H(2,0)) / zz : 0;
-                                double Jyy = (yinside && zz != 0.) ? (H(1,1) * transformed.z - transformed.y * H(2,1)) / zz : 0.;
-                                if (_prefilter) {
-                                    ofxsFilterInterpolate2DPrefilter<PIX, nComponents, filter, clamp>(fx, fy, Jxx, Jxy, Jyx, Jyy, _srcImg, _blackOutside, tmpPix);
-                                } else {
-                                    ofxsFilterInterpolate2DSuper<PIX, nComponents, filter, clamp>(fx, fy, Jxx, Jxy, Jyx, Jyy, _srcImg, _blackOutside, tmpPix);
-                                }
-                            }
-                        }
+                        transformPixel(_invtransform[t], x, y, srcBounds, tmpPix);
                         if (!_invtransformalpha) {
                             for (int c = 0; c < nComponents; ++c) {
                                 accPix[c] += tmpPix[c];

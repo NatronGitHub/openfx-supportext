@@ -21,7 +21,7 @@
 #   LUT                 ofxsLut.cpp
 #   MULTIPLANE          ofxsMultiPlane.cpp
 #   SHUTTER             ofxsShutter.cpp
-#   TRANSFORM3X3        ofxsTransform3x3.cpp (+ SHUTTER)
+#   TRANSFORM3X3        ofxsTransform3x3.cpp (+ SHUTTER; adds /bigobj with MSVC, -Wa,-mbig-obj with MinGW GCC)
 #   TEXT                ofxsOGLTextRenderer.cpp ofxsOGLFontData.cpp
 #   OVERLAY             no source, for plug-ins whose own code draws text with the
 #                       header-only overlay code (OverlayDraw::bitmapString,
@@ -286,6 +286,16 @@ function(supportext_add_sources TARGET)
   endforeach()
   if(_sources)
     target_sources(${TARGET} PRIVATE ${_sources})
+  endif()
+  # ofxsTransform3x3.cpp instantiates its render for every depth, component count, filter and Clamp:
+  # with MSVC, more sections than the COFF object format allows without /bigobj (C1128), and MinGW GCC
+  # needs -Wa,-mbig-obj likewise (as openfx's add_ofx_plugin does). Once per target, on the target (its
+  # other sources only get a larger object format), so that it also applies when the target is defined
+  # in another directory.
+  if("TRANSFORM3X3" IN_LIST _done AND NOT "TRANSFORM3X3" IN_LIST _added)
+    target_compile_options(${TARGET} PRIVATE
+      $<$<AND:$<COMPILE_LANGUAGE:CXX>,$<CXX_COMPILER_ID:MSVC>>:/bigobj>
+      $<$<AND:$<COMPILE_LANGUAGE:CXX>,$<CXX_COMPILER_ID:GNU>,$<PLATFORM_ID:Windows>>:-Wa,-mbig-obj>)
   endif()
 
   # include directories, once per target

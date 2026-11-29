@@ -30,6 +30,7 @@
 #include <algorithm>
 #include <cstddef> // std::ptrdiff_t
 #include <climits> // INT_MIN, INT_MAX
+#include <vector>
 
 #include "ofxsImageEffect.h"
 #include "ofxsMacros.h" // OFXS_PI
@@ -1642,6 +1643,80 @@ ofxsFilterExpandRect(double ex,
     }
 }
 
+// At most 2 * R * width + 1 taps in each direction for ofxsFilterInterpolate2DPrefilter() (see
+// kOfxsFilterPrefilterMaxWidth), plus one spare for the rounding of the tap bounds.
+constexpr int kOfxsFilterPrefilterMaxTaps = 2 * ofxsFilterSincRadius(eFilterLanczos6) * (int)kOfxsFilterPrefilterMaxWidth + 2;
+
+// The prefilter width in one direction of the source from the derivatives (Ja, Jb) of that source
+// coordinate: the norm of (Ja, Jb), before ofxsFilterPrefilterClampWidth().
+inline double
+ofxsFilterPrefilterWidth(double Ja,
+                         double Jb)
+{
+    return std::sqrt(Ja * Ja + Jb * Jb);
+}
+
+// The width clamped to [1, kOfxsFilterPrefilterMaxWidth] (1 for a NaN).
+inline double
+ofxsFilterPrefilterClampWidth(double w)
+{
+    return (w > 1.) ? (std::min)(w, kOfxsFilterPrefilterMaxWidth) : 1.;
+}
+
+// The taps of ofxsFilterInterpolate2DPrefilter() along one axis of the source image.
+struct OfxsFilterPrefilterTaps
+{
+    int first; // the pixel of the first tap
+    int n; // the number of taps
+    bool black; // a tap is black (outside the bounds)
+    double k[kOfxsFilterPrefilterMaxTaps]; // the weights, normalised (they sum to 1)
+    int index[kOfxsFilterPrefilterMaxTaps]; // the pixel of each tap from the start of the bounds, or -1 (black)
+};
+
+// The taps of the kernel widened by w (clamped, see ofxsFilterPrefilterClampWidth) at the source
+// coordinate f along one axis: the pixels whose centre (i + 0.5) is within radius * w of f. The source
+// image has the bounds [b1, b2) and the RoD [r1, r2) along that axis. The taps are clamped to the bounds
+// without Black Outside. With it, only the pixels beyond the RoD are black: a tap between the bounds and
+// the RoD was not fetched (a transform the host attached to the source may need a larger footprint than
+// the RoI) and is clamped to the bounds too; there is none when the RoI covers the footprint. False if
+// there is no tap or the weights sum to 0 (e.g. near the int range limits).
+template <FilterEnum filter>
+bool
+ofxsFilterPrefilterTaps(double f,
+                        double w,
+                        bool blackOutside,
+                        int b1,
+                        int b2,
+                        int r1,
+                        int r2,
+                        OfxsFilterPrefilterTaps* taps)
+{
+    const double radius = ofxsFilterRadius(filter);
+    const int i1 = ofxsFloorToPixel(f - 0.5 - radius * w) + 1;
+    const int n = (std::min)( ofxsFloorToPixel(f - 0.5 + radius * w) - i1 + 1, kOfxsFilterPrefilterMaxTaps );
+    double sum = 0.;
+    for (int i = 0; i < n; ++i) {
+        taps->k[i] = ofxsFilterKernel(filter, (i1 + i + 0.5 - f) / w);
+        sum += taps->k[i];
+    }
+    taps->first = i1;
+    taps->n = n;
+    taps->black = false;
+    if ( (n <= 0) || (sum == 0.) ) {
+        return false;
+    }
+    for (int i = 0; i < n; ++i) {
+        const int x = i1 + i;
+        const int xs = ( !blackOutside || (r1 <= x && x < r2) ) ? (std::max)( b1, (std::min)(x, b2 - 1) ) : x;
+        const bool in = (b1 <= xs) && (xs < b2);
+        taps->index[i] = in ? xs - b1 : -1;
+        taps->black |= !in;
+        taps->k[i] /= sum;
+    }
+
+    return true;
+}
+
 // Interpolation using the given filter, with its kernel widened by the inverse of the scale where the
 // transform scales the image down (prefiltering), instead of the bilinear supersampling of
 // ofxsFilterInterpolate2DSuper(): the output pixel is the weighted mean of the source pixels under the
@@ -1654,7 +1729,9 @@ ofxsFilterExpandRect(double ex,
 // Cubic, 2 for the bicubic filters, Lanczos4 and Sinc4, 3 for Lanczos6): about a pass of that filter over
 // the source at full resolution. That is cheap for Cubic and heavy for Lanczos6 at a big downscale: for
 // example, a single-threaded 1920x1080 float RGBA output at scale 1/10 took about 0.4 s with Cubic, 4 s
-// with Lanczos6 and 1.3 s supersampled (Apple M5 Pro, 2026).
+// with Lanczos6 and 1.3 s supersampled (Apple M5 Pro, 2026). Transform3x3 renders the scale-only
+// transforms with OfxsFilterPrefilterSeparable instead, which gives the same result with 2 R wy wx + 2 R wx
+// taps per output pixel.
 // Without downscaling it costs nothing more: this is ofxsFilterInterpolate2D(), and Transform3x3 widens
 // the source RoI only by the widening (getPrefilterRoIExpansion). Transform3x3 turns it off for draft
 // renders, but not in the RoI: kOfxImageEffectPropRenderQualityDraft is only set on "render calls, host"
@@ -1677,86 +1754,46 @@ ofxsFilterInterpolate2DPrefilter(double fx,
 
         return;
     }
-    double wx = std::sqrt(Jxx * Jxx + Jxy * Jxy);
-    double wy = std::sqrt(Jyx * Jyx + Jyy * Jyy);
+    const double wx = ofxsFilterPrefilterWidth(Jxx, Jxy);
+    const double wy = ofxsFilterPrefilterWidth(Jyx, Jyy);
     if ( !(wx > 1.) && !(wy > 1.) ) {
         // no downscaling (or a NaN derivative)
         ofxsFilterInterpolate2D<PIX, nComponents, filter, clamp>(fx, fy, srcImg, blackOutside, tmpPix);
 
         return;
     }
-    wx = (wx > 1.) ? (std::min)(wx, kOfxsFilterPrefilterMaxWidth) : 1.;
-    wy = (wy > 1.) ? (std::min)(wy, kOfxsFilterPrefilterMaxWidth) : 1.;
 
-    // at most 2 * R * width + 1 taps (see kOfxsFilterPrefilterMaxWidth), plus one spare for the
-    // rounding of the tap bounds
-    constexpr int kMaxTaps = 2 * ofxsFilterSincRadius(eFilterLanczos6) * (int)kOfxsFilterPrefilterMaxWidth + 2;
-    const double radius = ofxsFilterRadius(filter);
-    // the taps: the pixels whose centre (i + 0.5) is within radius * w of the sample position
-    const int ix1 = ofxsFloorToPixel(fx - 0.5 - radius * wx) + 1;
-    const int iy1 = ofxsFloorToPixel(fy - 0.5 - radius * wy) + 1;
-    const int nx = (std::min)( ofxsFloorToPixel(fx - 0.5 + radius * wx) - ix1 + 1, kMaxTaps );
-    const int ny = (std::min)( ofxsFloorToPixel(fy - 0.5 + radius * wy) - iy1 + 1, kMaxTaps );
-    double kx[kMaxTaps];
-    double ky[kMaxTaps];
-    double sumx = 0.;
-    double sumy = 0.;
-    for (int i = 0; i < nx; ++i) {
-        kx[i] = ofxsFilterKernel(filter, (ix1 + i + 0.5 - fx) / wx);
-        sumx += kx[i];
-    }
-    for (int j = 0; j < ny; ++j) {
-        ky[j] = ofxsFilterKernel(filter, (iy1 + j + 0.5 - fy) / wy);
-        sumy += ky[j];
-    }
-    if ( (nx <= 0) || (ny <= 0) || (sumx == 0.) || (sumy == 0.) ) {
+    // The taps (see ofxsFilterPrefilterTaps), in the image's own pixel coordinates (the rows of a field
+    // image). Every image has a RoD (Support throws without kOfxImagePropRegionOfDefinition); an empty one
+    // (zeros) gives black outside the bounds.
+    const OfxRectI& bounds = srcImg->getBounds();
+    const OfxRectI& rod = srcImg->getRegionOfDefinition();
+    OfxsFilterPrefilterTaps tx;
+    OfxsFilterPrefilterTaps ty;
+    if ( !ofxsFilterPrefilterTaps<filter>(fx, ofxsFilterPrefilterClampWidth(wx), blackOutside, bounds.x1, bounds.x2, rod.x1, rod.x2, &tx) ||
+         !ofxsFilterPrefilterTaps<filter>(fy, ofxsFilterPrefilterClampWidth(wy), blackOutside, bounds.y1, bounds.y2, rod.y1, rod.y2, &ty) ) {
         // no tap (e.g. near the int range limits)
         ofxsFilterInterpolate2D<PIX, nComponents, filter, clamp>(fx, fy, srcImg, blackOutside, tmpPix);
 
         return;
     }
+    const int nx = tx.n;
+    const int ny = ty.n;
+    const double* kx = tx.k;
+    const double* ky = ty.k;
 
-    // The taps, clamped to the bounds of the source image without Black Outside. With it, only the pixels
-    // beyond the source RoD are black: a tap between the bounds and the RoD was not fetched (a transform
-    // the host attached to the source may need a larger footprint than the RoI) and is clamped to the
-    // bounds too; there is none when the RoI covers the footprint. Both rectangles are taken in the
-    // image's own pixel coordinates (the rows of a field image). Every image has a RoD (Support throws
-    // without kOfxImagePropRegionOfDefinition); an empty one (zeros) gives black outside the bounds.
-    const OfxRectI& bounds = srcImg->getBounds();
-    const OfxRectI& rod = srcImg->getRegionOfDefinition();
-    int xs[kMaxTaps];
-    int ys[kMaxTaps];
-    for (int i = 0; i < nx; ++i) {
-        const int x = ix1 + i;
-        xs[i] = ( !blackOutside || (rod.x1 <= x && x < rod.x2) ) ? (std::max)( bounds.x1, (std::min)(x, bounds.x2 - 1) ) : x;
-    }
-    for (int j = 0; j < ny; ++j) {
-        const int y = iy1 + j;
-        ys[j] = ( !blackOutside || (rod.y1 <= y && y < rod.y2) ) ? (std::max)( bounds.y1, (std::min)(y, bounds.y2 - 1) ) : y;
-    }
-    // the normalised weights: the output is sum_j ky[j] * (sum_i kx[i] * p(i, j)), row by row
-    for (int i = 0; i < nx; ++i) {
-        kx[i] /= sumx;
-    }
-    for (int j = 0; j < ny; ++j) {
-        ky[j] /= sumy;
-    }
-    // the taps outside the bounds are black (a zero sample): their offset in a row is -1, and their
-    // row has no pointer
+    // the output is sum_j ky[j] * (sum_i kx[i] * p(i, j)), row by row. The taps outside the bounds are
+    // black (a zero sample): their offset in a row is -1, and their row has no pointer
     const char* data = (const char*)srcImg->getPixelData();
     const std::ptrdiff_t rowBytes = srcImg->getRowBytes();
-    const PIX* rows[kMaxTaps];
-    int offsets[kMaxTaps];
-    bool black = false;
+    const PIX* rows[kOfxsFilterPrefilterMaxTaps];
+    int offsets[kOfxsFilterPrefilterMaxTaps];
+    const bool black = tx.black || ty.black;
     for (int j = 0; j < ny; ++j) {
-        const bool in = (bounds.y1 <= ys[j]) && (ys[j] < bounds.y2);
-        rows[j] = in ? (const PIX*)( data + (ys[j] - bounds.y1) * rowBytes ) : NULL;
-        black |= !in;
+        rows[j] = (ty.index[j] >= 0) ? (const PIX*)(data + ty.index[j] * rowBytes) : NULL;
     }
     for (int i = 0; i < nx; ++i) {
-        const bool in = (bounds.x1 <= xs[i]) && (xs[i] < bounds.x2);
-        offsets[i] = in ? (xs[i] - bounds.x1) * nComponents : -1;
-        black |= !in;
+        offsets[i] = (tx.index[i] >= 0) ? tx.index[i] * nComponents : -1;
     }
     double acc[nComponents];
     double vmin[nComponents];
@@ -1767,7 +1804,7 @@ ofxsFilterInterpolate2DPrefilter(double fx,
         vmax[c] = black ? 0. : -HUGE_VAL;
     }
     bool any = false;
-    if ( (bounds.x1 <= ix1) && (ix1 + nx <= bounds.x2) && (bounds.y1 <= iy1) && (iy1 + ny <= bounds.y2) ) {
+    if ( (bounds.x1 <= tx.first) && (tx.first + nx <= bounds.x2) && (bounds.y1 <= ty.first) && (ty.first + ny <= bounds.y2) ) {
         // the whole footprint is inside the bounds (the usual case), so no tap is clamped: consecutive
         // pixels in each row
         any = true;
@@ -1840,6 +1877,263 @@ ofxsFilterInterpolate2DPrefilter(double fx,
         tmpPix[c] = (float)I;
     }
 } // ofxsFilterInterpolate2DPrefilter
+
+// The source position (fx, fy) of the centre of the output pixel (x, y) for the inverse transform H (in
+// pixel coordinates, from the output to the source), and the derivatives J = (dfx/dx, dfx/dy, dfy/dx,
+// dfy/dy) that ofxsFilterInterpolate2DPrefilter() and ofxsFilterInterpolate2DSuper() take, as
+// Transform3x3Processor renders: false where the point is at infinity or behind the camera (z <= 0; a
+// NaN z is not, and gives NaN coordinates). The
+// derivatives of fx are 0 where fx is outside bounds in x, those of fy where fy is outside in y, and with
+// blackOutside all of them where either is outside (the exact RoD of Transform3x3Plugin relies on this: no
+// derivative, so no prefilter widening). zz underflows to 0 for 0 < z < ~1.6e-162 (~1.5e-154 with
+// flush-to-zero): no derivative then (plain interpolation), instead of a division by 0.
+inline bool
+ofxsFilterTransformPixel(const OFX::Matrix3x3& H,
+                         int x,
+                         int y,
+                         const OfxRectI& bounds,
+                         bool blackOutside,
+                         double* fx,
+                         double* fy,
+                         double J[4])
+{
+    // the coordinates of the center of the pixel
+    const OFX::Point3D p( (double)x + 0.5, (double)y + 0.5, 1. );
+    const OFX::Point3D t = H * p;
+    if (t.z <= 0.) {
+        return false;
+    }
+    *fx = t.z != 0 ? t.x / t.z : t.x;
+    *fy = t.z != 0 ? t.y / t.z : t.y;
+    bool xinside = (bounds.x1 <= *fx + 0.5 && *fx - 0.5 < bounds.x2);
+    bool yinside = (bounds.y1 <= *fy + 0.5 && *fy - 0.5 < bounds.y2);
+    if ( blackOutside && !(xinside && yinside) ) {
+        xinside = yinside = false;
+    }
+    const double zz = t.z * t.z;
+    J[0] = (xinside && zz != 0.) ? (H(0,0) * t.z - t.x * H(2,0)) / zz : 0.;
+    J[1] = (xinside && zz != 0.) ? (H(0,1) * t.z - t.x * H(2,1)) / zz : 0.;
+    J[2] = (yinside && zz != 0.) ? (H(1,0) * t.z - t.y * H(2,0)) / zz : 0.;
+    J[3] = (yinside && zz != 0.) ? (H(1,1) * t.z - t.y * H(2,1)) / zz : 0.;
+
+    return true;
+}
+
+// True if the inverse transform H only scales and translates along the axes: then fx depends on x only and
+// fy on y only, bit for bit (the other terms are 0).
+inline bool
+ofxsFilterIsAxisAligned(const OFX::Matrix3x3& H)
+{
+    return (H(0,1) == 0.) && (H(1,0) == 0.) && (H(2,0) == 0.) && (H(2,1) == 0.);
+}
+
+// Prefilter Downscaling (ofxsFilterInterpolate2DPrefilter) of the output rows of the columns [x1, x2),
+// for a transform that only scales and translates along the axes (ofxsFilterIsAxisAligned): the taps
+// and weights in x are those of the column and in y those of the row. Each row is rendered in two passes: a vertical pass sums the tap rows of that row into one line,
+// for every source column under the columns [x1, x2), then a horizontal pass sums that line under the
+// taps of each column. That is 2 R wy wx + 2 R wx taps per output pixel instead of (2 R wx) (2 R wy), R
+// the filter radius, with the same result: the same taps, weights and black taps, only summed in
+// another order in double (in theory the float output may differ by one unit in the last place).
+// The pixels where the derivatives are 0 or that are not scaled down are rendered by
+// ofxsFilterInterpolate2DPrefilter() itself. Its memory, about (2 R wx + 1) doubles per column plus one
+// line of the source in doubles (twice more with clamp), is per object: use one per thread.
+template <class PIX, int nComponents, FilterEnum filter, bool clamp>
+class OfxsFilterPrefilterSeparable
+{
+public:
+
+    // srcImg has pixel data, H is axis-aligned, filter is a kernel filter (not Impulse or Box)
+    OfxsFilterPrefilterSeparable(const OFX::Matrix3x3& H,
+                                 const OFX::Image* srcImg,
+                                 bool blackOutside,
+                                 int x1,
+                                 int x2)
+        : _H(H)
+        , _srcImg(srcImg)
+        , _blackOutside(blackOutside)
+        , _x1(x1)
+        , _x2(x2)
+        , _bounds( srcImg->getBounds() )
+        , _rod( srcImg->getRegionOfDefinition() )
+        , _vx1(0)
+        , _vx2(0)
+    {
+        assert( ofxsFilterIsAxisAligned(H) && srcImg->getPixelData() && (filter != eFilterImpulse) && (filter != eFilterBox) );
+        // the taps of each column, from fx and its derivative (which do not depend on y), without the
+        // Black Outside coupling: where it applies, the render uses ofxsFilterInterpolate2DPrefilter()
+        _colTaps.resize( (std::max)(x2 - x1, 0) );
+        OfxsFilterPrefilterTaps t;
+        int vx1 = INT_MAX;
+        int vx2 = INT_MIN;
+        for (int x = x1; x < x2; ++x) {
+            Column& col = _colTaps[x - x1];
+            col.start = -1;
+            double fx, fy, J[4];
+            if ( ofxsFilterTransformPixel(H, x, 0, _bounds, false, &fx, &fy, J) &&
+                 ofxsFilterPrefilterTaps<filter>(fx, ofxsFilterPrefilterClampWidth( ofxsFilterPrefilterWidth(J[0], J[1]) ),
+                                                 blackOutside, _bounds.x1, _bounds.x2, _rod.x1, _rod.x2, &t) ) {
+                col.start = (int)_k.size();
+                col.n = t.n;
+                col.black = t.black;
+                for (int i = 0; i < t.n; ++i) {
+                    _k.push_back(t.k[i]);
+                    _index.push_back(t.index[i]);
+                    if (t.index[i] >= 0) {
+                        vx1 = (std::min)(vx1, t.index[i]);
+                        vx2 = (std::max)(vx2, t.index[i] + 1);
+                    }
+                }
+            }
+        }
+        if (vx1 < vx2) {
+            // the source columns of the line, from the start of the bounds
+            _vx1 = vx1;
+            _vx2 = vx2;
+        }
+        const size_t n = (size_t)(_vx2 - _vx1) * nComponents;
+        _v.resize(n);
+        if (clamp) {
+            _vmin.resize(n);
+            _vmax.resize(n);
+        }
+    }
+
+    // render the output row y into tmpPix ((x2 - x1) * nComponents values)
+    void renderRow(int y,
+                   float* tmpPix)
+    {
+        // the taps of the row, from fy and its derivative (which do not depend on x)
+        OfxsFilterPrefilterTaps ty;
+        bool rowOk = false;
+        {
+            double fx, fy, J[4];
+            rowOk = ofxsFilterTransformPixel(_H, _x1, y, _bounds, false, &fx, &fy, J) &&
+                    ofxsFilterPrefilterTaps<filter>(fy, ofxsFilterPrefilterClampWidth( ofxsFilterPrefilterWidth(J[2], J[3]) ),
+                                                    _blackOutside, _bounds.y1, _bounds.y2, _rod.y1, _rod.y2, &ty);
+        }
+        bool line = false; // the vertical pass is done
+        bool anyRow = false; // a tap row is inside the bounds
+        for (int x = _x1; x < _x2; ++x, tmpPix += nComponents) {
+            double fx, fy, J[4];
+            if ( !ofxsFilterTransformPixel(_H, x, y, _bounds, _blackOutside, &fx, &fy, J) ) {
+                for (int c = 0; c < nComponents; ++c) {
+                    tmpPix[c] = 0.f;
+                }
+                continue;
+            }
+            const Column& col = _colTaps[x - _x1];
+            // the derivatives were zeroed (Black Outside) or the pixel is not scaled down: the per-pixel
+            // render, as well as where there is no tap
+            if ( !rowOk || (col.start < 0) ||
+                 ( !( ofxsFilterPrefilterWidth(J[0], J[1]) > 1. ) && !( ofxsFilterPrefilterWidth(J[2], J[3]) > 1. ) ) ) {
+                ofxsFilterInterpolate2DPrefilter<PIX, nComponents, filter, clamp>(fx, fy, J[0], J[1], J[2], J[3], _srcImg, _blackOutside, tmpPix);
+                continue;
+            }
+            if (!line) {
+                anyRow = verticalPass(ty);
+                line = true;
+            }
+            const double* k = &_k[col.start];
+            const int* index = &_index[col.start];
+            const bool black = col.black || ty.black;
+            double acc[nComponents];
+            double vmin[nComponents];
+            double vmax[nComponents];
+            for (int c = 0; c < nComponents; ++c) {
+                acc[c] = 0.;
+                vmin[c] = black ? 0. : HUGE_VAL; // a black tap is a zero sample of the clamp range
+                vmax[c] = black ? 0. : -HUGE_VAL;
+            }
+            bool anyCol = false;
+            for (int i = 0; i < col.n; ++i) {
+                if (index[i] < 0) {
+                    continue;
+                }
+                anyCol = true;
+                const size_t o = (size_t)(index[i] - _vx1) * nComponents;
+                for (int c = 0; c < nComponents; ++c) {
+                    acc[c] += k[i] * _v[o + c];
+                    if (clamp) {
+                        vmin[c] = (std::min)(vmin[c], _vmin[o + c]);
+                        vmax[c] = (std::max)(vmax[c], _vmax[o + c]);
+                    }
+                }
+            }
+            const bool any = anyRow && anyCol;
+            for (int c = 0; c < nComponents; ++c) {
+                double I = any ? acc[c] : 0.;
+                if (clamp && any) {
+                    I = (std::max)( vmin[c], (std::min)(I, vmax[c]) );
+                }
+                tmpPix[c] = (float)I;
+            }
+        }
+    }
+
+private:
+    // the line: the sum of the tap rows weighted by ty.k, and their range (clamp); false if no tap
+    // row is inside the bounds
+    bool verticalPass(const OfxsFilterPrefilterTaps& ty)
+    {
+        const int n = (_vx2 - _vx1) * nComponents;
+        std::fill(_v.begin(), _v.end(), 0.);
+        if (clamp) {
+            std::fill(_vmin.begin(), _vmin.end(), HUGE_VAL);
+            std::fill(_vmax.begin(), _vmax.end(), -HUGE_VAL);
+        }
+        const char* data = (const char*)_srcImg->getPixelData();
+        const std::ptrdiff_t rowBytes = _srcImg->getRowBytes();
+        bool any = false;
+        // by chunks of columns, so that the chunk of the line stays in the L1 cache over the tap rows
+        const int kChunk = 1024 * nComponents;
+        for (int i0 = 0; i0 < n; i0 += kChunk) {
+            const int i1 = (std::min)(i0 + kChunk, n);
+            for (int j = 0; j < ty.n; ++j) {
+                if (ty.index[j] < 0) {
+                    continue;
+                }
+                any = true;
+                const PIX* row = (const PIX*)(data + ty.index[j] * rowBytes) + (size_t)_vx1 * nComponents;
+                const double kj = ty.k[j];
+                double* v = &_v[0];
+                for (int i = i0; i < i1; ++i) {
+                    v[i] += kj * row[i];
+                }
+                if (clamp) {
+                    for (int i = i0; i < i1; ++i) {
+                        _vmin[i] = (std::min)(_vmin[i], (double)row[i]);
+                        _vmax[i] = (std::max)(_vmax[i], (double)row[i]);
+                    }
+                }
+            }
+        }
+
+        return any;
+    }
+
+    struct Column
+    {
+        int start; // the first tap in _k and _index, or -1 if no tap
+        int n;
+        bool black;
+    };
+
+    const OFX::Matrix3x3 _H;
+    const OFX::Image* const _srcImg;
+    const bool _blackOutside;
+    const int _x1;
+    const int _x2;
+    const OfxRectI _bounds;
+    const OfxRectI _rod;
+    std::vector<Column> _colTaps;
+    std::vector<double> _k; // the weights of all the columns
+    std::vector<int> _index; // their taps (see OfxsFilterPrefilterTaps::index)
+    int _vx1; // the source columns of the line [_vx1, _vx2), from the start of the bounds
+    int _vx2;
+    std::vector<double> _v; // the line
+    std::vector<double> _vmin; // its range (clamp)
+    std::vector<double> _vmax;
+};
 
 #undef OFXS_CLAMPXY
 #undef OFXS_GETPIX
