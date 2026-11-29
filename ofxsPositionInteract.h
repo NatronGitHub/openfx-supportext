@@ -27,7 +27,6 @@
 
 #include <cmath>
 #include <cassert>
-#include <cfloat> // FLT_MIN
 #include <string>
 #include <vector>
 
@@ -47,6 +46,7 @@
 #include "ofxsOGLHiDPI.h"
 #include "ofxsOverlayDraw.h"
 #include "ofxsMacros.h"
+#include "ofxsCoords.h" // Coords::fround
 
 namespace OFX {
 
@@ -166,9 +166,12 @@ inline namespace OverlayDrawOpenGLOnly {
    descriptor's getHostHasNativeOverlayHandle() is true, or no handle is drawn at all on hosts
    without native handles), and isPointShown() is true. The
    first point in the list is drawn on top, and picked first.
-   A drag sets the point's value with setPointValue(): at each pen motion if it updates while
-   dragging, and at pen up. The drag state is reset before setPointValue() is called at the
-   end of a drag, so a host error can't leave the point following the pen. loseFocus, or the
+   A drag keeps the offset between the point and the pen at penDown, and sets the point's value,
+   rounded to the pixel, with setPointValue(): at each pen motion if it updates while dragging,
+   and at pen up. A click or a pressure-only motion (the pen doesn't move), or a motion that
+   leaves the rounded value equal to the last one set (or, before any, to the param's value at
+   penDown), sets nothing (no keyframe, no undo step). The drag state is reset before setPointValue() is called
+   at the end of a drag, so a host error can't leave the point following the pen. loseFocus, or the
    point hidden or disabled during the drag, abandons the drag: the point stays where it was
    last set, and the drag end is delivered if the drag changed its value (see setPointValue).
 
@@ -200,6 +203,7 @@ public:
         , _hiDPI(NULL)
         , _hovered(-1)
         , _dragged(-1)
+        , _dragMoved(false)
         , _dragUpdates(false)
         , _dragChanged(false)
         , _drawMode( OFX::ofxsOverlayDrawModeForNewInteract() )
@@ -232,6 +236,8 @@ public:
             addParamToSlaveTo(_hiDPI);
         }
         _dragPosition.x = _dragPosition.y = 0;
+        _dragStart.x = _dragStart.y = 0;
+        _dragPen0.x = _dragPen0.y = 0;
         _dragLastValue.x = _dragLastValue.y = 0;
     }
 
@@ -253,9 +259,15 @@ protected:
     }
 
     /// Set point i to p (already rounded to the pixel) during a drag. It is called:
-    /// - at each pen motion of a point that updates while dragging, with dragEnd false;
+    /// - at each pen motion of a point that updates while dragging, with dragEnd false, if the
+    ///   point moved and p differs from the last value set in this drag (at first, the param's
+    ///   value at penDown);
     /// - once at pen up, with dragEnd true and p the pen-up position (update while dragging)
-    ///   or the position of the last pen motion (otherwise);
+    ///   or the position of the last pen motion (otherwise), if the point moved and p differs
+    ///   from that value, or if an earlier call of this drag returned normally (the drag end is
+    ///   then delivered, p maybe the last value set). A click or a pressure-only motion (the pen
+    ///   doesn't move), or a drag that leaves the rounded value equal to the param's value,
+    ///   calls nothing;
     /// - once when the drag is abandoned (loseFocus, or the point hidden or disabled during
     ///   the drag), with dragEnd true and p the last value set, only if an earlier call of this
     ///   drag returned normally (so only for points that update while dragging): the point
@@ -351,41 +363,44 @@ private:
     // the first shown point within size + 1 screen pixels of the pen in x and y, -1 if none
     int pick(const OFX::PenArgs &args) const;
 
-    // round to the closest int, 1/10 int, etc, to make parameter editing easier;
-    // pscale is the pen's args.pixelScale (canonical units per screen pixel), and pscale10 the
-    // power of 10 below it
-    static double fround(double val,
-                         double pscale)
-    {
-        if ( (pscale < FLT_MIN) || (pscale > DBL_MAX) ) {
-            // a zero, negative, denormal or infinite pixel scale (buggy host) would give
-            // log10(<= 0), or inf*0
-            return val;
-        }
-        double pscale10 = std::pow( 10., std::floor( std::log10(pscale) ) );
-
-        return pscale10 * std::floor(val / pscale10 + 0.5);
-    }
-
+    // p rounded to the pixel (see Coords::fround); pscale is the pen's args.pixelScale
     static OfxPointD fround(const OfxPointD& p,
                             const OfxPointD& pscale)
     {
         OfxPointD r;
 
-        r.x = fround(p.x, pscale.x);
-        r.y = fround(p.y, pscale.y);
+        r.x = Coords::fround(p.x, pscale.x);
+        r.y = Coords::fround(p.y, pscale.y);
 
         return r;
+    }
+
+    // the dragged point's position for the pen at pen: its value at penDown plus the pen's
+    // motion since penDown (exactly that value while the pen is at its penDown position)
+    OfxPointD dragPositionAt(const OfxPointD& pen) const
+    {
+        OfxPointD pos;
+
+        pos.x = _dragStart.x + (pen.x - _dragPen0.x);
+        pos.y = _dragStart.y + (pen.y - _dragPen0.y);
+
+        return pos;
     }
 
     std::vector<Handle> _points;
     OFX::BooleanParam* _hiDPI;
     int _hovered; // the point under the pen, -1 if none
     int _dragged; // the point being dragged, -1 if none
-    OfxPointD _dragPosition; // where it is drawn: the pen position of the last motion
+    // where it is drawn: the param's value at penDown, then dragPositionAt() of the last motion
+    OfxPointD _dragPosition;
+    OfxPointD _dragStart; // the param's value at penDown
+    OfxPointD _dragPen0; // the pen position at penDown
+    bool _dragMoved; // the pen left _dragPen0 during this drag
     bool _dragUpdates; // it is set at each pen motion
     bool _dragChanged; // its value was set during this drag
-    OfxPointD _dragLastValue; // the last value set during this drag (if _dragChanged)
+    // the param's value at penDown, then the last value set during this drag, so that a motion
+    // that leaves the rounded value unchanged sets nothing
+    OfxPointD _dragLastValue;
     OFX::InteractCursor _cursor;
     OFX::OverlayDrawModeEnum _drawMode; // set by the descriptor that created the interact, see ofxsOverlayDraw.h
 };
@@ -547,12 +562,19 @@ PointsInteract::penMotion(const OFX::PenArgs &args)
         abandonDrag(args.time);
     }
     if (_dragged >= 0) {
-        _dragPosition = args.penPosition;
-        if (_dragUpdates) {
+        // the motion is detected on the pen itself (a pressure-only motion doesn't move it)
+        if ( (args.penPosition.x != _dragPen0.x) || (args.penPosition.y != _dragPen0.y) ) {
+            _dragMoved = true;
+        }
+        _dragPosition = dragPositionAt(args.penPosition);
+        if (_dragUpdates && _dragMoved) {
             const OfxPointD value = fround(_dragPosition, args.pixelScale);
-            setPointValue(_dragged, args.time, value, !_dragChanged, false);
-            _dragChanged = true;
-            _dragLastValue = value;
+            // not if the param already has it (a motion that leaves the rounded value unchanged)
+            if ( (value.x != _dragLastValue.x) || (value.y != _dragLastValue.y) ) {
+                setPointValue(_dragged, args.time, value, !_dragChanged, false);
+                _dragChanged = true;
+                _dragLastValue = value;
+            }
         }
         requestRedraw();
         _cursor.set(this, kOfxsCursorMove);
@@ -590,10 +612,16 @@ PointsInteract::penDown(const OFX::PenArgs &args)
     if (h.interactive) {
         h.interactive->getValueAtTime(args.time, updates);
     }
+    OfxPointD value;
+    h.param->getValueAtTime(args.time, value.x, value.y);
     _dragged = _hovered;
-    _dragPosition = args.penPosition;
+    _dragPosition = value;
+    _dragStart = value;
+    _dragPen0 = args.penPosition;
+    _dragMoved = false;
     _dragUpdates = updates;
     _dragChanged = false;
+    _dragLastValue = value;
 
     return true;
 }
@@ -609,7 +637,13 @@ PointsInteract::penUp(const OFX::PenArgs &args)
     const OfxPointD lastValue = _dragLastValue;
     // with update while dragging, as the last pen motion would: the pen-up position;
     // otherwise the position of the last pen motion, where the point is drawn
-    const OfxPointD pos = fround(_dragUpdates ? args.penPosition : _dragPosition, args.pixelScale);
+    const OfxPointD drag = _dragUpdates ? dragPositionAt(args.penPosition) : _dragPosition;
+    const bool moved = _dragMoved ||
+                       ( _dragUpdates && ( (args.penPosition.x != _dragPen0.x) || (args.penPosition.y != _dragPen0.y) ) );
+    const OfxPointD pos = fround(drag, args.pixelScale);
+    // a click without a motion, or a drag that leaves the rounded value that of the param, sets
+    // nothing; once the drag has set a value, its end is delivered
+    const bool set = !firstChange || ( moved && ( (pos.x != lastValue.x) || (pos.y != lastValue.y) ) );
     // leave the drag state first, so that a host error doesn't leave the overlay
     // dragging; penMotion below then only refreshes the hover state
     _dragged = -1;
@@ -623,7 +657,9 @@ PointsInteract::penUp(const OFX::PenArgs &args)
 
         return false;
     }
-    setPointValue(i, args.time, pos, firstChange, true);
+    if (set) {
+        setPointValue(i, args.time, pos, firstChange, true);
+    }
     penMotion(args);
 
     return true;
@@ -679,7 +715,9 @@ class PointsOverlayDescriptorV2
    position->setLabel(kMyLabel, kMyLabel, kMyLabel);
    position->setHint(kMyHint);
    position->setDoubleType(eDoubleTypeXYAbsolute);
-   position->setDefaultCoordinateSystem(eCoordinatesNormalised);
+   // normalised default (ofxsNormalisedDefaults.h; the effect's constructor then calls
+   // OFX::ofxsDenormaliseUntouchedDefault(*this, *position, true) for hosts that ignore it)
+   OFX::ofxsSetDefaultCoordinateSystemNormalised(*position);
    position->setDefault(0.5, 0.5);
    if (page) {
        page->addChild(*position);

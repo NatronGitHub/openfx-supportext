@@ -25,7 +25,7 @@
 #include "ofxsRamp.h"
 
 #include <cmath>
-#include <cfloat> // DBL_MAX
+#include "ofxsCoords.h" // Coords::fround
 
 #ifdef __APPLE__
 #ifndef GL_SILENCE_DEPRECATION
@@ -55,25 +55,6 @@ crossProd(const Ofx3DPointD& u,
     w->x = u.y * v.z - u.z * v.y;
     w->y = u.z * v.x - u.x * v.z;
     w->z = u.x * v.y - u.y * v.x;
-}
-
-// round to the closest int, 1/10 int, etc
-// this make parameter editing easier
-// pscale is args.pixelScale.x / args.renderScale.x;
-// pscale10 is the power of 10 below pscale
-static inline
-double
-fround(double val,
-       double pscale)
-{
-    if ( (pscale < FLT_MIN) || (pscale > DBL_MAX) ) {
-        // a zero, negative, denormal or infinite pixel scale (buggy host) would give log10(<= 0),
-        // or inf*0
-        return val;
-    }
-    double pscale10 = std::pow( 10., std::floor( std::log10(pscale) ) );
-
-    return pscale10 * std::floor(val / pscale10 + 0.5);
 }
 
 bool
@@ -468,8 +449,8 @@ RampInteractHelper::setDragValue(InteractState state,
     OfxPointD& written = first ? _point0Written : _point1Written;
     // round newx/y to the closest int, 1/10 int, etc: this makes parameter editing easier
     OfxPointD p;
-    p.x = fround(drag.x, pscale.x);
-    p.y = fround(drag.y, pscale.y);
+    p.x = Coords::fround(drag.x, pscale.x);
+    p.y = Coords::fround(drag.y, pscale.y);
     if ( (p.x == written.x) && (p.y == written.y) ) {
         // the param already has this value: no keyframe, no undo step
         return;

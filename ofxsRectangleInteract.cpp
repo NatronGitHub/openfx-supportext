@@ -26,7 +26,7 @@
 #include "ofxsRectangleInteract.h"
 #include "ofxsOverlayDraw.h"
 #include <cmath>
-#include <cfloat> // FLT_MIN
+#include "ofxsCoords.h" // Coords::fround
 
 
 #ifdef __APPLE__
@@ -57,31 +57,13 @@ isNearby(const OfxPointD & p,
     return std::fabs(p.x - x) <= tolerance * pscale.x &&  std::fabs(p.y - y) <= tolerance * pscale.y;
 }
 
-// round to the closest int, 1/10 int, etc
-// this make parameter editing easier
-// pscale is args.pixelScale.x / args.renderScale.x;
-// pscale10 is the power of 10 below pscale
-static double
-fround(double val,
-       double pscale)
-{
-    if ( (pscale < FLT_MIN) || (pscale > DBL_MAX) ) {
-        // a zero, negative, denormal or infinite pixel scale (buggy host) would give log10(<= 0),
-        // or inf*0
-        return val;
-    }
-    double pscale10 = std::pow( 10., std::floor( std::log10(pscale) ) );
-
-    return pscale10 * std::floor(val / pscale10 + 0.5);
-}
-
 // round a size like fround, but keep the 1-unit minimum that penMotion enforces
 // (when zoomed out, fround(1, 10) would give 0)
 static double
 froundSize(double val,
            double pscale)
 {
-    double r = fround(val, pscale);
+    double r = Coords::fround(val, pscale);
 
     return (r < 1.) ? 1. : r;
 }
@@ -959,14 +941,14 @@ roundMovingSide(double* origin,
         *extent = w;
     } else if (side < 0) {
         const double end = *origin + *extent; // fixed
-        double o = fround(*origin, pscale);
+        double o = Coords::fround(*origin, pscale);
         if (end - o < 1.) {
             o = end - 1.;
         }
         *origin = o;
         *extent = end - o;
     } else {
-        const double e = fround(*origin + *extent, pscale) - *origin; // origin is fixed
+        const double e = Coords::fround(*origin + *extent, pscale) - *origin; // origin is fixed
         *extent = (e < 1.) ? 1. : e;
     }
 }
@@ -1007,8 +989,8 @@ RectangleInteract::setValue(OfxPointD btmLeft,
         btmLeft.y += d.y - (sina * d.x + cosa * d.y);
     } else if (_mouseState == eMouseStateDraggingCenter) {
         // round newx/y to the closest int, 1/10 int, etc: this makes parameter editing easier
-        btmLeft.x = fround(btmLeft.x, pscale.x);
-        btmLeft.y = fround(btmLeft.y, pscale.y);
+        btmLeft.x = Coords::fround(btmLeft.x, pscale.x);
+        btmLeft.y = Coords::fround(btmLeft.y, pscale.y);
     } else {
         // round the side that moves, so that the opposite side stays exactly where it was
         roundMovingSide(&btmLeft.x, &size.x, sideX, centered, pscale.x);

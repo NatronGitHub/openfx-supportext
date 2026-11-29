@@ -403,6 +403,23 @@ clipFormatCanonical(const OFX::Clip* clip,
 
     return format;
 }
+
+/// val rounded to a multiple of the power of 10 at or below pscale (1, 1/10, 10...), so that an
+/// overlay drag gives round param values. pscale is the pen's args.pixelScale in x or y
+/// (kOfxInteractPropPixelScale: the size of a screen pixel in canonical coordinates).
+/// A zero, negative, denormal or infinite pscale (buggy host) returns val unchanged.
+inline double
+fround(double val,
+       double pscale)
+{
+    if ( (pscale < FLT_MIN) || (pscale > DBL_MAX) ) {
+        // these would give log10(<= 0), or inf*0
+        return val;
+    }
+    const double pscale10 = std::pow( 10., std::floor( std::log10(pscale) ) );
+
+    return pscale10 * std::floor(val / pscale10 + 0.5);
+}
 } // Coords
 } // OFX
 
