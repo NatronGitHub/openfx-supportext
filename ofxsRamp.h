@@ -319,37 +319,12 @@ ofxsRampFunc(const OfxPointD& p0,
              RampTypeEnum type,
              const OfxPointD& p)
 {
+    if (type == eRampTypeNone) {
+        return 1.;
+    }
     double t = (p.x - p0.x) * nx + (p.y - p0.y) * ny;
 
-    switch (type) {
-    case eRampTypeLinear:
-
-        return ofxsRampFunc<eRampTypeLinear>(t);
-        break;
-    case eRampTypePLinear:
-
-        return ofxsRampFunc<eRampTypePLinear>(t);
-        break;
-    case eRampTypeEaseIn:
-
-        return ofxsRampFunc<eRampTypeEaseIn>(t);
-        break;
-    case eRampTypeEaseOut:
-
-        return ofxsRampFunc<eRampTypeEaseOut>(t);
-        break;
-    case eRampTypeSmooth:
-
-        return ofxsRampFunc<eRampTypeSmooth>(t);
-        break;
-    case eRampTypeNone:
-        t = 1.;
-        break;
-    default:
-        break;
-    }
-
-    return t;
+    return ofxsCurve(ofxsRampCurve(type), t);
 }
 
 /// The ramp parameters: Type, Point 0, Color 0, Point 1, Color 1, then the overlay parameters
