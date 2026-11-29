@@ -51,7 +51,8 @@ namespace OFX {
 #define kParamFilterPrefilterHint "When the transform scales the image down, widen the filter by the inverse of the scale " \
     "(in each direction of the source image, up to 1/16), so that it also blurs the details that are too small for the output " \
     "and would alias. When unchecked, the image is supersampled with the bilinear filter instead. Impulse and Box are not " \
-    "affected. Slower when the scale is small, and with motion blur, whose cost is multiplied by the number of samples."
+    "affected. Slower when the scale is small, and with motion blur, whose cost is multiplied by the number of samples. " \
+    "Off in draft renders."
 
 enum FilterEnum
 {
@@ -1649,6 +1650,15 @@ ofxsFilterExpandRect(double ex,
 // transform does not scale down (both widths are 1), this is ofxsFilterInterpolate2D().
 // Impulse and Box are not kernel filters: they use ofxsFilterInterpolate2DSuper().
 // With clamp, the result is clamped to the range of the source pixels under the kernel.
+// Cost: (2 R wx) (2 R wy) taps per output pixel, R the filter radius (ofxsFilterRadius: 1 for Bilinear and
+// Cubic, 2 for the bicubic filters, Lanczos4 and Sinc4, 3 for Lanczos6): about a pass of that filter over
+// the source at full resolution. That is cheap for Cubic and heavy for Lanczos6 at a big downscale: for
+// example, a single-threaded 1920x1080 float RGBA output at scale 1/10 took about 0.4 s with Cubic, 4 s
+// with Lanczos6 and 1.3 s supersampled (Apple M5 Pro, 2026).
+// Without downscaling it costs nothing more: this is ofxsFilterInterpolate2D(), and Transform3x3 widens
+// the source RoI only by the widening (getPrefilterRoIExpansion). Transform3x3 turns it off for draft
+// renders, but not in the RoI: kOfxImageEffectPropRenderQualityDraft is only set on "render calls, host"
+// (ofxImageEffect.h), so getRegionsOfInterest can't know whether the render is a draft.
 // note that the center of pixel (0,0) has pixel coordinates (0.5,0.5)
 template <class PIX, int nComponents, FilterEnum filter, bool clamp>
 void
