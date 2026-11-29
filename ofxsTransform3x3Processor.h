@@ -57,6 +57,7 @@ protected:
     double _mix;
     bool _maskInvert;
     bool _prefilter; // prefilter when scaling down, instead of supersampling
+    bool _prefilterFast; // approximate the prefilter of the transforms that are not scale-only
 
 public:
 
@@ -73,6 +74,7 @@ public:
         , _mix(1.0)
         , _maskInvert(false)
         , _prefilter(false)
+        , _prefilterFast(false)
     {
     }
 
@@ -102,6 +104,12 @@ public:
     void setPrefilter(bool v)
     {
         _prefilter = v;
+    }
+
+    // With the prefilter, approximate it for the transforms that are not scale-only (OfxsFilterPrefilterGrid)
+    void setPrefilterFast(bool v)
+    {
+        _prefilterFast = v;
     }
 
     void setValues(const OFX::Matrix3x3* invtransform, //!< non-generic - must be in PIXEL coords
@@ -203,6 +211,18 @@ private:
         }
     }
 
+    // Fast Prefiltering of the other transforms (OfxsFilterPrefilterGrid)
+    void multiThreadProcessImagesPrefilterGrid(const OfxRectI &procWindow)
+    {
+        OfxsFilterPrefilterGrid<PIX, nComponents, filter, clamp> grid(_invtransform[0], _srcImg, _blackOutside);
+        grid.renderTiles(procWindow,
+                         [this](int x, int y, const float* tmpPix) {
+                             PIX *dstPix = (PIX *) _dstImg->getPixelAddress(x, y);
+                             ofxsMaskMix<PIX, nComponents, maxValue, masked>(tmpPix, x, y, _srcImg, _domask, _maskImg, (float)_mix, _maskInvert, dstPix);
+                         },
+                         [this]() { return _effect.abort(); });
+    }
+
     void multiThreadProcessImagesNoBlur(const OfxRectI &procWindow, const OfxPointD& rs)
     {
         unused(rs);
@@ -214,6 +234,9 @@ private:
             if ( _prefilter && _srcImg && _srcImg->getPixelData() ) {
                 if ( ofxsFilterIsAxisAligned(H) ) {
                     return multiThreadProcessImagesPrefilterSeparable(procWindow);
+                }
+                if ( _prefilterFast && (ofxsFilterPrefilterGridMinArea(filter) < HUGE_VAL) ) {
+                    return multiThreadProcessImagesPrefilterGrid(procWindow);
                 }
             }
         }

@@ -170,10 +170,10 @@ protected:
     RenderInverseTransforms getRenderInverseTransforms(double time, int view, const OfxPointD& renderScale, bool fielded,
                                                        double srcpixelAspectRatio, double dstpixelAspectRatio) const;
 
-    // how much the prefilter widens the source RoI of the output region roi, in canonical coordinates
-    // (see the .cpp)
+    // how much the prefilter widens the source RoI of the output region roi, in canonical coordinates, with
+    // Fast Prefiltering from the area scale-down gridMinArea (HUGE_VAL without it, see the .cpp)
     OfxPointD getPrefilterRoIExpansion(double time, int view, const OfxPointD& renderScale, const OfxRectD& roi,
-                                       int prefilterRadius) const;
+                                       int prefilterRadius, double gridMinArea) const;
 
     // The exact RoD margins, off by default (the RoD of the released plug-in versions). Call it only
     // from the subclass's constructor, according to its plug-in version, since it changes the rendered
@@ -242,6 +242,7 @@ protected:
     OFX::BooleanParam* _clamp;
     OFX::BooleanParam* _blackOutside;
     OFX::BooleanParam* _prefilter; // may be NULL (kParamFilterPrefilter, optional)
+    OFX::BooleanParam* _prefilterFast; // may be NULL (kParamFilterPrefilterFast, optional)
     OFX::DoubleParam* _motionblur;
     OFX::DoubleParam* _dirBlurAmount; // DirBlur only
     OFX::BooleanParam* _dirBlurCentered; // DirBlur only
