@@ -34,28 +34,6 @@
 #include "ofxsMacros.h" // OFXS_PI
 
 namespace OFX {
-// 2^n for 0 <= n < max_exponent, at compile time (std::ldexp is constexpr only from C++23), by
-// squaring; exact, since every factor is a power of 2 in that range (b is squared only while a
-// higher bit of n remains, so it never overflows)
-constexpr double
-ofxsPow2(int n)
-{
-    double r = 1.;
-    double b = 2.;
-    for (; n > 0; n >>= 1) {
-        if (n & 1) {
-            r *= b;
-        }
-        if (n > 1) {
-            b *= b;
-        }
-    }
-
-    return r;
-}
-static_assert(ofxsPow2(0) == 1. && ofxsPow2(1) == 2. && ofxsPow2(10) == 1024. && ofxsPow2(53) == 9007199254740992.,
-              "ofxsPow2 must give exact powers of 2");
-
 // pi (OFXS_PI), as a function for the existing callers
 constexpr double
 ofxsPi()
@@ -383,7 +361,9 @@ struct Matrix3x3
     /// leaves room for rounding.
     bool inverse(Matrix3x3* invOut) const
     {
-        constexpr double kMaxEntry = ofxsPow2( (std::numeric_limits<double>::max_exponent - 4) / 3 );
+        // 2^((max_exponent - 4) / 3) = 2^((1024 - 4) / 3) = 2^340
+        static_assert(std::numeric_limits<double>::max_exponent == 1024, "kMaxEntry assumes IEEE double");
+        constexpr double kMaxEntry = 0x1p340;
         double inv[9], det;
         int i;
 
@@ -425,23 +405,12 @@ struct Matrix3x3
 
         det = 1.0 / det;
 
+        // invOut may be this: m is not read any more
         for (i = 0; i < 9; ++i) {
-            inv[i] *= det;
-        }
-        for (i = 0; i < 9; ++i) {
-            invOut->m[i] = inv[i];
+            invOut->m[i] = inv[i] * det;
         }
 
         return true;
-
-        /* old version
-        double det = determinant();
-        if (det == 0) {
-            return false;
-        }
-        *invOut = scaledAdjoint( 1. / det );
-        return true;
-         */
     }
 
     void setIdentity()
@@ -725,7 +694,9 @@ struct Matrix4x4
     /// double range, which leaves room for rounding.
     bool inverse(Matrix4x4* invOut) const
     {
-        constexpr double kMaxEntry = ofxsPow2( (std::numeric_limits<double>::max_exponent - 6) / 4 );
+        // 2^((max_exponent - 6) / 4) = 2^((1024 - 6) / 4) = 2^254 (rounded down)
+        static_assert(std::numeric_limits<double>::max_exponent == 1024, "kMaxEntry assumes IEEE double");
+        constexpr double kMaxEntry = 0x1p254;
         double inv[16], det;
         int i;
 
@@ -867,11 +838,9 @@ struct Matrix4x4
 
         det = 1.0 / det;
 
+        // invOut may be this: m is not read any more
         for (i = 0; i < 16; ++i) {
-            inv[i] *= det;
-        }
-        for (i = 0; i < 16; ++i) {
-            invOut->m[i] = inv[i];
+            invOut->m[i] = inv[i] * det;
         }
 
         return true;
