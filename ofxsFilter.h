@@ -51,7 +51,8 @@ namespace OFX {
 #define kParamFilterPrefilterHint "When the transform scales the image down, widen the filter by the inverse of the scale " \
     "(in each direction of the source image, up to 1/16), so that it also blurs the details that are too small for the output " \
     "and would alias. When unchecked, the image is supersampled with the bilinear filter instead. Impulse and Box are not " \
-    "affected. Slower when the scale is small, and with motion blur, whose cost is multiplied by the number of samples."
+    "affected. Slower when the scale is small, and with motion blur, whose cost is multiplied by the number of samples. " \
+    "Off in draft renders."
 
 enum FilterEnum
 {
@@ -1558,12 +1559,23 @@ ofxsFilterInterpolate2DSuper(double fx,
 constexpr double kOfxsFilterPrefilterMaxWidth = 16.;
 
 // An upper bound of the widths of ofxsFilterInterpolate2DPrefilter() for the inverse transform H (in
-// pixel coordinates, from the output to the source) over the whole output: exact for an affine H (the
-// derivative is constant), kOfxsFilterPrefilterMaxWidth for a projective one, in [1, the cap].
+// pixel coordinates, from the output to the source) at the output points in dstRect (in the output pixel
+// coordinates of H), in [1, kOfxsFilterPrefilterMaxWidth]. Exact for an affine H (its derivative is
+// constant). For a projective one, with (X, Y, z) = H (x, y, 1), the width in x is (|N| / z) / z,
+// where N = (H(0,0) z - X H(2,0), H(0,1) z - X H(2,1)) is affine in (x, y) (the x y terms cancel). If
+// z > 0 at the corners of dstRect, it is over dstRect (z is affine), and both factors are largest at a
+// corner: 1 / z at the smallest z, and |N| / z because it is quasi-convex (|N| <= t z is convex for
+// any t). Their product, max |N| / z over the corners divided by min z, is thus a bound, at most
+// max z / min z times the largest width (|N| / z^2 itself may peak inside); the same in y with row 1
+// of H. That factor grows without bound as dstRect nears the horizon (min z -> 0), where the bound
+// reaches the cap; where z <= 0 at a corner (the horizon is in dstRect, or H is degenerate), the cap.
 inline OfxPointD
-ofxsFilterPrefilterWidthsBound(const OFX::Matrix3x3& H)
+ofxsFilterPrefilterWidthsBound(const OFX::Matrix3x3& H,
+                               const OfxRectD& dstRect)
 {
-    OfxPointD w = { kOfxsFilterPrefilterMaxWidth, kOfxsFilterPrefilterMaxWidth };
+    const double cap = kOfxsFilterPrefilterMaxWidth;
+    double wx = cap;
+    double wy = cap;
 
     if ( (H(2,0) == 0.) && (H(2,1) == 0.) && (H(2,2) != 0.) ) {
         // the same derivatives as the render, (H(0,0) z - x H(2,0)) / z^2 etc. with z = H(2,2)
@@ -1571,12 +1583,41 @@ ofxsFilterPrefilterWidthsBound(const OFX::Matrix3x3& H)
         const double Jxy = H(0,1) / H(2,2);
         const double Jyx = H(1,0) / H(2,2);
         const double Jyy = H(1,1) / H(2,2);
-        const double wx = std::sqrt(Jxx * Jxx + Jxy * Jxy);
-        const double wy = std::sqrt(Jyx * Jyx + Jyy * Jyy);
-        // NaN: the cap
-        w.x = (wx <= kOfxsFilterPrefilterMaxWidth) ? (std::max)(wx, 1.) : kOfxsFilterPrefilterMaxWidth;
-        w.y = (wy <= kOfxsFilterPrefilterMaxWidth) ? (std::max)(wy, 1.) : kOfxsFilterPrefilterMaxWidth;
+        wx = std::sqrt(Jxx * Jxx + Jxy * Jxy);
+        wy = std::sqrt(Jyx * Jyx + Jyy * Jyy);
+    } else {
+        double nx = 0.; // max |N| / z in x, then in y
+        double ny = 0.;
+        double zmin = HUGE_VAL;
+        bool positive = true;
+        for (int c = 0; c < 4 && positive; ++c) {
+            const double x = (c & 1) ? dstRect.x2 : dstRect.x1;
+            const double y = (c & 2) ? dstRect.y2 : dstRect.y1;
+            const double X = H(0,0) * x + H(0,1) * y + H(0,2);
+            const double Y = H(1,0) * x + H(1,1) * y + H(1,2);
+            const double z = H(2,0) * x + H(2,1) * y + H(2,2);
+            const double Nxx = H(0,0) * z - X * H(2,0);
+            const double Nxy = H(0,1) * z - X * H(2,1);
+            const double Nyx = H(1,0) * z - Y * H(2,0);
+            const double Nyy = H(1,1) * z - Y * H(2,1);
+            const double ncx = std::sqrt(Nxx * Nxx + Nxy * Nxy) / z;
+            const double ncy = std::sqrt(Nyx * Nyx + Nyy * Nyy) / z;
+            // false for a NaN or an infinite value (e.g. an infinite dstRect): the cap
+            positive = (z > 0.) && (z < HUGE_VAL) && (ncx < HUGE_VAL) && (ncy < HUGE_VAL);
+            nx = (std::max)(nx, ncx);
+            ny = (std::max)(ny, ncy);
+            zmin = (std::min)(zmin, z);
+        }
+        if (positive) {
+            wx = nx / zmin;
+            wy = ny / zmin;
+        }
     }
+    // NaN or infinite: the cap
+    const OfxPointD w = {
+        (wx <= cap) ? (std::max)(wx, 1.) : cap,
+        (wy <= cap) ? (std::max)(wy, 1.) : cap
+    };
 
     return w;
 }
@@ -1609,6 +1650,15 @@ ofxsFilterExpandRect(double ex,
 // transform does not scale down (both widths are 1), this is ofxsFilterInterpolate2D().
 // Impulse and Box are not kernel filters: they use ofxsFilterInterpolate2DSuper().
 // With clamp, the result is clamped to the range of the source pixels under the kernel.
+// Cost: (2 R wx) (2 R wy) taps per output pixel, R the filter radius (ofxsFilterRadius: 1 for Bilinear and
+// Cubic, 2 for the bicubic filters, Lanczos4 and Sinc4, 3 for Lanczos6): about a pass of that filter over
+// the source at full resolution. That is cheap for Cubic and heavy for Lanczos6 at a big downscale: for
+// example, a single-threaded 1920x1080 float RGBA output at scale 1/10 took about 0.4 s with Cubic, 4 s
+// with Lanczos6 and 1.3 s supersampled (Apple M5 Pro, 2026).
+// Without downscaling it costs nothing more: this is ofxsFilterInterpolate2D(), and Transform3x3 widens
+// the source RoI only by the widening (getPrefilterRoIExpansion). Transform3x3 turns it off for draft
+// renders, but not in the RoI: kOfxImageEffectPropRenderQualityDraft is only set on "render calls, host"
+// (ofxImageEffect.h), so getRegionsOfInterest can't know whether the render is a draft.
 // note that the center of pixel (0,0) has pixel coordinates (0.5,0.5)
 template <class PIX, int nComponents, FilterEnum filter, bool clamp>
 void
@@ -1666,46 +1716,119 @@ ofxsFilterInterpolate2DPrefilter(double fx,
         return;
     }
 
+    // The taps, clamped to the bounds of the source image without Black Outside. With it, only the pixels
+    // beyond the source RoD are black: a tap between the bounds and the RoD was not fetched (a transform
+    // the host attached to the source may need a larger footprint than the RoI) and is clamped to the
+    // bounds too; there is none when the RoI covers the footprint. Both rectangles are taken in the
+    // image's own pixel coordinates (the rows of a field image). Every image has a RoD (Support throws
+    // without kOfxImagePropRegionOfDefinition); an empty one (zeros) gives black outside the bounds.
     const OfxRectI& bounds = srcImg->getBounds();
+    const OfxRectI& rod = srcImg->getRegionOfDefinition();
+    int xs[kMaxTaps];
+    int ys[kMaxTaps];
+    for (int i = 0; i < nx; ++i) {
+        const int x = ix1 + i;
+        xs[i] = ( !blackOutside || (rod.x1 <= x && x < rod.x2) ) ? (std::max)( bounds.x1, (std::min)(x, bounds.x2 - 1) ) : x;
+    }
+    for (int j = 0; j < ny; ++j) {
+        const int y = iy1 + j;
+        ys[j] = ( !blackOutside || (rod.y1 <= y && y < rod.y2) ) ? (std::max)( bounds.y1, (std::min)(y, bounds.y2 - 1) ) : y;
+    }
+    // the normalised weights: the output is sum_j ky[j] * (sum_i kx[i] * p(i, j)), row by row
+    for (int i = 0; i < nx; ++i) {
+        kx[i] /= sumx;
+    }
+    for (int j = 0; j < ny; ++j) {
+        ky[j] /= sumy;
+    }
+    // the taps outside the bounds are black (a zero sample): their offset in a row is -1, and their
+    // row has no pointer
+    const char* data = (const char*)srcImg->getPixelData();
+    const std::ptrdiff_t rowBytes = srcImg->getRowBytes();
+    const PIX* rows[kMaxTaps];
+    int offsets[kMaxTaps];
+    bool black = false;
+    for (int j = 0; j < ny; ++j) {
+        const bool in = (bounds.y1 <= ys[j]) && (ys[j] < bounds.y2);
+        rows[j] = in ? (const PIX*)( data + (ys[j] - bounds.y1) * rowBytes ) : NULL;
+        black |= !in;
+    }
+    for (int i = 0; i < nx; ++i) {
+        const bool in = (bounds.x1 <= xs[i]) && (xs[i] < bounds.x2);
+        offsets[i] = in ? (xs[i] - bounds.x1) * nComponents : -1;
+        black |= !in;
+    }
     double acc[nComponents];
     double vmin[nComponents];
     double vmax[nComponents];
     for (int c = 0; c < nComponents; ++c) {
         acc[c] = 0.;
-        vmin[c] = HUGE_VAL;
-        vmax[c] = -HUGE_VAL;
+        vmin[c] = black ? 0. : HUGE_VAL; // a black tap is a zero sample of the clamp range
+        vmax[c] = black ? 0. : -HUGE_VAL;
     }
     bool any = false;
-    for (int j = 0; j < ny; ++j) {
-        int y = iy1 + j;
-        if (!blackOutside) {
-            y = (std::max)( bounds.y1, (std::min)(y, bounds.y2 - 1) );
-        }
-        const double wj = ky[j] / sumy;
-        for (int i = 0; i < nx; ++i) {
-            int x = ix1 + i;
-            if (!blackOutside) {
-                x = (std::max)( bounds.x1, (std::min)(x, bounds.x2 - 1) );
+    if ( (bounds.x1 <= ix1) && (ix1 + nx <= bounds.x2) && (bounds.y1 <= iy1) && (iy1 + ny <= bounds.y2) ) {
+        // the whole footprint is inside the bounds (the usual case), so no tap is clamped: consecutive
+        // pixels in each row
+        any = true;
+        for (int j = 0; j < ny; ++j) {
+            const PIX* p = rows[j] + offsets[0];
+            // two partial sums (even and odd taps), to break the dependency chain of the additions
+            double r0[nComponents];
+            double r1[nComponents];
+            for (int c = 0; c < nComponents; ++c) {
+                r0[c] = 0.;
+                r1[c] = 0.;
             }
-            const PIX* p = (const PIX*)srcImg->getPixelAddress(x, y);
-            if (!p) {
-                // black outside: a zero sample
-                if (clamp) {
-                    for (int c = 0; c < nComponents; ++c) {
-                        vmin[c] = (std::min)(vmin[c], 0.);
-                        vmax[c] = (std::max)(vmax[c], 0.);
-                    }
+            int i = 0;
+            for (; i + 1 < nx; i += 2) {
+                for (int c = 0; c < nComponents; ++c) {
+                    r0[c] += kx[i] * p[i * nComponents + c];
+                    r1[c] += kx[i + 1] * p[(i + 1) * nComponents + c];
                 }
+            }
+            if (i < nx) {
+                for (int c = 0; c < nComponents; ++c) {
+                    r0[c] += kx[i] * p[i * nComponents + c];
+                }
+            }
+            for (int c = 0; c < nComponents; ++c) {
+                acc[c] += ky[j] * (r0[c] + r1[c]);
+            }
+            if (clamp) {
+                for (int i = 0; i < nx * nComponents; ++i) {
+                    const int c = i % nComponents;
+                    vmin[c] = (std::min)(vmin[c], (double)p[i]);
+                    vmax[c] = (std::max)(vmax[c], (double)p[i]);
+                }
+            }
+        }
+    } else {
+        for (int j = 0; j < ny; ++j) {
+            const PIX* row = rows[j];
+            if (!row) {
                 continue;
             }
-            any = true;
-            const double w = wj * kx[i] / sumx;
+            double r[nComponents];
             for (int c = 0; c < nComponents; ++c) {
-                acc[c] += w * p[c];
-                if (clamp) {
-                    vmin[c] = (std::min)(vmin[c], (double)p[c]);
-                    vmax[c] = (std::max)(vmax[c], (double)p[c]);
+                r[c] = 0.;
+            }
+            for (int i = 0; i < nx; ++i) {
+                if (offsets[i] < 0) {
+                    continue;
                 }
+                any = true;
+                const PIX* p = row + offsets[i];
+                for (int c = 0; c < nComponents; ++c) {
+                    r[c] += kx[i] * p[c];
+                    if (clamp) {
+                        vmin[c] = (std::min)(vmin[c], (double)p[c]);
+                        vmax[c] = (std::max)(vmax[c], (double)p[c]);
+                    }
+                }
+            }
+            for (int c = 0; c < nComponents; ++c) {
+                acc[c] += ky[j] * r[c];
             }
         }
     }
