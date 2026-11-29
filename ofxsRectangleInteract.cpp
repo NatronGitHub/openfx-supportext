@@ -869,13 +869,10 @@ RectangleInteract::loseFocus(const FocusArgs & /*args*/)
     // reset the modifiers state
     _modifierStateCtrl = 0;
     _modifierStateShift = 0;
-    _interactiveDrag = false;
     // a drag is abandoned if the focus is lost (the host may never send the
-    // pen up), as in TransformInteractHelper and TrackerRegionInteract
-    _mouseState = eMouseStateIdle;
-    _drawState = eDrawStateInactive;
-    // the host restores its own cursor
-    _cursor.release(this);
+    // pen up), as in TransformInteractHelper and TrackerRegionInteract; the
+    // host restores its own cursor
+    abandonDrag();
 }
 
 OfxPointD

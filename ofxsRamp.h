@@ -227,6 +227,15 @@ private:
     /// Set the param of the dragged point (state) to the rounded drag position, unless it already
     /// has it.
     void setDragValue(InteractState state, const OfxPointD& pscale);
+
+    /// Abandon a drag in progress without setting the params, and release the cursor (as
+    /// RectangleInteract::abandonDrag()): the overlay hidden, or the focus lost.
+    void abandonDrag()
+    {
+        _state = eInteractStateIdle;
+        _interactiveDrag = false;
+        _cursor.release(_interact);
+    }
 };
 
 typedef OverlayInteractFromHelper<RampInteractHelper> RampInteract;

@@ -1695,12 +1695,9 @@ bool
 TransformInteractHelper::penUp(const PenArgs &args)
 {
     if ( !_interactOpen->getValueAtTime(args.time) ) {
-        // the overlay was hidden during the drag (if any): abandon it without setting the params,
-        // as RectangleInteract::abandonDrag(), so that the next hover does not drag a handle
-        _mouseState = eReleased;
-        _drawState = eInActive;
-        _interactiveDrag = false;
-        _cursor.release(_interact);
+        // the overlay was hidden during the drag (if any): abandon it, so that the next hover
+        // does not drag a handle
+        abandonDrag();
 
         return false;
     }
@@ -1866,10 +1863,7 @@ TransformInteractHelper::loseFocus(const FocusArgs & /*args*/)
         _modifierStateCtrl = 0;
     }
     _modifierStateShift = 0;
-    _interactiveDrag = false;
-    _mouseState = eReleased;
-    _drawState = eInActive;
     // the host restores its own cursor
-    _cursor.release(_interact);
+    abandonDrag();
 }
 } // namespace OFX

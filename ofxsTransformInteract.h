@@ -269,6 +269,16 @@ protected:
 private:
     void getTransformParams(double time, TransformParams& tp);
 
+    /// Abandon a drag in progress without setting the params, and clear the hover state and the
+    /// cursor (as RectangleInteract::abandonDrag()): the overlay hidden, or the focus lost.
+    void abandonDrag()
+    {
+        _mouseState = eReleased;
+        _drawState = eInActive;
+        _interactiveDrag = false;
+        _cursor.release(_interact);
+    }
+
     /// Set the six params of a drag, in one EditBlock: penMotion with Interactive Update,
     /// penUp without.
     void setTransformParams(const TransformParams& tp);

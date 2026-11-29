@@ -408,11 +408,9 @@ RampInteractHelper::penUp(const PenArgs &args)
 
     if ( !_interactOpen->getValueAtTime(time) ||
          ( (RampTypeEnum)_type->getValueAtTime(time) == eRampTypeNone ) ) {
-        // the overlay was hidden during the drag (if any): abandon it without setting the params,
-        // as RectangleInteract::abandonDrag(), so that the next hover does not drag a point
-        _state = eInteractStateIdle;
-        _interactiveDrag = false;
-        _cursor.release(_interact);
+        // the overlay was hidden, or the type set to None, during the drag (if any): abandon it,
+        // so that the next hover does not drag a point
+        abandonDrag();
 
         return false;
     }
@@ -463,10 +461,8 @@ RampInteractHelper::setDragValue(InteractState state,
 void
 RampInteractHelper::loseFocus(const FocusArgs & /*args*/)
 {
-    _interactiveDrag = false;
-    _state = eInteractStateIdle;
     // the host restores its own cursor
-    _cursor.release(_interact);
+    abandonDrag();
 }
 
 void
