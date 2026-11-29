@@ -197,6 +197,12 @@
 #error "SupportExt needs the NatronGitHub openfx Support library from a61684fe (2026-11-19) on"
 #endif
 
+// Sampling of the drawn animation curves of points (ofxsPositionInteract.h's
+// getPointTrajectory, the TransformInteract translate curve): at most this many points
+// in total, and at least this many steps between two keys.
+#define kDrawPointTrajectoryMaxPoints 1000
+#define kDrawPointTrajectoryMinStepsPerKey 8
+
 namespace OFX {
 /// How an interact draws, decided by the descriptor that created it.
 enum OverlayDrawModeEnum
