@@ -80,7 +80,8 @@ jobs:
         # another directory, modules linked without undefined symbols), one test per
         # module that builds it; the configure checks the recorded components; and the
         # test programs that run SupportExt code on a fake host (overlay pen logic, Prefilter
-        # RoI), each built by a test, then run
+        # RoI), each built by a test, then run; and openfx's plugin-unload-test on the modules
+        # that are plug-ins (no thread-local storage, unloaded by dlclose; not on Windows)
         run: |
           set -eo pipefail
           # Linux: CMake 3.31 from PyPI for regression_oldpolicy (CMake 4 rejects its 3.1

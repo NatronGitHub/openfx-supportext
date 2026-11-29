@@ -21,7 +21,39 @@ function(sx_test_module NAME)
   target_include_directories(${NAME} PRIVATE "${OPENFX_DIR}/Support/Plugins/include")
   target_link_options(${NAME} PRIVATE ${SX_NO_UNDEFINED})
   add_test(NAME ${NAME} COMMAND "${CMAKE_COMMAND}" --build "${CMAKE_BINARY_DIR}" --target ${NAME})
-  set_tests_properties(${NAME} PROPERTIES RESOURCE_LOCK sx_build_tree)
+  # (a fixture: sx_test_unload's test of the module runs after it)
+  set_tests_properties(${NAME} PROPERTIES RESOURCE_LOCK sx_build_tree FIXTURES_SETUP ${NAME})
+endfunction()
+
+# sx_test_unload(<module>...): the test <module>_unload of each sx_test_module() module, run after
+# the test that builds it: openfx's plugin-unload-test (Support/CMakeLists.txt, openfx 6f5e9747,
+# openfx#411) loads the module twice and checks that dlclose() unloads it, and that it has no
+# thread-local storage, which macOS never unloads (#284). The modules must be plug-ins (export
+# OfxGetPlugin, from the Support library's ofxsImageEffect.cpp). An older openfx, or Windows, has
+# no plugin-unload-test: the tests are then not defined.
+function(sx_test_unload)
+  if(NOT TARGET plugin-unload-test)
+    message(STATUS "the functional_*_unload tests are not defined: this openfx has no plugin-unload-test (before 6f5e9747, or Windows)")
+    return()
+  endif()
+  set(_exports "${CMAKE_BINARY_DIR}/sx_test_unload.exports")
+  file(WRITE "${_exports}.new" "OFX_1.0 {\n  global:\n    OfxGetPlugin;\n    OfxGetNumberOfPlugins;\n  local:\n    *;\n};\n")
+  configure_file("${_exports}.new" "${_exports}" COPYONLY) # (rewritten only if it changed: no relink)
+  foreach(_m ${ARGN})
+    # exported as the plug-ins are (openfx's add_ofx_plugin, cmake/OpenFX.cmake): hidden
+    # visibility, and on Linux and FreeBSD a version script that exports only the OFX entry
+    # points, also over the Support library's objects, so that GCC's STB_GNU_UNIQUE symbols (the
+    # static locals of inline functions) don't keep the module loaded
+    set_target_properties(${_m} PROPERTIES CXX_VISIBILITY_PRESET hidden VISIBILITY_INLINES_HIDDEN ON)
+    if(CMAKE_SYSTEM_NAME MATCHES "Linux|FreeBSD")
+      target_link_options(${_m} PRIVATE "LINKER:--version-script=${_exports}")
+      set_property(TARGET ${_m} APPEND PROPERTY LINK_DEPENDS "${_exports}")
+    endif()
+    add_dependencies(${_m} plugin-unload-test)
+    add_test(NAME ${_m}_unload COMMAND plugin-unload-test $<TARGET_FILE:${_m}> $<TARGET_FILE:${_m}>)
+    # a binary whose unload can't be checked fails too
+    set_tests_properties(${_m}_unload PROPERTIES FAIL_REGULAR_EXPRESSION "unload not checked:" FIXTURES_REQUIRED ${_m})
+  endforeach()
 endfunction()
 
 # sx_test_program(<name> <sources>...): a program that runs SupportExt code on the fake host of

@@ -112,3 +112,13 @@ supportext_add_sources(functional_overlay_pen COMPONENTS POSITION_INTERACT TRANS
 sx_test_program(functional_prefilter_roi prefilter_roi.cpp)
 target_include_directories(functional_prefilter_roi PRIVATE "${SX_SUPPORTEXT_DIR}")
 target_link_libraries(functional_prefilter_roi PRIVATE openfx::Support)
+
+# 8. Every module that is a plug-in (it exports the OFX entry points of the Support library) is
+#    unloaded by dlclose() and has no thread-local storage, which macOS never unloads: openfx's
+#    plugin-unload-test, through sx_test_unload() (#284). Their components cover every
+#    component, so a SupportExt source that brings back a thread_local (as ofxsOverlayDraw.h had,
+#    #263) fails. openmp, otherdir, uses_static and sibling_a are not plug-ins (OPENMP or TEXT
+#    alone, no OFX::ImageEffect code: no entry points), and are left out.
+sx_test_unload(functional_parent functional_position_interact_brings_text functional_transform_interact_only
+               functional_all_with_opengl functional_options_inside_components
+               functional_option_before_components_two_calls functional_sibling_b)
