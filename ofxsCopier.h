@@ -518,7 +518,8 @@ public:
         : OFX::PixelProcessorFilterBase(instance)
     {
         assert(srcMaxValue);
-        assert( (srcNComponents == 3 || srcNComponents == 4) && (dstNComponents == 3 || dstNComponents == 4) );
+        // Alpha (1 component) is also supported: its alpha is copied (ofxsPremult)
+        assert( (srcNComponents == 1 || srcNComponents == 3 || srcNComponents == 4) && (dstNComponents == 1 || dstNComponents == 3 || dstNComponents == 4) );
     }
 
     // and do some processing
@@ -626,7 +627,8 @@ public:
     PixelCopierPremultMaskMix(OFX::ImageEffect &instance)
         : OFX::PixelProcessorFilterBase(instance)
     {
-        assert( (srcNComponents == 3 || srcNComponents == 4) && (dstNComponents == 3 || dstNComponents == 4) );
+        // Alpha (1 component) is also supported: its alpha is copied (ofxsPremult)
+        assert( (srcNComponents == 1 || srcNComponents == 3 || srcNComponents == 4) && (dstNComponents == 1 || dstNComponents == 3 || dstNComponents == 4) );
     }
 
     // and do some processing

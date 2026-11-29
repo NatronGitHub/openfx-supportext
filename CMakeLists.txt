@@ -6,8 +6,8 @@
 #   supportext_add_sources(MyPlugin COMPONENTS THREADS TRANSFORM3X3 TRANSFORM_INTERACT)
 #
 # Used as the top-level project, it builds a compile check of every source
-# (requires -DOPENFX_DIR=<openfx checkout>), which the CI's "Compile" steps run; the
-# consumer tests are in tests/cmake.
+# (requires -DOPENFX_DIR=<openfx checkout>; C++17, and warnings as errors with GCC and clang,
+# by default), which the CI's "Compile" steps run; the consumer tests are in tests/cmake.
 cmake_minimum_required(VERSION 3.16)
 if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
   # standalone compile check: the CMake range of openfx's cmake/OpenFX.cmake (openfx#196);
@@ -31,6 +31,18 @@ if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
     set(CMAKE_CXX_STANDARD 17)
   endif()
   set(CMAKE_CXX_STANDARD_REQUIRED ON)
+  # the defaults of the CI's compile check: standard C++, and with GCC and clang, these warnings
+  # as errors (CMake 3.24 or later). -D overrides the extensions and the warnings-as-errors, but
+  # the warning flags are always added. The MSVC CI job gives its own flags.
+  if(NOT DEFINED CMAKE_CXX_EXTENSIONS)
+    set(CMAKE_CXX_EXTENSIONS OFF)
+  endif()
+  if(NOT MSVC)
+    add_compile_options(-Wall -Wextra -Wno-unused-parameter)
+    if(NOT DEFINED CMAKE_COMPILE_WARNING_AS_ERROR)
+      set(CMAKE_COMPILE_WARNING_AS_ERROR ON)
+    endif()
+  endif()
   add_library(SupportExtCheck OBJECT)
   target_include_directories(SupportExtCheck PRIVATE
     "${OPENFX_DIR}/include" "${OPENFX_DIR}/Support/include" "${OPENFX_DIR}/Support/Plugins/include")

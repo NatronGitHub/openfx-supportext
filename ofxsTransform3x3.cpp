@@ -521,18 +521,47 @@ ofxsTransformRegionFromRoD(const OfxRectD &srcRoD,
     ofxsTransformRegionFromPoints(p, rod);
 }
 
+// the blur parameters of getRegionOfDefinition and getRegionsOfInterest (getRenderInverseTransforms
+// has other defaults)
+Transform3x3Plugin::RegionBlurParams
+Transform3x3Plugin::getRegionBlurParams(double time) const
+{
+    RegionBlurParams blur;
+
+    if (_invert) {
+        _invert->getValueAtTime(time, blur.invert);
+    }
+    if (_motionblur) {
+        _motionblur->getValueAtTime(time, blur.motionblur);
+    }
+    blur.directionalBlur = (_paramsType != eTransform3x3ParamsTypeNone);
+    if (_dirBlurAmount) {
+        _dirBlurAmount->getValueAtTime(time, blur.amountTo);
+    }
+    if (_dirBlurCentered) {
+        bool centered;
+        _dirBlurCentered->getValueAtTime(time, centered);
+        if (centered) {
+            blur.amountFrom = -blur.amountTo;
+        }
+    }
+    if (_directionalBlur) {
+        blur.directionalBlur = _directionalBlur->getValueAtTime(time);
+        blur.shutter = _shutter->getValueAtTime(time);
+        blur.shutteroffset = (ShutterOffsetEnum)_shutteroffset->getValueAtTime(time);
+        blur.shuttercustomoffset = _shuttercustomoffset->getValueAtTime(time);
+    }
+
+    return blur;
+}
+
+// getRegionOfDefinition passes blur.invert negated, to get the *DIRECT* transform;
+// getRegionsOfInterest passes it as is, to get the inverse
 void
 Transform3x3Plugin::transformRegion(const OfxRectD &rectFrom,
                                     double time,
                                     int view,
-                                    bool invert,
-                                    double motionblur,
-                                    bool directionalBlur,
-                                    double amountFrom,
-                                    double amountTo,
-                                    double shutter,
-                                    ShutterOffsetEnum shutteroffset,
-                                    double shuttercustomoffset,
+                                    const RegionBlurParams &blur,
                                     bool isIdentity,
                                     OfxRectD *rectTo)
 {
@@ -541,11 +570,14 @@ Transform3x3Plugin::transformRegion(const OfxRectD &rectFrom,
     // - Update the bounding box from these positions.
     // - At the end, expand the bounding box by the maximum L-infinity distance between consecutive positions of each corner.
 
+    const bool directionalBlur = blur.directionalBlur;
+    const double amountFrom = blur.amountFrom;
+    const double amountTo = blur.amountTo;
     OfxRangeD range;
-    bool hasmotionblur = ( (shutter != 0. || directionalBlur) && motionblur != 0. );
+    bool hasmotionblur = ( (blur.shutter != 0. || directionalBlur) && blur.motionblur != 0. );
 
-    if (hasmotionblur && !directionalBlur) {
-        shutterRange(time, shutter, shutteroffset, shuttercustomoffset, &range);
+    if ( blur.shutterBlurred() ) {
+        shutterRange(time, blur.shutter, blur.shutteroffset, blur.shuttercustomoffset, &range);
         // The loop below samples every quarter frame. A shutter longer than this
         // (possible on hosts that don't clamp to the param's range), infinite or NaN
         // gives an infinite region, as when the transform can't be computed.
@@ -585,9 +617,7 @@ Transform3x3Plugin::transformRegion(const OfxRectD &rectFrom,
         // compute transformed positions
         OfxRectD thisRoD;
         Matrix3x3 transform;
-        // getRegionOfDefinition passes !invert, to get the *DIRECT* transform;
-        // getRegionsOfInterest passes invert, to get the inverse
-        bool success = getInverseTransformCanonical(t, view, amountFrom + amount * (amountTo - amountFrom), invert, &transform);
+        bool success = getInverseTransformCanonical(t, view, amountFrom + amount * (amountTo - amountFrom), blur.invert, &transform);
         if (!success) {
             // return infinite region
             rectTo->x1 = kOfxFlagInfiniteMin;
@@ -657,18 +687,7 @@ Transform3x3Plugin::transformRegion(const OfxRectD &rectFrom,
         }
     }
     // expand to take into account errors due to motion blur
-    if (rectTo->x1 > kOfxFlagInfiniteMin) {
-        rectTo->x1 -= expand;
-    }
-    if (rectTo->x2 < kOfxFlagInfiniteMax) {
-        rectTo->x2 += expand;
-    }
-    if (rectTo->y1 > kOfxFlagInfiniteMin) {
-        rectTo->y1 -= expand;
-    }
-    if (rectTo->y2 < kOfxFlagInfiniteMax) {
-        rectTo->y2 += expand;
-    }
+    ofxsFilterExpandRect(expand, expand, rectTo);
 } // transformRegion
 
 // override the rod call
@@ -718,37 +737,8 @@ Transform3x3Plugin::getRegionOfDefinition(const RegionOfDefinitionArguments &arg
         }
     }
 
-    bool invert = false;
-    if (_invert) {
-        _invert->getValueAtTime(time, invert);
-    }
-    invert = !invert; // only for getRegionOfDefinition
-    double motionblur = 1.; // default for GodRays
-    if (_motionblur) {
-        _motionblur->getValueAtTime(time, motionblur);
-    }
-    bool directionalBlur = (_paramsType != eTransform3x3ParamsTypeNone);
-    double amountFrom = 0.;
-    double amountTo = 1.;
-    if (_dirBlurAmount) {
-        _dirBlurAmount->getValueAtTime(time, amountTo);
-    }
-    if (_dirBlurCentered) {
-        bool centered;
-        _dirBlurCentered->getValueAtTime(time, centered);
-        if (centered) {
-            amountFrom = -amountTo;
-        }
-    }
-    double shutter = 0.;
-    ShutterOffsetEnum shutteroffset = eShutterOffsetCentered;
-    double shuttercustomoffset = 0.;
-    if (_directionalBlur) {
-        directionalBlur = _directionalBlur->getValueAtTime(time);
-        shutter = _shutter->getValueAtTime(time);
-        shutteroffset = (ShutterOffsetEnum)_shutteroffset->getValueAtTime(time);
-        shuttercustomoffset = _shuttercustomoffset->getValueAtTime(time);
-    }
+    RegionBlurParams blur = getRegionBlurParams(time);
+    blur.invert = !blur.invert; // only for getRegionOfDefinition
 
     bool identity = isIdentity(args.time);
 
@@ -763,8 +753,7 @@ Transform3x3Plugin::getRegionOfDefinition(const RegionOfDefinitionArguments &arg
     // We want the RoD to be the same as the src RoD when we are identity. With a shutter motion
     // blur, transformRegion returns the blurred RoD even then, which the render fills like any other
     // transform (with directional blur, it returns the source RoD at identity).
-    const bool shutterBlurred = (shutter != 0. && !directionalBlur && motionblur != 0.);
-    const bool expandForBlackOutside = (!identity || shutterBlurred);
+    const bool expandForBlackOutside = ( !identity || blur.shutterBlurred() );
     bool blackOutside = false;
     if (_blackOutside) {
         _blackOutside->getValueAtTime(time, blackOutside);
@@ -797,7 +786,7 @@ Transform3x3Plugin::getRegionOfDefinition(const RegionOfDefinitionArguments &arg
         ofxsFilterExpandRect(support * srcPar / args.renderScale.x, support * 2. / args.renderScale.y, &srcRoDFiltered);
     }
 
-    transformRegion(srcRoDFiltered, time, view, invert, motionblur, directionalBlur, amountFrom, amountTo, shutter, shutteroffset, shuttercustomoffset, identity, &rod);
+    transformRegion(srcRoDFiltered, time, view, blur, identity, &rod);
 
     if (expandForBlackOutside) {
         ofxsFilterExpandRoD(this, _dstClip->getPixelAspectRatio(), args.renderScale, blackOutside, &rod);
@@ -886,37 +875,7 @@ Transform3x3Plugin::getRegionsOfInterest(const RegionsOfInterestArguments &args,
         }
     }
 
-    bool invert = false;
-    if (_invert) {
-        _invert->getValueAtTime(time, invert);
-    }
-    //invert = !invert; // only for getRegionOfDefinition
-    double motionblur = 1; // default for GodRays
-    if (_motionblur) {
-        _motionblur->getValueAtTime(time, motionblur);
-    }
-    bool directionalBlur = (_paramsType != eTransform3x3ParamsTypeNone);
-    double amountFrom = 0.;
-    double amountTo = 1.;
-    if (_dirBlurAmount) {
-        _dirBlurAmount->getValueAtTime(time, amountTo);
-    }
-    if (_dirBlurCentered) {
-        bool centered;
-        _dirBlurCentered->getValueAtTime(time, centered);
-        if (centered) {
-            amountFrom = -amountTo;
-        }
-    }
-    double shutter = 0.;
-    ShutterOffsetEnum shutteroffset = eShutterOffsetCentered;
-    double shuttercustomoffset = 0.;
-    if (_directionalBlur) {
-        directionalBlur = _directionalBlur->getValueAtTime(time);
-        shutter = _shutter->getValueAtTime(time);
-        shutteroffset = (ShutterOffsetEnum)_shutteroffset->getValueAtTime(time);
-        shuttercustomoffset = _shuttercustomoffset->getValueAtTime(time);
-    }
+    const RegionBlurParams blur = getRegionBlurParams(time);
 #ifdef OFX_EXTENSIONS_NUKE
     const int view = args.view;
 #else
@@ -924,7 +883,7 @@ Transform3x3Plugin::getRegionsOfInterest(const RegionsOfInterestArguments &args,
 #endif
 
     // set srcRoI from roi
-    transformRegion(roi, time, view, invert, motionblur, directionalBlur, amountFrom, amountTo, shutter, shutteroffset, shuttercustomoffset, isIdentity(time), &srcRoI);
+    transformRegion(roi, time, view, blur, isIdentity(time), &srcRoI);
 
     FilterEnum filter = eFilterCubic;
     if (_filter) {

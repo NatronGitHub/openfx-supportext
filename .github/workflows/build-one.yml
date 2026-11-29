@@ -69,44 +69,34 @@ jobs:
         # the top-level CMakeLists.txt: a compile check of every source, warnings as errors
         run: |
           set -eo pipefail
-          cmake -S . -B "$RUNNER_TEMP/supportext-check" -DOPENFX_DIR="$PWD/openfx" \
-            -DCMAKE_CXX_STANDARD=17 -DCMAKE_CXX_EXTENSIONS=OFF -DCMAKE_CXX_FLAGS="-Wall -Wextra -Wno-unused-parameter" -DCMAKE_COMPILE_WARNING_AS_ERROR=ON
+          # (its defaults: C++17, no extensions, -Wall -Wextra -Wno-unused-parameter as errors)
+          cmake -S . -B "$RUNNER_TEMP/supportext-check" -DOPENFX_DIR="$PWD/openfx"
           cmake --build "$RUNNER_TEMP/supportext-check" --parallel
-      - name: CMake helper (consumer tests)
-        # tests/cmake (see its CMakeLists.txt): functional/, the helper's contracts
+      - name: CMake helper, functional tests
+        id: functional
+        # tests/cmake (see its CMakeLists.txt): functional_*, the helper's contracts
         # (add_subdirectory(SupportExt) then a call from the parent, components and
         # options, sibling includes, a STATIC library linked into a module, calls from
-        # another directory, modules linked without undefined symbols); regression/,
-        # past failures with consumer-created imported targets and old (3.1) policies
+        # another directory, modules linked without undefined symbols), one test per
+        # module that builds it; the configure checks the recorded components
         run: |
-          set -o pipefail
-          # (the compile check of every source is the "Compile" step above)
-          # every part runs, so that a failure reports both kinds; the step fails if any did. The
-          # step runs under bash -e: a command added here needs its own "|| { ...; fail=1; }"
-          fail=0
-          echo "::group::functional tests (tests/cmake/functional)"
-          { cmake -S tests/cmake -B "$RUNNER_TEMP/supportext-cmake-tests" -DOPENFX_DIR="$PWD/openfx" &&
-            cmake --build "$RUNNER_TEMP/supportext-cmake-tests" --parallel; } || { echo "::error::functional tests failed"; fail=1; }
-          echo "::endgroup::"
-          # regression tests: separate projects, configured and generated only
-          for t in visibility visibility_late visibility_twice; do
-            echo "::group::regression test tests/cmake/regression/$t"
-            cmake -S "tests/cmake/regression/$t" -B "$RUNNER_TEMP/supportext-cmake-regression-$t" ||
-              { echo "::error::regression test $t failed"; fail=1; }
-            echo "::endgroup::"
-          done
-          # a consumer with cmake_minimum_required(VERSION 3.1) policies: CMake 4
-          # rejects policy versions below 3.5
-          case "$(cmake --version)" in
-            "cmake version "[0-3].*)
-              echo "::group::regression test tests/cmake/regression/oldpolicy"
-              cmake -S tests/cmake/regression/oldpolicy -B "$RUNNER_TEMP/supportext-cmake-regression-oldpolicy" ||
-                { echo "::error::regression test oldpolicy failed"; fail=1; }
-              echo "::endgroup::" ;;
-            *)
-              echo "::notice::tests/cmake/regression/oldpolicy skipped: CMake >= 4 rejects 3.1 policies" ;;
-          esac
-          exit "$fail"
+          set -eo pipefail
+          cmake -S tests/cmake -B "$RUNNER_TEMP/supportext-cmake-tests" -DOPENFX_DIR="$PWD/openfx"
+          CMAKE_BUILD_PARALLEL_LEVEL="$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 4)" \
+            ctest --test-dir "$RUNNER_TEMP/supportext-cmake-tests" -R functional_ --output-on-failure --no-tests=error
+      - name: CMake helper, regression tests
+        # regression_*: past failures with consumer-created imported targets and old (3.1)
+        # policies, separate projects that are configured and generated only (oldpolicy is
+        # disabled with CMake 4: the Linux runner's CMake 3.x runs it, macOS's CMake 4 doesn't).
+        # Also runs when the functional tests failed, so that a failure reports both kinds.
+        if: ${{ !cancelled() && steps.functional.outcome != 'skipped' }}
+        run: |
+          set -eo pipefail
+          if [ ! -f "$RUNNER_TEMP/supportext-cmake-tests/CTestTestfile.cmake" ]; then
+            echo "::error::the regression tests can't run: configuring tests/cmake failed (see the functional step)"
+            exit 1
+          fi
+          ctest --test-dir "$RUNNER_TEMP/supportext-cmake-tests" -R regression_ --output-on-failure --no-tests=error
       - name: Build openfx-misc with this SupportExt, and render all its plug-ins
         # openfx-misc's own smoke test (.github/tools/smoketest.sh --supportext):
         # builds openfx-misc with CMake (Release, hostDemo, tests) using THIS

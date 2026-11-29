@@ -1,7 +1,7 @@
 # Functional tests: the contracts of supportext_add_sources() that the plug-in
-# repositories rely on (README.md and the header of cmake/SupportExt.cmake: components and
-# their dependencies, argument order, linking, calls from other directories), and compile
-# and link checks of SupportExt's header APIs. Target names start with functional_.
+# repositories rely on (the header of cmake/SupportExt.cmake: components and their
+# dependencies, argument order, linking, calls from other directories), and compile and
+# link checks of SupportExt's header APIs. Target and test names start with functional_.
 # Several cases were first written for a bug of the helper's first version, fixed in #46.
 
 # SupportExt with add_subdirectory, as the plug-in repositories do; the helper is then
@@ -9,9 +9,10 @@
 add_subdirectory("${SX_SUPPORTEXT_DIR}" supportext)
 
 # 1. A call from the parent of add_subdirectory(SupportExt) (it failed with "unknown
-#    component THREADS", #46), with the components of openfx-misc's Misc module;
-#    helpers.cpp instantiates the helpers shared with openfx-misc (#238, #239, #231), and
-#    position.cpp the header-only overlays, in one binary with those components.
+#    component THREADS", #46), with the components of a plug-in bundle that uses the
+#    transforms, generators and overlays; helpers.cpp instantiates the helpers shared
+#    with openfx-misc (#238, #239, #231), and position.cpp the header-only overlays, in
+#    one binary with those components.
 sx_test_module(functional_parent helpers.cpp position.cpp)
 supportext_add_sources(functional_parent COMPONENTS POSITION_INTERACT THREADS TRANSFORM3X3
                        TRANSFORM_INTERACT GENERATOR RAMP TRACKING)
