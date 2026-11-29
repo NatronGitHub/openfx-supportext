@@ -6,12 +6,15 @@
 # Each functional test target is a MODULE linked with undefined symbols forbidden, so that a
 # missing SupportExt component or library (OpenGL, dl, threads, TEXT...) fails its build.
 #
-#   common/      shared code: sx_test_module() and sx_expect_components()
-#                (SxTest.cmake), and the sources used by several tests
+#   common/      shared code: sx_test_module(), sx_test_program() and sx_expect_components()
+#                (SxTest.cmake), the fake host of the test programs (MockHost.h), and the
+#                sources used by several tests
 #   functional/  this build: the helper's contracts that the plug-in repositories rely
 #                on, and compile and link checks of SupportExt's header APIs. Each
 #                target is a test functional_<name> that builds it; the checks of the
-#                recorded components run when this project is configured.
+#                recorded components run when this project is configured. The test
+#                programs that run SupportExt code on a fake host are a test
+#                functional_<name>_build that builds them and a test functional_<name>.
 #   regression/  contrived layouts that reproduced a specific failure of a past version
 #                of the helper (each names the commit it failed with): separate projects,
 #                each a test regression_<name> that configures and generates it.
@@ -44,21 +47,44 @@ enable_testing()
 
 add_subdirectory(functional)
 
-# regression/<name>: configured and generated with this CMake, generator and compiler, in a
-# build directory of its own. A test whose layout needs a later CMake prints "SKIPPED: <why>",
-# only right before its return(): ctest reports a test that prints it as skipped, even if it
-# fails afterwards.
+# regression/<name>: configured and generated with this CMake (oldpolicy: with a CMake 3, see
+# below), generator and compiler, in a build directory of its own. A test whose layout needs a
+# later CMake prints "SKIPPED: <why>", only right before its return(): ctest reports a test that
+# prints it as skipped, even if it fails afterwards.
+# oldpolicy declares cmake_minimum_required(VERSION 3.1), which CMake 4 rejects (policy versions
+# below 3.5 were removed): it runs with this CMake if it is 3.x, else with SX_CMAKE3. The Linux CI
+# job installs CMake 3.31 for it and sets SX_REQUIRE_CMAKE3, so that it runs, or fails, whatever
+# the runner's CMake (#275); elsewhere, without a CMake 3, it is disabled.
+set(SX_CMAKE3 "" CACHE FILEPATH "a CMake 3.x executable for regression_oldpolicy, if this CMake is 4 or later")
+option(SX_REQUIRE_CMAKE3 "make regression_oldpolicy fail, instead of disabling it, without a CMake 3.x" OFF)
+set(_sx_cmake3 "")
+if(CMAKE_VERSION VERSION_LESS 4)
+  set(_sx_cmake3 "${CMAKE_COMMAND}")
+elseif(SX_CMAKE3)
+  execute_process(COMMAND "${SX_CMAKE3}" --version OUTPUT_VARIABLE _sx_cmake3_version RESULT_VARIABLE _sx_cmake3_result)
+  if(_sx_cmake3_result EQUAL 0 AND _sx_cmake3_version MATCHES "^cmake version 3[.]")
+    set(_sx_cmake3 "${SX_CMAKE3}")
+  else()
+    message(WARNING "SX_CMAKE3 (${SX_CMAKE3}) is not a CMake 3.x")
+  endif()
+endif()
 foreach(_name visibility visibility_late visibility_twice oldpolicy)
+  set(_cmake "${CMAKE_COMMAND}")
+  if(_name STREQUAL "oldpolicy" AND _sx_cmake3)
+    set(_cmake "${_sx_cmake3}")
+  endif()
   add_test(NAME regression_${_name}
-           COMMAND "${CMAKE_COMMAND}" -S "${CMAKE_CURRENT_SOURCE_DIR}/regression/${_name}"
+           COMMAND "${_cmake}" -S "${CMAKE_CURRENT_SOURCE_DIR}/regression/${_name}"
                    -B "${CMAKE_CURRENT_BINARY_DIR}/regression/${_name}"
                    -G "${CMAKE_GENERATOR}" "-DCMAKE_CXX_COMPILER=${CMAKE_CXX_COMPILER}")
   set_tests_properties(regression_${_name} PROPERTIES SKIP_REGULAR_EXPRESSION "SKIPPED: ")
 endforeach()
-if(NOT CMAKE_VERSION VERSION_LESS 4)
-  # oldpolicy declares cmake_minimum_required(VERSION 3.1), which CMake 4 rejects (policy
-  # versions below 3.5 were removed): it can only run with CMake 3. In CI, the Linux job
-  # (Ubuntu 24.04's runner CMake is 3.x) still runs it; the macOS job (CMake 4) doesn't.
-  message(STATUS "regression_oldpolicy is disabled: CMake 4 rejects its 3.1 policies")
+if(_sx_cmake3)
+  message(STATUS "regression_oldpolicy runs with ${_sx_cmake3}")
+elseif(SX_REQUIRE_CMAKE3)
+  # run by this CMake, which rejects the 3.1 policies: the test fails, with CMake's error
+  message(STATUS "regression_oldpolicy will fail: SX_REQUIRE_CMAKE3 is set, but there is no CMake 3.x (SX_CMAKE3)")
+else()
+  message(STATUS "regression_oldpolicy is disabled: CMake 4 rejects its 3.1 policies, and SX_CMAKE3 (a CMake 3.x) is not set")
   set_tests_properties(regression_oldpolicy PROPERTIES DISABLED TRUE)
 endif()
