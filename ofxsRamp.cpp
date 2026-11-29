@@ -110,6 +110,11 @@ RampInteractHelper::draw(const DrawArgs &args)
         p[0] = _point0DragPos;
         p[1] = _point1DragPos;
     }
+    // the trajectories too are read before the shadow's glTranslated, so that a host error can't
+    // leave the projection shifted or a glBegin open
+    PointTrajectory traj[2];
+    getPointTrajectory(_point0, &traj[0]);
+    getPointTrajectory(_point1, &traj[1]);
 
     ///Clamp points to the rod
     OfxRectD rod = _dstClip->getRegionOfDefinition(time);
@@ -240,7 +245,7 @@ RampInteractHelper::draw(const DrawArgs &args)
             d.glEnable(GL_POINT_SMOOTH);
             const double darken = 0.5;
             d.glColor3f(static_cast<GLfloat>(color.r * l * darken), static_cast<GLfloat>(color.g * l * darken), static_cast<GLfloat>(color.b * l * darken));
-            drawPointTrajectory(d, i ==0 ? _point0 : _point1);
+            drawPointTrajectory(d, traj[i]);
 
             d.glEnable(GL_LINE_STIPPLE);
             d.glDisable(GL_POINT_SMOOTH);
