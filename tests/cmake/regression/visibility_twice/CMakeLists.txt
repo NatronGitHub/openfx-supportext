@@ -4,14 +4,13 @@
 # but another BINARY_DIR: the helper must make it global and link the aliased target
 # (CMake 3.21 or later). Configure and generate only:
 #   cmake -S tests/cmake/regression/visibility_twice -B build
-# It also covers a contract that README.md and cmake/SupportExt.cmake promise (calls from
-# another directory, with imported targets the consumer created): never remove it as a bug that
-# can't come back.
 cmake_minimum_required(VERSION 3.16)
 project(SupportExtVisibilityTwiceTest CXX)
 include("${CMAKE_CURRENT_SOURCE_DIR}/../../../../cmake/SupportExt.cmake")
 set(SX_TEST_SRC "${CMAKE_CURRENT_SOURCE_DIR}/../../common/text.cpp")
 if(CMAKE_VERSION VERSION_LESS 3.21)
+  # ctest reports the test as skipped
+  message(STATUS "SKIPPED: needs CMake 3.21 or later, where the helper makes the consumer's imported targets global (IMPORTED_TARGETS)")
   return()
 endif()
 set(SX_VIS_TWICE_DEFINE ON)
