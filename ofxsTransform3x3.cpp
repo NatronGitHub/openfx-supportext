@@ -845,6 +845,35 @@ Transform3x3Plugin::getPrefilterRoIExpansion(double time,
     return e;
 } // getPrefilterRoIExpansion
 
+// With Black Outside off, the filters clamp their taps to the bounds of the source image, which repeats
+// its edge pixels: a source RoI that misses the source RoD gets no pixels from the host ("clip those
+// regions of interest against the region of definition of each of those inputs", ofxRendering.rst),
+// and the tile rendered black. On each axis where srcRoI misses srcRoD (or only touches it, which also
+// gives an empty image once clipped), move it to the nearest strip of srcRoD, pixelSize thick
+// (in canonical coordinates, see the caller): the taps that fell beyond the edge, clamped to the full
+// image, read that edge strip, so the tile gets the pixels of the full frame. On an axis where it
+// overlaps srcRoD, srcRoI is unchanged. srcRoD is not empty.
+static void
+ofxsTransformRoIToNearestEdge(const OfxRectD& srcRoD,
+                              const OfxPointD& pixelSize,
+                              OfxRectD* srcRoI)
+{
+    if (srcRoI->x2 <= srcRoD.x1) {
+        srcRoI->x1 = srcRoD.x1;
+        srcRoI->x2 = (std::min)(srcRoD.x1 + pixelSize.x, srcRoD.x2);
+    } else if (srcRoI->x1 >= srcRoD.x2) {
+        srcRoI->x1 = (std::max)(srcRoD.x2 - pixelSize.x, srcRoD.x1);
+        srcRoI->x2 = srcRoD.x2;
+    }
+    if (srcRoI->y2 <= srcRoD.y1) {
+        srcRoI->y1 = srcRoD.y1;
+        srcRoI->y2 = (std::min)(srcRoD.y1 + pixelSize.y, srcRoD.y2);
+    } else if (srcRoI->y1 >= srcRoD.y2) {
+        srcRoI->y1 = (std::max)(srcRoD.y2 - pixelSize.y, srcRoD.y1);
+        srcRoI->y2 = srcRoD.y2;
+    }
+}
+
 // override the roi call
 // Transform3x3-GENERIC
 // Required if the plugin requires a region from the inputs which is different from the rendered region of the output.
@@ -928,6 +957,22 @@ Transform3x3Plugin::getRegionsOfInterest(const RegionsOfInterestArguments &args,
         }
         if (srcRoI.y2 >= kOfxFlagInfiniteMax) {
             srcRoI.y2 = projectRoD.y2;
+        }
+    }
+
+    // with Black Outside off, the RoI reaches the source edge (see ofxsTransformRoIToNearestEdge), before the
+    // union with the masking RoI below, which could otherwise give an image whose bounds are not the edge
+    bool blackOutside = false;
+    if (_blackOutside) {
+        _blackOutside->getValueAtTime(time, blackOutside);
+    }
+    if (!blackOutside) {
+        const OfxRectD srcRoD = _srcClip->getRegionOfDefinition(time);
+        if ( !Coords::rectIsEmpty(srcRoD) ) {
+            // in y, a field line (2 canonical rows, ofxsMatPixelToCanonical), since the field is not known here:
+            // the strip then holds a source row in either field without relying on the host's rounding
+            const OfxPointD pixelSize = { _srcClip->getPixelAspectRatio() / args.renderScale.x, 2. / args.renderScale.y };
+            ofxsTransformRoIToNearestEdge(srcRoD, pixelSize, &srcRoI);
         }
     }
 
