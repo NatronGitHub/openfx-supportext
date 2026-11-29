@@ -110,11 +110,15 @@
  * the spec discourages), or draw nothing on hosts that pass no draw context to
  * V1 overlays.
  *
- * Enabling the DrawSuite backend: SupportExt needs the NatronGitHub openfx Support
- * library from a61684fe (2026-11-19) on, which defines OFXS_SUPPORT_HAS_DRAWCONTEXT,
+ * Requirements: SupportExt needs NatronGitHub openfx 96a53ac4 (2026-11-26, openfx
+ * #354) or later, without which Ramp, TransformInteract, Transform3x3 and Generator
+ * are an error. This header itself needs the OFXS_SUPPORT_HAS_DRAWCONTEXT,
  * OFXS_SUPPORT_HAS_OVERLAY_INTERACT_V1_ENTRY, OFXS_SUPPORT_HAS_OVERLAY_HAS_OPENGL_DRAW
- * and OFXS_SUPPORT_HAS_OPENGL_CONTEXT_CHECK (an older Support library is an error,
- * with or without the DrawSuite backend). The backend is enabled by default; -DOFXS_HAVE_DRAWSUITE=0 disables it, and an empty value
+ * and OFXS_SUPPORT_HAS_OPENGL_CONTEXT_CHECK of the Support library from a61684fe
+ * (2026-11-19) on (an older Support library is an error, with or without the
+ * DrawSuite backend).
+ *
+ * Enabling the DrawSuite backend: it is enabled by default; -DOFXS_HAVE_DRAWSUITE=0 disables it, and an empty value
  * (-DOFXS_HAVE_DRAWSUITE=) is an error. Without it, everything draws with OpenGL and
  * ofxsSetOverlayInteractDescriptorV2 registers V1 overlays.
  * OFXS_HAVE_DRAWSUITE must be a global compiler flag with the same value for
@@ -217,9 +221,9 @@ enum OverlayDrawModeEnum
 /// DefaultEffectOverlayDescriptorV2::createInstance); scopes nest.
 /// The mode is per thread without a thread-local variable (OFX::MultiThread::ThreadScope, a
 /// pthread key on POSIX), because macOS never unloads a binary that has thread-local variables.
-/// The key is per plug-in binary as long as the plug-in exports only the OFX entry points
-/// (hidden visibility), as add_ofx_plugin and Makefile.master do: the type can't be in an
-/// anonymous namespace, since the scope and the interact constructor may be in different files.
+/// openfx's ThreadScope gives one key per plug-in binary, whatever the visibility. The type
+/// can't be in an anonymous namespace, since the scope and the interact constructor may be in
+/// different files.
 class OverlayDrawConstructionScope
 {
 public:
