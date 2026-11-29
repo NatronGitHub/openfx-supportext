@@ -1047,12 +1047,6 @@ TrackerRegionInteract::penMotion(const PenArgs &args)
     }
 
     if (valuesChanged) {
-        if ( (_ms != eMouseStateIdle) &&
-             !( samePoint(_innerBtmLeftDragPos, xi1, yi1) && samePoint(_innerTopRightDragPos, xi2, yi2) &&
-                samePoint(_outerBtmLeftDragPos, xo1, yo1) && samePoint(_outerTopRightDragPos, xo2, yo2) &&
-                samePoint(_centerDragPos, xc, yc) && samePoint(_offsetDragPos, xoff, yoff) ) ) {
-            _dragMoved = true;
-        }
         ///Keep the points in absolute coordinates
         _innerBtmLeftDragPos.x  = xi1;
         _innerBtmLeftDragPos.y  = yi1;
@@ -1087,6 +1081,14 @@ TrackerRegionInteract::penDown(const PenArgs &args)
     const OfxPointD& pscale = args.pixelScale;
     bool didSomething = false;
     double xi1, xi2, yi1, yi2, xo1, xo2, yo1, yo2, xc, yc, xoff, yoff;
+
+    if (_ms != eMouseStateIdle) {
+        // a penDown during a drag (tablets) continues it: same handle, dragged values and values
+        // at penDown; the deltas of the next motions start from this pen position
+        _lastMousePos = args.penPosition;
+
+        return true;
+    }
 
     _innerBtmLeft->getValueAtTime( args.time, xi1, yi1);
     _innerTopRight->getValueAtTime(args.time, xi2, yi2);
@@ -1167,7 +1169,6 @@ TrackerRegionInteract::penDown(const PenArgs &args)
     _centerDragPos.y        = yc;
     _offsetDragPos.x        = xoff;
     _offsetDragPos.y        = yoff;
-    _dragMoved = false;
     _centerDownPos = _centerDragPos;
     _offsetDownPos = _offsetDragPos;
     _innerBtmLeftDownPos = _innerBtmLeftDragPos;
@@ -1226,13 +1227,12 @@ TrackerRegionInteract::penUp(const PenArgs &args)
         ~ResetMouseState() { state = eMouseStateIdle; }
     } resetMouseState = { _ms };
 
-    if ( !_dragMoved ||
-         ( samePoint(_centerDragPos, _centerDownPos.x, _centerDownPos.y) &&
-           samePoint(_offsetDragPos, _offsetDownPos.x, _offsetDownPos.y) &&
-           samePoint(_innerBtmLeftDragPos, _innerBtmLeftDownPos.x, _innerBtmLeftDownPos.y) &&
-           samePoint(_innerTopRightDragPos, _innerTopRightDownPos.x, _innerTopRightDownPos.y) &&
-           samePoint(_outerBtmLeftDragPos, _outerBtmLeftDownPos.x, _outerBtmLeftDownPos.y) &&
-           samePoint(_outerTopRightDragPos, _outerTopRightDownPos.x, _outerTopRightDownPos.y) ) ) {
+    if ( samePoint(_centerDragPos, _centerDownPos.x, _centerDownPos.y) &&
+         samePoint(_offsetDragPos, _offsetDownPos.x, _offsetDownPos.y) &&
+         samePoint(_innerBtmLeftDragPos, _innerBtmLeftDownPos.x, _innerBtmLeftDownPos.y) &&
+         samePoint(_innerTopRightDragPos, _innerTopRightDownPos.x, _innerTopRightDownPos.y) &&
+         samePoint(_outerBtmLeftDragPos, _outerBtmLeftDownPos.x, _outerBtmLeftDownPos.y) &&
+         samePoint(_outerTopRightDragPos, _outerTopRightDownPos.x, _outerTopRightDownPos.y) ) {
         // a click, or a drag back to the values at penDown, sets nothing (no keyframe on the
         // center, no undo step)
         _ms = eMouseStateIdle;

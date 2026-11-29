@@ -27,7 +27,7 @@
 
 #include <memory>
 #include <cmath>
-#include <cfloat> // DBL_MAX
+#include <cfloat> // FLT_MIN
 #include <algorithm>
 
 #ifdef __APPLE__
@@ -47,6 +47,7 @@
 #include <GL/gl.h>
 #endif
 
+#include "ofxsCoords.h" // Coords::fround
 #include "ofxsMatrix2D.h"
 #include "ofxsTransform3x3.h"
 // Not ofxsPositionInteract.h: GCC emits its inline PointsInteract code when optimising,
@@ -1088,24 +1089,6 @@ rectFromCenterPoint(const OfxPointD& center,
     return ret;
 }
 
-// round to the closest int, 1/10 int, etc
-// this make parameter editing easier
-// pscale is args.pixelScale.x / args.renderScale.x;
-// pscale10 is the power of 10 below pscale
-static double
-fround(double val,
-       double pscale)
-{
-    if ( (pscale < FLT_MIN) || (pscale > DBL_MAX) ) {
-        // a zero, negative, denormal or infinite pixel scale (buggy host) would give log10(<= 0),
-        // or inf*0
-        return val;
-    }
-    double pscale10 = std::pow( 10., std::floor( std::log10(pscale) ) );
-
-    return pscale10 * std::floor(val / pscale10 + 0.5);
-}
-
 // overridden functions from Interact to do things
 // direction, in canonical coordinates, of the local axis (ax, ay) of the
 // transform overlay, i.e. after rotation and skew
@@ -1298,11 +1281,11 @@ TransformInteractHelper::roundedDragParams(const OfxPointD& pscale) const
 
     // round to the closest int, 1/10 int, etc: this makes parameter editing easier
     if (_mouseState == eDraggingTranslation) {
-        tp.translate.x = fround(tp.translate.x, pscale.x);
-        tp.translate.y = fround(tp.translate.y, pscale.y);
+        tp.translate.x = Coords::fround(tp.translate.x, pscale.x);
+        tp.translate.y = Coords::fround(tp.translate.y, pscale.y);
     } else if (_mouseState == eDraggingCenter) {
-        tp.center.x = fround(tp.center.x, pscale.x);
-        tp.center.y = fround(tp.center.y, pscale.y);
+        tp.center.x = Coords::fround(tp.center.x, pscale.x);
+        tp.center.y = Coords::fround(tp.center.y, pscale.y);
         // the translate compensates the rounded center move, so that the image stays in place
         Matrix3x3 R, Rinv;
         if ( centerDragCompensation(tp, _translate != NULL, &R) && R.inverse(&Rinv) ) {
@@ -1712,12 +1695,9 @@ bool
 TransformInteractHelper::penUp(const PenArgs &args)
 {
     if ( !_interactOpen->getValueAtTime(args.time) ) {
-        // the overlay was hidden during the drag (if any): abandon it without setting the params,
-        // as RectangleInteract::abandonDrag(), so that the next hover does not drag a handle
-        _mouseState = eReleased;
-        _drawState = eInActive;
-        _interactiveDrag = false;
-        _cursor.release(_interact);
+        // the overlay was hidden during the drag (if any): abandon it, so that the next hover
+        // does not drag a handle
+        abandonDrag();
 
         return false;
     }
@@ -1883,10 +1863,7 @@ TransformInteractHelper::loseFocus(const FocusArgs & /*args*/)
         _modifierStateCtrl = 0;
     }
     _modifierStateShift = 0;
-    _interactiveDrag = false;
-    _mouseState = eReleased;
-    _drawState = eInActive;
     // the host restores its own cursor
-    _cursor.release(_interact);
+    abandonDrag();
 }
 } // namespace OFX

@@ -25,7 +25,7 @@
 #include "ofxsRamp.h"
 
 #include <cmath>
-#include <cfloat> // DBL_MAX
+#include "ofxsCoords.h" // Coords::fround
 
 #ifdef __APPLE__
 #ifndef GL_SILENCE_DEPRECATION
@@ -55,25 +55,6 @@ crossProd(const Ofx3DPointD& u,
     w->x = u.y * v.z - u.z * v.y;
     w->y = u.z * v.x - u.x * v.z;
     w->z = u.x * v.y - u.y * v.x;
-}
-
-// round to the closest int, 1/10 int, etc
-// this make parameter editing easier
-// pscale is args.pixelScale.x / args.renderScale.x;
-// pscale10 is the power of 10 below pscale
-static inline
-double
-fround(double val,
-       double pscale)
-{
-    if ( (pscale < FLT_MIN) || (pscale > DBL_MAX) ) {
-        // a zero, negative, denormal or infinite pixel scale (buggy host) would give log10(<= 0),
-        // or inf*0
-        return val;
-    }
-    double pscale10 = std::pow( 10., std::floor( std::log10(pscale) ) );
-
-    return pscale10 * std::floor(val / pscale10 + 0.5);
 }
 
 bool
@@ -129,6 +110,11 @@ RampInteractHelper::draw(const DrawArgs &args)
         p[0] = _point0DragPos;
         p[1] = _point1DragPos;
     }
+    // the trajectories too are read before the shadow's glTranslated, so that a host error can't
+    // leave the projection shifted or a glBegin open
+    PointTrajectory traj[2];
+    getPointTrajectory(_point0, &traj[0]);
+    getPointTrajectory(_point1, &traj[1]);
 
     ///Clamp points to the rod
     OfxRectD rod = _dstClip->getRegionOfDefinition(time);
@@ -259,7 +245,7 @@ RampInteractHelper::draw(const DrawArgs &args)
             d.glEnable(GL_POINT_SMOOTH);
             const double darken = 0.5;
             d.glColor3f(static_cast<GLfloat>(color.r * l * darken), static_cast<GLfloat>(color.g * l * darken), static_cast<GLfloat>(color.b * l * darken));
-            drawPointTrajectory(d, i ==0 ? _point0 : _point1);
+            drawPointTrajectory(d, traj[i]);
 
             d.glEnable(GL_LINE_STIPPLE);
             d.glDisable(GL_POINT_SMOOTH);
@@ -427,11 +413,9 @@ RampInteractHelper::penUp(const PenArgs &args)
 
     if ( !_interactOpen->getValueAtTime(time) ||
          ( (RampTypeEnum)_type->getValueAtTime(time) == eRampTypeNone ) ) {
-        // the overlay was hidden during the drag (if any): abandon it without setting the params,
-        // as RectangleInteract::abandonDrag(), so that the next hover does not drag a point
-        _state = eInteractStateIdle;
-        _interactiveDrag = false;
-        _cursor.release(_interact);
+        // the overlay was hidden, or the type set to None, during the drag (if any): abandon it,
+        // so that the next hover does not drag a point
+        abandonDrag();
 
         return false;
     }
@@ -468,8 +452,8 @@ RampInteractHelper::setDragValue(InteractState state,
     OfxPointD& written = first ? _point0Written : _point1Written;
     // round newx/y to the closest int, 1/10 int, etc: this makes parameter editing easier
     OfxPointD p;
-    p.x = fround(drag.x, pscale.x);
-    p.y = fround(drag.y, pscale.y);
+    p.x = Coords::fround(drag.x, pscale.x);
+    p.y = Coords::fround(drag.y, pscale.y);
     if ( (p.x == written.x) && (p.y == written.y) ) {
         // the param already has this value: no keyframe, no undo step
         return;
@@ -482,10 +466,8 @@ RampInteractHelper::setDragValue(InteractState state,
 void
 RampInteractHelper::loseFocus(const FocusArgs & /*args*/)
 {
-    _interactiveDrag = false;
-    _state = eInteractStateIdle;
     // the host restores its own cursor
-    _cursor.release(_interact);
+    abandonDrag();
 }
 
 void
