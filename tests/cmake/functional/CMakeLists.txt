@@ -99,3 +99,11 @@ add_subdirectory(sibling_b)
 #    links (OpenGL::GL) must be visible from here (#46).
 sx_test_module(functional_otherdir "${SX_COMMON_DIR}/text.cpp")
 add_subdirectory(otherdir)
+
+# 7. Test programs run by ctest, on the fake host of common/MockHost.h (each source file says
+#    what it checks and why):
+#    - overlay_pen: the param writes of the overlays' pen logic (click, pressure-only and
+#      sub-pixel motions, drags, a tablet's second penDown, the rotation bar) (#274).
+sx_test_program(functional_overlay_pen overlay_pen.cpp)
+supportext_add_sources(functional_overlay_pen COMPONENTS POSITION_INTERACT TRANSFORM_INTERACT
+                       RECTANGLE_INTERACT RAMP TRACKING)

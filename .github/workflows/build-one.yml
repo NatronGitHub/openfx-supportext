@@ -78,7 +78,9 @@ jobs:
         # (add_subdirectory(SupportExt) then a call from the parent, components and
         # options, sibling includes, a STATIC library linked into a module, calls from
         # another directory, modules linked without undefined symbols), one test per
-        # module that builds it; the configure checks the recorded components
+        # module that builds it; the configure checks the recorded components; and the
+        # test programs that run SupportExt code on a fake host (overlay pen logic), each
+        # built by a test, then run
         run: |
           set -eo pipefail
           cmake -S tests/cmake -B "$RUNNER_TEMP/supportext-cmake-tests" -DOPENFX_DIR="$PWD/openfx"

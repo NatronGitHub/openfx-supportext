@@ -1,0 +1,410 @@
+// functional_overlay_pen: the pen logic of SupportExt's overlays, run through the real Support
+// interact entry points on a fake host (common/MockHost.h) that records every param write (#274).
+//
+// What it checks: for PositionInteract (a PointsInteract with one point), TransformInteract,
+// RectangleInteract, RampInteract and TrackerRegionInteract, which param writes a pen sequence
+// (penDown, penMotion, penUp) makes, with Interactive Update on and off:
+// - click: penDown then penUp at the same position writes nothing;
+// - pressure_only: pen motions that only change the pressure write nothing;
+// - subpixel_on_grid: a sub-pixel motion of a param already on the rounding grid (an integer at
+//   a pixel scale of 1, Coords::fround) writes nothing;
+// - subpixel_off_grid: the same motion of a param off the grid writes it, rounded;
+// - drag: a real drag writes the dragged param once (at penUp without Interactive Update, at the
+//   motions with it), moved by the pen's motion: the grab offset (the pen is pressed a pixel or
+//   two off the handle) is kept;
+// - tablet_repress: a second penDown during the drag (tablets send one) continues it and writes
+//   nothing itself;
+// - and, for TransformInteract, the rotation bar on a pen that doesn't move (#270) writes
+//   nothing, and a real turn writes the change of the pen's angle.
+// The tracker doesn't round (its params are written unrounded), so it has no sub-pixel cases.
+// So that a case that expects no write can't pass because the pen missed the handle or an action
+// failed, every case checks that its first penDown is trapped, and every action must return
+// kOfxStatOK or kOfxStatReplyDefault.
+//
+// Why: Natron sends pen motions for tablet-pressure changes and for sub-pixel mouse moves, and
+// a write there adds a keyframe and an undo step (#242, #264, #270, #277); these cases were
+// checked only with standalone models before. The overlays are driven as a host does: the
+// interact is created by kOfxActionCreateInstance through the V1 descriptor's entry point,
+// then gets the pen actions with their inArgs.
+//
+// Prints one line per failed check, and exits with 0 if all passed.
+#include <cmath>
+#include <cstdio>
+#include <memory>
+#include <string>
+
+#include "MockHost.h"
+
+#include "ofxsPositionInteract.h"
+#include "ofxsRamp.h"
+#include "ofxsRectangleInteract.h"
+#include "ofxsTracking.h"
+#include "ofxsTransformInteract.h"
+
+namespace {
+
+int gChecks = 0;
+int gFailures = 0;
+
+void
+check(bool ok,
+      const std::string& id,
+      const char* what)
+{
+    ++gChecks;
+    if (!ok) {
+        ++gFailures;
+        std::printf("FAIL %s: %s\n", id.c_str(), what);
+    }
+}
+
+// the effect the overlays belong to (it never renders)
+class TestEffect
+    : public OFX::ImageEffect
+{
+public:
+    explicit TestEffect(OfxImageEffectHandle handle) : OFX::ImageEffect(handle) {}
+
+private:
+    void render(const OFX::RenderArguments&) OVERRIDE {}
+};
+
+struct PositionParamName
+{
+    static const char* name() { return "position"; }
+    static const char* interactiveName() { return "interactive"; }
+};
+
+// One overlay under test, with the params it needs. The pen is pressed at handle (one or two
+// pixels off the handle's centre), and the drag moves the param dragged from value0. The x
+// offset dx moves both (off the rounding grid when it isn't an integer).
+struct Subject
+{
+    const char* id;
+    OfxPluginEntryPoint* entry; // the V1 overlay descriptor's main entry
+    void (*addParams)(SxMock::Effect& e, bool interactive, double dx);
+    OfxPointD handle;
+    const char* dragged;
+    OfxPointD value0;
+    bool rounds; // the drag writes rounded values
+    bool hasInteractive; // it has an Interactive Update param
+    int interactiveWritesAtUp; // the writes of dragged at penUp with Interactive Update
+};
+
+typedef std::vector<double> V;
+
+void
+positionParams(SxMock::Effect& e,
+               bool interactive,
+               double dx)
+{
+    e.addParam("position", kOfxParamTypeDouble2D, V{100. + dx, 50.});
+    e.addParam("interactive", kOfxParamTypeBoolean, V{interactive ? 1. : 0.});
+}
+
+void
+transformParams(SxMock::Effect& e,
+                bool interactive,
+                double dx)
+{
+    e.addParam(kParamTransformTranslate, kOfxParamTypeDouble2D, V{dx, 0.});
+    e.addParam(kParamTransformRotate, kOfxParamTypeDouble, V{0.});
+    e.addParam(kParamTransformScale, kOfxParamTypeDouble2D, V{1., 1.});
+    e.addParam(kParamTransformScaleUniform, kOfxParamTypeBoolean, V{0.});
+    e.addParam(kParamTransformSkewX, kOfxParamTypeDouble, V{0.});
+    e.addParam(kParamTransformSkewY, kOfxParamTypeDouble, V{0.});
+    e.addParam(kParamTransformSkewOrder, kOfxParamTypeChoice, V{0.});
+    e.addParam(kParamTransformCenter, kOfxParamTypeDouble2D, V{100., 100.});
+    e.addParam(kParamTransformInteractive, kOfxParamTypeBoolean, V{interactive ? 1. : 0.});
+    e.addParam(kParamTransformInteractOpen, kOfxParamTypeBoolean, V{1.});
+}
+
+void
+rectangleParams(SxMock::Effect& e,
+                bool interactive,
+                double dx)
+{
+    e.addParam(kParamRectangleInteractBtmLeft, kOfxParamTypeDouble2D, V{dx, 0.});
+    e.addParam(kParamRectangleInteractSize, kOfxParamTypeDouble2D, V{100., 60.});
+    e.addParam(kParamRectangleInteractInteractive, kOfxParamTypeBoolean, V{interactive ? 1. : 0.});
+}
+
+void
+rampParams(SxMock::Effect& e,
+           bool interactive,
+           double dx)
+{
+    e.addParam(kParamRampPoint0, kOfxParamTypeDouble2D, V{100. + dx, 100.});
+    e.addParam(kParamRampPoint1, kOfxParamTypeDouble2D, V{300., 300.});
+    e.addParam(kParamRampType, kOfxParamTypeChoice, V{(double)OFX::eRampTypeLinear});
+    e.addParam(kParamRampInteractive, kOfxParamTypeBoolean, V{interactive ? 1. : 0.});
+    e.addParam(kParamRampInteractOpen, kOfxParamTypeBoolean, V{1.});
+    e.addClip(kOfxImageEffectOutputClipName);
+}
+
+void
+trackerParams(SxMock::Effect& e,
+              bool /*interactive*/,
+              double dx)
+{
+    e.addParam(kParamTrackingCenterPoint, kOfxParamTypeDouble2D, V{100. + dx, 100.});
+    e.addParam(kParamTrackingOffset, kOfxParamTypeDouble2D, V{0., 0.});
+    e.addParam(kParamTrackingPatternBoxBtmLeft, kOfxParamTypeDouble2D, V{-15., -15.});
+    e.addParam(kParamTrackingPatternBoxTopRight, kOfxParamTypeDouble2D, V{15., 15.});
+    e.addParam(kParamTrackingSearchBoxBtmLeft, kOfxParamTypeDouble2D, V{-30., -30.});
+    e.addParam(kParamTrackingSearchBoxTopRight, kOfxParamTypeDouble2D, V{30., 30.});
+    e.addParam(kNatronOfxParamStringSublabelName, kOfxParamTypeString);
+}
+
+// A host session: the effect, its interact created through the entry point, and the pen
+// actions, each with a pixel scale of 1 at time 0.
+class Session
+{
+public:
+    Session(const std::string& id,
+            OfxPluginEntryPoint* entry,
+            void (*addParams)(SxMock::Effect&, bool, double),
+            bool interactive,
+            double dx)
+        : _id(id)
+        , _mock(&_host)
+        , _interact(_mock)
+        , _entry(entry)
+    {
+        SxMock::currentHost() = &_host;
+        addParams(_mock, interactive, dx);
+        _effect.reset( new TestEffect( _mock.handle() ) );
+        _created = ( _entry(kOfxActionCreateInstance, _interact.handle(), NULL, NULL) == kOfxStatOK );
+        check(_created, _id, "the interact is created");
+    }
+
+    ~Session()
+    {
+        if (_created) {
+            _entry(kOfxActionDestroyInstance, _interact.handle(), NULL, NULL);
+        }
+        _effect.reset();
+        SxMock::currentHost() = NULL;
+    }
+
+    Session(const Session&) = delete;
+    Session& operator=(const Session&) = delete;
+
+    // the action's status: kOfxStatOK if the overlay trapped it, kOfxStatReplyDefault if not; any
+    // other status (an exception in the overlay, or a call the fake host lacks, which the Support
+    // entry point turns into an error status) fails a check, so that a case that expects no
+    // write can't pass because the action failed
+    OfxStatus down(double x, double y, double pressure = 1.) { return pen(kOfxInteractActionPenDown, x, y, pressure); }
+    OfxStatus motion(double x, double y, double pressure = 1.) { return pen(kOfxInteractActionPenMotion, x, y, pressure); }
+    OfxStatus up(double x, double y, double pressure = 1.) { return pen(kOfxInteractActionPenUp, x, y, pressure); }
+
+    int writes() const { return (int)_host.writes.size(); }
+
+    int writes(const std::string& param) const
+    {
+        int n = 0;
+        for (size_t k = 0; k < _host.writes.size(); ++k) {
+            n += (_host.writes[k].param == param);
+        }
+
+        return n;
+    }
+
+    // the param's current value (component c)
+    double value(const std::string& param, int c = 0) const { return _mock.params.params.find(param)->second->value[c]; }
+
+private:
+    OfxStatus pen(const char* action,
+                  double x,
+                  double y,
+                  double pressure)
+    {
+        if (!_created) {
+            check(false, _id, (std::string(action) + ": no interact").c_str());
+
+            return kOfxStatFailed; // (the interact props may point to a deleted interact)
+        }
+        SxMock::Props in;
+        in.d[kOfxPropTime] = { 0. };
+        in.d[kOfxImageEffectPropRenderScale] = { 1., 1. };
+        in.d[kOfxInteractPropPixelScale] = { 1., 1. };
+        in.d[kOfxInteractPropBackgroundColour] = { 0., 0., 0. };
+        in.d[kOfxInteractPropPenPosition] = { x, y };
+        in.i[kOfxInteractPropPenViewportPosition] = { (int)x, (int)y };
+        in.d[kOfxInteractPropPenPressure] = { pressure };
+
+        const OfxStatus st = _entry(action, _interact.handle(), in.handle(), NULL);
+        check(st == kOfxStatOK || st == kOfxStatReplyDefault, _id, (std::string(action) + " returns OK or ReplyDefault").c_str());
+
+        return st;
+    }
+
+    std::string _id;
+    SxMock::Host _host;
+    SxMock::Effect _mock;
+    SxMock::Interact _interact;
+    std::unique_ptr<TestEffect> _effect;
+    OfxPluginEntryPoint* _entry;
+    bool _created = false;
+};
+
+std::string
+caseId(const Subject& s,
+       const char* name,
+       bool interactive)
+{
+    return std::string(s.id) + "/" + name + (interactive ? "/interactive" : "");
+}
+
+void
+testSubject(const Subject& s)
+{
+    const double hx = s.handle.x;
+    const double hy = s.handle.y;
+
+    for (int i = 0; i < (s.hasInteractive ? 2 : 1); ++i) {
+        const bool interactive = (i == 1);
+        {
+            const std::string id = caseId(s, "click", interactive);
+            Session t(id, s.entry, s.addParams, interactive, 0.);
+            check(t.down(hx, hy) == kOfxStatOK, id, "penDown on the handle is trapped");
+            t.up(hx, hy);
+            check(t.writes() == 0, id, "no param written");
+        }
+        {
+            const std::string id = caseId(s, "pressure_only", interactive);
+            Session t(id, s.entry, s.addParams, interactive, 0.);
+            check(t.down(hx, hy, 0.1) == kOfxStatOK, id, "the first penDown is on the handle (trapped)");
+            t.motion(hx, hy, 0.4);
+            t.motion(hx, hy, 0.9);
+            t.up(hx, hy, 0.9);
+            check(t.writes() == 0, id, "no param written");
+        }
+        if (s.rounds) {
+            {
+                const std::string id = caseId(s, "subpixel_on_grid", interactive);
+                Session t(id, s.entry, s.addParams, interactive, 0.);
+                check(t.down(hx, hy) == kOfxStatOK, id, "the first penDown is on the handle (trapped)");
+                t.motion(hx + 0.3, hy);
+                t.up(hx + 0.3, hy);
+                check(t.writes() == 0, id, "no param written (the rounded value is the param's)");
+            }
+            {
+                // the param is at x + 0.4: the motion of 0.3 takes it to x + 0.7, rounded to x + 1
+                const std::string id = caseId(s, "subpixel_off_grid", interactive);
+                Session t(id, s.entry, s.addParams, interactive, 0.4);
+                check(t.down(hx + 0.4, hy) == kOfxStatOK, id, "the first penDown is on the handle (trapped)");
+                t.motion(hx + 0.7, hy);
+                const int beforeUp = t.writes(s.dragged);
+                t.up(hx + 0.7, hy);
+                check(interactive ? (beforeUp >= 1) : (beforeUp == 0), id, "written at the motion with Interactive Update, else at penUp");
+                check(t.writes(s.dragged) - beforeUp == (interactive ? s.interactiveWritesAtUp : 1), id, "the writes at penUp");
+                check(t.value(s.dragged, 0) == s.value0.x + 1. && t.value(s.dragged, 1) == s.value0.y, id, "written rounded");
+            }
+        }
+        {
+            const std::string id = caseId(s, "drag", interactive);
+            Session t(id, s.entry, s.addParams, interactive, 0.);
+            check(t.down(hx, hy) == kOfxStatOK, id, "the first penDown is on the handle (trapped)");
+            t.motion(hx + 4., hy + 2.);
+            t.motion(hx + 10., hy + 5.);
+            const int beforeUp = t.writes(s.dragged);
+            t.up(hx + 10., hy + 5.);
+            check(interactive ? (beforeUp >= 1) : (beforeUp == 0), id, "written at the motions with Interactive Update, else at penUp");
+            check(t.writes(s.dragged) - beforeUp == (interactive ? s.interactiveWritesAtUp : 1), id, "the writes at penUp");
+            check(t.value(s.dragged, 0) == s.value0.x + 10. && t.value(s.dragged, 1) == s.value0.y + 5., id,
+                  "moved by the pen's motion (the grab offset is kept)");
+        }
+        {
+            const std::string id = caseId(s, "tablet_repress", interactive);
+            Session t(id, s.entry, s.addParams, interactive, 0.);
+            check(t.down(hx, hy) == kOfxStatOK, id, "the first penDown is on the handle (trapped)");
+            t.motion(hx + 5., hy);
+            const int beforeRepress = t.writes();
+            t.down(hx + 5., hy);
+            check(t.writes() == beforeRepress, id, "the second penDown writes nothing");
+            t.motion(hx + 10., hy);
+            t.up(hx + 10., hy);
+            check(t.value(s.dragged, 0) == s.value0.x + 10. && t.value(s.dragged, 1) == s.value0.y, id,
+                  "the drag continues: moved by the whole pen motion");
+            if (!interactive) {
+                check(t.writes(s.dragged) == 1, id, "written once, at penUp");
+            }
+        }
+    }
+}
+
+// TransformInteract's rotation bar (#270): from the center (100, 100), with scale 1 and a pixel
+// scale of 1, the bar goes right to 30 + 30 pixels, rotated by Rotate. The pen is on it at 45
+// pixels from the center.
+void
+testRotationBar(OfxPluginEntryPoint* entry)
+{
+    const double deg = OFXS_PI / 180.;
+    struct Params
+    {
+        static void add(SxMock::Effect& e, bool interactive, double rotate)
+        {
+            transformParams(e, interactive, 0.);
+            e.params.params[kParamTransformRotate]->value[0] = rotate;
+        }
+    };
+    for (int i = 0; i < 2; ++i) {
+        const bool interactive = (i == 1);
+        {
+            // Rotate 3 is within 5 degrees of 0, where a drag snaps: an unmoved pen must leave it
+            const std::string id = std::string("transform/rotation_bar_unmoved") + (interactive ? "/interactive" : "");
+            Session t(id, entry, Params::add, interactive, 3.);
+            const double x = 100. + 45. * std::cos(3. * deg);
+            const double y = 100. + 45. * std::sin(3. * deg);
+            check(t.down(x, y, 0.2) == kOfxStatOK, id, "penDown on the rotation bar is trapped");
+            t.motion(x, y, 0.5);
+            t.motion(x, y, 0.9);
+            t.up(x, y, 0.9);
+            check(t.writes() == 0, id, "no param written");
+        }
+        {
+            // from 3 to 30 degrees: Rotate gets the change of the pen's angle
+            const std::string id = std::string("transform/rotation_bar_turn") + (interactive ? "/interactive" : "");
+            Session t(id, entry, Params::add, interactive, 3.);
+            check(t.down(100. + 45. * std::cos(3. * deg), 100. + 45. * std::sin(3. * deg)) == kOfxStatOK, id, "the first penDown is on the handle (trapped)");
+            t.motion(100. + 45. * std::cos(30. * deg), 100. + 45. * std::sin(30. * deg));
+            t.up(100. + 45. * std::cos(30. * deg), 100. + 45. * std::sin(30. * deg));
+            check(t.writes(kParamTransformRotate) >= 1, id, "Rotate written");
+            check(std::fabs(t.value(kParamTransformRotate) - 30.) < 1e-9, id, "Rotate is 30 degrees");
+        }
+    }
+}
+} // namespace
+
+int
+main()
+{
+    SxMock::install();
+    const Subject subjects[] = {
+        // the point at (100, 50), pressed 2 pixels right; at pen up, Interactive Update
+        // delivers the drag end (PointsInteract::setPointValue)
+        { "position", OFX::PositionOverlayDescriptor<PositionParamName>().getMainEntry(), positionParams,
+          { 102., 50. }, "position", { 100., 50. }, true, true, 1 },
+        // the center handle at center + translate = (100, 100): a translate drag
+        { "transform", OFX::TransformOverlayDescriptor().getMainEntry(), transformParams,
+          { 101., 100. }, kParamTransformTranslate, { 0., 0. }, true, true, 0 },
+        // the center handle of the rectangle (0, 0, 100, 60): a move of its bottom left corner
+        { "rectangle", OFX::RectangleOverlayDescriptor().getMainEntry(), rectangleParams,
+          { 51., 30. }, kParamRectangleInteractBtmLeft, { 0., 0. }, true, true, 0 },
+        // point 0 at (100, 100)
+        { "ramp", OFX::RampOverlayDescriptor().getMainEntry(), rampParams,
+          { 101., 100. }, kParamRampPoint0, { 100., 100. }, true, true, 0 },
+        // the track's center at (100, 100); no rounding, no Interactive Update
+        { "tracker", OFX::TrackerRegionOverlayDescriptor().getMainEntry(), trackerParams,
+          { 101., 100. }, kParamTrackingCenterPoint, { 100., 100. }, false, false, 0 },
+    };
+    for (size_t k = 0; k < sizeof(subjects) / sizeof(subjects[0]); ++k) {
+        testSubject(subjects[k]);
+    }
+    testRotationBar( OFX::TransformOverlayDescriptor().getMainEntry() );
+
+    std::printf("overlay pen: %d checks, %d failed\n", gChecks, gFailures);
+
+    return gFailures ? 1 : 0;
+}

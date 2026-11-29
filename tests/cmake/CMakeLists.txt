@@ -6,12 +6,15 @@
 # Each functional test target is a MODULE linked with undefined symbols forbidden, so that a
 # missing SupportExt component or library (OpenGL, dl, threads, TEXT...) fails its build.
 #
-#   common/      shared code: sx_test_module() and sx_expect_components()
-#                (SxTest.cmake), and the sources used by several tests
+#   common/      shared code: sx_test_module(), sx_test_program() and sx_expect_components()
+#                (SxTest.cmake), the fake host of the test programs (MockHost.h), and the
+#                sources used by several tests
 #   functional/  this build: the helper's contracts that the plug-in repositories rely
 #                on, and compile and link checks of SupportExt's header APIs. Each
 #                target is a test functional_<name> that builds it; the checks of the
-#                recorded components run when this project is configured.
+#                recorded components run when this project is configured. The test
+#                programs that run SupportExt code on a fake host are a test
+#                functional_<name>_build that builds them and a test functional_<name>.
 #   regression/  contrived layouts that reproduced a specific failure of a past version
 #                of the helper (each names the commit it failed with): separate projects,
 #                each a test regression_<name> that configures and generates it.

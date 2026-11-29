@@ -1,6 +1,6 @@
 # Shared code of the consumer tests (included by tests/cmake/CMakeLists.txt).
 
-# the SupportExt checkout and these shared sources (text.cpp, opengl.cpp)
+# the SupportExt checkout and these shared sources (text.cpp, opengl.cpp, MockHost.h)
 get_filename_component(SX_SUPPORTEXT_DIR "${CMAKE_CURRENT_LIST_DIR}/../../.." ABSOLUTE)
 set(SX_COMMON_DIR "${CMAKE_CURRENT_LIST_DIR}")
 
@@ -22,6 +22,19 @@ function(sx_test_module NAME)
   target_link_options(${NAME} PRIVATE ${SX_NO_UNDEFINED})
   add_test(NAME ${NAME} COMMAND "${CMAKE_COMMAND}" --build "${CMAKE_BINARY_DIR}" --target ${NAME})
   set_tests_properties(${NAME} PROPERTIES RESOURCE_LOCK sx_build_tree)
+endfunction()
+
+# sx_test_program(<name> <sources>...): a program that runs SupportExt code on the fake host of
+# MockHost.h, the test <name>_build that builds it (as sx_test_module's tests), and the test
+# <name> that runs it (it exits with 0 if all its checks passed); ctest runs the build first
+# (a fixture), also when only <name> is selected
+function(sx_test_program NAME)
+  add_executable(${NAME} ${ARGN})
+  target_include_directories(${NAME} PRIVATE "${OPENFX_DIR}/Support/Library" "${SX_COMMON_DIR}")
+  add_test(NAME ${NAME}_build COMMAND "${CMAKE_COMMAND}" --build "${CMAKE_BINARY_DIR}" --target ${NAME})
+  set_tests_properties(${NAME}_build PROPERTIES RESOURCE_LOCK sx_build_tree FIXTURES_SETUP ${NAME})
+  add_test(NAME ${NAME} COMMAND ${NAME})
+  set_tests_properties(${NAME} PROPERTIES FIXTURES_REQUIRED ${NAME})
 endfunction()
 
 # sx_expect_components(<target> <component>...): fail unless supportext_add_sources()
