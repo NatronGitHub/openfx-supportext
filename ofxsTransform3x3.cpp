@@ -1006,9 +1006,10 @@ Transform3x3Plugin::getRegionsOfInterest(const RegionsOfInterestArguments &args,
     if (!blackOutside) {
         const OfxRectD srcRoD = _srcClip->getRegionOfDefinition(time);
         if ( !Coords::rectIsEmpty(srcRoD) ) {
-            // in y, a field line (2 canonical rows, ofxsMatPixelToCanonical), since the field is not known here:
-            // the strip then holds a source row in either field without relying on the host's rounding
-            const OfxPointD pixelSize = { _srcClip->getPixelAspectRatio() / args.renderScale.x, 2. / args.renderScale.y };
+            // 2 pixels thick: in y, a field line (2 canonical rows, ofxsMatPixelToCanonical), since the field is
+            // not known here, and in x 2 pixels, so that the strip holds a whole source pixel in either field
+            // and wherever the RoD's edge is, without relying on the host rounding the RoI outward (#285)
+            const OfxPointD pixelSize = { 2. * _srcClip->getPixelAspectRatio() / args.renderScale.x, 2. / args.renderScale.y };
             ofxsTransformRoIToNearestEdge(srcRoD, pixelSize, &srcRoI);
         }
     }
