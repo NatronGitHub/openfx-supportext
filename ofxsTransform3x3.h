@@ -101,6 +101,11 @@ public:
     /** @brief recover a transform matrix from an effect */
     virtual bool getInverseTransformCanonical(double time, int view, double amount, bool invert, OFX::Matrix3x3* invtransform) const = 0;
 
+    /** @brief getInverseTransformCanonical(), with its negligible entries set to 0 (ofxsMatSnapNegligible):
+        the render, the RoD, the RoI and the transform given to the host all take it from here, so that
+        they agree, and a rotation by 90 degrees built from cos and sin is exactly axis-swapped */
+    bool getInverseTransformCanonicalSnapped(double time, int view, double amount, bool invert, OFX::Matrix3x3* invtransform) const;
+
 
     // The following functions override those in OFX::ImageEffect
 

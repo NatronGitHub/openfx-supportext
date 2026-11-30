@@ -180,6 +180,21 @@ Transform3x3Plugin::~Transform3x3Plugin()
 {
 }
 
+bool
+Transform3x3Plugin::getInverseTransformCanonicalSnapped(double time,
+                                                        int view,
+                                                        double amount,
+                                                        bool invert,
+                                                        Matrix3x3* invtransform) const
+{
+    if ( !getInverseTransformCanonical(time, view, amount, invert, invtransform) ) { // virtual function
+        return false;
+    }
+    ofxsMatSnapNegligible(invtransform);
+
+    return true;
+}
+
 ////////////////////////////////////////////////////////////////////////////////
 /** @brief render for the filter */
 
@@ -270,7 +285,7 @@ Transform3x3Plugin::getRenderInverseTransforms(double time,
         // with directional blur and no blur (Motion Blur = 0), the full directional-blur amount, as the RoD
         // (sampling the blur would give 0.999 of it, and compute kTransform3x3MotionBlurCount transforms)
         const double amount = directionalBlur ? amountTo : 1.;
-        bool success = getInverseTransformCanonical(time, view, amount, invert, &invtransform[0]); // virtual function
+        bool success = getInverseTransformCanonicalSnapped(time, view, amount, invert, &invtransform[0]);
         if (!success) {
             invtransform[0].setNullTransform();
         } else {
@@ -624,7 +639,7 @@ Transform3x3Plugin::transformRegion(const OfxRectD &rectFrom,
         // compute transformed positions
         OfxRectD thisRoD;
         Matrix3x3 transform;
-        bool success = getInverseTransformCanonical(t, view, amountFrom + amount * (amountTo - amountFrom), blur.invert, &transform);
+        bool success = getInverseTransformCanonicalSnapped(t, view, amountFrom + amount * (amountTo - amountFrom), blur.invert, &transform);
         if (!success) {
             // return infinite region
             rectTo->x1 = kOfxFlagInfiniteMin;
@@ -1307,7 +1322,7 @@ Transform3x3Plugin::getTransform(const TransformArguments &args,
     }
 
     Matrix3x3 invtransform;
-    bool success = getInverseTransformCanonical(time, args.renderView, 1., invert, &invtransform);
+    bool success = getInverseTransformCanonicalSnapped(time, args.renderView, 1., invert, &invtransform);
     if (!success) {
         return false;
     }
@@ -1367,7 +1382,7 @@ Transform3x3Plugin::getInverseTransforms(double time,
 
     for (size_t i = 0; i < invtransformsize; ++i) {
         double t = (i == 0) ? t_start : ( t_start + i * (t_end - t_start) / (double)(invtransformsizealloc - 1) );
-        bool success = getInverseTransformCanonical(t, view, 1., invert, &invtransformCanonical); // virtual function
+        bool success = getInverseTransformCanonicalSnapped(t, view, 1., invert, &invtransformCanonical);
         if (success) {
             invtransform[i] = canonicalToPixel * invtransformCanonical * pixelToCanonical;
         } else {
@@ -1406,7 +1421,7 @@ Transform3x3Plugin::getInverseTransformsBlur(double time,
         //double a = 1. - i / (double)(invtransformsizealloc - 1); // Theoretically better
         double a = 1. - (i + 1) / (double)(invtransformsizealloc); // To be compatible with Nuke (Nuke bug?)
         double amt = amountFrom + (amountTo - amountFrom) * a;
-        bool success = getInverseTransformCanonical(time, view, amt, invert, &invtransformCanonical); // virtual function
+        bool success = getInverseTransformCanonicalSnapped(time, view, amt, invert, &invtransformCanonical);
         if (success) {
             if (amount) {
                 amount[invtransformsize] = amt;

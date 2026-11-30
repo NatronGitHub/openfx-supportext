@@ -21,6 +21,9 @@
 //   ofxsFilterPrefilterGridReach of the samples, by which getPrefilterRoIExpansion widens the RoI:
 //   the output of a window is the same when the source is cropped to the window's footprint
 //   widened by the reach, and some crops must cut pixels that the exact footprint would keep.
+// - snap: a rotation by a multiple of 90 degrees built from cos and sin (cos(pi/2) is 6.1e-17, not 0),
+//   once ofxsMatSnapNegligible sets its negligible entries to 0 as Transform3x3 does, is the matrix
+//   with exact zeros, takes the two-pass render, and renders bit for bit as that matrix per pixel.
 // Not covered: the step of getPrefilterRoIExpansion from the RoI action's canonical rectangle to
 // the output pixel rectangle (render scale, PAR, fields); only the bound on pixel rectangles is.
 // The cases are pseudo-random with fixed seeds; a failure prints the case.
@@ -37,6 +40,7 @@
 #include "MockHost.h"
 
 #include "ofxsFilter.h"
+#include "ofxsMatrix2D.h"
 
 namespace {
 
@@ -489,6 +493,61 @@ testReach()
     }
     std::printf("reach: 100 windows (a third projective), %d need more than the RoI of the exact prefilter\n", exactCut);
 }
+void
+testSnap()
+{
+    std::mt19937 g(5);
+    std::uniform_real_distribution<double> u(0., 1.);
+    const OfxRectI rod = { -20, -10, 300, 220 };
+    TestImage src(rod, rod);
+    int failed = 0;
+    for (int n = 0; n < 40; ++n) {
+        const int quarter = n % 4; // 0, 90, 180 or 270 degrees
+        const double a = quarter * kPi / 2;
+        const double sx = 0.5 + u(g) * 4;
+        const double sy = 0.5 + u(g) * 4;
+        const double tx = 60 + u(g) * 100;
+        const double ty = 40 + u(g) * 80;
+        // the inverse transform: rotation, then scale; and the same with the exact cos and sin
+        const OFX::Matrix3x3 R(std::cos(a), -std::sin(a), 0, std::sin(a), std::cos(a), 0, 0, 0, 1);
+        const double ce[4] = { 1, 0, -1, 0 };
+        const double se[4] = { 0, 1, 0, -1 };
+        const OFX::Matrix3x3 Re(ce[quarter], -se[quarter], 0, se[quarter], ce[quarter], 0, 0, 0, 1);
+        const OFX::Matrix3x3 S(sx, 0, tx, 0, sy, ty, 0, 0, 1);
+        OFX::Matrix3x3 H = S * R;
+        const OFX::Matrix3x3 He = S * Re;
+        OFX::ofxsMatSnapNegligible(&H);
+        bool same = OFX::ofxsFilterPrefilterIsSeparable(H);
+        for (int i = 0; i < 3; ++i) {
+            for (int j = 0; j < 3; ++j) {
+                same = same && ( H(i, j) == He(i, j) );
+            }
+        }
+        const OfxRectI w = { -5, -5, 20, 15 };
+        const bool blackOutside = u(g) < 0.5;
+        const OFX::FilterEnum filter = kFilters[g() % 11];
+        std::vector<float> out( (size_t)(w.x2 - w.x1) * (w.y2 - w.y1) * 4 );
+        if (same) {
+            renderWindowAny<false>(false, filter, H, src.img.get(), blackOutside, w, &out[0]);
+            for (int y = w.y1; y < w.y2 && same; ++y) {
+                for (int x = w.x1; x < w.x2 && same; ++x) {
+                    float ref[4];
+                    perPixel<false>(filter, He, x, y, src.img.get(), blackOutside, ref);
+                    same = (std::memcmp( &out[( (size_t)(y - w.y1) * (w.x2 - w.x1) + (x - w.x1) ) * 4], ref, sizeof(ref) ) == 0);
+                }
+            }
+        }
+        ++gChecks;
+        if (!same) {
+            ++gFailures;
+            if (++failed < 10) {
+                std::printf("FAIL snap/%d: rotation by %d degrees: not the matrix with exact zeros, not separable, or not its render\n",
+                            n, quarter * 90);
+            }
+        }
+    }
+    std::printf("snap: 40 rotations by multiples of 90 degrees\n");
+}
 } // namespace
 
 int
@@ -499,6 +558,7 @@ main()
     testClamp();
     testSeparable();
     testReach();
+    testSnap();
     std::printf("prefilter roi: %d checks, %d failed\n", gChecks, gFailures);
 
     return gFailures ? 1 : 0;
