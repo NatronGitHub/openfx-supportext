@@ -15,7 +15,10 @@
 // - tablet_repress: a second penDown during the drag (tablets send one) continues it and writes
 //   nothing itself;
 // - and, for TransformInteract, the rotation bar on a pen that doesn't move (#270) writes
-//   nothing, and a real turn writes the change of the pen's angle.
+//   nothing, and a real turn writes the change of the pen's angle; pressure-only motions of
+//   the translate and center handles on params off the rounding grid write nothing (#295).
+//   Only those two drags are rounded (roundedDragParams): scale, rotation and skew write their
+//   unrounded drag values, which an unmoved pen leaves equal to the params, so they can't write.
 // The tracker doesn't round (its params are written unrounded), so it has no sub-pixel cases.
 // So that a case that expects no write can't pass because the pen missed the handle or an action
 // failed, every case checks that its first penDown is trapped, and every action must return
@@ -198,6 +201,27 @@ public:
     OfxStatus motion(double x, double y, double pressure = 1.) { return pen(kOfxInteractActionPenMotion, x, y, pressure); }
     OfxStatus up(double x, double y, double pressure = 1.) { return pen(kOfxInteractActionPenUp, x, y, pressure); }
 
+    // a key press or release (kOfxInteractActionKeyDown or kOfxInteractActionKeyUp), e.g. of
+    // kOfxKey_Control_L: Support and the overlays track the modifiers from these
+    OfxStatus key(const char* action, int keySymbol)
+    {
+        if (!_created) {
+            check(false, _id, (std::string(action) + ": no interact").c_str());
+
+            return kOfxStatFailed;
+        }
+        SxMock::Props in;
+        in.d[kOfxPropTime] = { 0. };
+        in.d[kOfxImageEffectPropRenderScale] = { 1., 1. };
+        in.i[kOfxPropKeySym] = { keySymbol };
+        in.s[kOfxPropKeyString] = { "" };
+
+        const OfxStatus st = _entry(action, _interact.handle(), in.handle(), NULL);
+        check(st == kOfxStatOK || st == kOfxStatReplyDefault, _id, (std::string(action) + " returns OK or ReplyDefault").c_str());
+
+        return st;
+    }
+
     int writes() const { return (int)_host.writes.size(); }
 
     int writes(const std::string& param) const
@@ -375,6 +399,58 @@ testRotationBar(OfxPluginEntryPoint* entry)
         }
     }
 }
+// TransformInteract's translate and center drags on params off the rounding grid (#295): a
+// pen that doesn't move (pressure-only motions) writes nothing, even though the rounded value
+// differs from the param's. The center handle is at center + translate = (100.4, 100); the pen
+// is pressed a pixel right of it, and Ctrl makes it a center drag.
+void
+testTransformPressureOnlyOffGrid(OfxPluginEntryPoint* entry)
+{
+    struct Params
+    {
+        static void addTranslate(SxMock::Effect& e, bool interactive, double)
+        {
+            transformParams(e, interactive, 0.4); // Translate (0.4, 0)
+        }
+
+        static void addCenter(SxMock::Effect& e, bool interactive, double)
+        {
+            transformParams(e, interactive, 0.);
+            e.params.params[kParamTransformCenter]->value[0] = 100.4; // Center (100.4, 100)
+        }
+    };
+    for (int i = 0; i < 2; ++i) {
+        const bool interactive = (i == 1);
+        for (int c = 0; c < 2; ++c) {
+            const bool center = (c == 1);
+            const std::string id = std::string("transform/pressure_only_off_grid_") + (center ? "center" : "translate") +
+                                   (interactive ? "/interactive" : "");
+            Session t(id, entry, center ? Params::addCenter : Params::addTranslate, interactive, 0.);
+            if (center) {
+                t.key(kOfxInteractActionKeyDown, kOfxKey_Control_L);
+            }
+            check(t.down(101.4, 100., 0.1) == kOfxStatOK, id, "the first penDown is on the handle (trapped)");
+            t.motion(101.4, 100., 0.4);
+            t.motion(101.4, 100., 0.9);
+            t.up(101.4, 100., 0.9);
+            if (center) {
+                t.key(kOfxInteractActionKeyUp, kOfxKey_Control_L);
+            }
+            check(t.writes() == 0, id, "no param written");
+        }
+        {
+            // the same center drag with a real motion writes Center (so Ctrl makes a center drag)
+            const std::string id = std::string("transform/center_drag_off_grid") + (interactive ? "/interactive" : "");
+            Session t(id, entry, Params::addCenter, interactive, 0.);
+            t.key(kOfxInteractActionKeyDown, kOfxKey_Control_L);
+            check(t.down(101.4, 100.) == kOfxStatOK, id, "the first penDown is on the handle (trapped)");
+            t.motion(111.4, 100.);
+            t.up(111.4, 100.);
+            t.key(kOfxInteractActionKeyUp, kOfxKey_Control_L);
+            check(t.writes(kParamTransformCenter) >= 1, id, "Center written");
+        }
+    }
+}
 } // namespace
 
 int
@@ -403,6 +479,7 @@ main()
         testSubject(subjects[k]);
     }
     testRotationBar( OFX::TransformOverlayDescriptor().getMainEntry() );
+    testTransformPressureOnlyOffGrid( OFX::TransformOverlayDescriptor().getMainEntry() );
 
     std::printf("overlay pen: %d checks, %d failed\n", gChecks, gFailures);
 
