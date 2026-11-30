@@ -244,7 +244,7 @@ private:
     // output row or column (OfxsFilterPrefilterSeparable)
     void multiThreadProcessImagesPrefilterSeparable(const OfxRectI &procWindow)
     {
-        OfxsFilterPrefilterSeparable<PIX, nComponents, clamp> separable(_invtransform[0], _srcImg, _blackOutside, filter, procWindow);
+        OfxsFilterPrefilterSeparable<PIX, nComponents> separable(_invtransform[0], _srcImg, _blackOutside, filter, clamp, procWindow);
         Transform3x3ProcessorOutput<PIX, nComponents, maxValue, masked> out(_effect, _dstImg, _srcImg, _domask, _maskImg, (float)_mix, _maskInvert);
         separable.render(out);
     }
@@ -252,7 +252,7 @@ private:
     // Fast Prefiltering of the other transforms (OfxsFilterPrefilterGrid)
     void multiThreadProcessImagesPrefilterGrid(const OfxRectI &procWindow)
     {
-        OfxsFilterPrefilterGrid<PIX, nComponents, clamp> grid(_invtransform[0], _srcImg, _blackOutside, filter);
+        OfxsFilterPrefilterGrid<PIX, nComponents> grid(_invtransform[0], _srcImg, _blackOutside, filter, clamp);
         Transform3x3ProcessorOutput<PIX, nComponents, maxValue, masked> out(_effect, _dstImg, _srcImg, _domask, _maskImg, (float)_mix, _maskInvert);
         grid.renderTiles(procWindow, out);
     }

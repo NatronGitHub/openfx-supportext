@@ -1959,6 +1959,28 @@ ofxsFilterInterpolate2DPrefilterOf(FilterEnum filter,
     }
 }
 
+// The same, with Clamp known at run time
+template <class PIX, int nComponents>
+void
+ofxsFilterInterpolate2DPrefilterOf(FilterEnum filter,
+                                   bool clamp,
+                                   double fx,
+                                   double fy,
+                                   double Jxx,
+                                   double Jxy,
+                                   double Jyx,
+                                   double Jyy,
+                                   const OFX::Image *srcImg,
+                                   bool blackOutside,
+                                   float *tmpPix)
+{
+    if (clamp) {
+        ofxsFilterInterpolate2DPrefilterOf<PIX, nComponents, true>(filter, fx, fy, Jxx, Jxy, Jyx, Jyy, srcImg, blackOutside, tmpPix);
+    } else {
+        ofxsFilterInterpolate2DPrefilterOf<PIX, nComponents, false>(filter, fx, fy, Jxx, Jxy, Jyx, Jyy, srcImg, blackOutside, tmpPix);
+    }
+}
+
 // The source position (fx, fy) of the centre of the output pixel (x, y) for the inverse transform H (in
 // pixel coordinates, from the output to the source), and the derivatives J = (dfx/dx, dfx/dy, dfy/dx,
 // dfy/dy) that ofxsFilterInterpolate2DPrefilter() and ofxsFilterInterpolate2DSuper() take, as
@@ -2051,7 +2073,7 @@ public:
 // rendered by ofxsFilterInterpolate2DPrefilter() itself. Its memory, about (2 R w + 1) doubles per
 // position on a line plus one line of the source in doubles (three with clamp), is per object: use one
 // per thread.
-template <class PIX, int nComponents, bool clamp>
+template <class PIX, int nComponents>
 class OfxsFilterPrefilterSeparable
 {
 public:
@@ -2061,12 +2083,14 @@ public:
                                  const OFX::Image* srcImg,
                                  bool blackOutside,
                                  FilterEnum filter,
+                                 bool clamp,
                                  const OfxRectI& window)
         : _H(H)
         , _swapped( !ofxsFilterIsAxisAligned(H) )
         , _srcImg(srcImg)
         , _blackOutside(blackOutside)
         , _filter(filter)
+        , _clamp(clamp)
         , _window(window)
         , _bounds( srcImg->getBounds() )
         , _rod( srcImg->getRegionOfDefinition() )
@@ -2110,7 +2134,7 @@ public:
         }
         const size_t n = (size_t)(_line2 - _line1) * nComponents;
         _v.resize(n);
-        if (clamp) {
+        if (_clamp) {
             _vmin.resize(n);
             _vmax.resize(n);
         }
@@ -2187,7 +2211,7 @@ private:
             // per-pixel render, as well as where there is no tap
             if ( !lineOk || (tp.start < 0) ||
                  ( !( ofxsFilterPrefilterWidth(J[0], J[1]) > 1. ) && !( ofxsFilterPrefilterWidth(J[2], J[3]) > 1. ) ) ) {
-                ofxsFilterInterpolate2DPrefilterOf<PIX, nComponents, clamp>(_filter, fx, fy, J[0], J[1], J[2], J[3], _srcImg, _blackOutside, tmpPix);
+                ofxsFilterInterpolate2DPrefilterOf<PIX, nComponents>(_filter, _clamp, fx, fy, J[0], J[1], J[2], J[3], _srcImg, _blackOutside, tmpPix);
                 continue;
             }
             if (!line) {
@@ -2214,7 +2238,15 @@ private:
                 const size_t o = (size_t)(index[i] - _line1) * nComponents;
                 for (int c = 0; c < nComponents; ++c) {
                     acc[c] += k[i] * _v[o + c];
-                    if (clamp) {
+                }
+            }
+            if (_clamp) {
+                for (int i = 0; i < tp.n; ++i) {
+                    if (index[i] < 0) {
+                        continue;
+                    }
+                    const size_t o = (size_t)(index[i] - _line1) * nComponents;
+                    for (int c = 0; c < nComponents; ++c) {
                         vmin[c] = (std::min)(vmin[c], _vmin[o + c]);
                         vmax[c] = (std::max)(vmax[c], _vmax[o + c]);
                     }
@@ -2223,7 +2255,7 @@ private:
             const bool any = anyRow && anyCol;
             for (int c = 0; c < nComponents; ++c) {
                 double I = any ? acc[c] : 0.;
-                if (clamp && any) {
+                if (_clamp && any) {
                     I = (std::max)( vmin[c], (std::min)(I, vmax[c]) );
                 }
                 tmpPix[c] = (float)I;
@@ -2237,7 +2269,7 @@ private:
     {
         const int n = (_line2 - _line1) * nComponents;
         std::fill(_v.begin(), _v.end(), 0.);
-        if (clamp) {
+        if (_clamp) {
             std::fill(_vmin.begin(), _vmin.end(), HUGE_VAL);
             std::fill(_vmax.begin(), _vmax.end(), -HUGE_VAL);
         }
@@ -2259,7 +2291,7 @@ private:
                 for (int i = i0; i < i1; ++i) {
                     v[i] += kj * row[i];
                 }
-                if (clamp) {
+                if (_clamp) {
                     for (int i = i0; i < i1; ++i) {
                         _vmin[i] = (std::min)(_vmin[i], (double)row[i]);
                         _vmax[i] = (std::max)(_vmax[i], (double)row[i]);
@@ -2283,6 +2315,7 @@ private:
     const OFX::Image* const _srcImg;
     const bool _blackOutside;
     const FilterEnum _filter; // a kernel filter (not Impulse or Box)
+    const bool _clamp; // clamp to the range of the taps
     const OfxRectI _window;
     const OfxRectI _bounds;
     const OfxRectI _rod;
@@ -2367,7 +2400,7 @@ ofxsFilterPrefilterGridReach(int radius,
 // Transform3x3 uses it for the filters that have a minimum area (ofxsFilterPrefilterGridMinArea). Its memory,
 // at most about 1 MB with RGBA (the grid of a tile and the taps of its columns), is per object: use one
 // per thread.
-template <class PIX, int nComponents, bool clamp>
+template <class PIX, int nComponents>
 class OfxsFilterPrefilterGrid
 {
 public:
@@ -2377,11 +2410,13 @@ public:
     OfxsFilterPrefilterGrid(const OFX::Matrix3x3& H,
                             const OFX::Image* srcImg,
                             bool blackOutside,
-                            FilterEnum filter)
+                            FilterEnum filter,
+                            bool clamp)
         : _H(H)
         , _srcImg(srcImg)
         , _blackOutside(blackOutside)
         , _filter(filter)
+        , _clamp(clamp)
         , _bounds( srcImg->getBounds() )
         , _rod( srcImg->getRegionOfDefinition() )
         , _pix(kTile * kTile)
@@ -2498,7 +2533,7 @@ private:
                         dst[c] = 0.f;
                     }
                 } else if (p.status == 1) {
-                    ofxsFilterInterpolate2DPrefilterOf<PIX, nComponents, clamp>(_filter, p.fx, p.fy, p.J[0], p.J[1], p.J[2], p.J[3], _srcImg, _blackOutside, dst);
+                    ofxsFilterInterpolate2DPrefilterOf<PIX, nComponents>(_filter, _clamp, p.fx, p.fy, p.J[0], p.J[1], p.J[2], p.J[3], _srcImg, _blackOutside, dst);
                 } else {
                     interpolate(p, gx, gy, mlo, dst);
                 }
@@ -2615,7 +2650,15 @@ private:
                         const size_t o = (size_t)(index[j] - c1) * nComponents;
                         for (int c = 0; c < nComponents; ++c) {
                             acc[c] += k[j] * _v[o + c];
-                            if (clamp) {
+                        }
+                    }
+                    if (_clamp) {
+                        for (int j = 0; j < _colN[i]; ++j) {
+                            if (index[j] < 0) {
+                                continue;
+                            }
+                            const size_t o = (size_t)(index[j] - c1) * nComponents;
+                            for (int c = 0; c < nComponents; ++c) {
                                 vmin[c] = (std::min)(vmin[c], _vmin[o + c]);
                                 vmax[c] = (std::max)(vmax[c], _vmax[o + c]);
                             }
@@ -2624,7 +2667,7 @@ private:
                 }
                 for (int c = 0; c < nComponents; ++c) {
                     double I = anyCol ? acc[c] : 0.;
-                    if (clamp && anyCol) {
+                    if (_clamp && anyCol) {
                         I = (std::max)( vmin[c], (std::min)(I, vmax[c]) );
                     }
                     g[c] = (float)I;
@@ -2643,7 +2686,7 @@ private:
     {
         const int n = (c2 - c1) * nComponents;
         _v.assign(n, 0.);
-        if (clamp) {
+        if (_clamp) {
             _vmin.assign(n, HUGE_VAL);
             _vmax.assign(n, -HUGE_VAL);
         }
@@ -2662,7 +2705,7 @@ private:
                 for (int i = i0; i < i1; ++i) {
                     v[i] += kj * row[i];
                 }
-                if (clamp) {
+                if (_clamp) {
                     for (int i = i0; i < i1; ++i) {
                         _vmin[i] = (std::min)(_vmin[i], (double)row[i]);
                         _vmax[i] = (std::max)(_vmax[i], (double)row[i]);
@@ -2711,13 +2754,15 @@ private:
             for (int c = 0; c < nComponents; ++c) {
                 row[c] = 0.;
             }
-            for (int i = 0; i < 4; ++i, g += nComponents) {
+            for (int i = 0; i < 4; ++i) {
                 for (int c = 0; c < nComponents; ++c) {
-                    row[c] += kx[i] * g[c];
-                    if (clamp) {
-                        vmin[c] = (std::min)(vmin[c], (double)g[c]);
-                        vmax[c] = (std::max)(vmax[c], (double)g[c]);
-                    }
+                    row[c] += kx[i] * g[i * nComponents + c];
+                }
+            }
+            if (_clamp) {
+                for (int i = 0; i < 4 * nComponents; ++i) {
+                    vmin[i % nComponents] = (std::min)(vmin[i % nComponents], (double)g[i]);
+                    vmax[i % nComponents] = (std::max)(vmax[i % nComponents], (double)g[i]);
                 }
             }
             for (int c = 0; c < nComponents; ++c) {
@@ -2726,7 +2771,7 @@ private:
         }
         for (int c = 0; c < nComponents; ++c) {
             double I = acc[c];
-            if (clamp) {
+            if (_clamp) {
                 I = (std::max)( vmin[c], (std::min)(I, vmax[c]) );
             }
             dst[c] = (float)I;
@@ -2737,6 +2782,7 @@ private:
     const OFX::Image* const _srcImg;
     const bool _blackOutside;
     const FilterEnum _filter; // a kernel filter (not Impulse or Box)
+    const bool _clamp; // clamp to the range of the taps
     const OfxRectI _bounds;
     const OfxRectI _rod;
     std::vector<Pixel> _pix; // the pixels of the tile

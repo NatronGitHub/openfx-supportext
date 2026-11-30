@@ -341,10 +341,10 @@ renderWindow(bool grid,
 {
     WindowOutput put(w, out);
     if (grid) {
-        OFX::OfxsFilterPrefilterGrid<float, 4, clamp> g(H, src, blackOutside, filter);
+        OFX::OfxsFilterPrefilterGrid<float, 4> g(H, src, blackOutside, filter, clamp);
         g.renderTiles(w, put);
     } else {
-        OFX::OfxsFilterPrefilterSeparable<float, 4, clamp> s(H, src, blackOutside, filter, w);
+        OFX::OfxsFilterPrefilterSeparable<float, 4> s(H, src, blackOutside, filter, clamp, w);
         s.render(put);
     }
 }
