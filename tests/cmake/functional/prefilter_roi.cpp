@@ -299,6 +299,36 @@ perPixel(OFX::FilterEnum filter,
     prefilterAny<clamp>(filter, f, J, src, blackOutside, out);
 }
 
+// the rows of a window, into out (4 floats per pixel)
+class WindowOutput
+    : public OFX::OfxsFilterPrefilterOutput
+{
+public:
+    WindowOutput(const OfxRectI& w,
+                 float* out)
+        : _w(w)
+        , _out(out)
+    {
+    }
+
+    void row(int y,
+             int x1,
+             int x2,
+             const float* pixels) override
+    {
+        std::memcpy( _out + ( (size_t)(y - _w.y1) * (_w.x2 - _w.x1) + (x1 - _w.x1) ) * 4, pixels, (size_t)(x2 - x1) * 4 * sizeof(float) );
+    }
+
+    bool abort() override
+    {
+        return false;
+    }
+
+private:
+    const OfxRectI _w;
+    float* const _out;
+};
+
 // the image of a window: OfxsFilterPrefilterSeparable (grid false) or OfxsFilterPrefilterGrid
 template <OFX::FilterEnum filter, bool clamp>
 void
@@ -309,16 +339,13 @@ renderWindow(bool grid,
              const OfxRectI& w,
              float* out)
 {
-    const auto put = [&](int x, int y, const float* p) {
-                         std::memcpy( out + ( (size_t)(y - w.y1) * (w.x2 - w.x1) + (x - w.x1) ) * 4, p, 4 * sizeof(float) );
-                     };
-    const auto noAbort = [] { return false; };
+    WindowOutput put(w, out);
     if (grid) {
-        OFX::OfxsFilterPrefilterGrid<float, 4, filter, clamp> g(H, src, blackOutside);
-        g.renderTiles(w, put, noAbort);
+        OFX::OfxsFilterPrefilterGrid<float, 4> g(H, src, blackOutside, filter, clamp);
+        g.renderTiles(w, put);
     } else {
-        OFX::OfxsFilterPrefilterSeparable<float, 4, filter, clamp> s(H, src, blackOutside, w);
-        s.render(put, noAbort);
+        OFX::OfxsFilterPrefilterSeparable<float, 4> s(H, src, blackOutside, filter, clamp, w);
+        s.render(put);
     }
 }
 

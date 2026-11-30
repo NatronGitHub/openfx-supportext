@@ -1739,6 +1739,35 @@ ofxsFilterPrefilterTaps(double f,
     return true;
 }
 
+// The same, for a filter known at run time (OfxsFilterPrefilterSeparable and OfxsFilterPrefilterGrid
+// compute their taps once per line, position or grid point): a switch to the compile-time versions, so
+// that the per-pixel render keeps its kernel known at compile time
+inline bool
+ofxsFilterPrefilterTaps(FilterEnum filter,
+                        double f,
+                        double w,
+                        bool blackOutside,
+                        int b1,
+                        int b2,
+                        int r1,
+                        int r2,
+                        OfxsFilterPrefilterTaps* taps)
+{
+    switch (filter) {
+#define OFXS_FILTER_CASE(F) \
+    case F: \
+        return ofxsFilterPrefilterTaps<F>(f, w, blackOutside, b1, b2, r1, r2, taps);
+    OFXS_FILTER_CASE(eFilterImpulse) OFXS_FILTER_CASE(eFilterBox) OFXS_FILTER_CASE(eFilterBilinear)
+    OFXS_FILTER_CASE(eFilterCubic) OFXS_FILTER_CASE(eFilterKeys) OFXS_FILTER_CASE(eFilterSimon)
+    OFXS_FILTER_CASE(eFilterRifman) OFXS_FILTER_CASE(eFilterMitchell) OFXS_FILTER_CASE(eFilterParzen)
+    OFXS_FILTER_CASE(eFilterNotch) OFXS_FILTER_CASE(eFilterLanczos4) OFXS_FILTER_CASE(eFilterLanczos6)
+    OFXS_FILTER_CASE(eFilterSinc4)
+#undef OFXS_FILTER_CASE
+    }
+
+    return false;
+}
+
 // Interpolation using the given filter, with its kernel widened by the inverse of the scale where the
 // transform scales the image down (prefiltering), instead of the bilinear supersampling of
 // ofxsFilterInterpolate2DSuper(): the output pixel is the weighted mean of the source pixels under the
@@ -1900,6 +1929,58 @@ ofxsFilterInterpolate2DPrefilter(double fx,
     }
 } // ofxsFilterInterpolate2DPrefilter
 
+// ofxsFilterInterpolate2DPrefilter() for a filter known at run time: the per-pixel fallback of
+// OfxsFilterPrefilterSeparable and OfxsFilterPrefilterGrid, which are not templated on the filter. These
+// are the instantiations that Transform3x3Processor's per-pixel render uses anyway.
+template <class PIX, int nComponents, bool clamp>
+void
+ofxsFilterInterpolate2DPrefilterOf(FilterEnum filter,
+                                   double fx,
+                                   double fy,
+                                   double Jxx,
+                                   double Jxy,
+                                   double Jyx,
+                                   double Jyy,
+                                   const OFX::Image *srcImg,
+                                   bool blackOutside,
+                                   float *tmpPix)
+{
+    switch (filter) {
+#define OFXS_FILTER_CASE(F) \
+    case F: \
+        ofxsFilterInterpolate2DPrefilter<PIX, nComponents, F, clamp>(fx, fy, Jxx, Jxy, Jyx, Jyy, srcImg, blackOutside, tmpPix); \
+        break;
+    OFXS_FILTER_CASE(eFilterImpulse) OFXS_FILTER_CASE(eFilterBox) OFXS_FILTER_CASE(eFilterBilinear)
+    OFXS_FILTER_CASE(eFilterCubic) OFXS_FILTER_CASE(eFilterKeys) OFXS_FILTER_CASE(eFilterSimon)
+    OFXS_FILTER_CASE(eFilterRifman) OFXS_FILTER_CASE(eFilterMitchell) OFXS_FILTER_CASE(eFilterParzen)
+    OFXS_FILTER_CASE(eFilterNotch) OFXS_FILTER_CASE(eFilterLanczos4) OFXS_FILTER_CASE(eFilterLanczos6)
+    OFXS_FILTER_CASE(eFilterSinc4)
+#undef OFXS_FILTER_CASE
+    }
+}
+
+// The same, with Clamp known at run time
+template <class PIX, int nComponents>
+void
+ofxsFilterInterpolate2DPrefilterOf(FilterEnum filter,
+                                   bool clamp,
+                                   double fx,
+                                   double fy,
+                                   double Jxx,
+                                   double Jxy,
+                                   double Jyx,
+                                   double Jyy,
+                                   const OFX::Image *srcImg,
+                                   bool blackOutside,
+                                   float *tmpPix)
+{
+    if (clamp) {
+        ofxsFilterInterpolate2DPrefilterOf<PIX, nComponents, true>(filter, fx, fy, Jxx, Jxy, Jyx, Jyy, srcImg, blackOutside, tmpPix);
+    } else {
+        ofxsFilterInterpolate2DPrefilterOf<PIX, nComponents, false>(filter, fx, fy, Jxx, Jxy, Jyx, Jyy, srcImg, blackOutside, tmpPix);
+    }
+}
+
 // The source position (fx, fy) of the centre of the output pixel (x, y) for the inverse transform H (in
 // pixel coordinates, from the output to the source), and the derivatives J = (dfx/dx, dfx/dy, dfy/dx,
 // dfy/dy) that ofxsFilterInterpolate2DPrefilter() and ofxsFilterInterpolate2DSuper() take, as
@@ -1964,6 +2045,21 @@ ofxsFilterPrefilterIsSeparable(const OFX::Matrix3x3& H)
     return ofxsFilterIsAxisAligned(H) || ofxsFilterIsAxisSwapped(H);
 }
 
+// Where OfxsFilterPrefilterSeparable and OfxsFilterPrefilterGrid write their output: rows of float pixels
+// (nComponents floats each). An interface, so that the renders are not instantiated per caller (e.g. per
+// masked, for Transform3x3Processor's ofxsMaskMix).
+class OfxsFilterPrefilterOutput
+{
+public:
+    virtual ~OfxsFilterPrefilterOutput() {}
+
+    // the output pixels [x1, x2) of row y
+    virtual void row(int y, int x1, int x2, const float* pixels) = 0;
+
+    // true if the render must stop (e.g. ImageEffect::abort())
+    virtual bool abort() = 0;
+};
+
 // Prefilter Downscaling (ofxsFilterInterpolate2DPrefilter) of a window of the output, for a transform
 // that is axis-aligned (ofxsFilterIsAxisAligned) or swaps the axes (ofxsFilterIsAxisSwapped). Then the
 // taps and weights along the source y axis are those of an output line (a row when axis-aligned, a column
@@ -1977,7 +2073,7 @@ ofxsFilterPrefilterIsSeparable(const OFX::Matrix3x3& H)
 // rendered by ofxsFilterInterpolate2DPrefilter() itself. Its memory, about (2 R w + 1) doubles per
 // position on a line plus one line of the source in doubles (three with clamp), is per object: use one
 // per thread.
-template <class PIX, int nComponents, FilterEnum filter, bool clamp>
+template <class PIX, int nComponents>
 class OfxsFilterPrefilterSeparable
 {
 public:
@@ -1986,11 +2082,15 @@ public:
     OfxsFilterPrefilterSeparable(const OFX::Matrix3x3& H,
                                  const OFX::Image* srcImg,
                                  bool blackOutside,
+                                 FilterEnum filter,
+                                 bool clamp,
                                  const OfxRectI& window)
         : _H(H)
         , _swapped( !ofxsFilterIsAxisAligned(H) )
         , _srcImg(srcImg)
         , _blackOutside(blackOutside)
+        , _filter(filter)
+        , _clamp(clamp)
         , _window(window)
         , _bounds( srcImg->getBounds() )
         , _rod( srcImg->getRegionOfDefinition() )
@@ -2012,7 +2112,7 @@ public:
             tp.start = -1;
             double fx, fy, J[4];
             if ( ofxsFilterTransformPixel(H, _swapped ? 0 : p, _swapped ? p : 0, _bounds, false, &fx, &fy, J) &&
-                 ofxsFilterPrefilterTaps<filter>(fx, ofxsFilterPrefilterClampWidth( ofxsFilterPrefilterWidth(J[0], J[1]) ),
+                 ofxsFilterPrefilterTaps(_filter, fx, ofxsFilterPrefilterClampWidth( ofxsFilterPrefilterWidth(J[0], J[1]) ),
                                                  blackOutside, _bounds.x1, _bounds.x2, _rod.x1, _rod.x2, &t) ) {
                 tp.start = (int)_k.size();
                 tp.n = t.n;
@@ -2034,110 +2134,142 @@ public:
         }
         const size_t n = (size_t)(_line2 - _line1) * nComponents;
         _v.resize(n);
-        if (clamp) {
+        if (_clamp) {
             _vmin.resize(n);
             _vmax.resize(n);
         }
     }
 
-    // Render the window, calling out(x, y, tmpPix) for each pixel (by rows when axis-aligned, by columns
-    // when swapped). Stops when abort() is true.
-    template <class Out, class Abort>
-    void render(Out out,
-                Abort abort)
+    // Render the window into out, row by row. When swapped, the lines are columns: they are rendered by
+    // blocks of kBlock columns, then given as rows. Stops when out.abort() is true.
+    void render(OfxsFilterPrefilterOutput& out)
     {
         const int l1 = _swapped ? _window.x1 : _window.y1; // the output lines
         const int l2 = _swapped ? _window.x2 : _window.y2;
         const int p1 = _swapped ? _window.y1 : _window.x1; // the positions on a line
         const int p2 = _swapped ? _window.y2 : _window.x2;
-        float tmpPix[nComponents];
-        for (int l = l1; l < l2; ++l) {
-            if ( abort() ) {
+        const int block = _swapped ? kBlock : 1; // the lines rendered before they are given as rows
+        _out.resize( (size_t)block * (std::max)(p2 - p1, 0) * nComponents );
+        for (int b1 = l1; b1 < l2; b1 += block) {
+            if ( out.abort() ) {
                 return;
             }
-            // the taps along y of the line (from fy and its derivatives, which do not depend on the
-            // position on the line)
-            OfxsFilterPrefilterTaps ty;
-            bool lineOk = false;
-            {
-                double fx, fy, J[4];
-                lineOk = ofxsFilterTransformPixel(_H, _swapped ? l : p1, _swapped ? p1 : l, _bounds, false, &fx, &fy, J) &&
-                         ofxsFilterPrefilterTaps<filter>(fy, ofxsFilterPrefilterClampWidth( ofxsFilterPrefilterWidth(J[2], J[3]) ),
-                                                         _blackOutside, _bounds.y1, _bounds.y2, _rod.y1, _rod.y2, &ty);
+            const int b2 = (std::min)(b1 + block, l2);
+            for (int l = b1; l < b2; ++l) {
+                renderLine(l, l - b1, block, p1, p2);
             }
-            bool line = false; // the vertical pass is done
-            bool anyRow = false; // a tap row is inside the bounds
-            for (int p = p1; p < p2; ++p) {
-                const int x = _swapped ? l : p;
-                const int y = _swapped ? p : l;
-                double fx, fy, J[4];
-                if ( !ofxsFilterTransformPixel(_H, x, y, _bounds, _blackOutside, &fx, &fy, J) ) {
-                    for (int c = 0; c < nComponents; ++c) {
-                        tmpPix[c] = 0.f;
-                    }
-                    out(x, y, tmpPix);
-                    continue;
+            if (_swapped) {
+                for (int y = p1; y < p2; ++y) {
+                    out.row(y, b1, b2, &_out[(size_t)(y - p1) * block * nComponents]);
                 }
-                const Taps& tp = _taps[p - p1];
-                // the derivatives were zeroed (Black Outside) or the pixel is not scaled down: the
-                // per-pixel render, as well as where there is no tap
-                if ( !lineOk || (tp.start < 0) ||
-                     ( !( ofxsFilterPrefilterWidth(J[0], J[1]) > 1. ) && !( ofxsFilterPrefilterWidth(J[2], J[3]) > 1. ) ) ) {
-                    ofxsFilterInterpolate2DPrefilter<PIX, nComponents, filter, clamp>(fx, fy, J[0], J[1], J[2], J[3], _srcImg, _blackOutside, tmpPix);
-                    out(x, y, tmpPix);
-                    continue;
-                }
-                if (!line) {
-                    anyRow = verticalPass(ty);
-                    line = true;
-                }
-                const double* k = &_k[tp.start];
-                const int* index = &_index[tp.start];
-                const bool black = tp.black || ty.black;
-                double acc[nComponents];
-                double vmin[nComponents];
-                double vmax[nComponents];
-                for (int c = 0; c < nComponents; ++c) {
-                    acc[c] = 0.;
-                    vmin[c] = black ? 0. : HUGE_VAL; // a black tap is a zero sample of the clamp range
-                    vmax[c] = black ? 0. : -HUGE_VAL;
-                }
-                bool anyCol = false;
-                for (int i = 0; i < tp.n; ++i) {
-                    if (index[i] < 0) {
-                        continue;
-                    }
-                    anyCol = true;
-                    const size_t o = (size_t)(index[i] - _line1) * nComponents;
-                    for (int c = 0; c < nComponents; ++c) {
-                        acc[c] += k[i] * _v[o + c];
-                        if (clamp) {
-                            vmin[c] = (std::min)(vmin[c], _vmin[o + c]);
-                            vmax[c] = (std::max)(vmax[c], _vmax[o + c]);
-                        }
-                    }
-                }
-                const bool any = anyRow && anyCol;
-                for (int c = 0; c < nComponents; ++c) {
-                    double I = any ? acc[c] : 0.;
-                    if (clamp && any) {
-                        I = (std::max)( vmin[c], (std::min)(I, vmax[c]) );
-                    }
-                    tmpPix[c] = (float)I;
-                }
-                out(x, y, tmpPix);
+            } else {
+                out.row(b1, p1, p2, &_out[0]);
             }
         }
     }
 
 private:
+    // The output columns rendered before they are given as rows when the axes are swapped: a row of the
+    // block is 64 pixels (1 KB with float RGBA), so that the output gets rows of a useful length, at a
+    // memory cost of 64 window columns per thread. Writing the block column by column is strided: the
+    // cheapest 90-degree renders (Cubic, scales 1 to 1/2) were 7 to 15% slower on one thread than when
+    // each pixel was written directly, up to 34% (about 2 ms) on four (#294).
+    static constexpr int kBlock = 64;
+
+    // render the output line l (the k-th line of its block of block lines), positions [p1, p2), into _out
+    void renderLine(int l,
+                    int k,
+                    int block,
+                    int p1,
+                    int p2)
+    {
+        // the taps along y of the line (from fy and its derivatives, which do not depend on the
+        // position on the line)
+        OfxsFilterPrefilterTaps ty;
+        bool lineOk = false;
+        {
+            double fx, fy, J[4];
+            lineOk = ofxsFilterTransformPixel(_H, _swapped ? l : p1, _swapped ? p1 : l, _bounds, false, &fx, &fy, J) &&
+                     ofxsFilterPrefilterTaps(_filter, fy, ofxsFilterPrefilterClampWidth( ofxsFilterPrefilterWidth(J[2], J[3]) ),
+                                                     _blackOutside, _bounds.y1, _bounds.y2, _rod.y1, _rod.y2, &ty);
+        }
+        bool line = false; // the vertical pass is done
+        bool anyRow = false; // a tap row is inside the bounds
+        for (int p = p1; p < p2; ++p) {
+            const int x = _swapped ? l : p;
+            const int y = _swapped ? p : l;
+            float* tmpPix = &_out[( (size_t)(p - p1) * block + k ) * nComponents];
+            double fx, fy, J[4];
+            if ( !ofxsFilterTransformPixel(_H, x, y, _bounds, _blackOutside, &fx, &fy, J) ) {
+                for (int c = 0; c < nComponents; ++c) {
+                    tmpPix[c] = 0.f;
+                }
+                continue;
+            }
+            const Taps& tp = _taps[p - p1];
+            // the derivatives were zeroed (Black Outside) or the pixel is not scaled down: the
+            // per-pixel render, as well as where there is no tap
+            if ( !lineOk || (tp.start < 0) ||
+                 ( !( ofxsFilterPrefilterWidth(J[0], J[1]) > 1. ) && !( ofxsFilterPrefilterWidth(J[2], J[3]) > 1. ) ) ) {
+                ofxsFilterInterpolate2DPrefilterOf<PIX, nComponents>(_filter, _clamp, fx, fy, J[0], J[1], J[2], J[3], _srcImg, _blackOutside, tmpPix);
+                continue;
+            }
+            if (!line) {
+                anyRow = verticalPass(ty);
+                line = true;
+            }
+            const double* k = &_k[tp.start];
+            const int* index = &_index[tp.start];
+            const bool black = tp.black || ty.black;
+            double acc[nComponents];
+            double vmin[nComponents];
+            double vmax[nComponents];
+            for (int c = 0; c < nComponents; ++c) {
+                acc[c] = 0.;
+                vmin[c] = black ? 0. : HUGE_VAL; // a black tap is a zero sample of the clamp range
+                vmax[c] = black ? 0. : -HUGE_VAL;
+            }
+            bool anyCol = false;
+            for (int i = 0; i < tp.n; ++i) {
+                if (index[i] < 0) {
+                    continue;
+                }
+                anyCol = true;
+                const size_t o = (size_t)(index[i] - _line1) * nComponents;
+                for (int c = 0; c < nComponents; ++c) {
+                    acc[c] += k[i] * _v[o + c];
+                }
+            }
+            if (_clamp) {
+                for (int i = 0; i < tp.n; ++i) {
+                    if (index[i] < 0) {
+                        continue;
+                    }
+                    const size_t o = (size_t)(index[i] - _line1) * nComponents;
+                    for (int c = 0; c < nComponents; ++c) {
+                        vmin[c] = (std::min)(vmin[c], _vmin[o + c]);
+                        vmax[c] = (std::max)(vmax[c], _vmax[o + c]);
+                    }
+                }
+            }
+            const bool any = anyRow && anyCol;
+            for (int c = 0; c < nComponents; ++c) {
+                double I = any ? acc[c] : 0.;
+                if (_clamp && any) {
+                    I = (std::max)( vmin[c], (std::min)(I, vmax[c]) );
+                }
+                tmpPix[c] = (float)I;
+            }
+        }
+    }
+
     // the line: the sum of the tap rows weighted by ty.k, and their range (clamp); false if no tap
     // row is inside the bounds
     bool verticalPass(const OfxsFilterPrefilterTaps& ty)
     {
         const int n = (_line2 - _line1) * nComponents;
         std::fill(_v.begin(), _v.end(), 0.);
-        if (clamp) {
+        if (_clamp) {
             std::fill(_vmin.begin(), _vmin.end(), HUGE_VAL);
             std::fill(_vmax.begin(), _vmax.end(), -HUGE_VAL);
         }
@@ -2159,7 +2291,7 @@ private:
                 for (int i = i0; i < i1; ++i) {
                     v[i] += kj * row[i];
                 }
-                if (clamp) {
+                if (_clamp) {
                     for (int i = i0; i < i1; ++i) {
                         _vmin[i] = (std::min)(_vmin[i], (double)row[i]);
                         _vmax[i] = (std::max)(_vmax[i], (double)row[i]);
@@ -2182,6 +2314,8 @@ private:
     const bool _swapped; // the transform swaps the axes (ofxsFilterIsAxisSwapped): the lines are columns
     const OFX::Image* const _srcImg;
     const bool _blackOutside;
+    const FilterEnum _filter; // a kernel filter (not Impulse or Box)
+    const bool _clamp; // clamp to the range of the taps
     const OfxRectI _window;
     const OfxRectI _bounds;
     const OfxRectI _rod;
@@ -2193,6 +2327,7 @@ private:
     std::vector<double> _v; // the line
     std::vector<double> _vmin; // its range (clamp)
     std::vector<double> _vmax;
+    std::vector<float> _out; // the output of a line, or of a block of columns when swapped
 };
 
 // The tolerance of OfxsFilterPrefilterGrid on the prefilter widths of a pixel, relative to its tile's.
@@ -2265,7 +2400,7 @@ ofxsFilterPrefilterGridReach(int radius,
 // Transform3x3 uses it for the filters that have a minimum area (ofxsFilterPrefilterGridMinArea). Its memory,
 // at most about 1 MB with RGBA (the grid of a tile and the taps of its columns), is per object: use one
 // per thread.
-template <class PIX, int nComponents, FilterEnum filter, bool clamp>
+template <class PIX, int nComponents>
 class OfxsFilterPrefilterGrid
 {
 public:
@@ -2274,10 +2409,14 @@ public:
     // srcImg has pixel data, filter is a kernel filter (not Impulse or Box)
     OfxsFilterPrefilterGrid(const OFX::Matrix3x3& H,
                             const OFX::Image* srcImg,
-                            bool blackOutside)
+                            bool blackOutside,
+                            FilterEnum filter,
+                            bool clamp)
         : _H(H)
         , _srcImg(srcImg)
         , _blackOutside(blackOutside)
+        , _filter(filter)
+        , _clamp(clamp)
         , _bounds( srcImg->getBounds() )
         , _rod( srcImg->getRegionOfDefinition() )
         , _pix(kTile * kTile)
@@ -2286,16 +2425,14 @@ public:
         assert( srcImg->getPixelData() && (filter != eFilterImpulse) && (filter != eFilterBox) );
     }
 
-    // Render the tiles of the output that intersect window, at multiples of kTile, calling
-    // out(x, y, tmpPix) for each pixel of window (by tiles, row by row in a tile). Stops when abort() is true.
-    template <class Out, class Abort>
+    // Render the tiles of the output that intersect window, at multiples of kTile, into out (by tiles,
+    // row by row in a tile). Stops when out.abort() is true.
     void renderTiles(const OfxRectI& window,
-                     Out out,
-                     Abort abort)
+                     OfxsFilterPrefilterOutput& out)
     {
         float* tmp = &_tmp[0];
         for (int ty = ofxsFilterTileStart(window.y1); ty < window.y2; ty += kTile) {
-            if ( abort() ) {
+            if ( out.abort() ) {
                 return;
             }
             for (int tx = ofxsFilterTileStart(window.x1); tx < window.x2; tx += kTile) {
@@ -2305,9 +2442,7 @@ public:
                 renderTile(tile, rect, tmp);
                 const int w = rect.x2 - rect.x1;
                 for (int y = rect.y1; y < rect.y2; ++y) {
-                    for (int x = rect.x1; x < rect.x2; ++x) {
-                        out(x, y, &tmp[( (y - rect.y1) * w + (x - rect.x1) ) * nComponents]);
-                    }
+                    out.row(y, rect.x1, rect.x2, &tmp[(size_t)(y - rect.y1) * w * nComponents]);
                 }
             }
         }
@@ -2349,7 +2484,7 @@ private:
                 wy = ofxsFilterPrefilterWidth( (_H(1,0) * t.z - t.y * _H(2,0)) / zz, (_H(1,1) * t.z - t.y * _H(2,1)) / zz );
                 wx = ofxsFilterPrefilterClampWidth(wx);
                 wy = ofxsFilterPrefilterClampWidth(wy);
-                grid = (wx * wy >= ofxsFilterPrefilterGridMinArea(filter));
+                grid = (wx * wy >= ofxsFilterPrefilterGridMinArea(_filter));
             }
         }
         const double gx = wx / 2.;
@@ -2398,7 +2533,7 @@ private:
                         dst[c] = 0.f;
                     }
                 } else if (p.status == 1) {
-                    ofxsFilterInterpolate2DPrefilter<PIX, nComponents, filter, clamp>(p.fx, p.fy, p.J[0], p.J[1], p.J[2], p.J[3], _srcImg, _blackOutside, dst);
+                    ofxsFilterInterpolate2DPrefilterOf<PIX, nComponents>(_filter, _clamp, p.fx, p.fy, p.J[0], p.J[1], p.J[2], p.J[3], _srcImg, _blackOutside, dst);
                 } else {
                     interpolate(p, gx, gy, mlo, dst);
                 }
@@ -2443,7 +2578,7 @@ private:
         for (int n = nlo; n < nhi; ++n) {
             const int i = n - nlo;
             _colStart[i] = -1;
-            if ( ofxsFilterPrefilterTaps<filter>(n * gx, wx, _blackOutside, _bounds.x1, _bounds.x2, _rod.x1, _rod.x2, &t) ) {
+            if ( ofxsFilterPrefilterTaps(_filter, n * gx, wx, _blackOutside, _bounds.x1, _bounds.x2, _rod.x1, _rod.x2, &t) ) {
                 _colStart[i] = (int)_k.size();
                 _colN[i] = t.n;
                 _colBlack[i] = t.black;
@@ -2470,7 +2605,7 @@ private:
                 continue;
             }
             float* g = &_g[_rowStart[r]];
-            const bool rowOk = ofxsFilterPrefilterTaps<filter>( (mlo + r) * gy, wy, _blackOutside, _bounds.y1, _bounds.y2, _rod.y1, _rod.y2, &ty );
+            const bool rowOk = ofxsFilterPrefilterTaps(_filter,  (mlo + r) * gy, wy, _blackOutside, _bounds.y1, _bounds.y2, _rod.y1, _rod.y2, &ty );
             // the source columns of the row [c1, c2), from the start of the bounds (the taps of increasing
             // grid columns are non-decreasing)
             int c1 = INT_MAX;
@@ -2515,7 +2650,15 @@ private:
                         const size_t o = (size_t)(index[j] - c1) * nComponents;
                         for (int c = 0; c < nComponents; ++c) {
                             acc[c] += k[j] * _v[o + c];
-                            if (clamp) {
+                        }
+                    }
+                    if (_clamp) {
+                        for (int j = 0; j < _colN[i]; ++j) {
+                            if (index[j] < 0) {
+                                continue;
+                            }
+                            const size_t o = (size_t)(index[j] - c1) * nComponents;
+                            for (int c = 0; c < nComponents; ++c) {
                                 vmin[c] = (std::min)(vmin[c], _vmin[o + c]);
                                 vmax[c] = (std::max)(vmax[c], _vmax[o + c]);
                             }
@@ -2524,7 +2667,7 @@ private:
                 }
                 for (int c = 0; c < nComponents; ++c) {
                     double I = anyCol ? acc[c] : 0.;
-                    if (clamp && anyCol) {
+                    if (_clamp && anyCol) {
                         I = (std::max)( vmin[c], (std::min)(I, vmax[c]) );
                     }
                     g[c] = (float)I;
@@ -2543,7 +2686,7 @@ private:
     {
         const int n = (c2 - c1) * nComponents;
         _v.assign(n, 0.);
-        if (clamp) {
+        if (_clamp) {
             _vmin.assign(n, HUGE_VAL);
             _vmax.assign(n, -HUGE_VAL);
         }
@@ -2562,7 +2705,7 @@ private:
                 for (int i = i0; i < i1; ++i) {
                     v[i] += kj * row[i];
                 }
-                if (clamp) {
+                if (_clamp) {
                     for (int i = i0; i < i1; ++i) {
                         _vmin[i] = (std::min)(_vmin[i], (double)row[i]);
                         _vmax[i] = (std::max)(_vmax[i], (double)row[i]);
@@ -2611,13 +2754,15 @@ private:
             for (int c = 0; c < nComponents; ++c) {
                 row[c] = 0.;
             }
-            for (int i = 0; i < 4; ++i, g += nComponents) {
+            for (int i = 0; i < 4; ++i) {
                 for (int c = 0; c < nComponents; ++c) {
-                    row[c] += kx[i] * g[c];
-                    if (clamp) {
-                        vmin[c] = (std::min)(vmin[c], (double)g[c]);
-                        vmax[c] = (std::max)(vmax[c], (double)g[c]);
-                    }
+                    row[c] += kx[i] * g[i * nComponents + c];
+                }
+            }
+            if (_clamp) {
+                for (int i = 0; i < 4 * nComponents; ++i) {
+                    vmin[i % nComponents] = (std::min)(vmin[i % nComponents], (double)g[i]);
+                    vmax[i % nComponents] = (std::max)(vmax[i % nComponents], (double)g[i]);
                 }
             }
             for (int c = 0; c < nComponents; ++c) {
@@ -2626,7 +2771,7 @@ private:
         }
         for (int c = 0; c < nComponents; ++c) {
             double I = acc[c];
-            if (clamp) {
+            if (_clamp) {
                 I = (std::max)( vmin[c], (std::min)(I, vmax[c]) );
             }
             dst[c] = (float)I;
@@ -2636,6 +2781,8 @@ private:
     const OFX::Matrix3x3 _H;
     const OFX::Image* const _srcImg;
     const bool _blackOutside;
+    const FilterEnum _filter; // a kernel filter (not Impulse or Box)
+    const bool _clamp; // clamp to the range of the taps
     const OfxRectI _bounds;
     const OfxRectI _rod;
     std::vector<Pixel> _pix; // the pixels of the tile
