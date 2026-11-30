@@ -184,6 +184,29 @@ private:
     const bool _maskInvert;
 };
 
+// Prefilter Downscaling of window into out, with OfxsFilterPrefilterGrid if grid, else
+// OfxsFilterPrefilterSeparable. A function of the depth and components only, so that the processors (one
+// per filter, Clamp and masked) share it.
+template <class PIX, int nComponents>
+void
+transform3x3ProcessorPrefilter(bool grid,
+                               const OFX::Matrix3x3& H,
+                               const OFX::Image* srcImg,
+                               bool blackOutside,
+                               FilterEnum filter,
+                               bool clamp,
+                               const OfxRectI& window,
+                               OfxsFilterPrefilterOutput& out)
+{
+    if (grid) {
+        OfxsFilterPrefilterGrid<PIX, nComponents> g(H, srcImg, blackOutside, filter, clamp);
+        g.renderTiles(window, out);
+    } else {
+        OfxsFilterPrefilterSeparable<PIX, nComponents> s(H, srcImg, blackOutside, filter, clamp, window);
+        s.render(out);
+    }
+}
+
 // The "masked", "filter" and "clamp" template parameters allow filter-specific optimization
 // by the compiler, using the same generic code for all filters.
 template <class PIX, int nComponents, int maxValue, bool masked, FilterEnum filter, bool clamp>
@@ -244,17 +267,15 @@ private:
     // output row or column (OfxsFilterPrefilterSeparable)
     void multiThreadProcessImagesPrefilterSeparable(const OfxRectI &procWindow)
     {
-        OfxsFilterPrefilterSeparable<PIX, nComponents> separable(_invtransform[0], _srcImg, _blackOutside, filter, clamp, procWindow);
         Transform3x3ProcessorOutput<PIX, nComponents, maxValue, masked> out(_effect, _dstImg, _srcImg, _domask, _maskImg, (float)_mix, _maskInvert);
-        separable.render(out);
+        transform3x3ProcessorPrefilter<PIX, nComponents>(false, _invtransform[0], _srcImg, _blackOutside, filter, clamp, procWindow, out);
     }
 
     // Fast Prefiltering of the other transforms (OfxsFilterPrefilterGrid)
     void multiThreadProcessImagesPrefilterGrid(const OfxRectI &procWindow)
     {
-        OfxsFilterPrefilterGrid<PIX, nComponents> grid(_invtransform[0], _srcImg, _blackOutside, filter, clamp);
         Transform3x3ProcessorOutput<PIX, nComponents, maxValue, masked> out(_effect, _dstImg, _srcImg, _domask, _maskImg, (float)_mix, _maskInvert);
-        grid.renderTiles(procWindow, out);
+        transform3x3ProcessorPrefilter<PIX, nComponents>(true, _invtransform[0], _srcImg, _blackOutside, filter, clamp, procWindow, out);
     }
 
     void multiThreadProcessImagesNoBlur(const OfxRectI &procWindow, const OfxPointD& rs)
