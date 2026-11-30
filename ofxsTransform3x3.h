@@ -176,9 +176,10 @@ protected:
                                                        double srcpixelAspectRatio, double dstpixelAspectRatio) const;
 
     // how much the prefilter widens the source RoI of the output region roi, in canonical coordinates, with
-    // Fast Prefiltering from the area scale-down gridMinArea (HUGE_VAL without it, see the .cpp)
+    // Fast Prefiltering from the area scale-down gridMinArea (HUGE_VAL without it), and for a transform
+    // the host may attach to the source image if hostTransform (see the .cpp)
     OfxPointD getPrefilterRoIExpansion(double time, int view, const OfxPointD& renderScale, const OfxRectD& roi,
-                                       int prefilterRadius, double gridMinArea) const;
+                                       int prefilterRadius, double gridMinArea, bool hostTransform) const;
 
     // The exact RoD margins, off by default (the RoD of the released plug-in versions). Call it only
     // from the subclass's constructor, according to its plug-in version, since it changes the rendered

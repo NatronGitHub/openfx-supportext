@@ -833,15 +833,20 @@ Transform3x3Plugin::getRegionOfDefinition(const RegionOfDefinitionArguments &arg
 // tile's widths are within kOfxsFilterPrefilterGridWidthTolerance of its pixels'. The widths are bounded
 // at the pixels of roi, over the inverse transforms of the render, in the same pixel coordinates (PAR,
 // render scale), for both an unfielded and a fielded render (the field is not known in
-// getRegionsOfInterest): exact for an affine transform (see ofxsFilterPrefilterWidthsBound). They are those of this effect: a transform attached to the source
-// image by the host may need a larger footprint, which the render clamps to the source image it got.
+// getRegionsOfInterest): exact for an affine transform (see ofxsFilterPrefilterWidthsBound). They are
+// those of this effect H. A host that can attach a transform M to the source image (hostTransform)
+// renders M H, with widths larger by the upstream scale-down, which is not known here (#282): Fast
+// Prefiltering may use the grid for any transform, at any area scale-down (its reach in source pixels
+// does not depend on M), and the footprint may fall short by less than half a source pixel, which is
+// added. A larger footprint than the RoI is clamped by the render to the source image it got.
 OfxPointD
 Transform3x3Plugin::getPrefilterRoIExpansion(double time,
                                              int view,
                                              const OfxPointD& renderScale,
                                              const OfxRectD& roi,
                                              int prefilterRadius,
-                                             double gridMinArea) const
+                                             double gridMinArea,
+                                             bool hostTransform) const
 {
     const double srcPar = _srcClip->getPixelAspectRatio();
     const double dstPar = _dstClip->getPixelAspectRatio();
@@ -857,20 +862,27 @@ Transform3x3Plugin::getPrefilterRoIExpansion(double time,
         const OfxRectD dstPixels = { std::floor(roi.x1 * sx), std::floor(roi.y1 * sy), std::ceil(roi.x2 * sx), std::ceil(roi.y2 * sy) };
         double wx = 1.;
         double wy = 1.;
-        bool grid = false; // a transform may use OfxsFilterPrefilterGrid
+        // a transform may use OfxsFilterPrefilterGrid: with a host-attached transform, any of them
+        bool grid = hostTransform && (gridMinArea < HUGE_VAL);
         for (size_t t = 0; t < transforms.invtransform.size(); ++t) {
             const OfxPointD w = ofxsFilterPrefilterWidthsBound(transforms.invtransform[t], dstPixels);
             wx = (std::max)(wx, w.x);
             wy = (std::max)(wy, w.y);
-            grid |= !ofxsFilterPrefilterIsSeparable(transforms.invtransform[t]);
+            grid |= (gridMinArea < HUGE_VAL) && !ofxsFilterPrefilterIsSeparable(transforms.invtransform[t]);
         }
         // in source pixels beyond the radius R that ofxsFilterExpandRoI adds
         double px = prefilterRadius * (wx - 1.);
         double py = prefilterRadius * (wy - 1.);
         const double shrink = 1. - kOfxsFilterPrefilterGridWidthTolerance; // the tile widths are at most w / shrink
-        if ( grid && (wx * wy >= gridMinArea * shrink * shrink) ) {
+        if ( grid && ( hostTransform || (wx * wy >= gridMinArea * shrink * shrink) ) ) {
             px = ofxsFilterPrefilterGridReach(prefilterRadius, wx) - prefilterRadius;
             py = ofxsFilterPrefilterGridReach(prefilterRadius, wy) - prefilterRadius;
+        }
+        if (hostTransform) {
+            // the footprint of M H, bounded in upstream pixels, may fall short of that of H by about
+            // 0.5 (s - 1) upstream pixels, less than 0.5 of our source pixels (#282)
+            px += 0.5;
+            py += 0.5;
         }
         // source pixels to canonical coordinates (ofxsMatPixelToCanonical: a field line is 2 lines)
         ex = (std::max)( ex, px * srcPar / renderScale.x );
@@ -960,8 +972,15 @@ Transform3x3Plugin::getRegionsOfInterest(const RegionsOfInterestArguments &args,
     // prefilter: widen srcRoI by the widened kernel (see getPrefilterRoIExpansion)
     const int prefilterRadius = ofxsFilterRadius(filter);
     if ( _prefilter && (prefilterRadius > 0) && _prefilter->getValueAtTime(time) ) {
+        // a host that can attach a transform to the source image (kFnOfxImageEffectCanTransform, Natron's
+        // concatenation of the upstream transforms; not with a mask, see Transform3x3Describe)
+#ifdef OFX_EXTENSIONS_NUKE
+        const bool hostTransform = !_masked && getImageEffectHostDescription()->canTransform;
+#else
+        const bool hostTransform = false;
+#endif
         const double gridMinArea = (_prefilterFast && _prefilterFast->getValueAtTime(time)) ? ofxsFilterPrefilterGridMinArea(filter) : HUGE_VAL;
-        const OfxPointD e = getPrefilterRoIExpansion(time, view, args.renderScale, roi, prefilterRadius, gridMinArea);
+        const OfxPointD e = getPrefilterRoIExpansion(time, view, args.renderScale, roi, prefilterRadius, gridMinArea, hostTransform);
         ofxsFilterExpandRect(e.x, e.y, &srcRoI);
     }
 
