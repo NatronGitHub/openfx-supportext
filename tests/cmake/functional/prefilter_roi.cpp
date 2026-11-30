@@ -314,10 +314,10 @@ renderWindow(bool grid,
                      };
     const auto noAbort = [] { return false; };
     if (grid) {
-        OFX::OfxsFilterPrefilterGrid<float, 4, filter, clamp> g(H, src, blackOutside);
+        OFX::OfxsFilterPrefilterGrid<float, 4, clamp> g(H, src, blackOutside, filter);
         g.renderTiles(w, put, noAbort);
     } else {
-        OFX::OfxsFilterPrefilterSeparable<float, 4, filter, clamp> s(H, src, blackOutside, w);
+        OFX::OfxsFilterPrefilterSeparable<float, 4, clamp> s(H, src, blackOutside, filter, w);
         s.render(put, noAbort);
     }
 }
