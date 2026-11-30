@@ -88,6 +88,12 @@ jobs:
           # policies), used (SX_CMAKE3) only when the runner's CMake is 4, so that the test runs
           # whatever the runner's CMake; there, a missing CMake 3 makes that test fail
           # (SX_REQUIRE_CMAKE3) instead of disabling it (#275)
+          # Linux and macOS: openfx's plugin-unload-test must exist, else the configure fails,
+          # instead of the unload tests being left out (SX_REQUIRE_UNLOAD_TEST, #287)
+          unload=()
+          if [ "$RUNNER_OS" = Linux ] || [ "$RUNNER_OS" = macOS ]; then
+            unload=(-DSX_REQUIRE_UNLOAD_TEST=ON)
+          fi
           cmake3=()
           if [ "$RUNNER_OS" = Linux ]; then
             cmake3=(-DSX_REQUIRE_CMAKE3=ON)
@@ -98,7 +104,7 @@ jobs:
               echo "::error::installing CMake 3.31 for regression_oldpolicy failed"
             fi
           fi
-          cmake -S tests/cmake -B "$RUNNER_TEMP/supportext-cmake-tests" -DOPENFX_DIR="$PWD/openfx" "${cmake3[@]}"
+          cmake -S tests/cmake -B "$RUNNER_TEMP/supportext-cmake-tests" -DOPENFX_DIR="$PWD/openfx" "${unload[@]}" "${cmake3[@]}"
           CMAKE_BUILD_PARALLEL_LEVEL="$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 4)" \
             ctest --test-dir "$RUNNER_TEMP/supportext-cmake-tests" -R functional_ --output-on-failure --no-tests=error
       - name: CMake helper, regression tests
