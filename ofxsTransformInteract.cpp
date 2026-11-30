@@ -1532,7 +1532,9 @@ TransformInteractHelper::penMotion(const PenArgs &args)
     _tpDrag = tp;
 
     bool wrote = false;
-    if ( (_mouseState != eReleased) && _interactiveDrag && valuesChanged ) {
+    // not before the drag moved (a pressure-only event), even if its rounded values differ from
+    // off-grid params, as penUp (#295)
+    if ( (_mouseState != eReleased) && _interactiveDrag && valuesChanged && _dragMoved ) {
         // not if the rounded values are those of the params (a sub-pixel or pressure-only motion)
         const TransformParams written = roundedDragParams(pscale);
         if ( dragValuesDiffer(written, _tpWritten) ) {
