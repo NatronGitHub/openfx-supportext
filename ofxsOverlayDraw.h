@@ -201,13 +201,69 @@
 #error "SupportExt needs the NatronGitHub openfx Support library from a61684fe (2026-11-19) on"
 #endif
 
+namespace OFX {
+
 // Sampling of the drawn animation curves of points (ofxsPositionInteract.h's
 // getPointTrajectory, the TransformInteract translate curve): at most this many points
 // in total, and at least this many steps between two keys.
-#define kDrawPointTrajectoryMaxPoints 1000
-#define kDrawPointTrajectoryMinStepsPerKey 8
+inline constexpr int kDrawPointTrajectoryMaxPoints = 1000;
+inline constexpr int kDrawPointTrajectoryMinStepsPerKey = 8;
 
-namespace OFX {
+/// The points of an animated point's curve, read from the host before any drawing:
+/// its keyframes, and the curve between them.
+struct PointTrajectory
+{
+    std::vector<OfxPointD> keys;
+    std::vector<OfxPointD> curve;
+};
+
+/// The key times of p, in increasing order, for samplePointTrajectory.
+/// Reads the param from the host, so it may throw.
+inline std::vector<double>
+pointTrajectoryKeyTimes(const ValueParam& p)
+{
+    const int numKeys = static_cast<int>( p.getNumKeys() );
+    std::vector<double> keyTimes;
+    for (int i = 0; i < numKeys; ++i) {
+        keyTimes.push_back( p.getKeyTime(i) );
+    }
+
+    return keyTimes;
+}
+
+/// Samples the curve of an animated point with the given key times (in increasing order):
+/// one point per frame, but no more than kDrawPointTrajectoryMaxPoints in total, and at
+/// least kDrawPointTrajectoryMinStepsPerKey between two keys.
+/// pointAtTime(double time) returns the OfxPointD drawn at that time; it may read the host,
+/// and what it throws goes through (t is then partly filled).
+/// A template in this header, so that the overlays using it (PointsInteract,
+/// TransformInteract) don't bring each other's code into their objects (openfx-misc#453).
+template<class PointAtTime>
+void
+samplePointTrajectory(const std::vector<double>& keyTimes,
+                      const PointAtTime& pointAtTime,
+                      PointTrajectory* t)
+{
+    t->keys.clear();
+    t->curve.clear();
+    const int numKeys = static_cast<int>( keyTimes.size() );
+    if (numKeys == 0) {
+        return;
+    }
+    const int maxStepsPerKey = kDrawPointTrajectoryMaxPoints / numKeys;
+    for (int i = 0; i < numKeys; ++i) {
+        t->keys.push_back( pointAtTime(keyTimes[i]) );
+    }
+    for (int i = 1; i < numKeys; ++i) {
+        const double time = keyTimes[i - 1];
+        const double timeNext = keyTimes[i];
+        const int steps = (std::max)( kDrawPointTrajectoryMinStepsPerKey, (std::min)(int(timeNext - time), maxStepsPerKey) );
+        for (int j = (i == 1 ? 0 : 1); j <= steps; ++j) {
+            t->curve.push_back( pointAtTime(time + j * (timeNext - time) / steps) );
+        }
+    }
+}
+
 /// How an interact draws, decided by the descriptor that created it.
 enum OverlayDrawModeEnum
 {
@@ -1024,6 +1080,27 @@ private:
     int _ctxStipple; // OfxDrawLineStipplePattern sent to the host, -1 if none yet
 };
 } // inline namespace
+
+// Draws the keys of t as points and its curve as a line strip, in the current colour,
+// point size and line width. Makes no host call.
+inline void
+drawPointTrajectory(OverlayDraw& d,
+                    const PointTrajectory& t)
+{
+    if ( t.keys.empty() ) {
+        return;
+    }
+    d.glBegin(GL_POINTS);
+    for (size_t i = 0; i < t.keys.size(); ++i) {
+        d.glVertex2d(t.keys[i].x, t.keys[i].y);
+    }
+    d.glEnd();
+    d.glBegin(GL_LINE_STRIP);
+    for (size_t i = 0; i < t.curve.size(); ++i) {
+        d.glVertex2d(t.curve[i].x, t.curve[i].y);
+    }
+    d.glEnd();
+}
 } // namespace OFX
 
 #endif // openfx_supportext_ofxsOverlayDraw_h

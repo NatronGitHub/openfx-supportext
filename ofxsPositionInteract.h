@@ -50,66 +50,16 @@
 
 namespace OFX {
 
-/// The points of a Double2D param's animation curve, read from the host before any drawing:
-/// its keyframes, and the curve between them.
-struct PointTrajectory
-{
-    std::vector<OfxPointD> keys;
-    std::vector<OfxPointD> curve;
-};
-
-// Try to sample one point per frame, but no more than kDrawPointTrajectoryMaxPoints
-// in total, and at least kDrawPointTrajectoryMinStepsPerKey between two keys.
+// Samples the curve of p (see samplePointTrajectory in ofxsOverlayDraw.h).
 // Reads the param from the host, so it may throw.
 inline void
 getPointTrajectory(Double2DParam* p, PointTrajectory* t)
 {
-    t->keys.clear();
-    t->curve.clear();
-    int numKeys = p->getNumKeys();
-
-    if (numKeys > 0) {
-        int maxStepsPerKey = int(kDrawPointTrajectoryMaxPoints / numKeys);
-        for (int i=0; i < numKeys; ++i) {
-            double time = p->getKeyTime(i);
-            OfxPointD pt;
-            p->getValueAtTime(time, pt.x, pt.y);
-            t->keys.push_back(pt);
-        }
-        double time = p->getKeyTime(0);
-        for (int i = 1; i < numKeys; ++i) {
-            double timeNext = p->getKeyTime(i);
-            int steps = (std::max)(kDrawPointTrajectoryMinStepsPerKey, (std::min)(int(timeNext - time), maxStepsPerKey));
-            for (int j = (i == 1 ? 0 : 1); j <= steps; ++j) {
-                double timeStep = time + j * (timeNext - time) / steps;
-
-                OfxPointD pt;
-                p->getValueAtTime(timeStep, pt.x, pt.y);
-                t->curve.push_back(pt);
-            }
-            time = timeNext;
-        }
-    }
-}
-
-// Before calling this function: make sure the OpenGL props are correctly set.
-// Draws with OpenGL or the DrawSuite, and makes no host call.
-inline void
-drawPointTrajectory(OverlayDraw& d, const PointTrajectory& t)
-{
-    if ( t.keys.empty() ) {
-        return;
-    }
-    d.glBegin(GL_POINTS);
-    for (size_t i = 0; i < t.keys.size(); ++i) {
-        d.glVertex2d(t.keys[i].x, t.keys[i].y);
-    }
-    d.glEnd();
-    d.glBegin(GL_LINE_STRIP);
-    for (size_t i = 0; i < t.curve.size(); ++i) {
-        d.glVertex2d(t.curve[i].x, t.curve[i].y);
-    }
-    d.glEnd();
+    samplePointTrajectory(pointTrajectoryKeyTimes(*p), [p](double time) {
+        OfxPointD pt;
+        p->getValueAtTime(time, pt.x, pt.y);
+        return pt;
+    }, t);
 }
 
 // Reads the trajectory from the host (which may throw) before the first GL call, then draws it.

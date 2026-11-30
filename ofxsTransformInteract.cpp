@@ -868,6 +868,23 @@ TransformInteractHelper::drawOverlay(OverlayDraw &d,
     d.glLineWidth(static_cast<GLfloat>(1.5 * screenPixelRatio));
     d.glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
 
+    // The motion curve of the target center, from the keyframes of the translate parameter,
+    // read from the host before the first GL call
+    PointTrajectory trajectory;
+    if (_translate) {
+        samplePointTrajectory(pointTrajectoryKeyTimes(*_translate), [this](double t) {
+            OfxPointD center = { 0., 0. };
+            OfxPointD translate = { 0., 0. };
+            if (_center) {
+                _center->getValueAtTime(t, center.x, center.y);
+            }
+            _translate->getValueAtTime(t, translate.x, translate.y);
+            OfxPointD targetCenterAtTime;
+            getTargetCenter(center, translate, &targetCenterAtTime);
+            return targetCenterAtTime;
+        }, &trajectory);
+    }
+
     // Draw everything twice
     // l = 0: shadow
     // l = 1: drawing
@@ -887,51 +904,10 @@ TransformInteractHelper::drawOverlay(OverlayDraw &d,
             // Draw the motion curve a bit darker
             const double darken = 0.5;
             d.glColor3d(color.r * darken * l, color.g * darken * l, color.b * darken * l);
-
-            int numKeys = _translate->getNumKeys();
-
-            // Try to draw one point per frame, but no more than kDrawPointTrajectoryMaxPoints
-            // in total, and at least kDrawPointTrajectoryMinStepsPerKey between two keys.
-            if (numKeys > 0) {
-                OfxPointD targetCenter;
-                OfxPointD center = { 0., 0. };
-                OfxPointD translate = { 0., 0. };
-                int maxStepsPerKey = int(kDrawPointTrajectoryMaxPoints / numKeys);
+            if ( !trajectory.keys.empty() ) {
                 d.glPointSize(static_cast<GLfloat>(POINT_SIZE * screenPixelRatio));
-                d.glBegin(GL_POINTS);
-                for (int i=0; i < numKeys; ++i) {
-                    double time = _translate->getKeyTime(i);
-                    if (_center) {
-                        _center->getValueAtTime(time, center.x, center.y);
-                    }
-                    if (_translate) {
-                        _translate->getValueAtTime(time, translate.x, translate.y);
-                    }
-                    getTargetCenter(center, translate, &targetCenter);
-                    d.glVertex2d(targetCenter.x, targetCenter.y);
-
-                }
-                d.glEnd();
-                d.glBegin(GL_LINE_STRIP);
-                double time = _translate->getKeyTime(0);
-                for (int i = 1; i < numKeys; ++i) {
-                    double timeNext = _translate->getKeyTime(i);
-                    int steps = (std::max)(kDrawPointTrajectoryMinStepsPerKey, (std::min)(int(timeNext - time), maxStepsPerKey));
-                    for (int j = (i == 1 ? 0 : 1); j <= steps; ++j) {
-                        double timeStep = time + j * (timeNext - time) / steps;
-                        if (_center) {
-                            _center->getValueAtTime(timeStep, center.x, center.y);
-                        }
-                        if (_translate) {
-                            _translate->getValueAtTime(timeStep, translate.x, translate.y);
-                        }
-                        getTargetCenter(center, translate, &targetCenter);
-                        d.glVertex2d(targetCenter.x, targetCenter.y);
-                    }
-                    time = timeNext;
-                }
-                d.glEnd();
             }
+            drawPointTrajectory(d, trajectory);
         }
 
 
