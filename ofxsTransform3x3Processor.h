@@ -133,6 +133,57 @@ public:
 };
 
 
+// The output of the prefilter renders (OfxsFilterPrefilterSeparable, OfxsFilterPrefilterGrid): each row is
+// mixed with the source and masked into the destination image (ofxsMaskMix). It only depends on the depth,
+// components and masked, so the renders are instantiated once for every filter, Clamp and masked.
+template <class PIX, int nComponents, int maxValue, bool masked>
+class Transform3x3ProcessorOutput
+    : public OfxsFilterPrefilterOutput
+{
+public:
+    Transform3x3ProcessorOutput(OFX::ImageEffect& effect,
+                                OFX::Image* dstImg,
+                                const OFX::Image* srcImg,
+                                bool domask,
+                                const OFX::Image* maskImg,
+                                float mix,
+                                bool maskInvert)
+        : _effect(effect)
+        , _dstImg(dstImg)
+        , _srcImg(srcImg)
+        , _domask(domask)
+        , _maskImg(maskImg)
+        , _mix(mix)
+        , _maskInvert(maskInvert)
+    {
+    }
+
+    void row(int y,
+             int x1,
+             int x2,
+             const float* pixels) OVERRIDE
+    {
+        PIX* dstPix = (PIX*)_dstImg->getPixelAddress(x1, y);
+        for (int x = x1; x < x2; ++x, dstPix += nComponents, pixels += nComponents) {
+            ofxsMaskMix<PIX, nComponents, maxValue, masked>(pixels, x, y, _srcImg, _domask, _maskImg, _mix, _maskInvert, dstPix);
+        }
+    }
+
+    bool abort() OVERRIDE
+    {
+        return _effect.abort();
+    }
+
+private:
+    OFX::ImageEffect& _effect;
+    OFX::Image* const _dstImg;
+    const OFX::Image* const _srcImg;
+    const bool _domask;
+    const OFX::Image* const _maskImg;
+    const float _mix;
+    const bool _maskInvert;
+};
+
 // The "masked", "filter" and "clamp" template parameters allow filter-specific optimization
 // by the compiler, using the same generic code for all filters.
 template <class PIX, int nComponents, int maxValue, bool masked, FilterEnum filter, bool clamp>
@@ -194,23 +245,16 @@ private:
     void multiThreadProcessImagesPrefilterSeparable(const OfxRectI &procWindow)
     {
         OfxsFilterPrefilterSeparable<PIX, nComponents, clamp> separable(_invtransform[0], _srcImg, _blackOutside, filter, procWindow);
-        separable.render([this](int x, int y, const float* tmpPix) {
-                             PIX *dstPix = (PIX *) _dstImg->getPixelAddress(x, y);
-                             ofxsMaskMix<PIX, nComponents, maxValue, masked>(tmpPix, x, y, _srcImg, _domask, _maskImg, (float)_mix, _maskInvert, dstPix);
-                         },
-                         [this]() { return _effect.abort(); });
+        Transform3x3ProcessorOutput<PIX, nComponents, maxValue, masked> out(_effect, _dstImg, _srcImg, _domask, _maskImg, (float)_mix, _maskInvert);
+        separable.render(out);
     }
 
     // Fast Prefiltering of the other transforms (OfxsFilterPrefilterGrid)
     void multiThreadProcessImagesPrefilterGrid(const OfxRectI &procWindow)
     {
         OfxsFilterPrefilterGrid<PIX, nComponents, clamp> grid(_invtransform[0], _srcImg, _blackOutside, filter);
-        grid.renderTiles(procWindow,
-                         [this](int x, int y, const float* tmpPix) {
-                             PIX *dstPix = (PIX *) _dstImg->getPixelAddress(x, y);
-                             ofxsMaskMix<PIX, nComponents, maxValue, masked>(tmpPix, x, y, _srcImg, _domask, _maskImg, (float)_mix, _maskInvert, dstPix);
-                         },
-                         [this]() { return _effect.abort(); });
+        Transform3x3ProcessorOutput<PIX, nComponents, maxValue, masked> out(_effect, _dstImg, _srcImg, _domask, _maskImg, (float)_mix, _maskInvert);
+        grid.renderTiles(procWindow, out);
     }
 
     void multiThreadProcessImagesNoBlur(const OfxRectI &procWindow, const OfxPointD& rs)
