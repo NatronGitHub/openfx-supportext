@@ -26,10 +26,20 @@
 //   with exact zeros, takes the two-pass render, and renders bit for bit as that matrix per pixel.
 // The step of getPrefilterRoIExpansion from the RoI action's canonical rectangle to the output pixel
 // rectangle (render scale, PAR, fields) is checked by functional_transform3x3_roi (#288).
+// Bit for bit on every compiler (#290): separable and snap compare two code paths, which a compiler
+// that contracts a * b + c into a fused multiply-add in one and not in the other makes differ. ctest
+// runs this program on every CI job, built without optimisation; it was only checked with Apple clang
+// on arm64 (contraction within expressions). On the Linux job's x86-64 GCC that build contracts nothing
+// (no FMA instruction in the default target, no optimisation), so CMakeLists.txt also builds it as
+// functional_prefilter_roi_contract: -O2 and -ffp-contract=fast (GCC's default in GNU mode, across
+// statements), with FMA instructions on an x86-64 CPU that has them. On arm64, clang's unoptimised
+// build already fuses within expressions (-ffp-contract=on); this one fuses across statements and
+// after inlining too. The bound check allows 4 ulps (see testBound); separable and snap stay exact.
 // The cases are pseudo-random with fixed seeds; a failure prints the case.
 //
 // Prints one line per failed check, and exits with 0 if all passed.
 #include <algorithm>
+#include <cfloat>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -157,8 +167,13 @@ testBound()
                 my = (std::max)( my, (std::min)(std::sqrt(Jyx * Jyx + Jyy * Jyy), OFX::kOfxsFilterPrefilterMaxWidth) );
             }
         }
+        // within 4 ulps: with contraction (-ffp-contract=fast and FMA, functional_prefilter_roi_contract
+        // on x86-64 GCC), this copy's sqrt(a * a + b * b) and the bound's are fused differently, and
+        // differ by an ulp at affine transforms, where the bound is exact (#290). A width an ulp above
+        // the bound moves the prefilter's footprint by about 1e-15 source pixel.
+        const double ulps = 1. + 4. * DBL_EPSILON;
         ++gChecks;
-        if ( !(mx <= w.x) || !(my <= w.y) ) {
+        if ( !(mx <= w.x * ulps) || !(my <= w.y * ulps) ) {
             ++gFailures;
             std::printf("FAIL bound/%s/%d: rect (%g, %g, %g, %g): widths (%.17g, %.17g) above the bound (%.17g, %.17g)\n",
                         projective ? "projective" : "affine", n, r.x1, r.y1, r.x2, r.y2, mx, my, w.x, w.y);

@@ -107,7 +107,8 @@ add_subdirectory(otherdir)
 #    - prefilter_roi: the Prefilter Downscaling RoI bound and the clamp of the taps the host
 #      didn't fetch (#281), the two-pass render of the scale-only and 90-degree transforms (bit
 #      for bit the per-pixel one) and the RoI reach of Fast Prefiltering (#280). ofxsFilter.h is
-#      header-only: no component, only the Support library;
+#      header-only: no component, only the Support library. prefilter_roi_contract is the same
+#      program built with -O2 and floating-point contraction (#290, see below);
 #    - transform3x3_roi: the source RoI of Transform3x3Plugin's RoI action with Prefilter
 #      Downscaling (render scale, PAR, fields, Fast Prefiltering, the canTransform rule) (#288).
 sx_test_program(functional_overlay_pen overlay_pen.cpp)
@@ -116,6 +117,30 @@ supportext_add_sources(functional_overlay_pen COMPONENTS POSITION_INTERACT TRANS
 sx_test_program(functional_prefilter_roi prefilter_roi.cpp)
 target_include_directories(functional_prefilter_roi PRIVATE "${SX_SUPPORTEXT_DIR}")
 target_link_libraries(functional_prefilter_roi PRIVATE openfx::Support)
+# functional_prefilter_roi_contract: the same program, optimised (-O2) and with floating-point
+# contraction across statements (-ffp-contract=fast, GCC's default in GNU mode) and FMA instructions,
+# so that its bit-for-bit checks (separable, snap) see what an optimising compiler that fuses
+# a * b + c does: the unoptimised build contracts nothing on x86-64 GCC, as on the Linux job (#290).
+# On x86-64, -mfma only if this CPU runs FMA instructions, checked at every configure (not kept in
+# the cache, which a build tree moved to another machine would carry). Not with MSVC (no such flags).
+if(NOT MSVC)
+  set(_sx_contract_options -O2 -ffp-contract=fast)
+  if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64|amd64|i.86)$")
+    include(CheckCXXSourceRuns)
+    unset(SX_CPU_RUNS_FMA CACHE)
+    set(CMAKE_REQUIRED_FLAGS -mfma)
+    check_cxx_source_runs("int main() { return __builtin_cpu_supports(\"fma\") ? 0 : 1; }" SX_CPU_RUNS_FMA)
+    unset(CMAKE_REQUIRED_FLAGS)
+    if(SX_CPU_RUNS_FMA)
+      list(APPEND _sx_contract_options -mfma)
+    endif()
+  endif()
+  sx_test_program(functional_prefilter_roi_contract prefilter_roi.cpp)
+  target_include_directories(functional_prefilter_roi_contract PRIVATE "${SX_SUPPORTEXT_DIR}")
+  target_link_libraries(functional_prefilter_roi_contract PRIVATE openfx::Support)
+  target_compile_options(functional_prefilter_roi_contract PRIVATE ${_sx_contract_options})
+  message(STATUS "functional_prefilter_roi_contract: ${_sx_contract_options}")
+endif()
 sx_test_program(functional_transform3x3_roi transform3x3_roi.cpp)
 supportext_add_sources(functional_transform3x3_roi COMPONENTS TRANSFORM3X3)
 
