@@ -107,13 +107,17 @@ add_subdirectory(otherdir)
 #    - prefilter_roi: the Prefilter Downscaling RoI bound and the clamp of the taps the host
 #      didn't fetch (#281), the two-pass render of the scale-only and 90-degree transforms (bit
 #      for bit the per-pixel one) and the RoI reach of Fast Prefiltering (#280). ofxsFilter.h is
-#      header-only: no component, only the Support library.
+#      header-only: no component, only the Support library;
+#    - transform3x3_roi: the source RoI of Transform3x3Plugin's RoI action with Prefilter
+#      Downscaling (render scale, PAR, fields, Fast Prefiltering, the canTransform rule) (#288).
 sx_test_program(functional_overlay_pen overlay_pen.cpp)
 supportext_add_sources(functional_overlay_pen COMPONENTS POSITION_INTERACT TRANSFORM_INTERACT
                        RECTANGLE_INTERACT RAMP TRACKING)
 sx_test_program(functional_prefilter_roi prefilter_roi.cpp)
 target_include_directories(functional_prefilter_roi PRIVATE "${SX_SUPPORTEXT_DIR}")
 target_link_libraries(functional_prefilter_roi PRIVATE openfx::Support)
+sx_test_program(functional_transform3x3_roi transform3x3_roi.cpp)
+supportext_add_sources(functional_transform3x3_roi COMPONENTS TRANSFORM3X3)
 
 # 8. Every module that is a plug-in (it exports the OFX entry points of the Support library) is
 #    unloaded by dlclose() and has no thread-local storage, which macOS never unloads: openfx's

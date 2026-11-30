@@ -24,8 +24,8 @@
 // - snap: a rotation by a multiple of 90 degrees built from cos and sin (cos(pi/2) is 6.1e-17, not 0),
 //   once ofxsMatSnapNegligible sets its negligible entries to 0 as Transform3x3 does, is the matrix
 //   with exact zeros, takes the two-pass render, and renders bit for bit as that matrix per pixel.
-// Not covered: the step of getPrefilterRoIExpansion from the RoI action's canonical rectangle to
-// the output pixel rectangle (render scale, PAR, fields); only the bound on pixel rectangles is.
+// The step of getPrefilterRoIExpansion from the RoI action's canonical rectangle to the output pixel
+// rectangle (render scale, PAR, fields) is checked by functional_transform3x3_roi (#288).
 // The cases are pseudo-random with fixed seeds; a failure prints the case.
 //
 // Prints one line per failed check, and exits with 0 if all passed.
