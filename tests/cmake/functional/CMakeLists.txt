@@ -106,11 +106,16 @@ add_subdirectory(otherdir)
 #      sub-pixel motions, drags, a tablet's second penDown, the rotation bar) (#274);
 #    - prefilter_roi: the Prefilter Downscaling RoI bound and the clamp of the taps the host
 #      didn't fetch (#281), the two-pass render of the scale-only and 90-degree transforms (bit
-#      for bit the per-pixel one) and the RoI reach of Fast Prefiltering (#280). ofxsFilter.h is
-#      header-only: no component, only the Support library. prefilter_roi_contract is the same
-#      program built with -O2 and floating-point contraction (#290, see below);
+#      for bit the per-pixel one), the RoI reach of Fast Prefiltering (#280), and the exact
+#      matrices of the rotations by multiples of 90 degrees, about a centre too (#291, #296).
+#      ofxsFilter.h is header-only: no component, only the Support library. prefilter_roi_contract
+#      is the same program built with -O2 and floating-point contraction (#290, see below);
 #    - transform3x3_roi: the source RoI of Transform3x3Plugin's RoI action with Prefilter
-#      Downscaling (render scale, PAR, fields, Fast Prefiltering, the canTransform rule) (#288).
+#      Downscaling (render scale, PAR, fields, Fast Prefiltering, the canTransform rule) (#288);
+#    - matrix_rotation: ofxsMatrix2D.h's rotations are exact at the multiples of 90 degrees, and bit
+#      for bit unchanged at every other angle, as a released plug-in renders them (#296). Also built
+#      as functional_matrix_rotation_contract, with the same options as prefilter_roi_contract,
+#      since the compiler's merging of sin and cos into one sincos call is what could change the output.
 sx_test_program(functional_overlay_pen overlay_pen.cpp)
 supportext_add_sources(functional_overlay_pen COMPONENTS POSITION_INTERACT TRANSFORM_INTERACT
                        RECTANGLE_INTERACT RAMP TRACKING)
@@ -140,9 +145,17 @@ if(NOT MSVC)
   target_link_libraries(functional_prefilter_roi_contract PRIVATE openfx::Support)
   target_compile_options(functional_prefilter_roi_contract PRIVATE ${_sx_contract_options})
   message(STATUS "functional_prefilter_roi_contract: ${_sx_contract_options}")
+  sx_test_program(functional_matrix_rotation_contract matrix_rotation.cpp)
+  target_include_directories(functional_matrix_rotation_contract PRIVATE "${SX_SUPPORTEXT_DIR}")
+  target_link_libraries(functional_matrix_rotation_contract PRIVATE openfx::Support) # (for its include directories)
+  target_compile_options(functional_matrix_rotation_contract PRIVATE ${_sx_contract_options})
+  message(STATUS "functional_matrix_rotation_contract: ${_sx_contract_options}")
 endif()
 sx_test_program(functional_transform3x3_roi transform3x3_roi.cpp)
 supportext_add_sources(functional_transform3x3_roi COMPONENTS TRANSFORM3X3)
+sx_test_program(functional_matrix_rotation matrix_rotation.cpp)
+target_include_directories(functional_matrix_rotation PRIVATE "${SX_SUPPORTEXT_DIR}")
+target_link_libraries(functional_matrix_rotation PRIVATE openfx::Support) # (for its include directories)
 
 # 8. Every module that is a plug-in (it exports the OFX entry points of the Support library) is
 #    unloaded by dlclose() and has no thread-local storage, which macOS never unloads: openfx's

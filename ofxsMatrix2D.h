@@ -57,6 +57,44 @@ ofxsToRadians(double deg)
     return deg;
 }
 
+// The sine and cosine of the angle rads (in radians), exactly 0 and +-1 when rads is a nonzero
+// multiple of 90 degrees as a plug-in computes it, ofxsToRadians(90 * k) or k * (pi / 2) (std::cos
+// gives 6.1e-17 for pi/2, and a rotation about a centre keeps that rounding in its translation, #296).
+// Every other angle gets std::sin and std::cos, bit for bit as before. They are computed first, and
+// the test reads only |rads| and the signs of the results, so that the compiler can still merge sin
+// and cos into one sincos call where it did before (sincos differs from them by one ulp at a few
+// angles on macOS arm64; testing rads itself stopped the merge in ofxsMatRotation(-rot) at -O1+).
+inline void
+ofxsSinCos(double rads,
+           double* s,
+           double* c)
+{
+    *c = std::cos(rads);
+    *s = std::sin(rads);
+    const double a = std::fabs(rads);
+    const double k = std::nearbyint( a / (ofxsPi() / 2) ); // the nearest quarter turn
+    if ( (k != 0.) && (k < 1e15) && ( ( ofxsToRadians(90. * k) == a ) || ( k * (ofxsPi() / 2) == a ) ) ) {
+        // ofxsToRadians and the product are odd, so rads is a quarter turn too, and the rounded sin
+        // and cos have the right signs (they are within 1e-15 * k of 0 and +-1)
+        if (std::fmod(k, 2.) == 0.) {
+            *s = 0.;
+            *c = std::copysign(1., *c);
+        } else {
+            *s = std::copysign(1., *s);
+            *c = 0.;
+        }
+    }
+}
+
+// ofxsSinCos for an angle in degrees, through ofxsToRadians: exact at the multiples of 90 degrees.
+inline void
+ofxsSinCosDegrees(double deg,
+                  double* s,
+                  double* c)
+{
+    ofxsSinCos(ofxsToRadians(deg), s, c);
+}
+
 struct Point3D
 {
     double x, y, z;
@@ -906,8 +944,9 @@ matrix4x4FromMatrix3x3(const Matrix3x3 & m)
 inline Matrix3x3
 ofxsMatRotation(double rads)
 {
-    double c = std::cos(rads);
-    double s = std::sin(rads);
+    double s;
+    double c;
+    ofxsSinCos(rads, &s, &c); // exact at the multiples of 90 degrees
 
     return Matrix3x3(c, s, 0, -s, c, 0, 0, 0, 1);
 }
@@ -1079,8 +1118,10 @@ ofxsMatCanonicalToPixel(double pixelaspectratio, //!< 1.067 for PAL, where 720x5
 // for every filter (the inside test of ofxsFilterTransformPixel: with Black Outside the pixel goes from
 // black to a value or back, without it an axis gains or loses its prefilter widening). There, the
 // output is that of the exact matrix, instead of one chosen by the rounding of sin and cos. The
-// translation is unchanged. A diagonal scale on either side (ofxsMatCanonicalToPixel,
-// ofxsMatPixelToCanonical) keeps the zeros.
+// translation is unchanged: the rotations built here (ofxsMatRotation, ofxsSinCos) are exact at the
+// multiples of 90 degrees, so that a rotation about a centre has its exact translation, and this is
+// the safety net for the matrices built otherwise (#296). A diagonal scale on either side
+// (ofxsMatCanonicalToPixel, ofxsMatPixelToCanonical) keeps the zeros.
 inline void
 ofxsMatSnapNegligible(Matrix3x3* m)
 {
