@@ -105,6 +105,7 @@ Transform3x3Plugin::Transform3x3Plugin(OfxImageEffectHandle handle,
     , _clamp(NULL)
     , _blackOutside(NULL)
     , _prefilter(NULL)
+    , _prefilterFast(NULL)
     , _motionblur(NULL)
     , _dirBlurAmount(NULL)
     , _dirBlurCentered(NULL)
@@ -132,6 +133,11 @@ Transform3x3Plugin::Transform3x3Plugin(OfxImageEffectHandle handle,
     // Prefilter Downscaling: also in Reformat, which describes its own filter parameters
     if ( paramExists(kParamFilterPrefilter) ) {
         _prefilter = fetchBooleanParam(kParamFilterPrefilter);
+    }
+    if ( paramExists(kParamFilterPrefilterFast) ) {
+        _prefilterFast = fetchBooleanParam(kParamFilterPrefilterFast);
+        // only used with Prefilter Downscaling
+        _prefilterFast->setEnabled( _prefilter && _prefilter->getValue() );
     }
     if ( paramExists(kParamTransform3x3Invert) ) {
         // Transform3x3-GENERIC
@@ -172,6 +178,21 @@ Transform3x3Plugin::Transform3x3Plugin(OfxImageEffectHandle handle,
 
 Transform3x3Plugin::~Transform3x3Plugin()
 {
+}
+
+bool
+Transform3x3Plugin::getInverseTransformCanonicalSnapped(double time,
+                                                        int view,
+                                                        double amount,
+                                                        bool invert,
+                                                        Matrix3x3* invtransform) const
+{
+    if ( !getInverseTransformCanonical(time, view, amount, invert, invtransform) ) { // virtual function
+        return false;
+    }
+    ofxsMatSnapNegligible(invtransform);
+
+    return true;
 }
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -264,7 +285,7 @@ Transform3x3Plugin::getRenderInverseTransforms(double time,
         // with directional blur and no blur (Motion Blur = 0), the full directional-blur amount, as the RoD
         // (sampling the blur would give 0.999 of it, and compute kTransform3x3MotionBlurCount transforms)
         const double amount = directionalBlur ? amountTo : 1.;
-        bool success = getInverseTransformCanonical(time, view, amount, invert, &invtransform[0]); // virtual function
+        bool success = getInverseTransformCanonicalSnapped(time, view, amount, invert, &invtransform[0]);
         if (!success) {
             invtransform[0].setNullTransform();
         } else {
@@ -419,6 +440,7 @@ Transform3x3Plugin::setupAndProcess(Transform3x3ProcessorBase &processor,
                         motionblur,
                         mix);
     processor.setPrefilter( _prefilter && !args.renderQualityDraft && _prefilter->getValueAtTime(time) );
+    processor.setPrefilterFast( _prefilterFast && _prefilterFast->getValueAtTime(time) );
 
     // Call the base class process member, this will call the derived templated process code
     processor.process();
@@ -617,7 +639,7 @@ Transform3x3Plugin::transformRegion(const OfxRectD &rectFrom,
         // compute transformed positions
         OfxRectD thisRoD;
         Matrix3x3 transform;
-        bool success = getInverseTransformCanonical(t, view, amountFrom + amount * (amountTo - amountFrom), blur.invert, &transform);
+        bool success = getInverseTransformCanonicalSnapped(t, view, amountFrom + amount * (amountTo - amountFrom), blur.invert, &transform);
         if (!success) {
             // return infinite region
             rectTo->x1 = kOfxFlagInfiniteMin;
@@ -804,18 +826,27 @@ Transform3x3Plugin::getRegionOfDefinition(const RegionOfDefinitionArguments &arg
 
 // Prefilter Downscaling: the kernel of radius prefilterRadius is widened by the derivative of the
 // transform, up to kOfxsFilterPrefilterMaxWidth (ofxsFilterInterpolate2DPrefilter): the source RoI must
-// be expanded by R * (width - 1) source pixels more, returned here in canonical coordinates (x, y). The
-// widths are bounded at the pixels of roi, over the inverse transforms of the render, in the same pixel
-// coordinates (PAR, render scale), for both an unfielded and a fielded render (the field is not known
-// in getRegionsOfInterest): exact for an affine transform (see ofxsFilterPrefilterWidthsBound). They
-// are those of this effect: a transform attached to the source image by the host may need a larger
-// footprint, which the render clamps to the source image it got.
+// be expanded by R * (width - 1) source pixels more, returned here in canonical coordinates (x, y). With
+// Fast Prefiltering, the transforms that are not separable read up to ofxsFilterPrefilterGridReach(R,
+// width) source pixels from the sample where their area scale-down is at least gridMinArea
+// (OfxsFilterPrefilterGrid, ofxsFilterPrefilterGridMinArea; HUGE_VAL without Fast Prefiltering): the
+// tile's widths are within kOfxsFilterPrefilterGridWidthTolerance of its pixels'. The widths are bounded
+// at the pixels of roi, over the inverse transforms of the render, in the same pixel coordinates (PAR,
+// render scale), for both an unfielded and a fielded render (the field is not known in
+// getRegionsOfInterest): exact for an affine transform (see ofxsFilterPrefilterWidthsBound). They are
+// those of this effect H. A host that can attach a transform M to the source image (hostTransform)
+// renders M H, with widths larger by the upstream scale-down, which is not known here (#282): Fast
+// Prefiltering may use the grid for any transform, at any area scale-down (its reach in source pixels
+// does not depend on M), and the footprint may fall short by less than half a source pixel, which is
+// added. A larger footprint than the RoI is clamped by the render to the source image it got.
 OfxPointD
 Transform3x3Plugin::getPrefilterRoIExpansion(double time,
                                              int view,
                                              const OfxPointD& renderScale,
                                              const OfxRectD& roi,
-                                             int prefilterRadius) const
+                                             int prefilterRadius,
+                                             double gridMinArea,
+                                             bool hostTransform) const
 {
     const double srcPar = _srcClip->getPixelAspectRatio();
     const double dstPar = _dstClip->getPixelAspectRatio();
@@ -831,14 +862,31 @@ Transform3x3Plugin::getPrefilterRoIExpansion(double time,
         const OfxRectD dstPixels = { std::floor(roi.x1 * sx), std::floor(roi.y1 * sy), std::ceil(roi.x2 * sx), std::ceil(roi.y2 * sy) };
         double wx = 1.;
         double wy = 1.;
+        // a transform may use OfxsFilterPrefilterGrid: with a host-attached transform, any of them
+        bool grid = hostTransform && (gridMinArea < HUGE_VAL);
         for (size_t t = 0; t < transforms.invtransform.size(); ++t) {
             const OfxPointD w = ofxsFilterPrefilterWidthsBound(transforms.invtransform[t], dstPixels);
             wx = (std::max)(wx, w.x);
             wy = (std::max)(wy, w.y);
+            grid |= (gridMinArea < HUGE_VAL) && !ofxsFilterPrefilterIsSeparable(transforms.invtransform[t]);
+        }
+        // in source pixels beyond the radius R that ofxsFilterExpandRoI adds
+        double px = prefilterRadius * (wx - 1.);
+        double py = prefilterRadius * (wy - 1.);
+        const double shrink = 1. - kOfxsFilterPrefilterGridWidthTolerance; // the tile widths are at most w / shrink
+        if ( grid && ( hostTransform || (wx * wy >= gridMinArea * shrink * shrink) ) ) {
+            px = ofxsFilterPrefilterGridReach(prefilterRadius, wx) - prefilterRadius;
+            py = ofxsFilterPrefilterGridReach(prefilterRadius, wy) - prefilterRadius;
+        }
+        if (hostTransform) {
+            // the footprint of M H, bounded in upstream pixels, may fall short of that of H by about
+            // 0.5 (s - 1) upstream pixels, less than 0.5 of our source pixels (#282)
+            px += 0.5;
+            py += 0.5;
         }
         // source pixels to canonical coordinates (ofxsMatPixelToCanonical: a field line is 2 lines)
-        ex = (std::max)( ex, prefilterRadius * (wx - 1.) * srcPar / renderScale.x );
-        ey = (std::max)( ey, prefilterRadius * (wy - 1.) * (fielded ? 2. : 1.) / renderScale.y );
+        ex = (std::max)( ex, px * srcPar / renderScale.x );
+        ey = (std::max)( ey, py * (fielded ? 2. : 1.) / renderScale.y );
     }
     const OfxPointD e = { ex, ey };
 
@@ -924,7 +972,15 @@ Transform3x3Plugin::getRegionsOfInterest(const RegionsOfInterestArguments &args,
     // prefilter: widen srcRoI by the widened kernel (see getPrefilterRoIExpansion)
     const int prefilterRadius = ofxsFilterRadius(filter);
     if ( _prefilter && (prefilterRadius > 0) && _prefilter->getValueAtTime(time) ) {
-        const OfxPointD e = getPrefilterRoIExpansion(time, view, args.renderScale, roi, prefilterRadius);
+        // a host that can attach a transform to the source image (kFnOfxImageEffectCanTransform, Natron's
+        // concatenation of the upstream transforms; not with a mask, see Transform3x3Describe)
+#ifdef OFX_EXTENSIONS_NUKE
+        const bool hostTransform = !_masked && getImageEffectHostDescription()->canTransform;
+#else
+        const bool hostTransform = false;
+#endif
+        const double gridMinArea = (_prefilterFast && _prefilterFast->getValueAtTime(time)) ? ofxsFilterPrefilterGridMinArea(filter) : HUGE_VAL;
+        const OfxPointD e = getPrefilterRoIExpansion(time, view, args.renderScale, roi, prefilterRadius, gridMinArea, hostTransform);
         ofxsFilterExpandRect(e.x, e.y, &srcRoI);
     }
 
@@ -969,9 +1025,10 @@ Transform3x3Plugin::getRegionsOfInterest(const RegionsOfInterestArguments &args,
     if (!blackOutside) {
         const OfxRectD srcRoD = _srcClip->getRegionOfDefinition(time);
         if ( !Coords::rectIsEmpty(srcRoD) ) {
-            // in y, a field line (2 canonical rows, ofxsMatPixelToCanonical), since the field is not known here:
-            // the strip then holds a source row in either field without relying on the host's rounding
-            const OfxPointD pixelSize = { _srcClip->getPixelAspectRatio() / args.renderScale.x, 2. / args.renderScale.y };
+            // 2 pixels thick: in y, a field line (2 canonical rows, ofxsMatPixelToCanonical), since the field is
+            // not known here, and in x 2 pixels, so that the strip holds a whole source pixel in either field
+            // and wherever the RoD's edge is, without relying on the host rounding the RoI outward (#285)
+            const OfxPointD pixelSize = { 2. * _srcClip->getPixelAspectRatio() / args.renderScale.x, 2. / args.renderScale.y };
             ofxsTransformRoIToNearestEdge(srcRoD, pixelSize, &srcRoI);
         }
     }
@@ -1285,7 +1342,7 @@ Transform3x3Plugin::getTransform(const TransformArguments &args,
     }
 
     Matrix3x3 invtransform;
-    bool success = getInverseTransformCanonical(time, args.renderView, 1., invert, &invtransform);
+    bool success = getInverseTransformCanonicalSnapped(time, args.renderView, 1., invert, &invtransform);
     if (!success) {
         return false;
     }
@@ -1345,7 +1402,7 @@ Transform3x3Plugin::getInverseTransforms(double time,
 
     for (size_t i = 0; i < invtransformsize; ++i) {
         double t = (i == 0) ? t_start : ( t_start + i * (t_end - t_start) / (double)(invtransformsizealloc - 1) );
-        bool success = getInverseTransformCanonical(t, view, 1., invert, &invtransformCanonical); // virtual function
+        bool success = getInverseTransformCanonicalSnapped(t, view, 1., invert, &invtransformCanonical);
         if (success) {
             invtransform[i] = canonicalToPixel * invtransformCanonical * pixelToCanonical;
         } else {
@@ -1384,7 +1441,7 @@ Transform3x3Plugin::getInverseTransformsBlur(double time,
         //double a = 1. - i / (double)(invtransformsizealloc - 1); // Theoretically better
         double a = 1. - (i + 1) / (double)(invtransformsizealloc); // To be compatible with Nuke (Nuke bug?)
         double amt = amountFrom + (amountTo - amountFrom) * a;
-        bool success = getInverseTransformCanonical(time, view, amt, invert, &invtransformCanonical); // virtual function
+        bool success = getInverseTransformCanonicalSnapped(time, view, amt, invert, &invtransformCanonical);
         if (success) {
             if (amount) {
                 amount[invtransformsize] = amt;
@@ -1416,6 +1473,9 @@ Transform3x3Plugin::changedParam(const InstanceChangedArgs &args,
         assert(paramName != kParamTransform3x3MotionBlur);
 
         changedTransform(args);
+    }
+    if ( (paramName == kParamFilterPrefilter) && _prefilter && _prefilterFast ) {
+        _prefilterFast->setEnabled( _prefilter->getValueAtTime(args.time) );
     }
     if (paramName == kParamTransform3x3DirectionalBlur && _directionalBlur) {
         bool directionalBlur;

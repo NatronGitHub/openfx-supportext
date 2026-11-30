@@ -1068,6 +1068,39 @@ ofxsMatCanonicalToPixel(double pixelaspectratio, //!< 1.067 for PAL, where 720x5
     return ofxsMatScale( renderscaleX / pixelaspectratio, renderscaleY * (fielded ? 0.5 : 1.0) );
 }
 
+// Set to exactly 0 the negligible entries of the 2D homography m, which come from rounding (cos(pi/2) is
+// 6.1e-17, not 0): an entry of a row of its 2x2 linear part below 1e-12 times the largest of that row
+// (per row, so that a strongly anisotropic scale keeps its diagonal), and a perspective term m(2,0) or
+// m(2,1) below 1e-18 times |m(2,2)| (its change of z over coordinates up to 1e6 is below 1e-12 of
+// m(2,2)). Either moves the transformed coordinates by less than 1e-12 relatively, and keeping it would
+// make an axis-aligned or 90-degree transform look rotated (see ofxsFilterPrefilterIsSeparable). The
+// filters change by a few float ulps at most, except where a sample fell exactly on a tie: on a pixel
+// edge for Impulse and Box (e.g. a rotation by 180 degrees with a scale of 1/4), or on the source edge
+// for every filter (the inside test of ofxsFilterTransformPixel: with Black Outside the pixel goes from
+// black to a value or back, without it an axis gains or loses its prefilter widening). There, the
+// output is that of the exact matrix, instead of one chosen by the rounding of sin and cos. The
+// translation is unchanged. A diagonal scale on either side (ofxsMatCanonicalToPixel,
+// ofxsMatPixelToCanonical) keeps the zeros.
+inline void
+ofxsMatSnapNegligible(Matrix3x3* m)
+{
+    Matrix3x3& h = *m;
+    for (int i = 0; i < 2; ++i) {
+        const double tol = 1e-12 * (std::max)( std::abs( h(i,0) ), std::abs( h(i,1) ) );
+        for (int j = 0; j < 2; ++j) {
+            if (std::abs( h(i,j) ) < tol) {
+                h(i,j) = 0.;
+            }
+        }
+    }
+    const double ztol = 1e-18 * std::abs( h(2,2) );
+    for (int j = 0; j < 2; ++j) {
+        if (std::abs( h(2,j) ) < ztol) {
+            h(2,j) = 0.;
+        }
+    }
+}
+
 // matrix transform from destination to source
 inline Matrix3x3
 ofxsMatInverseTransformPixel(double pixelaspectratio, //!< 1.067 for PAL, where 720x576 pixels occupy 768x576 in canonical coords

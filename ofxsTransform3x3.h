@@ -101,6 +101,11 @@ public:
     /** @brief recover a transform matrix from an effect */
     virtual bool getInverseTransformCanonical(double time, int view, double amount, bool invert, OFX::Matrix3x3* invtransform) const = 0;
 
+    /** @brief getInverseTransformCanonical(), with its negligible entries set to 0 (ofxsMatSnapNegligible):
+        the render, the RoD, the RoI and the transform given to the host all take it from here, so that
+        they agree, and a rotation by 90 degrees built from cos and sin is exactly axis-swapped */
+    bool getInverseTransformCanonicalSnapped(double time, int view, double amount, bool invert, OFX::Matrix3x3* invtransform) const;
+
 
     // The following functions override those in OFX::ImageEffect
 
@@ -170,10 +175,11 @@ protected:
     RenderInverseTransforms getRenderInverseTransforms(double time, int view, const OfxPointD& renderScale, bool fielded,
                                                        double srcpixelAspectRatio, double dstpixelAspectRatio) const;
 
-    // how much the prefilter widens the source RoI of the output region roi, in canonical coordinates
-    // (see the .cpp)
+    // how much the prefilter widens the source RoI of the output region roi, in canonical coordinates, with
+    // Fast Prefiltering from the area scale-down gridMinArea (HUGE_VAL without it), and for a transform
+    // the host may attach to the source image if hostTransform (see the .cpp)
     OfxPointD getPrefilterRoIExpansion(double time, int view, const OfxPointD& renderScale, const OfxRectD& roi,
-                                       int prefilterRadius) const;
+                                       int prefilterRadius, double gridMinArea, bool hostTransform) const;
 
     // The exact RoD margins, off by default (the RoD of the released plug-in versions). Call it only
     // from the subclass's constructor, according to its plug-in version, since it changes the rendered
@@ -242,6 +248,7 @@ protected:
     OFX::BooleanParam* _clamp;
     OFX::BooleanParam* _blackOutside;
     OFX::BooleanParam* _prefilter; // may be NULL (kParamFilterPrefilter, optional)
+    OFX::BooleanParam* _prefilterFast; // may be NULL (kParamFilterPrefilterFast, optional)
     OFX::DoubleParam* _motionblur;
     OFX::DoubleParam* _dirBlurAmount; // DirBlur only
     OFX::BooleanParam* _dirBlurCentered; // DirBlur only
