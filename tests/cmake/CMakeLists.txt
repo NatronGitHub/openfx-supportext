@@ -45,6 +45,12 @@ include("${CMAKE_CURRENT_SOURCE_DIR}/common/SxTest.cmake")
 
 enable_testing()
 
+# The functional modules' unload tests (sx_test_unload) need openfx's plugin-unload-test target,
+# which Windows and an openfx before 6f5e9747 don't have: they are then not defined. The CI sets
+# SX_REQUIRE_UNLOAD_TEST on Linux and macOS, so that a missing target fails the configure instead of
+# leaving the jobs green with no unload check (#287).
+option(SX_REQUIRE_UNLOAD_TEST "make a missing plugin-unload-test target (openfx) a configure error, instead of not defining the unload tests" OFF)
+
 add_subdirectory(functional)
 
 # regression/<name>: configured and generated with this CMake (oldpolicy: with a CMake 3, see
