@@ -793,9 +793,12 @@ Transform3x3Plugin::getRegionOfDefinition(const RegionOfDefinitionArguments &arg
     // The source RoD is finite here (an infinite one returned above).
     OfxRectD srcRoDFiltered = srcRoD;
     if (_exactRoDMargins && blackOutside && expandForBlackOutside) {
-        FilterEnum filter = eFilterCubic;
+        FilterEnum filter = eFilterCubic; // also for an unknown value: the render then fails (#306)
         if (_filter) {
-            filter = (FilterEnum)_filter->getValueAtTime(time);
+            const int value = _filter->getValueAtTime(time);
+            if ( ofxsFilterIsValid(value) ) {
+                filter = (FilterEnum)value;
+            }
         }
         const double support = ofxsFilterSupport(filter);
         const double srcPar = _srcClip->getPixelAspectRatio();
@@ -962,9 +965,12 @@ Transform3x3Plugin::getRegionsOfInterest(const RegionsOfInterestArguments &args,
     // set srcRoI from roi
     transformRegion(roi, time, view, blur, isIdentity(time), &srcRoI);
 
-    FilterEnum filter = eFilterCubic;
+    FilterEnum filter = eFilterCubic; // also for an unknown value: the render then fails (#306)
     if (_filter) {
-        filter = (FilterEnum)_filter->getValueAtTime(time);
+        const int value = _filter->getValueAtTime(time);
+        if ( ofxsFilterIsValid(value) ) {
+            filter = (FilterEnum)value;
+        }
     }
 
     assert(srcRoI.x1 <= srcRoI.x2 && srcRoI.y1 <= srcRoI.y2);
@@ -1048,9 +1054,14 @@ Transform3x3Plugin::renderInternalForBitDepth(const RenderArguments &args)
 {
     const double time = args.time;
     FilterEnum filter = args.renderQualityDraft ? eFilterImpulse : eFilterCubic;
+    bool knownFilter = true;
 
     if (!args.renderQualityDraft && _filter) {
-        filter = (FilterEnum)_filter->getValueAtTime(time);
+        const int value = _filter->getValueAtTime(time);
+        knownFilter = ofxsFilterIsValid(value);
+        if (knownFilter) {
+            filter = (FilterEnum)value;
+        }
     }
     bool clamp = false;
     if (_clamp) {
@@ -1061,10 +1072,16 @@ Transform3x3Plugin::renderInternalForBitDepth(const RenderArguments &args)
     // (Transform3x3FilteringEnum), and this render serves both. Only the filter is dispatched (Clamp false):
     // the processor takes the plug-in's Clamp, and each of its stages folds it as ofxsFilterUsesClamp says
     // (the Keys stage of Fast Prefiltering clamps with every filter)
-    ofxsFilterDispatch<eFilterSetSinc>(filter, false, [&](auto f, auto /*c*/) {
+    const bool rendered = knownFilter && ofxsFilterDispatch<eFilterSetSinc>(filter, /*clamp=*/ false, [&](auto f, auto /*c*/) {
         Transform3x3Processor<PIX, nComponents, maxValue, decltype(f)::value> fred(*this, _masked, clamp);
         setupAndProcess(fred, args);
     });
+    if (!rendered) {
+        // a Filter value outside FilterEnum (a corrupt project, a buggy host): fail, rather than leave the
+        // output unwritten (#306)
+        setPersistentMessage(Message::eMessageError, "", "Unknown filter");
+        throwSuiteStatusException(kOfxStatFailed);
+    }
 } // renderInternalForBitDepth
 
 // the internal render function

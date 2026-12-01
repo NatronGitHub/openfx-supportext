@@ -6,7 +6,9 @@
 // - Clamp only for the filters whose kernel may give values outside the source range, the ones marked (*)
 //   in the Filter list: the others' kernels render without it, as before (a render's other stages, such
 //   as the Keys stage of Fast Prefiltering, take the plug-in's Clamp themselves, see ofxsFilterUsesClamp);
-// - nothing for a value outside FilterEnum.
+// - nothing for a value outside FilterEnum, and the dispatch reports it (it returns false, true otherwise):
+//   the plug-in then fails the render (#306, functional_transform3x3_roi). ofxsFilterIsValid, which the
+//   plug-in checks before casting its Filter param's int to FilterEnum, holds for Impulse to Sinc4 only.
 // Why: the renders that the dispatch selects are bit for bit those of the switches only if it selects the
 // same (filter, Clamp) for every value; a mismatch renders another filter, or with Clamp where the
 // released plug-ins render without it. ofxsFilter.h is header-only: no component, only the Support library.
@@ -59,7 +61,7 @@ testSet()
             int calls = 0;
             int gotFilter = -1;
             bool gotClamp = false;
-            OFX::ofxsFilterDispatch<filterSet>( (OFX::FilterEnum)f, (bool)cl, [&](auto ft, auto ct) {
+            const bool called = OFX::ofxsFilterDispatch<filterSet>( (OFX::FilterEnum)f, (bool)cl, [&](auto ft, auto ct) {
                 // the tags are constant expressions, as the processors' template arguments
                 constexpr OFX::FilterEnum F = decltype(ft)::value;
                 constexpr bool C = decltype(ct)::value;
@@ -72,13 +74,15 @@ testSet()
             const int expFilter = (filterSet == OFX::eFilterSetCubic && sinc) ? (int)OFX::eFilterCubic : f;
             const bool expClamp = cl && OFX::ofxsFilterUsesClamp( (OFX::FilterEnum)expFilter );
             check(calls == 1, "one call", f, cl);
+            check(called, "returns true", f, cl);
             check(gotFilter == expFilter, filterSet == OFX::eFilterSetCubic ? "filter (cubic set)" : "filter (sinc set)", f, cl);
             check(gotClamp == expClamp, "clamp", f, cl);
         }
     }
     int calls = 0;
-    OFX::ofxsFilterDispatch<filterSet>( (OFX::FilterEnum)(OFX::eFilterSinc4 + 1), true, [&](auto, auto) { ++calls; } );
+    const bool called = OFX::ofxsFilterDispatch<filterSet>( (OFX::FilterEnum)(OFX::eFilterSinc4 + 1), true, [&](auto, auto) { ++calls; } );
     check(calls == 0, "no call outside FilterEnum", OFX::eFilterSinc4 + 1, true);
+    check(!called, "returns false outside FilterEnum", OFX::eFilterSinc4 + 1, true);
 }
 } // namespace
 
@@ -90,6 +94,9 @@ main()
     // stage of Fast Prefiltering's grid clamps with every filter (#304, functional_transform3x3_roi)
     for (int f = OFX::eFilterImpulse; f <= OFX::eFilterSinc4; ++f) {
         check(OFX::ofxsFilterUsesClamp( (OFX::FilterEnum)f ) == (std::strstr(kHints[f], "(*)") != NULL), "ofxsFilterUsesClamp is the (*) of the hint", f, false);
+    }
+    for (int f : { -1000, -1, 0, 12, 13, 15, 16, 1000 }) {
+        check(OFX::ofxsFilterIsValid(f) == (f >= 0 && f <= 12), "ofxsFilterIsValid", f, false);
     }
     testSet<OFX::eFilterSetSinc>();
     testSet<OFX::eFilterSetCubic>();
