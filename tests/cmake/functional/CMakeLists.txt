@@ -118,7 +118,9 @@ add_subdirectory(otherdir)
 #      as functional_matrix_rotation_contract, with the same options as prefilter_roi_contract,
 #      since the compiler's merging of sin and cos into one sincos call is what could change the output;
 #    - filter_dispatch: ofxsFilterDispatch() selects the filter and Clamp of the plug-ins' former
-#      switches, for both filter sets (#303). Header-only, as prefilter_roi.
+#      switches, for both filter sets (#303). Header-only, as prefilter_roi;
+#    - multiplane_clip_prefs: MultiPlaneEffect's getClipPreferences sets the Output clip from the output
+#      plane selector, in the general context only, and never remaps the selector's source clip (#246).
 sx_test_program(functional_overlay_pen overlay_pen.cpp)
 supportext_add_sources(functional_overlay_pen COMPONENTS POSITION_INTERACT TRANSFORM_INTERACT
                        RECTANGLE_INTERACT RAMP TRACKING)
@@ -162,6 +164,8 @@ target_link_libraries(functional_matrix_rotation PRIVATE openfx::Support) # (for
 sx_test_program(functional_filter_dispatch filter_dispatch.cpp)
 target_include_directories(functional_filter_dispatch PRIVATE "${SX_SUPPORTEXT_DIR}")
 target_link_libraries(functional_filter_dispatch PRIVATE openfx::Support)
+sx_test_program(functional_multiplane_clip_prefs multiplane_clip_prefs.cpp)
+supportext_add_sources(functional_multiplane_clip_prefs COMPONENTS MULTIPLANE)
 
 # 8. Every module that is a plug-in (it exports the OFX entry points of the Support library) is
 #    unloaded by dlclose() and has no thread-local storage, which macOS never unloads: openfx's
