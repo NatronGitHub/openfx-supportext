@@ -26,6 +26,9 @@
 #define MISC_TRANSFORMPROCESSOR_H
 
 #include <algorithm>
+#include <climits>
+#include <cmath>
+#include <type_traits>
 #include <vector>
 
 #include "ofxsProcessing.H"
@@ -214,6 +217,85 @@ transform3x3InterpolateRow(const Transform3x3Sampling& s,
     }
 }
 
+// The filters whose interpolation at a source pixel centre (dx = dy = 0 in ofxsFilterInterpolate2D) gives
+// that pixel, bit for bit, if the samples it reads are finite and none is -0: I = Ic + 0 * (...), the
+// neighbours' weights are exactly 0 (#313). Not the smoothing filters (Mitchell, Parzen, Notch average the
+// centre with its neighbours), nor Box (an area), nor the sinc-based ones: there the neighbours' weights are
+// sin(pi k) / (pi k) in double, about 1e-17, not 0, so a 0 next to nonzero samples gives about 1e-17 in float.
+constexpr bool
+transform3x3FilterCopiesPixels(FilterEnum filter)
+{
+    return filter == eFilterImpulse || filter == eFilterBilinear || filter == eFilterCubic || filter == eFilterKeys ||
+           filter == eFilterSimon || filter == eFilterRifman;
+}
+
+// An inverse transform that maps every output pixel centre to a source pixel centre: an integer translation,
+// a quarter turn or a flip, or a combination, at scale 1. The source pixel of the output pixel (x, y) is
+// (xx x + xy y + x0, yx x + yy y + y0).
+struct Transform3x3PixelMap
+{
+    int xx, xy, yx, yy;
+    long long x0, y0;
+};
+
+// The pixel map of the inverse transform H (in pixel coordinates), if it is one. Then the source position of
+// ofxsFilterTransformPixel, fx = H(0,0) (x + 0.5) + H(0,1) (y + 0.5) + H(0,2) (and fy), is exact in double:
+// every term is a multiple of 0.5, smaller than 2^52.
+inline bool
+transform3x3PixelMapOf(const OFX::Matrix3x3& H,
+                       Transform3x3PixelMap* m)
+{
+    const bool aligned = ofxsFilterIsAxisAligned(H) && (std::abs( H(0,0) ) == 1.) && (std::abs( H(1,1) ) == 1.);
+    const bool swapped = ofxsFilterIsAxisSwapped(H) && (std::abs( H(0,1) ) == 1.) && (std::abs( H(1,0) ) == 1.);
+    if ( (!aligned && !swapped) || (H(2,2) != 1.) ) {
+        return false;
+    }
+    // fx - 0.5 = H(0,0) x + H(0,1) y + x0, an integer, and fy likewise
+    const double x0 = ( H(0,0) + H(0,1) ) * 0.5 + H(0,2) - 0.5;
+    const double y0 = ( H(1,0) + H(1,1) ) * 0.5 + H(1,2) - 0.5;
+    if ( !(std::abs(x0) < 1e9) || !(std::abs(y0) < 1e9) || (x0 != std::floor(x0)) || (y0 != std::floor(y0)) ) {
+        return false;
+    }
+    *m = Transform3x3PixelMap{ (int)H(0,0), (int)H(0,1), (int)H(1,0), (int)H(1,1), (long long)x0, (long long)y0 };
+
+    return true;
+}
+
+// True if a sample of img in rect, clamped to its bounds, is -0, NaN or +-inf, where the interpolation of
+// transform3x3FilterCopiesPixels differs from the source pixel (-0 + 0 is +0, 0 * inf is NaN). Only floats
+// have them.
+template <class PIX, int nComponents>
+bool
+transform3x3HasSpecialSamples(const OFX::Image* img,
+                              const OfxRectI& rect)
+{
+    if constexpr (!std::is_floating_point<PIX>::value) {
+        unused(img);
+        unused(rect);
+
+        return false;
+    } else {
+        const OfxRectI& b = img->getBounds();
+        if ( (b.x1 >= b.x2) || (b.y1 >= b.y2) ) {
+            return false;
+        }
+        const int x1 = (std::max)( b.x1, (std::min)(rect.x1, b.x2 - 1) );
+        const int x2 = (std::max)( b.x1, (std::min)(rect.x2 - 1, b.x2 - 1) ) + 1;
+        const int y1 = (std::max)( b.y1, (std::min)(rect.y1, b.y2 - 1) );
+        const int y2 = (std::max)( b.y1, (std::min)(rect.y2 - 1, b.y2 - 1) ) + 1;
+        for (int y = y1; y < y2; ++y) {
+            const PIX* p = (const PIX*)img->getPixelAddress(x1, y);
+            for (int i = 0; i < (x2 - x1) * nComponents; ++i) {
+                if ( !std::isfinite(p[i]) || ( (p[i] == 0) && std::signbit(p[i]) ) ) {
+                    return true;
+                }
+            }
+        }
+
+        return false;
+    }
+}
+
 // The render of Transform3x3Plugin, one class per depth and component count. It renders row by row: the
 // kernel (transform3x3InterpolateRow, chosen per filter by Transform3x3Plugin's render) fills a row of float
 // pixels, and row() mixes it with the source and masks it into the destination image (ofxsMaskMix), masked
@@ -249,7 +331,7 @@ private:
         unused(rs);
         assert(_invtransform);
         if (_motionblur == 0.) { // no motion blur
-            if ( !renderPrefiltered(procWindow) ) {
+            if ( !renderPixelCopy(procWindow) && !renderPrefiltered(procWindow) ) {
                 renderRows(procWindow);
             }
         } else { // motion blur
@@ -299,6 +381,65 @@ private:
     {
         return std::vector<float>( (size_t)(std::max)(0, procWindow.x2 - procWindow.x1) * nComponents );
     }
+
+    // A pixel map (Transform3x3PixelMap) with a filter that interpolates the pixels
+    // (transform3x3FilterCopiesPixels): the render copies the source pixels, the same output as
+    // renderPrefiltered() and renderRows() bit for bit, at scale 1 (#313). Not where a float sample that the
+    // interpolation reads is -0, NaN or +-inf (transform3x3HasSpecialSamples). False if not rendered.
+    bool renderPixelCopy(const OfxRectI& procWindow)
+    {
+        Transform3x3PixelMap m;
+        if ( !transform3x3FilterCopiesPixels(_filter) || !_srcImg || !_srcImg->getPixelData() ||
+             (procWindow.x1 >= procWindow.x2) || (procWindow.y1 >= procWindow.y2) ||
+             !transform3x3PixelMapOf(_invtransform[0], &m) ) {
+            return false;
+        }
+        if (_filter != eFilterImpulse) {
+            // the source pixels of the corners of procWindow, and the taps of the interpolation (-1 ... +2)
+            long long sx1 = LLONG_MAX, sx2 = LLONG_MIN, sy1 = LLONG_MAX, sy2 = LLONG_MIN;
+            for (int y : { procWindow.y1, procWindow.y2 - 1 }) {
+                for (int x : { procWindow.x1, procWindow.x2 - 1 }) {
+                    const long long sx = m.xx * (long long)x + m.xy * (long long)y + m.x0;
+                    const long long sy = m.yx * (long long)x + m.yy * (long long)y + m.y0;
+                    sx1 = (std::min)(sx1, sx); sx2 = (std::max)(sx2, sx);
+                    sy1 = (std::min)(sy1, sy); sy2 = (std::max)(sy2, sy);
+                }
+            }
+            const OfxRectI taps = {
+                (int)(std::max)(sx1 - 1, (long long)INT_MIN), (int)(std::max)(sy1 - 1, (long long)INT_MIN),
+                (int)(std::min)(sx2 + 3, (long long)INT_MAX), (int)(std::min)(sy2 + 3, (long long)INT_MAX)
+            };
+            if ( transform3x3HasSpecialSamples<PIX, nComponents>(_srcImg, taps) ) {
+                return false;
+            }
+        }
+        const OfxRectI& b = _srcImg->getBounds();
+        std::vector<float> pixels = rowBuffer(procWindow);
+
+        for (int y = procWindow.y1; y < procWindow.y2; ++y) {
+            if ( _effect.abort() ) {
+                break;
+            }
+            float* pix = pixels.data();
+            for (int x = procWindow.x1; x < procWindow.x2; ++x, pix += nComponents) {
+                long long sx = m.xx * (long long)x + m.xy * (long long)y + m.x0;
+                long long sy = m.yx * (long long)x + m.yy * (long long)y + m.y0;
+                if (!_blackOutside) {
+                    // the edge pixels, as the interpolation's taps
+                    sx = (std::max)( (long long)b.x1, (std::min)(sx, (long long)b.x2 - 1) );
+                    sy = (std::max)( (long long)b.y1, (std::min)(sy, (long long)b.y2 - 1) );
+                }
+                const PIX* p = ( (b.x1 <= sx) && (sx < b.x2) && (b.y1 <= sy) && (sy < b.y2) ) ?
+                               (const PIX*)_srcImg->getPixelAddress( (int)sx, (int)sy ) : NULL;
+                for (int c = 0; c < nComponents; ++c) {
+                    pix[c] = p ? (float)p[c] : 0.f;
+                }
+            }
+            row(y, procWindow.x1, procWindow.x2, pixels.data());
+        }
+
+        return true;
+    } // renderPixelCopy
 
     // Prefilter Downscaling of procWindow, for the transforms that the prefilter renders by itself: in two
     // passes per output row or column for a scale-only or axis-swapping transform (OfxsFilterPrefilterSeparable,

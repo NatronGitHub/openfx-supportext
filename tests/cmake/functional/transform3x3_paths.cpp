@@ -8,7 +8,11 @@
 // - the row driver (#303): rotations, an upscale and a perspective, with every filter, Clamp, Black Outside and
 //   Prefilter Downscaling, on float RGBA (also with -0, NaN and +-inf samples); and, on fewer cases, byte and
 //   short sources, a masked plug-in with a mask and Mix 0.6, and motion blur (a shutter over a transform that
-//   doesn't move: every sample is the pixel of the transform, so the mean is too).
+//   doesn't move: every sample is the pixel of the transform, so the mean is too);
+// - the pixel copy (#313): integer translations, quarter turns and flips at scale 1, where the interpolating
+//   filters are copied, also on float sources with -0, NaN and +-inf samples (where the render must
+//   interpolate), one of them only in the column of the -1 taps. And the reason why the sinc-based filters are not: there,
+//   the interpolation of a pixel map differs from the source pixel somewhere.
 // The transforms that scale down with Prefilter Downscaling and are separable are not compared: their two-pass
 // prefilter (OfxsFilterPrefilterSeparable) may differ from the per-pixel one by one unit in the last place, as
 // ofxsFilter.h says.
@@ -321,14 +325,16 @@ check(Instance& in,
 
 // Every transform: on float RGBA with every filter, Clamp, Black Outside and Prefilter Downscaling (and on the
 // special sources if special), then on byte, short and float, masked or not, with or without motion blur, with
-// every filter.
+// every filter. With copyDiffers, the number of renders of each filter whose reference is not the source pixel
+// (the pixel maps).
 template <class PIX>
 void
 testDepth(Instance* inst[2],
           const Transform* transforms,
           size_t n,
           bool all,
-          bool special)
+          bool special,
+          std::vector<int>* copyDiffers)
 {
     TestImage<PIX> mask(kSrcB, 1, eSamplesRandom, 777);
     for (SamplesEnum samples : { eSamplesRandom, eSamplesSpecial, eSamplesNaNColumn }) {
@@ -353,7 +359,26 @@ testDepth(Instance* inst[2],
                     if (r.prefilter && transforms[t].prefilterOff) {
                         continue;
                     }
-                    check<PIX>(*inst[r.masked], transforms[t], r, src, mask, sourceName);
+                    const std::vector<PIX> ref = check<PIX>(*inst[r.masked], transforms[t], r, src, mask, sourceName);
+                    // the pixel maps: is the (unmasked) reference the source pixel (no special sample)?
+                    OFX::Transform3x3PixelMap m;
+                    if ( copyDiffers && (samples == eSamplesRandom) && !r.masked && OFX::transform3x3PixelMapOf(transforms[t].H, &m) ) {
+                        bool differs = false;
+                        for (int y = kWin.y1; y < kWin.y2; ++y) {
+                            for (int x = kWin.x1; x < kWin.x2; ++x) {
+                                long long sx = m.xx * (long long)x + m.xy * (long long)y + m.x0;
+                                long long sy = m.yx * (long long)x + m.yy * (long long)y + m.y0;
+                                if (!r.blackOutside) {
+                                    sx = (std::max)( (long long)kSrcB.x1, (std::min)(sx, (long long)kSrcB.x2 - 1) );
+                                    sy = (std::max)( (long long)kSrcB.y1, (std::min)(sy, (long long)kSrcB.y2 - 1) );
+                                }
+                                const PIX* p = (const PIX*)src.image->getPixelAddress( (int)sx, (int)sy );
+                                const PIX zero[4] = { PIX(), PIX(), PIX(), PIX() };
+                                differs = differs || std::memcmp(p ? p : zero, &ref[( (size_t)(y - kWin.y1) * (kWin.x2 - kWin.x1) + (x - kWin.x1) ) * 4], 4 * sizeof(PIX) ) != 0;
+                            }
+                        }
+                        (*copyDiffers)[filter] += differs;
+                    }
                 }
             }
         }
@@ -363,12 +388,16 @@ testDepth(Instance* inst[2],
 void
 testTransforms(Instance* inst[2],
                const Transform* transforms,
-               size_t n)
+               size_t n,
+               std::vector<int>* copyDiffers)
 {
-    testDepth<float>(inst, transforms, n, true, true);
-    testDepth<unsigned char>(inst, transforms, n, false, false);
-    testDepth<unsigned short>(inst, transforms, n, false, false);
-    testDepth<float>(inst, transforms, n, false, false);
+    if (copyDiffers) {
+        copyDiffers->assign(OFX::eFilterSinc4 + 1, 0);
+    }
+    testDepth<float>(inst, transforms, n, true, true, copyDiffers);
+    testDepth<unsigned char>(inst, transforms, n, false, false, copyDiffers);
+    testDepth<unsigned short>(inst, transforms, n, false, false, copyDiffers);
+    testDepth<float>(inst, transforms, n, false, false, copyDiffers);
 }
 
 // #303: the row driver, per pixel and prefiltered
@@ -383,8 +412,37 @@ testRowDriver(Instance* inst[2])
         { "rotation, upscale", affine(0.6 * c, 0.6 * s, 10., -0.6 * s, 0.6 * c, 8.), false },
         { "perspective", perspective, false },
     };
-    testTransforms(inst, transforms, sizeof(transforms) / sizeof(transforms[0]));
+    testTransforms(inst, transforms, sizeof(transforms) / sizeof(transforms[0]), NULL);
     std::printf("row driver: rotations and a perspective\n");
+}
+
+// #313: the pixel maps, where the interpolating filters copy the pixels
+void
+testPixelCopy(Instance* inst[2])
+{
+    const Transform transforms[] = {
+        { "translation", affine(1., 0., 3., 0., 1., -2.), false },
+        { "translation 10", affine(1., 0., 10., 0., 1., -2.), false }, // the -1 taps of the window's left column: x = 4
+        { "90 degrees", affine(0., -1., 30., 1., 0., 4.), false },
+        { "180 degrees", affine(-1., 0., 40., 0., -1., 30.), false },
+        { "270 degrees", affine(0., 1., -6., -1., 0., 37.), false },
+        { "flip", affine(1., 0., 5., 0., -1., 26.), false },
+        { "outside", affine(1., 0., 70., 0., 1., 0.), false },
+    };
+    std::vector<int> copyDiffers;
+    testTransforms(inst, transforms, sizeof(transforms) / sizeof(transforms[0]), &copyDiffers);
+    // the copied filters interpolate to the source pixels; the sinc-based ones don't (and are not copied)
+    for (int filter = OFX::eFilterImpulse; filter <= OFX::eFilterSinc4; ++filter) {
+        const bool copied = OFX::transform3x3FilterCopiesPixels( (OFX::FilterEnum)filter );
+        const bool sinc = filter >= OFX::eFilterLanczos4;
+        ++gChecks;
+        if ( copied ? (copyDiffers[filter] != 0) : (sinc && (copyDiffers[filter] == 0)) ) {
+            ++gFailures;
+            std::printf("FAIL pixel copy: filter %d: %d renders of a pixel map differ from the source pixels\n", filter,
+                        copyDiffers[filter]);
+        }
+    }
+    std::printf("pixel copy: integer translations, quarter turns and a flip\n");
 }
 
 } // namespace
@@ -402,6 +460,7 @@ main()
     Instance unmasked(false), masked(true);
     Instance* inst[2] = { &unmasked, &masked };
     testRowDriver(inst);
+    testPixelCopy(inst);
     std::printf("transform3x3 paths: %d checks, %d failed\n", gChecks, gFailures);
 
     return gFailures ? 1 : 0;
