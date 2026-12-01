@@ -457,7 +457,9 @@ public:
 
     /**
      * @brief Must be called by derived class before anything else: it refreshes the channel menus.
-     * By default it also set the dst clip pixel components according to the output plane selector if there is any
+     * By default, in the general context only, it also sets the output clip's pixel components from the plane
+     * selected by the output plane selector, if there is one and it gives a plane with components (not
+     * "All planes" or "None"). It never remaps an input clip.
      **/
     virtual void getClipPreferences(ClipPreferencesSetter &clipPreferences) OVERRIDE;
 

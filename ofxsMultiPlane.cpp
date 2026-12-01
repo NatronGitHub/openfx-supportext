@@ -981,7 +981,12 @@ MultiPlaneEffect::getClipPreferences(ClipPreferencesSetter &clipPreferences)
     }
 
 
-    // By default set the clip preferences according to what is selected with the output plane selector.
+    // By default set the output clip's components from the plane selected with the output plane selector,
+    // only in the general context: "In all contexts, except for the general context, mandated input clips
+    // cannot have their component types remapped, nor can the output" (ofxClipPreferences.rst).
+    if (getContext() != eContextGeneral) {
+        return;
+    }
     for (map<string, ChoiceParamClips>::iterator it = _imp->params.begin(); it != _imp->params.end(); ++it) {
         if (!it->second.isOutput || it->second.clips.empty()) {
             continue;
@@ -991,8 +996,10 @@ MultiPlaneEffect::getClipPreferences(ClipPreferencesSetter &clipPreferences)
             OFX::Clip* clip = 0;
             int channelIndex = -1;
             MultiPlane::MultiPlaneEffect::GetPlaneNeededRetCodeEnum stat = getPlaneNeeded(it->second.param->getName(), &clip, &dstPlane, &channelIndex);
-            if (stat != MultiPlane::MultiPlaneEffect::eGetPlaneNeededRetCodeReturnedPlane) {
-                dstPlane = MultiPlane::ImagePlaneDesc::getNoneComponents();
+            // no plane with components, keep the host's default: the components count skips "All planes", a
+            // failed lookup and "None" (returned as a plane); the status also guards against a non-plane result
+            if ( (stat != MultiPlane::MultiPlaneEffect::eGetPlaneNeededRetCodeReturnedPlane) || (dstPlane.getNumComponents() == 0) ) {
+                continue;
             }
         }
 
@@ -1002,8 +1009,7 @@ MultiPlaneEffect::getClipPreferences(ClipPreferencesSetter &clipPreferences)
         MultiPlane::ImagePlaneDesc colorPlaneMapped = MultiPlane::ImagePlaneDesc::mapNCompsToColorPlane(dstPlane.getNumComponents());
         PixelComponentEnum dstPixelComps = mapStrToPixelComponentEnum(MultiPlane::ImagePlaneDesc::mapPlaneToOFXComponentsTypeString(colorPlaneMapped));
 
-        clipPreferences.setClipComponents(*it->second.clips[0], dstPixelComps);
-
+        clipPreferences.setClipComponents(*_imp->dstClip, dstPixelComps);
     }
 } // getClipPreferences
 
