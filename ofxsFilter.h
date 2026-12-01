@@ -57,10 +57,11 @@ namespace OFX {
 #define kParamFilterPrefilterFast "prefilterFast"
 #define kParamFilterPrefilterFastLabel "Fast Prefiltering"
 #define kParamFilterPrefilterFastHint "With Prefilter Downscaling, render the rotated, skewed and perspective transforms faster " \
-    "(about 2x with Lanczos6, less with the bicubic filters), by interpolating the prefiltered image between exact samples: " \
-    "the result differs slightly (about a thousandth of the range, RMS). The transforms that only scale and translate " \
-    "are always exact and fast. Used where the image is scaled down to 1/2 or less with Lanczos and Sinc, and to 1/4 or " \
-    "less with the bicubic filters; not with Bilinear and Cubic (fast enough), nor with motion blur."
+    "(about 2x with Lanczos6, less with Keys to Notch), by interpolating the prefiltered image between exact samples: " \
+    "the result differs slightly (about a thousandth of the range, RMS). The transforms that only scale, translate and " \
+    "rotate by multiples of 90 degrees are always exact and fast. Used where the image is scaled down to 1/2 or less with " \
+    "Lanczos and Sinc, and to 1/4 or less with Keys to Notch; not with Bilinear and Cubic (fast enough), nor with motion " \
+    "blur. Enabled when Prefilter Downscaling is checked."
 
 enum FilterEnum
 {

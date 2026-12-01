@@ -24,6 +24,11 @@
 // - snap: a rotation by a multiple of 90 degrees built from cos and sin (cos(pi/2) is 6.1e-17, not 0),
 //   once ofxsMatSnapNegligible sets its negligible entries to 0 as Transform3x3 does, is the matrix
 //   with exact zeros, takes the two-pass render, and renders bit for bit as that matrix per pixel.
+//   The same for rotations by 90, 180 and 270 degrees about a centre, built as Transform builds them
+//   (ofxsMatInverseTransformCanonical, or ofxsMatTransformCanonical when inverted, from degrees or
+//   as k * (pi / 2)): the translation must be exact too (#296: with the rounded cos and sin, 270
+//   degrees about (320, 240) gave a translation y of -79.999999999999943, which the snap doesn't
+//   touch).
 // The step of getPrefilterRoIExpansion from the RoI action's canonical rectangle to the output pixel
 // rectangle (render scale, PAR, fields) is checked by functional_transform3x3_roi (#288).
 // Bit for bit on every compiler (#290): separable and snap compare two code paths, which a compiler
@@ -535,6 +540,40 @@ testReach()
     }
     std::printf("reach: 100 windows (a third projective), %d need more than the RoI of the exact prefilter\n", exactCut);
 }
+// Whether H, the inverse transform as Transform3x3 renders it, is He (exact), takes the two-pass
+// render (ofxsFilterPrefilterIsSeparable), and renders bit for bit as He does per pixel, in a
+// window w of output pixels, with a random filter and Black Outside.
+bool
+snapsToExact(std::mt19937& g,
+             const OFX::Matrix3x3& H,
+             const OFX::Matrix3x3& He,
+             const OfxRectI& w,
+             const OFX::Image* src)
+{
+    std::uniform_real_distribution<double> u(0., 1.);
+    bool same = OFX::ofxsFilterPrefilterIsSeparable(H);
+    for (int i = 0; i < 3; ++i) {
+        for (int j = 0; j < 3; ++j) {
+            same = same && ( H(i, j) == He(i, j) );
+        }
+    }
+    const bool blackOutside = u(g) < 0.5;
+    const OFX::FilterEnum filter = kFilters[g() % 11];
+    std::vector<float> out( (size_t)(w.x2 - w.x1) * (w.y2 - w.y1) * 4 );
+    if (same) {
+        renderWindowAny<false>(false, filter, H, src, blackOutside, w, &out[0]);
+        for (int y = w.y1; y < w.y2 && same; ++y) {
+            for (int x = w.x1; x < w.x2 && same; ++x) {
+                float ref[4];
+                perPixel<false>(filter, He, x, y, src, blackOutside, ref);
+                same = (std::memcmp( &out[( (size_t)(y - w.y1) * (w.x2 - w.x1) + (x - w.x1) ) * 4], ref, sizeof(ref) ) == 0);
+            }
+        }
+    }
+
+    return same;
+}
+
 void
 testSnap()
 {
@@ -542,6 +581,9 @@ testSnap()
     std::uniform_real_distribution<double> u(0., 1.);
     const OfxRectI rod = { -20, -10, 300, 220 };
     TestImage src(rod, rod);
+    const OfxRectI w = { -5, -5, 20, 15 };
+    const double ce[4] = { 1, 0, -1, 0 };
+    const double se[4] = { 0, 1, 0, -1 };
     int failed = 0;
     for (int n = 0; n < 40; ++n) {
         const int quarter = n % 4; // 0, 90, 180 or 270 degrees
@@ -552,35 +594,13 @@ testSnap()
         const double ty = 40 + u(g) * 80;
         // the inverse transform: rotation, then scale; and the same with the exact cos and sin
         const OFX::Matrix3x3 R(std::cos(a), -std::sin(a), 0, std::sin(a), std::cos(a), 0, 0, 0, 1);
-        const double ce[4] = { 1, 0, -1, 0 };
-        const double se[4] = { 0, 1, 0, -1 };
         const OFX::Matrix3x3 Re(ce[quarter], -se[quarter], 0, se[quarter], ce[quarter], 0, 0, 0, 1);
         const OFX::Matrix3x3 S(sx, 0, tx, 0, sy, ty, 0, 0, 1);
         OFX::Matrix3x3 H = S * R;
         const OFX::Matrix3x3 He = S * Re;
         OFX::ofxsMatSnapNegligible(&H);
-        bool same = OFX::ofxsFilterPrefilterIsSeparable(H);
-        for (int i = 0; i < 3; ++i) {
-            for (int j = 0; j < 3; ++j) {
-                same = same && ( H(i, j) == He(i, j) );
-            }
-        }
-        const OfxRectI w = { -5, -5, 20, 15 };
-        const bool blackOutside = u(g) < 0.5;
-        const OFX::FilterEnum filter = kFilters[g() % 11];
-        std::vector<float> out( (size_t)(w.x2 - w.x1) * (w.y2 - w.y1) * 4 );
-        if (same) {
-            renderWindowAny<false>(false, filter, H, src.img.get(), blackOutside, w, &out[0]);
-            for (int y = w.y1; y < w.y2 && same; ++y) {
-                for (int x = w.x1; x < w.x2 && same; ++x) {
-                    float ref[4];
-                    perPixel<false>(filter, He, x, y, src.img.get(), blackOutside, ref);
-                    same = (std::memcmp( &out[( (size_t)(y - w.y1) * (w.x2 - w.x1) + (x - w.x1) ) * 4], ref, sizeof(ref) ) == 0);
-                }
-            }
-        }
         ++gChecks;
-        if (!same) {
+        if ( !snapsToExact(g, H, He, w, src.img.get()) ) {
             ++gFailures;
             if (++failed < 10) {
                 std::printf("FAIL snap/%d: rotation by %d degrees: not the matrix with exact zeros, not separable, or not its render\n",
@@ -588,7 +608,67 @@ testSnap()
             }
         }
     }
-    std::printf("snap: 40 rotations by multiples of 90 degrees\n");
+    // rotations about a centre, as Transform builds them from its parameters, in degrees
+    // (ofxsToRadians), and every other 6 cases as k * (pi / 2), the other form ofxsSinCos takes: a
+    // centre on a pixel corner or centre (320, 240 is that of 640x480), scales by powers of 2 and
+    // a translation that brings the window over the source, so that every entry of the exact
+    // matrix, translation included, is representable, whatever the order of the operations.
+    const double kScales[4] = { 1., 0.5, 0.25, 2. };
+    int centred = 0;
+    for (int n = 0; n < 60; ++n) {
+        const int quarter = 1 + n % 3; // 90, 180 or 270 degrees
+        const double deg = 90. * quarter + 360. * ( (int)(g() % 3) - 1 ); // also -270, ..., 630
+        const bool invert = (n / 3) % 2 == 1;
+        const bool halfPi = (n / 6) % 2 == 1;
+        const double rads = halfPi ? (deg / 90.) * (OFXS_PI / 2) : OFX::ofxsToRadians(deg);
+        const double cx = (n < 6) ? 320. : std::floor( (u(g) - 0.5) * 2000 ) / 2;
+        const double cy = (n < 6) ? 240. : std::floor( (u(g) - 0.5) * 2000 ) / 2;
+        const double scaleX = kScales[g() % 4];
+        const double scaleY = kScales[g() % 4];
+        const double c = ce[quarter];
+        const double s = se[quarter];
+        // the source point (px, py) of output (0, 0), and the parameters that give it
+        const double px = 40. + (g() % 160);
+        const double py = 30. + (g() % 120);
+        double tx;
+        double ty;
+        OFX::Matrix3x3 He;
+        OFX::Matrix3x3 H;
+        if (!invert) {
+            // src = C + diag(1/scale) Rot (out - T - C), Rot = (c s; -s c) (ofxsMatRotation)
+            const double ax = (px - cx) * scaleX; // = Rot (-T - C)
+            const double ay = (py - cy) * scaleY;
+            tx = -cx - (c * ax - s * ay); // -T - C = Rot^T (ax, ay)
+            ty = -cy - (s * ax + c * ay);
+            He = OFX::Matrix3x3(c / scaleX, s / scaleX, px,
+                                -s / scaleY, c / scaleY, py,
+                                0, 0, 1);
+            H = OFX::ofxsMatInverseTransformCanonical(tx, ty, scaleX, scaleY, 0., 0., false, rads, cx, cy);
+        } else {
+            // src = C + T + Rot^T diag(scale) (out - C)
+            const double bx = -cx * scaleX; // diag(scale) (-C)
+            const double by = -cy * scaleY;
+            tx = px - cx - (c * bx - s * by);
+            ty = py - cy - (s * bx + c * by);
+            He = OFX::Matrix3x3(c * scaleX, -s * scaleY, px,
+                                s * scaleX, c * scaleY, py,
+                                0, 0, 1);
+            H = OFX::ofxsMatTransformCanonical(tx, ty, scaleX, scaleY, 0., 0., false, rads, cx, cy);
+        }
+        OFX::ofxsMatSnapNegligible(&H); // as Transform3x3Plugin::getInverseTransformCanonicalSnapped
+        ++gChecks;
+        if ( !snapsToExact(g, H, He, w, src.img.get()) ) {
+            ++gFailures;
+            if (++failed < 20) {
+                std::printf("FAIL snap/centred/%d: %srotation by %g degrees (%s) about (%g, %g), scale (%g, %g): "
+                            "translation (%.17g, %.17g) instead of (%g, %g), or not separable, or not its render\n",
+                            n, invert ? "inverted " : "", deg, halfPi ? "k * pi / 2" : "ofxsToRadians", cx, cy, scaleX, scaleY,
+                            H(0, 2), H(1, 2), He(0, 2), He(1, 2));
+            }
+        }
+        ++centred;
+    }
+    std::printf("snap: 40 rotations by multiples of 90 degrees, %d about a centre\n", centred);
 }
 } // namespace
 
