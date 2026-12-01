@@ -20,7 +20,8 @@
 //   Only those two drags are rounded (roundedDragParams): scale, rotation and skew write their
 //   unrounded drag values, which an unmoved pen leaves equal to the params, so they can't write.
 //   A write that the host refuses during a drag (setValue throws) doesn't make the next motion
-//   count the refused one again (#310).
+//   count the refused one again (#310). The circle drag sets Scale from the drag's start, so
+//   that a pass through the center, where Scale is 0, recovers when the pen moves out (#311).
 // The tracker doesn't round (its params are written unrounded), so it has no sub-pixel cases.
 // So that a case that expects no write can't pass because the pen missed the handle or an action
 // failed, every case checks that its first penDown is trapped, and every action must return
@@ -485,6 +486,52 @@ testTransformRefusedWrite(OfxPluginEntryPoint* entry)
     check(t.value(kParamTransformTranslate, 0) == 12. && t.value(kParamTransformTranslate, 1) == 6., id,
           "moved by the whole pen motion, the refused motion counted once");
 }
+
+// TransformInteract's circle drag (#311): from the center (100, 100), with scale 1 and a pixel
+// scale of 1, the circle has a radius of 30 pixels; the pen is pressed on it at 45 degrees (off
+// the scale handles). Scale is the scale at penDown times the pen's distance to the center over
+// its distance at penDown, so that a pass through the center, where Scale is 0, recovers.
+// With Uniform, Scale is the X scale for both (scale Y 3 is ignored, then written as X).
+void
+testTransformCircleDrag(OfxPluginEntryPoint* entry)
+{
+    struct Params
+    {
+        static void add(SxMock::Effect& e, bool interactive, double uniform)
+        {
+            transformParams(e, interactive, 0.);
+            e.params.params[kParamTransformScaleUniform]->value[0] = uniform;
+            e.params.params[kParamTransformScale]->value[1] = uniform ? 3. : 1.;
+        }
+    };
+    const double r = 30. / std::sqrt(2.); // the pen's x and y offsets from the center at 30 pixels
+    for (int i = 0; i < 4; ++i) {
+        const bool interactive = (i & 1);
+        const bool uniform = (i & 2);
+        const std::string suffix = std::string(uniform ? "/uniform" : "") + (interactive ? "/interactive" : "");
+        {
+            const std::string id = "transform/circle_drag" + suffix;
+            Session t(id, entry, Params::add, interactive, uniform ? 1. : 0.);
+            check(t.down(100. + r, 100. + r) == kOfxStatOK, id, "penDown on the circle is trapped");
+            t.motion(100. + 1.2 * r, 100. + 1.2 * r);
+            t.motion(100. + 1.5 * r, 100. + 1.5 * r);
+            t.up(100. + 1.5 * r, 100. + 1.5 * r);
+            check(std::fabs(t.value(kParamTransformScale, 0) - 1.5) < 1e-12 && std::fabs(t.value(kParamTransformScale, 1) - 1.5) < 1e-12, id,
+                  "Scale is the pen's distance to the center over its distance at penDown");
+        }
+        {
+            const std::string id = "transform/circle_drag_through_center" + suffix;
+            Session t(id, entry, Params::add, interactive, uniform ? 1. : 0.);
+            check(t.down(100. + r, 100. + r) == kOfxStatOK, id, "penDown on the circle is trapped");
+            t.motion(100., 100.);
+            t.motion(100. - r, 100. - r);
+            t.motion(100. - 2. * r, 100. - 2. * r);
+            t.up(100. - 2. * r, 100. - 2. * r);
+            check(std::fabs(t.value(kParamTransformScale, 0) - 2.) < 1e-12 && std::fabs(t.value(kParamTransformScale, 1) - 2.) < 1e-12, id,
+                  "Scale grows again after the center: twice the distance at penDown gives 2");
+        }
+    }
+}
 } // namespace
 
 int
@@ -515,6 +562,7 @@ main()
     testRotationBar( OFX::TransformOverlayDescriptor().getMainEntry() );
     testTransformPressureOnlyOffGrid( OFX::TransformOverlayDescriptor().getMainEntry() );
     testTransformRefusedWrite( OFX::TransformOverlayDescriptor().getMainEntry() );
+    testTransformCircleDrag( OFX::TransformOverlayDescriptor().getMainEntry() );
 
     std::printf("overlay pen: %d checks, %d failed\n", gChecks, gFailures);
 
