@@ -1074,9 +1074,12 @@ Transform3x3Plugin::renderInternalForBitDepth(const RenderArguments &args)
     // ofxsFilterUsesClamp says (the Keys stage of Fast Prefiltering clamps with every filter)
     typedef Transform3x3Processor<PIX, nComponents, maxValue> Processor;
     typename Processor::InterpolateRow interpolateRow = NULL;
+    typename Processor::TwoPassRows twoPassRows = transform3x3TwoPassRowsOf<PIX, nComponents, eFilterImpulse>();
     const bool known = knownFilter && ofxsFilterDispatch<eFilterSetSinc>(filter, /*clamp=*/ false, [&](auto f, auto /*c*/) {
-        filter = decltype(f)::value;
-        interpolateRow = &transform3x3InterpolateRow<PIX, nComponents, decltype(f)::value>;
+        constexpr FilterEnum F = decltype(f)::value;
+        filter = F;
+        interpolateRow = &transform3x3InterpolateRow<PIX, nComponents, F>;
+        twoPassRows = transform3x3TwoPassRowsOf<PIX, nComponents, F>();
     });
     if (!known) {
         // a Filter value outside FilterEnum (a corrupt project, a buggy host): fail, rather than leave the
@@ -1086,7 +1089,7 @@ Transform3x3Plugin::renderInternalForBitDepth(const RenderArguments &args)
 
         return;
     }
-    Processor fred(*this, filter, interpolateRow, _masked, clamp);
+    Processor fred(*this, filter, interpolateRow, twoPassRows, _masked, clamp);
     setupAndProcess(fred, args);
 } // renderInternalForBitDepth
 

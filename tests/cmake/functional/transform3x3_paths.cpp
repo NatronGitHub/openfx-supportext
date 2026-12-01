@@ -12,7 +12,10 @@
 // - the pixel copy (#313): integer translations, quarter turns and flips at scale 1, where the interpolating
 //   filters are copied, also on float sources with -0, NaN and +-inf samples (where the render must
 //   interpolate), one of them only in the column of the -1 taps. And the reason why the sinc-based filters are not: there,
-//   the interpolation of a pixel map differs from the source pixel somewhere.
+//   the interpolation of a pixel map differs from the source pixel somewhere;
+// - the two passes (#314): the axis-aligned and axis-swapping transforms that scale no pixel down (fractional
+//   translations, upscales, flips, a homogeneous coordinate other than 1), and the downscales by 3.5 of one
+//   axis without Prefilter Downscaling (supersampled per pixel, never in two passes).
 // The transforms that scale down with Prefilter Downscaling and are separable are not compared: their two-pass
 // prefilter (OfxsFilterPrefilterSeparable) may differ from the per-pixel one by one unit in the last place, as
 // ofxsFilter.h says.
@@ -445,6 +448,29 @@ testPixelCopy(Instance* inst[2])
     std::printf("pixel copy: integer translations, quarter turns and a flip\n");
 }
 
+// #314: the axis-aligned and axis-swapping transforms rendered in two passes, and the downscales that are not
+void
+testTwoPass(Instance* inst[2])
+{
+    OFX::Matrix3x3 z2 = affine(0.6, 0., 3.3, 0., 0.9, -2.7);
+    for (int i = 0; i < 3; ++i) {
+        for (int j = 0; j < 3; ++j) {
+            z2(i, j) *= 2.;
+        }
+    }
+    const Transform transforms[] = {
+        { "fractional translation", affine(1., 0., 2.25, 0., 1., -1.75), false },
+        { "upscale", affine(0.6, 0., 3.3, 0., 0.9, -2.7), false },
+        { "upscale, flips", affine(-0.7, 0., 30.1, 0., -0.8, 27.4), false },
+        { "upscale, z = 2", z2, false },
+        { "270 degrees, half pixel", affine(0., 1., -5.5, -1., 0., 37.), false },
+        { "90 degrees, upscale", affine(0., -0.75, 25.3, 0.6, 0., 3.1), false },
+        { "upscale x, downscale y by 3.5", affine(0.7, 0., 1.25, 0., 3.5, 0.5), true },
+        { "90 degrees, downscale x by 3.5", affine(0., -0.8, 30.2, 3.5, 0., 2.5), true },
+    };
+    testTransforms(inst, transforms, sizeof(transforms) / sizeof(transforms[0]), NULL);
+    std::printf("two passes: translations, upscales, flips and quarter turns, and downscales\n");
+}
 } // namespace
 
 int
@@ -461,6 +487,7 @@ main()
     Instance* inst[2] = { &unmasked, &masked };
     testRowDriver(inst);
     testPixelCopy(inst);
+    testTwoPass(inst);
     std::printf("transform3x3 paths: %d checks, %d failed\n", gChecks, gFailures);
 
     return gFailures ? 1 : 0;

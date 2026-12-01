@@ -123,7 +123,8 @@ add_subdirectory(otherdir)
 #      plane selector, in the general context only, and never remaps the selector's source clip (#246);
 #    - transform3x3_paths: Transform3x3Plugin's render gives the per-pixel interpolation of its kernel,
 #      mixed and masked by ofxsMaskMix, bit for bit, on every depth, masked, with Mix and motion blur (the
-#      row driver, #303), and for the transforms that take the pixel copy (#313). Also built as functional_transform3x3_paths_contract, with the options of
+#      row driver, #303), and for the transforms that take the pixel copy (#313) or the two passes (#314).
+#      Also built as functional_transform3x3_paths_contract, with the options of
 #      prefilter_roi_contract.
 sx_test_program(functional_overlay_pen overlay_pen.cpp)
 supportext_add_sources(functional_overlay_pen COMPONENTS POSITION_INTERACT TRANSFORM_INTERACT

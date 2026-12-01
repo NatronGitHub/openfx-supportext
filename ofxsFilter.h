@@ -1110,6 +1110,9 @@ ofxsFilterInterpolate2DSinc(double fx,
 } // ofxsFilterInterpolate2DSinc
 
 // note that the center of pixel (0,0) has pixel coordinates (0.5,0.5)
+// Transform3x3AxisOf (ofxsTransform3x3Processor.h) repeats its taps, positions and 1D formulas, along x then y, for
+// the two-pass render of the axis-aligned transforms (#314), which must give the same output bit for bit: keep
+// them in step (functional_transform3x3_paths checks it).
 template <class PIX, int nComponents, FilterEnum filter, bool clamp>
 bool
 ofxsFilterInterpolate2D(double fx,
