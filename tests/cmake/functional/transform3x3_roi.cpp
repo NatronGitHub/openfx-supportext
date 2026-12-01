@@ -247,9 +247,10 @@ expectedMargin(const Case& c)
     return e;
 }
 
+// (not "near": a macro of <windows.h>)
 bool
-near(double a,
-     double b)
+isNear(double a,
+       double b)
 {
     return std::abs(a - b) <= 1e-9 * (1. + std::abs(b));
 }
@@ -277,7 +278,7 @@ runCase(Instance& in,
     const double want[4] = { e.x, e.y, e.x, e.y };
     bool ok = true;
     for (int k = 0; k < 4; ++k) {
-        ok = ok && near(got[k], want[k]);
+        ok = ok && isNear(got[k], want[k]);
     }
     ++gChecks;
     if (!ok) {
