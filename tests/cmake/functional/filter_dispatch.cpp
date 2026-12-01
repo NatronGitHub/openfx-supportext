@@ -3,8 +3,9 @@
 // - the filter as given, Impulse to Sinc4, with eFilterSetSinc (Transform3x3Plugin);
 // - Cubic for Lanczos4, Lanczos6 and Sinc4 with eFilterSetCubic (Distortion and GodRays in openfx-misc,
 //   whose Filter list doesn't have them);
-// - Clamp only for the filters that may give values outside the source range, the ones marked (*) in
-//   the Filter list: the others render without it, as before;
+// - Clamp only for the filters whose kernel may give values outside the source range, the ones marked (*)
+//   in the Filter list: the others' kernels render without it, as before (a render's other stages, such
+//   as the Keys stage of Fast Prefiltering, take the plug-in's Clamp themselves, see ofxsFilterUsesClamp);
 // - nothing for a value outside FilterEnum.
 // Why: the renders that the dispatch selects are bit for bit those of the switches only if it selects the
 // same (filter, Clamp) for every value; a mismatch renders another filter, or with Clamp where the
@@ -84,9 +85,9 @@ testSet()
 int
 main()
 {
-    // the filters that use Clamp are the ones whose option is marked (*), "may produce values outside of
-    // the initial range" (kParamFilterTypeHint): a property of the per-pixel kernel, not of the Keys stage
-    // of Fast Prefiltering's grid, which renders the others without Clamp too (#304)
+    // the filters whose kernel uses Clamp are the ones whose option is marked (*), "may produce values
+    // outside of the initial range" (kParamFilterTypeHint): a property of the filter's kernel; the Keys
+    // stage of Fast Prefiltering's grid clamps with every filter (#304, functional_transform3x3_roi)
     for (int f = OFX::eFilterImpulse; f <= OFX::eFilterSinc4; ++f) {
         check(OFX::ofxsFilterUsesClamp( (OFX::FilterEnum)f ) == (std::strstr(kHints[f], "(*)") != NULL), "ofxsFilterUsesClamp is the (*) of the hint", f, false);
     }

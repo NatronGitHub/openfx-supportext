@@ -59,7 +59,7 @@ protected:
     bool _prefilter; // prefilter when scaling down, instead of supersampling
     bool _prefilterFast; // approximate the prefilter of the transforms that are not separable
     const FilterEnum _filter; // see getFilter()
-    const bool _clamp; // see getClamp()
+    const bool _clamp; // the plug-in's Clamp, see getClamp()
 
 public:
 
@@ -230,9 +230,9 @@ transform3x3ProcessorPrefilter(bool grid,
 // The render of Transform3x3Plugin. The "filter" template parameter allows filter-specific optimization by
 // the compiler, using the same generic code for all filters. masked (the plug-in has a mask and Mix) and
 // Clamp are chosen at run time, per pixel: they don't change the inner loops (the interpolation), only
-// which one is called. clamp is false for the filters rendered without it (ofxsFilterUsesClamp: nonnegative
-// kernels), as ofxsFilterDispatch() gives it and master's switch did, so that their Clamp variants are not
-// instantiated.
+// which one is called. clamp is the plug-in's Clamp, which each stage applies as ofxsFilterUsesClamp says:
+// the per-pixel interpolation only for the filters whose kernel has negative weights (the others' Clamp
+// variants are not instantiated), the prefilter renders by themselves.
 template <class PIX, int nComponents, int maxValue, FilterEnum filter>
 class Transform3x3Processor
     : public Transform3x3ProcessorBase
@@ -241,7 +241,7 @@ public:
     Transform3x3Processor(OFX::ImageEffect &instance,
                           bool masked,
                           bool clamp)
-        : Transform3x3ProcessorBase(instance, filter, clamp && ofxsFilterUsesClamp(filter))
+        : Transform3x3ProcessorBase(instance, filter, clamp)
         , _masked(masked)
     {
     }
