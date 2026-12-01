@@ -30,6 +30,7 @@
 #include <algorithm>
 #include <cstddef> // std::ptrdiff_t
 #include <climits> // INT_MIN, INT_MAX
+#include <type_traits> // std::integral_constant
 #include <vector>
 
 #include "ofxsImageEffect.h"
@@ -87,6 +88,85 @@ enum FilterSetEnum
     eFilterSetCubic = 0, // Impulse to Notch
     eFilterSetSinc, // Impulse to Notch, then Lanczos4, Lanczos6 and Sinc4
 };
+
+// Whether the renders of the filter use Clamp: only for the filters whose per-pixel kernel may give values
+// outside the range of the source (marked (*) in the Filter list). The others have nonnegative kernels, and
+// the plug-ins always rendered them without Clamp (ofxsFilterDispatch), also in the Keys stage of Fast
+// Prefiltering's grid, which can overshoot (#304).
+constexpr bool
+ofxsFilterUsesClamp(FilterEnum filter)
+{
+    return filter == eFilterKeys || filter == eFilterSimon || filter == eFilterRifman || filter == eFilterMitchell ||
+           filter == eFilterLanczos4 || filter == eFilterLanczos6 || filter == eFilterSinc4;
+}
+
+template <FilterEnum filter, class Fn>
+void
+ofxsFilterDispatchClamp(bool clamp,
+                        Fn& fn)
+{
+    if constexpr ( ofxsFilterUsesClamp(filter) ) {
+        if (clamp) {
+            fn( std::integral_constant<FilterEnum, filter>(), std::true_type() );
+
+            return;
+        }
+    }
+    fn( std::integral_constant<FilterEnum, filter>(), std::false_type() );
+}
+
+// Run a render templated on the filter and Clamp, chosen at run time from the plug-in's Filter and Clamp
+// parameters: calls fn(std::integral_constant<FilterEnum, F>(), std::integral_constant<bool, C>()), e.g. a
+// generic lambda [&](auto f, auto c) { MyProcessor<PIX, nComponents, maxValue, decltype(f)::value,
+// decltype(c)::value> p(*this); ... }, so that each (F, C) is instantiated once:
+// - C is false for the filters rendered without Clamp (ofxsFilterUsesClamp);
+// - filterSet is the plug-in's Filter list (ofxsFilterDescribeParamsInterpolate2D): with eFilterSetCubic,
+//   the sinc-based filters, which it doesn't list, render as Cubic and are not instantiated;
+// - a value outside FilterEnum calls nothing.
+template <FilterSetEnum filterSet, class Fn>
+void
+ofxsFilterDispatch(FilterEnum filter,
+                   bool clamp,
+                   Fn&& fn)
+{
+    switch (filter) {
+    case eFilterImpulse:
+        return ofxsFilterDispatchClamp<eFilterImpulse>(clamp, fn);
+    case eFilterBox:
+        return ofxsFilterDispatchClamp<eFilterBox>(clamp, fn);
+    case eFilterBilinear:
+        return ofxsFilterDispatchClamp<eFilterBilinear>(clamp, fn);
+    case eFilterCubic:
+        return ofxsFilterDispatchClamp<eFilterCubic>(clamp, fn);
+    case eFilterKeys:
+        return ofxsFilterDispatchClamp<eFilterKeys>(clamp, fn);
+    case eFilterSimon:
+        return ofxsFilterDispatchClamp<eFilterSimon>(clamp, fn);
+    case eFilterRifman:
+        return ofxsFilterDispatchClamp<eFilterRifman>(clamp, fn);
+    case eFilterMitchell:
+        return ofxsFilterDispatchClamp<eFilterMitchell>(clamp, fn);
+    case eFilterParzen:
+        return ofxsFilterDispatchClamp<eFilterParzen>(clamp, fn);
+    case eFilterNotch:
+        return ofxsFilterDispatchClamp<eFilterNotch>(clamp, fn);
+    case eFilterLanczos4:
+    case eFilterLanczos6:
+    case eFilterSinc4:
+        if constexpr (filterSet == eFilterSetCubic) {
+            return ofxsFilterDispatchClamp<eFilterCubic>(clamp, fn);
+        } else {
+            switch (filter) {
+            case eFilterLanczos4:
+                return ofxsFilterDispatchClamp<eFilterLanczos4>(clamp, fn);
+            case eFilterLanczos6:
+                return ofxsFilterDispatchClamp<eFilterLanczos6>(clamp, fn);
+            default:
+                return ofxsFilterDispatchClamp<eFilterSinc4>(clamp, fn);
+            }
+        }
+    }
+}
 
 #define kFilterImpulse "Impulse", "(nearest neighbor / box) Use original values.", "impulse"
 #define kFilterBox "Box", "Integrate the source image over the bounding box of the back-transformed pixel.", "box"
