@@ -58,10 +58,19 @@ protected:
     bool _maskInvert;
     bool _prefilter; // prefilter when scaling down, instead of supersampling
     bool _prefilterFast; // approximate the prefilter of the transforms that are not separable
+    const FilterEnum _filter; // see getFilter()
+    const bool _clamp; // see getClamp()
 
 public:
 
     Transform3x3ProcessorBase(OFX::ImageEffect &instance)
+        : Transform3x3ProcessorBase(instance, eFilterCubic, false)
+    {
+    }
+
+    Transform3x3ProcessorBase(OFX::ImageEffect &instance,
+                              FilterEnum filter,
+                              bool clamp)
         : OFX::ImageProcessor(instance)
         , _srcImg(NULL)
         , _maskImg(NULL)
@@ -75,11 +84,22 @@ public:
         , _maskInvert(false)
         , _prefilter(false)
         , _prefilterFast(false)
+        , _filter(filter)
+        , _clamp(clamp)
     {
     }
 
-    virtual FilterEnum getFilter() const = 0;
-    virtual bool getClamp() const = 0;
+    // The filter and Clamp of the render (the constructor's). Virtual only so that the subclasses that
+    // still override them compile (openfx-misc's GodRays): nothing calls them.
+    virtual FilterEnum getFilter() const
+    {
+        return _filter;
+    }
+
+    virtual bool getClamp() const
+    {
+        return _clamp;
+    }
 
     /** @brief set the src image */
     void setSrcImg(const OFX::Image *v)
@@ -186,7 +206,7 @@ private:
 
 // Prefilter Downscaling of window into out, with OfxsFilterPrefilterGrid if grid, else
 // OfxsFilterPrefilterSeparable. A function of the depth and components only, so that the processors (one
-// per filter, Clamp and masked) share it.
+// per filter) share it.
 template <class PIX, int nComponents>
 void
 transform3x3ProcessorPrefilter(bool grid,
@@ -207,28 +227,27 @@ transform3x3ProcessorPrefilter(bool grid,
     }
 }
 
-// The "masked", "filter" and "clamp" template parameters allow filter-specific optimization
-// by the compiler, using the same generic code for all filters.
-template <class PIX, int nComponents, int maxValue, bool masked, FilterEnum filter, bool clamp>
+// The render of Transform3x3Plugin. The "filter" template parameter allows filter-specific optimization by
+// the compiler, using the same generic code for all filters. masked (the plug-in has a mask and Mix) and
+// Clamp are chosen at run time, per pixel: they don't change the inner loops (the interpolation), only
+// which one is called. clamp is false for the filters rendered without it (ofxsFilterUsesClamp: nonnegative
+// kernels), as ofxsFilterDispatch() gives it and master's switch did, so that their Clamp variants are not
+// instantiated.
+template <class PIX, int nComponents, int maxValue, FilterEnum filter>
 class Transform3x3Processor
     : public Transform3x3ProcessorBase
 {
 public:
-    Transform3x3Processor(OFX::ImageEffect &instance)
-        : Transform3x3ProcessorBase(instance)
+    Transform3x3Processor(OFX::ImageEffect &instance,
+                          bool masked,
+                          bool clamp)
+        : Transform3x3ProcessorBase(instance, filter, clamp && ofxsFilterUsesClamp(filter))
+        , _masked(masked)
     {
     }
 
 private:
-    virtual FilterEnum getFilter() const OVERRIDE FINAL
-    {
-        return filter;
-    }
-
-    virtual bool getClamp() const OVERRIDE FINAL
-    {
-        return clamp;
-    }
+    const bool _masked;
 
     void multiThreadProcessImages(const OfxRectI& procWindow, const OfxPointD& rs) OVERRIDE
     {
@@ -254,7 +273,25 @@ private:
             for (int c = 0; c < nComponents; ++c) {
                 tmpPix[c] = 0;
             }
-        } else if (filter == eFilterImpulse) {
+        } else if constexpr ( ofxsFilterUsesClamp(filter) ) {
+            if (_clamp) {
+                interpolate<true>(fx, fy, J, tmpPix);
+            } else {
+                interpolate<false>(fx, fy, J, tmpPix);
+            }
+        } else {
+            interpolate<false>(fx, fy, J, tmpPix);
+        }
+    }
+
+    // the interpolation of transformPixel() at the source position (fx, fy), with the derivatives J
+    template <bool clamp>
+    void interpolate(double fx,
+                     double fy,
+                     const double J[4],
+                     float* tmpPix) const
+    {
+        if (filter == eFilterImpulse) {
             ofxsFilterInterpolate2D<PIX, nComponents, filter, clamp>(fx, fy, _srcImg, _blackOutside, tmpPix);
         } else if (_prefilter) {
             ofxsFilterInterpolate2DPrefilter<PIX, nComponents, filter, clamp>(fx, fy, J[0], J[1], J[2], J[3], _srcImg, _blackOutside, tmpPix);
@@ -263,19 +300,32 @@ private:
         }
     }
 
-    // Prefilter Downscaling of a scale-only or axis-swapping transform: the same result, in two passes per
-    // output row or column (OfxsFilterPrefilterSeparable)
-    void multiThreadProcessImagesPrefilterSeparable(const OfxRectI &procWindow)
+    // ofxsMaskMix() of the output pixel (x, y), masked if the plug-in is
+    void maskMix(const float* tmpPix,
+                 int x,
+                 int y,
+                 PIX* dstPix) const
     {
-        Transform3x3ProcessorOutput<PIX, nComponents, maxValue, masked> out(_effect, _dstImg, _srcImg, _domask, _maskImg, (float)_mix, _maskInvert);
-        transform3x3ProcessorPrefilter<PIX, nComponents>(false, _invtransform[0], _srcImg, _blackOutside, filter, clamp, procWindow, out);
+        if (_masked) {
+            ofxsMaskMix<PIX, nComponents, maxValue, true>(tmpPix, x, y, _srcImg, _domask, _maskImg, (float)_mix, _maskInvert, dstPix);
+        } else {
+            ofxsMaskMix<PIX, nComponents, maxValue, false>(tmpPix, x, y, _srcImg, _domask, _maskImg, (float)_mix, _maskInvert, dstPix);
+        }
     }
 
-    // Fast Prefiltering of the other transforms (OfxsFilterPrefilterGrid)
-    void multiThreadProcessImagesPrefilterGrid(const OfxRectI &procWindow)
+    // Prefilter Downscaling into the destination image: in two passes per output row or column for a
+    // scale-only or axis-swapping transform (OfxsFilterPrefilterSeparable, the same result), or with Fast
+    // Prefiltering of the other transforms if grid (OfxsFilterPrefilterGrid)
+    void multiThreadProcessImagesPrefilter(bool grid,
+                                           const OfxRectI &procWindow)
     {
-        Transform3x3ProcessorOutput<PIX, nComponents, maxValue, masked> out(_effect, _dstImg, _srcImg, _domask, _maskImg, (float)_mix, _maskInvert);
-        transform3x3ProcessorPrefilter<PIX, nComponents>(true, _invtransform[0], _srcImg, _blackOutside, filter, clamp, procWindow, out);
+        if (_masked) {
+            Transform3x3ProcessorOutput<PIX, nComponents, maxValue, true> out(_effect, _dstImg, _srcImg, _domask, _maskImg, (float)_mix, _maskInvert);
+            transform3x3ProcessorPrefilter<PIX, nComponents>(grid, _invtransform[0], _srcImg, _blackOutside, filter, _clamp, procWindow, out);
+        } else {
+            Transform3x3ProcessorOutput<PIX, nComponents, maxValue, false> out(_effect, _dstImg, _srcImg, _domask, _maskImg, (float)_mix, _maskInvert);
+            transform3x3ProcessorPrefilter<PIX, nComponents>(grid, _invtransform[0], _srcImg, _blackOutside, filter, _clamp, procWindow, out);
+        }
     }
 
     void multiThreadProcessImagesNoBlur(const OfxRectI &procWindow, const OfxPointD& rs)
@@ -288,10 +338,10 @@ private:
         if constexpr ( (filter != eFilterImpulse) && (filter != eFilterBox) ) {
             if ( _prefilter && _srcImg && _srcImg->getPixelData() ) {
                 if ( ofxsFilterPrefilterIsSeparable(H) ) {
-                    return multiThreadProcessImagesPrefilterSeparable(procWindow);
+                    return multiThreadProcessImagesPrefilter(false, procWindow);
                 }
                 if ( _prefilterFast && (ofxsFilterPrefilterGridMinArea(filter) < HUGE_VAL) ) {
-                    return multiThreadProcessImagesPrefilterGrid(procWindow);
+                    return multiThreadProcessImagesPrefilter(true, procWindow);
                 }
             }
         }
@@ -307,7 +357,7 @@ private:
             for (int x = procWindow.x1; x < procWindow.x2; ++x, dstPix += nComponents) {
                 // NON-GENERIC TRANSFORM
                 transformPixel(H, x, y, srcBounds, tmpPix);
-                ofxsMaskMix<PIX, nComponents, maxValue, masked>(tmpPix, x, y, _srcImg, _domask, _maskImg, (float)_mix, _maskInvert, dstPix);
+                maskMix(tmpPix, x, y, dstPix);
             }
         }
     } // multiThreadProcessImagesNoBlur
@@ -431,7 +481,7 @@ private:
                 for (int c = 0; c < nComponents; ++c) {
                     tmpPix[c] = (float)mean[c];
                 }
-                ofxsMaskMix<PIX, nComponents, maxValue, masked>(tmpPix, x, y, _srcImg, _domask, _maskImg, (float)_mix, _maskInvert, dstPix);
+                maskMix(tmpPix, x, y, dstPix);
             }
         }
     } // multiThreadProcessImagesMotionBlur

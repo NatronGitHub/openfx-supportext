@@ -200,10 +200,10 @@ protected:
 
 private:
     /* internal render function */
-    template <class PIX, int nComponents, int maxValue, bool masked>
+    template <class PIX, int nComponents, int maxValue>
     void renderInternalForBitDepth(const OFX::RenderArguments &args);
 
-    template <int nComponents, bool masked>
+    template <int nComponents>
     void renderInternal(const OFX::RenderArguments &args, OFX::BitDepthEnum dstBitDepth);
 
     /* set up and run a processor */
