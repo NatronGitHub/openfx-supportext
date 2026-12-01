@@ -428,8 +428,10 @@ testSeparable()
         bool same = true;
         for (int y = w.y1; y < w.y2; ++y) {
             for (int x = w.x1; x < w.x2; ++x) {
+                // the per-pixel render with Clamp only for the filters whose kernel has negative weights,
+                // as Transform3x3Processor renders it (ofxsFilterUsesClamp)
                 float ref[4];
-                if (clamp) {
+                if ( clamp && OFX::ofxsFilterUsesClamp(filter) ) {
                     perPixel<true>(filter, H, x, y, src.img.get(), blackOutside, ref);
                 } else {
                     perPixel<false>(filter, H, x, y, src.img.get(), blackOutside, ref);

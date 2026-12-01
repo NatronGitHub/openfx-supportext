@@ -30,10 +30,16 @@
 // of the rule outside the repository checked. A wrong conversion asks the host for too small a
 // source region, and tiles or cropped renders then read source pixels the host didn't render.
 //
+// The render check (#304): Transform3x3Plugin::render of a hard 0/1 edge, rotated and scaled down by 5
+// with Fast Prefiltering, stays within [0, 1] with Clamp for Parzen and Notch. Their kernels are
+// nonnegative, but the grid's Keys stage overshoots (checked without Clamp), and it was rendered unclamped
+// for them before #304: the plug-in's Clamp must reach that stage (ofxsFilterUsesClamp).
+//
 // Prints one line per failed check, and exits with 0 if all passed.
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <map>
 #include <memory>
 #include <string>
 #include <vector>
@@ -117,6 +123,9 @@ struct Instance
         mock.addParam(kParamFilterPrefilter, kOfxParamTypeBoolean, V{1.});
         mock.addParam(kParamFilterPrefilterFast, kOfxParamTypeBoolean, V{1.});
         mock.addParam(kParamTransform3x3Invert, kOfxParamTypeBoolean, V{0.});
+        // the render asserts Motion Blur with Invert. 0 changes no RoI case: they have no shutter or
+        // directional blur, so the RoI doesn't depend on the blur quality (1 without the param)
+        mock.addParam(kParamTransform3x3MotionBlur, kOfxParamTypeDouble, V{0.});
         mock.addParam(kParamFilterType, kOfxParamTypeChoice, V{(double)OFX::eFilterCubic});
         mock.addParam(kParamFilterClamp, kOfxParamTypeBoolean, V{0.});
         // Black Outside on: the RoI is not moved to the source RoD's edge (which the fake host doesn't have)
@@ -400,6 +409,115 @@ testGrid()
                 "renders with the grid's reach: %d by the area gate, %d only by canTransform\n",
                 n, gFieldDecides[1][0], gFieldDecides[1][1], gFieldDecides[0][0], gFieldDecides[0][1], gGridByGate, gGridByHost);
 }
+
+// the image of each clip, for the render check: the fake host has no clipGetImage (nor abort)
+std::map<const void*, SxMock::Props*> gImages;
+
+OfxStatus
+clipGetImage(OfxImageClipHandle clip,
+             OfxTime,
+             const OfxRectD*,
+             OfxPropertySetHandle* imageHandle)
+{
+    std::map<const void*, SxMock::Props*>::const_iterator it = gImages.find(clip);
+    if ( it == gImages.end() ) {
+        return kOfxStatFailed;
+    }
+    *imageHandle = it->second->handle();
+
+    return kOfxStatOK;
+}
+
+int
+neverAbort(OfxImageEffectHandle)
+{
+    return 0;
+}
+
+// a float RGBA image of the fake host, its bounds and RoD b, with the values v(x, y) in all components
+struct RenderImage
+{
+    std::vector<float> data;
+    SxMock::Props props;
+
+    template <class F>
+    RenderImage(const OfxRectI& b,
+                F v)
+        : data( (size_t)(b.x2 - b.x1) * (b.y2 - b.y1) * 4 )
+    {
+        for (int y = b.y1; y < b.y2; ++y) {
+            for (int x = b.x1; x < b.x2; ++x) {
+                std::fill_n( &data[( (size_t)(y - b.y1) * (b.x2 - b.x1) + (x - b.x1) ) * 4], 4, v(x, y) );
+            }
+        }
+        props.p[kOfxImagePropData] = { (void*)&data[0] };
+        props.i[kOfxImagePropRowBytes] = { (int)( (b.x2 - b.x1) * 4 * sizeof(float) ) };
+        props.d[kOfxImagePropPixelAspectRatio] = { 1. };
+        props.s[kOfxImageEffectPropComponents] = { kOfxImageComponentRGBA };
+        props.s[kOfxImageEffectPropPixelDepth] = { kOfxBitDepthFloat };
+        props.s[kOfxImageEffectPropPreMultiplication] = { kOfxImagePreMultiplied };
+        props.i[kOfxImagePropRegionOfDefinition] = { b.x1, b.y1, b.x2, b.y2 };
+        props.i[kOfxImagePropBounds] = { b.x1, b.y1, b.x2, b.y2 };
+        props.s[kOfxImagePropField] = { kOfxImageFieldNone };
+        props.s[kOfxImagePropUniqueIdentifier] = { "image" };
+        props.d[kOfxImageEffectPropRenderScale] = { 1., 1. };
+    }
+};
+
+// Clamp with Fast Prefiltering (#304): Transform3x3Plugin::render of a hard 0/1 edge, rotated and scaled
+// down by 5 (the grid applies), with Parzen and Notch, whose kernels are nonnegative but whose grid
+// renders through a Keys stage. With Clamp the output stays within [0, 1]; without, the Keys stage
+// undershoots or overshoots somewhere (else the case would test nothing).
+void
+testRenderClamp()
+{
+    static OfxImageEffectSuiteV1 es = *OFX::Private::gEffectSuite;
+    es.clipGetImage = clipGetImage;
+    es.abort = neverAbort;
+    OFX::Private::gEffectSuite = &es;
+    OFX::getImageEffectHostDescription()->canTransform = false;
+    Instance in(false);
+    in.plugin->inverse = rotation(5., 17.);
+    in.setBool(kParamFilterPrefilter, true);
+    in.setBool(kParamFilterPrefilterFast, true);
+    in.setBool(kParamFilterBlackOutside, false);
+    const OfxRectI srcB = { -150, -150, 350, 350 };
+    const OfxRectI win = { 0, 0, 40, 40 };
+    RenderImage src( srcB, [](int x, int) { return x >= 100 ? 1.f : 0.f; } );
+    for (OFX::FilterEnum filter : { OFX::eFilterParzen, OFX::eFilterNotch }) {
+        for (int clamp = 0; clamp < 2; ++clamp) {
+            RenderImage dst( win, [](int, int) { return -1.f; } );
+            gImages[in.mock.clips[kOfxImageEffectOutputClipName].get()] = &dst.props;
+            gImages[in.mock.clips[kOfxImageEffectSimpleSourceClipName].get()] = &src.props;
+            in.mock.params.params[kParamFilterType]->value[0] = (double)filter;
+            in.setBool(kParamFilterClamp, clamp);
+            OFX::RenderArguments args = OFX::RenderArguments();
+            args.time = 0.;
+            args.renderScale.x = args.renderScale.y = 1.;
+            args.renderWindow = win;
+            args.fieldToRender = OFX::eFieldNone;
+            args.renderQualityDraft = false;
+            static_cast<OFX::ImageEffect&>(*in.plugin).render(args);
+            const float lo = *std::min_element( dst.data.begin(), dst.data.end() );
+            const float hi = *std::max_element( dst.data.begin(), dst.data.end() );
+            const bool inRange = (lo >= 0.f) && (hi <= 1.f);
+            ++gChecks;
+            if ( clamp ? !inRange : inRange ) {
+                ++gFailures;
+                std::printf("FAIL render clamp: filter %d, Clamp %d: the output is in [%.9g, %.9g]%s\n", (int)filter, clamp,
+                            lo, hi, clamp ? ", not within [0, 1]" : ", the Keys stage never overshoots");
+            }
+            // the edge is in the window: some output is 0, some 1 (or near)
+            ++gChecks;
+            if ( !(lo < hi) ) {
+                ++gFailures;
+                std::printf("FAIL render clamp: filter %d, Clamp %d: the edge is not in the window\n", (int)filter, clamp);
+            }
+        }
+    }
+    gImages.clear();
+    std::printf("render clamp: Parzen and Notch, Fast Prefiltering of an edge, with and without Clamp\n");
+}
 } // namespace
 
 int
@@ -410,6 +528,7 @@ main()
     SxMock::currentHost() = &host;
     testByHand();
     testGrid();
+    testRenderClamp();
     std::printf("transform3x3 roi: %d checks, %d failed\n", gChecks, gFailures);
 
     return gFailures ? 1 : 0;

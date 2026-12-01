@@ -111,7 +111,8 @@ add_subdirectory(otherdir)
 #      ofxsFilter.h is header-only: no component, only the Support library. prefilter_roi_contract
 #      is the same program built with -O2 and floating-point contraction (#290, see below);
 #    - transform3x3_roi: the source RoI of Transform3x3Plugin's RoI action with Prefilter
-#      Downscaling (render scale, PAR, fields, Fast Prefiltering, the canTransform rule) (#288);
+#      Downscaling (render scale, PAR, fields, Fast Prefiltering, the canTransform rule) (#288), and
+#      Clamp with Fast Prefiltering in its render, for the filters with nonnegative kernels (#304);
 #    - matrix_rotation: ofxsMatrix2D.h's rotations are exact at the multiples of 90 degrees, and bit
 #      for bit unchanged at every other angle, as a released plug-in renders them (#296). Also built
 #      as functional_matrix_rotation_contract, with the same options as prefilter_roi_contract,

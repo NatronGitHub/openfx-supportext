@@ -89,10 +89,12 @@ enum FilterSetEnum
     eFilterSetSinc, // Impulse to Notch, then Lanczos4, Lanczos6 and Sinc4
 };
 
-// Whether the renders of the filter use Clamp: only for the filters whose per-pixel kernel may give values
-// outside the range of the source (marked (*) in the Filter list). The others have nonnegative kernels, and
-// the plug-ins always rendered them without Clamp (ofxsFilterDispatch), also in the Keys stage of Fast
-// Prefiltering's grid, which can overshoot (#304).
+// Clamp (kParamFilterClamp): with Clamp, every stage of a render whose kernel has negative weights clamps its
+// result, and a stage whose kernel is nonnegative, which cannot overshoot, is not clamped (#304). Each stage
+// clamps to the range of the samples it documents (the two nearest ones per pixel, the taps when prefiltered).
+// ofxsFilterUsesClamp: whether the filter's kernel has negative weights, so that the stages that use it (per
+// pixel, prefiltered, the grid points of Fast Prefiltering) clamp; the filters marked (*) in the Filter list.
+// The Keys stage of Fast Prefiltering (OfxsFilterPrefilterGrid) has negative weights whatever the filter.
 constexpr bool
 ofxsFilterUsesClamp(FilterEnum filter)
 {
@@ -119,7 +121,8 @@ ofxsFilterDispatchClamp(bool clamp,
 // parameters: calls fn(std::integral_constant<FilterEnum, F>(), std::integral_constant<bool, C>()), e.g. a
 // generic lambda [&](auto f, auto c) { MyProcessor<PIX, nComponents, maxValue, decltype(f)::value,
 // decltype(c)::value> p(*this); ... }, so that each (F, C) is instantiated once:
-// - C is false for the filters rendered without Clamp (ofxsFilterUsesClamp);
+// - C is the Clamp of the filter's own kernel: clamp if it has negative weights (ofxsFilterUsesClamp), else
+//   false. A render with another stage (the Keys stage of OfxsFilterPrefilterGrid) takes clamp itself;
 // - filterSet is the plug-in's Filter list (ofxsFilterDescribeParamsInterpolate2D): with eFilterSetCubic,
 //   the sinc-based filters, which it doesn't list, render as Cubic and are not instantiated;
 // - a value outside FilterEnum calls nothing.
@@ -2159,7 +2162,7 @@ class OfxsFilterPrefilterSeparable
 {
 public:
     // srcImg has pixel data, ofxsFilterPrefilterIsSeparable(H), filter is a kernel filter (not Impulse
-    // or Box)
+    // or Box); clamp is the plug-in's Clamp
     OfxsFilterPrefilterSeparable(const OFX::Matrix3x3& H,
                                  const OFX::Image* srcImg,
                                  bool blackOutside,
@@ -2171,7 +2174,7 @@ public:
         , _srcImg(srcImg)
         , _blackOutside(blackOutside)
         , _filter(filter)
-        , _clamp(clamp)
+        , _clamp( clamp && ofxsFilterUsesClamp(filter) )
         , _window(window)
         , _bounds( srcImg->getBounds() )
         , _rod( srcImg->getRegionOfDefinition() )
@@ -2396,7 +2399,7 @@ private:
     const OFX::Image* const _srcImg;
     const bool _blackOutside;
     const FilterEnum _filter; // a kernel filter (not Impulse or Box)
-    const bool _clamp; // clamp to the range of the taps
+    const bool _clamp; // clamp to the range of the taps (Clamp, and the filter's kernel has negative weights)
     const OfxRectI _window;
     const OfxRectI _bounds;
     const OfxRectI _rod;
@@ -2463,8 +2466,9 @@ ofxsFilterPrefilterGridReach(int radius,
 // widths (wx, wy) are those of the tile's centre, and the prefiltered source is computed exactly (the
 // same taps and weights) at the points (n gx, m gy) of a grid of spacing (gx, gy) = (wx, wy) / 2, in two
 // passes per grid row (as OfxsFilterPrefilterSeparable). Each output pixel is the Keys (Catmull-Rom)
-// bicubic interpolation of the 4x4 grid points around its source position; with clamp, the grid points
-// are clamped to the range of their taps, and the pixel to the range of its 16 grid points. There are
+// bicubic interpolation of the 4x4 grid points around its source position; with Clamp (see
+// ofxsFilterUsesClamp), the grid points are clamped to the range of their taps if the filter's kernel has
+// negative weights, and the pixel to the range of its 16 grid points with every filter. There are
 // 4 grid points per output pixel, which costs about 4 R wx wy + 8 R wx + 16 taps per output pixel (R the
 // filter radius) instead of (2 R wx) (2 R wy). The prefiltered image is band-limited at about 1 / (2 w)
 // cycles per source pixel, so that 2 grid points per width interpolate it closely: the error is about
@@ -2487,7 +2491,7 @@ class OfxsFilterPrefilterGrid
 public:
     static constexpr int kTile = 64;
 
-    // srcImg has pixel data, filter is a kernel filter (not Impulse or Box)
+    // srcImg has pixel data, filter is a kernel filter (not Impulse or Box); clamp is the plug-in's Clamp
     OfxsFilterPrefilterGrid(const OFX::Matrix3x3& H,
                             const OFX::Image* srcImg,
                             bool blackOutside,
@@ -2497,7 +2501,8 @@ public:
         , _srcImg(srcImg)
         , _blackOutside(blackOutside)
         , _filter(filter)
-        , _clamp(clamp)
+        , _clamp( clamp && ofxsFilterUsesClamp(filter) )
+        , _clampKeys(clamp)
         , _bounds( srcImg->getBounds() )
         , _rod( srcImg->getRegionOfDefinition() )
         , _pix(kTile * kTile)
@@ -2840,7 +2845,7 @@ private:
                     row[c] += kx[i] * g[i * nComponents + c];
                 }
             }
-            if (_clamp) {
+            if (_clampKeys) {
                 for (int i = 0; i < 4 * nComponents; ++i) {
                     vmin[i % nComponents] = (std::min)(vmin[i % nComponents], (double)g[i]);
                     vmax[i % nComponents] = (std::max)(vmax[i % nComponents], (double)g[i]);
@@ -2852,7 +2857,7 @@ private:
         }
         for (int c = 0; c < nComponents; ++c) {
             double I = acc[c];
-            if (_clamp) {
+            if (_clampKeys) {
                 I = (std::max)( vmin[c], (std::min)(I, vmax[c]) );
             }
             dst[c] = (float)I;
@@ -2863,7 +2868,8 @@ private:
     const OFX::Image* const _srcImg;
     const bool _blackOutside;
     const FilterEnum _filter; // a kernel filter (not Impulse or Box)
-    const bool _clamp; // clamp to the range of the taps
+    const bool _clamp; // clamp the grid points and the per-pixel renders (Clamp, and the filter's kernel has negative weights)
+    const bool _clampKeys; // clamp the Keys stage to the range of its 16 grid points (Clamp)
     const OfxRectI _bounds;
     const OfxRectI _rod;
     std::vector<Pixel> _pix; // the pixels of the tile

@@ -1058,9 +1058,11 @@ Transform3x3Plugin::renderInternalForBitDepth(const RenderArguments &args)
     }
 
     // every filter: the plug-ins built on Transform3x3 list the sinc-based ones or not
-    // (Transform3x3FilteringEnum), and this render serves both
-    ofxsFilterDispatch<eFilterSetSinc>(filter, clamp, [&](auto f, auto c) {
-        Transform3x3Processor<PIX, nComponents, maxValue, decltype(f)::value> fred(*this, _masked, decltype(c)::value);
+    // (Transform3x3FilteringEnum), and this render serves both. Only the filter is dispatched (Clamp false):
+    // the processor takes the plug-in's Clamp, and each of its stages folds it as ofxsFilterUsesClamp says
+    // (the Keys stage of Fast Prefiltering clamps with every filter)
+    ofxsFilterDispatch<eFilterSetSinc>(filter, false, [&](auto f, auto /*c*/) {
+        Transform3x3Processor<PIX, nComponents, maxValue, decltype(f)::value> fred(*this, _masked, clamp);
         setupAndProcess(fred, args);
     });
 } // renderInternalForBitDepth
