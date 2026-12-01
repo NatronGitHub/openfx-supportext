@@ -1042,7 +1042,7 @@ Transform3x3Plugin::getRegionsOfInterest(const RegionsOfInterestArguments &args,
     rois.setRegionOfInterest(*_srcClip, srcRoI);
 } // getRegionsOfInterest
 
-template <class PIX, int nComponents, int maxValue, bool masked>
+template <class PIX, int nComponents, int maxValue>
 void
 Transform3x3Plugin::renderInternalForBitDepth(const RenderArguments &args)
 {
@@ -1057,120 +1057,29 @@ Transform3x3Plugin::renderInternalForBitDepth(const RenderArguments &args)
         clamp = _clamp->getValueAtTime(time);
     }
 
-    // as you may see below, some filters don't need explicit clamping, since they are
-    // "clamped" by construction.
-    switch (filter) {
-    case eFilterImpulse: {
-        Transform3x3Processor<PIX, nComponents, maxValue, masked, eFilterImpulse, false> fred(*this);
+    // every filter: the plug-ins built on Transform3x3 list the sinc-based ones or not
+    // (Transform3x3FilteringEnum), and this render serves both
+    ofxsFilterDispatch<eFilterSetSinc>(filter, clamp, [&](auto f, auto c) {
+        Transform3x3Processor<PIX, nComponents, maxValue, decltype(f)::value> fred(*this, _masked, decltype(c)::value);
         setupAndProcess(fred, args);
-        break;
-    }
-    case eFilterBox: {
-        Transform3x3Processor<PIX, nComponents, maxValue, masked, eFilterBox, false> fred(*this);
-        setupAndProcess(fred, args);
-        break;
-    }
-    case eFilterBilinear: {
-        Transform3x3Processor<PIX, nComponents, maxValue, masked, eFilterBilinear, false> fred(*this);
-        setupAndProcess(fred, args);
-        break;
-    }
-    case eFilterCubic: {
-        Transform3x3Processor<PIX, nComponents, maxValue, masked, eFilterCubic, false> fred(*this);
-        setupAndProcess(fred, args);
-        break;
-    }
-    case eFilterKeys:
-        if (clamp) {
-            Transform3x3Processor<PIX, nComponents, maxValue, masked, eFilterKeys, true> fred(*this);
-            setupAndProcess(fred, args);
-        } else {
-            Transform3x3Processor<PIX, nComponents, maxValue, masked, eFilterKeys, false> fred(*this);
-            setupAndProcess(fred, args);
-        }
-        break;
-    case eFilterSimon:
-        if (clamp) {
-            Transform3x3Processor<PIX, nComponents, maxValue, masked, eFilterSimon, true> fred(*this);
-            setupAndProcess(fred, args);
-        } else {
-            Transform3x3Processor<PIX, nComponents, maxValue, masked, eFilterSimon, false> fred(*this);
-            setupAndProcess(fred, args);
-        }
-        break;
-    case eFilterRifman:
-        if (clamp) {
-            Transform3x3Processor<PIX, nComponents, maxValue, masked, eFilterRifman, true> fred(*this);
-            setupAndProcess(fred, args);
-        } else {
-            Transform3x3Processor<PIX, nComponents, maxValue, masked, eFilterRifman, false> fred(*this);
-            setupAndProcess(fred, args);
-        }
-        break;
-    case eFilterMitchell:
-        if (clamp) {
-            Transform3x3Processor<PIX, nComponents, maxValue, masked, eFilterMitchell, true> fred(*this);
-            setupAndProcess(fred, args);
-        } else {
-            Transform3x3Processor<PIX, nComponents, maxValue, masked, eFilterMitchell, false> fred(*this);
-            setupAndProcess(fred, args);
-        }
-        break;
-    case eFilterParzen: {
-        Transform3x3Processor<PIX, nComponents, maxValue, masked, eFilterParzen, false> fred(*this);
-        setupAndProcess(fred, args);
-        break;
-    }
-    case eFilterNotch: {
-        Transform3x3Processor<PIX, nComponents, maxValue, masked, eFilterNotch, false> fred(*this);
-        setupAndProcess(fred, args);
-        break;
-    }
-    case eFilterLanczos4:
-        if (clamp) {
-            Transform3x3Processor<PIX, nComponents, maxValue, masked, eFilterLanczos4, true> fred(*this);
-            setupAndProcess(fred, args);
-        } else {
-            Transform3x3Processor<PIX, nComponents, maxValue, masked, eFilterLanczos4, false> fred(*this);
-            setupAndProcess(fred, args);
-        }
-        break;
-    case eFilterLanczos6:
-        if (clamp) {
-            Transform3x3Processor<PIX, nComponents, maxValue, masked, eFilterLanczos6, true> fred(*this);
-            setupAndProcess(fred, args);
-        } else {
-            Transform3x3Processor<PIX, nComponents, maxValue, masked, eFilterLanczos6, false> fred(*this);
-            setupAndProcess(fred, args);
-        }
-        break;
-    case eFilterSinc4:
-        if (clamp) {
-            Transform3x3Processor<PIX, nComponents, maxValue, masked, eFilterSinc4, true> fred(*this);
-            setupAndProcess(fred, args);
-        } else {
-            Transform3x3Processor<PIX, nComponents, maxValue, masked, eFilterSinc4, false> fred(*this);
-            setupAndProcess(fred, args);
-        }
-        break;
-    } // switch
+    });
 } // renderInternalForBitDepth
 
 // the internal render function
-template <int nComponents, bool masked>
+template <int nComponents>
 void
 Transform3x3Plugin::renderInternal(const RenderArguments &args,
                                    BitDepthEnum dstBitDepth)
 {
     switch (dstBitDepth) {
     case eBitDepthUByte:
-        renderInternalForBitDepth<unsigned char, nComponents, 255, masked>(args);
+        renderInternalForBitDepth<unsigned char, nComponents, 255>(args);
         break;
     case eBitDepthUShort:
-        renderInternalForBitDepth<unsigned short, nComponents, 65535, masked>(args);
+        renderInternalForBitDepth<unsigned short, nComponents, 65535>(args);
         break;
     case eBitDepthFloat:
-        renderInternalForBitDepth<float, nComponents, 1, masked>(args);
+        renderInternalForBitDepth<float, nComponents, 1>(args);
         break;
     default:
         throwSuiteStatusException(kOfxStatErrUnsupported);
@@ -1188,32 +1097,16 @@ Transform3x3Plugin::render(const RenderArguments &args)
     assert(1 <= dstComponentCount && dstComponentCount <= 4);
     switch (dstComponentCount) {
     case 4:
-        if (_masked) {
-            renderInternal<4, true>(args, dstBitDepth);
-        } else {
-            renderInternal<4, false>(args, dstBitDepth);
-        }
+        renderInternal<4>(args, dstBitDepth);
         break;
     case 3:
-        if (_masked) {
-            renderInternal<3, true>(args, dstBitDepth);
-        } else {
-            renderInternal<3, false>(args, dstBitDepth);
-        }
+        renderInternal<3>(args, dstBitDepth);
         break;
     case 2:
-        if (_masked) {
-            renderInternal<2, true>(args, dstBitDepth);
-        } else {
-            renderInternal<2, false>(args, dstBitDepth);
-        }
+        renderInternal<2>(args, dstBitDepth);
         break;
     case 1:
-        if (_masked) {
-            renderInternal<1, true>(args, dstBitDepth);
-        } else {
-            renderInternal<1, false>(args, dstBitDepth);
-        }
+        renderInternal<1>(args, dstBitDepth);
         break;
     default:
         break;
