@@ -19,6 +19,8 @@
 //   the translate and center handles on params off the rounding grid write nothing (#295).
 //   Only those two drags are rounded (roundedDragParams): scale, rotation and skew write their
 //   unrounded drag values, which an unmoved pen leaves equal to the params, so they can't write.
+//   A write that the host refuses during a drag (setValue throws) doesn't make the next motion
+//   count the refused one again (#310).
 // The tracker doesn't round (its params are written unrounded), so it has no sub-pixel cases.
 // So that a case that expects no write can't pass because the pen missed the handle or an action
 // failed, every case checks that its first penDown is trapped, and every action must return
@@ -201,6 +203,16 @@ public:
     OfxStatus motion(double x, double y, double pressure = 1.) { return pen(kOfxInteractActionPenMotion, x, y, pressure); }
     OfxStatus up(double x, double y, double pressure = 1.) { return pen(kOfxInteractActionPenUp, x, y, pressure); }
 
+    // a pen motion during which the host refuses the first param write: the overlay's setValue
+    // throws OFX::Exception::Suite, so the action must fail with the host's status
+    void motionRefused(double x, double y)
+    {
+        _host.refusedWrites = 1;
+        const OfxStatus st = pen(kOfxInteractActionPenMotion, x, y, 1., true);
+        check(st == kOfxStatFailed && _host.refusedWrites == 0, _id, "the refused write fails the penMotion");
+        _host.refusedWrites = 0;
+    }
+
     // a key press or release (kOfxInteractActionKeyDown or kOfxInteractActionKeyUp), e.g. of
     // kOfxKey_Control_L: Support and the overlays track the modifiers from these
     OfxStatus key(const char* action, int keySymbol)
@@ -241,7 +253,8 @@ private:
     OfxStatus pen(const char* action,
                   double x,
                   double y,
-                  double pressure)
+                  double pressure,
+                  bool refused = false)
     {
         if (!_created) {
             check(false, _id, (std::string(action) + ": no interact").c_str());
@@ -258,7 +271,9 @@ private:
         in.d[kOfxInteractPropPenPressure] = { pressure };
 
         const OfxStatus st = _entry(action, _interact.handle(), in.handle(), NULL);
-        check(st == kOfxStatOK || st == kOfxStatReplyDefault, _id, (std::string(action) + " returns OK or ReplyDefault").c_str());
+        if (!refused) {
+            check(st == kOfxStatOK || st == kOfxStatReplyDefault, _id, (std::string(action) + " returns OK or ReplyDefault").c_str());
+        }
 
         return st;
     }
@@ -451,6 +466,25 @@ testTransformPressureOnlyOffGrid(OfxPluginEntryPoint* entry)
         }
     }
 }
+
+// TransformInteract with Interactive Update, when the host refuses a write during a translate
+// drag (#310): the refused motion leaves the params as they were, and the next motion moves them
+// by its own pen motion only, not by the refused one again.
+void
+testTransformRefusedWrite(OfxPluginEntryPoint* entry)
+{
+    const std::string id = "transform/refused_write/interactive";
+    Session t(id, entry, transformParams, true, 0.);
+    check(t.down(101., 100.) == kOfxStatOK, id, "the first penDown is on the handle (trapped)");
+    t.motion(105., 102.);
+    check(t.value(kParamTransformTranslate, 0) == 4. && t.value(kParamTransformTranslate, 1) == 2., id, "moved by the first motion");
+    t.motionRefused(111., 105.);
+    check(t.value(kParamTransformTranslate, 0) == 4. && t.value(kParamTransformTranslate, 1) == 2., id, "the refused motion changes nothing");
+    t.motion(113., 106.);
+    t.up(113., 106.);
+    check(t.value(kParamTransformTranslate, 0) == 12. && t.value(kParamTransformTranslate, 1) == 6., id,
+          "moved by the whole pen motion, the refused motion counted once");
+}
 } // namespace
 
 int
@@ -480,6 +514,7 @@ main()
     }
     testRotationBar( OFX::TransformOverlayDescriptor().getMainEntry() );
     testTransformPressureOnlyOffGrid( OFX::TransformOverlayDescriptor().getMainEntry() );
+    testTransformRefusedWrite( OFX::TransformOverlayDescriptor().getMainEntry() );
 
     std::printf("overlay pen: %d checks, %d failed\n", gChecks, gFailures);
 

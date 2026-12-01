@@ -1529,7 +1529,11 @@ TransformInteractHelper::penMotion(const PenArgs &args)
     if ( (_mouseState != eReleased) && dragValuesDiffer(tp, _tpDrag) ) {
         _dragMoved = true;
     }
+    // the drag state takes this motion before the write: if a setValue throws
+    // (OFX::Exception::Suite, a host that refuses the write), the next motion adds its own pen
+    // motion only, and writes the values, which still differ from _tpWritten (#310)
     _tpDrag = tp;
+    _lastMousePos = args.penPosition;
 
     bool wrote = false;
     // not before the drag moved (a pressure-only event), even if its rounded values differ from
@@ -1547,8 +1551,6 @@ TransformInteractHelper::penMotion(const PenArgs &args)
     if ( !wrote && (redraw || valuesChanged) ) {
         _interact->requestRedraw();
     }
-
-    _lastMousePos = args.penPosition;
 
     // report the cursor for the hovered or dragged handle; the host reads it
     // whether or not the event is trapped, so the return value is unchanged
