@@ -1,0 +1,408 @@
+// functional_transform3x3_paths: Transform3x3Plugin::render gives, bit for bit, the per-pixel interpolation of
+// its kernel (transform3x3InterpolateRow) followed by ofxsMaskMix, whatever path it takes, run through the real
+// render of a minimal subclass with a fixed inverse transform, on the fake host of common/MockHost.h.
+//
+// What it checks: the output of the render equals the reference at every pixel, inside the source, at its edges
+// and outside it. The reference interpolates each output pixel with the kernel, then mixes and masks it with
+// ofxsMaskMix, pixel by pixel, without the render's rows. The renders vary:
+// - the row driver (#303): rotations, an upscale and a perspective, with every filter, Clamp, Black Outside and
+//   Prefilter Downscaling, on float RGBA (also with -0, NaN and +-inf samples); and, on fewer cases, byte and
+//   short sources, a masked plug-in with a mask and Mix 0.6, and motion blur (a shutter over a transform that
+//   doesn't move: every sample is the pixel of the transform, so the mean is too).
+// The transforms that scale down with Prefilter Downscaling and are separable are not compared: their two-pass
+// prefilter (OfxsFilterPrefilterSeparable) may differ from the per-pixel one by one unit in the last place, as
+// ofxsFilter.h says.
+//
+// Why: the paths are only taken by transforms that the other tests don't render, the row driver serves every
+// Transform3x3 plug-in, and their output must not change existing projects.
+//
+// Prints one line per failed check, and exits with 0 if all passed.
+#include <algorithm>
+#include <cmath>
+#include <cstdio>
+#include <cstring>
+#include <map>
+#include <memory>
+#include <string>
+#include <type_traits>
+#include <vector>
+
+#include "MockHost.h"
+
+#include "ofxsFilter.h"
+#include "ofxsMaskMix.h"
+#include "ofxsShutter.h"
+#include "ofxsTransform3x3.h"
+
+namespace {
+
+int gChecks = 0;
+int gFailures = 0;
+
+typedef std::vector<double> V;
+
+// a Transform3x3 plug-in whose inverse transform (canonical, output to source) is set by the test, the same at
+// every time
+class TestTransform
+    : public OFX::Transform3x3Plugin
+{
+public:
+    TestTransform(OfxImageEffectHandle handle,
+                  bool masked)
+        : OFX::Transform3x3Plugin(handle, masked, eTransform3x3ParamsTypeMotionBlur)
+    {
+    }
+
+    OFX::Matrix3x3 inverse;
+
+private:
+    bool getInverseTransformCanonical(double /*time*/,
+                                      int /*view*/,
+                                      double /*amount*/,
+                                      bool invert,
+                                      OFX::Matrix3x3* invtransform) const OVERRIDE
+    {
+        if (invert) {
+            return false; // (never inverted here)
+        }
+        *invtransform = inverse;
+
+        return true;
+    }
+};
+
+// the fake host's effect instance, with the params and clips Transform3x3Plugin fetches
+struct Instance
+{
+    SxMock::Effect mock;
+    std::unique_ptr<TestTransform> plugin;
+    bool masked;
+
+    explicit Instance(bool m)
+        : mock(NULL)
+        , masked(m)
+    {
+        mock.addClip(kOfxImageEffectOutputClipName);
+        mock.addClip(kOfxImageEffectSimpleSourceClipName);
+        if (masked) {
+            mock.addClip("Mask").s[kOfxImageEffectPropComponents] = { kOfxImageComponentAlpha };
+            mock.addParam(kParamMix, kOfxParamTypeDouble, V{0.6});
+            mock.addParam(kParamMaskInvert, kOfxParamTypeBoolean, V{0.});
+        }
+        mock.addParam(kParamFilterPrefilter, kOfxParamTypeBoolean, V{0.});
+        mock.addParam(kParamFilterPrefilterFast, kOfxParamTypeBoolean, V{0.});
+        mock.addParam(kParamTransform3x3Invert, kOfxParamTypeBoolean, V{0.});
+        mock.addParam(kParamTransform3x3MotionBlur, kOfxParamTypeDouble, V{0.});
+        mock.addParam(kParamTransform3x3DirectionalBlur, kOfxParamTypeBoolean, V{0.});
+        mock.addParam(kParamShutter, kOfxParamTypeDouble, V{0.});
+        mock.addParam(kParamShutterOffset, kOfxParamTypeChoice, V{0.});
+        mock.addParam(kParamShutterCustomOffset, kOfxParamTypeDouble, V{0.});
+        mock.addParam(kParamFilterType, kOfxParamTypeChoice, V{(double)OFX::eFilterCubic});
+        mock.addParam(kParamFilterClamp, kOfxParamTypeBoolean, V{0.});
+        mock.addParam(kParamFilterBlackOutside, kOfxParamTypeBoolean, V{1.});
+        plugin.reset( new TestTransform(mock.handle(), masked) );
+    }
+
+    void set(const char* name,
+             double v) { mock.params.params[name]->value[0] = v; }
+};
+
+// the image of each clip: the fake host has no clipGetImage (nor abort)
+std::map<const void*, SxMock::Props*> gImages;
+
+OfxStatus
+clipGetImage(OfxImageClipHandle clip,
+             OfxTime,
+             const OfxRectD*,
+             OfxPropertySetHandle* imageHandle)
+{
+    std::map<const void*, SxMock::Props*>::const_iterator it = gImages.find(clip);
+    if ( it == gImages.end() ) {
+        return kOfxStatFailed;
+    }
+    *imageHandle = it->second->handle();
+
+    return kOfxStatOK;
+}
+
+int
+neverAbort(OfxImageEffectHandle)
+{
+    return 0;
+}
+
+template <class PIX> const char* depthOf();
+template <> const char* depthOf<unsigned char>() { return kOfxBitDepthByte; }
+template <> const char* depthOf<unsigned short>() { return kOfxBitDepthShort; }
+template <> const char* depthOf<float>() { return kOfxBitDepthFloat; }
+template <class PIX> constexpr int maxOf() { return std::is_floating_point<PIX>::value ? 1 : (int)( (PIX)-1 ); }
+
+// the samples of a source
+enum SamplesEnum
+{
+    eSamplesZero, // 0 (the output)
+    eSamplesRandom, // pseudo-random, in [-0.5, 1.5) for floats, the whole range for integers
+    eSamplesSpecial, // random, and -0, NaN and +-inf here and there (floats)
+    eSamplesNaNColumn, // random, and one NaN at (4, 10) (floats)
+};
+
+// an image of the fake host, RGBA or Alpha (nc), its bounds and RoD b
+template <class PIX>
+struct TestImage
+{
+    std::vector<PIX> data;
+    SxMock::Props props;
+    std::unique_ptr<OFX::Image> image; // the same pixels, for the reference
+
+    TestImage(const OfxRectI& b,
+              int nc,
+              SamplesEnum samples,
+              unsigned seed = 12345)
+        : data( (size_t)(b.x2 - b.x1) * (b.y2 - b.y1) * nc, PIX() )
+    {
+        unsigned h = seed;
+        for (size_t i = 0; samples != eSamplesZero && i < data.size(); ++i) {
+            h = h * 1103515245u + 12345u;
+            const unsigned r = (h >> 8) & 0xffff;
+            data[i] = std::is_floating_point<PIX>::value ? (PIX)(r / 32768.f - 0.5f) : (PIX)( r * (maxOf<PIX>() + 1.) / 65536. );
+            if constexpr (std::is_floating_point<PIX>::value) {
+                if ( (samples == eSamplesSpecial) && (i % 37 == 5) ) {
+                    const PIX s[4] = { -0.f, NAN, INFINITY, -INFINITY };
+                    data[i] = s[(i / 37) % 4];
+                }
+            }
+        }
+        if constexpr (std::is_floating_point<PIX>::value) {
+            if (samples == eSamplesNaNColumn) {
+                data[( (size_t)(10 - b.y1) * (b.x2 - b.x1) + (4 - b.x1) ) * nc] = NAN;
+            }
+        }
+        props.p[kOfxImagePropData] = { (void*)&data[0] };
+        props.i[kOfxImagePropRowBytes] = { (int)( (b.x2 - b.x1) * nc * sizeof(PIX) ) };
+        props.d[kOfxImagePropPixelAspectRatio] = { 1. };
+        props.s[kOfxImageEffectPropComponents] = { nc == 1 ? kOfxImageComponentAlpha : kOfxImageComponentRGBA };
+        props.s[kOfxImageEffectPropPixelDepth] = { depthOf<PIX>() };
+        props.s[kOfxImageEffectPropPreMultiplication] = { kOfxImagePreMultiplied };
+        props.i[kOfxImagePropRegionOfDefinition] = { b.x1, b.y1, b.x2, b.y2 };
+        props.i[kOfxImagePropBounds] = { b.x1, b.y1, b.x2, b.y2 };
+        props.s[kOfxImagePropField] = { kOfxImageFieldNone };
+        props.s[kOfxImagePropUniqueIdentifier] = { "image" };
+        props.d[kOfxImageEffectPropRenderScale] = { 1., 1. };
+        image.reset( new OFX::Image( props.handle() ) );
+    }
+};
+
+// an inverse transform (canonical = pixel coordinates here) x' = a x + b y + tx, y' = c x + d y + ty
+OFX::Matrix3x3
+affine(double a,
+       double b,
+       double tx,
+       double c,
+       double d,
+       double ty)
+{
+    OFX::Matrix3x3 m;
+    m(0,0) = a; m(0,1) = b; m(0,2) = tx;
+    m(1,0) = c; m(1,1) = d; m(1,2) = ty;
+    m(2,0) = 0.; m(2,1) = 0.; m(2,2) = 1.;
+
+    return m;
+}
+
+struct Transform
+{
+    const char* name;
+    OFX::Matrix3x3 H;
+    bool prefilterOff; // only without Prefilter Downscaling (a separable downscale, see the header)
+};
+
+// a render, and what it is compared with
+struct Render
+{
+    OFX::FilterEnum filter;
+    bool clamp;
+    bool blackOutside;
+    bool prefilter;
+    bool masked; // the masked plug-in, with a mask and Mix 0.6
+    bool blur; // motion blur, over a transform that doesn't move
+};
+
+// The reference of the window: the kernel's interpolation of each output pixel, then ofxsMaskMix
+template <class PIX>
+void
+reference(const OFX::Image* src,
+          const OFX::Image* mask,
+          const OFX::Matrix3x3& H,
+          const OfxRectI& win,
+          const Render& r,
+          std::vector<PIX>* ref)
+{
+    typedef OFX::Transform3x3Processor<PIX, 4, maxOf<PIX>()> Processor;
+    typename Processor::InterpolateRow interpolateRow = NULL;
+    if ( !OFX::ofxsFilterDispatch<OFX::eFilterSetSinc>(r.filter, false, [&](auto f, auto /*c*/) {
+        interpolateRow = &OFX::transform3x3InterpolateRow<PIX, 4, decltype(f)::value>;
+    }) ) {
+        ref->clear(); // (every filter is known here)
+
+        return;
+    }
+    const OFX::Transform3x3Sampling s = { src, src->getBounds(), r.blackOutside, r.prefilter, r.clamp && OFX::ofxsFilterUsesClamp(r.filter) };
+    const int w = win.x2 - win.x1;
+    std::vector<float> pixels( (size_t)w * 4 );
+    ref->assign( (size_t)w * (win.y2 - win.y1) * 4, PIX() );
+    for (int y = win.y1; y < win.y2; ++y) {
+        interpolateRow(s, H, y, win.x1, win.x2, &pixels[0]);
+        for (int x = win.x1; x < win.x2; ++x) {
+            PIX* d = &(*ref)[( (size_t)(y - win.y1) * w + (x - win.x1) ) * 4];
+            if (r.masked) {
+                OFX::ofxsMaskMix<PIX, 4, maxOf<PIX>(), true>(&pixels[(size_t)(x - win.x1) * 4], x, y, src, true, mask, 0.6f, false, d);
+            } else {
+                OFX::ofxsMaskMix<PIX, 4, maxOf<PIX>(), false>(&pixels[(size_t)(x - win.x1) * 4], x, y, src, false, NULL, 1.f, false, d);
+            }
+        }
+    }
+}
+
+const OfxRectI kSrcB = { 0, 0, 40, 30 };
+const OfxRectI kWin = { -5, -5, 45, 35 };
+
+// One render of transform t against the reference, on the source src. Returns the reference, for the pixel copy
+// checks.
+template <class PIX>
+std::vector<PIX>
+check(Instance& in,
+      const Transform& t,
+      const Render& r,
+      TestImage<PIX>& src,
+      TestImage<PIX>& mask,
+      const char* sourceName)
+{
+    TestImage<PIX> dst(kWin, 4, eSamplesZero);
+    for (const char* c : { kOfxImageEffectOutputClipName, kOfxImageEffectSimpleSourceClipName }) {
+        in.mock.clips[c]->s[kOfxImageEffectPropComponents] = { kOfxImageComponentRGBA };
+        in.mock.clips[c]->s[kOfxImageEffectPropPixelDepth] = { depthOf<PIX>() };
+    }
+    gImages.clear();
+    gImages[in.mock.clips[kOfxImageEffectOutputClipName].get()] = &dst.props;
+    gImages[in.mock.clips[kOfxImageEffectSimpleSourceClipName].get()] = &src.props;
+    if (in.masked) {
+        SxMock::Props& mc = *in.mock.clips["Mask"];
+        mc.s[kOfxImageEffectPropPixelDepth] = { depthOf<PIX>() };
+        mc.i[kOfxImageClipPropConnected] = { 1 };
+        gImages[&mc] = &mask.props;
+    }
+    in.plugin->inverse = t.H;
+    in.set(kParamFilterType, r.filter);
+    in.set(kParamFilterClamp, r.clamp);
+    in.set(kParamFilterBlackOutside, r.blackOutside);
+    in.set(kParamFilterPrefilter, r.prefilter);
+    in.set(kParamTransform3x3MotionBlur, r.blur ? 1. : 0.);
+    in.set(kParamShutter, r.blur ? 1. : 0.);
+    OFX::RenderArguments args = OFX::RenderArguments();
+    args.time = 0.;
+    args.renderScale.x = args.renderScale.y = 1.;
+    args.renderWindow = kWin;
+    args.fieldToRender = OFX::eFieldNone;
+    args.renderQualityDraft = false;
+    static_cast<OFX::ImageEffect&>(*in.plugin).render(args);
+    std::vector<PIX> ref;
+    reference<PIX>(src.image.get(), mask.image.get(), t.H, kWin, r, &ref);
+    ++gChecks;
+    if (std::memcmp( &ref[0], &dst.data[0], ref.size() * sizeof(PIX) ) != 0) {
+        ++gFailures;
+        std::printf("FAIL %s, %s source, depth %d: filter %d, Clamp %d, Black Outside %d, Prefilter %d, masked %d, "
+                    "blur %d: the render differs from the per-pixel reference\n", t.name, sourceName, (int)sizeof(PIX),
+                    (int)r.filter, (int)r.clamp, (int)r.blackOutside, (int)r.prefilter, (int)r.masked, (int)r.blur);
+    }
+    gImages.clear();
+
+    return ref;
+}
+
+// Every transform: on float RGBA with every filter, Clamp, Black Outside and Prefilter Downscaling (and on the
+// special sources if special), then on byte, short and float, masked or not, with or without motion blur, with
+// every filter.
+template <class PIX>
+void
+testDepth(Instance* inst[2],
+          const Transform* transforms,
+          size_t n,
+          bool all,
+          bool special)
+{
+    TestImage<PIX> mask(kSrcB, 1, eSamplesRandom, 777);
+    for (SamplesEnum samples : { eSamplesRandom, eSamplesSpecial, eSamplesNaNColumn }) {
+        if ( (samples != eSamplesRandom) && ( !special || !std::is_floating_point<PIX>::value ) ) {
+            continue;
+        }
+        TestImage<PIX> src(kSrcB, 4, samples);
+        const char* sourceName = samples == eSamplesRandom ? "random" : samples == eSamplesSpecial ? "special" : "NaN column";
+        for (size_t t = 0; t < n; ++t) {
+            for (int filter = OFX::eFilterImpulse; filter <= OFX::eFilterSinc4; ++filter) {
+                for (int k = 0; k < (all ? 8 : 4); ++k) {
+                    Render r;
+                    r.filter = (OFX::FilterEnum)filter;
+                    if (all) {
+                        // every Clamp, Black Outside and Prefilter, unmasked, no blur
+                        r.clamp = k & 1; r.blackOutside = k & 2; r.prefilter = k & 4; r.masked = false; r.blur = false;
+                    } else {
+                        // masked or not, blur or not, Clamp, Black Outside and Prefilter alternating
+                        r.masked = k & 1; r.blur = k & 2; r.clamp = (filter + k) & 1; r.blackOutside = (filter + k) & 2;
+                        r.prefilter = k == 1;
+                    }
+                    if (r.prefilter && transforms[t].prefilterOff) {
+                        continue;
+                    }
+                    check<PIX>(*inst[r.masked], transforms[t], r, src, mask, sourceName);
+                }
+            }
+        }
+    }
+}
+
+void
+testTransforms(Instance* inst[2],
+               const Transform* transforms,
+               size_t n)
+{
+    testDepth<float>(inst, transforms, n, true, true);
+    testDepth<unsigned char>(inst, transforms, n, false, false);
+    testDepth<unsigned short>(inst, transforms, n, false, false);
+    testDepth<float>(inst, transforms, n, false, false);
+}
+
+// #303: the row driver, per pixel and prefiltered
+void
+testRowDriver(Instance* inst[2])
+{
+    const double c = std::cos(0.3), s = std::sin(0.3);
+    OFX::Matrix3x3 perspective = affine(1.1 * c, -1.1 * s, 4., 1.1 * s, 1.1 * c, -3.);
+    perspective(2,0) = 0.004; perspective(2,1) = 0.002;
+    const Transform transforms[] = {
+        { "rotation, downscale", affine(2.3 * c, -2.3 * s, 4., 2.3 * s, 2.3 * c, -3.), false },
+        { "rotation, upscale", affine(0.6 * c, 0.6 * s, 10., -0.6 * s, 0.6 * c, 8.), false },
+        { "perspective", perspective, false },
+    };
+    testTransforms(inst, transforms, sizeof(transforms) / sizeof(transforms[0]));
+    std::printf("row driver: rotations and a perspective\n");
+}
+
+} // namespace
+
+int
+main()
+{
+    SxMock::install();
+    SxMock::Host host;
+    SxMock::currentHost() = &host;
+    static OfxImageEffectSuiteV1 es = *OFX::Private::gEffectSuite;
+    es.clipGetImage = clipGetImage;
+    es.abort = neverAbort;
+    OFX::Private::gEffectSuite = &es;
+    Instance unmasked(false), masked(true);
+    Instance* inst[2] = { &unmasked, &masked };
+    testRowDriver(inst);
+    std::printf("transform3x3 paths: %d checks, %d failed\n", gChecks, gFailures);
+
+    return gFailures ? 1 : 0;
+}

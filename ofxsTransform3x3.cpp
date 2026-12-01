@@ -1068,20 +1068,26 @@ Transform3x3Plugin::renderInternalForBitDepth(const RenderArguments &args)
         clamp = _clamp->getValueAtTime(time);
     }
 
-    // every filter: the plug-ins built on Transform3x3 list the sinc-based ones or not
-    // (Transform3x3FilteringEnum), and this render serves both. Only the filter is dispatched (Clamp false):
-    // the processor takes the plug-in's Clamp, and each of its stages folds it as ofxsFilterUsesClamp says
-    // (the Keys stage of Fast Prefiltering clamps with every filter)
-    const bool rendered = knownFilter && ofxsFilterDispatch<eFilterSetSinc>(filter, /*clamp=*/ false, [&](auto f, auto /*c*/) {
-        Transform3x3Processor<PIX, nComponents, maxValue, decltype(f)::value> fred(*this, _masked, clamp);
-        setupAndProcess(fred, args);
+    // the kernel of the filter, among every filter: the plug-ins built on Transform3x3 list the sinc-based
+    // ones or not (Transform3x3FilteringEnum), and this render serves both. Only the filter is dispatched
+    // (Clamp false): the processor takes the plug-in's Clamp, and each of its stages folds it as
+    // ofxsFilterUsesClamp says (the Keys stage of Fast Prefiltering clamps with every filter)
+    typedef Transform3x3Processor<PIX, nComponents, maxValue> Processor;
+    typename Processor::InterpolateRow interpolateRow = NULL;
+    const bool known = knownFilter && ofxsFilterDispatch<eFilterSetSinc>(filter, /*clamp=*/ false, [&](auto f, auto /*c*/) {
+        filter = decltype(f)::value;
+        interpolateRow = &transform3x3InterpolateRow<PIX, nComponents, decltype(f)::value>;
     });
-    if (!rendered) {
+    if (!known) {
         // a Filter value outside FilterEnum (a corrupt project, a buggy host): fail, rather than leave the
         // output unwritten (#306)
         setPersistentMessage(Message::eMessageError, "", "Unknown filter");
         throwSuiteStatusException(kOfxStatFailed);
+
+        return;
     }
+    Processor fred(*this, filter, interpolateRow, _masked, clamp);
+    setupAndProcess(fred, args);
 } // renderInternalForBitDepth
 
 // the internal render function
