@@ -98,13 +98,15 @@ jobs:
         shell: pwsh
         # tests/cmake, as build-one.yml's step of the same name (each test builds its program
         # or module, then the programs run), with cl and CMake's default MSVC flags (WIN32,
-        # /EHsc), as the plug-in builds and the regression tests' own configures. Without the
-        # unload tests (openfx has no plugin-unload-test on Windows) and the _contract builds
-        # (not defined with MSVC). regression_oldpolicy is disabled if the runner's CMake is 4
-        # (no CMake 3 is installed here; the Linux job runs it).
+        # /EHsc), as the plug-in builds and the regression tests' own configures, and as Release
+        # (/O2, NDEBUG), so that the tests check the optimised code of the released plug-ins
+        # (#322; without a build type, MSVC builds Debug: /Od /RTC1). Without the unload tests
+        # (openfx has no plugin-unload-test on Windows) and the _contract builds (not defined
+        # with MSVC). regression_oldpolicy is disabled if the runner's CMake is 4 (no CMake 3
+        # is installed here; the Linux job runs it).
         run: |
           cmake -S tests/cmake -B "$env:RUNNER_TEMP/supportext-cmake-tests" -G Ninja -DOPENFX_DIR="$PWD/openfx" `
-            -DCMAKE_CXX_COMPILER=cl
+            -DCMAKE_CXX_COMPILER=cl -DCMAKE_BUILD_TYPE=Release
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $env:CMAKE_BUILD_PARALLEL_LEVEL = "$env:NUMBER_OF_PROCESSORS"
           ctest --test-dir "$env:RUNNER_TEMP/supportext-cmake-tests" -R functional_ --output-on-failure --no-tests=error
