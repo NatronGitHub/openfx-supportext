@@ -11,8 +11,8 @@ add_subdirectory("${SX_SUPPORTEXT_DIR}" supportext)
 # 1. A call from the parent of add_subdirectory(SupportExt) (it failed with "unknown
 #    component THREADS", #46), with the components of a plug-in bundle that uses the
 #    transforms, generators and overlays; helpers.cpp instantiates the helpers shared
-#    with openfx-misc (#238, #239, #231), and position.cpp the header-only overlays, in
-#    one binary with those components.
+#    with openfx-misc (#238, #239, #231) and a processor built as GodRays' (#305), and
+#    position.cpp the header-only overlays, in one binary with those components.
 sx_test_module(functional_parent helpers.cpp position.cpp)
 supportext_add_sources(functional_parent COMPONENTS POSITION_INTERACT THREADS TRANSFORM3X3
                        TRANSFORM_INTERACT GENERATOR RAMP TRACKING)
