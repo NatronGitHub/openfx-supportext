@@ -96,8 +96,7 @@ struct Instance
             mock.addParam(kParamMix, kOfxParamTypeDouble, V{0.6});
             mock.addParam(kParamMaskInvert, kOfxParamTypeBoolean, V{0.});
         }
-        mock.addParam(kParamFilterPrefilter, kOfxParamTypeBoolean, V{0.});
-        mock.addParam(kParamFilterPrefilterFast, kOfxParamTypeBoolean, V{0.});
+        mock.addParam(kParamFilterDownscale, kOfxParamTypeChoice, V{(double)OFX::eFilterDownscaleOff});
         mock.addParam(kParamTransform3x3Invert, kOfxParamTypeBoolean, V{0.});
         mock.addParam(kParamTransform3x3MotionBlur, kOfxParamTypeDouble, V{0.});
         mock.addParam(kParamTransform3x3DirectionalBlur, kOfxParamTypeBoolean, V{0.});
@@ -302,7 +301,7 @@ check(Instance& in,
     in.set(kParamFilterType, r.filter);
     in.set(kParamFilterClamp, r.clamp);
     in.set(kParamFilterBlackOutside, r.blackOutside);
-    in.set(kParamFilterPrefilter, r.prefilter);
+    in.set(kParamFilterDownscale, r.prefilter ? OFX::eFilterDownscaleExact : OFX::eFilterDownscaleOff);
     in.set(kParamTransform3x3MotionBlur, r.blur ? 1. : 0.);
     in.set(kParamShutter, r.blur ? 1. : 0.);
     OFX::RenderArguments args = OFX::RenderArguments();

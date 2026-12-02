@@ -126,8 +126,7 @@ struct Instance
             mock.addParam(kParamMix, kOfxParamTypeDouble, V{1.});
             mock.addParam(kParamMaskInvert, kOfxParamTypeBoolean, V{0.});
         }
-        mock.addParam(kParamFilterPrefilter, kOfxParamTypeBoolean, V{1.});
-        mock.addParam(kParamFilterPrefilterFast, kOfxParamTypeBoolean, V{1.});
+        mock.addParam(kParamFilterDownscale, kOfxParamTypeChoice, V{(double)OFX::eFilterDownscaleFeline});
         mock.addParam(kParamTransform3x3Invert, kOfxParamTypeBoolean, V{0.});
         // the render asserts Motion Blur with Invert. 0 changes no RoI case: they have no shutter or
         // directional blur, so the RoI doesn't depend on the blur quality (1 without the param)
@@ -141,6 +140,8 @@ struct Instance
 
     void setBool(const char* name,
                  bool v) { mock.params.params[name]->value[0] = v ? 1. : 0.; }
+
+    void setDownscale(OFX::FilterDownscaleEnum v) { mock.params.params[kParamFilterDownscale]->value[0] = (double)v; }
 };
 
 struct Case
@@ -167,8 +168,8 @@ actionRoI(Instance& in,
     in.mock.clips[kOfxImageEffectSimpleSourceClipName]->d[kOfxImagePropPixelAspectRatio] = { c.srcPar };
     in.mock.clips[kOfxImageEffectOutputClipName]->d[kOfxImagePropPixelAspectRatio] = { c.dstPar };
     in.mock.params.params[kParamFilterType]->value[0] = (double)c.filter;
-    in.setBool(kParamFilterPrefilter, prefilter);
-    in.setBool(kParamFilterPrefilterFast, c.fast);
+    // Fast Prefiltering is Feline (until Feline replaces it)
+    in.setDownscale(!prefilter ? OFX::eFilterDownscaleOff : c.fast ? OFX::eFilterDownscaleFeline : OFX::eFilterDownscaleExact);
     in.plugin->inverse = c.H;
     OFX::RegionsOfInterestArguments args;
     args.time = 0.;
@@ -485,8 +486,7 @@ testRenderClamp()
     OFX::getImageEffectHostDescription()->canTransform = false;
     Instance in(false);
     in.plugin->inverse = rotation(5., 17.);
-    in.setBool(kParamFilterPrefilter, true);
-    in.setBool(kParamFilterPrefilterFast, true);
+    in.setDownscale(OFX::eFilterDownscaleFeline);
     in.setBool(kParamFilterBlackOutside, false);
     const OfxRectI srcB = { -150, -150, 350, 350 };
     const OfxRectI win = { 0, 0, 40, 40 };
@@ -567,9 +567,11 @@ clipGetRegionOfDefinition(OfxImageClipHandle,
 
 // An unknown filter (#306): with a Filter value outside FilterEnum (below it, just above it, far above it),
 // Transform3x3Plugin::render throws OFX::Exception::Suite (kOfxStatFailed) with a persistent error
-// message, and the RoI action still sets a source RoI and the RoD action a RoD (those of Cubic). Each casts
-// the value to FilterEnum only after ofxsFilterIsValid: functional_transform3x3_roi_sanitize (-fsanitize=enum)
-// stops at the load of a FilterEnum outside its values if one of them doesn't (#319).
+// message, and the RoI action still sets a source RoI and the RoD action a RoD (those of Cubic). The same for a
+// Downscale Filtering value outside FilterDownscaleEnum (#312, "Unknown downscale filtering"; the RoI is
+// Exact's). Each casts the value to its enum only after ofxsFilterIsValid or ofxsFilterDownscaleIsValid:
+// functional_transform3x3_roi_sanitize (-fsanitize=enum) stops at the load of an enum outside its values if
+// one of them doesn't (#319).
 void
 testRenderUnknownFilter()
 {
@@ -582,11 +584,25 @@ testRenderUnknownFilter()
     es.clipGetRegionOfDefinition = clipGetRegionOfDefinition;
     OfxImageEffectSuiteV1* const savedEffectSuite = OFX::Private::gEffectSuite;
     OFX::Private::gEffectSuite = &es;
-    for (int value : { -1, (int)OFX::eFilterSinc4 + 1, 1000 }) {
+    struct
+    {
+        const char* param;
+        int value;
+        const char* message;
+    } const cases[] = {
+        { kParamFilterType, -1, "Unknown filter" },
+        { kParamFilterType, (int)OFX::eFilterSinc4 + 1, "Unknown filter" },
+        { kParamFilterType, 1000, "Unknown filter" },
+        { kParamFilterDownscale, -1, "Unknown downscale filtering" },
+        { kParamFilterDownscale, (int)OFX::eFilterDownscaleFeline + 1, "Unknown downscale filtering" },
+        { kParamFilterDownscale, 1000, "Unknown downscale filtering" },
+    };
+    for (const auto& u : cases) {
+        const int value = u.value;
         gPersistentMessage.clear();
         Instance in(false);
         in.plugin->inverse = rotation(1., 0.);
-        in.mock.params.params[kParamFilterType]->value[0] = (double)value;
+        in.mock.params.params[u.param]->value[0] = (double)value;
         OFX::RenderArguments args = OFX::RenderArguments();
         args.time = 0.;
         args.renderScale.x = args.renderScale.y = 1.;
@@ -602,12 +618,12 @@ testRenderUnknownFilter()
         ++gChecks;
         if (status != kOfxStatFailed) {
             ++gFailures;
-            std::printf("FAIL render unknown filter %d: the render returns %s, not kOfxStatFailed\n", value, OFX::mapStatusToString(status));
+            std::printf("FAIL render unknown %s %d: the render returns %s, not kOfxStatFailed\n", u.param, value, OFX::mapStatusToString(status));
         }
         ++gChecks;
-        if (gPersistentMessage != std::string(kOfxMessageError) + ": Unknown filter") {
+        if (gPersistentMessage != std::string(kOfxMessageError) + ": " + u.message) {
             ++gFailures;
-            std::printf("FAIL render unknown filter %d: the persistent message is \"%s\"\n", value, gPersistentMessage.c_str());
+            std::printf("FAIL render unknown %s %d: the persistent message is \"%s\"\n", u.param, value, gPersistentMessage.c_str());
         }
         OFX::RegionsOfInterestArguments rargs;
         rargs.time = 0.;
@@ -622,7 +638,7 @@ testRenderUnknownFilter()
         ++gChecks;
         if (!setter.set) {
             ++gFailures;
-            std::printf("FAIL render unknown filter %d: no source RoI\n", value);
+            std::printf("FAIL render unknown %s %d: no source RoI\n", u.param, value);
         }
         // with Black Outside (on) and exact RoD margins, the RoD is widened by the filter's support
         in.plugin->exactRoDMargins();
@@ -638,12 +654,103 @@ testRenderUnknownFilter()
         ++gChecks;
         if ( !hasRoD || !(rod.x1 < rod.x2) || !(rod.y1 < rod.y2) ) {
             ++gFailures;
-            std::printf("FAIL render unknown filter %d: no RoD\n", value);
+            std::printf("FAIL render unknown %s %d: no RoD\n", u.param, value);
         }
     }
     OFX::Private::gMessageSuiteV2 = saved;
     OFX::Private::gEffectSuite = savedEffectSuite;
 }
+
+// paramDefine of the fake host (which has none): the param, in the effect's param set, with the props
+// that ChoiceParamDescriptor reads
+OfxStatus
+paramDefine(OfxParamSetHandle paramSet,
+            const char* paramType,
+            const char* name,
+            OfxPropertySetHandle* propertySet)
+{
+    SxMock::ParamSet* ps = reinterpret_cast<SxMock::ParamSet*>(paramSet);
+    std::unique_ptr<SxMock::Param>& p = ps->params[name];
+    p.reset(new SxMock::Param);
+    p->name = name;
+    p->type = paramType;
+    p->props.s[kOfxParamPropChoiceOption]; // dimension 0: no option yet
+    p->props.s[kOfxParamPropChoiceEnum];
+    *propertySet = p->props.handle();
+
+    return kOfxStatOK;
+}
+
+// The Downscale Filtering choice (#292, #312): ofxsFilterDescribeParamDownscale describes Off, Exact and
+// Feline, or Off, Exact and Gaussian with eFilterDownscaleSetAxisAligned (Reformat: Feline is the separable
+// Gaussian of an axis-aligned transform, the same value), in the order of FilterDownscaleEnum (their
+// indices are what projects store), with the default given, Off without one.
+void
+testDescribe()
+{
+    static OfxParameterSuiteV1 prs = *OFX::Private::gParamSuite;
+    prs.paramDefine = paramDefine;
+    OFX::Private::gParamSuite = &prs;
+    struct
+    {
+        const char* id;
+        int defaultArgs; // 0: none, 1: the default only, 2: both
+        OFX::FilterDownscaleEnum def;
+        OFX::FilterDownscaleSetEnum set;
+        const char* last; // the label and enum of the third option
+        const char* lastEnum;
+        int expectedDefault;
+    } const cases[] = {
+        { "describe/no default", 0, OFX::eFilterDownscaleOff, OFX::eFilterDownscaleSetAll, "Feline", "feline", OFX::eFilterDownscaleOff },
+        { "describe/Feline", 1, OFX::eFilterDownscaleFeline, OFX::eFilterDownscaleSetAll, "Feline", "feline", OFX::eFilterDownscaleFeline },
+        { "describe/Off", 1, OFX::eFilterDownscaleOff, OFX::eFilterDownscaleSetAll, "Feline", "feline", OFX::eFilterDownscaleOff },
+        { "describe/Exact", 1, OFX::eFilterDownscaleExact, OFX::eFilterDownscaleSetAll, "Feline", "feline", OFX::eFilterDownscaleExact },
+        { "describe/axis-aligned Exact", 2, OFX::eFilterDownscaleExact, OFX::eFilterDownscaleSetAxisAligned, "Gaussian", "feline", OFX::eFilterDownscaleExact },
+        { "describe/axis-aligned Gaussian", 2, OFX::eFilterDownscaleFeline, OFX::eFilterDownscaleSetAxisAligned, "Gaussian", "feline", OFX::eFilterDownscaleFeline },
+        { "describe/axis-aligned Off", 2, OFX::eFilterDownscaleOff, OFX::eFilterDownscaleSetAxisAligned, "Gaussian", "feline", OFX::eFilterDownscaleOff },
+    };
+    for (const auto& c : cases) {
+        SxMock::Effect mock(NULL);
+        OFX::ImageEffectDescriptor desc( mock.handle() );
+        if (c.defaultArgs == 0) {
+            OFX::ofxsFilterDescribeParamDownscale(desc, NULL);
+        } else if (c.defaultArgs == 1) {
+            OFX::ofxsFilterDescribeParamDownscale(desc, NULL, c.def);
+        } else {
+            OFX::ofxsFilterDescribeParamDownscale(desc, NULL, c.def, c.set);
+        }
+        ++gChecks;
+        const auto it = mock.params.params.find(kParamFilterDownscale);
+        if ( (it == mock.params.params.end()) || (it->second->type != kOfxParamTypeChoice) || (mock.params.params.size() != 1) ) {
+            ++gFailures;
+            std::printf("FAIL %s: not exactly one Choice param %s\n", c.id, kParamFilterDownscale);
+            continue;
+        }
+        SxMock::Props& props = it->second->props;
+        const std::vector<std::string>& options = props.s[kOfxParamPropChoiceOption];
+        const char* const labels[] = { "Off", "Exact", c.last };
+        const char* const enums[] = { "off", "exact", c.lastEnum };
+        bool ok = (options.size() == 3);
+        for (int k = 0; ok && k < 3; ++k) {
+            ok = (options[k] == labels[k]);
+#ifdef OFX_EXTENSIONS_NATRON
+            ok = ok && (props.s[kOfxParamPropChoiceEnum].size() == 3) && (props.s[kOfxParamPropChoiceEnum][k] == enums[k]);
+#endif
+        }
+        (void)enums;
+        ok = ok && (props.i[kOfxParamPropDefault].size() == 1) && (props.i[kOfxParamPropDefault][0] == c.expectedDefault);
+        ok = ok && (props.i[kOfxParamPropAnimates].size() == 1) && (props.i[kOfxParamPropAnimates][0] == 1);
+        ++gChecks;
+        if (!ok) {
+            ++gFailures;
+            std::printf("FAIL %s: %d options (third %s), default %d (expected %d)\n", c.id, (int)options.size(),
+                        options.size() > 2 ? options[2].c_str() : "-", props.i[kOfxParamPropDefault].empty() ? -1 : props.i[kOfxParamPropDefault][0],
+                        c.expectedDefault);
+        }
+    }
+    std::printf("describe: Downscale Filtering with Off, Exact and Feline, and with Off, Exact and Gaussian\n");
+}
+
 } // namespace
 
 int
@@ -652,6 +759,7 @@ main()
     SxMock::install();
     SxMock::Host host;
     SxMock::currentHost() = &host;
+    testDescribe();
     testByHand();
     testGrid();
     testRenderClamp();

@@ -59,8 +59,8 @@ protected:
     bool _domask;
     double _mix;
     bool _maskInvert;
-    bool _prefilter; // prefilter when scaling down, instead of supersampling
-    bool _prefilterFast; // approximate the prefilter of the transforms that are not separable
+    FilterDownscaleEnum _downscale; // Downscale Filtering
+    bool _prefilter; // prefilter when scaling down, instead of supersampling (_downscale is not Off)
     const FilterEnum _filter; // see getFilter()
     const bool _clamp; // the plug-in's Clamp, see getClamp()
 
@@ -85,8 +85,8 @@ public:
         , _domask(false)
         , _mix(1.0)
         , _maskInvert(false)
+        , _downscale(eFilterDownscaleOff)
         , _prefilter(false)
-        , _prefilterFast(false)
         , _filter(filter)
         , _clamp(clamp)
     {
@@ -123,16 +123,13 @@ public:
         _domask = v;
     }
 
-    // Prefilter when scaling down (ofxsFilterInterpolate2DPrefilter), instead of supersampling (default)
-    void setPrefilter(bool v)
+    // Downscale Filtering (default Off: supersampling): Exact prefilters every transform per pixel
+    // (ofxsFilterInterpolate2DPrefilter), Feline renders the transforms that are not separable with Fast
+    // Prefiltering (renderPrefilteredUnaligned), until Feline replaces it
+    void setDownscale(FilterDownscaleEnum v)
     {
-        _prefilter = v;
-    }
-
-    // With the prefilter, approximate it for the transforms that are not separable (OfxsFilterPrefilterGrid)
-    void setPrefilterFast(bool v)
-    {
-        _prefilterFast = v;
+        _downscale = v;
+        _prefilter = (v != eFilterDownscaleOff);
     }
 
     void setValues(const OFX::Matrix3x3* invtransform, //!< non-generic - must be in PIXEL coords
@@ -827,7 +824,7 @@ private:
 
             return true;
         }
-        if ( _prefilterFast && (ofxsFilterPrefilterGridMinArea(_filter) < HUGE_VAL) ) {
+        if ( (_downscale == eFilterDownscaleFeline) && (ofxsFilterPrefilterGridMinArea(_filter) < HUGE_VAL) ) {
             renderPrefilteredUnaligned(procWindow);
 
             return true;

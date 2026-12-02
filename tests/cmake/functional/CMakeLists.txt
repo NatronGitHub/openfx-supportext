@@ -177,7 +177,9 @@ supportext_add_sources(functional_transform3x3_roi COMPONENTS TRANSFORM3X3)
 # functional_transform3x3_roi_sanitize: the same program, built with -fsanitize=enum, which makes the
 # load of a FilterEnum outside its values ("invalid enum load") stop the program: its render, RoI and RoD
 # checks of an unknown Filter value (#306) then fail if Transform3x3 casts the value to FilterEnum before
-# ofxsFilterIsValid, which no other check sees (the render still fails) (#319). With Clang and GCC (both
+# ofxsFilterIsValid, which no other check sees (the render still fails) (#319), and its render and RoI checks
+# of an unknown Downscale Filtering value if it casts that to FilterDownscaleEnum before
+# ofxsFilterDownscaleIsValid (#312). With Clang and GCC (both
 # have -fsanitize=enum), so that the Linux job gates it; not on Windows (MSVC and clang-cl have no such
 # option, and MinGW GCC no UBSan runtime).
 if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU" AND NOT WIN32)

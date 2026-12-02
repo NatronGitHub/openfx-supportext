@@ -48,21 +48,46 @@ namespace OFX {
 #define kParamFilterBlackOutside "black_outside"
 #define kParamFilterBlackOutsideLabel "Black outside"
 #define kParamFilterBlackOutsideHint "Fill the area outside the source image with black"
-#define kParamFilterPrefilter "prefilter"
-#define kParamFilterPrefilterLabel "Prefilter Downscaling"
-#define kParamFilterPrefilterHint "When the transform scales the image down, widen the filter by the inverse of the scale " \
-    "(in each direction of the source image, up to 1/16), so that it also blurs the details that are too small for the output " \
-    "and would alias. When unchecked, the image is supersampled with the bilinear filter instead. Impulse and Box are not " \
-    "affected. Slower when the scale is small, and with motion blur, whose cost is multiplied by the number of samples. " \
-    "Off in draft renders."
-#define kParamFilterPrefilterFast "prefilterFast"
-#define kParamFilterPrefilterFastLabel "Fast Prefiltering"
-#define kParamFilterPrefilterFastHint "With Prefilter Downscaling, render the rotated, skewed and perspective transforms faster " \
-    "(about 2x with Lanczos6, less with Keys to Notch), by interpolating the prefiltered image between exact samples: " \
-    "the result differs slightly (about a thousandth of the range, RMS). The transforms that only scale, translate and " \
-    "rotate by multiples of 90 degrees are always exact and fast. Used where the image is scaled down to 1/2 or less with " \
-    "Lanczos and Sinc, and to 1/4 or less with Keys to Notch; not with Bilinear and Cubic (fast enough), nor with motion " \
-    "blur. Enabled when Prefilter Downscaling is checked."
+#define kParamFilterDownscale "downscaleFiltering"
+#define kParamFilterDownscaleLabel "Downscale Filtering"
+#define kParamFilterDownscaleHint "How the image is filtered where the transform scales it down, so that the details too small " \
+    "for the output blur instead of aliasing. Impulse and Box are not affected. Off in draft renders."
+#define kParamFilterDownscaleOptionOff "Off", "Supersample with the bilinear filter.", "off"
+#define kParamFilterDownscaleOptionExact "Exact", "Widen the filter by the inverse of the scale (up to 1/16) in each direction " \
+    "of the source image. Slow when the scale is small, and with motion blur, whose cost is multiplied by the number of " \
+    "samples.", "exact"
+#define kParamFilterDownscaleOptionFeline "Feline", "Filter the footprint of each output pixel in the source, an ellipse, with an " \
+    "elliptical Gaussian (EWA), approximated by Gaussian samples along its long axis (Feline, McCormack et al. 1999): " \
+    "skews, rotations and perspectives are filtered along the directions they stretch and shrink the image. Where the " \
+    "image is not scaled down, the filter interpolates it.", "feline"
+#define kParamFilterDownscaleOptionGaussian "Gaussian", "Filter with a Gaussian widened by the inverse of the scale in each " \
+    "direction of the source image (up to 1/16). Where the image is not scaled down, the filter interpolates it.", "feline"
+
+// The options of Downscale Filtering (kParamFilterDownscale), in their order in the Choice
+enum FilterDownscaleEnum
+{
+    eFilterDownscaleOff = 0, // supersampling (ofxsFilterInterpolate2DSuper)
+    eFilterDownscaleExact, // the per-pixel prefilter of the filter (ofxsFilterInterpolate2DPrefilter)
+    eFilterDownscaleFeline, // EWA by Feline (labelled Gaussian for the axis-aligned set, where it is one)
+};
+
+// Whether a Downscale Filtering value (kParamFilterDownscale) is a FilterDownscaleEnum: check it before the
+// cast, as ofxsFilterIsValid (a corrupt project, a buggy host, an option of a later version)
+constexpr bool
+ofxsFilterDownscaleIsValid(int value)
+{
+    return (eFilterDownscaleOff <= value) && (value <= eFilterDownscaleFeline);
+}
+
+// The options a plug-in describes: Off, Exact and Feline, or, for a plug-in whose transform is always
+// axis-aligned (Reformat), Off, Exact and Gaussian: Feline is then the separable Gaussian of the footprint,
+// with the same value (a host that concatenates the transform with others, see kFnOfxImageEffectCanTransform,
+// may render a transform that is not, which is then Feline)
+enum FilterDownscaleSetEnum
+{
+    eFilterDownscaleSetAll = 0,
+    eFilterDownscaleSetAxisAligned,
+};
 
 enum FilterEnum
 {
@@ -281,38 +306,40 @@ ofxsFilterDescribeParamsInterpolate2D(OFX::ImageEffectDescriptor &desc,
     }
 } // ofxsFilterDescribeParamsInterpolate2D
 
-// The Prefilter Downscaling checkbox (kParamFilterPrefilter), off by default unless defaultValue, and the
-// Fast Prefiltering checkbox (kParamFilterPrefilterFast, on, OfxsFilterPrefilterGrid), for the plug-ins
-// whose render uses ofxsFilterInterpolate2DPrefilter(): define them right after
-// ofxsFilterDescribeParamsInterpolate2D() (after Black Outside), so that the parameters that Nuke also has
-// keep its order (Nuke has no such knob). The plug-in disables Fast Prefiltering while Prefilter
-// Downscaling is off (Transform3x3Plugin does). Both animate, on purpose: a quality and speed switch can
-// change along a shot (e.g. exact only where the image moves slowly).
+// The Downscale Filtering choice (kParamFilterDownscale), for the plug-ins whose render uses
+// ofxsFilterInterpolate2DPrefilter(): define it right after ofxsFilterDescribeParamsInterpolate2D() (after
+// Black Outside), so that the parameters that Nuke also has keep its order (Nuke has no such knob).
+// options is eFilterDownscaleSetAll (Off, Exact, Feline) or eFilterDownscaleSetAxisAligned (Off, Exact,
+// Gaussian: the same values, Feline labelled as what it is for an axis-aligned transform). defaultValue is
+// Off unless given, the supersampling of the versions before this parameter, so that a plug-in that passes
+// nothing renders its projects as before; the new versions of a plug-in pass their default (Exact for the
+// plug-ins of openfx-misc), the released ones Off. The option indices are
+// FilterDownscaleEnum: options are only ever appended. It animates, on purpose: a quality and speed switch
+// can change along a shot.
 inline
 void
-ofxsFilterDescribeParamPrefilter(OFX::ImageEffectDescriptor &desc,
+ofxsFilterDescribeParamDownscale(OFX::ImageEffectDescriptor &desc,
                                  OFX::PageParamDescriptor *page,
-                                 bool defaultValue = false)
+                                 FilterDownscaleEnum defaultValue = eFilterDownscaleOff,
+                                 FilterDownscaleSetEnum options = eFilterDownscaleSetAll)
 {
-    {
-        OFX::BooleanParamDescriptor* param = desc.defineBooleanParam(kParamFilterPrefilter);
-        param->setLabel(kParamFilterPrefilterLabel);
-        param->setHint(kParamFilterPrefilterHint);
-        param->setDefault(defaultValue);
-        param->setAnimates(true);
-        if (page) {
-            page->addChild(*param);
-        }
+    OFX::ChoiceParamDescriptor* param = desc.defineChoiceParam(kParamFilterDownscale);
+    param->setLabel(kParamFilterDownscaleLabel);
+    param->setHint(kParamFilterDownscaleHint);
+    assert(param->getNOptions() == eFilterDownscaleOff);
+    param->appendOption(kParamFilterDownscaleOptionOff);
+    assert(param->getNOptions() == eFilterDownscaleExact);
+    param->appendOption(kParamFilterDownscaleOptionExact);
+    assert(param->getNOptions() == eFilterDownscaleFeline);
+    if (options == eFilterDownscaleSetAxisAligned) {
+        param->appendOption(kParamFilterDownscaleOptionGaussian);
+    } else {
+        param->appendOption(kParamFilterDownscaleOptionFeline);
     }
-    {
-        OFX::BooleanParamDescriptor* param = desc.defineBooleanParam(kParamFilterPrefilterFast);
-        param->setLabel(kParamFilterPrefilterFastLabel);
-        param->setHint(kParamFilterPrefilterFastHint);
-        param->setDefault(true);
-        param->setAnimates(true);
-        if (page) {
-            page->addChild(*param);
-        }
+    param->setDefault( (int)defaultValue );
+    param->setAnimates(true);
+    if (page) {
+        page->addChild(*param);
     }
 }
 
