@@ -25,6 +25,9 @@
 //   On a rotated, scaled and skewed transform, the Scale handles are picked where they are
 //   drawn, and drag along their own axes (#319).
 // The tracker doesn't round (its params are written unrounded), so it has no sub-pixel cases.
+// And a V1 draw action without a current OpenGL context (the host's error: the spec requires one)
+// returns kOfxStatReplyDefault and draws nothing, without any OpenGL call: legacy OpenGL calls
+// without a context crash (macOS) (#325).
 // So that a case that expects no write can't pass because the pen missed the handle or an action
 // failed, every case checks that its first penDown is trapped, and every action must return
 // kOfxStatOK or kOfxStatReplyDefault.
@@ -237,6 +240,23 @@ public:
         return st;
     }
 
+    // a draw action, through the V1 entry: this program has no OpenGL context
+    OfxStatus draw()
+    {
+        if (!_created) {
+            check(false, _id, "draw: no interact");
+
+            return kOfxStatFailed;
+        }
+        SxMock::Props in;
+        in.d[kOfxPropTime] = { 0. };
+        in.d[kOfxImageEffectPropRenderScale] = { 1., 1. };
+        in.d[kOfxInteractPropPixelScale] = { 1., 1. };
+        in.d[kOfxInteractPropBackgroundColour] = { 0., 0., 0. };
+
+        return _entry(kOfxInteractActionDraw, _interact.handle(), in.handle(), NULL);
+    }
+
     int writes() const { return (int)_host.writes.size(); }
 
     int writes(const std::string& param) const
@@ -304,6 +324,11 @@ testSubject(const Subject& s)
     const double hx = s.handle.x;
     const double hy = s.handle.y;
 
+    {
+        const std::string id = std::string(s.id) + "/draw_without_opengl_context";
+        Session t(id, s.entry, s.addParams, false, 0.);
+        check(t.draw() == kOfxStatReplyDefault, id, "the V1 draw returns ReplyDefault (draws nothing)");
+    }
     for (int i = 0; i < (s.hasInteractive ? 2 : 1); ++i) {
         const bool interactive = (i == 1);
         {
