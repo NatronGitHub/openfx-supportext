@@ -124,8 +124,7 @@ public:
     }
 
     // Downscale Filtering (default Off: supersampling): Exact prefilters every transform per pixel
-    // (ofxsFilterInterpolate2DPrefilter), Feline renders the transforms that are not separable with Fast
-    // Prefiltering (renderPrefilteredUnaligned), until Feline replaces it
+    // (ofxsFilterInterpolate2DPrefilter); Feline renders as Exact until Feline is implemented
     void setDownscale(FilterDownscaleEnum v)
     {
         _downscale = v;
@@ -622,8 +621,8 @@ transform3x3RenderTwoPass(const Transform3x3Sampling& s,
 // The render of Transform3x3Plugin, one class per depth and component count. It renders row by row: the
 // kernel (transform3x3InterpolateRow, chosen per filter by Transform3x3Plugin's render) fills a row of float
 // pixels, and row() mixes it with the source and masks it into the destination image (ofxsMaskMix), masked
-// if the plug-in is. The prefilter renders (OfxsFilterPrefilterSeparable, OfxsFilterPrefilterGrid) write
-// their rows through the same row().
+// if the plug-in is. The two-pass prefilter (OfxsFilterPrefilterSeparable) writes its rows through the same
+// row().
 template <class PIX, int nComponents, int maxValue>
 class Transform3x3Processor
     : public Transform3x3ProcessorBase
@@ -809,8 +808,7 @@ private:
 
     // Prefilter Downscaling of procWindow, for the transforms that the prefilter renders by itself: in two
     // passes per output row or column for a scale-only or axis-swapping transform (OfxsFilterPrefilterSeparable,
-    // the same result as per pixel), or with Fast Prefiltering for the other ones (renderPrefilteredUnaligned).
-    // False if procWindow is to be rendered per pixel (renderRows). Impulse and Box are not kernel filters, and
+    // the same result as per pixel). False if procWindow is to be rendered per pixel (renderRows). Impulse and Box are not kernel filters, and
     // are always rendered per pixel.
     bool renderPrefiltered(const OfxRectI& procWindow)
     {
@@ -824,22 +822,8 @@ private:
 
             return true;
         }
-        if ( (_downscale == eFilterDownscaleFeline) && (ofxsFilterPrefilterGridMinArea(_filter) < HUGE_VAL) ) {
-            renderPrefilteredUnaligned(procWindow);
-
-            return true;
-        }
 
         return false;
-    }
-
-    // Fast Prefiltering of a transform that is not separable (rotated, skewed, perspective): the grid
-    // approximation of OfxsFilterPrefilterGrid, which writes its rows through row(). The only place that
-    // calls it, to replace it with another prefilter of unaligned footprints.
-    void renderPrefilteredUnaligned(const OfxRectI& procWindow)
-    {
-        OfxsFilterPrefilterGrid<PIX, nComponents> g(_invtransform[0], _srcImg, _blackOutside, _filter, _clamp);
-        g.renderTiles(procWindow, *this);
     }
 
     // the render without motion blur, row by row

@@ -821,21 +821,6 @@ Transform3x3Plugin::getRegionOfDefinition(const RegionOfDefinitionArguments &arg
     return true;
 } // getRegionOfDefinition
 
-// Prefilter Downscaling: the kernel of radius prefilterRadius is widened by the derivative of the
-// transform, up to kOfxsFilterPrefilterMaxWidth (ofxsFilterInterpolate2DPrefilter): the source RoI must
-// be expanded by R * (width - 1) source pixels more, returned here in canonical coordinates (x, y). With
-// Fast Prefiltering, the transforms that are not separable read up to ofxsFilterPrefilterGridReach(R,
-// width) source pixels from the sample where their area scale-down is at least gridMinArea
-// (OfxsFilterPrefilterGrid, ofxsFilterPrefilterGridMinArea; HUGE_VAL without Fast Prefiltering): the
-// tile's widths are within kOfxsFilterPrefilterGridWidthTolerance of its pixels'. The widths are bounded
-// at the pixels of roi, over the inverse transforms of the render, in the same pixel coordinates (PAR,
-// render scale), for both an unfielded and a fielded render (the field is not known in
-// getRegionsOfInterest): exact for an affine transform (see ofxsFilterPrefilterWidthsBound). They are
-// those of this effect H. A host that can attach a transform M to the source image (hostTransform)
-// renders M H, with widths larger by the upstream scale-down, which is not known here (#282): Fast
-// Prefiltering may use the grid for any transform, at any area scale-down (its reach in source pixels
-// does not depend on M), and the footprint may fall short by less than half a source pixel, which is
-// added. A larger footprint than the RoI is clamped by the render to the source image it got.
 FilterDownscaleEnum
 Transform3x3Plugin::getDownscale(double time,
                                  bool* known) const
@@ -860,6 +845,16 @@ Transform3x3Plugin::getDownscale(double time,
     return (FilterDownscaleEnum)v;
 }
 
+// Downscale Filtering: the kernel of radius R (prefilterRadius) is widened by the derivative of the
+// transform, up to kOfxsFilterPrefilterMaxWidth (ofxsFilterInterpolate2DPrefilter): the source RoI must
+// be expanded by R * (width - 1) source pixels more, returned here in canonical coordinates (x, y). The
+// widths are bounded at the pixels of roi, over the inverse transforms of the render, in the same pixel
+// coordinates (PAR, render scale), for both an unfielded and a fielded render (the field is not known in
+// getRegionsOfInterest): exact for an affine transform (see ofxsFilterPrefilterWidthsBound). They are
+// those of this effect H. A host that can attach a transform M to the source image (hostTransform)
+// renders M H, with widths larger by the upstream scale-down, which is not known here (#282): the
+// footprint may fall short by less than half a source pixel, which is added. A larger footprint than the
+// RoI is clamped by the render to the source image it got.
 OfxPointD
 Transform3x3Plugin::getPrefilterRoIExpansion(double time,
                                              int view,
@@ -869,9 +864,8 @@ Transform3x3Plugin::getPrefilterRoIExpansion(double time,
                                              FilterDownscaleEnum downscale,
                                              bool hostTransform) const
 {
+    (void)downscale; // the same for Exact and Feline (until Feline is implemented)
     const int prefilterRadius = ofxsFilterRadius(filter);
-    // Feline: the grid of Fast Prefiltering, until Feline replaces it
-    const double gridMinArea = (downscale == eFilterDownscaleFeline) ? ofxsFilterPrefilterGridMinArea(filter) : HUGE_VAL;
     const double srcPar = _srcClip->getPixelAspectRatio();
     const double dstPar = _dstClip->getPixelAspectRatio();
     double ex = 0.;
@@ -886,22 +880,14 @@ Transform3x3Plugin::getPrefilterRoIExpansion(double time,
         const OfxRectD dstPixels = { std::floor(roi.x1 * sx), std::floor(roi.y1 * sy), std::ceil(roi.x2 * sx), std::ceil(roi.y2 * sy) };
         double wx = 1.;
         double wy = 1.;
-        // a transform may use OfxsFilterPrefilterGrid: with a host-attached transform, any of them
-        bool grid = hostTransform && (gridMinArea < HUGE_VAL);
         for (size_t t = 0; t < transforms.invtransform.size(); ++t) {
             const OfxPointD w = ofxsFilterPrefilterWidthsBound(transforms.invtransform[t], dstPixels);
             wx = (std::max)(wx, w.x);
             wy = (std::max)(wy, w.y);
-            grid |= (gridMinArea < HUGE_VAL) && !ofxsFilterPrefilterIsSeparable(transforms.invtransform[t]);
         }
         // in source pixels beyond the radius R that ofxsFilterExpandRoI adds
         double px = prefilterRadius * (wx - 1.);
         double py = prefilterRadius * (wy - 1.);
-        const double shrink = 1. - kOfxsFilterPrefilterGridWidthTolerance; // the tile widths are at most w / shrink
-        if ( grid && ( hostTransform || (wx * wy >= gridMinArea * shrink * shrink) ) ) {
-            px = ofxsFilterPrefilterGridReach(prefilterRadius, wx) - prefilterRadius;
-            py = ofxsFilterPrefilterGridReach(prefilterRadius, wy) - prefilterRadius;
-        }
         if (hostTransform) {
             // the footprint of M H, bounded in upstream pixels, may fall short of that of H by about
             // 0.5 (s - 1) upstream pixels, less than 0.5 of our source pixels (#282)
@@ -1091,7 +1077,7 @@ Transform3x3Plugin::renderInternalForBitDepth(const RenderArguments &args)
     // the kernel of the filter, among every filter: the plug-ins built on Transform3x3 list the sinc-based
     // ones or not (Transform3x3FilteringEnum), and this render serves both. Only the filter is dispatched
     // (Clamp false): the processor takes the plug-in's Clamp, and each of its stages folds it as
-    // ofxsFilterUsesClamp says (the Keys stage of Fast Prefiltering clamps with every filter)
+    // ofxsFilterUsesClamp says
     typedef Transform3x3Processor<PIX, nComponents, maxValue> Processor;
     typename Processor::InterpolateRow interpolateRow = NULL;
     typename Processor::TwoPassRows twoPassRows = transform3x3TwoPassRowsOf<PIX, nComponents, eFilterImpulse>();
