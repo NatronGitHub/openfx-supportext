@@ -12,6 +12,9 @@
 //   fielded render's (counted: the fielded render decides some margins in x and y, the unfielded
 //   one some in y; in x the fielded widths are never smaller, a field line being twice as high);
 // - the exact prefilter: R (w - 1) source pixels beyond the filter's radius R, w the prefilter width;
+// - Feline (#292): its reach (ofxsFilterPrefilterFelineReach) less R, written out here from its spec:
+//   max(R w, w + rho + R + ceil(4 c r)) - R per axis, c = 0.39055, rho the filter's reconstruction (its
+//   sigma_recon / c), r = max(sqrt(min(wx, wy)^2 + rho^2), 2 (|w| + rho) / 17);
 // - the canTransform rule (#282): on a host that can attach a transform to the source image
 //   (kFnOfxImageEffectCanTransform) and with no mask, half a source pixel more on each side; masked
 //   effects, and hosts without canTransform, keep the rule above;
@@ -181,6 +184,25 @@ actionRoI(Instance& in,
 // which render (0 unfielded, 1 fielded) decided the margin in x and in y, for the counts
 int gFieldDecides[2][2] = { { 0, 0 }, { 0, 0 } };
 
+// Feline's reconstruction radius rho (doc/filtering.md): sigma_recon / c, for the filters of the cases
+double
+rhoOf(OFX::FilterEnum f)
+{
+    return ( (f == OFX::eFilterCubic) ? 0.374 : (f == OFX::eFilterKeys) ? 0.325 : (f == OFX::eFilterLanczos6) ? 0.266 : 0.298 ) / 0.39055;
+}
+
+// Feline's margin of the hand cases (widths 2, 4), beyond R, along an axis of width w
+double
+handFeline(OFX::FilterEnum f,
+           double w)
+{
+    const double rho = rhoOf(f);
+    const double r = (std::max)( std::sqrt(4. + rho * rho), 2. * (std::sqrt(20.) + rho) / 17. );
+    const int R = OFX::ofxsFilterRadius(f);
+
+    return (std::max)(R * w, w + rho + R + std::ceil(4. * 0.39055 * r) ) - R;
+}
+
 // The expected margin (canonical, each side), from the spec of getPrefilterRoIExpansion (see its
 // comment in ofxsTransform3x3.cpp). The pixel coordinates are written out here, not taken from
 // ofxsMatCanonicalToPixel: x_pixel = x * rs.x / PAR, y_pixel = y * rs.y, times 0.5 for a field. The
@@ -207,9 +229,17 @@ expectedMargin(const Case& c)
         // the output pixels whose centres are in the RoI
         const OfxRectD px = { std::floor(c.roi.x1 * kxd), std::floor(c.roi.y1 * ky), std::ceil(c.roi.x2 * kxd), std::ceil(c.roi.y2 * ky) };
         const OfxPointD w = OFX::ofxsFilterPrefilterWidthsBound(Hp, px);
-        // source pixels beyond R
+        // source pixels beyond R: the exact prefilter's R (w - 1), or Feline's reach less R
         double ex = R * (w.x - 1.);
         double ey = R * (w.y - 1.);
+        if (c.fast) {
+            const double rho = rhoOf(c.filter);
+            const double mn = (std::min)(w.x, w.y);
+            const double r = (std::max)( std::sqrt(mn * mn + rho * rho), 2. * (std::sqrt(w.x * w.x + w.y * w.y) + rho) / 17. );
+            const double N = std::ceil(4. * 0.39055 * r);
+            ex = (std::max)(R * w.x, w.x + rho + R + N) - R;
+            ey = (std::max)(R * w.y, w.y + rho + R + N) - R;
+        }
         if (hostTransform) {
             ex += 0.5;
             ey += 0.5;
@@ -308,13 +338,17 @@ testByHand()
         bool canTransform;
         OfxPointD e;
     } const cases[] = {
-        // the exact prefilter: R (w - 1)
-        { "hand/cubic", OFX::eFilterCubic, true, false, { 1. * 4, 3. * 4 } },
+        // Exact: R (w - 1)
+        { "hand/cubic", OFX::eFilterCubic, false, false, { 1. * 4, 3. * 4 } },
+        { "hand/keys", OFX::eFilterKeys, false, false, { 2. * 4, 6. * 4 } },
         // canTransform: and half a source pixel
-        { "hand/cubic/canTransform", OFX::eFilterCubic, true, true, { 1.5 * 4, 3.5 * 4 } },
-        // Keys
-        { "hand/keys/feline", OFX::eFilterKeys, true, false, { 2. * 4, 6. * 4 } },
+        { "hand/cubic/canTransform", OFX::eFilterCubic, false, true, { 1.5 * 4, 3.5 * 4 } },
         { "hand/keys/canTransform", OFX::eFilterKeys, false, true, { 2.5 * 4, 6.5 * 4 } },
+        // Feline: its reach (handFeline), more than R (w - 1)
+        { "hand/cubic/feline", OFX::eFilterCubic, true, false, { handFeline(OFX::eFilterCubic, 2.) * 4, handFeline(OFX::eFilterCubic, 4.) * 4 } },
+        { "hand/keys/feline", OFX::eFilterKeys, true, false, { handFeline(OFX::eFilterKeys, 2.) * 4, handFeline(OFX::eFilterKeys, 4.) * 4 } },
+        { "hand/keys/feline/canTransform", OFX::eFilterKeys, true, true, { (handFeline(OFX::eFilterKeys, 2.) + 0.5) * 4,
+                                                                            (handFeline(OFX::eFilterKeys, 4.) + 0.5) * 4 } },
     };
     for (const auto& h : cases) {
         c.id = h.id;

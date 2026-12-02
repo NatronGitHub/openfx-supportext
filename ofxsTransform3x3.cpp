@@ -847,7 +847,8 @@ Transform3x3Plugin::getDownscale(double time,
 
 // Downscale Filtering: the kernel of radius R (prefilterRadius) is widened by the derivative of the
 // transform, up to kOfxsFilterPrefilterMaxWidth (ofxsFilterInterpolate2DPrefilter): the source RoI must
-// be expanded by R * (width - 1) source pixels more, returned here in canonical coordinates (x, y). The
+// be expanded by R * (width - 1) source pixels more, returned here in canonical coordinates (x, y); with
+// Feline, its reach (ofxsFilterPrefilterFelineReach) less R. The
 // widths are bounded at the pixels of roi, over the inverse transforms of the render, in the same pixel
 // coordinates (PAR, render scale), for both an unfielded and a fielded render (the field is not known in
 // getRegionsOfInterest): exact for an affine transform (see ofxsFilterPrefilterWidthsBound). They are
@@ -864,7 +865,6 @@ Transform3x3Plugin::getPrefilterRoIExpansion(double time,
                                              FilterDownscaleEnum downscale,
                                              bool hostTransform) const
 {
-    (void)downscale; // the same for Exact and Feline (until Feline is implemented)
     const int prefilterRadius = ofxsFilterRadius(filter);
     const double srcPar = _srcClip->getPixelAspectRatio();
     const double dstPar = _dstClip->getPixelAspectRatio();
@@ -885,9 +885,14 @@ Transform3x3Plugin::getPrefilterRoIExpansion(double time,
             wx = (std::max)(wx, w.x);
             wy = (std::max)(wy, w.y);
         }
-        // in source pixels beyond the radius R that ofxsFilterExpandRoI adds
+        // in source pixels beyond the radius R that ofxsFilterExpandRoI adds: the filter's, or Feline's
         double px = prefilterRadius * (wx - 1.);
         double py = prefilterRadius * (wy - 1.);
+        if (downscale == eFilterDownscaleFeline) {
+            const OfxPointD r = ofxsFilterPrefilterFelineReach(filter, wx, wy);
+            px = r.x - prefilterRadius;
+            py = r.y - prefilterRadius;
+        }
         if (hostTransform) {
             // the footprint of M H, bounded in upstream pixels, may fall short of that of H by about
             // 0.5 (s - 1) upstream pixels, less than 0.5 of our source pixels (#282)
