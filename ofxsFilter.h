@@ -34,6 +34,7 @@
 #include <vector>
 
 #include "ofxsImageEffect.h"
+#include "ofxsChoiceToEnum.h"
 #include "ofxsMacros.h" // OFXS_PI
 #include "ofxsMatrix2D.h" // Matrix3x3
 
@@ -104,10 +105,13 @@ enum FilterEnum
 
 // Whether a Filter parameter's value (kParamFilterType) is a FilterEnum: check it before the cast, since
 // casting an int outside the enum's range to FilterEnum is undefined (a corrupt project, a buggy host, #306).
+// ofxsChoiceToEnum(value, eFilterSinc4, &filter) checks and converts in one call.
 constexpr bool
 ofxsFilterIsValid(int filter)
 {
-    return (eFilterImpulse <= filter) && (filter <= eFilterSinc4);
+    FilterEnum f = eFilterImpulse;
+
+    return ofxsChoiceToEnum(filter, eFilterSinc4, &f);
 }
 
 // Which filters a Filter parameter lists (ofxsFilterDescribeParamsInterpolate2D): the sinc-based ones
@@ -158,8 +162,8 @@ ofxsFilterDispatchClamp(bool clamp,
 //   the sinc-based filters, which it doesn't list, render as Cubic and are not instantiated;
 // - a value outside FilterEnum calls nothing.
 // Returns whether fn was called: if not, the render must fail with an error message rather than leave its
-// output unwritten (Transform3x3Plugin::render, #306). The caller checks the param's int with
-// ofxsFilterIsValid before casting it to FilterEnum.
+// output unwritten (Transform3x3Plugin::render, #306). The caller converts the param's int to
+// FilterEnum with ofxsChoiceToEnum, or checks it with ofxsFilterIsValid before the cast.
 template <FilterSetEnum filterSet, class Fn>
 [[nodiscard]] bool
 ofxsFilterDispatch(FilterEnum filter,

@@ -789,10 +789,7 @@ Transform3x3Plugin::getRegionOfDefinition(const RegionOfDefinitionArguments &arg
     if (_exactRoDMargins && blackOutside && expandForBlackOutside) {
         FilterEnum filter = eFilterCubic; // also for an unknown value: the render then fails (#306)
         if (_filter) {
-            const int value = _filter->getValueAtTime(time);
-            if ( ofxsFilterIsValid(value) ) {
-                filter = (FilterEnum)value;
-            }
+            ofxsChoiceToEnum(_filter->getValueAtTime(time), eFilterSinc4, &filter);
         }
         const double support = ofxsFilterSupport(filter);
         const double srcPar = _srcClip->getPixelAspectRatio();
@@ -979,10 +976,7 @@ Transform3x3Plugin::getRegionsOfInterest(const RegionsOfInterestArguments &args,
 
     FilterEnum filter = eFilterCubic; // also for an unknown value: the render then fails (#306)
     if (_filter) {
-        const int value = _filter->getValueAtTime(time);
-        if ( ofxsFilterIsValid(value) ) {
-            filter = (FilterEnum)value;
-        }
+        ofxsChoiceToEnum(_filter->getValueAtTime(time), eFilterSinc4, &filter);
     }
 
     assert(srcRoI.x1 <= srcRoI.x2 && srcRoI.y1 <= srcRoI.y2);
@@ -1068,11 +1062,7 @@ Transform3x3Plugin::renderInternalForBitDepth(const RenderArguments &args)
     bool knownFilter = true;
 
     if (!args.renderQualityDraft && _filter) {
-        const int value = _filter->getValueAtTime(time);
-        knownFilter = ofxsFilterIsValid(value);
-        if (knownFilter) {
-            filter = (FilterEnum)value;
-        }
+        knownFilter = ofxsChoiceToEnum(_filter->getValueAtTime(time), eFilterSinc4, &filter);
     }
     bool clamp = false;
     if (_clamp) {

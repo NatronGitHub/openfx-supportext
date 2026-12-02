@@ -130,6 +130,8 @@ add_subdirectory(otherdir)
 #      since the compiler's merging of sin and cos into one sincos call is what could change the output;
 #    - filter_dispatch: ofxsFilterDispatch() selects the filter and Clamp of the plug-ins' former
 #      switches, for both filter sets (#303). Header-only, as prefilter_roi;
+#    - choice_to_enum: ofxsChoiceToEnum() converts a Choice value to an enum only if it is one of its options,
+#      and leaves the default otherwise (#327). Header-only, and without the Support library;
 #    - multiplane_clip_prefs: MultiPlaneEffect's getClipPreferences sets the Output clip from the output
 #      plane selector, in the general context only, and never remaps the selector's source clip (#246);
 #    - multiplane_disconnected: MultiPlaneEffect's getPlaneNeeded gives the constant 0 for every channel of a
@@ -203,6 +205,8 @@ target_link_libraries(functional_matrix_rotation PRIVATE openfx::Support) # (for
 sx_test_program(functional_filter_dispatch filter_dispatch.cpp)
 target_include_directories(functional_filter_dispatch PRIVATE "${SX_SUPPORTEXT_DIR}")
 target_link_libraries(functional_filter_dispatch PRIVATE openfx::Support)
+sx_test_program(functional_choice_to_enum choice_to_enum.cpp)
+target_include_directories(functional_choice_to_enum PRIVATE "${SX_SUPPORTEXT_DIR}")
 sx_test_program(functional_multiplane_clip_prefs multiplane_clip_prefs.cpp)
 supportext_add_sources(functional_multiplane_clip_prefs COMPONENTS MULTIPLANE)
 sx_test_program(functional_multiplane_disconnected multiplane_disconnected.cpp)
