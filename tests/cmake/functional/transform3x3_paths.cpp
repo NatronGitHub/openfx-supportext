@@ -11,8 +11,8 @@
 //   doesn't move: every sample is the pixel of the transform, so the mean is too);
 // - the pixel copy (#313): integer translations, quarter turns and flips at scale 1, where the interpolating
 //   filters are copied, also on float sources with -0, NaN and +-inf samples (where the render must
-//   interpolate), one of them only in the column of the -1 taps. And the reason why the sinc-based filters are not: there,
-//   the interpolation of a pixel map differs from the source pixel somewhere;
+//   interpolate), one of them only in the column of the -1 taps (the sinc-based filters too, since their weights are exact,
+//   #317);
 // - the two passes (#314): the axis-aligned and axis-swapping transforms that scale no pixel down (fractional
 //   translations, upscales, flips, a homogeneous coordinate other than 1), and the downscales by 3.5 of one
 //   axis without Prefilter Downscaling (supersampled per pixel, never in two passes).
@@ -434,12 +434,10 @@ testPixelCopy(Instance* inst[2])
     };
     std::vector<int> copyDiffers;
     testTransforms(inst, transforms, sizeof(transforms) / sizeof(transforms[0]), &copyDiffers);
-    // the copied filters interpolate to the source pixels; the sinc-based ones don't (and are not copied)
+    // the copied filters interpolate to the source pixels (the sinc-based ones too, since #317)
     for (int filter = OFX::eFilterImpulse; filter <= OFX::eFilterSinc4; ++filter) {
-        const bool copied = OFX::transform3x3FilterCopiesPixels( (OFX::FilterEnum)filter );
-        const bool sinc = filter >= OFX::eFilterLanczos4;
         ++gChecks;
-        if ( copied ? (copyDiffers[filter] != 0) : (sinc && (copyDiffers[filter] == 0)) ) {
+        if ( OFX::transform3x3FilterCopiesPixels( (OFX::FilterEnum)filter ) && (copyDiffers[filter] != 0) ) {
             ++gFailures;
             std::printf("FAIL pixel copy: filter %d: %d renders of a pixel map differ from the source pixels\n", filter,
                         copyDiffers[filter]);

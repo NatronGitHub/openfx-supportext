@@ -563,12 +563,16 @@ ofxsFilterSupport(FilterEnum filter)
     return (radius > 0) ? (radius - 0.5) : 0.;
 }
 
-// sin(pi x) / (pi x)
+// sin(pi x) / (pi x): exactly 1 at 0 and 0 at the other integers. In double, sin(pi k) is about 1.2e-16 k,
+// not 0, which gave the neighbours of an integer position weights of about 1e-17 (#317).
 inline double
 ofxsFilterSinc(double x)
 {
     if (x == 0.) {
         return 1.;
+    }
+    if ( x == std::floor(x) ) {
+        return 0.;
     }
     const double px = OFXS_PI * x;
 
@@ -637,7 +641,7 @@ ofxsFilterKernel(FilterEnum filter,
 // for a sample at c + d (0 <= d <= 1, in pixels from the centre of the tap c). The truncated kernels do
 // not sum to 1: the weights are divided by their sum, as in ofxsFilterInterpolate2DPrefilter(), so that a
 // constant image is unchanged. This is continuous and symmetric in d, and at an integer position (d = 0 or
-// 1) the weights stay 1 and 0 (no change without movement).
+// 1) the weights are exactly 1 and 0 (no change without movement, ofxsFilterSinc).
 template <FilterEnum filter>
 void
 ofxsFilterSincWeights(double d,

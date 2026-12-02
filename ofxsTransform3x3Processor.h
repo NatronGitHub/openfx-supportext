@@ -219,14 +219,30 @@ transform3x3InterpolateRow(const Transform3x3Sampling& s,
 
 // The filters whose interpolation at a source pixel centre (dx = dy = 0 in ofxsFilterInterpolate2D) gives
 // that pixel, bit for bit, if the samples it reads are finite and none is -0: I = Ic + 0 * (...), the
-// neighbours' weights are exactly 0 (#313). Not the smoothing filters (Mitchell, Parzen, Notch average the
-// centre with its neighbours), nor Box (an area), nor the sinc-based ones: there the neighbours' weights are
-// sin(pi k) / (pi k) in double, about 1e-17, not 0, so a 0 next to nonzero samples gives about 1e-17 in float.
+// neighbours' weights are exactly 0 (#313; for the sinc-based filters since #317, see ofxsFilterSinc). Not the
+// smoothing filters (Mitchell, Parzen, Notch average the centre with its neighbours), nor Box (an area).
 constexpr bool
 transform3x3FilterCopiesPixels(FilterEnum filter)
 {
     return filter == eFilterImpulse || filter == eFilterBilinear || filter == eFilterCubic || filter == eFilterKeys ||
-           filter == eFilterSimon || filter == eFilterRifman;
+           filter == eFilterSimon || filter == eFilterRifman || filter == eFilterLanczos4 || filter == eFilterLanczos6 ||
+           filter == eFilterSinc4;
+}
+
+// The taps of ofxsFilterInterpolate2D around the tap c of a source position, c - before ... c + after
+// (Impulse: c only)
+constexpr int
+transform3x3TapsBefore(FilterEnum filter)
+{
+    return (filter == eFilterImpulse) ? 0 :
+           ( (filter == eFilterLanczos4) || (filter == eFilterLanczos6) || (filter == eFilterSinc4) ) ? ofxsFilterSincRadius(filter) - 1 : 1;
+}
+
+constexpr int
+transform3x3TapsAfter(FilterEnum filter)
+{
+    return (filter == eFilterImpulse) ? 0 :
+           ( (filter == eFilterLanczos4) || (filter == eFilterLanczos6) || (filter == eFilterSinc4) ) ? ofxsFilterSincRadius(filter) : 2;
 }
 
 // An inverse transform that maps every output pixel centre to a source pixel centre: an integer translation,
@@ -729,7 +745,7 @@ private:
             return false;
         }
         if (_filter != eFilterImpulse) {
-            // the source pixels of the corners of procWindow, and the taps of the interpolation (-1 ... +2)
+            // the source pixels of the corners of procWindow, and the taps of the interpolation around them
             long long sx1 = LLONG_MAX, sx2 = LLONG_MIN, sy1 = LLONG_MAX, sy2 = LLONG_MIN;
             for (int y : { procWindow.y1, procWindow.y2 - 1 }) {
                 for (int x : { procWindow.x1, procWindow.x2 - 1 }) {
@@ -739,9 +755,11 @@ private:
                     sy1 = (std::min)(sy1, sy); sy2 = (std::max)(sy2, sy);
                 }
             }
+            const long long before = transform3x3TapsBefore(_filter);
+            const long long after = transform3x3TapsAfter(_filter) + 1;
             const OfxRectI taps = {
-                (int)(std::max)(sx1 - 1, (long long)INT_MIN), (int)(std::max)(sy1 - 1, (long long)INT_MIN),
-                (int)(std::min)(sx2 + 3, (long long)INT_MAX), (int)(std::min)(sy2 + 3, (long long)INT_MAX)
+                (int)(std::max)(sx1 - before, (long long)INT_MIN), (int)(std::max)(sy1 - before, (long long)INT_MIN),
+                (int)(std::min)(sx2 + after, (long long)INT_MAX), (int)(std::min)(sy2 + after, (long long)INT_MAX)
             };
             if ( transform3x3HasSpecialSamples<PIX, nComponents>(_srcImg, taps) ) {
                 return false;
