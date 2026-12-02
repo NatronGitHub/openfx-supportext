@@ -322,6 +322,8 @@ TransformInteractHelper::TransformInteractHelper(ImageEffect* effect,
     , _interactiveDrag(false)
     , _rotationBarAngle(0.)
     , _rotationBarRotate(0.)
+    , _circleDragPenPos()
+    , _circleDragScale()
     , _translate(NULL)
     , _rotate(NULL)
     , _scale(NULL)
@@ -1394,18 +1396,40 @@ TransformInteractHelper::penMotion(const PenArgs &args)
         double minX, minY, maxX, maxY;
         _scale->getRange(minX, minY, maxX, maxY);
 
-        // we need to compute the backtransformed points with the scale
-
-        // the scale ratio is the ratio of distances to the center
-        double prevDistSq = (targetCenter.x - previousPos.x) * (targetCenter.x - previousPos.x) + (targetCenter.y - previousPos.y) * (targetCenter.y - previousPos.y);
-        if (prevDistSq != 0.) {
-            const double distSq = (targetCenter.x - currentPos.x) * (targetCenter.x - currentPos.x) + (targetCenter.y - currentPos.y) * (targetCenter.y - currentPos.y);
-            const double distRatio = std::sqrt( (std::max)(distSq / prevDistSq, 0.) );
+        // Scale is the scale at penDown times the ratio of the pen's distances to the center, now
+        // and at penDown, with the points backtransformed by the transform at penDown (the
+        // center, rotation and skew don't change during this drag). Not from the previous
+        // motion: a pass through the center (Scale 0) recovers when the pen moves out (#311).
+        const Matrix3x3 startTransformScale = ofxsMatInverseTransformCanonical(0., 0., _circleDragScale.x, _circleDragScale.y, tp.skewX, tp.skewY, (bool)tp.skewOrder, rot, targetCenter.x, targetCenter.y);
+        Point3D startPos, pos;
+        startPos.x = _circleDragPenPos.x;
+        startPos.y = _circleDragPenPos.y;
+        startPos.z = 1.;
+        startPos = startTransformScale * startPos;
+        if (startPos.z != 0) {
+            startPos.x /= startPos.z;
+            startPos.y /= startPos.z;
+        }
+        pos = startTransformScale * penPos;
+        if (pos.z != 0) {
+            pos.x /= pos.z;
+            pos.y /= pos.z;
+        }
+        const double startDistSq = (targetCenter.x - startPos.x) * (targetCenter.x - startPos.x) + (targetCenter.y - startPos.y) * (targetCenter.y - startPos.y);
+        if (startDistSq != 0.) {
+            const double distSq = (targetCenter.x - pos.x) * (targetCenter.x - pos.x) + (targetCenter.y - pos.y) * (targetCenter.y - pos.y);
+            const double distRatio = std::sqrt( (std::max)(distSq / startDistSq, 0.) );
             // within the scale param's range, as the other scale handles
-            scale.x = (std::max)( minX, (std::min)(scale.x * distRatio, maxX) );
-            scale.y = (std::max)( minY, (std::min)(scale.y * distRatio, maxY) );
+            scale.x = (std::max)( minX, (std::min)(_circleDragScale.x * distRatio, maxX) );
+            scale.y = (std::max)( minY, (std::min)(_circleDragScale.y * distRatio, maxY) );
             tp.scale = scale;
             valuesChanged = true;
+        } else {
+            // a start on the center (not after a penDown on the circle, which is off it; the same
+            // rule as openfx-arena's OCL overlay): Scale is unchanged, and the drag restarts from
+            // this motion and the current scale
+            _circleDragPenPos = args.penPosition;
+            _circleDragScale = scale;
         }
     } else if ( (_mouseState == eDraggingLeftPoint) || (_mouseState == eDraggingRightPoint) ) {
         // avoid division by zero
@@ -1529,7 +1553,11 @@ TransformInteractHelper::penMotion(const PenArgs &args)
     if ( (_mouseState != eReleased) && dragValuesDiffer(tp, _tpDrag) ) {
         _dragMoved = true;
     }
+    // the drag state takes this motion before the write: if a setValue throws
+    // (OFX::Exception::Suite, a host that refuses the write), the next motion adds its own pen
+    // motion only, and writes the values, which still differ from _tpWritten (#310)
     _tpDrag = tp;
+    _lastMousePos = args.penPosition;
 
     bool wrote = false;
     // not before the drag moved (a pressure-only event), even if its rounded values differ from
@@ -1547,8 +1575,6 @@ TransformInteractHelper::penMotion(const PenArgs &args)
     if ( !wrote && (redraw || valuesChanged) ) {
         _interact->requestRedraw();
     }
-
-    _lastMousePos = args.penPosition;
 
     // report the cursor for the hovered or dragged handle; the host reads it
     // whether or not the event is trapped, so the return value is unchanged
@@ -1640,6 +1666,11 @@ TransformInteractHelper::penDown(const PenArgs &args)
         newState = eDraggingBottomPoint;
     } else if ( isOnEllipseBorder(transformedPos, targetRadius, targetCenter) ) {
         newState = eDraggingCircle;
+        if (_mouseState != eDraggingCircle) {
+            // a new drag (a penDown during the drag, e.g. from a tablet, keeps its start)
+            _circleDragPenPos = args.penPosition;
+            _circleDragScale = scale;
+        }
     } else if ( isOnRotationBar(rotationPos, targetRadius.x, targetCenter, pscale, pressToleranceY) ) {
         newState = eDraggingRotationBar;
         if (_mouseState != eDraggingRotationBar) {

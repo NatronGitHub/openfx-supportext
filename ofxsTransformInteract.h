@@ -290,6 +290,12 @@ private:
 
     InteractCursor _cursor;
 
+    // circle drag: the pen position and the scale (ofxsTransformGetScale) at its penDown. The drag
+    // sets Scale from these, not from the previous motion, so that a pass through the center
+    // (Scale 0) recovers when the pen moves out again.
+    OfxPointD _circleDragPenPos;
+    OfxPointD _circleDragScale;
+
     // NON-GENERIC
     OFX::Double2DParam* _translate;
     OFX::DoubleParam* _rotate;

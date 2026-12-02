@@ -19,6 +19,9 @@
 //   the translate and center handles on params off the rounding grid write nothing (#295).
 //   Only those two drags are rounded (roundedDragParams): scale, rotation and skew write their
 //   unrounded drag values, which an unmoved pen leaves equal to the params, so they can't write.
+//   A write that the host refuses during a drag (setValue throws) doesn't make the next motion
+//   count the refused one again (#310). The circle drag sets Scale from the drag's start, so
+//   that a pass through the center, where Scale is 0, recovers when the pen moves out (#311).
 // The tracker doesn't round (its params are written unrounded), so it has no sub-pixel cases.
 // So that a case that expects no write can't pass because the pen missed the handle or an action
 // failed, every case checks that its first penDown is trapped, and every action must return
@@ -201,6 +204,16 @@ public:
     OfxStatus motion(double x, double y, double pressure = 1.) { return pen(kOfxInteractActionPenMotion, x, y, pressure); }
     OfxStatus up(double x, double y, double pressure = 1.) { return pen(kOfxInteractActionPenUp, x, y, pressure); }
 
+    // a pen motion during which the host refuses the first param write: the overlay's setValue
+    // throws OFX::Exception::Suite, so the action must fail with the host's status
+    void motionRefused(double x, double y)
+    {
+        _host.refusedWrites = 1;
+        const OfxStatus st = pen(kOfxInteractActionPenMotion, x, y, 1., true);
+        check(st == kOfxStatFailed && _host.refusedWrites == 0, _id, "the refused write fails the penMotion");
+        _host.refusedWrites = 0;
+    }
+
     // a key press or release (kOfxInteractActionKeyDown or kOfxInteractActionKeyUp), e.g. of
     // kOfxKey_Control_L: Support and the overlays track the modifiers from these
     OfxStatus key(const char* action, int keySymbol)
@@ -241,7 +254,8 @@ private:
     OfxStatus pen(const char* action,
                   double x,
                   double y,
-                  double pressure)
+                  double pressure,
+                  bool refused = false)
     {
         if (!_created) {
             check(false, _id, (std::string(action) + ": no interact").c_str());
@@ -258,7 +272,9 @@ private:
         in.d[kOfxInteractPropPenPressure] = { pressure };
 
         const OfxStatus st = _entry(action, _interact.handle(), in.handle(), NULL);
-        check(st == kOfxStatOK || st == kOfxStatReplyDefault, _id, (std::string(action) + " returns OK or ReplyDefault").c_str());
+        if (!refused) {
+            check(st == kOfxStatOK || st == kOfxStatReplyDefault, _id, (std::string(action) + " returns OK or ReplyDefault").c_str());
+        }
 
         return st;
     }
@@ -451,6 +467,71 @@ testTransformPressureOnlyOffGrid(OfxPluginEntryPoint* entry)
         }
     }
 }
+
+// TransformInteract with Interactive Update, when the host refuses a write during a translate
+// drag (#310): the refused motion leaves the params as they were, and the next motion moves them
+// by its own pen motion only, not by the refused one again.
+void
+testTransformRefusedWrite(OfxPluginEntryPoint* entry)
+{
+    const std::string id = "transform/refused_write/interactive";
+    Session t(id, entry, transformParams, true, 0.);
+    check(t.down(101., 100.) == kOfxStatOK, id, "the first penDown is on the handle (trapped)");
+    t.motion(105., 102.);
+    check(t.value(kParamTransformTranslate, 0) == 4. && t.value(kParamTransformTranslate, 1) == 2., id, "moved by the first motion");
+    t.motionRefused(111., 105.);
+    check(t.value(kParamTransformTranslate, 0) == 4. && t.value(kParamTransformTranslate, 1) == 2., id, "the refused motion changes nothing");
+    t.motion(113., 106.);
+    t.up(113., 106.);
+    check(t.value(kParamTransformTranslate, 0) == 12. && t.value(kParamTransformTranslate, 1) == 6., id,
+          "moved by the whole pen motion, the refused motion counted once");
+}
+
+// TransformInteract's circle drag (#311): from the center (100, 100), with scale 1 and a pixel
+// scale of 1, the circle has a radius of 30 pixels; the pen is pressed on it at 45 degrees (off
+// the scale handles). Scale is the scale at penDown times the pen's distance to the center over
+// its distance at penDown, so that a pass through the center, where Scale is 0, recovers.
+// With Uniform, Scale is the X scale for both (scale Y 3 is ignored, then written as X).
+void
+testTransformCircleDrag(OfxPluginEntryPoint* entry)
+{
+    struct Params
+    {
+        static void add(SxMock::Effect& e, bool interactive, double uniform)
+        {
+            transformParams(e, interactive, 0.);
+            e.params.params[kParamTransformScaleUniform]->value[0] = uniform;
+            e.params.params[kParamTransformScale]->value[1] = uniform ? 3. : 1.;
+        }
+    };
+    const double r = 30. / std::sqrt(2.); // the pen's x and y offsets from the center at 30 pixels
+    for (int i = 0; i < 4; ++i) {
+        const bool interactive = (i & 1);
+        const bool uniform = (i & 2);
+        const std::string suffix = std::string(uniform ? "/uniform" : "") + (interactive ? "/interactive" : "");
+        {
+            const std::string id = "transform/circle_drag" + suffix;
+            Session t(id, entry, Params::add, interactive, uniform ? 1. : 0.);
+            check(t.down(100. + r, 100. + r) == kOfxStatOK, id, "penDown on the circle is trapped");
+            t.motion(100. + 1.2 * r, 100. + 1.2 * r);
+            t.motion(100. + 1.5 * r, 100. + 1.5 * r);
+            t.up(100. + 1.5 * r, 100. + 1.5 * r);
+            check(std::fabs(t.value(kParamTransformScale, 0) - 1.5) < 1e-12 && std::fabs(t.value(kParamTransformScale, 1) - 1.5) < 1e-12, id,
+                  "Scale is the pen's distance to the center over its distance at penDown");
+        }
+        {
+            const std::string id = "transform/circle_drag_through_center" + suffix;
+            Session t(id, entry, Params::add, interactive, uniform ? 1. : 0.);
+            check(t.down(100. + r, 100. + r) == kOfxStatOK, id, "penDown on the circle is trapped");
+            t.motion(100., 100.);
+            t.motion(100. - r, 100. - r);
+            t.motion(100. - 2. * r, 100. - 2. * r);
+            t.up(100. - 2. * r, 100. - 2. * r);
+            check(std::fabs(t.value(kParamTransformScale, 0) - 2.) < 1e-12 && std::fabs(t.value(kParamTransformScale, 1) - 2.) < 1e-12, id,
+                  "Scale grows again after the center: twice the distance at penDown gives 2");
+        }
+    }
+}
 } // namespace
 
 int
@@ -480,6 +561,8 @@ main()
     }
     testRotationBar( OFX::TransformOverlayDescriptor().getMainEntry() );
     testTransformPressureOnlyOffGrid( OFX::TransformOverlayDescriptor().getMainEntry() );
+    testTransformRefusedWrite( OFX::TransformOverlayDescriptor().getMainEntry() );
+    testTransformCircleDrag( OFX::TransformOverlayDescriptor().getMainEntry() );
 
     std::printf("overlay pen: %d checks, %d failed\n", gChecks, gFailures);
 

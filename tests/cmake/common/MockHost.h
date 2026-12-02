@@ -255,6 +255,9 @@ struct ParamSet
 struct Host
 {
     std::vector<Write> writes;
+    // the number of next param writes that the host refuses (kOfxStatFailed, which the Support
+    // wrappers throw as OFX::Exception::Suite): they change nothing and are not logged
+    int refusedWrites = 0;
     int editBlocksBegun = 0;
     int editBlocksEnded = 0;
     int redraws = 0;
@@ -329,6 +332,11 @@ getValueV(Param* p, va_list ap)
 inline OfxStatus
 setValueV(Param* p, va_list ap)
 {
+    if ( currentHost() && (currentHost()->refusedWrites > 0) ) {
+        --currentHost()->refusedWrites;
+
+        return kOfxStatFailed;
+    }
     Write w;
     w.param = p->name;
     if (p->type == kOfxParamTypeString) {
