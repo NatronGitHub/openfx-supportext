@@ -2175,8 +2175,9 @@ public:
 // taps into one line of the source, for every source column that the window's taps along x read, then a
 // horizontal pass sums that line under the taps of each pixel. That is about 2 R wy wx + 2 R wx taps per
 // output pixel instead of (2 R wx) (2 R wy), R the filter radius, with the same result: the same taps,
-// weights and black taps, only summed in another order in double (in theory the float output may differ
-// by one unit in the last place). The pixels where the derivatives are 0 or that are not scaled down are
+// weights and black taps, only summed in another order in double: the float output may differ by one unit
+// in the last place, rarely (#316: functional_prefilter_roi measures at most 1 ulp, on a few pixels of the
+// case where it was found, and allows 2). The pixels where the derivatives are 0 or that are not scaled down are
 // rendered by ofxsFilterInterpolate2DPrefilter() itself. Its memory, about (2 R w + 1) doubles per
 // position on a line plus one line of the source in doubles (three with clamp), is per object: use one
 // per thread.
