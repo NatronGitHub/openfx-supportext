@@ -563,12 +563,16 @@ ofxsFilterSupport(FilterEnum filter)
     return (radius > 0) ? (radius - 0.5) : 0.;
 }
 
-// sin(pi x) / (pi x)
+// sin(pi x) / (pi x): exactly 1 at 0 and 0 at the other integers. In double, sin(pi k) is about 1.2e-16 k,
+// not 0, which gave the neighbours of an integer position weights of about 1e-17 (#317).
 inline double
 ofxsFilterSinc(double x)
 {
     if (x == 0.) {
         return 1.;
+    }
+    if ( x == std::floor(x) ) {
+        return 0.;
     }
     const double px = OFXS_PI * x;
 
@@ -637,7 +641,7 @@ ofxsFilterKernel(FilterEnum filter,
 // for a sample at c + d (0 <= d <= 1, in pixels from the centre of the tap c). The truncated kernels do
 // not sum to 1: the weights are divided by their sum, as in ofxsFilterInterpolate2DPrefilter(), so that a
 // constant image is unchanged. This is continuous and symmetric in d, and at an integer position (d = 0 or
-// 1) the weights stay 1 and 0 (no change without movement).
+// 1) the weights are exactly 1 and 0 (no change without movement, ofxsFilterSinc).
 template <FilterEnum filter>
 void
 ofxsFilterSincWeights(double d,
@@ -1110,6 +1114,9 @@ ofxsFilterInterpolate2DSinc(double fx,
 } // ofxsFilterInterpolate2DSinc
 
 // note that the center of pixel (0,0) has pixel coordinates (0.5,0.5)
+// Transform3x3AxisOf (ofxsTransform3x3Processor.h) repeats its taps, positions and 1D formulas, along x then y, for
+// the two-pass render of the axis-aligned transforms (#314), which must give the same output bit for bit: keep
+// them in step (functional_transform3x3_paths checks it).
 template <class PIX, int nComponents, FilterEnum filter, bool clamp>
 bool
 ofxsFilterInterpolate2D(double fx,
@@ -2168,8 +2175,9 @@ public:
 // taps into one line of the source, for every source column that the window's taps along x read, then a
 // horizontal pass sums that line under the taps of each pixel. That is about 2 R wy wx + 2 R wx taps per
 // output pixel instead of (2 R wx) (2 R wy), R the filter radius, with the same result: the same taps,
-// weights and black taps, only summed in another order in double (in theory the float output may differ
-// by one unit in the last place). The pixels where the derivatives are 0 or that are not scaled down are
+// weights and black taps, only summed in another order in double: the float output may differ by one unit
+// in the last place, rarely (#316: functional_prefilter_roi measures at most 1 ulp, on a few pixels of the
+// case where it was found, and allows 2). The pixels where the derivatives are 0 or that are not scaled down are
 // rendered by ofxsFilterInterpolate2DPrefilter() itself. Its memory, about (2 R w + 1) doubles per
 // position on a line plus one line of the source in doubles (three with clamp), is per object: use one
 // per thread.

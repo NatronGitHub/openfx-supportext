@@ -14,9 +14,12 @@
 //   would test nothing): the check counts the samples whose result differs from an image
 //   without RoD.
 // - separable: OfxsFilterPrefilterSeparable, the two-pass render of the scale-only and 90-degree
-//   transforms (#280), gives the same output as ofxsFilterInterpolate2DPrefilter at every pixel,
-//   bit for bit (an output with "the same result" must not change existing projects), with random
-//   filters, Clamp, Black Outside and sources cropped inside their RoD;
+//   transforms (#280), gives the output of ofxsFilterInterpolate2DPrefilter at every pixel within
+//   kSeparableUlps units in the last place, and almost always bit for bit, with random filters, Clamp,
+//   Black Outside and sources cropped inside their RoD, half of them with samples that use the whole float
+//   mantissa (where the order of the sums shows more often). The two sum the same products in another
+//   order (the columns of the footprint first, or its rows), so the last bit may differ (#316): the case
+//   where it was found (Parzen, 90 degrees, 1/2) is checked by itself;
 // - reach: OfxsFilterPrefilterGrid (Fast Prefiltering, #280) reads the source only within
 //   ofxsFilterPrefilterGridReach of the samples, by which getPrefilterRoIExpansion widens the RoI:
 //   the output of a window is the same when the source is cropped to the window's footprint
@@ -46,6 +49,7 @@
 #include <algorithm>
 #include <cfloat>
 #include <cmath>
+#include <cstdint>
 #include <cstdio>
 #include <cstring>
 #include <memory>
@@ -73,8 +77,11 @@ struct TestImage
     SxMock::Props props;
     std::unique_ptr<OFX::Image> img;
 
+    // fine: samples with every bit of the float mantissa (not multiples of 1/255), where a different order
+    // of the sums shows more often in the result
     TestImage(const OfxRectI& bounds,
-              const OfxRectI& rod)
+              const OfxRectI& rod,
+              bool fine = false)
     {
         const size_t w = (size_t)(bounds.x2 - bounds.x1);
         const size_t h = (size_t)(bounds.y2 - bounds.y1);
@@ -90,6 +97,12 @@ struct TestImage
                 p[1] = ( (v >> 8) & 0xff ) / 255.f;
                 p[2] = ( (v >> 16) & 0xff ) / 255.f;
                 p[3] = 0.5f + ( (v >> 24) & 0x7f ) / 254.f;
+                if (fine) {
+                    for (int c = 0; c < 4; ++c) {
+                        v = v * 1103515245u + 12345u;
+                        p[c] = (float)( (v >> 8) & 0xffffff ) / 16777216.f * 2.f - 0.5f;
+                    }
+                }
             }
         }
         props.p[kOfxImagePropData] = { data.empty() ? NULL : (void*)&data[0] };
@@ -390,6 +403,31 @@ renderWindowAny(bool grid,
     }
 }
 
+// The tolerance of the separable check, in units in the last place of the float output: the largest
+// difference measured over these cases is 1 ulp (see the summary line); 2 leaves room for other compilers.
+constexpr long long kSeparableUlps = 2;
+
+// The distance between two floats in units in the last place (0 if both are the same NaN), -1 for a NaN
+// against a number
+long long
+ulpDistance(float a,
+            float b)
+{
+    if (std::memcmp( &a, &b, sizeof(float) ) == 0) {
+        return 0;
+    }
+    if ( std::isnan(a) || std::isnan(b) ) {
+        return -1;
+    }
+    int32_t ia, ib;
+    std::memcpy( &ia, &a, sizeof(float) );
+    std::memcpy( &ib, &b, sizeof(float) );
+    const long long oa = (ia < 0) ? (long long)INT32_MIN - ia : ia; // ordered: -0 and +0 are both 0
+    const long long ob = (ib < 0) ? (long long)INT32_MIN - ib : ib;
+
+    return (oa > ob) ? oa - ob : ob - oa;
+}
+
 void
 testSeparable()
 {
@@ -397,6 +435,8 @@ testSeparable()
     std::uniform_real_distribution<double> u(0., 1.);
     const OfxRectI rod = { -20, -10, 300, 220 };
     long separable = 0; // the pixels that the two passes render (scaled down, derivatives not 0)
+    long notExact = 0; // the pixels that are not bit-identical
+    long long maxUlps = 0;
     int failed = 0;
     for (int n = 0; n < 200; ++n) {
         // a scale down or up, flips, and every other case the axes swapped (a rotation by 90 or 270 degrees)
@@ -414,7 +454,7 @@ testSeparable()
             b.x2 -= (int)(u(g) * 80);
             b.y2 -= (int)(u(g) * 60);
         }
-        TestImage src(b, rod);
+        TestImage src(b, rod, n >= 100); // fine samples in the second half (#316)
         const OfxRectI w = { -5, -5, 20 + (int)(u(g) * 10), 15 + (int)(u(g) * 10) };
         const bool blackOutside = u(g) < 0.5;
         const OFX::FilterEnum filter = kFilters[g() % 11];
@@ -437,7 +477,14 @@ testSeparable()
                     perPixel<false>(filter, H, x, y, src.img.get(), blackOutside, ref);
                 }
                 const float* p = &out[( (size_t)(y - w.y1) * (w.x2 - w.x1) + (x - w.x1) ) * 4];
-                if (std::memcmp( p, ref, sizeof(ref) ) != 0) {
+                long long d = 0;
+                for (int c = 0; c < 4 && d >= 0; ++c) {
+                    const long long dc = ulpDistance(p[c], ref[c]);
+                    d = (dc < 0) ? -1 : (std::max)(d, dc);
+                }
+                notExact += (d != 0);
+                maxUlps = (std::max)(maxUlps, d);
+                if ( (d < 0) || (d > kSeparableUlps) ) {
                     if (same && failed < 10) {
                         std::printf("FAIL separable/%d: %s, filter %d, clamp %d, Black Outside %d, pixel (%d, %d): %.9g, per pixel %.9g\n",
                                     n, swapped ? "swapped" : "axis-aligned", (int)filter, (int)clamp, (int)blackOutside, x, y, p[0], ref[0]);
@@ -457,13 +504,53 @@ testSeparable()
             ++failed;
         }
     }
+    // the case of #316: Parzen, rotated by 90 degrees and scaled down by 2, on the samples of
+    // functional_transform3x3_paths, where 1 and 2 pixels differ in the last bit
+    {
+        const OFX::Matrix3x3 H(0, -2, 60, 2, 0, 2.5, 0, 0, 1);
+        const OfxRectI b = { 0, 0, 40, 30 };
+        TestImage src(b, b);
+        unsigned h = 12345;
+        for (float& v : src.data) {
+            h = h * 1103515245u + 12345u;
+            v = ( (h >> 8) & 0xffff ) / 32768.f - 0.5f;
+        }
+        const OfxRectI w = { -5, -5, 45, 35 };
+        for (int blackOutside = 0; blackOutside < 2; ++blackOutside) {
+            std::vector<float> out( (size_t)(w.x2 - w.x1) * (w.y2 - w.y1) * 4 );
+            renderWindowAny<false>(false, OFX::eFilterParzen, H, src.img.get(), blackOutside, w, &out[0]);
+            long long worst = 0;
+            for (int y = w.y1; y < w.y2; ++y) {
+                for (int x = w.x1; x < w.x2; ++x) {
+                    float ref[4];
+                    perPixel<false>(OFX::eFilterParzen, H, x, y, src.img.get(), blackOutside, ref);
+                    const float* p = &out[( (size_t)(y - w.y1) * (w.x2 - w.x1) + (x - w.x1) ) * 4];
+                    long long d = 0;
+                    for (int c = 0; c < 4 && d >= 0; ++c) {
+                        const long long dc = ulpDistance(p[c], ref[c]);
+                        d = (dc < 0) ? -1 : (std::max)(d, dc);
+                    }
+                    notExact += (d != 0);
+                    worst = (d < 0 || worst < 0) ? -1 : (std::max)(worst, d);
+                }
+            }
+            ++gChecks;
+            if ( (worst < 0) || (worst > kSeparableUlps) ) {
+                ++gFailures;
+                std::printf("FAIL separable: Parzen, 90 degrees, 1/2, Black Outside %d: %lld ulps from per pixel\n",
+                            blackOutside, worst);
+            }
+            maxUlps = (std::max)(maxUlps, worst);
+        }
+    }
     // not vacuous: most pixels go through the two passes
     ++gChecks;
     if ( !(separable > 200L * 25 * 20 / 4) ) {
         ++gFailures;
         std::printf("FAIL separable: only %ld pixels rendered in two passes\n", separable);
     }
-    std::printf("separable: 200 windows (half of them 90-degree), %ld pixels in two passes\n", separable);
+    std::printf("separable: 200 windows (half of them 90-degree), %ld pixels in two passes, %ld not bit for bit, "
+                "at most %lld ulps (tolerance %lld)\n", separable, notExact, maxUlps, kSeparableUlps);
 }
 
 void

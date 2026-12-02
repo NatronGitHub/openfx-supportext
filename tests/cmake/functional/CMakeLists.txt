@@ -120,7 +120,12 @@ add_subdirectory(otherdir)
 #    - filter_dispatch: ofxsFilterDispatch() selects the filter and Clamp of the plug-ins' former
 #      switches, for both filter sets (#303). Header-only, as prefilter_roi;
 #    - multiplane_clip_prefs: MultiPlaneEffect's getClipPreferences sets the Output clip from the output
-#      plane selector, in the general context only, and never remaps the selector's source clip (#246).
+#      plane selector, in the general context only, and never remaps the selector's source clip (#246);
+#    - transform3x3_paths: Transform3x3Plugin's render gives the per-pixel interpolation of its kernel,
+#      mixed and masked by ofxsMaskMix, bit for bit, on every depth, masked, with Mix and motion blur (the
+#      row driver, #303), and for the transforms that take the pixel copy (#313) or the two passes (#314).
+#      Also built as functional_transform3x3_paths_contract, with the options of
+#      prefilter_roi_contract.
 sx_test_program(functional_overlay_pen overlay_pen.cpp)
 supportext_add_sources(functional_overlay_pen COMPONENTS POSITION_INTERACT TRANSFORM_INTERACT
                        RECTANGLE_INTERACT RAMP TRACKING)
@@ -155,6 +160,9 @@ if(NOT MSVC)
   target_link_libraries(functional_matrix_rotation_contract PRIVATE openfx::Support) # (for its include directories)
   target_compile_options(functional_matrix_rotation_contract PRIVATE ${_sx_contract_options})
   message(STATUS "functional_matrix_rotation_contract: ${_sx_contract_options}")
+  sx_test_program(functional_transform3x3_paths_contract transform3x3_paths.cpp)
+  supportext_add_sources(functional_transform3x3_paths_contract COMPONENTS TRANSFORM3X3)
+  target_compile_options(functional_transform3x3_paths_contract PRIVATE ${_sx_contract_options})
 endif()
 sx_test_program(functional_transform3x3_roi transform3x3_roi.cpp)
 supportext_add_sources(functional_transform3x3_roi COMPONENTS TRANSFORM3X3)
@@ -166,6 +174,8 @@ target_include_directories(functional_filter_dispatch PRIVATE "${SX_SUPPORTEXT_D
 target_link_libraries(functional_filter_dispatch PRIVATE openfx::Support)
 sx_test_program(functional_multiplane_clip_prefs multiplane_clip_prefs.cpp)
 supportext_add_sources(functional_multiplane_clip_prefs COMPONENTS MULTIPLANE)
+sx_test_program(functional_transform3x3_paths transform3x3_paths.cpp)
+supportext_add_sources(functional_transform3x3_paths COMPONENTS TRANSFORM3X3)
 
 # 8. Every module that is a plug-in (it exports the OFX entry points of the Support library) is
 #    unloaded by dlclose() and has no thread-local storage, which macOS never unloads: openfx's
