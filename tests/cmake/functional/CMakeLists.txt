@@ -132,6 +132,8 @@ add_subdirectory(otherdir)
 #      switches, for both filter sets (#303). Header-only, as prefilter_roi;
 #    - multiplane_clip_prefs: MultiPlaneEffect's getClipPreferences sets the Output clip from the output
 #      plane selector, in the general context only, and never remaps the selector's source clip (#246);
+#    - multiplane_disconnected: MultiPlaneEffect's getPlaneNeeded gives the constant 0 for every channel of a
+#      disconnected clip, whatever components the host reports for it (#326);
 #    - transform3x3_paths: Transform3x3Plugin's render gives the per-pixel interpolation of its kernel,
 #      mixed and masked by ofxsMaskMix, bit for bit, on every depth, masked, with Mix and motion blur (the
 #      row driver, #303), and for the transforms that take the pixel copy (#313) or the two passes (#314);
@@ -203,6 +205,8 @@ target_include_directories(functional_filter_dispatch PRIVATE "${SX_SUPPORTEXT_D
 target_link_libraries(functional_filter_dispatch PRIVATE openfx::Support)
 sx_test_program(functional_multiplane_clip_prefs multiplane_clip_prefs.cpp)
 supportext_add_sources(functional_multiplane_clip_prefs COMPONENTS MULTIPLANE)
+sx_test_program(functional_multiplane_disconnected multiplane_disconnected.cpp)
+supportext_add_sources(functional_multiplane_disconnected COMPONENTS MULTIPLANE)
 sx_test_program(functional_transform3x3_paths transform3x3_paths.cpp)
 supportext_add_sources(functional_transform3x3_paths COMPONENTS TRANSFORM3X3)
 

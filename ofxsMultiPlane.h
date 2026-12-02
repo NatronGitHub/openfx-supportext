@@ -409,10 +409,10 @@ public:
 
     /**
      * @brief Fetch a dynamic choice parameter that was declared to the factory with
-     * describeInContextAddOutputLayerChoice() or describeInContextAddChannelChoice().
-     * @param splitPlanesIntoChannelOptions If true, each option will be a channel of a plane
-     * @param dependsClips The planes available from the given clips will be used to populate the choice options.
-     * @param isOutputPlaneChoice If this
+     * describeInContextAddPlaneChoice() or describeInContextAddPlaneChannelChoice().
+     * @param args.splitPlanesIntoChannelOptions If true, each option will be a channel of a plane
+     * @param args.dependsClips The planes available from the given clips will be used to populate the choice options.
+     * @param args.isOutputPlaneChoice If true, this is the output plane selector: its planes are those of the output clip
      **/
     void fetchDynamicMultiplaneChoiceParameter(const std::string& paramName,
                                                const FetchChoiceParamOptions& args);
@@ -434,15 +434,14 @@ public:
     
     /**
      * @brief Returns the plane and channel index selected by the user in the given dynamic choice parameter "paramName".
+     * @param clip Contains in output the clip of the selected plane or channel (NULL for the constants 0 and 1, "None" and "All planes")
      * @param plane Contains in output the plane selected by the user
-     * If ofxPlane is empty but the function returned true that is because the choice is either kMultiPlaneParamOutputOption0 or kMultiPlaneParamOutputOption1
-     * ofxComponents will have been set correctly to one of these values.
-     *
-     * @param channelIndexInPlane Contains in output the selected channel index in the plane set to ofxPlane
+     * @param channelIndexInPlane Contains in output the selected channel index in plane
      *
      * @returns eGetPlaneNeededRetCodeFailed if this function failed.
      * If the result is eGetPlaneNeededRetCodeReturnedConstant0 or eGetPlaneNeededRetCodeReturnedConstant1 is returned, the plug-in should use
      * a corresponding constant (0 or 1) instead of a channel from the clip.
+     * A channel of a disconnected clip is eGetPlaneNeededRetCodeReturnedConstant0 (black and transparent).
      * If the result is eGetPlaneNeededRetCodeReturnedPlane, the plane in output will be set to the user selected plane.
      * If the result is eGetPlaneNeededRetCodeReturnedChannelInPlane, the plane and the channelIndexInPlane in output will be set to the user
      * selected channel.
