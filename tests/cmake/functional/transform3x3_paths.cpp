@@ -16,6 +16,8 @@
 // - the two passes (#314): the axis-aligned and axis-swapping transforms that scale no pixel down (fractional
 //   translations, upscales, flips, a homogeneous coordinate other than 1), and the downscales by 3.5 of one
 //   axis without Downscale Filtering (supersampled per pixel, never in two passes);
+// - the rotations with a uniform scale down (#315), isotropic footprints that Exact renders per pixel (no
+//   grid approximates them any more);
 // - Feline's lazy render (#292, OfxsFilterFelineLazy) of rotations, a skew and a rotated output scaled down,
 //   which stores the filtered source in float (and with motion blur over a transform that doesn't move,
 //   rendered without it): within 2 units in the last place of 1 (relative beyond 1), non-finite where the
@@ -508,6 +510,25 @@ testTwoPass(Instance* inst[2])
     std::printf("two passes: translations, upscales, flips and quarter turns, and downscales\n");
 }
 
+// #315: rotations by 34 degrees with a uniform scale down, 1/2 to 1/16, and a scale by 1/3 then a rotation:
+// isotropic footprints, which Exact renders per pixel, bit for bit
+void
+testIsotropic(Instance* inst[2])
+{
+    std::vector<Transform> transforms;
+    static char names[4][32];
+    int k = 0;
+    for (double s : { 2., 4., 8., 16. }) {
+        const double c = s * std::cos(0.6), d = s * std::sin(0.6);
+        std::snprintf(names[k], sizeof(names[k]), "rotated 1/%g", s);
+        transforms.push_back( { names[k++], affine(c, -d, 20. - 20. * c + 15. * d, d, c, 15. - 20. * d - 15. * c), false } );
+    }
+    const double c = 3. * std::cos(2.1), d = 3. * std::sin(2.1);
+    transforms.push_back( { "scale 1/3, rotated", affine(c, -d, 25., d, c, 10.), false } );
+    testTransforms(inst, transforms.data(), transforms.size(), NULL);
+    std::printf("isotropic: rotations with a uniform scale down\n");
+}
+
 // #292: the affine transforms that Feline renders lazily (OfxsFilterFelineLazy, where it is cheaper), about
 // and across the source's edges and corners
 void
@@ -542,6 +563,7 @@ main()
     testRowDriver(inst);
     testPixelCopy(inst);
     testTwoPass(inst);
+    testIsotropic(inst);
     testFelineAffine(inst);
     std::printf("transform3x3 paths: %d checks, %d failed\n", gChecks, gFailures);
 
