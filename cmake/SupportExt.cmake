@@ -28,8 +28,8 @@
 #                       ofxsPositionInteract.h): links OpenGL::GL (+ TEXT)
 #   POSITION_INTERACT   same as OVERLAY, for plug-ins using ofxsPositionInteract.h
 #                       (PositionInteract, PointsInteract)
-#   TRANSFORM_INTERACT  ofxsTransformInteract.cpp
-#   RECTANGLE_INTERACT  ofxsRectangleInteract.cpp
+#   TRANSFORM_INTERACT  ofxsTransformInteract.cpp (+ OVERLAY: its header includes ofxsOverlayDraw.h)
+#   RECTANGLE_INTERACT  ofxsRectangleInteract.cpp (+ OVERLAY: its header includes ofxsOverlayDraw.h)
 #   GENERATOR           ofxsGenerator.cpp (+ RECTANGLE_INTERACT)
 #   RAMP                ofxsRamp.cpp (+ TEXT)
 #   TRACKING            ofxsTracking.cpp (+ TEXT)
@@ -225,7 +225,9 @@ function(supportext_add_sources TARGET)
   set(_OVERLAY_DEPENDS            TEXT)
   set(_POSITION_INTERACT_DEPENDS  OVERLAY)
   set(_TRANSFORM_INTERACT_SOURCES ofxsTransformInteract.cpp)
+  set(_TRANSFORM_INTERACT_DEPENDS OVERLAY)
   set(_RECTANGLE_INTERACT_SOURCES ofxsRectangleInteract.cpp)
+  set(_RECTANGLE_INTERACT_DEPENDS OVERLAY)
   set(_GENERATOR_SOURCES          ofxsGenerator.cpp)
   set(_GENERATOR_DEPENDS          RECTANGLE_INTERACT)
   set(_RAMP_SOURCES               ofxsRamp.cpp)
