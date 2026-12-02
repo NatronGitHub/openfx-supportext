@@ -30,6 +30,16 @@
 #include <string>
 #include <vector>
 
+#if defined(_WIN32) && !defined(__MINGW32__)
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h> // for WINGDIAPI and APIENTRY, used by GL/gl.h
+#endif
+
 #ifdef __APPLE__
 #ifndef GL_SILENCE_DEPRECATION
 #define GL_SILENCE_DEPRECATION // Yes, we are still doing OpenGL 2.1
