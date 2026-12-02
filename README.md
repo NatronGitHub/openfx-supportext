@@ -28,6 +28,13 @@ directories to `<target>`, and links the libraries they need. The header of
 option, what is linked, and the rules for calls from another directory than
 the target's.
 
+Filtering and transforms
+------------------------
+
+[doc/filtering.md](doc/filtering.md) describes the filters, the render paths of
+Transform3x3, Downscale Filtering (Exact and Feline, with Feline's definition and
+measurements), and the RoI rules.
+
 Contributing
 ------------
 
