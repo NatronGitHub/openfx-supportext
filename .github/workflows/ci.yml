@@ -74,15 +74,36 @@ jobs:
     timeout-minutes: 45
     steps:
       - name: Checkout openfx-supportext
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
       - name: Checkout openfx
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           repository: NatronGitHub/openfx
           ref: master
           path: openfx
       - name: MSVC developer environment
-        uses: ilammy/msvc-dev-cmd@v1
+        shell: pwsh
+        # x64 (host and target), as ilammy/msvc-dev-cmd did, without its Node.js 20 action (#322):
+        # Visual Studio's own Launch-VsDevShell.ps1 (found with vswhere), then the variables it set or
+        # changed (Path, INCLUDE, LIB, VCToolsInstallDir...) are passed to the next steps (GITHUB_ENV; a value
+        # with a line break in GITHUB_ENV's multiline form, name<<delimiter, so that it can't corrupt the file)
+        run: |
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $vs = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          if (-not $vs) { echo "::error::no Visual Studio with the x64 C++ tools"; exit 1 }
+          $before = @{}
+          Get-ChildItem env: | ForEach-Object { $before[$_.Name] = $_.Value }
+          & "$vs\Common7\Tools\Launch-VsDevShell.ps1" -Arch amd64 -HostArch amd64 -SkipAutomaticLocation
+          if (-not (Get-Command cl -ErrorAction SilentlyContinue)) { echo "::error::cl is not on the Path"; exit 1 }
+          Get-ChildItem env: | Where-Object { $before[$_.Name] -cne $_.Value } |
+            ForEach-Object {
+              if ($_.Value -match "[`r`n]") {
+                $eof = "SX_EOF_" + [guid]::NewGuid().ToString("N")
+                "$($_.Name)<<$eof`n$($_.Value)`n$eof"
+              } else {
+                "$($_.Name)=$($_.Value)"
+              }
+            } | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
       - name: Compile
         shell: pwsh
         # the top-level CMakeLists.txt compile check (Ninja, cl from the developer
