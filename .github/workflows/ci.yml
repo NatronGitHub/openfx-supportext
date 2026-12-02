@@ -3,7 +3,7 @@ name: Continuous Integration
 # On pushes to master, RB-* and tags, on ready (non-draft) pull requests, and on demand
 # (`gh workflow run ci.yml --ref <branch>`, e.g. a draft's rebased branch before it is marked
 # ready): one build per platform in C++17: Linux (see build-one.yml) and Windows (an MSVC x64
-# compile check), then macOS, which doesn't run on demand. The Windows MSYS2 UCRT64 build is weekly (extended.yml),
+# compile check and the CMake helper tests), then macOS, which doesn't run on demand. The Windows MSYS2 UCRT64 build is weekly (extended.yml),
 # following the maintainer's Windows policy (one fast C++17 Windows build per change).
 # Extra variants (C++20, C++23, other openfx versions) are in extended.yml.
 
@@ -62,15 +62,16 @@ jobs:
       os: macos-15
 
   # The per-change Windows build: an MSVC x64 compile check (windows-2022 runners are
-  # the fastest and most available Windows ones). openfx-misc's and openfx-gmic's
-  # scheduled builds use MSVC; it also catches <windows.h> macro clashes such as
-  # small (#92). Errors fail; warnings are printed.
+  # the fastest and most available Windows ones), then the CMake helper tests (tests/cmake)
+  # with MSVC, the compiler of the released Windows plug-ins (#301). openfx-misc's and
+  # openfx-gmic's scheduled builds use MSVC; it also catches <windows.h> macro clashes such
+  # as small (#92). Errors fail; warnings are printed.
   msvc:
     name: Windows (MSVC)
     # no CI on draft pull requests (run it on demand instead)
     if: github.event_name != 'pull_request' || !github.event.pull_request.draft
     runs-on: windows-2022
-    timeout-minutes: 30
+    timeout-minutes: 45
     steps:
       - name: Checkout openfx-supportext
         uses: actions/checkout@v4
@@ -91,4 +92,31 @@ jobs:
             -DCMAKE_CXX_STANDARD=17 -DCMAKE_CXX_COMPILER=cl "-DCMAKE_CXX_FLAGS=/EHsc /W3"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cmake --build "$env:RUNNER_TEMP/supportext-check" --parallel
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: CMake helper, functional tests
+        id: functional
+        shell: pwsh
+        # tests/cmake, as build-one.yml's step of the same name (each test builds its program
+        # or module, then the programs run), with cl and CMake's default MSVC flags (WIN32,
+        # /EHsc), as the plug-in builds and the regression tests' own configures. Without the
+        # unload tests (openfx has no plugin-unload-test on Windows) and the _contract builds
+        # (not defined with MSVC). regression_oldpolicy is disabled if the runner's CMake is 4
+        # (no CMake 3 is installed here; the Linux job runs it).
+        run: |
+          cmake -S tests/cmake -B "$env:RUNNER_TEMP/supportext-cmake-tests" -G Ninja -DOPENFX_DIR="$PWD/openfx" `
+            -DCMAKE_CXX_COMPILER=cl
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $env:CMAKE_BUILD_PARALLEL_LEVEL = "$env:NUMBER_OF_PROCESSORS"
+          ctest --test-dir "$env:RUNNER_TEMP/supportext-cmake-tests" -R functional_ --output-on-failure --no-tests=error
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: CMake helper, regression tests
+        # as build-one.yml's step of the same name; also runs when the functional tests failed
+        if: ${{ !cancelled() && steps.functional.outcome != 'skipped' }}
+        shell: pwsh
+        run: |
+          if (-not (Test-Path "$env:RUNNER_TEMP/supportext-cmake-tests/CTestTestfile.cmake")) {
+            echo "::error::the regression tests can't run: configuring tests/cmake failed (see the functional step)"
+            exit 1
+          }
+          ctest --test-dir "$env:RUNNER_TEMP/supportext-cmake-tests" -R regression_ --output-on-failure --no-tests=error
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

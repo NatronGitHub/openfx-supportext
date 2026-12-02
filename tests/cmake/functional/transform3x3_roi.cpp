@@ -34,10 +34,13 @@
 // with Fast Prefiltering, stays within [0, 1] with Clamp for Parzen and Notch. Their kernels are
 // nonnegative, but the grid's Keys stage overshoots (checked without Clamp), and it was rendered unclamped
 // for them before #304: the plug-in's Clamp must reach that stage (ofxsFilterUsesClamp).
+// And a Filter value outside FilterEnum (a corrupt project, a buggy host) makes the render fail with a
+// persistent error message, instead of leaving the output unwritten (#306).
 //
 // Prints one line per failed check, and exits with 0 if all passed.
 #include <algorithm>
 #include <cmath>
+#include <cstdarg>
 #include <cstdio>
 #include <map>
 #include <memory>
@@ -244,9 +247,10 @@ expectedMargin(const Case& c)
     return e;
 }
 
+// (not "near": a macro of <windows.h>)
 bool
-near(double a,
-     double b)
+isNear(double a,
+       double b)
 {
     return std::abs(a - b) <= 1e-9 * (1. + std::abs(b));
 }
@@ -274,7 +278,7 @@ runCase(Instance& in,
     const double want[4] = { e.x, e.y, e.x, e.y };
     bool ok = true;
     for (int k = 0; k < 4; ++k) {
-        ok = ok && near(got[k], want[k]);
+        ok = ok && isNear(got[k], want[k]);
     }
     ++gChecks;
     if (!ok) {
@@ -518,6 +522,91 @@ testRenderClamp()
     gImages.clear();
     std::printf("render clamp: Parzen and Notch, Fast Prefiltering of an edge, with and without Clamp\n");
 }
+
+// the persistent message of the effect ("<type>: <message>"), for the render check of an unknown filter
+std::string gPersistentMessage;
+
+OfxStatus
+setPersistentMessage(void*,
+                     const char* type,
+                     const char*,
+                     const char* format,
+                     ...)
+{
+    char msg[256];
+    va_list ap;
+    va_start(ap, format);
+    std::vsnprintf(msg, sizeof(msg), format, ap);
+    va_end(ap);
+    gPersistentMessage = std::string(type) + ": " + msg;
+
+    return kOfxStatOK;
+}
+
+OfxStatus
+clearPersistentMessage(void*)
+{
+    gPersistentMessage.clear();
+
+    return kOfxStatOK;
+}
+
+// An unknown filter (#306): with a Filter value outside FilterEnum (below it, just above it, far above it),
+// Transform3x3Plugin::render throws OFX::Exception::Suite (kOfxStatFailed) with a persistent error
+// message, and the RoI action still sets a source RoI (that of Cubic).
+void
+testRenderUnknownFilter()
+{
+    static OfxMessageSuiteV2 ms;
+    ms.setPersistentMessage = setPersistentMessage;
+    ms.clearPersistentMessage = clearPersistentMessage;
+    OfxMessageSuiteV2* const saved = OFX::Private::gMessageSuiteV2;
+    OFX::Private::gMessageSuiteV2 = &ms;
+    for (int value : { -1, (int)OFX::eFilterSinc4 + 1, 1000 }) {
+        gPersistentMessage.clear();
+        Instance in(false);
+        in.plugin->inverse = rotation(1., 0.);
+        in.mock.params.params[kParamFilterType]->value[0] = (double)value;
+        OFX::RenderArguments args = OFX::RenderArguments();
+        args.time = 0.;
+        args.renderScale.x = args.renderScale.y = 1.;
+        args.renderWindow = { 0, 0, 4, 4 };
+        args.fieldToRender = OFX::eFieldNone;
+        args.renderQualityDraft = false;
+        OfxStatus status = kOfxStatOK;
+        try {
+            static_cast<OFX::ImageEffect&>(*in.plugin).render(args);
+        } catch (const OFX::Exception::Suite& e) {
+            status = e.status();
+        }
+        ++gChecks;
+        if (status != kOfxStatFailed) {
+            ++gFailures;
+            std::printf("FAIL render unknown filter %d: the render returns %s, not kOfxStatFailed\n", value, OFX::mapStatusToString(status));
+        }
+        ++gChecks;
+        if (gPersistentMessage != std::string(kOfxMessageError) + ": Unknown filter") {
+            ++gFailures;
+            std::printf("FAIL render unknown filter %d: the persistent message is \"%s\"\n", value, gPersistentMessage.c_str());
+        }
+        OFX::RegionsOfInterestArguments rargs;
+        rargs.time = 0.;
+        rargs.renderScale.x = rargs.renderScale.y = 1.;
+        rargs.regionOfInterest = { 0., 0., 4., 4. };
+#ifdef OFX_EXTENSIONS_NUKE
+        rargs.view = 0;
+#endif
+        rargs.isThumbnailRender = false;
+        RoISetter setter;
+        in.plugin->getRegionsOfInterest(rargs, setter);
+        ++gChecks;
+        if (!setter.set) {
+            ++gFailures;
+            std::printf("FAIL render unknown filter %d: no source RoI\n", value);
+        }
+    }
+    OFX::Private::gMessageSuiteV2 = saved;
+}
 } // namespace
 
 int
@@ -529,6 +618,7 @@ main()
     testByHand();
     testGrid();
     testRenderClamp();
+    testRenderUnknownFilter();
     std::printf("transform3x3 roi: %d checks, %d failed\n", gChecks, gFailures);
 
     return gFailures ? 1 : 0;

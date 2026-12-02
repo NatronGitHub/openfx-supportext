@@ -81,6 +81,14 @@ enum FilterEnum
     eFilterSinc4, // sinc, 4 taps
 };
 
+// Whether a Filter parameter's value (kParamFilterType) is a FilterEnum: check it before the cast, since
+// casting an int outside the enum's range to FilterEnum is undefined (a corrupt project, a buggy host, #306).
+constexpr bool
+ofxsFilterIsValid(int filter)
+{
+    return (eFilterImpulse <= filter) && (filter <= eFilterSinc4);
+}
+
 // Which filters a Filter parameter lists (ofxsFilterDescribeParamsInterpolate2D): the sinc-based ones
 // are appended to the list of the plug-ins that render them.
 enum FilterSetEnum
@@ -102,8 +110,9 @@ ofxsFilterUsesClamp(FilterEnum filter)
            filter == eFilterLanczos4 || filter == eFilterLanczos6 || filter == eFilterSinc4;
 }
 
+// Calls fn; returns true (for ofxsFilterDispatch's result).
 template <FilterEnum filter, class Fn>
-void
+bool
 ofxsFilterDispatchClamp(bool clamp,
                         Fn& fn)
 {
@@ -111,10 +120,12 @@ ofxsFilterDispatchClamp(bool clamp,
         if (clamp) {
             fn( std::integral_constant<FilterEnum, filter>(), std::true_type() );
 
-            return;
+            return true;
         }
     }
     fn( std::integral_constant<FilterEnum, filter>(), std::false_type() );
+
+    return true;
 }
 
 // Run a render templated on the filter and Clamp, chosen at run time from the plug-in's Filter and Clamp
@@ -126,8 +137,11 @@ ofxsFilterDispatchClamp(bool clamp,
 // - filterSet is the plug-in's Filter list (ofxsFilterDescribeParamsInterpolate2D): with eFilterSetCubic,
 //   the sinc-based filters, which it doesn't list, render as Cubic and are not instantiated;
 // - a value outside FilterEnum calls nothing.
+// Returns whether fn was called: if not, the render must fail with an error message rather than leave its
+// output unwritten (Transform3x3Plugin::render, #306). The caller checks the param's int with
+// ofxsFilterIsValid before casting it to FilterEnum.
 template <FilterSetEnum filterSet, class Fn>
-void
+[[nodiscard]] bool
 ofxsFilterDispatch(FilterEnum filter,
                    bool clamp,
                    Fn&& fn)
@@ -169,6 +183,8 @@ ofxsFilterDispatch(FilterEnum filter,
             }
         }
     }
+
+    return false;
 }
 
 #define kFilterImpulse "Impulse", "(nearest neighbor / box) Use original values.", "impulse"
