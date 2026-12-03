@@ -49,13 +49,18 @@ endif()
 #      call that adds new components and repeats one already added (EGL, through OPENGL)
 #      (#46).
 #    - openmp: ofxsOpenMP.cpp (a no-op without OpenMP) is added (#222).
+#    - transform3x3_describe_only: a plug-in that only describes itself with
+#      Transform3x3Describe() and Transform3x3DescribeInContextBegin/End(), as openfx-arena's
+#      Text, links with TRANSFORM3X3_DESCRIBE, without ofxsTransform3x3.cpp and its render
+#      (checked below) (openfx-arena#338). TRANSFORM3X3 brings TRANSFORM3X3_DESCRIBE (all_with_opengl).
 #    <name>|<sources>|<calls>|<expected>
 set(_cases
   "position_interact_brings_text|position.cpp|COMPONENTS POSITION_INTERACT|POSITION_INTERACT OVERLAY TEXT"
   "transform_interact_only|component_only.cpp|COMPONENTS TRANSFORM_INTERACT|TRANSFORM_INTERACT OVERLAY TEXT"
   "rectangle_interact_brings_text|rectangle_text.cpp|COMPONENTS RECTANGLE_INTERACT|RECTANGLE_INTERACT OVERLAY TEXT"
   "transform_interact_brings_text|transform_text.cpp|COMPONENTS TRANSFORM_INTERACT|TRANSFORM_INTERACT OVERLAY TEXT"
-  "all_with_opengl|opengl.cpp|ALL|THREADS FILEOPEN LUT MULTIPLANE SHUTTER TRANSFORM3X3 TEXT OVERLAY POSITION_INTERACT TRANSFORM_INTERACT RECTANGLE_INTERACT GENERATOR RAMP TRACKING OGL_FUNCTIONS EGL OPENMP OPENGL GLAD"
+  "all_with_opengl|opengl.cpp|ALL|THREADS FILEOPEN LUT MULTIPLANE SHUTTER TRANSFORM3X3 TRANSFORM3X3_DESCRIBE TEXT OVERLAY POSITION_INTERACT TRANSFORM_INTERACT RECTANGLE_INTERACT GENERATOR RAMP TRACKING OGL_FUNCTIONS EGL OPENMP OPENGL GLAD"
+  "transform3x3_describe_only|transform3x3_describe.cpp|COMPONENTS TRANSFORM3X3_DESCRIBE|TRANSFORM3X3_DESCRIBE SHUTTER"
   "options_inside_components|opengl.cpp text.cpp|COMPONENTS THREADS OPENGL EGL TEXT FILEOPEN|THREADS OPENGL EGL TEXT FILEOPEN GLAD"
   "option_before_components_two_calls|opengl.cpp|OPENGL COMPONENTS LUT,COMPONENTS MULTIPLANE EGL|OPENGL GLAD EGL LUT MULTIPLANE"
   "openmp|openmp.cpp|COMPONENTS OPENMP|OPENMP")
@@ -85,6 +90,10 @@ foreach(_case IN LISTS _cases)
 endforeach()
 if(NOT MSVC)
   target_compile_options(functional_transform_interact_only PRIVATE -O3)
+endif()
+get_property(_sources TARGET functional_transform3x3_describe_only PROPERTY SOURCES)
+if(_sources MATCHES "ofxsTransform3x3[.]cpp")
+  message(FATAL_ERROR "TRANSFORM3X3_DESCRIBE added ofxsTransform3x3.cpp (the render)")
 endif()
 
 # 4. A STATIC library with TEXT, linked into a MODULE: its links (OpenGL) must reach the
