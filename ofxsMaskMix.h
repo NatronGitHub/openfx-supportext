@@ -38,6 +38,12 @@
     "Divide the image by the alpha channel before processing, and re-multiply it afterwards. " \
     "Use if the input images are premultiplied."
 
+// The sentence of the plug-in descriptions about the (Un)premult default (ofxsPremultUpdateFromSourceClip).
+#define kParamPremultAutoDescription \
+    "\n\n(Un)premult is checked when a premultiplied input is connected, so that the colors are processed " \
+    "unpremultiplied (and unchecked for an opaque or unpremultiplied one), as long as it was not changed by hand; " \
+    "uncheck it to process the premultiplied values."
+
 #define kParamPremultChannel "premultChannel"
 #define kParamPremultChannelLabel "By"
 #define kParamPremultChannelHint \
