@@ -25,6 +25,7 @@
 #include "ofxsRamp.h"
 
 #include <cmath>
+#include "ofxsChoiceToEnum.h"
 #include "ofxsCoords.h" // Coords::fround
 
 #ifdef __APPLE__
@@ -46,6 +47,19 @@
 #endif
 
 namespace OFX {
+// The value of the Type param at time, or eRampTypeNone (no overlay: nothing is drawn or dragged) if it is not one
+// of its options (a corrupt project, a buggy host or a script): casting an int outside RampTypeEnum is undefined
+// (#327). The overlay doesn't render, so it doesn't fail on it (the plug-in's render should).
+static RampTypeEnum
+rampTypeOf(ChoiceParam* type,
+           double time)
+{
+    RampTypeEnum t = eRampTypeNone;
+    ofxsChoiceToEnum(type->getValueAtTime(time), eRampTypeNone, &t);
+
+    return t;
+}
+
 static inline
 void
 crossProd(const Ofx3DPointD& u,
@@ -65,7 +79,7 @@ RampInteractHelper::draw(const DrawArgs &args)
     if ( !_interactOpen->getValueAtTime(time) ) {
         return false;
     }
-    RampTypeEnum type = (RampTypeEnum)_type->getValueAtTime(time);
+    RampTypeEnum type = rampTypeOf(_type, time);
     bool noramp = (type == eRampTypeNone);
     if (noramp) {
         return false;
@@ -297,7 +311,7 @@ RampInteractHelper::penMotion(const PenArgs &args)
 
         return false;
     }
-    RampTypeEnum type = (RampTypeEnum)_type->getValueAtTime(time);
+    RampTypeEnum type = rampTypeOf(_type, time);
     bool noramp = (type == eRampTypeNone);
     if (noramp) {
         _cursor.release(_interact);
@@ -363,7 +377,7 @@ RampInteractHelper::penDown(const PenArgs &args)
     if ( !_interactOpen->getValueAtTime(time) ) {
         return false;
     }
-    RampTypeEnum type = (RampTypeEnum)_type->getValueAtTime(time);
+    RampTypeEnum type = rampTypeOf(_type, time);
     bool noramp = (type == eRampTypeNone);
     if (noramp) {
         return false;
@@ -412,7 +426,7 @@ RampInteractHelper::penUp(const PenArgs &args)
     const double time = args.time;
 
     if ( !_interactOpen->getValueAtTime(time) ||
-         ( (RampTypeEnum)_type->getValueAtTime(time) == eRampTypeNone ) ) {
+         ( rampTypeOf(_type, time) == eRampTypeNone ) ) {
         // the overlay was hidden, or the type set to None, during the drag (if any): abandon it,
         // so that the next hover does not drag a point
         abandonDrag();

@@ -8,6 +8,7 @@
 #ifndef SX_TEST_MOCKHOST_H
 #define SX_TEST_MOCKHOST_H
 
+#include <algorithm>
 #include <cstdarg>
 #include <cstdio>
 #include <cstring>
@@ -82,9 +83,12 @@ inline OfxStatus propSetPointer(OfxPropertySetHandle h, const char* n, int i, vo
 inline OfxStatus propSetString(OfxPropertySetHandle h, const char* n, int i, const char* v) { return setProp(props(h)->s, n, i, std::string(v ? v : "")); }
 inline OfxStatus propSetDouble(OfxPropertySetHandle h, const char* n, int i, double v) { return setProp(props(h)->d, n, i, v); }
 inline OfxStatus propSetInt(OfxPropertySetHandle h, const char* n, int i, int v) { return setProp(props(h)->i, n, i, v); }
+// The N setters set every value: the property then has c values (a variable-dimension property, such as a
+// Choice param's options, can shrink, to 0 with ChoiceParam::resetOptions())
 inline OfxStatus
 propSetPointerN(OfxPropertySetHandle h, const char* n, int c, void* const* v)
 {
+    props(h)->p[n].resize( (std::max)(c, 0) );
     for (int k = 0; k < c; ++k) {
         propSetPointer(h, n, k, v[k]);
     }
@@ -95,6 +99,7 @@ propSetPointerN(OfxPropertySetHandle h, const char* n, int c, void* const* v)
 inline OfxStatus
 propSetStringN(OfxPropertySetHandle h, const char* n, int c, const char* const* v)
 {
+    props(h)->s[n].resize( (std::max)(c, 0) );
     for (int k = 0; k < c; ++k) {
         propSetString(h, n, k, v[k]);
     }
@@ -105,6 +110,7 @@ propSetStringN(OfxPropertySetHandle h, const char* n, int c, const char* const* 
 inline OfxStatus
 propSetDoubleN(OfxPropertySetHandle h, const char* n, int c, const double* v)
 {
+    props(h)->d[n].resize( (std::max)(c, 0) );
     for (int k = 0; k < c; ++k) {
         propSetDouble(h, n, k, v[k]);
     }
@@ -115,6 +121,7 @@ propSetDoubleN(OfxPropertySetHandle h, const char* n, int c, const double* v)
 inline OfxStatus
 propSetIntN(OfxPropertySetHandle h, const char* n, int c, const int* v)
 {
+    props(h)->i[n].resize( (std::max)(c, 0) );
     for (int k = 0; k < c; ++k) {
         propSetInt(h, n, k, v[k]);
     }

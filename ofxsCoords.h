@@ -204,6 +204,15 @@ pixelToIntClamped(double v,
     return nanValue;
 }
 
+/// A pixel aspect ratio, or 1 if it is not > 0: 0, negative or NaN, from a buggy host or a param (the OFX
+/// spec requires PAR > 0). Such a PAR would give 0/0, a NaN or an undefined int conversion in the pixel and
+/// canonical conversions. Any PAR > 0, +inf included, is returned unchanged.
+inline double
+parOrOne(double par)
+{
+    return (par > 0.) ? par : 1.; // also for NaN
+}
+
 inline void
 toPixelEnclosing(const OfxRectD & regionOfInterest,
                  const OfxPointD & renderScale,
@@ -216,11 +225,9 @@ toPixelEnclosing(const OfxRectD & regionOfInterest,
 
         return;
     }
-    // the OFX spec requires PAR > 0 and render scales in (0, 1]: a zero (or negative) one from a
+    // the OFX spec requires PAR > 0 and render scales in (0, 1]: a zero, negative or NaN one from a
     // buggy host would give 0/0 or 0*inf = NaN below
-    if (par <= 0.) {
-        par = 1.;
-    }
+    par = parOrOne(par);
     OfxPointD rs = renderScale;
     if (rs.x <= 0.) {
         rs.x = 1.;
@@ -356,6 +363,20 @@ toCanonical(const OfxRectD & rect,
     regionOfInterest->y2 = rect.y2 / renderScale.y;
 }
 
+/// A format (in pixels at render scale 1: kOfxImageClipPropFormat, a Format param, or (0, 0, width,
+/// height)) in canonical coordinates: x times par (parOrOne(par)), y unchanged; an empty format gives
+/// (0, 0, 0, 0). The same values as toCanonical(format, {1, 1}, par, &r) for a PAR > 0.
+inline OfxRectD
+formatToCanonical(const OfxRectI & format,
+                  double par)
+{
+    const OfxPointD rs1 = {1., 1.};
+    OfxRectD r;
+    toCanonical(format, rs1, parOrOne(par), &r);
+
+    return r;
+}
+
 inline
 unsigned int
 mipmapLevelFromScale(double s)
@@ -386,10 +407,7 @@ clipFormatCanonical(const OFX::Clip* clip,
         OfxRectI formatPixel;
         clip->getFormat(formatPixel); // 0 if the host does not have the property
         if ( !rectIsEmpty(formatPixel) ) {
-            const OfxPointD rs1 = {1., 1.};
-            toCanonical(formatPixel, rs1, clip->getPixelAspectRatio(), &format);
-
-            return format;
+            return formatToCanonical( formatPixel, clip->getPixelAspectRatio() );
         }
     }
 #else

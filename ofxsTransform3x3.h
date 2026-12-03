@@ -269,6 +269,9 @@ private:
     bool _exactRoDMargins; // see setExactRoDMargins()
 };
 
+// The describe helpers (ofxsTransform3x3Describe.cpp): the TRANSFORM3X3_DESCRIBE component, which TRANSFORM3X3
+// includes. A plug-in that only describes itself with them, without deriving from Transform3x3Plugin, needs
+// TRANSFORM3X3_DESCRIBE only.
 void Transform3x3Describe(OFX::ImageEffectDescriptor &desc, bool masked);
 
 OFX::PageParamDescriptor * Transform3x3DescribeInContextBegin(OFX::ImageEffectDescriptor &desc, OFX::ContextEnum context, bool masked);

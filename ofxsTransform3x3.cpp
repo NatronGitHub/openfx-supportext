@@ -74,11 +74,6 @@
 #include "nuke/fnOfxExtensions.h"
 #endif
 
-#define kSupportsTiles 1
-#define kSupportsMultiResolution 1
-#define kSupportsRenderScale 1
-#define kRenderThreadSafety eRenderFullySafe
-
 using namespace OFX;
 
 using std::string;
@@ -92,6 +87,24 @@ using std::string;
 #define kTransform3x3MotionBlurCount 1000 // number of transforms used in the motion
 
 namespace OFX {
+// The Shutter Offset at time, or eShutterOffsetStart (the param's default) if its value is not one of its options (a
+// corrupt project, a buggy host or a script): casting an int outside ShutterOffsetEnum is undefined (#327). *known
+// (if not NULL) says which. The render fails on an unknown value where it is used, with motion blur
+// (renderInternalForBitDepth); the RoD and RoI actions, which can't fail, use the default.
+static ShutterOffsetEnum
+shutterOffsetOf(ChoiceParam* shutteroffset,
+                double time,
+                bool* known = NULL)
+{
+    ShutterOffsetEnum offset = eShutterOffsetStart;
+    const bool k = ofxsChoiceToEnum(shutteroffset->getValueAtTime(time), eShutterOffsetCustom, &offset);
+    if (known) {
+        *known = k;
+    }
+
+    return offset;
+}
+
 Transform3x3Plugin::Transform3x3Plugin(OfxImageEffectHandle handle,
                                        bool masked,
                                        Transform3x3ParamsTypeEnum paramsType)
@@ -247,7 +260,7 @@ Transform3x3Plugin::getRenderInverseTransforms(double time,
         invtransformsizealloc = kTransform3x3MotionBlurCount;
         invtransform.resize(invtransformsizealloc);
         assert(_shutteroffset);
-        ShutterOffsetEnum shutteroffset = (ShutterOffsetEnum)_shutteroffset->getValueAtTime(time);
+        ShutterOffsetEnum shutteroffset = shutterOffsetOf(_shutteroffset, time); // the render refused an unknown value
         double shuttercustomoffset;
         assert(_shuttercustomoffset);
         _shuttercustomoffset->getValueAtTime(time, shuttercustomoffset);
@@ -564,7 +577,7 @@ Transform3x3Plugin::getRegionBlurParams(double time) const
     if (_directionalBlur) {
         blur.directionalBlur = _directionalBlur->getValueAtTime(time);
         blur.shutter = _shutter->getValueAtTime(time);
-        blur.shutteroffset = (ShutterOffsetEnum)_shutteroffset->getValueAtTime(time);
+        blur.shutteroffset = shutterOffsetOf(_shutteroffset, time);
         blur.shuttercustomoffset = _shuttercustomoffset->getValueAtTime(time);
     }
 
@@ -789,10 +802,7 @@ Transform3x3Plugin::getRegionOfDefinition(const RegionOfDefinitionArguments &arg
     if (_exactRoDMargins && blackOutside && expandForBlackOutside) {
         FilterEnum filter = eFilterCubic; // also for an unknown value: the render then fails (#306)
         if (_filter) {
-            const int value = _filter->getValueAtTime(time);
-            if ( ofxsFilterIsValid(value) ) {
-                filter = (FilterEnum)value;
-            }
+            ofxsChoiceToEnum(_filter->getValueAtTime(time), eFilterSinc4, &filter);
         }
         const double support = ofxsFilterSupport(filter);
         const double srcPar = _srcClip->getPixelAspectRatio();
@@ -831,18 +841,16 @@ Transform3x3Plugin::getDownscale(double time,
     if (!_downscale) {
         return eFilterDownscaleOff;
     }
-    const int v = _downscale->getValueAtTime(time);
-    if ( !ofxsFilterDownscaleIsValid(v) ) {
+    FilterDownscaleEnum downscale = eFilterDownscaleExact;
+    if ( !ofxsChoiceToEnum(_downscale->getValueAtTime(time), eFilterDownscaleFeline, &downscale) ) {
         // a corrupt project, a buggy host, an option of a later version: the render fails (#306), and the RoI
         // is Exact's, the documented default
         if (known) {
             *known = false;
         }
-
-        return eFilterDownscaleExact;
     }
 
-    return (FilterDownscaleEnum)v;
+    return downscale;
 }
 
 // Downscale Filtering: the kernel of radius R (prefilterRadius) is widened by the derivative of the
@@ -979,10 +987,7 @@ Transform3x3Plugin::getRegionsOfInterest(const RegionsOfInterestArguments &args,
 
     FilterEnum filter = eFilterCubic; // also for an unknown value: the render then fails (#306)
     if (_filter) {
-        const int value = _filter->getValueAtTime(time);
-        if ( ofxsFilterIsValid(value) ) {
-            filter = (FilterEnum)value;
-        }
+        ofxsChoiceToEnum(_filter->getValueAtTime(time), eFilterSinc4, &filter);
     }
 
     assert(srcRoI.x1 <= srcRoI.x2 && srcRoI.y1 <= srcRoI.y2);
@@ -1068,11 +1073,7 @@ Transform3x3Plugin::renderInternalForBitDepth(const RenderArguments &args)
     bool knownFilter = true;
 
     if (!args.renderQualityDraft && _filter) {
-        const int value = _filter->getValueAtTime(time);
-        knownFilter = ofxsFilterIsValid(value);
-        if (knownFilter) {
-            filter = (FilterEnum)value;
-        }
+        knownFilter = ofxsChoiceToEnum(_filter->getValueAtTime(time), eFilterSinc4, &filter);
     }
     bool clamp = false;
     if (_clamp) {
@@ -1107,6 +1108,31 @@ Transform3x3Plugin::renderInternalForBitDepth(const RenderArguments &args)
     if (!knownDownscale) {
         // the same for a Downscale Filtering value outside FilterDownscaleEnum (draft renders are Off)
         setPersistentMessage(Message::eMessageError, "", "Unknown downscale filtering");
+        throwSuiteStatusException(kOfxStatFailed);
+
+        return;
+    }
+    // the Shutter Offset is read only with a shutter and motion blur, without directional blur (the condition of
+    // getRenderInverseTransforms()): an unknown value fails the render only then, so that a value that isn't
+    // used doesn't stop a render that was well defined (#327)
+    bool knownShutterOffset = true;
+    if (_shutteroffset && _shutter) {
+        double motionblur = 0.;
+        if (_motionblur) {
+            _motionblur->getValueAtTime(time, motionblur);
+        }
+        bool directionalBlur = (_paramsType != eTransform3x3ParamsTypeNone);
+        if (_directionalBlur) {
+            _directionalBlur->getValueAtTime(time, directionalBlur);
+        }
+        const double shutter = directionalBlur ? 0. : _shutter->getValueAtTime(time);
+        if ( (shutter != 0.) && (motionblur != 0.) ) {
+            shutterOffsetOf(_shutteroffset, time, &knownShutterOffset);
+        }
+    }
+    if (!knownShutterOffset) {
+        // a Shutter Offset value outside ShutterOffsetEnum: fail, as for the filter (#327)
+        setPersistentMessage(Message::eMessageError, "", "Unknown shutter offset");
         throwSuiteStatusException(kOfxStatFailed);
 
         return;
@@ -1432,215 +1458,4 @@ Transform3x3Plugin::changedTransform(const InstanceChangedArgs &args)
 {
     (void)args;
 }
-
-void
-Transform3x3Describe(ImageEffectDescriptor &desc,
-                     bool masked)
-{
-    desc.addSupportedContext(eContextFilter);
-    desc.addSupportedContext(eContextGeneral);
-    if (masked) {
-        desc.addSupportedContext(eContextPaint);
-    }
-    desc.addSupportedBitDepth(eBitDepthUByte);
-    desc.addSupportedBitDepth(eBitDepthUShort);
-    desc.addSupportedBitDepth(eBitDepthFloat);
-
-    desc.setSingleInstance(false);
-    desc.setHostFrameThreading(false);
-    desc.setTemporalClipAccess(false);
-    // each field has to be transformed separately, or you will get combing effect
-    // this should be true for all geometric transforms
-    desc.setRenderTwiceAlways(true);
-    desc.setSupportsMultipleClipPARs(false);
-    desc.setRenderThreadSafety(kRenderThreadSafety);
-    desc.setSupportsRenderQuality(true);
-
-    // Transform3x3-GENERIC
-
-    // in order to support tiles, the transform plugin must implement the getRegionOfInterest function
-    desc.setSupportsTiles(kSupportsTiles);
-
-    // in order to support multiresolution, render() must take into account the pixelaspectratio and the renderscale
-    // and scale the transform appropriately.
-    // All other functions are usually in canonical coordinates.
-    desc.setSupportsMultiResolution(kSupportsMultiResolution);
-
-#ifdef OFX_EXTENSIONS_NUKE
-    if (!masked) {
-        // Enable transform by the host.
-        // It is only possible for transforms which can be represented as a 3x3 matrix.
-        desc.setCanTransform(true);
-        if (getImageEffectHostDescription()->canTransform) {
-            //std::cout << "kFnOfxImageEffectCanTransform (describe) =" << desc.getPropertySet().propGetInt(kFnOfxImageEffectCanTransform) << std::endl;
-        }
-    }
-    // ask the host to render all planes
-    desc.setPassThroughForNotProcessedPlanes(ePassThroughLevelRenderAllRequestedPlanes);
-#endif
-#ifdef OFX_EXTENSIONS_NATRON
-    desc.setChannelSelector(ePixelComponentNone);
-#endif
-}
-
-PageParamDescriptor *
-Transform3x3DescribeInContextBegin(ImageEffectDescriptor &desc,
-                                   ContextEnum context,
-                                   bool masked)
-{
-    // GENERIC
-
-    // Source clip only in the filter context
-    // create the mandated source clip
-    // always declare the source clip first, because some hosts may consider
-    // it as the default input clip (e.g. Nuke)
-    ClipDescriptor *srcClip = desc.defineClip(kOfxImageEffectSimpleSourceClipName);
-
-    srcClip->addSupportedComponent(ePixelComponentRGBA);
-    srcClip->addSupportedComponent(ePixelComponentRGB);
-#ifdef OFX_EXTENSIONS_NATRON
-    srcClip->addSupportedComponent(ePixelComponentXY);
-#endif
-    srcClip->addSupportedComponent(ePixelComponentAlpha);
-    srcClip->setTemporalClipAccess(false);
-    srcClip->setSupportsTiles(kSupportsTiles);
-    srcClip->setIsMask(false);
-#ifdef OFX_EXTENSIONS_NUKE
-    srcClip->setCanTransform(true); // source images can have a transform attached
-#endif
-
-    if (masked) {
-        // GENERIC (MASKED)
-        //
-        // if general or paint context, define the mask clip
-        // if paint context, it is a mandated input called 'brush'
-        ClipDescriptor *maskClip = (context == eContextPaint) ? desc.defineClip("Brush") : desc.defineClip("Mask");
-        maskClip->addSupportedComponent(ePixelComponentAlpha);
-        maskClip->setTemporalClipAccess(false);
-        if (context == eContextGeneral) {
-            maskClip->setOptional(true);
-        }
-        maskClip->setSupportsTiles(kSupportsTiles);
-        maskClip->setIsMask(true); // we are a mask input
-    }
-
-    // create the mandated output clip
-    ClipDescriptor *dstClip = desc.defineClip(kOfxImageEffectOutputClipName);
-    dstClip->addSupportedComponent(ePixelComponentRGBA);
-    dstClip->addSupportedComponent(ePixelComponentRGB);
-#ifdef OFX_EXTENSIONS_NATRON
-    dstClip->addSupportedComponent(ePixelComponentXY);
-#endif
-    dstClip->addSupportedComponent(ePixelComponentAlpha);
-    dstClip->setSupportsTiles(kSupportsTiles);
-
-
-    // make some pages and to things in
-    PageParamDescriptor *page = desc.definePageParam("Controls");
-
-    return page;
-} // Transform3x3DescribeInContextBegin
-
-void
-Transform3x3DescribeInContextEnd(ImageEffectDescriptor &desc,
-                                 ContextEnum context,
-                                 PageParamDescriptor* page,
-                                 bool masked,
-                                 Transform3x3Plugin::Transform3x3ParamsTypeEnum paramsType,
-                                 Transform3x3FilteringEnum filtering,
-                                 FilterDownscaleEnum downscaleDefault)
-{
-    // invert
-    {
-        BooleanParamDescriptor* param = desc.defineBooleanParam(kParamTransform3x3Invert);
-        param->setLabel(kParamTransform3x3InvertLabel);
-        param->setHint(kParamTransform3x3InvertHint);
-        param->setDefault(false);
-        param->setAnimates(true);
-        if (page) {
-            page->addChild(*param);
-        }
-    }
-    // GENERIC PARAMETERS
-    //
-
-    ofxsFilterDescribeParamsInterpolate2D(desc, page, paramsType == Transform3x3Plugin::eTransform3x3ParamsTypeMotionBlur,
-                                          (filtering == eTransform3x3FilteringSincPrefilter) ? eFilterSetSinc : eFilterSetCubic);
-    if (filtering == eTransform3x3FilteringSincPrefilter) {
-        // with the filtering parameters, after Black Outside: the other parameters keep Nuke's order
-        // (Nuke has no such knob)
-        ofxsFilterDescribeParamDownscale(desc, page, downscaleDefault);
-    }
-
-    // motionBlur
-    {
-        DoubleParamDescriptor* param = desc.defineDoubleParam(kParamTransform3x3MotionBlur);
-        param->setLabel(kParamTransform3x3MotionBlurLabel);
-        param->setHint(kParamTransform3x3MotionBlurHint);
-        param->setDefault(paramsType == Transform3x3Plugin::eTransform3x3ParamsTypeDirBlur ? 1. : 0.);
-        param->setIncrement(0.01);
-        param->setRange(0., 100.);
-        param->setDisplayRange(0., 4.);
-        if (page) {
-            page->addChild(*param);
-        }
-    }
-
-    if (paramsType == Transform3x3Plugin::eTransform3x3ParamsTypeDirBlur) {
-        {
-            DoubleParamDescriptor *param = desc.defineDoubleParam(kParamTransform3x3DirBlurAmount);
-            param->setLabel(kParamTransform3x3DirBlurAmountLabel);
-            param->setHint(kParamTransform3x3DirBlurAmountHint);
-            param->setDisplayRange(-1, 2.);
-            param->setDefault(1);
-            param->setAnimates(true); // can animate
-            if (page) {
-                page->addChild(*param);
-            }
-        }
-
-        {
-            BooleanParamDescriptor *param = desc.defineBooleanParam(kParamTransform3x3DirBlurCentered);
-            param->setLabel(kParamTransform3x3DirBlurCenteredLabel);
-            param->setHint(kParamTransform3x3DirBlurCenteredHint);
-            param->setAnimates(true); // can animate
-            if (page) {
-                page->addChild(*param);
-            }
-        }
-
-        {
-            DoubleParamDescriptor *param = desc.defineDoubleParam(kParamTransform3x3DirBlurFading);
-            param->setLabel(kParamTransform3x3DirBlurFadingLabel);
-            param->setHint(kParamTransform3x3DirBlurFadingHint);
-            param->setRange(0., 4.);
-            param->setDisplayRange(0., 4.);
-            param->setDefault(0.);
-            param->setAnimates(true); // can animate
-            if (page) {
-                page->addChild(*param);
-            }
-        }
-    } else if (paramsType == Transform3x3Plugin::eTransform3x3ParamsTypeMotionBlur) {
-        // directionalBlur
-        {
-            BooleanParamDescriptor* param = desc.defineBooleanParam(kParamTransform3x3DirectionalBlur);
-            param->setLabel(kParamTransform3x3DirectionalBlurLabel);
-            param->setHint(kParamTransform3x3DirectionalBlurHint);
-            param->setDefault(false);
-            param->setAnimates(true);
-            if (page) {
-                page->addChild(*param);
-            }
-        }
-
-        shutterDescribeInContext(desc, context, page);
-    }
-
-    if (masked) {
-        // GENERIC (MASKED)
-        //
-        ofxsMaskMixDescribeParams(desc, page);
-    }
-} // Transform3x3DescribeInContextEnd
 } // namespace OFX

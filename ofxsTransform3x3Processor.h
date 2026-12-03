@@ -61,15 +61,10 @@ protected:
     bool _maskInvert;
     FilterDownscaleEnum _downscale; // Downscale Filtering
     bool _prefilter; // prefilter when scaling down, instead of supersampling (_downscale is not Off)
-    const FilterEnum _filter; // see getFilter()
-    const bool _clamp; // the plug-in's Clamp, see getClamp()
+    const FilterEnum _filter; // the filter of the render
+    const bool _clamp; // the plug-in's Clamp
 
 public:
-
-    Transform3x3ProcessorBase(OFX::ImageEffect &instance)
-        : Transform3x3ProcessorBase(instance, eFilterCubic, false)
-    {
-    }
 
     Transform3x3ProcessorBase(OFX::ImageEffect &instance,
                               FilterEnum filter,
@@ -90,18 +85,6 @@ public:
         , _filter(filter)
         , _clamp(clamp)
     {
-    }
-
-    // The filter and Clamp of the render (the constructor's). Virtual only so that the subclasses that
-    // still override them compile (openfx-misc's GodRays): nothing calls them.
-    virtual FilterEnum getFilter() const
-    {
-        return _filter;
-    }
-
-    virtual bool getClamp() const
-    {
-        return _clamp;
     }
 
     /** @brief set the src image */

@@ -29,6 +29,7 @@
 #include <cassert>
 #include <limits>
 
+#include "ofxsChoiceToEnum.h"
 #include "ofxsFormatResolution.h"
 #include "ofxsCoords.h"
 #include "ofxsNormalisedDefaults.h"
@@ -40,6 +41,39 @@
 
 // Some hosts (e.g. Resolve) may not support normalized defaults (setDefaultCoordinateSystem(eCoordinatesNormalised))
 #define kParamDefaultsNormalised "defaultsNormalisedGenerator"
+
+OFXS_NAMESPACE_ANONYMOUS_ENTER
+
+// The value of an Extent param, or eGeneratorExtentDefault (the host's region of definition) if it is not one of
+// its options (a corrupt project, a buggy host or a script): casting an int outside GeneratorExtentEnum is
+// undefined (#327). None of GeneratorPlugin's actions renders, so none fails on it: they use the default.
+GeneratorExtentEnum
+extentOf(OFX::ChoiceParam* extent)
+{
+    GeneratorExtentEnum e = eGeneratorExtentDefault;
+    OFX::ofxsChoiceToEnum(extent->getValue(), eGeneratorExtentDefault, &e);
+
+    return e;
+}
+
+// The entry of _outputComponentsMap or _outputBitDepthMap (filled up to its none) for the value of their Choice
+// param, or none if the value is not one of its options: an index outside the map is undefined.
+template <class E, std::size_t N>
+E
+mapEntry(const E (&map)[N],
+         int value,
+         E none)
+{
+    for (int i = 0; i < (int)N && map[i] != none; ++i) {
+        if (i == value) {
+            return map[i];
+        }
+    }
+
+    return none;
+}
+
+OFXS_NAMESPACE_ANONYMOUS_EXIT
 
 #ifdef OFX_EXTENSIONS_NATRON
 #define OFX_COMPONENTS_OK(c) ((c)== ePixelComponentAlpha || (c) == ePixelComponentXY || (c) == ePixelComponentRGB || (c) == ePixelComponentRGBA)
@@ -223,10 +257,11 @@ GeneratorPlugin::checkComponents(BitDepthEnum dstBitDepth,
         return;
     }
 
-    // get the components of _dstClip
-    PixelComponentEnum outputComponents = _outputComponentsMap[_outputComponents->getValue()];
-    if ( setsOutputComponents() && (dstComponents != outputComponents) ) {
-        setPersistentMessage(Message::eMessageError, "", "OFX Host dit not take into account output components");
+    // get the components of _dstClip (None for an unknown Output Components value: getClipPreferences then
+    // left the host's, which can't be checked)
+    PixelComponentEnum outputComponents = mapEntry(_outputComponentsMap, _outputComponents->getValue(), ePixelComponentNone);
+    if ( setsOutputComponents() && (outputComponents != ePixelComponentNone) && (dstComponents != outputComponents) ) {
+        setPersistentMessage(Message::eMessageError, "", "OFX Host did not take into account output components");
         throwSuiteStatusException(kOfxStatErrImageFormat);
 
         return;
@@ -234,9 +269,9 @@ GeneratorPlugin::checkComponents(BitDepthEnum dstBitDepth,
 
     if (getImageEffectHostDescription()->supportsMultipleClipDepths) {
         // get the bitDepth of _dstClip
-        BitDepthEnum outputBitDepth = _outputBitDepthMap[_outputBitDepth->getValue()];
-        if (dstBitDepth != outputBitDepth) {
-            setPersistentMessage(Message::eMessageError, "", "OFX Host dit not take into account output bit depth");
+        BitDepthEnum outputBitDepth = mapEntry(_outputBitDepthMap, _outputBitDepth->getValue(), eBitDepthNone);
+        if ( (outputBitDepth != eBitDepthNone) && (dstBitDepth != outputBitDepth) ) {
+            setPersistentMessage(Message::eMessageError, "", "OFX Host did not take into account output bit depth");
             throwSuiteStatusException(kOfxStatErrImageFormat);
 
             return;
@@ -271,7 +306,7 @@ GeneratorPlugin::getTimeDomain(OfxRangeD &range)
 void
 GeneratorPlugin::updateParamsVisibility()
 {
-    GeneratorExtentEnum extent = (GeneratorExtentEnum)_extent->getValue();
+    GeneratorExtentEnum extent = extentOf(_extent);
     bool hasFormat = (extent == eGeneratorExtentFormat);
     bool hasSize = (extent == eGeneratorExtentSize);
 
@@ -295,14 +330,17 @@ GeneratorPlugin::changedParam(const InstanceChangedArgs &args,
     if ( (paramName == kParamGeneratorExtent) && (args.reason == eChangeUserEdit) ) {
         updateParamsVisibility();
     } else if (paramName == kParamGeneratorFormat) {
-        //the host does not handle the format itself, do it ourselves
-        EParamFormat format = (EParamFormat)_format->getValue();
-        int w = 0, h = 0;
-        double par = -1;
-        getFormatResolution(format, &w, &h, &par);
-        assert(par != -1);
-        _formatPar->setValue(par);
-        _formatSize->setValue(w, h);
+        //the host does not handle the format itself, do it ourselves; a Format value that is not one of its
+        //options (a corrupt project, a buggy host or a script, #327) leaves the size and PAR as they are
+        EParamFormat format = eParamFormatPCVideo;
+        if ( ofxsChoiceToEnum(_format->getValue(), (EParamFormat)(eParamFormatCount - 1), &format) ) {
+            int w = 0, h = 0;
+            double par = -1;
+            getFormatResolution(format, &w, &h, &par);
+            assert(par != -1);
+            _formatPar->setValue(par);
+            _formatSize->setValue(w, h);
+        }
     } else if (paramName == kParamGeneratorCenter) {
         Clip* srcClip = getSrcClip();
         OfxRectD srcRoD;
@@ -340,7 +378,7 @@ GeneratorPlugin::changedParam(const InstanceChangedArgs &args,
 bool
 GeneratorPlugin::getRegionOfDefinition(double time, OfxRectD &rod)
 {
-    GeneratorExtentEnum extent = (GeneratorExtentEnum)_extent->getValue();
+    GeneratorExtentEnum extent = extentOf(_extent);
 
     switch (extent) {
     case eGeneratorExtentFormat: {
@@ -348,12 +386,8 @@ GeneratorPlugin::getRegionOfDefinition(double time, OfxRectD &rod)
         _formatSize->getValueAtTime(time, w, h);
         double par;
         _formatPar->getValueAtTime(time, par);
-        OfxRectI pixelFormat;
-        pixelFormat.x1 = pixelFormat.y1 = 0;
-        pixelFormat.x2 = w;
-        pixelFormat.y2 = h;
-        OfxPointD renderScale = {1., 1.};
-        Coords::toCanonical(pixelFormat, renderScale, par, &rod);
+        const OfxRectI pixelFormat = {0, 0, w, h};
+        rod = Coords::formatToCanonical(pixelFormat, par); // (a Format PAR that is not > 0 is 1)
 
         return true;
     }
@@ -387,12 +421,12 @@ void
 GeneratorPlugin::getClipPreferences(ClipPreferencesSetter &clipPreferences)
 {
     double par = 0.;
-    GeneratorExtentEnum extent = (GeneratorExtentEnum)_extent->getValue();
+    GeneratorExtentEnum extent = extentOf(_extent);
 
     switch (extent) {
     case eGeneratorExtentFormat: {
-        //specific output format
-        par = _formatPar->getValue();
+        //specific output format (a Format PAR that is not > 0 is 1, as in the RoD)
+        par = Coords::parOrOne( _formatPar->getValue() );
         break;
     }
     case eGeneratorExtentProject:
@@ -417,15 +451,19 @@ GeneratorPlugin::getClipPreferences(ClipPreferencesSetter &clipPreferences)
 
     if (_useOutputComponentsAndDepth) {
         if ( setsOutputComponents() ) {
-            // set the components of _dstClip
-            PixelComponentEnum outputComponents = _outputComponentsMap[_outputComponents->getValue()];
-            clipPreferences.setClipComponents(*_dstClip, outputComponents);
+            // set the components of _dstClip (the host's for an unknown Output Components value)
+            PixelComponentEnum outputComponents = mapEntry(_outputComponentsMap, _outputComponents->getValue(), ePixelComponentNone);
+            if (outputComponents != ePixelComponentNone) {
+                clipPreferences.setClipComponents(*_dstClip, outputComponents);
+            }
         }
 
         if (getImageEffectHostDescription()->supportsMultipleClipDepths) {
             // set the bitDepth of _dstClip
-            BitDepthEnum outputBitDepth = _outputBitDepthMap[_outputBitDepth->getValue()];
-            clipPreferences.setClipBitDepth(*_dstClip, outputBitDepth);
+            BitDepthEnum outputBitDepth = mapEntry(_outputBitDepthMap, _outputBitDepth->getValue(), eBitDepthNone);
+            if (outputBitDepth != eBitDepthNone) {
+                clipPreferences.setClipBitDepth(*_dstClip, outputBitDepth);
+            }
         }
     }
     if (par != 0.) {
@@ -457,7 +495,7 @@ GeneratorInteract::GeneratorInteract(OfxInteractHandle handle,
 void
 GeneratorInteract::aboutToCheckInteractivity(OfxTime /*time*/)
 {
-    _extentValue = (GeneratorExtentEnum)_extent->getValue();
+    _extentValue = extentOf(_extent);
 }
 
 bool
@@ -499,7 +537,7 @@ GeneratorInteract::allowCenterInteraction() const
 bool
 GeneratorInteract::draw(const DrawArgs &args)
 {
-    GeneratorExtentEnum extent = (GeneratorExtentEnum)_extent->getValue();
+    GeneratorExtentEnum extent = extentOf(_extent);
 
     if (extent != eGeneratorExtentSize) {
         return false;
@@ -511,7 +549,7 @@ GeneratorInteract::draw(const DrawArgs &args)
 bool
 GeneratorInteract::penMotion(const PenArgs &args)
 {
-    GeneratorExtentEnum extent = (GeneratorExtentEnum)_extent->getValue();
+    GeneratorExtentEnum extent = extentOf(_extent);
 
     if (extent != eGeneratorExtentSize) {
         return false;
@@ -523,7 +561,7 @@ GeneratorInteract::penMotion(const PenArgs &args)
 bool
 GeneratorInteract::penDown(const PenArgs &args)
 {
-    GeneratorExtentEnum extent = (GeneratorExtentEnum)_extent->getValue();
+    GeneratorExtentEnum extent = extentOf(_extent);
 
     if (extent != eGeneratorExtentSize) {
         return false;
@@ -535,7 +573,7 @@ GeneratorInteract::penDown(const PenArgs &args)
 bool
 GeneratorInteract::penUp(const PenArgs &args)
 {
-    GeneratorExtentEnum extent = (GeneratorExtentEnum)_extent->getValue();
+    GeneratorExtentEnum extent = extentOf(_extent);
 
     if (extent != eGeneratorExtentSize) {
         // the extent changed during the drag (if any): abandon it

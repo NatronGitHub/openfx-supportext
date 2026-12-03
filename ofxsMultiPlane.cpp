@@ -815,7 +815,7 @@ MultiPlaneEffectPrivate::buildChannelMenus()
                 availableClipPlanes = &planesAvailable[clipToMap];
 
                 // Fetch planes presents from the clip and map them to ImagePlaneDesc
-                // Note that the clip cannot bethe output clip: the host may call recursively the getClipComponents() action during the call to getPlanesPresent()
+                // Note that the clip cannot be the output clip: the host may call recursively the getClipComponents() action during the call to getPlanesPresent()
                 // to find out the components present in output of this effect.
                 //
                 // Instead the plug-in should read planes from the pass-through clip (the same that is set in the implementation of getClipComponents)
@@ -1020,7 +1020,7 @@ MultiPlaneEffect::getClipComponents(const ClipComponentsArguments& args, ClipCom
     assert(gHostSupportsMultiPlaneV2 || gHostSupportsMultiPlaneV1);
 
 
-    // Record clips that have already had their planes set because multipla parameters can reference the same clip
+    // Record clips that have already had their planes set because multiple parameters can reference the same clip
     std::map<Clip*, std::set<std::string> > clipMap;
     bool passThroughClipSet = false;
     for (map<string, ChoiceParamClips>::iterator it = _imp->params.begin(); it != _imp->params.end(); ++it) {
@@ -1105,6 +1105,15 @@ static bool findBuiltInSelectedChannel(const std::string& selectedOptionID,
         // We did not find the corresponding clip.
         *retCode = MultiPlaneEffect::eGetPlaneNeededRetCodeFailed;
         return false;
+    }
+
+    // Every channel of a disconnected clip, built-in or not, is 0: its image doesn't exist, and the plug-in "should
+    // continue operation, but assume the image was black and transparent" (clipGetImage). Its components don't tell:
+    // "Optional input clips can always have their component types remapped" (ofxClipPreferences.rst), so a
+    // disconnected one may report RGB or RGBA (Natron), or None, and its Color.A must not read 1 (#326).
+    if ( !(*clip)->isConnected() ) {
+        *retCode = MultiPlaneEffect::eGetPlaneNeededRetCodeReturnedConstant0;
+        return true;
     }
 
 
@@ -1425,7 +1434,7 @@ MultiPlaneEffect::getPlaneNeeded(const std::string& paramName,
     }
 
     return eGetPlaneNeededRetCodeFailed;
-} // MultiPlaneEffect::getPlaneNeededForParam
+} // MultiPlaneEffect::getPlaneNeeded
 
 
 static void refreshHostFlags()

@@ -304,6 +304,21 @@ to_func_srgb(float v)
     }
 }
 
+/// The sRGB transfer function (IEC 61966-2-1), not clamped: continued below 0 by its linear segment and
+/// above 1 by its power curve (to_func_srgb and from_func_srgb give 0 below 0). The same formulas and
+/// breakpoints (0.0031308, 0.04045) as to_func_srgb and from_func_srgb, which they equal from 0 up.
+inline float
+encodeSRGB(float v)
+{
+    return (v < 0.0031308f) ? v * 12.92f : 1.055f * std::pow(v, 1.f / 2.4f) - 0.055f;
+}
+
+inline float
+decodeSRGB(float v)
+{
+    return (v < 0.04045f) ? v * (1.f / 12.92f) : std::pow( (v + 0.055f) * (1.f / 1.055f), 2.4f );
+}
+
 // Rec.709 and Rec.2020 share the same transfer function (and illuminant), except that
 // Rec.2020 is more precise.
 // https://www.itu.int/dms_pubrec/itu-r/rec/bt/R-REC-BT.2020-0-201208-S!!PDF-E.pdf
@@ -584,6 +599,61 @@ void yuv_to_rgb601( float y, float u, float v, float *r, float *g, float *b );
 
 void rgb_to_yuv709( float r, float g, float b, float *y, float *u, float *v );
 void yuv_to_rgb709( float y, float u, float v, float *r, float *g, float *b );
+
+/// The hue of (r, g, b), in [0, OFXS_HUE_CIRCLE), whose largest component is maxv, for delta =
+/// maxv - min(r, g, b) > 0: the formula of rgb_to_hsv, not limited to [0, 1] colours, and 0 where it is
+/// not finite (e.g. inf / inf with two infinite components).
+inline float
+hueOf(float r,
+      float g,
+      float b,
+      float maxv,
+      float delta)
+{
+    float h;
+    if (r == maxv) {
+        h = (g - b) / delta;          // between yellow & magenta
+    } else if (g == maxv) {
+        h = 2 + (b - r) / delta;      // between cyan & yellow
+    } else {
+        h = 4 + (r - g) / delta;      // between magenta & cyan
+    }
+    h *= OFXS_HUE_CIRCLE / 6;
+    if ( !std::isfinite(h) ) {
+        return 0.f;
+    }
+
+    return (h < 0) ? h + OFXS_HUE_CIRCLE : h;
+}
+
+/// R'G'B' to Y'PbPr with the exact BT.709 matrix (ITU-R BT.709-6, Kr = 0.2126, Kb = 0.0722: Pb = (B' - Y') /
+/// 1.8556, Pr = (R' - Y') / 1.5748), and its inverse. rgb_to_ypbpr709 uses the coefficients computed from the
+/// primaries instead (Kr = 0.2126390058, Kb = 0.07219231534).
+inline void
+rgbToYPbPr709Exact(float r,
+                   float g,
+                   float b,
+                   float *y,
+                   float *pb,
+                   float *pr)
+{
+    *y = 0.2126f * r + 0.7152f * g + 0.0722f * b;
+    *pb = (b - *y) * (1.f / 1.8556f);
+    *pr = (r - *y) * (1.f / 1.5748f);
+}
+
+inline void
+yPbPrToRGB709Exact(float y,
+                   float pb,
+                   float pr,
+                   float *r,
+                   float *g,
+                   float *b)
+{
+    *r = y + 1.5748f * pr;
+    *b = y + 1.8556f * pb;
+    *g = (y - 0.2126f * *r - 0.0722f * *b) * (1.f / 0.7152f);
+}
 
 // r,g,b values are from 0 to 1
 // Convert pixel values from linear RGB_709 or sRGB to XYZ color spaces.
