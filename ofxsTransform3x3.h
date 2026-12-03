@@ -290,5 +290,22 @@ enum Transform3x3FilteringEnum
 void Transform3x3DescribeInContextEnd(OFX::ImageEffectDescriptor &desc, OFX::ContextEnum context, OFX::PageParamDescriptor* page, bool masked, OFX::Transform3x3Plugin::Transform3x3ParamsTypeEnum paramsType,
                                       Transform3x3FilteringEnum filtering = eTransform3x3FilteringCubic,
                                       FilterDownscaleEnum downscaleDefault = eFilterDownscaleOff);
+
+// Transitional source compatibility, until openfx-misc bumps SupportExt (openfx-misc#493; remove it then):
+// openfx-misc master passes the Prefilter Downscaling checkbox's default as a bool. prefilterDefault true (the
+// checkbox on) is Exact, false is Off. A separate overload, without a default argument, so that a call that
+// passes a FilterDownscaleEnum, or nothing, takes the one above.
+inline void
+Transform3x3DescribeInContextEnd(OFX::ImageEffectDescriptor &desc,
+                                 OFX::ContextEnum context,
+                                 OFX::PageParamDescriptor* page,
+                                 bool masked,
+                                 OFX::Transform3x3Plugin::Transform3x3ParamsTypeEnum paramsType,
+                                 Transform3x3FilteringEnum filtering,
+                                 bool prefilterDefault)
+{
+    Transform3x3DescribeInContextEnd(desc, context, page, masked, paramsType, filtering,
+                                     prefilterDefault ? eFilterDownscaleExact : eFilterDownscaleOff);
+}
 } // namespace OFX
 #endif /* defined(openfx_supportext_ofxsTransform3x3_h) */

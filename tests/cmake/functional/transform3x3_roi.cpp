@@ -694,7 +694,7 @@ testDescribe()
     struct
     {
         const char* id;
-        int defaultArgs; // 0: none, 1: the default only, 2: both
+        int defaultArgs; // 0: none, 1: the default only, 2: both, 3: the transitional checkbox helper (def Exact: on)
         OFX::FilterDownscaleEnum def;
         OFX::FilterDownscaleSetEnum set;
         const char* last; // the label and enum of the third option
@@ -708,6 +708,8 @@ testDescribe()
         { "describe/axis-aligned Exact", 2, OFX::eFilterDownscaleExact, OFX::eFilterDownscaleSetAxisAligned, "Gaussian", "feline", OFX::eFilterDownscaleExact },
         { "describe/axis-aligned Gaussian", 2, OFX::eFilterDownscaleFeline, OFX::eFilterDownscaleSetAxisAligned, "Gaussian", "feline", OFX::eFilterDownscaleFeline },
         { "describe/axis-aligned Off", 2, OFX::eFilterDownscaleOff, OFX::eFilterDownscaleSetAxisAligned, "Gaussian", "feline", OFX::eFilterDownscaleOff },
+        { "describe/transitional checkbox on", 3, OFX::eFilterDownscaleExact, OFX::eFilterDownscaleSetAll, "Feline", "feline", OFX::eFilterDownscaleExact },
+        { "describe/transitional checkbox off", 3, OFX::eFilterDownscaleOff, OFX::eFilterDownscaleSetAll, "Feline", "feline", OFX::eFilterDownscaleOff },
     };
     for (const auto& c : cases) {
         SxMock::Effect mock(NULL);
@@ -716,6 +718,8 @@ testDescribe()
             OFX::ofxsFilterDescribeParamDownscale(desc, NULL);
         } else if (c.defaultArgs == 1) {
             OFX::ofxsFilterDescribeParamDownscale(desc, NULL, c.def);
+        } else if (c.defaultArgs == 3) {
+            OFX::ofxsFilterDescribeParamPrefilter(desc, NULL, c.def == OFX::eFilterDownscaleExact);
         } else {
             OFX::ofxsFilterDescribeParamDownscale(desc, NULL, c.def, c.set);
         }
@@ -748,7 +752,44 @@ testDescribe()
                         c.expectedDefault);
         }
     }
-    std::printf("describe: Downscale Filtering with Off, Exact and Feline, and with Off, Exact and Gaussian\n");
+    // the transitional overload of Transform3x3DescribeInContextEnd (openfx-misc master passes a bool): true is
+    // Exact, false Off; a FilterDownscaleEnum, or nothing, takes the enum overload
+    struct
+    {
+        const char* id;
+        int arg; // 0: false, 1: true, 2: eFilterDownscaleFeline, 3: none
+        int expectedDefault;
+    } const ends[] = {
+        { "describe/Transform3x3 true", 1, OFX::eFilterDownscaleExact },
+        { "describe/Transform3x3 false", 0, OFX::eFilterDownscaleOff },
+        { "describe/Transform3x3 Feline", 2, OFX::eFilterDownscaleFeline },
+        { "describe/Transform3x3 no default", 3, OFX::eFilterDownscaleOff },
+    };
+    for (const auto& e : ends) {
+        SxMock::Effect mock(NULL);
+        OFX::ImageEffectDescriptor desc( mock.handle() );
+        const auto params = OFX::Transform3x3Plugin::eTransform3x3ParamsTypeMotionBlur;
+        const auto filtering = OFX::eTransform3x3FilteringSincPrefilter;
+        if (e.arg == 0) {
+            OFX::Transform3x3DescribeInContextEnd(desc, OFX::eContextFilter, NULL, false, params, filtering, false);
+        } else if (e.arg == 1) {
+            OFX::Transform3x3DescribeInContextEnd(desc, OFX::eContextFilter, NULL, false, params, filtering, true);
+        } else if (e.arg == 2) {
+            OFX::Transform3x3DescribeInContextEnd(desc, OFX::eContextFilter, NULL, false, params, filtering, OFX::eFilterDownscaleFeline);
+        } else {
+            OFX::Transform3x3DescribeInContextEnd(desc, OFX::eContextFilter, NULL, false, params, filtering);
+        }
+        const auto it = mock.params.params.find(kParamFilterDownscale);
+        const bool ok = (it != mock.params.params.end()) && (it->second->props.i[kOfxParamPropDefault].size() == 1) &&
+                        (it->second->props.i[kOfxParamPropDefault][0] == e.expectedDefault);
+        ++gChecks;
+        if (!ok) {
+            ++gFailures;
+            std::printf("FAIL %s: Downscale Filtering's default is not %d\n", e.id, e.expectedDefault);
+        }
+    }
+    std::printf("describe: Downscale Filtering with Off, Exact and Feline, and with Off, Exact and Gaussian; the transitional "
+                "checkbox helpers\n");
 }
 
 } // namespace

@@ -343,6 +343,19 @@ ofxsFilterDescribeParamDownscale(OFX::ImageEffectDescriptor &desc,
     }
 }
 
+// Transitional source compatibility, until openfx-misc bumps SupportExt (openfx-misc#493; remove it then):
+// openfx-misc master's Reformat still calls the Prefilter Downscaling checkbox's helper. It now describes the
+// Downscale Filtering choice, with all its options: defaultValue true (the checkbox on) is Exact, false is
+// Off, the checkbox's off.
+inline
+void
+ofxsFilterDescribeParamPrefilter(OFX::ImageEffectDescriptor &desc,
+                                 OFX::PageParamDescriptor *page,
+                                 bool defaultValue = false)
+{
+    ofxsFilterDescribeParamDownscale(desc, page, defaultValue ? eFilterDownscaleExact : eFilterDownscaleOff);
+}
+
 /*
    Maple code to compute the filters.
 
