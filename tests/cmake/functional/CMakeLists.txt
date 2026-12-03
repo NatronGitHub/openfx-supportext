@@ -145,6 +145,8 @@ add_subdirectory(otherdir)
 #      bit, and 1 for a PAR that is not > 0. Header-only, as prefilter_roi;
 #    - lut_exact: ofxsLut.h's unclamped sRGB functions, hueOf and the exact BT.709 Y'PbPr matrix give the
 #      standards' values, and the clamped sRGB functions are unchanged;
+#    - multiview_views: hostHasViews() and clampView() (ofxsMultiView.h) on a fake host with the multiview plane
+#      suite, the Vegas stereoscopic suite or neither;
 #    - multiplane_clip_prefs: MultiPlaneEffect's getClipPreferences sets the Output clip from the output
 #      plane selector, in the general context only, and never remaps the selector's source clip (#246);
 #    - multiplane_disconnected: MultiPlaneEffect's getPlaneNeeded gives the constant 0 for every channel of a
@@ -225,6 +227,8 @@ target_include_directories(functional_coords_par PRIVATE "${SX_SUPPORTEXT_DIR}")
 target_link_libraries(functional_coords_par PRIVATE openfx::Support) # (for its include directories)
 sx_test_program(functional_lut_exact lut_exact.cpp)
 supportext_add_sources(functional_lut_exact COMPONENTS LUT)
+sx_test_program(functional_multiview_views multiview_views.cpp)
+supportext_add_sources(functional_multiview_views) # header-only: the include directories and openfx::Support
 sx_test_program(functional_multiplane_clip_prefs multiplane_clip_prefs.cpp)
 supportext_add_sources(functional_multiplane_clip_prefs COMPONENTS MULTIPLANE)
 sx_test_program(functional_multiplane_disconnected multiplane_disconnected.cpp)
