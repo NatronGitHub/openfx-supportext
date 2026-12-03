@@ -461,6 +461,21 @@ TransformInteractHelper::setTransformParams(const TransformParams& tp)
 // how far from a handle (in screen pixels) the pen hovers or picks it: the same for both (#147)
 static const double kHandleTolerance = 5.;
 
+// m * p (a point, z = 1), divided by its z unless that is 0: e.g. the pen position in the frame of the handles
+static Point3D
+transformPoint(const Matrix3x3& m,
+               const Point3D& p)
+{
+    Point3D q = m * p;
+
+    if (q.z != 0) {
+        q.x /= q.z;
+        q.y /= q.z;
+    }
+
+    return q;
+}
+
 static void
 getTargetCenter(const OfxPointD &center,
                 const OfxPointD &translate,
@@ -933,15 +948,7 @@ TransformInteractHelper::drawOverlay(OverlayDraw &d,
             Matrix3x3 transformscale;
             transformscale = ofxsMatInverseTransformCanonical(0., 0., scale.x, scale.y, tp.skewX, tp.skewY, (bool)tp.skewOrder, rot, targetCenter.x, targetCenter.y);
 
-            Point3D previousPos;
-            previousPos.x = _lastMousePos.x;
-            previousPos.y = _lastMousePos.y;
-            previousPos.z = 1.;
-            previousPos = transformscale * previousPos;
-            if (previousPos.z != 0) {
-                previousPos.x /= previousPos.z;
-                previousPos.y /= previousPos.z;
-            }
+            const Point3D previousPos = transformPoint( transformscale, Point3D(_lastMousePos.x, _lastMousePos.y, 1.) );
             if ( ( (_drawState == eSkewXBarHoverered) && (previousPos.y > targetCenter.y) ) ||
                  ( ( _drawState == eSkewYBarHoverered) && ( previousPos.x > targetCenter.x) ) ) {
                 flip = 180.;
@@ -1227,16 +1234,8 @@ compensateCenterMove(const Matrix3x3& Rinv,
                      double dyrot,
                      OfxPointD* translate)
 {
-    Point3D dRot;
+    const Point3D dRot = transformPoint( Rinv, Point3D(dxrot, dyrot, 1.) );
 
-    dRot.x = dxrot;
-    dRot.y = dyrot;
-    dRot.z = 1;
-    dRot = Rinv * dRot;
-    if (dRot.z != 0) {
-        dRot.x /= dRot.z;
-        dRot.y /= dRot.z;
-    }
     translate->x += dRot.x - dxrot;
     translate->y += dRot.y - dyrot;
 }
@@ -1318,13 +1317,8 @@ TransformInteractHelper::penMotion(const PenArgs &args)
     //double dx = args.penPosition.x - _lastMousePos.x;
     //double dy = args.penPosition.y - _lastMousePos.y;
     double rot = ofxsToRadians(tp.rotate);
-    Point3D penPos, prevPenPos, rotationPos, transformedPos, previousPos, currentPos;
-    penPos.x = args.penPosition.x;
-    penPos.y = args.penPosition.y;
-    penPos.z = 1.;
-    prevPenPos.x = _lastMousePos.x;
-    prevPenPos.y = _lastMousePos.y;
-    prevPenPos.z = 1.;
+    const Point3D penPos(args.penPosition.x, args.penPosition.y, 1.);
+    const Point3D prevPenPos(_lastMousePos.x, _lastMousePos.y, 1.);
 
     Matrix3x3 rotation, transform, transformscale;
     ////for the rotation bar/translation/center dragging we dont use the same transform, we don't want to undo the rotation transform
@@ -1339,29 +1333,10 @@ TransformInteractHelper::penMotion(const PenArgs &args)
         transformscale = ofxsMatInverseTransformCanonical(0., 0., scale.x, scale.y, tp.skewX, tp.skewY, (bool)tp.skewOrder, 0., targetCenter.x, targetCenter.y);
     }
 
-    rotationPos = rotation * penPos;
-    if (rotationPos.z != 0) {
-        rotationPos.x /= rotationPos.z;
-        rotationPos.y /= rotationPos.z;
-    }
-
-    transformedPos = transform * penPos;
-    if (transformedPos.z != 0) {
-        transformedPos.x /= transformedPos.z;
-        transformedPos.y /= transformedPos.z;
-    }
-
-    previousPos = transformscale * prevPenPos;
-    if (previousPos.z != 0) {
-        previousPos.x /= previousPos.z;
-        previousPos.y /= previousPos.z;
-    }
-
-    currentPos = transformscale * penPos;
-    if (currentPos.z != 0) {
-        currentPos.x /= currentPos.z;
-        currentPos.y /= currentPos.z;
-    }
+    const Point3D rotationPos = transformPoint(rotation, penPos);
+    const Point3D transformedPos = transformPoint(transform, penPos);
+    const Point3D previousPos = transformPoint(transformscale, prevPenPos);
+    const Point3D currentPos = transformPoint(transformscale, penPos);
 
     if (_mouseState == eReleased) {
         // we are not axis-aligned
@@ -1401,20 +1376,8 @@ TransformInteractHelper::penMotion(const PenArgs &args)
         // center, rotation and skew don't change during this drag). Not from the previous
         // motion: a pass through the center (Scale 0) recovers when the pen moves out (#311).
         const Matrix3x3 startTransformScale = ofxsMatInverseTransformCanonical(0., 0., _circleDragScale.x, _circleDragScale.y, tp.skewX, tp.skewY, (bool)tp.skewOrder, rot, targetCenter.x, targetCenter.y);
-        Point3D startPos, pos;
-        startPos.x = _circleDragPenPos.x;
-        startPos.y = _circleDragPenPos.y;
-        startPos.z = 1.;
-        startPos = startTransformScale * startPos;
-        if (startPos.z != 0) {
-            startPos.x /= startPos.z;
-            startPos.y /= startPos.z;
-        }
-        pos = startTransformScale * penPos;
-        if (pos.z != 0) {
-            pos.x /= pos.z;
-            pos.y /= pos.z;
-        }
+        const Point3D startPos = transformPoint( startTransformScale, Point3D(_circleDragPenPos.x, _circleDragPenPos.y, 1.) );
+        const Point3D pos = transformPoint(startTransformScale, penPos);
         const double startDistSq = (targetCenter.x - startPos.x) * (targetCenter.x - startPos.x) + (targetCenter.y - startPos.y) * (targetCenter.y - startPos.y);
         if (startDistSq != 0.) {
             const double distSq = (targetCenter.x - pos.x) * (targetCenter.x - pos.x) + (targetCenter.y - pos.y) * (targetCenter.y - pos.y);
@@ -1492,15 +1455,7 @@ TransformInteractHelper::penMotion(const PenArgs &args)
             // if there is a _translate param (i.e. this is Transform/DirBlur and not GodRays),
             // compensate the rotation, because the
             // interact is visualized on the transformed image
-            Point3D dRot;
-            dRot.x = dx;
-            dRot.y = dy;
-            dRot.z = 1.;
-            dRot = R * dRot;
-            if (dRot.z != 0) {
-                dRot.x /= dRot.z;
-                dRot.y /= dRot.z;
-            }
+            const Point3D dRot = transformPoint( R, Point3D(dx, dy, 1.) );
             dxrot = dRot.x;
             dyrot = dRot.y;
         }
@@ -1622,10 +1577,7 @@ TransformInteractHelper::penDown(const PenArgs &args)
     OfxRectD rightPoint = rectFromCenterPoint(right, pscale);
     OfxRectD topPoint = rectFromCenterPoint(top, pscale);
     OfxRectD bottomPoint = rectFromCenterPoint(bottom, pscale);
-    Point3D transformedPos, rotationPos;
-    transformedPos.x = args.penPosition.x;
-    transformedPos.y = args.penPosition.y;
-    transformedPos.z = 1.;
+    const Point3D penPos(args.penPosition.x, args.penPosition.y, 1.);
 
     double rot = ofxsToRadians(tp.rotate);
 
@@ -1634,16 +1586,8 @@ TransformInteractHelper::penDown(const PenArgs &args)
     rotation = ofxsMatInverseTransformCanonical(0., 0., 1., 1., 0., 0., false, rot, targetCenter.x, targetCenter.y);
     transform = ofxsMatInverseTransformCanonical(0., 0., 1., 1., tp.skewX, tp.skewY, (bool)tp.skewOrder, rot, targetCenter.x, targetCenter.y);
 
-    rotationPos = rotation * transformedPos;
-    if (rotationPos.z != 0) {
-        rotationPos.x /= rotationPos.z;
-        rotationPos.y /= rotationPos.z;
-    }
-    transformedPos = transform * transformedPos;
-    if (transformedPos.z != 0) {
-        transformedPos.x /= transformedPos.z;
-        transformedPos.y /= transformedPos.z;
-    }
+    const Point3D rotationPos = transformPoint(rotation, penPos);
+    const Point3D transformedPos = transformPoint(transform, penPos);
 
     _orientation = eOrientationAllDirections;
 

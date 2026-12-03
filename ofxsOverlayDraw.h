@@ -67,6 +67,10 @@
  *   (!DrawArgs::calledViaOverlayInteractV2()) draws with OpenGL only, never the
  *   DrawSuite, and draws nothing if no OpenGL context is current (that entry exists on
  *   DrawSuite hosts, which may have no OpenGL).
+ * - Every OpenGL draw (V1 overlays too) draws nothing, without any OpenGL call, if no
+ *   OpenGL context is current (DrawArgs::isOpenGLContextCurrent()): the spec requires the
+ *   host to make one current, but legacy OpenGL calls without one crash on macOS, and are
+ *   undefined elsewhere (#325).
  * - Shadows: the OpenGL overlays draw a one-pixel shadow; with the DrawSuite they don't
  *   (usesDrawSuite()): shadows are the host's job there.
  * Whether the overlay is registered as V2 is the result of
@@ -505,12 +509,14 @@ public:
         // gets drawContext == NULL). The per-call flag decides, not the registration.
         if ( (mode == eOverlayDrawSuite) && !args.calledViaOverlayInteractV2() ) {
             mode = eOverlayDrawSuiteFallback;
-            // that entry only exists on hosts with the DrawSuite, which may have no OpenGL: the
-            // OpenGL calls need a current context (openfx: "test this first"), else draw
-            // nothing (never the DrawSuite in a V1 draw)
-            if ( !args.isOpenGLContextCurrent() ) {
-                _canDraw = false;
-            }
+        }
+        // an OpenGL draw (a V1 overlay, or a V2 one through that entry, which only exists on
+        // hosts with the DrawSuite, which may have no OpenGL) needs a current OpenGL context
+        // (openfx: "test this first"). The spec makes that the host's job, but OpenGL calls
+        // without one crash on macOS and are undefined elsewhere (#325): draw nothing then (never
+        // the DrawSuite in a V1 draw).
+        if ( (mode != eOverlayDrawSuite) && !args.isOpenGLContextCurrent() ) {
+            _canDraw = false;
         }
 #if OFXS_OVERLAYDRAW_DS
         if (mode == eOverlayDrawSuite) {
@@ -528,9 +534,9 @@ public:
         }
     }
 
-    /// false if the overlay must not draw at all (called as V2 but no draw context, or
-    /// through openfx's V1 entry without a current OpenGL context): draw() should then
-    /// return false.
+    /// false if the overlay must not draw at all (called as V2 but no draw context, or an
+    /// OpenGL draw without a current OpenGL context): draw() should then return false,
+    /// without any OpenGL call.
     bool canDraw() const { return _canDraw; }
 
     /// Call with the overlay's screen pixel ratio, i.e. the factor of its OpenGL

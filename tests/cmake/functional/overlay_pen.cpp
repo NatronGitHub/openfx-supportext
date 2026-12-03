@@ -22,7 +22,12 @@
 //   A write that the host refuses during a drag (setValue throws) doesn't make the next motion
 //   count the refused one again (#310). The circle drag sets Scale from the drag's start, so
 //   that a pass through the center, where Scale is 0, recovers when the pen moves out (#311).
+//   On a rotated, scaled and skewed transform, the Scale handles are picked where they are
+//   drawn, and drag along their own axes (#319).
 // The tracker doesn't round (its params are written unrounded), so it has no sub-pixel cases.
+// And a V1 draw action without a current OpenGL context (the host's error: the spec requires one)
+// returns kOfxStatReplyDefault and draws nothing, without any OpenGL call: legacy OpenGL calls
+// without a context crash (macOS) (#325).
 // So that a case that expects no write can't pass because the pen missed the handle or an action
 // failed, every case checks that its first penDown is trapped, and every action must return
 // kOfxStatOK or kOfxStatReplyDefault.
@@ -235,6 +240,23 @@ public:
         return st;
     }
 
+    // a draw action, through the V1 entry: this program has no OpenGL context
+    OfxStatus draw()
+    {
+        if (!_created) {
+            check(false, _id, "draw: no interact");
+
+            return kOfxStatFailed;
+        }
+        SxMock::Props in;
+        in.d[kOfxPropTime] = { 0. };
+        in.d[kOfxImageEffectPropRenderScale] = { 1., 1. };
+        in.d[kOfxInteractPropPixelScale] = { 1., 1. };
+        in.d[kOfxInteractPropBackgroundColour] = { 0., 0., 0. };
+
+        return _entry(kOfxInteractActionDraw, _interact.handle(), in.handle(), NULL);
+    }
+
     int writes() const { return (int)_host.writes.size(); }
 
     int writes(const std::string& param) const
@@ -302,6 +324,11 @@ testSubject(const Subject& s)
     const double hx = s.handle.x;
     const double hy = s.handle.y;
 
+    {
+        const std::string id = std::string(s.id) + "/draw_without_opengl_context";
+        Session t(id, s.entry, s.addParams, false, 0.);
+        check(t.draw() == kOfxStatReplyDefault, id, "the V1 draw returns ReplyDefault (draws nothing)");
+    }
     for (int i = 0; i < (s.hasInteractive ? 2 : 1); ++i) {
         const bool interactive = (i == 1);
         {
@@ -532,6 +559,55 @@ testTransformCircleDrag(OfxPluginEntryPoint* entry)
         }
     }
 }
+// TransformInteract on a transform far from the identity, so that the pen's mapping to the frame of the
+// handles (transformPoint, #319) matters: Rotate 30, Scale (2, 0.5), Skew X 0.2, about the center (100, 100).
+// A handle at the local offset (dx, dy) from the center is drawn at center + R(30) * (dx + 0.2 dy, dy): the
+// right Scale handle at (60, 0), the top one at (0, 15). The pen is pressed a pixel beyond each, then dragged
+// along the same local axis to 1.5 times its distance from the center, so Scale X (right) or Scale Y (top)
+// becomes 1.5 times its value, and the other one doesn't change.
+void
+testTransformRotatedScaledSkewed(OfxPluginEntryPoint* entry)
+{
+    struct Params
+    {
+        static void add(SxMock::Effect& e, bool interactive, double)
+        {
+            transformParams(e, interactive, 0.);
+            e.params.params[kParamTransformRotate]->value[0] = 30.;
+            e.params.params[kParamTransformScale]->value[0] = 2.;
+            e.params.params[kParamTransformScale]->value[1] = 0.5;
+            e.params.params[kParamTransformSkewX]->value[0] = 0.2;
+        }
+    };
+    const double a = std::acos(-1.) / 6.; // 30 degrees
+    // the canonical position of the local offset (dx, dy)
+    auto onScreen = [a](double dx, double dy) {
+        const double x = dx + 0.2 * dy;
+
+        return OfxPointD{ 100. + x * std::cos(a) - dy * std::sin(a), 100. + x * std::sin(a) + dy * std::cos(a) };
+    };
+    {
+        const std::string id = "transform/rotated_scaled_skewed/right_handle";
+        Session t(id, entry, Params::add, false, 0.);
+        const OfxPointD p0 = onScreen(61., 0.), p1 = onScreen(91.5, 0.);
+        check(t.down(p0.x, p0.y) == kOfxStatOK, id, "penDown on the rotated right handle is trapped");
+        t.motion(p1.x, p1.y);
+        t.up(p1.x, p1.y);
+        check(std::fabs(t.value(kParamTransformScale, 0) - 3.) < 1e-9 && t.value(kParamTransformScale, 1) == 0.5, id,
+              "Scale X is 1.5 times 2, Scale Y unchanged");
+    }
+    {
+        const std::string id = "transform/rotated_scaled_skewed/top_handle";
+        Session t(id, entry, Params::add, false, 0.);
+        const OfxPointD p0 = onScreen(0., 16.), p1 = onScreen(0., 24.);
+        check(t.down(p0.x, p0.y) == kOfxStatOK, id, "penDown on the rotated and skewed top handle is trapped");
+        t.motion(p1.x, p1.y);
+        t.up(p1.x, p1.y);
+        check(std::fabs(t.value(kParamTransformScale, 1) - 0.75) < 1e-9 && t.value(kParamTransformScale, 0) == 2., id,
+              "Scale Y is 1.5 times 0.5, Scale X unchanged");
+    }
+}
+
 } // namespace
 
 int
@@ -563,6 +639,7 @@ main()
     testTransformPressureOnlyOffGrid( OFX::TransformOverlayDescriptor().getMainEntry() );
     testTransformRefusedWrite( OFX::TransformOverlayDescriptor().getMainEntry() );
     testTransformCircleDrag( OFX::TransformOverlayDescriptor().getMainEntry() );
+    testTransformRotatedScaledSkewed( OFX::TransformOverlayDescriptor().getMainEntry() );
 
     std::printf("overlay pen: %d checks, %d failed\n", gChecks, gFailures);
 

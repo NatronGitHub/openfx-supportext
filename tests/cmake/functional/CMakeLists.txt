@@ -103,7 +103,8 @@ add_subdirectory(otherdir)
 # 7. Test programs run by ctest, on the fake host of common/MockHost.h (each source file says
 #    what it checks and why):
 #    - overlay_pen: the param writes of the overlays' pen logic (click, pressure-only and
-#      sub-pixel motions, drags, a tablet's second penDown, the rotation bar) (#274);
+#      sub-pixel motions, drags, a tablet's second penDown, the rotation bar) (#274), and a V1 draw
+#      without an OpenGL context, which draws nothing (#325);
 #    - prefilter_roi: the Prefilter Downscaling RoI bound and the clamp of the taps the host
 #      didn't fetch (#281), the two-pass render of the scale-only and 90-degree transforms (bit
 #      for bit the per-pixel one), the RoI reach of Fast Prefiltering (#280), and the exact
