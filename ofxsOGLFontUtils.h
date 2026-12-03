@@ -48,7 +48,14 @@
 #define openfx_supportext_ofxsOGLFontUtils_h
 
 #if defined(_WIN32) || defined(__WIN32__) || defined(WIN32)
-#include <windows.h>
+// before <windows.h>, as ofxsOverlayDraw.h: no min and max macros, and fewer Windows headers
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h> // for WINGDIAPI and APIENTRY, used by GL/gl.h
 #endif
 #ifdef __APPLE__
 #ifndef GL_SILENCE_DEPRECATION
@@ -56,14 +63,6 @@
 #endif
 #include <OpenGL/gl.h>
 #else
-#ifdef _WIN32
-#define WIN32_LEAN_AND_MEAN
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#include <windows.h>
-#endif
-
 #include <GL/gl.h>
 #endif
 

@@ -74,15 +74,36 @@ jobs:
     timeout-minutes: 45
     steps:
       - name: Checkout openfx-supportext
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
       - name: Checkout openfx
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           repository: NatronGitHub/openfx
           ref: master
           path: openfx
       - name: MSVC developer environment
-        uses: ilammy/msvc-dev-cmd@v1
+        shell: pwsh
+        # x64 (host and target), as ilammy/msvc-dev-cmd did, without its Node.js 20 action (#322):
+        # Visual Studio's own Launch-VsDevShell.ps1 (found with vswhere), then the variables it set or
+        # changed (Path, INCLUDE, LIB, VCToolsInstallDir...) are passed to the next steps (GITHUB_ENV; a value
+        # with a line break in GITHUB_ENV's multiline form, name<<delimiter, so that it can't corrupt the file)
+        run: |
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $vs = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          if (-not $vs) { echo "::error::no Visual Studio with the x64 C++ tools"; exit 1 }
+          $before = @{}
+          Get-ChildItem env: | ForEach-Object { $before[$_.Name] = $_.Value }
+          & "$vs\Common7\Tools\Launch-VsDevShell.ps1" -Arch amd64 -HostArch amd64 -SkipAutomaticLocation
+          if (-not (Get-Command cl -ErrorAction SilentlyContinue)) { echo "::error::cl is not on the Path"; exit 1 }
+          Get-ChildItem env: | Where-Object { $before[$_.Name] -cne $_.Value } |
+            ForEach-Object {
+              if ($_.Value -match "[`r`n]") {
+                $eof = "SX_EOF_" + [guid]::NewGuid().ToString("N")
+                "$($_.Name)<<$eof`n$($_.Value)`n$eof"
+              } else {
+                "$($_.Name)=$($_.Value)"
+              }
+            } | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
       - name: Compile
         shell: pwsh
         # the top-level CMakeLists.txt compile check (Ninja, cl from the developer
@@ -98,13 +119,15 @@ jobs:
         shell: pwsh
         # tests/cmake, as build-one.yml's step of the same name (each test builds its program
         # or module, then the programs run), with cl and CMake's default MSVC flags (WIN32,
-        # /EHsc), as the plug-in builds and the regression tests' own configures. Without the
-        # unload tests (openfx has no plugin-unload-test on Windows) and the _contract builds
-        # (not defined with MSVC). regression_oldpolicy is disabled if the runner's CMake is 4
-        # (no CMake 3 is installed here; the Linux job runs it).
+        # /EHsc), as the plug-in builds and the regression tests' own configures, and as Release
+        # (/O2, NDEBUG), so that the tests check the optimised code of the released plug-ins
+        # (#322; without a build type, MSVC builds Debug: /Od /RTC1). Without the unload tests
+        # (openfx has no plugin-unload-test on Windows) and the _contract builds (not defined
+        # with MSVC). regression_oldpolicy is disabled if the runner's CMake is 4 (no CMake 3
+        # is installed here; the Linux job runs it).
         run: |
           cmake -S tests/cmake -B "$env:RUNNER_TEMP/supportext-cmake-tests" -G Ninja -DOPENFX_DIR="$PWD/openfx" `
-            -DCMAKE_CXX_COMPILER=cl
+            -DCMAKE_CXX_COMPILER=cl -DCMAKE_BUILD_TYPE=Release
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $env:CMAKE_BUILD_PARALLEL_LEVEL = "$env:NUMBER_OF_PROCESSORS"
           ctest --test-dir "$env:RUNNER_TEMP/supportext-cmake-tests" -R functional_ --output-on-failure --no-tests=error

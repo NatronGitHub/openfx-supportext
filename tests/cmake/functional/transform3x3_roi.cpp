@@ -73,6 +73,9 @@ public:
 
     OFX::Matrix3x3 inverse;
 
+    // setExactRoDMargins(true), for the RoD check of an unknown filter
+    void exactRoDMargins() { setExactRoDMargins(true); }
+
 private:
     bool getInverseTransformCanonical(double /*time*/,
                                       int /*view*/,
@@ -551,9 +554,22 @@ clearPersistentMessage(void*)
     return kOfxStatOK;
 }
 
+// the source RoD of the RoD check of an unknown filter
+OfxStatus
+clipGetRegionOfDefinition(OfxImageClipHandle,
+                          OfxTime,
+                          OfxRectD* bounds)
+{
+    *bounds = { 0., 0., 4., 4. };
+
+    return kOfxStatOK;
+}
+
 // An unknown filter (#306): with a Filter value outside FilterEnum (below it, just above it, far above it),
 // Transform3x3Plugin::render throws OFX::Exception::Suite (kOfxStatFailed) with a persistent error
-// message, and the RoI action still sets a source RoI (that of Cubic).
+// message, and the RoI action still sets a source RoI and the RoD action a RoD (those of Cubic). Each casts
+// the value to FilterEnum only after ofxsFilterIsValid: functional_transform3x3_roi_sanitize (-fsanitize=enum)
+// stops at the load of a FilterEnum outside its values if one of them doesn't (#319).
 void
 testRenderUnknownFilter()
 {
@@ -562,6 +578,10 @@ testRenderUnknownFilter()
     ms.clearPersistentMessage = clearPersistentMessage;
     OfxMessageSuiteV2* const saved = OFX::Private::gMessageSuiteV2;
     OFX::Private::gMessageSuiteV2 = &ms;
+    static OfxImageEffectSuiteV1 es = *OFX::Private::gEffectSuite;
+    es.clipGetRegionOfDefinition = clipGetRegionOfDefinition;
+    OfxImageEffectSuiteV1* const savedEffectSuite = OFX::Private::gEffectSuite;
+    OFX::Private::gEffectSuite = &es;
     for (int value : { -1, (int)OFX::eFilterSinc4 + 1, 1000 }) {
         gPersistentMessage.clear();
         Instance in(false);
@@ -604,8 +624,25 @@ testRenderUnknownFilter()
             ++gFailures;
             std::printf("FAIL render unknown filter %d: no source RoI\n", value);
         }
+        // with Black Outside (on) and exact RoD margins, the RoD is widened by the filter's support
+        in.plugin->exactRoDMargins();
+        OFX::RegionOfDefinitionArguments dargs;
+        dargs.time = 0.;
+        dargs.renderScale.x = dargs.renderScale.y = 1.;
+#ifdef OFX_EXTENSIONS_NUKE
+        dargs.view = 0;
+#endif
+        dargs.isThumbnailRender = false;
+        OfxRectD rod = { 0., 0., 0., 0. };
+        const bool hasRoD = in.plugin->getRegionOfDefinition(dargs, rod);
+        ++gChecks;
+        if ( !hasRoD || !(rod.x1 < rod.x2) || !(rod.y1 < rod.y2) ) {
+            ++gFailures;
+            std::printf("FAIL render unknown filter %d: no RoD\n", value);
+        }
     }
     OFX::Private::gMessageSuiteV2 = saved;
+    OFX::Private::gEffectSuite = savedEffectSuite;
 }
 } // namespace
 

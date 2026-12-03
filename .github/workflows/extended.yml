@@ -56,9 +56,9 @@ jobs:
         shell: bash -eo pipefail {0}
     steps:
       - name: Checkout openfx-supportext
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
       - name: Checkout openfx master
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           repository: NatronGitHub/openfx
           ref: master

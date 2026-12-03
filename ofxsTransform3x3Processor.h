@@ -411,6 +411,9 @@ struct Transform3x3TwoPassRows
     // out[k * nComponents + c], k < n: the interpolation along x at a[k] of the source row (its pixels from x1, or
     // NULL outside the bounds; 0 outside [x1, x2))
     void (*across)(const PIX* row, int x1, int x2, const Transform3x3Axis* a, int n, bool clamp, double* out);
+    // out[r * nComponents + c], r < rows: across at a of the source rows row, row + rowBytes, ... (inside the
+    // bounds): one call per output row in the swapped path, instead of one per source row (#323)
+    void (*acrossRows)(const PIX* row, std::ptrdiff_t rowBytes, int rows, int x1, int x2, const Transform3x3Axis& a, bool clamp, double* out);
     // pixels[x * nComponents + c], x < n: the interpolation along y at a of the rows h[0] ... h[taps - 1]
     void (*down)(const double* const* h, const Transform3x3Axis& a, int n, bool clamp, float* pixels);
     // pixels[x * nComponents + c], x < n: the interpolation along y at a[x] of the rows v of the source rows
@@ -452,6 +455,20 @@ struct Transform3x3TwoPassSteps
                 }
                 out[(size_t)k * nComponents + c] = Of::interpolate(a[k], v, clamp);
             }
+        }
+    }
+
+    static void acrossRows(const PIX* row,
+                           std::ptrdiff_t rowBytes,
+                           int rows,
+                           int x1,
+                           int x2,
+                           const Transform3x3Axis& a,
+                           bool clamp,
+                           double* out)
+    {
+        for (int r = 0; r < rows; ++r) {
+            across( (const PIX*)( (const char*)row + r * rowBytes ), x1, x2, &a, 1, clamp, &out[(size_t)r * nComponents] );
         }
     }
 
@@ -500,12 +517,12 @@ Transform3x3TwoPassRows<PIX, nComponents>
 transform3x3TwoPassRowsOf()
 {
     if constexpr ( (filter == eFilterImpulse) || (filter == eFilterBox) ) {
-        return Transform3x3TwoPassRows<PIX, nComponents>{ 0, false, NULL, NULL, NULL, NULL };
+        return Transform3x3TwoPassRows<PIX, nComponents>{ 0, false, NULL, NULL, NULL, NULL, NULL };
     } else {
         typedef Transform3x3TwoPassSteps<PIX, nComponents, filter> S;
 
         return Transform3x3TwoPassRows<PIX, nComponents>{ Transform3x3AxisOf<filter>::n, ofxsFilterUsesClamp(filter),
-                                                          &S::axes, &S::across, &S::down, &S::gather };
+                                                          &S::axes, &S::across, &S::acrossRows, &S::down, &S::gather };
     }
 }
 
@@ -596,8 +613,8 @@ transform3x3RenderTwoPass(const Transform3x3Sampling& s,
             // the interpolation along x of every source row at fx, and of a row outside the bounds (zeros)
             double outside[nComponents];
             k.across(NULL, b.x1, b.x2, &ax, 1, clamp, outside);
-            for (int j = jlo; j <= jhi; ++j) {
-                k.across(srcRow(j), b.x1, b.x2, &ax, 1, clamp, &rows[(size_t)(j - jlo) * nComponents]);
+            if (jhi >= jlo) {
+                k.acrossRows(srcRow(jlo), s.srcImg->getRowBytes(), jhi - jlo + 1, b.x1, b.x2, ax, clamp, rows.data());
             }
             k.gather(rows.data(), jlo, jhi, outside[0], cols.data(), W, clamp, pixels.data());
             out.row(y, window.x1, window.x2, pixels.data());
