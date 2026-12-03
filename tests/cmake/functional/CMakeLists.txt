@@ -119,7 +119,8 @@ add_subdirectory(otherdir)
 #    what it checks and why):
 #    - overlay_pen: the param writes of the overlays' pen logic (click, pressure-only and
 #      sub-pixel motions, drags, a tablet's second penDown, the rotation bar) (#274), and a V1 draw
-#      without an OpenGL context, which draws nothing (#325);
+#      without an OpenGL context, which draws nothing (#325), and the Ramp overlay with an unknown Type (#327); also
+#      built as functional_overlay_pen_sanitize;
 #    - prefilter_roi: the Prefilter Downscaling RoI bound and the clamp of the taps the host
 #      didn't fetch (#281), the two-pass render of the scale-only and 90-degree transforms (bit
 #      for bit the per-pixel one, with the filter's taps and with Feline's), Feline's RoI reach, and the exact
@@ -133,6 +134,8 @@ add_subdirectory(otherdir)
 #    - transform3x3_roi: the Downscale Filtering choice (#312), and the source RoI of Transform3x3Plugin's
 #      RoI action with it (render scale, PAR, fields, Feline's reach, the canTransform rule) (#288, #292); also
 #      built as functional_transform3x3_roi_sanitize, see below;
+#    - generator_choices: GeneratorPlugin's RoD and clip preferences with Extent and Output Components values
+#      that are not options (#327); also built as functional_generator_choices_sanitize;
 #    - matrix_rotation: ofxsMatrix2D.h's rotations are exact at the multiples of 90 degrees, and bit
 #      for bit unchanged at every other angle, as a released plug-in renders them (#296). Also built
 #      as functional_matrix_rotation_contract, with the same options as prefilter_roi_contract,
@@ -203,19 +206,30 @@ target_include_directories(functional_prefilter_feline PRIVATE "${SX_SUPPORTEXT_
 target_link_libraries(functional_prefilter_feline PRIVATE openfx::Support)
 sx_test_program(functional_transform3x3_roi transform3x3_roi.cpp)
 supportext_add_sources(functional_transform3x3_roi COMPONENTS TRANSFORM3X3)
-# functional_transform3x3_roi_sanitize: the same program, built with -fsanitize=enum, which makes the
-# load of a FilterEnum outside its values ("invalid enum load") stop the program: its render, RoI and RoD
-# checks of an unknown Filter value (#306) then fail if Transform3x3 casts the value to FilterEnum before
-# ofxsFilterIsValid, which no other check sees (the render still fails) (#319), and its render and RoI checks
-# of an unknown Downscale Filtering value if it casts that to FilterDownscaleEnum before
-# ofxsFilterDownscaleIsValid (#312). With Clang and GCC (both
-# have -fsanitize=enum), so that the Linux job gates it; not on Windows (MSVC and clang-cl have no such
-# option, and MinGW GCC no UBSan runtime).
+# The *_sanitize programs: the same programs, built with -fsanitize=enum, which makes the load of an enum
+# outside its values ("invalid enum load") stop the program. Their checks of Choice values that are not options
+# then fail if SupportExt casts a value to its enum before checking it (ofxsChoiceToEnum), which no other check
+# sees (#319, #327):
+# - functional_transform3x3_roi_sanitize: the render, RoI and RoD with an unknown Filter (#306), Downscale
+#   Filtering (#312) or Shutter Offset;
+# - functional_overlay_pen_sanitize: the Ramp overlay with an unknown Type;
+# - functional_generator_choices_sanitize: the generator's RoD with an unknown Extent.
+# With Clang and GCC (both have -fsanitize=enum), so that the Linux job gates them; not on Windows (MSVC and
+# clang-cl have no such option, and MinGW GCC no UBSan runtime).
+sx_test_program(functional_generator_choices generator_choices.cpp)
+supportext_add_sources(functional_generator_choices COMPONENTS GENERATOR)
 if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU" AND NOT WIN32)
   sx_test_program(functional_transform3x3_roi_sanitize transform3x3_roi.cpp)
   supportext_add_sources(functional_transform3x3_roi_sanitize COMPONENTS TRANSFORM3X3)
-  target_compile_options(functional_transform3x3_roi_sanitize PRIVATE -fsanitize=enum -fno-sanitize-recover=enum)
-  target_link_options(functional_transform3x3_roi_sanitize PRIVATE -fsanitize=enum)
+  sx_test_program(functional_overlay_pen_sanitize overlay_pen.cpp)
+  supportext_add_sources(functional_overlay_pen_sanitize COMPONENTS POSITION_INTERACT TRANSFORM_INTERACT
+                         RECTANGLE_INTERACT RAMP TRACKING)
+  sx_test_program(functional_generator_choices_sanitize generator_choices.cpp)
+  supportext_add_sources(functional_generator_choices_sanitize COMPONENTS GENERATOR)
+  foreach(_t functional_transform3x3_roi_sanitize functional_overlay_pen_sanitize functional_generator_choices_sanitize)
+    target_compile_options(${_t} PRIVATE -fsanitize=enum -fno-sanitize-recover=enum)
+    target_link_options(${_t} PRIVATE -fsanitize=enum)
+  endforeach()
 endif()
 sx_test_program(functional_matrix_rotation matrix_rotation.cpp)
 target_include_directories(functional_matrix_rotation PRIVATE "${SX_SUPPORTEXT_DIR}")

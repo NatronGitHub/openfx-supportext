@@ -28,7 +28,9 @@
 // source region, and tiles or cropped renders then read source pixels the host didn't render.
 //
 // The render check (#306): a Filter value outside FilterEnum (a corrupt project, a buggy host) makes
-// Transform3x3Plugin::render fail with a persistent error message, instead of leaving the output unwritten.
+// Transform3x3Plugin::render fail with a persistent error message, instead of leaving the output unwritten. So do
+// a Downscale Filtering value outside its options (#312) and, with motion blur, a Shutter Offset value outside its
+// options (#327); a Shutter Offset that isn't used doesn't.
 //
 // Prints one line per failed check, and exits with 0 if all passed.
 #include <algorithm>
@@ -58,8 +60,9 @@ class TestTransform
 {
 public:
     TestTransform(OfxImageEffectHandle handle,
-                  bool masked)
-        : OFX::Transform3x3Plugin(handle, masked, eTransform3x3ParamsTypeNone)
+                  bool masked,
+                  Transform3x3ParamsTypeEnum paramsType = eTransform3x3ParamsTypeNone)
+        : OFX::Transform3x3Plugin(handle, masked, paramsType)
     {
     }
 
@@ -107,7 +110,11 @@ struct Instance
     SxMock::Effect mock;
     std::unique_ptr<TestTransform> plugin;
 
-    explicit Instance(bool masked)
+    // motionBlur: the plug-in has the motion blur params (a shutter of 0.5 and Motion Blur 1, at the Shutter Offset
+    // shutterOffset)
+    explicit Instance(bool masked,
+                      bool motionBlur = false,
+                      int shutterOffset = 0)
         : mock(NULL)
     {
         mock.addClip(kOfxImageEffectOutputClipName);
@@ -127,7 +134,16 @@ struct Instance
         mock.addParam(kParamFilterClamp, kOfxParamTypeBoolean, V{0.});
         // Black Outside on: the RoI is not moved to the source RoD's edge (which the fake host doesn't have)
         mock.addParam(kParamFilterBlackOutside, kOfxParamTypeBoolean, V{1.});
-        plugin.reset( new TestTransform(mock.handle(), masked) );
+        if (motionBlur) {
+            mock.params.params[kParamTransform3x3MotionBlur]->value[0] = 1.;
+            mock.addParam(kParamTransform3x3DirectionalBlur, kOfxParamTypeBoolean, V{0.});
+            mock.addParam(kParamShutter, kOfxParamTypeDouble, V{0.5});
+            mock.addParam(kParamShutterOffset, kOfxParamTypeChoice, V{(double)shutterOffset});
+            mock.addParam(kParamShutterCustomOffset, kOfxParamTypeDouble, V{0.});
+        }
+        plugin.reset( new TestTransform(mock.handle(), masked,
+                                        motionBlur ? OFX::Transform3x3Plugin::eTransform3x3ParamsTypeMotionBlur
+                                        : OFX::Transform3x3Plugin::eTransform3x3ParamsTypeNone) );
     }
 
     void setBool(const char* name,
@@ -481,13 +497,85 @@ clipGetRegionOfDefinition(OfxImageClipHandle,
     return kOfxStatOK;
 }
 
+// The source RoI (*roi) and the RoD (*rod) of an instance at the identity, with Black Outside (on) and exact RoD
+// margins (the RoD is widened by the filter's support): 1 if the RoI is set, plus 2 if the RoD is
+int
+regionsOf(Instance& in,
+          OfxRectD* roi,
+          OfxRectD* rod)
+{
+    in.plugin->inverse = rotation(1., 0.);
+    OFX::RegionsOfInterestArguments rargs;
+    rargs.time = 0.;
+    rargs.renderScale.x = rargs.renderScale.y = 1.;
+    rargs.regionOfInterest = { 0., 0., 4., 4. };
+#ifdef OFX_EXTENSIONS_NUKE
+    rargs.view = 0;
+#endif
+    rargs.isThumbnailRender = false;
+    RoISetter setter;
+    in.plugin->getRegionsOfInterest(rargs, setter);
+    *roi = setter.roi;
+    in.plugin->exactRoDMargins();
+    OFX::RegionOfDefinitionArguments dargs;
+    dargs.time = 0.;
+    dargs.renderScale.x = dargs.renderScale.y = 1.;
+#ifdef OFX_EXTENSIONS_NUKE
+    dargs.view = 0;
+#endif
+    dargs.isThumbnailRender = false;
+    *rod = { 0., 0., 0., 0. };
+    const bool hasRoD = in.plugin->getRegionOfDefinition(dargs, *rod);
+
+    return (setter.set ? 1 : 0) + (hasRoD ? 2 : 0);
+}
+
+bool
+sameRect(const OfxRectD& a,
+         const OfxRectD& b)
+{
+    return (a.x1 == b.x1) && (a.y1 == b.y1) && (a.x2 == b.x2) && (a.y2 == b.y2);
+}
+
+// a float RGBA image of the fake host, its bounds and RoD b, with the values v(x, y) in all components
+struct RenderImage
+{
+    std::vector<float> data;
+    SxMock::Props props;
+
+    template <class F>
+    RenderImage(const OfxRectI& b,
+                F v)
+        : data( (size_t)(b.x2 - b.x1) * (b.y2 - b.y1) * 4 )
+    {
+        for (int y = b.y1; y < b.y2; ++y) {
+            for (int x = b.x1; x < b.x2; ++x) {
+                std::fill_n( &data[( (size_t)(y - b.y1) * (b.x2 - b.x1) + (x - b.x1) ) * 4], 4, v(x, y) );
+            }
+        }
+        props.p[kOfxImagePropData] = { (void*)&data[0] };
+        props.i[kOfxImagePropRowBytes] = { (int)( (b.x2 - b.x1) * 4 * sizeof(float) ) };
+        props.d[kOfxImagePropPixelAspectRatio] = { 1. };
+        props.s[kOfxImageEffectPropComponents] = { kOfxImageComponentRGBA };
+        props.s[kOfxImageEffectPropPixelDepth] = { kOfxBitDepthFloat };
+        props.s[kOfxImageEffectPropPreMultiplication] = { kOfxImagePreMultiplied };
+        props.i[kOfxImagePropRegionOfDefinition] = { b.x1, b.y1, b.x2, b.y2 };
+        props.i[kOfxImagePropBounds] = { b.x1, b.y1, b.x2, b.y2 };
+        props.s[kOfxImagePropField] = { kOfxImageFieldNone };
+        props.s[kOfxImagePropUniqueIdentifier] = { "image" };
+        props.d[kOfxImageEffectPropRenderScale] = { 1., 1. };
+    }
+};
+
 // An unknown filter (#306): with a Filter value outside FilterEnum (below it, just above it, far above it),
 // Transform3x3Plugin::render throws OFX::Exception::Suite (kOfxStatFailed) with a persistent error
 // message, and the RoI action still sets a source RoI and the RoD action a RoD (those of Cubic). The same for a
 // Downscale Filtering value outside FilterDownscaleEnum (#312, "Unknown downscale filtering"; the RoI is
-// Exact's). Each casts the value to its enum only after ofxsFilterIsValid or ofxsFilterDownscaleIsValid:
-// functional_transform3x3_roi_sanitize (-fsanitize=enum) stops at the load of an enum outside its values if
-// one of them doesn't (#319).
+// Exact's). The same, with motion blur, for a Shutter Offset value outside ShutterOffsetEnum (#327, "Unknown shutter
+// offset"; the RoI and RoD are those of Start, its default), and a Shutter Offset that isn't used (Motion Blur 0,
+// directional blur) doesn't fail the render. Each casts the value to its enum only after checking it
+// (ofxsChoiceToEnum): functional_transform3x3_roi_sanitize (-fsanitize=enum) stops at the load of an enum outside
+// its values if one of them doesn't (#319).
 void
 testRenderUnknownFilter()
 {
@@ -514,11 +602,21 @@ testRenderUnknownFilter()
         { kParamFilterDownscale, -1, "Unknown downscale filtering" },
         { kParamFilterDownscale, (int)OFX::eFilterDownscaleFeline + 1, "Unknown downscale filtering" },
         { kParamFilterDownscale, 1000, "Unknown downscale filtering" },
+        { kParamShutterOffset, -1, "Unknown shutter offset" },
+        { kParamShutterOffset, (int)eShutterOffsetCustom + 1, "Unknown shutter offset" },
+        { kParamShutterOffset, 1000, "Unknown shutter offset" },
     };
+    // the Shutter Offset cases have motion blur (the offset is used), and their RoI and RoD are those of Start
+    OfxRectD startRoI = { 0., 0., 0., 0. }, startRoD = { 0., 0., 0., 0. };
+    {
+        Instance start(false, true, eShutterOffsetStart);
+        regionsOf(start, &startRoI, &startRoD);
+    }
     for (const auto& u : cases) {
         const int value = u.value;
         gPersistentMessage.clear();
-        Instance in(false);
+        const bool shutter = (std::string(u.param) == kParamShutterOffset);
+        Instance in(false, shutter);
         in.plugin->inverse = rotation(1., 0.);
         in.mock.params.params[u.param]->value[0] = (double)value;
         OFX::RenderArguments args = OFX::RenderArguments();
@@ -543,36 +641,63 @@ testRenderUnknownFilter()
             ++gFailures;
             std::printf("FAIL render unknown %s %d: the persistent message is \"%s\"\n", u.param, value, gPersistentMessage.c_str());
         }
-        OFX::RegionsOfInterestArguments rargs;
-        rargs.time = 0.;
-        rargs.renderScale.x = rargs.renderScale.y = 1.;
-        rargs.regionOfInterest = { 0., 0., 4., 4. };
-#ifdef OFX_EXTENSIONS_NUKE
-        rargs.view = 0;
-#endif
-        rargs.isThumbnailRender = false;
-        RoISetter setter;
-        in.plugin->getRegionsOfInterest(rargs, setter);
+        OfxRectD roi, rod;
+        const int regions = regionsOf(in, &roi, &rod);
         ++gChecks;
-        if (!setter.set) {
+        if ( !(regions & 1) ) {
             ++gFailures;
             std::printf("FAIL render unknown %s %d: no source RoI\n", u.param, value);
         }
-        // with Black Outside (on) and exact RoD margins, the RoD is widened by the filter's support
-        in.plugin->exactRoDMargins();
-        OFX::RegionOfDefinitionArguments dargs;
-        dargs.time = 0.;
-        dargs.renderScale.x = dargs.renderScale.y = 1.;
-#ifdef OFX_EXTENSIONS_NUKE
-        dargs.view = 0;
-#endif
-        dargs.isThumbnailRender = false;
-        OfxRectD rod = { 0., 0., 0., 0. };
-        const bool hasRoD = in.plugin->getRegionOfDefinition(dargs, rod);
         ++gChecks;
-        if ( !hasRoD || !(rod.x1 < rod.x2) || !(rod.y1 < rod.y2) ) {
+        if ( !(regions & 2) || !(rod.x1 < rod.x2) || !(rod.y1 < rod.y2) ) {
             ++gFailures;
             std::printf("FAIL render unknown %s %d: no RoD\n", u.param, value);
+        }
+        if (shutter) {
+            ++gChecks;
+            if ( !sameRect(roi, startRoI) || !sameRect(rod, startRoD) ) {
+                ++gFailures;
+                std::printf("FAIL render unknown %s %d: the RoI or RoD is not that of Start\n", u.param, value);
+            }
+        }
+    }
+    // an unknown Shutter Offset that isn't used (Motion Blur 0, or directional blur) doesn't fail the render, which
+    // writes the whole window (#327)
+    for (int value : { -1, (int)eShutterOffsetCustom + 1, 1000 }) {
+        for (int directional = 0; directional < 2; ++directional) {
+            Instance in(false, true, value);
+            in.plugin->inverse = rotation(1., 0.);
+            if (directional) {
+                in.setBool(kParamTransform3x3DirectionalBlur, true);
+            } else {
+                in.mock.params.params[kParamTransform3x3MotionBlur]->value[0] = 0.;
+            }
+            const OfxRectI win = { 0, 0, 4, 4 };
+            RenderImage src( win, [](int x, int y) { return 0.25f * x + 0.0625f * y; } );
+            RenderImage dst( win, [](int, int) { return -1.f; } );
+            gImages[in.mock.clips[kOfxImageEffectOutputClipName].get()] = &dst.props;
+            gImages[in.mock.clips[kOfxImageEffectSimpleSourceClipName].get()] = &src.props;
+            gPersistentMessage.clear();
+            OFX::RenderArguments args = OFX::RenderArguments();
+            args.time = 0.;
+            args.renderScale.x = args.renderScale.y = 1.;
+            args.renderWindow = win;
+            args.fieldToRender = OFX::eFieldNone;
+            args.renderQualityDraft = false;
+            OfxStatus status = kOfxStatOK;
+            try {
+                static_cast<OFX::ImageEffect&>(*in.plugin).render(args);
+            } catch (const OFX::Exception::Suite& e) {
+                status = e.status();
+            }
+            ++gChecks;
+            if ( (status != kOfxStatOK) || !gPersistentMessage.empty() ||
+                 (*std::min_element( dst.data.begin(), dst.data.end() ) < 0.f) ) {
+                ++gFailures;
+                std::printf("FAIL render unused unknown shutter offset %d (%s): %s, message \"%s\"\n", value,
+                            directional ? "directional blur" : "Motion Blur 0", OFX::mapStatusToString(status), gPersistentMessage.c_str());
+            }
+            gImages.clear();
         }
     }
     OFX::Private::gMessageSuiteV2 = saved;

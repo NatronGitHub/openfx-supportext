@@ -8,7 +8,8 @@
 //   as the Keys stage of Fast Prefiltering, take the plug-in's Clamp themselves, see ofxsFilterUsesClamp);
 // - nothing for a value outside FilterEnum, and the dispatch reports it (it returns false, true otherwise):
 //   the plug-in then fails the render (#306, functional_transform3x3_roi). ofxsFilterIsValid, which the
-//   plug-in checks before casting its Filter param's int to FilterEnum, holds for Impulse to Sinc4 only.
+//   plug-in checks before casting its Filter param's int to FilterEnum, holds for Impulse to Sinc4 only, and
+//   ofxsFilterDownscaleIsValid (#312), for its Downscale Filtering param, for Off to Feline only.
 // Why: the renders that the dispatch selects are bit for bit those of the switches only if it selects the
 // same (filter, Clamp) for every value; a mismatch renders another filter, or with Clamp where the
 // released plug-ins render without it. ofxsFilter.h is header-only: no component, only the Support library.
@@ -98,6 +99,10 @@ main()
     for (int f : { -1000, -1, 0, 12, 13, 15, 16, 1000 }) {
         check(OFX::ofxsFilterIsValid(f) == (f >= 0 && f <= 12), "ofxsFilterIsValid", f, false);
     }
+    for (int d : { -1000, -1, 0, 1, 2, 3, 1000 }) {
+        check(OFX::ofxsFilterDownscaleIsValid(d) == (d >= 0 && d <= 2), "ofxsFilterDownscaleIsValid", d, false);
+    }
+    static_assert(OFX::ofxsFilterDownscaleIsValid(2) && !OFX::ofxsFilterDownscaleIsValid(3), "a constant expression");
     testSet<OFX::eFilterSetSinc>();
     testSet<OFX::eFilterSetCubic>();
     std::printf("filter dispatch: %d checks, %d failed\n", gChecks, gFailures);

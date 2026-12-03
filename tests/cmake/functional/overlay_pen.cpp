@@ -25,6 +25,7 @@
 //   On a rotated, scaled and skewed transform, the Scale handles are picked where they are
 //   drawn, and drag along their own axes (#319).
 // The tracker doesn't round (its params are written unrounded), so it has no sub-pixel cases.
+// A Ramp Type value that is not an option disables the overlay, as None (#327; also built with -fsanitize=enum).
 // And a V1 draw action without a current OpenGL context (the host's error: the spec requires one)
 // returns kOfxStatReplyDefault and draws nothing, without any OpenGL call: legacy OpenGL calls
 // without a context crash (macOS) (#325).
@@ -608,6 +609,33 @@ testTransformRotatedScaledSkewed(OfxPluginEntryPoint* entry)
     }
 }
 
+// RampInteract with a Type value that is not one of its options (a corrupt project, a buggy host or a script, #327):
+// no overlay, as with None. A press on point 0 is not trapped, and the drag writes nothing. Also built with
+// -fsanitize=enum (functional_overlay_pen_sanitize), which stops at the load of a RampTypeEnum outside its values.
+int gRampType = 0;
+
+void
+testRampUnknownType(OfxPluginEntryPoint* entry)
+{
+    struct Params
+    {
+        static void add(SxMock::Effect& e, bool interactive, double dx)
+        {
+            rampParams(e, interactive, dx);
+            e.params.params[kParamRampType]->value[0] = gRampType;
+        }
+    };
+    for (int type : { -1, 8, 1000 }) {
+        gRampType = type;
+        const std::string id = "ramp/unknown_type_" + std::to_string(type);
+        Session t(id, entry, Params::add, false, 0.);
+        check(t.down(101., 100.) == kOfxStatReplyDefault, id, "penDown on point 0 is not trapped");
+        t.motion(130., 120.);
+        t.up(130., 120.);
+        check(t.writes() == 0, id, "nothing is written");
+    }
+}
+
 } // namespace
 
 int
@@ -640,6 +668,7 @@ main()
     testTransformRefusedWrite( OFX::TransformOverlayDescriptor().getMainEntry() );
     testTransformCircleDrag( OFX::TransformOverlayDescriptor().getMainEntry() );
     testTransformRotatedScaledSkewed( OFX::TransformOverlayDescriptor().getMainEntry() );
+    testRampUnknownType( OFX::RampOverlayDescriptor().getMainEntry() );
 
     std::printf("overlay pen: %d checks, %d failed\n", gChecks, gFailures);
 

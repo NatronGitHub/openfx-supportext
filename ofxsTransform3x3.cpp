@@ -87,6 +87,24 @@ using std::string;
 #define kTransform3x3MotionBlurCount 1000 // number of transforms used in the motion
 
 namespace OFX {
+// The Shutter Offset at time, or eShutterOffsetStart (the param's default) if its value is not one of its options (a
+// corrupt project, a buggy host or a script): casting an int outside ShutterOffsetEnum is undefined (#327). *known
+// (if not NULL) says which. The render fails on an unknown value where it is used, with motion blur
+// (renderInternalForBitDepth); the RoD and RoI actions, which can't fail, use the default.
+static ShutterOffsetEnum
+shutterOffsetOf(ChoiceParam* shutteroffset,
+                double time,
+                bool* known = NULL)
+{
+    ShutterOffsetEnum offset = eShutterOffsetStart;
+    const bool k = ofxsChoiceToEnum(shutteroffset->getValueAtTime(time), eShutterOffsetCustom, &offset);
+    if (known) {
+        *known = k;
+    }
+
+    return offset;
+}
+
 Transform3x3Plugin::Transform3x3Plugin(OfxImageEffectHandle handle,
                                        bool masked,
                                        Transform3x3ParamsTypeEnum paramsType)
@@ -242,7 +260,7 @@ Transform3x3Plugin::getRenderInverseTransforms(double time,
         invtransformsizealloc = kTransform3x3MotionBlurCount;
         invtransform.resize(invtransformsizealloc);
         assert(_shutteroffset);
-        ShutterOffsetEnum shutteroffset = (ShutterOffsetEnum)_shutteroffset->getValueAtTime(time);
+        ShutterOffsetEnum shutteroffset = shutterOffsetOf(_shutteroffset, time); // the render refused an unknown value
         double shuttercustomoffset;
         assert(_shuttercustomoffset);
         _shuttercustomoffset->getValueAtTime(time, shuttercustomoffset);
@@ -559,7 +577,7 @@ Transform3x3Plugin::getRegionBlurParams(double time) const
     if (_directionalBlur) {
         blur.directionalBlur = _directionalBlur->getValueAtTime(time);
         blur.shutter = _shutter->getValueAtTime(time);
-        blur.shutteroffset = (ShutterOffsetEnum)_shutteroffset->getValueAtTime(time);
+        blur.shutteroffset = shutterOffsetOf(_shutteroffset, time);
         blur.shuttercustomoffset = _shuttercustomoffset->getValueAtTime(time);
     }
 
@@ -823,18 +841,16 @@ Transform3x3Plugin::getDownscale(double time,
     if (!_downscale) {
         return eFilterDownscaleOff;
     }
-    const int v = _downscale->getValueAtTime(time);
-    if ( !ofxsFilterDownscaleIsValid(v) ) {
+    FilterDownscaleEnum downscale = eFilterDownscaleExact;
+    if ( !ofxsChoiceToEnum(_downscale->getValueAtTime(time), eFilterDownscaleFeline, &downscale) ) {
         // a corrupt project, a buggy host, an option of a later version: the render fails (#306), and the RoI
         // is Exact's, the documented default
         if (known) {
             *known = false;
         }
-
-        return eFilterDownscaleExact;
     }
 
-    return (FilterDownscaleEnum)v;
+    return downscale;
 }
 
 // Downscale Filtering: the kernel of radius R (prefilterRadius) is widened by the derivative of the
@@ -1092,6 +1108,31 @@ Transform3x3Plugin::renderInternalForBitDepth(const RenderArguments &args)
     if (!knownDownscale) {
         // the same for a Downscale Filtering value outside FilterDownscaleEnum (draft renders are Off)
         setPersistentMessage(Message::eMessageError, "", "Unknown downscale filtering");
+        throwSuiteStatusException(kOfxStatFailed);
+
+        return;
+    }
+    // the Shutter Offset is read only with a shutter and motion blur, without directional blur (the condition of
+    // getRenderInverseTransforms()): an unknown value fails the render only then, so that a value that isn't
+    // used doesn't stop a render that was well defined (#327)
+    bool knownShutterOffset = true;
+    if (_shutteroffset && _shutter) {
+        double motionblur = 0.;
+        if (_motionblur) {
+            _motionblur->getValueAtTime(time, motionblur);
+        }
+        bool directionalBlur = (_paramsType != eTransform3x3ParamsTypeNone);
+        if (_directionalBlur) {
+            _directionalBlur->getValueAtTime(time, directionalBlur);
+        }
+        const double shutter = directionalBlur ? 0. : _shutter->getValueAtTime(time);
+        if ( (shutter != 0.) && (motionblur != 0.) ) {
+            shutterOffsetOf(_shutteroffset, time, &knownShutterOffset);
+        }
+    }
+    if (!knownShutterOffset) {
+        // a Shutter Offset value outside ShutterOffsetEnum: fail, as for the filter (#327)
+        setPersistentMessage(Message::eMessageError, "", "Unknown shutter offset");
         throwSuiteStatusException(kOfxStatFailed);
 
         return;

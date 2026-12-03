@@ -71,11 +71,14 @@ enum FilterDownscaleEnum
 };
 
 // Whether a Downscale Filtering value (kParamFilterDownscale) is a FilterDownscaleEnum: check it before the
-// cast, as ofxsFilterIsValid (a corrupt project, a buggy host, an option of a later version)
+// cast, as ofxsFilterIsValid (a corrupt project, a buggy host, an option of a later version).
+// ofxsChoiceToEnum(value, eFilterDownscaleFeline, &downscale) checks and converts in one call.
 constexpr bool
 ofxsFilterDownscaleIsValid(int value)
 {
-    return (eFilterDownscaleOff <= value) && (value <= eFilterDownscaleFeline);
+    FilterDownscaleEnum d = eFilterDownscaleOff;
+
+    return ofxsChoiceToEnum(value, eFilterDownscaleFeline, &d);
 }
 
 // The options a plug-in describes: Off, Exact and Feline, or only Off and Exact (Reformat, whose transform is
