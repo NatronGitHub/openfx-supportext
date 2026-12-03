@@ -131,6 +131,7 @@ Transform3x3Plugin::Transform3x3Plugin(OfxImageEffectHandle handle,
     , _mix(NULL)
     , _maskApply(NULL)
     , _maskInvert(NULL)
+    , _maskFringe(NULL)
     , _exactRoDMargins(false)
 {
     _dstClip = fetchClip(kOfxImageEffectOutputClipName);
@@ -172,6 +173,7 @@ Transform3x3Plugin::Transform3x3Plugin(OfxImageEffectHandle handle,
             _maskApply = ( ofxsMaskIsAlwaysConnected( OFX::getImageEffectHostDescription() ) && paramExists(kParamMaskApply) ) ? fetchBooleanParam(kParamMaskApply) : 0;
             _maskInvert = fetchBooleanParam(kParamMaskInvert);
             assert(_mix && _maskInvert);
+            _maskFringe = paramExists(kParamMaskFringe) ? fetchBooleanParam(kParamMaskFringe) : NULL; // opt-in (maskFringe of Transform3x3DescribeInContextEnd)
         }
 
         if (paramsType == eTransform3x3ParamsTypeMotionBlur) {
@@ -431,7 +433,7 @@ Transform3x3Plugin::setupAndProcess(Transform3x3ProcessorBase &processor,
         processor.doMasking(true);
 
         // Set it in the processor
-        processor.setMaskImg(mask.get(), maskInvert);
+        processor.setMaskImg( mask.get(), maskInvert, _maskFringe && _maskFringe->getValueAtTime(time) );
     }
 
     // set the images

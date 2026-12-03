@@ -21,7 +21,10 @@
 // - Feline's lazy render (#292, OfxsFilterFelineLazy) of rotations, a skew and a rotated output scaled down,
 //   which stores the filtered source in float (and with motion blur over a transform that doesn't move,
 //   rendered without it): within 2 units in the last place of 1 (relative beyond 1), non-finite where the
-//   reference is, one level with integer depths.
+//   reference is, one level with integer depths;
+// - the opt-in params of a masked plug-in (openfx-misc#271): Fringe on a mask, with and without Invert Mask, against
+//   the reference masked by the Fringe weights; and Transform3x3DescribeInContextEnd, ofxsMaskMixDescribeParams and
+//   ofxsMaskDescribeParams define Fringe only when asked.
 // The transforms that scale down with Downscale Filtering and are separable are not compared: their two-pass
 // prefilter (OfxsFilterPrefilterSeparable) may differ from the per-pixel one by one unit in the last place, as
 // ofxsFilter.h says.
@@ -91,7 +94,9 @@ struct Instance
     std::unique_ptr<TestTransform> plugin;
     bool masked;
 
-    explicit Instance(bool m)
+    // options: also the opt-in params of the mask (Fringe, off)
+    explicit Instance(bool m,
+                      bool options = false)
         : mock(NULL)
         , masked(m)
     {
@@ -101,6 +106,9 @@ struct Instance
             mock.addClip("Mask").s[kOfxImageEffectPropComponents] = { kOfxImageComponentAlpha };
             mock.addParam(kParamMix, kOfxParamTypeDouble, V{0.6});
             mock.addParam(kParamMaskInvert, kOfxParamTypeBoolean, V{0.});
+            if (options) {
+                mock.addParam(kParamMaskFringe, kOfxParamTypeBoolean, V{0.});
+            }
         }
         mock.addParam(kParamFilterDownscale, kOfxParamTypeChoice, V{(double)OFX::eFilterDownscaleOff});
         mock.addParam(kParamTransform3x3Invert, kOfxParamTypeBoolean, V{0.});
@@ -287,8 +295,8 @@ long gLazyDiffer = 0; // the float values that differ
 double gLazyMaxLevels = 0.; // the largest difference in 8 and 16 bits, in levels
 const OfxRectI kWin = { -5, -5, 45, 35 };
 
-// One render of transform t against the reference, on the source src. Returns the reference, for the pixel copy
-// checks.
+// One render of transform t against the reference, on the source src (masked by referenceMask in the reference, if
+// given, else by mask). Returns the reference, for the pixel copy checks.
 template <class PIX>
 std::vector<PIX>
 check(Instance& in,
@@ -296,7 +304,8 @@ check(Instance& in,
       const Render& r,
       TestImage<PIX>& src,
       TestImage<PIX>& mask,
-      const char* sourceName)
+      const char* sourceName,
+      const TestImage<PIX>* referenceMask = NULL)
 {
     TestImage<PIX> dst(kWin, 4, eSamplesZero);
     for (const char* c : { kOfxImageEffectOutputClipName, kOfxImageEffectSimpleSourceClipName }) {
@@ -327,7 +336,7 @@ check(Instance& in,
     args.renderQualityDraft = false;
     static_cast<OFX::ImageEffect&>(*in.plugin).render(args);
     std::vector<PIX> ref;
-    reference<PIX>(src.image.get(), mask.image.get(), t.H, kWin, r, &ref);
+    reference<PIX>(src.image.get(), (referenceMask ? referenceMask : &mask)->image.get(), t.H, kWin, r, &ref);
     ++gChecks;
     bool same = std::memcmp( &ref[0], &dst.data[0], ref.size() * sizeof(PIX) ) == 0;
     if ( !same && r.prefilter && r.feline && OFX::ofxsFilterIsAffine(t.H) && !OFX::ofxsFilterPrefilterIsSeparable(t.H) ) {
@@ -546,6 +555,86 @@ testFelineAffine(Instance* inst[2])
                 "(%.2g ulps of 1, tolerance %g), at most %g levels in 8 and 16 bits\n", gLazyDiffer, gLazyMax, gLazyMax / 0x1p-23,
                 kLazyUlps, gLazyMaxLevels);
 }
+// Fringe (kParamMaskFringe), with and without Invert Mask, on a mask image with values in [-0.5, 1.5): the render
+// is the reference masked by the Fringe weights (ofxsMaskFringe, checked by functional_mask_fringe_premult_invert),
+// also where there is no mask pixel (a mask of 0)
+void
+testFringe(Instance& in)
+{
+    const double c = std::cos(0.3), s = std::sin(0.3);
+    const Transform t = { "rotation, upscale, Fringe", affine(0.6 * c, 0.6 * s, 10., -0.6 * s, 0.6 * c, 8.), false };
+    const Render r = { OFX::eFilterCubic, false, true, false, false, true, false };
+    TestImage<float> src(kSrcB, 4, eSamplesRandom);
+    TestImage<float> mask(kSrcB, 1, eSamplesRandom, 777);
+    in.set(kParamMaskFringe, 1.);
+    for (const bool invert : { false, true }) {
+        in.set(kParamMaskInvert, invert);
+        TestImage<float> weights(kWin, 1, eSamplesZero);
+        for (int y = kWin.y1; y < kWin.y2; ++y) {
+            for (int x = kWin.x1; x < kWin.x2; ++x) {
+                const float* m = (const float*)mask.image->getPixelAddress(x, y);
+                weights.data[(size_t)(y - kWin.y1) * (kWin.x2 - kWin.x1) + (x - kWin.x1)] = OFX::ofxsMaskFringe(m ? *m : 0.f, invert);
+            }
+        }
+        check<float>(in, t, r, src, mask, invert ? "random, Invert Mask" : "random", &weights);
+    }
+    in.set(kParamMaskFringe, 0.);
+    in.set(kParamMaskInvert, 0.);
+    std::printf("Fringe: on a mask, with and without Invert Mask\n");
+}
+
+// paramDefine of the fake host (which has none): the param, in the effect's param set, with the props
+// that ChoiceParamDescriptor reads
+OfxStatus
+paramDefine(OfxParamSetHandle paramSet,
+            const char* paramType,
+            const char* name,
+            OfxPropertySetHandle* propertySet)
+{
+    SxMock::ParamSet* ps = reinterpret_cast<SxMock::ParamSet*>(paramSet);
+    std::unique_ptr<SxMock::Param>& p = ps->params[name];
+    p.reset(new SxMock::Param);
+    p->name = name;
+    p->type = paramType;
+    p->props.s[kOfxParamPropChoiceOption]; // dimension 0: no option yet
+    p->props.s[kOfxParamPropChoiceEnum];
+    *propertySet = p->props.handle();
+
+    return kOfxStatOK;
+}
+
+// The opt-in params: Transform3x3DescribeInContextEnd, ofxsMaskMixDescribeParams and ofxsMaskDescribeParams define
+// Fringe only when asked
+void
+testDescribeOptIn()
+{
+    static OfxParameterSuiteV1 prs = *OFX::Private::gParamSuite;
+    prs.paramDefine = paramDefine;
+    OfxParameterSuiteV1* const saved = OFX::Private::gParamSuite;
+    OFX::Private::gParamSuite = &prs;
+    for (int k = 0; k < 4; ++k) {
+        SxMock::Effect mock(NULL);
+        OFX::ImageEffectDescriptor desc( mock.handle() );
+        const auto params = OFX::Transform3x3Plugin::eTransform3x3ParamsTypeMotionBlur;
+        if (k == 0) {
+            OFX::Transform3x3DescribeInContextEnd(desc, OFX::eContextFilter, NULL, true, params);
+        } else if (k == 1) {
+            OFX::ofxsMaskMixDescribeParams(desc, NULL);
+        } else if (k == 3) {
+            OFX::ofxsMaskDescribeParams(desc, NULL);
+        } else {
+            OFX::Transform3x3DescribeInContextEnd(desc, OFX::eContextFilter, NULL, true, params, OFX::eTransform3x3FilteringCubic,
+                                                  OFX::eFilterDownscaleOff, /*maskFringe=*/ true);
+        }
+        ++gChecks;
+        if ( (mock.params.params.count(kParamMaskFringe) != 0) != (k == 2) ) {
+            ++gFailures;
+            std::printf("FAIL describe %d: Fringe is %s\n", k, k == 2 ? "missing" : "defined without being asked for");
+        }
+    }
+    OFX::Private::gParamSuite = saved;
+}
+
 } // namespace
 
 int
@@ -560,11 +649,14 @@ main()
     OFX::Private::gEffectSuite = &es;
     Instance unmasked(false), masked(true);
     Instance* inst[2] = { &unmasked, &masked };
+    Instance options(true, true);
     testRowDriver(inst);
     testPixelCopy(inst);
     testTwoPass(inst);
     testIsotropic(inst);
     testFelineAffine(inst);
+    testFringe(options);
+    testDescribeOptIn();
     std::printf("transform3x3 paths: %d checks, %d failed\n", gChecks, gFailures);
 
     return gFailures ? 1 : 0;

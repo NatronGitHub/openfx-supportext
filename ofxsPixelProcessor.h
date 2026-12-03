@@ -353,6 +353,7 @@ protected:
     bool _doMasking;
     double _mix;
     bool _maskInvert;
+    bool _maskFringe; // apply the effect only at the edge of the mask (ofxsMaskFringe)
 
 public:
     /** @brief no arg ctor */
@@ -373,6 +374,7 @@ public:
         , _doMasking(false)
         , _mix(1.)
         , _maskInvert(false)
+        , _maskFringe(false)
     {
     }
 
@@ -428,10 +430,12 @@ public:
     }
 
     void setMaskImg(const OFX::Image *v,
-                    bool maskInvert)
+                    bool maskInvert,
+                    bool maskFringe = false)
     {
         _maskImg = v;
         _maskInvert = maskInvert;
+        _maskFringe = maskFringe;
     }
 
     void doMasking(bool v)

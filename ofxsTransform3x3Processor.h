@@ -59,6 +59,7 @@ protected:
     bool _domask;
     double _mix;
     bool _maskInvert;
+    bool _maskFringe; // apply the effect only at the edge of the mask (ofxsMaskFringe)
     FilterDownscaleEnum _downscale; // Downscale Filtering
     bool _prefilter; // prefilter when scaling down, instead of supersampling (_downscale is not Off)
     const FilterEnum _filter; // the filter of the render
@@ -80,6 +81,7 @@ public:
         , _domask(false)
         , _mix(1.0)
         , _maskInvert(false)
+        , _maskFringe(false)
         , _downscale(eFilterDownscaleOff)
         , _prefilter(false)
         , _filter(filter)
@@ -95,9 +97,10 @@ public:
 
     /** @brief set the optional mask image */
     void setMaskImg(const OFX::Image *v,
-                    bool maskInvert)
+                    bool maskInvert,
+                    bool maskFringe = false)
     {
-        _maskImg = v; _maskInvert = maskInvert;
+        _maskImg = v; _maskInvert = maskInvert; _maskFringe = maskFringe;
     }
 
     // Are we masking. We can't derive this from the mask image being set as NULL is a valid value for an input image
@@ -677,7 +680,7 @@ private:
                     PIX* dstPix) const
     {
         for (int x = x1; x < x2; ++x, dstPix += nComponents, pixels += nComponents) {
-            ofxsMaskMix<PIX, nComponents, maxValue, masked>(pixels, x, y, _srcImg, _domask, _maskImg, (float)_mix, _maskInvert, dstPix);
+            ofxsMaskMix<PIX, nComponents, maxValue, masked>(pixels, x, y, _srcImg, _domask, _maskImg, (float)_mix, _maskInvert, dstPix, _maskFringe);
         }
     }
 

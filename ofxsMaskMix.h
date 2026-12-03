@@ -56,6 +56,11 @@
 #define kParamMaskInvert "maskInvert"
 #define kParamMaskInvertLabel "Invert Mask"
 #define kParamMaskInvertHint "When checked, the effect is fully applied where the mask is 0."
+#define kParamMaskFringe "maskFringe"
+#define kParamMaskFringeLabel "Fringe"
+#define kParamMaskFringeHint "When checked, the effect is only applied at the edge of the mask, by 4m(1-m) for a mask value m: " \
+    "fully where the mask is 0.5, and not where it is 0 or 1. With Invert Mask, by 1-4m(1-m) below 1, and 0 from 1 on: " \
+    "fully where the mask is 0, not where it is 0.5, nearly fully just below 1, and not inside the mask, where it is 1."
 
 namespace OFX {
 inline
@@ -136,10 +141,13 @@ ofxsMaskGetRoDPixel(OFX::Clip* maskClip,
     return true;
 }
 
+// The Mask checkbox (on hosts where the mask clip always looks connected), Invert Mask, and Fringe if maskFringe
+// (opt-in: a plug-in that passes true reads kParamMaskFringe and gives it to ofxsMaskMixPix).
 inline
 void
 ofxsMaskDescribeParams(OFX::ImageEffectDescriptor &desc,
-                       OFX::PageParamDescriptor *page)
+                       OFX::PageParamDescriptor *page,
+                       bool maskFringe = false)
 {
     // If the host always sees mask clips are connected, this is a problem because
     // mask will appear as black and transparent, although it is not connected
@@ -159,6 +167,35 @@ ofxsMaskDescribeParams(OFX::ImageEffectDescriptor &desc,
             page->addChild(*param);
         }
     }
+    if (maskFringe) {
+        OFX::BooleanParamDescriptor* param = desc.defineBooleanParam(kParamMaskFringe);
+        param->setLabel(kParamMaskFringeLabel);
+        param->setHint(kParamMaskFringeHint);
+        param->setDefault(false);
+        if (page) {
+            page->addChild(*param);
+        }
+    }
+}
+
+/// Fringe (kParamMaskFringe): the weight of the effect at a pixel whose mask value is m (before Invert Mask), to
+/// apply the effect only at the edge of the mask, where 0 < m < 1. Without Invert Mask, it is 4 m (1 - m) for m
+/// clamped to [0, 1]: 1 at 0.5, 0 at 0 and 1. With Invert Mask, it is 1 - 4 m (1 - m) for m < 1, and 0 where
+/// m >= 1: the effect applies fully outside the mask and at its outer edge, gradually less up to 0.5, more
+/// again up to the inside, and not inside the mask. Both match openfx-misc's reference cases (tests/nuke) on its
+/// branch color/fringe-invert-channels (openfx-misc#271).
+inline
+float
+ofxsMaskFringe(float m,
+               bool maskInvert)
+{
+    const float c = (std::max)( 0.f, (std::min)(m, 1.f) ); // also NaN gives 0
+    const float f = 4.f * c * (1.f - c);
+    if (!maskInvert) {
+        return f;
+    }
+
+    return (m >= 1.f) ? 0.f : 1.f - f;
 }
 
 inline
@@ -185,11 +222,12 @@ ofxsMixDescribeParams(OFX::ImageEffectDescriptor &desc,
 inline
 void
 ofxsMaskMixDescribeParams(OFX::ImageEffectDescriptor &desc,
-                          OFX::PageParamDescriptor *page)
+                          OFX::PageParamDescriptor *page,
+                          bool maskFringe = false) //!< opt-in Fringe (ofxsMaskDescribeParams)
 {
     // GENERIC (MASKED)
     //
-    ofxsMaskDescribeParams(desc, page);
+    ofxsMaskDescribeParams(desc, page, maskFringe);
     ofxsMixDescribeParams(desc, page);
 }
 
@@ -497,7 +535,8 @@ ofxsMaskMixPix(const float *tmpPix, //!< interpolated pixel
                const OFX::Image *maskImg, //!< the mask image (ignored if masked=false or domask=false), which must be Alpha
                float mix, //!< mix factor between the output and bkImg
                bool maskInvert, //!< invert mask behavior
-               PIX *dstPix) //!< destination pixel
+               PIX *dstPix, //!< destination pixel
+               bool maskFringe = false) //!< apply the effect only at the edge of the mask (ofxsMaskFringe)
 {
     // For a multi-planar effect, the mask image may have any components
     assert(!domask || !maskImg || maskImg->getPixelComponentCount() > 0);
@@ -513,12 +552,14 @@ ofxsMaskMixPix(const float *tmpPix, //!< interpolated pixel
             maskPix = maskImg ? (const PIX *)maskImg->getPixelAddress(x, y) : 0;
             // figure the scale factor from that pixel
             if (maskPix == 0) {
-                maskScale = maskInvert ? 1.f : 0.f;
+                maskScale = maskFringe ? ofxsMaskFringe(0.f, maskInvert) : (maskInvert ? 1.f : 0.f);
             } else {
                 // a NaN or infinite mask sample gave inf * 0 or inf - inf = NaN: make it finite
                 // (NaN gives 0, +-inf gives +-FLT_MAX); every finite mask, also outside [0, 1], is unchanged
                 maskScale = clampToFloatRange(*maskPix / float(maxValue));
-                if (maskInvert) {
+                if (maskFringe) {
+                    maskScale = ofxsMaskFringe(maskScale, maskInvert);
+                } else if (maskInvert) {
                     maskScale = 1.f - maskScale;
                 }
             }
@@ -567,7 +608,8 @@ ofxsPremultMaskMixPix(const float unpPix[4], //!< interpolated unpremultiplied p
                       const OFX::Image *maskImg, //!< the mask image (ignored if masked=false or domask=false)
                       float mix, //!< mix factor between the output and bkImg
                       bool maskInvert, //!< invert mask behavior
-                      PIX *dstPix) //!< destination pixel
+                      PIX *dstPix, //!< destination pixel
+                      bool maskFringe = false) //!< apply the effect only at the edge of the mask (ofxsMaskFringe)
 {
     assert(!domask || !maskImg || maskImg->getPixelComponents() == ePixelComponentAlpha);
     float tmpPix[nComponents];
@@ -575,7 +617,7 @@ ofxsPremultMaskMixPix(const float unpPix[4], //!< interpolated unpremultiplied p
     // unpPix is in [0..1]
     ofxsPremult<PIX, nComponents, maxValue>(unpPix, tmpPix, premult, premultChannel);
     // tmpPix is in [0..maxValue]
-    ofxsMaskMixPix<PIX, nComponents, maxValue, masked>(tmpPix, x, y, srcPix, domask, maskImg, mix, maskInvert, dstPix);
+    ofxsMaskMixPix<PIX, nComponents, maxValue, masked>(tmpPix, x, y, srcPix, domask, maskImg, mix, maskInvert, dstPix, maskFringe);
 }
 
 // unpPix is normalized between [0,1]
@@ -607,7 +649,8 @@ ofxsMaskMix(const float *tmpPix, //!< interpolated pixel
             const OFX::Image *maskImg, //!< the mask image (ignored if masked=false or domask=false)
             float mix, //!< mix factor between the output and bkImg
             bool maskInvert, //!< invert mask behavior
-            PIX *dstPix) //!< destination pixel
+            PIX *dstPix, //!< destination pixel
+            bool maskFringe = false) //!< apply the effect only at the edge of the mask (ofxsMaskFringe)
 {
     assert(!domask || !maskImg || maskImg->getPixelComponents() == ePixelComponentAlpha);
     const PIX *srcPix = NULL;
@@ -619,7 +662,7 @@ ofxsMaskMix(const float *tmpPix, //!< interpolated pixel
         }
     }
 
-    return ofxsMaskMixPix<PIX, nComponents, maxValue, masked>(tmpPix, x, y, srcPix, domask, maskImg, mix, maskInvert, dstPix);
+    return ofxsMaskMixPix<PIX, nComponents, maxValue, masked>(tmpPix, x, y, srcPix, domask, maskImg, mix, maskInvert, dstPix, maskFringe);
 }
 } // OFX
 
