@@ -1,6 +1,6 @@
-// functional_mask_fringe_premult_invert: the Fringe of the shared mask block (ofxsMaskFringe, ofxsMaskMixPix)
-// and the Invert of the shared (un)premult block (ofxsUnPremult, ofxsPremult with premultInvert), added for
-// openfx-misc#271.
+// functional_mask_fringe_premult_invert: the Fringe of the shared mask block (ofxsMaskFringe, ofxsMaskMixPix),
+// the Invert of the shared (un)premult block (ofxsUnPremult, ofxsPremult with premultInvert), and the runtime
+// channel selector helpers (ofxsRGBAProcessing.h), added for openfx-misc#271.
 //
 // What it checks:
 // - ofxsMaskFringe is 4 m (1 - m) for m clamped to [0, 1] (1 at 0.5, 0 at 0 and 1, 0 outside [0, 1]), and with
@@ -12,8 +12,11 @@
 //   FLT_EPSILON < d < 1 (not at d = 2^-24), leave it unchanged where d >= 1 (alpha <= 0), give a signed 0 where
 //   d <= 0 (alpha >= 1, also for an infinite colour) and for a NaN alpha, keep alpha, also for byte samples, and
 //   ofxsPremultMaskMixPix passes premultInvert on; without it (the default), they give the former results, bit
-//   for bit.
-// Why: the plug-ins pass these values at every pixel, and their defaults (Fringe and Invert off)
+//   for bit;
+// - ofxsCopyBackUnprocessedChannels copies the channels that are not processed (A of an Alpha image, 0 without
+//   a source pixel), and leaves an XY image as the compile-time overload does; ofxsProcessChannelsNone and
+//   ofxsProcessChannelsAll tell when no channel and when every channel of an image is processed.
+// Why: the plug-ins pass these values at every pixel, and their defaults (Fringe and Invert off, all channels)
 // must keep the output of the existing projects.
 //
 // Prints one line per failed check, and exits with 0 if all passed.
@@ -22,6 +25,7 @@
 #include <cstdio>
 
 #include "ofxsMaskMix.h"
+#include "ofxsRGBAProcessing.h"
 
 namespace {
 
@@ -177,6 +181,45 @@ checkPremultInvert()
         check(same, "(un)premult without Invert: the default", a);
     }
 }
+
+void
+checkChannels()
+{
+    using OFX::OfxsProcessChannels;
+    const OfxsProcessChannels rgb = { true, true, true, false };
+    const OfxsProcessChannels aOnly = { false, false, false, true };
+    const OfxsProcessChannels none = { false, false, false, false };
+    {
+        const float src[4] = { 0.1f, 0.2f, 0.3f, 0.4f };
+        float dst[4] = { 1.f, 2.f, 3.f, 4.f };
+        OFX::ofxsCopyBackUnprocessedChannels<float, 4>(src, dst, rgb);
+        check( (dst[0] == 1.f) && (dst[1] == 2.f) && (dst[2] == 3.f) && (dst[3] == 0.4f), "RGBA, RGB processed: A copied", dst[3] );
+        OFX::ofxsCopyBackUnprocessedChannels<float, 4>(NULL, dst, aOnly);
+        check( (dst[0] == 0.f) && (dst[1] == 0.f) && (dst[2] == 0.f) && (dst[3] == 0.4f), "no source pixel: 0", dst[0] );
+    }
+    {
+        const unsigned char src[1] = { 7 };
+        unsigned char dst[1] = { 9 };
+        OFX::ofxsCopyBackUnprocessedChannels<unsigned char, 1>(src, dst, rgb);
+        check(dst[0] == 7, "Alpha image, A not processed: copied", dst[0]);
+        dst[0] = 9;
+        OFX::ofxsCopyBackUnprocessedChannels<unsigned char, 1>(src, dst, aOnly);
+        check(dst[0] == 9, "Alpha image, A processed: kept", dst[0]);
+    }
+    {
+        const float src[2] = { 0.1f, 0.2f };
+        float dst[2] = { 1.f, 2.f };
+        const OfxsProcessChannels r = { true, false, false, false };
+        OFX::ofxsCopyBackUnprocessedChannels<float, 2>(src, dst, r);
+        check( (dst[0] == 1.f) && (dst[1] == 2.f), "XY image: processed whole, as the compile-time copy-back", dst[1] );
+    }
+    check(OFX::ofxsProcessChannelsNone(aOnly, 3) && !OFX::ofxsProcessChannelsNone(aOnly, 4) &&
+          OFX::ofxsProcessChannelsNone(rgb, 1) && !OFX::ofxsProcessChannelsNone(none, 2) && OFX::ofxsProcessChannelsNone(none, 4),
+          "ofxsProcessChannelsNone", 0.);
+    check(OFX::ofxsProcessChannelsAll(rgb, 3) && !OFX::ofxsProcessChannelsAll(rgb, 4) && !OFX::ofxsProcessChannelsAll(rgb, 1) &&
+          OFX::ofxsProcessChannelsAll(aOnly, 1) && OFX::ofxsProcessChannelsAll(none, 2),
+          "ofxsProcessChannelsAll", 0.);
+}
 } // namespace
 
 int
@@ -184,7 +227,8 @@ main()
 {
     checkFringe();
     checkPremultInvert();
-    std::printf("mask fringe, premult invert: %d checks, %d failed\n", gChecks, gFailures);
+    checkChannels();
+    std::printf("mask fringe, premult invert, channels: %d checks, %d failed\n", gChecks, gFailures);
 
     return gFailures ? 1 : 0;
 }

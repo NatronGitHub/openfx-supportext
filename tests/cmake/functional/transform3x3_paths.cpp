@@ -24,7 +24,9 @@
 //   reference is, one level with integer depths;
 // - the opt-in params of a masked plug-in (openfx-misc#271): Fringe on a mask, with and without Invert Mask, against
 //   the reference masked by the Fringe weights; and Transform3x3DescribeInContextEnd, ofxsMaskMixDescribeParams and
-//   ofxsMaskDescribeParams define Fringe, and ofxsPremultDescribeParams Invert, only when asked.
+//   ofxsMaskDescribeParams define Fringe, and ofxsPremultDescribeParams Invert, only when asked; a channel selector
+//   (G unchecked) in the render's rows, where G is the source's, also with Mix 1 and no mask, and in the RoD and
+//   the RoI, which then contain the source; and ImageBlenderMasked's copy of the channels that it doesn't blend.
 // The transforms that scale down with Downscale Filtering and are separable are not compared: their two-pass
 // prefilter (OfxsFilterPrefilterSeparable) may differ from the per-pixel one by one unit in the last place, as
 // ofxsFilter.h says.
@@ -46,7 +48,9 @@
 #include "MockHost.h"
 
 #include "ofxsFilter.h"
+#include "ofxsImageBlenderMasked.h"
 #include "ofxsMaskMix.h"
+#include "ofxsRGBAProcessing.h"
 #include "ofxsShutter.h"
 #include "ofxsTransform3x3.h"
 
@@ -70,6 +74,8 @@ public:
     }
 
     OFX::Matrix3x3 inverse;
+    OFX::Matrix3x3 forward; // the transform (source to output), for the RoD, if hasForward
+    bool hasForward = false;
 
 private:
     bool getInverseTransformCanonical(double /*time*/,
@@ -79,7 +85,9 @@ private:
                                       OFX::Matrix3x3* invtransform) const OVERRIDE
     {
         if (invert) {
-            return false; // (never inverted here)
+            *invtransform = forward;
+
+            return hasForward;
         }
         *invtransform = inverse;
 
@@ -94,7 +102,7 @@ struct Instance
     std::unique_ptr<TestTransform> plugin;
     bool masked;
 
-    // options: also the opt-in params of the mask (Fringe, off)
+    // options: also the opt-in params of the mask (Fringe, off) and the channel selector (all checked)
     explicit Instance(bool m,
                       bool options = false)
         : mock(NULL)
@@ -108,6 +116,9 @@ struct Instance
             mock.addParam(kParamMaskInvert, kOfxParamTypeBoolean, V{0.});
             if (options) {
                 mock.addParam(kParamMaskFringe, kOfxParamTypeBoolean, V{0.});
+                for (const char* p : { kOfxsParamProcessR, kOfxsParamProcessG, kOfxsParamProcessB, kOfxsParamProcessA }) {
+                    mock.addParam(p, kOfxParamTypeBoolean, V{1.});
+                }
             }
         }
         mock.addParam(kParamFilterDownscale, kOfxParamTypeChoice, V{(double)OFX::eFilterDownscaleOff});
@@ -244,7 +255,7 @@ struct Render
     bool blackOutside;
     bool prefilter; // Downscale Filtering: Exact, or Feline with feline (else Off)
     bool feline;
-    bool masked; // the masked plug-in, with a mask and Mix 0.6
+    bool masked; // the masked plug-in, with a mask and Mix 0.6 (false on a masked instance: Mix 1, no mask)
     bool blur; // motion blur, over a transform that doesn't move
 };
 
@@ -296,7 +307,8 @@ double gLazyMaxLevels = 0.; // the largest difference in 8 and 16 bits, in level
 const OfxRectI kWin = { -5, -5, 45, 35 };
 
 // One render of transform t against the reference, on the source src (masked by referenceMask in the reference, if
-// given, else by mask). Returns the reference, for the pixel copy checks.
+// given, else by mask; with the source in the channels that process leaves unprocessed, if given). Returns the
+// reference, for the pixel copy checks.
 template <class PIX>
 std::vector<PIX>
 check(Instance& in,
@@ -305,7 +317,8 @@ check(Instance& in,
       TestImage<PIX>& src,
       TestImage<PIX>& mask,
       const char* sourceName,
-      const TestImage<PIX>* referenceMask = NULL)
+      const TestImage<PIX>* referenceMask = NULL,
+      const OFX::OfxsProcessChannels* process = NULL)
 {
     TestImage<PIX> dst(kWin, 4, eSamplesZero);
     for (const char* c : { kOfxImageEffectOutputClipName, kOfxImageEffectSimpleSourceClipName }) {
@@ -318,7 +331,7 @@ check(Instance& in,
     if (in.masked) {
         SxMock::Props& mc = *in.mock.clips["Mask"];
         mc.s[kOfxImageEffectPropPixelDepth] = { depthOf<PIX>() };
-        mc.i[kOfxImageClipPropConnected] = { 1 };
+        mc.i[kOfxImageClipPropConnected] = { r.masked ? 1 : 0 };
         gImages[&mc] = &mask.props;
     }
     in.plugin->inverse = t.H;
@@ -337,6 +350,20 @@ check(Instance& in,
     static_cast<OFX::ImageEffect&>(*in.plugin).render(args);
     std::vector<PIX> ref;
     reference<PIX>(src.image.get(), (referenceMask ? referenceMask : &mask)->image.get(), t.H, kWin, r, &ref);
+    if (process) {
+        // the channels that are not processed: the source pixel under the output pixel, 0 outside the source
+        const bool p[4] = { process->r, process->g, process->b, process->a };
+        for (int y = kWin.y1; y < kWin.y2; ++y) {
+            for (int x = kWin.x1; x < kWin.x2; ++x) {
+                const PIX* sp = (const PIX*)src.image->getPixelAddress(x, y);
+                for (int c = 0; c < 4; ++c) {
+                    if (!p[c]) {
+                        ref[( (size_t)(y - kWin.y1) * (kWin.x2 - kWin.x1) + (x - kWin.x1) ) * 4 + c] = sp ? sp[c] : PIX();
+                    }
+                }
+            }
+        }
+    }
     ++gChecks;
     bool same = std::memcmp( &ref[0], &dst.data[0], ref.size() * sizeof(PIX) ) == 0;
     if ( !same && r.prefilter && r.feline && OFX::ofxsFilterIsAffine(t.H) && !OFX::ofxsFilterPrefilterIsSeparable(t.H) ) {
@@ -583,6 +610,150 @@ testFringe(Instance& in)
     std::printf("Fringe: on a mask, with and without Invert Mask\n");
 }
 
+// the source RoI that getRegionsOfInterest sets
+struct RoISetter
+    : public OFX::RegionOfInterestSetter
+{
+    OfxRectD roi = { 0., 0., 0., 0. };
+
+    void setRegionOfInterest(const OFX::Clip& clip,
+                             const OfxRectD& r) OVERRIDE
+    {
+        if (clip.name() == kOfxImageEffectSimpleSourceClipName) {
+            roi = r;
+        }
+    }
+};
+
+// the source RoD (kSrcB, canonical = pixel coordinates here)
+OfxStatus
+clipGetRegionOfDefinition(OfxImageClipHandle,
+                          OfxTime,
+                          OfxRectD* bounds)
+{
+    *bounds = { (double)kSrcB.x1, (double)kSrcB.y1, (double)kSrcB.x2, (double)kSrcB.y2 };
+
+    return kOfxStatOK;
+}
+
+bool
+contains(const OfxRectD& a,
+         const OfxRectD& b)
+{
+    return (a.x1 <= b.x1) && (a.y1 <= b.y1) && (a.x2 >= b.x2) && (a.y2 >= b.y2);
+}
+
+// The channel selector of a masked plug-in (openfx-misc#271): with G unchecked, G is the source's under the
+// output pixel (0 outside the source) and R, B and A the reference's, in the render's rows (maskMixRow), also with
+// Mix 1 and no mask; and the RoD and the RoI contain the source then, also with Mix 1 and no mask, with and
+// without Black Outside
+void
+testChannels(Instance& in)
+{
+    const double c = std::cos(0.3), s = std::sin(0.3);
+    const Transform t = { "rotation, upscale, G unchecked", affine(0.6 * c, 0.6 * s, 10., -0.6 * s, 0.6 * c, 8.), false };
+    const Render r = { OFX::eFilterCubic, false, true, false, false, true, false };
+    TestImage<float> src(kSrcB, 4, eSamplesRandom);
+    TestImage<float> mask(kSrcB, 1, eSamplesRandom, 777);
+    const OFX::OfxsProcessChannels noG = { true, false, true, true };
+    in.set(kOfxsParamProcessG, 0.);
+    check<float>(in, t, r, src, mask, "random", NULL, &noG);
+    // Mix 1 and no mask: only the unprocessed G needs the source under the output pixel
+    const Render unmixed = { OFX::eFilterCubic, false, true, false, false, false, false };
+    in.set(kParamMix, 1.);
+    check<float>(in, t, unmixed, src, mask, "random, Mix 1, no mask", NULL, &noG);
+
+    // a translation by 100, Mix 1, no mask: the output is far from the source
+    in.set(kParamMix, 1.);
+    in.mock.clips["Mask"]->i[kOfxImageClipPropConnected] = { 0 };
+    in.plugin->inverse = affine(1., 0., -100., 0., 1., -100.);
+    in.plugin->forward = affine(1., 0., 100., 0., 1., 100.);
+    in.plugin->hasForward = true;
+    const OfxRectD srcRoD = { (double)kSrcB.x1, (double)kSrcB.y1, (double)kSrcB.x2, (double)kSrcB.y2 };
+    const OfxRectD outRoI = { 100., 100., 140., 130. };
+    for (int k = 0; k < 4; ++k) {
+        // with Black Outside off too, where the RoI is first moved to the nearest edge of the source
+        const bool g = k & 1, blackOutside = k < 2;
+        in.set(kOfxsParamProcessG, g);
+        in.set(kParamFilterBlackOutside, blackOutside);
+        OFX::RegionOfDefinitionArguments dargs;
+        dargs.time = 0.;
+        dargs.renderScale.x = dargs.renderScale.y = 1.;
+#ifdef OFX_EXTENSIONS_NUKE
+        dargs.view = 0;
+#endif
+        dargs.isThumbnailRender = false;
+        OfxRectD rod = { 0., 0., 0., 0. };
+        in.plugin->getRegionOfDefinition(dargs, rod);
+        OFX::RegionsOfInterestArguments rargs;
+        rargs.time = 0.;
+        rargs.renderScale.x = rargs.renderScale.y = 1.;
+        rargs.regionOfInterest = outRoI;
+#ifdef OFX_EXTENSIONS_NUKE
+        rargs.view = 0;
+#endif
+        rargs.isThumbnailRender = false;
+        RoISetter setter;
+        in.plugin->getRegionsOfInterest(rargs, setter);
+        gChecks += 2;
+        if (contains(rod, srcRoD) == g) {
+            ++gFailures;
+            std::printf("FAIL channels, G %d, Black Outside %d: the RoD (%g %g %g %g) %s the source\n", (int)g, (int)blackOutside,
+                        rod.x1, rod.y1, rod.x2, rod.y2, g ? "contains" : "does not contain");
+        }
+        if (contains(setter.roi, outRoI) == g) {
+            ++gFailures;
+            std::printf("FAIL channels, G %d, Black Outside %d: the source RoI (%g %g %g %g) %s the output RoI\n", (int)g,
+                        (int)blackOutside, setter.roi.x1, setter.roi.y1, setter.roi.x2, setter.roi.y2, g ? "contains" : "does not contain");
+        }
+    }
+    in.set(kParamFilterBlackOutside, 1.);
+    in.set(kParamMix, 0.6);
+    in.mock.clips["Mask"]->i[kOfxImageClipPropConnected] = { 1 };
+    in.plugin->hasForward = false;
+    std::printf("channels: G unchecked, its render, RoD and RoI\n");
+}
+
+// ImageBlenderMasked with a channel selector (openfx-misc#271): the channels that are not blended (B and A) are
+// the given image's, or 0 without one; R and G are the blend
+void
+testBlenderChannels(Instance& in)
+{
+    TestImage<float> from(kSrcB, 4, eSamplesRandom, 1), to(kSrcB, 4, eSamplesRandom, 2), other(kSrcB, 4, eSamplesRandom, 3);
+    TestImage<float> blend(kSrcB, 4, eSamplesZero);
+    {
+        OFX::ImageBlenderMasked<float, 4, 1, true> blender(*in.plugin);
+        blender.setDstImg( blend.image.get() );
+        blender.setFromImg( from.image.get() );
+        blender.setToImg( to.image.get() );
+        blender.setBlend(0.3f);
+        blender.setRenderWindow(kSrcB);
+        blender.process();
+    }
+    const OFX::OfxsProcessChannels rg = { true, true, false, false };
+    for (const bool withImage : { true, false }) {
+        TestImage<float> dst(kSrcB, 4, eSamplesZero);
+        OFX::ImageBlenderMasked<float, 4, 1, true> blender(*in.plugin);
+        blender.setDstImg( dst.image.get() );
+        blender.setFromImg( from.image.get() );
+        blender.setToImg( to.image.get() );
+        blender.setBlend(0.3f);
+        blender.setProcessChannels(rg, withImage ? other.image.get() : NULL);
+        blender.setRenderWindow(kSrcB);
+        blender.process();
+        bool same = true;
+        for (size_t i = 0; i < dst.data.size(); ++i) {
+            const float expected = (i % 4 < 2) ? blend.data[i] : withImage ? other.data[i] : 0.f;
+            same = same && (std::memcmp( &dst.data[i], &expected, sizeof(float) ) == 0);
+        }
+        ++gChecks;
+        if (!same) {
+            ++gFailures;
+            std::printf("FAIL ImageBlenderMasked, B and A not blended, %s: they are not copied back\n", withImage ? "an image" : "no image");
+        }
+    }
+}
+
 // paramDefine of the fake host (which has none): the param, in the effect's param set, with the props
 // that ChoiceParamDescriptor reads
 OfxStatus
@@ -661,6 +832,7 @@ main()
     static OfxImageEffectSuiteV1 es = *OFX::Private::gEffectSuite;
     es.clipGetImage = clipGetImage;
     es.abort = neverAbort;
+    es.clipGetRegionOfDefinition = clipGetRegionOfDefinition;
     OFX::Private::gEffectSuite = &es;
     Instance unmasked(false), masked(true);
     Instance* inst[2] = { &unmasked, &masked };
@@ -671,6 +843,8 @@ main()
     testIsotropic(inst);
     testFelineAffine(inst);
     testFringe(options);
+    testChannels(options);
+    testBlenderChannels(options);
     testDescribeOptIn();
     std::printf("transform3x3 paths: %d checks, %d failed\n", gChecks, gFailures);
 

@@ -161,12 +161,14 @@ add_subdirectory(otherdir)
 #      disconnected clip, whatever components the host reports for it (#326);
 #    - mask_fringe_premult_invert: the Fringe of the shared mask block and the Invert of the shared (un)premult
 #      block (ofxsMaskMix.h) give the weights and quotients of openfx-misc's reference cases, and their
-#      defaults the former results (openfx-misc#271). Header-only, as prefilter_roi;
+#      defaults the former results; the runtime channel selector helpers of ofxsRGBAProcessing.h
+#      (openfx-misc#271). Header-only, as prefilter_roi;
 #    - transform3x3_paths: Transform3x3Plugin's render gives the per-pixel interpolation of its kernel,
 #      mixed and masked by ofxsMaskMix, bit for bit, on every depth, masked, with Mix and motion blur (the
 #      row driver, #303), and for the transforms that take the pixel copy (#313) or the two passes (#314);
 #      the rotations with a uniform scale down (#315); Feline's lazy render of the affine transforms within
-#      1e-6 (#292); Fringe on a mask, and its opt-in (openfx-misc#271). Also built as
+#      1e-6 (#292); Fringe on a mask, and its opt-in, and a channel selector in the render, the RoD and the RoI
+#      and in ImageBlenderMasked (openfx-misc#271). Also built as
 #      functional_transform3x3_paths_contract, with the options of prefilter_roi_contract.
 sx_test_program(functional_overlay_pen overlay_pen.cpp)
 supportext_add_sources(functional_overlay_pen COMPONENTS POSITION_INTERACT TRANSFORM_INTERACT

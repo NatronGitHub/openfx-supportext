@@ -265,6 +265,10 @@ protected:
     OFX::BooleanParam* _maskApply;
     OFX::BooleanParam* _maskInvert;
     OFX::BooleanParam* _maskFringe; // NULL if the plug-in has no Fringe param (Transform3x3DescribeInContextEnd)
+    OFX::OfxsProcessParams _process; // the channel selector of the masked plug-ins (NULLs if none)
+
+    // whether the channel selector leaves some channels of the output untransformed (they are the source's)
+    bool processesSomeChannelsOnly(double time) const;
 
 private:
     bool _exactRoDMargins; // see setExactRoDMargins()
