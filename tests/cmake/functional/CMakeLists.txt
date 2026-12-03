@@ -153,6 +153,8 @@ add_subdirectory(otherdir)
 #    - filter_ties: ofxsNearestPixel() takes a source position within 1e-9 pixel of an edge as on the edge, and
 #      Impulse and Box give the exact source pixel of a 90-degree rotation at PAR 16/15 (openfx-misc#492).
 #      Header-only, as prefilter_roi;
+#    - mock_host: the fake host's N setters give a property exactly the values given (a Choice's options
+#      shrink with resetOptions);
 #    - multiplane_clip_prefs: MultiPlaneEffect's getClipPreferences sets the Output clip from the output
 #      plane selector, in the general context only, and never remaps the selector's source clip (#246);
 #    - multiplane_disconnected: MultiPlaneEffect's getPlaneNeeded gives the constant 0 for every channel of a
@@ -249,6 +251,8 @@ supportext_add_sources(functional_multiview_views) # header-only: the include di
 sx_test_program(functional_filter_ties filter_ties.cpp)
 target_include_directories(functional_filter_ties PRIVATE "${SX_SUPPORTEXT_DIR}")
 target_link_libraries(functional_filter_ties PRIVATE openfx::Support)
+sx_test_program(functional_mock_host mock_host.cpp)
+target_link_libraries(functional_mock_host PRIVATE openfx::Support)
 sx_test_program(functional_multiplane_clip_prefs multiplane_clip_prefs.cpp)
 supportext_add_sources(functional_multiplane_clip_prefs COMPONENTS MULTIPLANE)
 sx_test_program(functional_multiplane_disconnected multiplane_disconnected.cpp)
