@@ -159,9 +159,9 @@ add_subdirectory(otherdir)
 #      plane selector, in the general context only, and never remaps the selector's source clip (#246);
 #    - multiplane_disconnected: MultiPlaneEffect's getPlaneNeeded gives the constant 0 for every channel of a
 #      disconnected clip, whatever components the host reports for it (#326);
-#    - mask_fringe_premult_invert: the Fringe of the shared mask block (ofxsMaskMix.h) gives the weights of
-#      openfx-misc's reference cases, and its default the former results (openfx-misc#271). Header-only, as
-#      prefilter_roi;
+#    - mask_fringe_premult_invert: the Fringe of the shared mask block and the Invert of the shared (un)premult
+#      block (ofxsMaskMix.h) give the weights and quotients of openfx-misc's reference cases, and their
+#      defaults the former results (openfx-misc#271). Header-only, as prefilter_roi;
 #    - transform3x3_paths: Transform3x3Plugin's render gives the per-pixel interpolation of its kernel,
 #      mixed and masked by ofxsMaskMix, bit for bit, on every depth, masked, with Mix and motion blur (the
 #      row driver, #303), and for the transforms that take the pixel copy (#313) or the two passes (#314);

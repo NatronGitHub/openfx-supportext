@@ -350,6 +350,7 @@ protected:
     const OFX::Image *_maskImg;
     bool _premult;
     int _premultChannel;
+    bool _premultInvert; // (un)premult by 1 - alpha (ofxsPremult)
     bool _doMasking;
     double _mix;
     bool _maskInvert;
@@ -371,6 +372,7 @@ public:
         , _maskImg(NULL)
         , _premult(false)
         , _premultChannel(3)
+        , _premultInvert(false)
         , _doMasking(false)
         , _mix(1.)
         , _maskInvert(false)
@@ -445,11 +447,13 @@ public:
 
     void setPremultMaskMix(bool premult,
                            int premultChannel,
-                           double mix)
+                           double mix,
+                           bool premultInvert = false)
     {
         _premult = premult;
         _premultChannel = premultChannel;
         _mix = mix;
+        _premultInvert = premultInvert;
     }
 
 protected:

@@ -24,7 +24,7 @@
 //   reference is, one level with integer depths;
 // - the opt-in params of a masked plug-in (openfx-misc#271): Fringe on a mask, with and without Invert Mask, against
 //   the reference masked by the Fringe weights; and Transform3x3DescribeInContextEnd, ofxsMaskMixDescribeParams and
-//   ofxsMaskDescribeParams define Fringe only when asked.
+//   ofxsMaskDescribeParams define Fringe, and ofxsPremultDescribeParams Invert, only when asked.
 // The transforms that scale down with Downscale Filtering and are separable are not compared: their two-pass
 // prefilter (OfxsFilterPrefilterSeparable) may differ from the per-pixel one by one unit in the last place, as
 // ofxsFilter.h says.
@@ -604,7 +604,7 @@ paramDefine(OfxParamSetHandle paramSet,
 }
 
 // The opt-in params: Transform3x3DescribeInContextEnd, ofxsMaskMixDescribeParams and ofxsMaskDescribeParams define
-// Fringe only when asked
+// Fringe, and ofxsPremultDescribeParams Invert, only when asked
 void
 testDescribeOptIn()
 {
@@ -630,6 +630,21 @@ testDescribeOptIn()
         if ( (mock.params.params.count(kParamMaskFringe) != 0) != (k == 2) ) {
             ++gFailures;
             std::printf("FAIL describe %d: Fringe is %s\n", k, k == 2 ? "missing" : "defined without being asked for");
+        }
+    }
+    // ofxsPremultDescribeParams defines Invert only when asked
+    for (const bool premultInvert : { false, true }) {
+        SxMock::Effect mock(NULL);
+        OFX::ImageEffectDescriptor desc( mock.handle() );
+        if (premultInvert) {
+            OFX::ofxsPremultDescribeParams(desc, NULL, true);
+        } else {
+            OFX::ofxsPremultDescribeParams(desc, NULL);
+        }
+        ++gChecks;
+        if ( (mock.params.params.count(kParamPremultInvert) != 0) != premultInvert ) {
+            ++gFailures;
+            std::printf("FAIL describe: (Un)premult Invert is %s\n", premultInvert ? "missing" : "defined without being asked for");
         }
     }
     OFX::Private::gParamSuite = saved;
