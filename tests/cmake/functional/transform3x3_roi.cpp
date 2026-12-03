@@ -600,9 +600,9 @@ paramDefine(OfxParamSetHandle paramSet,
 }
 
 // The Downscale Filtering choice (#292, #312): ofxsFilterDescribeParamDownscale describes Off, Exact and
-// Feline, or Off, Exact and Gaussian with eFilterDownscaleSetAxisAligned (Reformat: Feline is the separable
-// Gaussian of an axis-aligned transform, the same value), in the order of FilterDownscaleEnum (their
-// indices are what projects store), with the default given, Off without one.
+// Feline, or Off and Exact with eFilterDownscaleSetOffExact (Reformat), in the order of FilterDownscaleEnum
+// (their indices are what projects store), with the default given, Off without one. With Off and Exact, a
+// Feline default is Exact.
 void
 testDescribe()
 {
@@ -615,7 +615,7 @@ testDescribe()
         int defaultArgs; // 0: none, 1: the default only, 2: both, 3: the transitional checkbox helper (def Exact: on)
         OFX::FilterDownscaleEnum def;
         OFX::FilterDownscaleSetEnum set;
-        const char* last; // the label and enum of the third option
+        const char* last; // the label and enum of the third option, NULL for none
         const char* lastEnum;
         int expectedDefault;
     } const cases[] = {
@@ -623,9 +623,9 @@ testDescribe()
         { "describe/Feline", 1, OFX::eFilterDownscaleFeline, OFX::eFilterDownscaleSetAll, "Feline", "feline", OFX::eFilterDownscaleFeline },
         { "describe/Off", 1, OFX::eFilterDownscaleOff, OFX::eFilterDownscaleSetAll, "Feline", "feline", OFX::eFilterDownscaleOff },
         { "describe/Exact", 1, OFX::eFilterDownscaleExact, OFX::eFilterDownscaleSetAll, "Feline", "feline", OFX::eFilterDownscaleExact },
-        { "describe/axis-aligned Exact", 2, OFX::eFilterDownscaleExact, OFX::eFilterDownscaleSetAxisAligned, "Gaussian", "feline", OFX::eFilterDownscaleExact },
-        { "describe/axis-aligned Gaussian", 2, OFX::eFilterDownscaleFeline, OFX::eFilterDownscaleSetAxisAligned, "Gaussian", "feline", OFX::eFilterDownscaleFeline },
-        { "describe/axis-aligned Off", 2, OFX::eFilterDownscaleOff, OFX::eFilterDownscaleSetAxisAligned, "Gaussian", "feline", OFX::eFilterDownscaleOff },
+        { "describe/Off-Exact Exact", 2, OFX::eFilterDownscaleExact, OFX::eFilterDownscaleSetOffExact, NULL, NULL, OFX::eFilterDownscaleExact },
+        { "describe/Off-Exact Off", 2, OFX::eFilterDownscaleOff, OFX::eFilterDownscaleSetOffExact, NULL, NULL, OFX::eFilterDownscaleOff },
+        { "describe/Off-Exact Feline", 2, OFX::eFilterDownscaleFeline, OFX::eFilterDownscaleSetOffExact, NULL, NULL, OFX::eFilterDownscaleExact },
         { "describe/transitional checkbox on", 3, OFX::eFilterDownscaleExact, OFX::eFilterDownscaleSetAll, "Feline", "feline", OFX::eFilterDownscaleExact },
         { "describe/transitional checkbox off", 3, OFX::eFilterDownscaleOff, OFX::eFilterDownscaleSetAll, "Feline", "feline", OFX::eFilterDownscaleOff },
     };
@@ -652,11 +652,12 @@ testDescribe()
         const std::vector<std::string>& options = props.s[kOfxParamPropChoiceOption];
         const char* const labels[] = { "Off", "Exact", c.last };
         const char* const enums[] = { "off", "exact", c.lastEnum };
-        bool ok = (options.size() == 3);
-        for (int k = 0; ok && k < 3; ++k) {
+        const size_t n = c.last ? 3 : 2;
+        bool ok = (options.size() == n);
+        for (size_t k = 0; ok && k < n; ++k) {
             ok = (options[k] == labels[k]);
 #ifdef OFX_EXTENSIONS_NATRON
-            ok = ok && (props.s[kOfxParamPropChoiceEnum].size() == 3) && (props.s[kOfxParamPropChoiceEnum][k] == enums[k]);
+            ok = ok && (props.s[kOfxParamPropChoiceEnum].size() == n) && (props.s[kOfxParamPropChoiceEnum][k] == enums[k]);
 #endif
         }
         (void)enums;
@@ -706,7 +707,7 @@ testDescribe()
             std::printf("FAIL %s: Downscale Filtering's default is not %d\n", e.id, e.expectedDefault);
         }
     }
-    std::printf("describe: Downscale Filtering with Off, Exact and Feline, and with Off, Exact and Gaussian; the transitional "
+    std::printf("describe: Downscale Filtering with Off, Exact and Feline, and with Off and Exact; the transitional "
                 "checkbox helpers\n");
 }
 

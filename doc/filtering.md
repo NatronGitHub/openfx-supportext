@@ -102,12 +102,10 @@ with "Unknown downscale filtering", as an unknown Filter does (#306).
   prefilter of the downscale. Where the image is not scaled down, the output is
   the chosen filter. It is closer to EWA than Exact where the footprint is not
   aligned with the source axes, and further where it is (see the measurements).
-- **Gaussian**: the label of Feline in the option set for plug-ins whose
-  transform is always axis-aligned (`eFilterDownscaleSetAxisAligned`,
-  Reformat). There Feline is the chosen filter's interpolation of the source
-  filtered by a separable Gaussian, with the probes along the longer axis. It
-  is the same value as Feline: a host that concatenates the transform with
-  others (canTransform) renders it as Feline.
+
+A plug-in whose transform is only a scale, a translation, flips and a
+quarter turn (Reformat), where
+Exact is exact, offers Off and Exact only (`eFilterDownscaleSetOffExact`).
 
 Draft renders use Off.
 

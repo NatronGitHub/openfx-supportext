@@ -60,15 +60,13 @@ namespace OFX {
     "elliptical Gaussian (EWA), approximated by Gaussian samples along its long axis (Feline, McCormack et al. 1999): " \
     "skews, rotations and perspectives are filtered along the directions they stretch and shrink the image. Where the " \
     "image is not scaled down, the filter interpolates it.", "feline"
-#define kParamFilterDownscaleOptionGaussian "Gaussian", "Filter with a Gaussian widened by the inverse of the scale in each " \
-    "direction of the source image (up to 1/16). Where the image is not scaled down, the filter interpolates it.", "feline"
 
 // The options of Downscale Filtering (kParamFilterDownscale), in their order in the Choice
 enum FilterDownscaleEnum
 {
     eFilterDownscaleOff = 0, // supersampling (ofxsFilterInterpolate2DSuper)
     eFilterDownscaleExact, // the per-pixel prefilter of the filter (ofxsFilterInterpolate2DPrefilter)
-    eFilterDownscaleFeline, // EWA by Feline (labelled Gaussian for the axis-aligned set, where it is one)
+    eFilterDownscaleFeline, // EWA by Feline (ofxsFilterInterpolate2DFeline)
 };
 
 // Whether a Downscale Filtering value (kParamFilterDownscale) is a FilterDownscaleEnum: check it before the
@@ -79,14 +77,12 @@ ofxsFilterDownscaleIsValid(int value)
     return (eFilterDownscaleOff <= value) && (value <= eFilterDownscaleFeline);
 }
 
-// The options a plug-in describes: Off, Exact and Feline, or, for a plug-in whose transform is always
-// axis-aligned (Reformat), Off, Exact and Gaussian: Feline is then the separable Gaussian of the footprint,
-// with the same value (a host that concatenates the transform with others, see kFnOfxImageEffectCanTransform,
-// may render a transform that is not, which is then Feline)
+// The options a plug-in describes: Off, Exact and Feline, or only Off and Exact (Reformat, whose transform is
+// a scale, a translation, flips and a quarter turn, where Exact is exact)
 enum FilterDownscaleSetEnum
 {
     eFilterDownscaleSetAll = 0,
-    eFilterDownscaleSetAxisAligned,
+    eFilterDownscaleSetOffExact,
 };
 
 enum FilterEnum
@@ -308,9 +304,9 @@ ofxsFilterDescribeParamsInterpolate2D(OFX::ImageEffectDescriptor &desc,
 // The Downscale Filtering choice (kParamFilterDownscale), for the plug-ins whose render uses
 // ofxsFilterInterpolate2DPrefilter(): define it right after ofxsFilterDescribeParamsInterpolate2D() (after
 // Black Outside), so that the parameters that Nuke also has keep its order (Nuke has no such knob).
-// options is eFilterDownscaleSetAll (Off, Exact, Feline) or eFilterDownscaleSetAxisAligned (Off, Exact,
-// Gaussian: the same values, Feline labelled as what it is for an axis-aligned transform). defaultValue is
-// Off unless given, the supersampling of the versions before this parameter, so that a plug-in that passes
+// options is eFilterDownscaleSetAll (Off, Exact, Feline) or eFilterDownscaleSetOffExact (Off and Exact: a
+// Feline default is Exact; a project that stored Feline still renders it). defaultValue is Off
+// unless given, the supersampling of the versions before this parameter, so that a plug-in that passes
 // nothing renders its projects as before; the new versions of a plug-in pass their default (Exact for the
 // plug-ins of openfx-misc), the released ones Off. The option indices are
 // FilterDownscaleEnum: options are only ever appended. It animates, on purpose: a quality and speed switch
@@ -329,10 +325,12 @@ ofxsFilterDescribeParamDownscale(OFX::ImageEffectDescriptor &desc,
     param->appendOption(kParamFilterDownscaleOptionOff);
     assert(param->getNOptions() == eFilterDownscaleExact);
     param->appendOption(kParamFilterDownscaleOptionExact);
-    assert(param->getNOptions() == eFilterDownscaleFeline);
-    if (options == eFilterDownscaleSetAxisAligned) {
-        param->appendOption(kParamFilterDownscaleOptionGaussian);
+    if (options == eFilterDownscaleSetOffExact) {
+        if (defaultValue == eFilterDownscaleFeline) {
+            defaultValue = eFilterDownscaleExact;
+        }
     } else {
+        assert(param->getNOptions() == eFilterDownscaleFeline);
         param->appendOption(kParamFilterDownscaleOptionFeline);
     }
     param->setDefault( (int)defaultValue );
