@@ -147,6 +147,9 @@ add_subdirectory(otherdir)
 #      standards' values, and the clamped sRGB functions are unchanged;
 #    - multiview_views: hostHasViews() and clampView() (ofxsMultiView.h) on a fake host with the multiview plane
 #      suite, the Vegas stereoscopic suite or neither;
+#    - filter_ties: ofxsNearestPixel() takes a source position within 1e-9 pixel of an edge as on the edge, and
+#      Impulse and Box give the exact source pixel of a 90-degree rotation at PAR 16/15 (openfx-misc#492).
+#      Header-only, as prefilter_roi;
 #    - multiplane_clip_prefs: MultiPlaneEffect's getClipPreferences sets the Output clip from the output
 #      plane selector, in the general context only, and never remaps the selector's source clip (#246);
 #    - multiplane_disconnected: MultiPlaneEffect's getPlaneNeeded gives the constant 0 for every channel of a
@@ -229,6 +232,9 @@ sx_test_program(functional_lut_exact lut_exact.cpp)
 supportext_add_sources(functional_lut_exact COMPONENTS LUT)
 sx_test_program(functional_multiview_views multiview_views.cpp)
 supportext_add_sources(functional_multiview_views) # header-only: the include directories and openfx::Support
+sx_test_program(functional_filter_ties filter_ties.cpp)
+target_include_directories(functional_filter_ties PRIVATE "${SX_SUPPORTEXT_DIR}")
+target_link_libraries(functional_filter_ties PRIVATE openfx::Support)
 sx_test_program(functional_multiplane_clip_prefs multiplane_clip_prefs.cpp)
 supportext_add_sources(functional_multiplane_clip_prefs COMPONENTS MULTIPLANE)
 sx_test_program(functional_multiplane_disconnected multiplane_disconnected.cpp)

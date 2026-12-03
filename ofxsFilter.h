@@ -1056,6 +1056,21 @@ ofxsFloorToPixel(double v)
     return (f >= 2147483645.) ? 2147483645 : -2147483647;
 }
 
+// The pixel that contains the source position v, for the nearest-pixel filters (Impulse, and Box where it
+// magnifies): pixel i covers [i, i+1). A position within 1e-9 pixel of a pixel edge is taken as on the
+// edge: the rounding of the transform (e.g. a pixel aspect ratio of 16/15 that is not exact in a double)
+// would otherwise put an exact tie on either side, e.g. 23.999999999999996 instead of 24 for a rotation
+// by 90 degrees (openfx-misc#492). The tolerance is absolute, in pixels: the spacing of doubles is below it
+// up to |v| = 2^23 (about 8e6), which covers image coordinates; don't reuse it for larger values, where it
+// would snap nothing but exact integers.
+inline int
+ofxsNearestPixel(double v)
+{
+    const double r = std::round(v);
+
+    return ofxsFloorToPixel( (std::abs(v - r) < 1e-9) ? r : v ); // NaN and infinities: unchanged
+}
+
 #define OFXS_CLAMPXY(m) \
     m ## x = (std::max)( srcImg->getBounds().x1, (std::min)(m ## x, srcImg->getBounds().x2 - 1) ); \
     m ## y = (std::max)( srcImg->getBounds().y1, (std::min)(m ## y, srcImg->getBounds().y2 - 1) )
@@ -1182,8 +1197,8 @@ ofxsFilterInterpolate2D(double fx,
     case eFilterBox: {
         ///nearest neighboor
         // the center of pixel (0,0) has coordinates (0.5,0.5)
-        int mx = ofxsFloorToPixel(fx);     // don't add 0.5
-        int my = ofxsFloorToPixel(fy);     // don't add 0.5
+        int mx = ofxsNearestPixel(fx);     // don't add 0.5
+        int my = ofxsNearestPixel(fy);     // don't add 0.5
 
         if (!blackOutside) {
             OFXS_CLAMPXY(m);
