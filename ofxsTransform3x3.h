@@ -175,11 +175,15 @@ protected:
     RenderInverseTransforms getRenderInverseTransforms(double time, int view, const OfxPointD& renderScale, bool fielded,
                                                        double srcpixelAspectRatio, double dstpixelAspectRatio) const;
 
+    // Downscale Filtering at time (kParamFilterDownscale; Off without the param). A value outside
+    // FilterDownscaleEnum gives Exact, and *known false if known is given: the render then fails (#306).
+    FilterDownscaleEnum getDownscale(double time, bool* known = NULL) const;
+
     // how much the prefilter widens the source RoI of the output region roi, in canonical coordinates, with
-    // Fast Prefiltering from the area scale-down gridMinArea (HUGE_VAL without it), and for a transform
-    // the host may attach to the source image if hostTransform (see the .cpp)
+    // Downscale Filtering downscale (Exact or Feline), for the filter of radius prefilterRadius, and for a
+    // transform the host may attach to the source image if hostTransform (see the .cpp)
     OfxPointD getPrefilterRoIExpansion(double time, int view, const OfxPointD& renderScale, const OfxRectD& roi,
-                                       int prefilterRadius, double gridMinArea, bool hostTransform) const;
+                                       FilterEnum filter, FilterDownscaleEnum downscale, bool hostTransform) const;
 
     // The exact RoD margins, off by default (the RoD of the released plug-in versions). Call it only
     // from the subclass's constructor, according to its plug-in version, since it changes the rendered
@@ -247,8 +251,7 @@ protected:
     OFX::ChoiceParam* _filter;
     OFX::BooleanParam* _clamp;
     OFX::BooleanParam* _blackOutside;
-    OFX::BooleanParam* _prefilter; // may be NULL (kParamFilterPrefilter, optional)
-    OFX::BooleanParam* _prefilterFast; // may be NULL (kParamFilterPrefilterFast, optional)
+    OFX::ChoiceParam* _downscale; // may be NULL (kParamFilterDownscale, optional: Off)
     OFX::DoubleParam* _motionblur;
     OFX::DoubleParam* _dirBlurAmount; // DirBlur only
     OFX::BooleanParam* _dirBlurCentered; // DirBlur only
@@ -272,18 +275,37 @@ OFX::PageParamDescriptor * Transform3x3DescribeInContextBegin(OFX::ImageEffectDe
 
 // Which filtering parameters Transform3x3DescribeInContextEnd() defines: the default keeps the parameters
 // of the previous versions; a plug-in opts in to the sinc-based filters (Lanczos4, Lanczos6, Sinc4,
-// appended to Filter) and the Prefilter Downscaling checkbox, right after Black Outside, so that the
-// parameters that Nuke also has keep its order. OFX hosts identify parameters by name, so a parameter
-// added in the middle doesn't affect saved projects. prefilterDefault is the checkbox's default (with
-// eTransform3x3FilteringSincPrefilter only).
+// appended to Filter) and the Downscale Filtering choice (all its options), right after Black Outside, so
+// that the parameters that Nuke also has keep its order. OFX hosts identify parameters by name, so a
+// parameter added in the middle doesn't affect saved projects. downscaleDefault is the choice's default
+// (with eTransform3x3FilteringSincPrefilter only), Off unless given, so that a plug-in that passes nothing
+// renders its projects as before: the new versions of a plug-in pass their default (Exact), the released
+// ones Off.
 enum Transform3x3FilteringEnum
 {
     eTransform3x3FilteringCubic = 0, // Impulse to Notch, supersampling when scaling down
-    eTransform3x3FilteringSincPrefilter, // also Lanczos4, Lanczos6, Sinc4 and Prefilter Downscaling
+    eTransform3x3FilteringSincPrefilter, // also Lanczos4, Lanczos6, Sinc4 and Downscale Filtering
 };
 
 void Transform3x3DescribeInContextEnd(OFX::ImageEffectDescriptor &desc, OFX::ContextEnum context, OFX::PageParamDescriptor* page, bool masked, OFX::Transform3x3Plugin::Transform3x3ParamsTypeEnum paramsType,
                                       Transform3x3FilteringEnum filtering = eTransform3x3FilteringCubic,
-                                      bool prefilterDefault = false);
+                                      FilterDownscaleEnum downscaleDefault = eFilterDownscaleOff);
+
+// Transitional source compatibility, until openfx-misc bumps SupportExt (openfx-misc#493; remove it then):
+// openfx-misc master passes the Prefilter Downscaling checkbox's default as a bool. prefilterDefault true (the
+// checkbox on) is Exact, false is Off. A separate overload, without a default argument, so that a call that
+// passes a FilterDownscaleEnum, or nothing, takes the one above.
+inline void
+Transform3x3DescribeInContextEnd(OFX::ImageEffectDescriptor &desc,
+                                 OFX::ContextEnum context,
+                                 OFX::PageParamDescriptor* page,
+                                 bool masked,
+                                 OFX::Transform3x3Plugin::Transform3x3ParamsTypeEnum paramsType,
+                                 Transform3x3FilteringEnum filtering,
+                                 bool prefilterDefault)
+{
+    Transform3x3DescribeInContextEnd(desc, context, page, masked, paramsType, filtering,
+                                     prefilterDefault ? eFilterDownscaleExact : eFilterDownscaleOff);
+}
 } // namespace OFX
 #endif /* defined(openfx_supportext_ofxsTransform3x3_h) */

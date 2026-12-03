@@ -104,8 +104,7 @@ Transform3x3Plugin::Transform3x3Plugin(OfxImageEffectHandle handle,
     , _filter(NULL)
     , _clamp(NULL)
     , _blackOutside(NULL)
-    , _prefilter(NULL)
-    , _prefilterFast(NULL)
+    , _downscale(NULL)
     , _motionblur(NULL)
     , _dirBlurAmount(NULL)
     , _dirBlurCentered(NULL)
@@ -130,14 +129,9 @@ Transform3x3Plugin::Transform3x3Plugin(OfxImageEffectHandle handle,
         assert(!_maskClip || !_maskClip->isConnected() || _maskClip->getPixelComponents() == ePixelComponentAlpha);
     }
 
-    // Prefilter Downscaling: also in Reformat, which describes its own filter parameters
-    if ( paramExists(kParamFilterPrefilter) ) {
-        _prefilter = fetchBooleanParam(kParamFilterPrefilter);
-    }
-    if ( paramExists(kParamFilterPrefilterFast) ) {
-        _prefilterFast = fetchBooleanParam(kParamFilterPrefilterFast);
-        // only used with Prefilter Downscaling
-        _prefilterFast->setEnabled( _prefilter && _prefilter->getValue() );
+    // Downscale Filtering: also in Reformat, which describes its own filter parameters
+    if ( paramExists(kParamFilterDownscale) ) {
+        _downscale = fetchChoiceParam(kParamFilterDownscale);
     }
     if ( paramExists(kParamTransform3x3Invert) ) {
         // Transform3x3-GENERIC
@@ -439,8 +433,8 @@ Transform3x3Plugin::setupAndProcess(Transform3x3ProcessorBase &processor,
                         blackOutside,
                         motionblur,
                         mix);
-    processor.setPrefilter( _prefilter && !args.renderQualityDraft && _prefilter->getValueAtTime(time) );
-    processor.setPrefilterFast( _prefilterFast && _prefilterFast->getValueAtTime(time) );
+    // Off in draft renders
+    processor.setDownscale(args.renderQualityDraft ? eFilterDownscaleOff : getDownscale(time));
 
     // Call the base class process member, this will call the derived templated process code
     processor.process();
@@ -827,30 +821,51 @@ Transform3x3Plugin::getRegionOfDefinition(const RegionOfDefinitionArguments &arg
     return true;
 } // getRegionOfDefinition
 
-// Prefilter Downscaling: the kernel of radius prefilterRadius is widened by the derivative of the
+FilterDownscaleEnum
+Transform3x3Plugin::getDownscale(double time,
+                                 bool* known) const
+{
+    if (known) {
+        *known = true;
+    }
+    if (!_downscale) {
+        return eFilterDownscaleOff;
+    }
+    const int v = _downscale->getValueAtTime(time);
+    if ( !ofxsFilterDownscaleIsValid(v) ) {
+        // a corrupt project, a buggy host, an option of a later version: the render fails (#306), and the RoI
+        // is Exact's, the documented default
+        if (known) {
+            *known = false;
+        }
+
+        return eFilterDownscaleExact;
+    }
+
+    return (FilterDownscaleEnum)v;
+}
+
+// Downscale Filtering: the kernel of radius R (prefilterRadius) is widened by the derivative of the
 // transform, up to kOfxsFilterPrefilterMaxWidth (ofxsFilterInterpolate2DPrefilter): the source RoI must
-// be expanded by R * (width - 1) source pixels more, returned here in canonical coordinates (x, y). With
-// Fast Prefiltering, the transforms that are not separable read up to ofxsFilterPrefilterGridReach(R,
-// width) source pixels from the sample where their area scale-down is at least gridMinArea
-// (OfxsFilterPrefilterGrid, ofxsFilterPrefilterGridMinArea; HUGE_VAL without Fast Prefiltering): the
-// tile's widths are within kOfxsFilterPrefilterGridWidthTolerance of its pixels'. The widths are bounded
-// at the pixels of roi, over the inverse transforms of the render, in the same pixel coordinates (PAR,
-// render scale), for both an unfielded and a fielded render (the field is not known in
+// be expanded by R * (width - 1) source pixels more, returned here in canonical coordinates (x, y); with
+// Feline, its reach (ofxsFilterPrefilterFelineReach) less R. The
+// widths are bounded at the pixels of roi, over the inverse transforms of the render, in the same pixel
+// coordinates (PAR, render scale), for both an unfielded and a fielded render (the field is not known in
 // getRegionsOfInterest): exact for an affine transform (see ofxsFilterPrefilterWidthsBound). They are
 // those of this effect H. A host that can attach a transform M to the source image (hostTransform)
-// renders M H, with widths larger by the upstream scale-down, which is not known here (#282): Fast
-// Prefiltering may use the grid for any transform, at any area scale-down (its reach in source pixels
-// does not depend on M), and the footprint may fall short by less than half a source pixel, which is
-// added. A larger footprint than the RoI is clamped by the render to the source image it got.
+// renders M H, with widths larger by the upstream scale-down, which is not known here (#282): the
+// footprint may fall short by less than half a source pixel, which is added. A larger footprint than the
+// RoI is clamped by the render to the source image it got.
 OfxPointD
 Transform3x3Plugin::getPrefilterRoIExpansion(double time,
                                              int view,
                                              const OfxPointD& renderScale,
                                              const OfxRectD& roi,
-                                             int prefilterRadius,
-                                             double gridMinArea,
+                                             FilterEnum filter,
+                                             FilterDownscaleEnum downscale,
                                              bool hostTransform) const
 {
+    const int prefilterRadius = ofxsFilterRadius(filter);
     const double srcPar = _srcClip->getPixelAspectRatio();
     const double dstPar = _dstClip->getPixelAspectRatio();
     double ex = 0.;
@@ -865,21 +880,18 @@ Transform3x3Plugin::getPrefilterRoIExpansion(double time,
         const OfxRectD dstPixels = { std::floor(roi.x1 * sx), std::floor(roi.y1 * sy), std::ceil(roi.x2 * sx), std::ceil(roi.y2 * sy) };
         double wx = 1.;
         double wy = 1.;
-        // a transform may use OfxsFilterPrefilterGrid: with a host-attached transform, any of them
-        bool grid = hostTransform && (gridMinArea < HUGE_VAL);
         for (size_t t = 0; t < transforms.invtransform.size(); ++t) {
             const OfxPointD w = ofxsFilterPrefilterWidthsBound(transforms.invtransform[t], dstPixels);
             wx = (std::max)(wx, w.x);
             wy = (std::max)(wy, w.y);
-            grid |= (gridMinArea < HUGE_VAL) && !ofxsFilterPrefilterIsSeparable(transforms.invtransform[t]);
         }
-        // in source pixels beyond the radius R that ofxsFilterExpandRoI adds
+        // in source pixels beyond the radius R that ofxsFilterExpandRoI adds: the filter's, or Feline's
         double px = prefilterRadius * (wx - 1.);
         double py = prefilterRadius * (wy - 1.);
-        const double shrink = 1. - kOfxsFilterPrefilterGridWidthTolerance; // the tile widths are at most w / shrink
-        if ( grid && ( hostTransform || (wx * wy >= gridMinArea * shrink * shrink) ) ) {
-            px = ofxsFilterPrefilterGridReach(prefilterRadius, wx) - prefilterRadius;
-            py = ofxsFilterPrefilterGridReach(prefilterRadius, wy) - prefilterRadius;
+        if (downscale == eFilterDownscaleFeline) {
+            const OfxPointD r = ofxsFilterPrefilterFelineReach(filter, wx, wy);
+            px = r.x - prefilterRadius;
+            py = r.y - prefilterRadius;
         }
         if (hostTransform) {
             // the footprint of M H, bounded in upstream pixels, may fall short of that of H by about
@@ -976,8 +988,8 @@ Transform3x3Plugin::getRegionsOfInterest(const RegionsOfInterestArguments &args,
     assert(srcRoI.x1 <= srcRoI.x2 && srcRoI.y1 <= srcRoI.y2);
 
     // prefilter: widen srcRoI by the widened kernel (see getPrefilterRoIExpansion)
-    const int prefilterRadius = ofxsFilterRadius(filter);
-    if ( _prefilter && (prefilterRadius > 0) && _prefilter->getValueAtTime(time) ) {
+    const FilterDownscaleEnum downscale = getDownscale(time);
+    if ( (downscale != eFilterDownscaleOff) && (ofxsFilterRadius(filter) > 0) ) {
         // a host that can attach a transform to the source image (kFnOfxImageEffectCanTransform, Natron's
         // concatenation of the upstream transforms; not with a mask, see Transform3x3Describe)
 #ifdef OFX_EXTENSIONS_NUKE
@@ -985,8 +997,7 @@ Transform3x3Plugin::getRegionsOfInterest(const RegionsOfInterestArguments &args,
 #else
         const bool hostTransform = false;
 #endif
-        const double gridMinArea = (_prefilterFast && _prefilterFast->getValueAtTime(time)) ? ofxsFilterPrefilterGridMinArea(filter) : HUGE_VAL;
-        const OfxPointD e = getPrefilterRoIExpansion(time, view, args.renderScale, roi, prefilterRadius, gridMinArea, hostTransform);
+        const OfxPointD e = getPrefilterRoIExpansion(time, view, args.renderScale, roi, filter, downscale, hostTransform);
         ofxsFilterExpandRect(e.x, e.y, &srcRoI);
     }
 
@@ -1071,7 +1082,7 @@ Transform3x3Plugin::renderInternalForBitDepth(const RenderArguments &args)
     // the kernel of the filter, among every filter: the plug-ins built on Transform3x3 list the sinc-based
     // ones or not (Transform3x3FilteringEnum), and this render serves both. Only the filter is dispatched
     // (Clamp false): the processor takes the plug-in's Clamp, and each of its stages folds it as
-    // ofxsFilterUsesClamp says (the Keys stage of Fast Prefiltering clamps with every filter)
+    // ofxsFilterUsesClamp says
     typedef Transform3x3Processor<PIX, nComponents, maxValue> Processor;
     typename Processor::InterpolateRow interpolateRow = NULL;
     typename Processor::TwoPassRows twoPassRows = transform3x3TwoPassRowsOf<PIX, nComponents, eFilterImpulse>();
@@ -1085,6 +1096,17 @@ Transform3x3Plugin::renderInternalForBitDepth(const RenderArguments &args)
         // a Filter value outside FilterEnum (a corrupt project, a buggy host): fail, rather than leave the
         // output unwritten (#306)
         setPersistentMessage(Message::eMessageError, "", "Unknown filter");
+        throwSuiteStatusException(kOfxStatFailed);
+
+        return;
+    }
+    bool knownDownscale = true;
+    if (!args.renderQualityDraft) {
+        getDownscale(time, &knownDownscale);
+    }
+    if (!knownDownscale) {
+        // the same for a Downscale Filtering value outside FilterDownscaleEnum (draft renders are Off)
+        setPersistentMessage(Message::eMessageError, "", "Unknown downscale filtering");
         throwSuiteStatusException(kOfxStatFailed);
 
         return;
@@ -1395,9 +1417,6 @@ Transform3x3Plugin::changedParam(const InstanceChangedArgs &args,
 
         changedTransform(args);
     }
-    if ( (paramName == kParamFilterPrefilter) && _prefilter && _prefilterFast ) {
-        _prefilterFast->setEnabled( _prefilter->getValueAtTime(args.time) );
-    }
     if (paramName == kParamTransform3x3DirectionalBlur && _directionalBlur) {
         bool directionalBlur;
         _directionalBlur->getValueAtTime(args.time, directionalBlur);
@@ -1529,7 +1548,7 @@ Transform3x3DescribeInContextEnd(ImageEffectDescriptor &desc,
                                  bool masked,
                                  Transform3x3Plugin::Transform3x3ParamsTypeEnum paramsType,
                                  Transform3x3FilteringEnum filtering,
-                                 bool prefilterDefault)
+                                 FilterDownscaleEnum downscaleDefault)
 {
     // invert
     {
@@ -1550,7 +1569,7 @@ Transform3x3DescribeInContextEnd(ImageEffectDescriptor &desc,
     if (filtering == eTransform3x3FilteringSincPrefilter) {
         // with the filtering parameters, after Black Outside: the other parameters keep Nuke's order
         // (Nuke has no such knob)
-        ofxsFilterDescribeParamPrefilter(desc, page, prefilterDefault);
+        ofxsFilterDescribeParamDownscale(desc, page, downscaleDefault);
     }
 
     // motionBlur

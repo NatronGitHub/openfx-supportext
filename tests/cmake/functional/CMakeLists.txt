@@ -113,14 +113,17 @@ add_subdirectory(otherdir)
 #      without an OpenGL context, which draws nothing (#325);
 #    - prefilter_roi: the Prefilter Downscaling RoI bound and the clamp of the taps the host
 #      didn't fetch (#281), the two-pass render of the scale-only and 90-degree transforms (bit
-#      for bit the per-pixel one), the RoI reach of Fast Prefiltering (#280), and the exact
+#      for bit the per-pixel one, with the filter's taps and with Feline's), Feline's RoI reach, and the exact
 #      matrices of the rotations by multiples of 90 degrees, about a centre too (#291, #296).
 #      ofxsFilter.h is header-only: no component, only the Support library. prefilter_roi_contract
 #      is the same program built with -O2 and floating-point contraction (#290, see below);
-#    - transform3x3_roi: the source RoI of Transform3x3Plugin's RoI action with Prefilter
-#      Downscaling (render scale, PAR, fields, Fast Prefiltering, the canTransform rule) (#288), and
-#      Clamp with Fast Prefiltering in its render, for the filters with nonnegative kernels (#304);
-#      also built as functional_transform3x3_roi_sanitize, see below;
+#    - prefilter_feline: Downscale Filtering's Feline (#292) computes its definition (within 1e-6, also
+#      rendered lazily for the affine transforms), is the chosen filter where nothing is scaled down, is
+#      continuous (its probe count, its aligned and unaligned computations), and is at most 1.15 times
+#      the best Exact's RMS from a brute-force EWA for unaligned footprints. Header-only, as prefilter_roi;
+#    - transform3x3_roi: the Downscale Filtering choice (#312), and the source RoI of Transform3x3Plugin's
+#      RoI action with it (render scale, PAR, fields, Feline's reach, the canTransform rule) (#288, #292); also
+#      built as functional_transform3x3_roi_sanitize, see below;
 #    - matrix_rotation: ofxsMatrix2D.h's rotations are exact at the multiples of 90 degrees, and bit
 #      for bit unchanged at every other angle, as a released plug-in renders them (#296). Also built
 #      as functional_matrix_rotation_contract, with the same options as prefilter_roi_contract,
@@ -131,9 +134,10 @@ add_subdirectory(otherdir)
 #      plane selector, in the general context only, and never remaps the selector's source clip (#246);
 #    - transform3x3_paths: Transform3x3Plugin's render gives the per-pixel interpolation of its kernel,
 #      mixed and masked by ofxsMaskMix, bit for bit, on every depth, masked, with Mix and motion blur (the
-#      row driver, #303), and for the transforms that take the pixel copy (#313) or the two passes (#314).
-#      Also built as functional_transform3x3_paths_contract, with the options of
-#      prefilter_roi_contract.
+#      row driver, #303), and for the transforms that take the pixel copy (#313) or the two passes (#314);
+#      the rotations with a uniform scale down (#315); Feline's lazy render of the affine transforms within
+#      1e-6 (#292). Also built as
+#      functional_transform3x3_paths_contract, with the options of prefilter_roi_contract.
 sx_test_program(functional_overlay_pen overlay_pen.cpp)
 supportext_add_sources(functional_overlay_pen COMPONENTS POSITION_INTERACT TRANSFORM_INTERACT
                        RECTANGLE_INTERACT RAMP TRACKING)
@@ -172,12 +176,17 @@ if(NOT MSVC)
   supportext_add_sources(functional_transform3x3_paths_contract COMPONENTS TRANSFORM3X3)
   target_compile_options(functional_transform3x3_paths_contract PRIVATE ${_sx_contract_options})
 endif()
+sx_test_program(functional_prefilter_feline prefilter_feline.cpp)
+target_include_directories(functional_prefilter_feline PRIVATE "${SX_SUPPORTEXT_DIR}")
+target_link_libraries(functional_prefilter_feline PRIVATE openfx::Support)
 sx_test_program(functional_transform3x3_roi transform3x3_roi.cpp)
 supportext_add_sources(functional_transform3x3_roi COMPONENTS TRANSFORM3X3)
 # functional_transform3x3_roi_sanitize: the same program, built with -fsanitize=enum, which makes the
 # load of a FilterEnum outside its values ("invalid enum load") stop the program: its render, RoI and RoD
 # checks of an unknown Filter value (#306) then fail if Transform3x3 casts the value to FilterEnum before
-# ofxsFilterIsValid, which no other check sees (the render still fails) (#319). With Clang and GCC (both
+# ofxsFilterIsValid, which no other check sees (the render still fails) (#319), and its render and RoI checks
+# of an unknown Downscale Filtering value if it casts that to FilterDownscaleEnum before
+# ofxsFilterDownscaleIsValid (#312). With Clang and GCC (both
 # have -fsanitize=enum), so that the Linux job gates it; not on Windows (MSVC and clang-cl have no such
 # option, and MinGW GCC no UBSan runtime).
 if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU" AND NOT WIN32)

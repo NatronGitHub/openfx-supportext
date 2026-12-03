@@ -12,37 +12,29 @@
 //   fielded render's (counted: the fielded render decides some margins in x and y, the unfielded
 //   one some in y; in x the fielded widths are never smaller, a field line being twice as high);
 // - the exact prefilter: R (w - 1) source pixels beyond the filter's radius R, w the prefilter width;
-// - Fast Prefiltering (#280): the grid's reach (ofxsFilterPrefilterGridReach) instead, for a transform
-//   that is not separable and is scaled down in area by at least the filter's minimum area (the
-//   bicubic and sinc-based filters are gated by ofxsFilterPrefilterGridMinArea, Bilinear and Cubic
-//   never use the grid), within the grid's width tolerance;
-// - the canTransform rule (#282, #280): on a host that can attach a transform to the source image
-//   (kFnOfxImageEffectCanTransform) and with no mask, the grid's reach for every transform whenever the
-//   grid can be used (Fast Prefiltering on, a gated filter), and half a source pixel more on each side
-//   in every case; masked effects, and hosts without canTransform, keep the rule above;
+// - Feline (#292): its reach (ofxsFilterPrefilterFelineReach) less R, written out here from its spec:
+//   max(R w, w + rho + R + ceil(4 c r)) - R per axis, c = 0.39055, rho the filter's reconstruction (its
+//   sigma_recon / c), r = max(sqrt(min(wx, wy)^2 + rho^2), 2 (|w| + rho) / 17);
+// - the canTransform rule (#282): on a host that can attach a transform to the source image
+//   (kFnOfxImageEffectCanTransform) and with no mask, half a source pixel more on each side; masked
+//   effects, and hosts without canTransform, keep the rule above;
 // - Prefilter off, or a filter without a kernel (Impulse), adds nothing, whatever canTransform.
-// The cases vary the render scale, both PARs, canTransform, the mask, Fast Prefiltering, the filter
-// (ungated Cubic, gated Keys and Lanczos6), scale-only, 90-degree, rotated and projective transforms,
-// scaled down above and below the gates; a few cases have their margins written out by hand.
+// The cases vary the render scale, both PARs, canTransform, the mask, Exact and Feline, the filter (Cubic,
+// Keys, Lanczos6, Impulse), scale-only, 90-degree, rotated and projective transforms, scaled down or not;
+// a few cases have their margins written out by hand.
 //
-// Why: functional_prefilter_roi checks the bound of the widths on output pixel rectangles and the
-// reach of the grid, but not this step from the RoI action's canonical rectangle, which only copies
+// Why: functional_prefilter_roi checks the bound of the widths on output pixel rectangles, but not this step from the RoI action's canonical rectangle, which only copies
 // of the rule outside the repository checked. A wrong conversion asks the host for too small a
 // source region, and tiles or cropped renders then read source pixels the host didn't render.
 //
-// The render check (#304): Transform3x3Plugin::render of a hard 0/1 edge, rotated and scaled down by 5
-// with Fast Prefiltering, stays within [0, 1] with Clamp for Parzen and Notch. Their kernels are
-// nonnegative, but the grid's Keys stage overshoots (checked without Clamp), and it was rendered unclamped
-// for them before #304: the plug-in's Clamp must reach that stage (ofxsFilterUsesClamp).
-// And a Filter value outside FilterEnum (a corrupt project, a buggy host) makes the render fail with a
-// persistent error message, instead of leaving the output unwritten (#306).
+// The render check (#306): a Filter value outside FilterEnum (a corrupt project, a buggy host) makes
+// Transform3x3Plugin::render fail with a persistent error message, instead of leaving the output unwritten.
 //
 // Prints one line per failed check, and exits with 0 if all passed.
 #include <algorithm>
 #include <cmath>
 #include <cstdarg>
 #include <cstdio>
-#include <map>
 #include <memory>
 #include <string>
 #include <vector>
@@ -126,8 +118,7 @@ struct Instance
             mock.addParam(kParamMix, kOfxParamTypeDouble, V{1.});
             mock.addParam(kParamMaskInvert, kOfxParamTypeBoolean, V{0.});
         }
-        mock.addParam(kParamFilterPrefilter, kOfxParamTypeBoolean, V{1.});
-        mock.addParam(kParamFilterPrefilterFast, kOfxParamTypeBoolean, V{1.});
+        mock.addParam(kParamFilterDownscale, kOfxParamTypeChoice, V{(double)OFX::eFilterDownscaleFeline});
         mock.addParam(kParamTransform3x3Invert, kOfxParamTypeBoolean, V{0.});
         // the render asserts Motion Blur with Invert. 0 changes no RoI case: they have no shutter or
         // directional blur, so the RoI doesn't depend on the blur quality (1 without the param)
@@ -141,6 +132,8 @@ struct Instance
 
     void setBool(const char* name,
                  bool v) { mock.params.params[name]->value[0] = v ? 1. : 0.; }
+
+    void setDownscale(OFX::FilterDownscaleEnum v) { mock.params.params[kParamFilterDownscale]->value[0] = (double)v; }
 };
 
 struct Case
@@ -151,7 +144,7 @@ struct Case
     double srcPar;
     double dstPar;
     OFX::FilterEnum filter;
-    bool fast;
+    bool fast; // Feline (else Exact)
     bool canTransform;
     bool masked;
     OfxRectD roi; // the output RoI, canonical
@@ -167,8 +160,7 @@ actionRoI(Instance& in,
     in.mock.clips[kOfxImageEffectSimpleSourceClipName]->d[kOfxImagePropPixelAspectRatio] = { c.srcPar };
     in.mock.clips[kOfxImageEffectOutputClipName]->d[kOfxImagePropPixelAspectRatio] = { c.dstPar };
     in.mock.params.params[kParamFilterType]->value[0] = (double)c.filter;
-    in.setBool(kParamFilterPrefilter, prefilter);
-    in.setBool(kParamFilterPrefilterFast, c.fast);
+    in.setDownscale(!prefilter ? OFX::eFilterDownscaleOff : c.fast ? OFX::eFilterDownscaleFeline : OFX::eFilterDownscaleExact);
     in.plugin->inverse = c.H;
     OFX::RegionsOfInterestArguments args;
     args.time = 0.;
@@ -191,9 +183,25 @@ actionRoI(Instance& in,
 
 // which render (0 unfielded, 1 fielded) decided the margin in x and in y, for the counts
 int gFieldDecides[2][2] = { { 0, 0 }, { 0, 0 } };
-// the renders that use the grid's reach: by the area gate, and only by the canTransform rule
-int gGridByGate = 0;
-int gGridByHost = 0;
+
+// Feline's reconstruction radius rho (doc/filtering.md): sigma_recon / c, for the filters of the cases
+double
+rhoOf(OFX::FilterEnum f)
+{
+    return ( (f == OFX::eFilterCubic) ? 0.374 : (f == OFX::eFilterKeys) ? 0.325 : (f == OFX::eFilterLanczos6) ? 0.266 : 0.298 ) / 0.39055;
+}
+
+// Feline's margin of the hand cases (widths 2, 4), beyond R, along an axis of width w
+double
+handFeline(OFX::FilterEnum f,
+           double w)
+{
+    const double rho = rhoOf(f);
+    const double r = (std::max)( std::sqrt(4. + rho * rho), 2. * (std::sqrt(20.) + rho) / 17. );
+    const int R = OFX::ofxsFilterRadius(f);
+
+    return (std::max)(R * w, w + rho + R + std::ceil(4. * 0.39055 * r) ) - R;
+}
 
 // The expected margin (canonical, each side), from the spec of getPrefilterRoIExpansion (see its
 // comment in ofxsTransform3x3.cpp). The pixel coordinates are written out here, not taken from
@@ -207,10 +215,7 @@ expectedMargin(const Case& c)
     if (R == 0) {
         return none;
     }
-    const double gate = OFX::ofxsFilterPrefilterGridMinArea(c.filter); // HUGE_VAL: never the grid
-    const bool gridUsable = c.fast && (gate < HUGE_VAL);
     const bool hostTransform = c.canTransform && !c.masked;
-    const double shrink = 1. - OFX::kOfxsFilterPrefilterGridWidthTolerance;
     double m[2][2]; // [field][axis]
     for (int f = 0; f < 2; ++f) {
         const double ky = c.rs.y * (f ? 0.5 : 1.);
@@ -224,15 +229,17 @@ expectedMargin(const Case& c)
         // the output pixels whose centres are in the RoI
         const OfxRectD px = { std::floor(c.roi.x1 * kxd), std::floor(c.roi.y1 * ky), std::ceil(c.roi.x2 * kxd), std::ceil(c.roi.y2 * ky) };
         const OfxPointD w = OFX::ofxsFilterPrefilterWidthsBound(Hp, px);
-        const bool separable = (Hp(2, 0) == 0. && Hp(2, 1) == 0.) &&
-                               ( (Hp(0, 1) == 0. && Hp(1, 0) == 0.) || (Hp(0, 0) == 0. && Hp(1, 1) == 0.) );
-        const bool gated = !separable && (w.x * w.y >= gate * shrink * shrink);
-        const bool grid = gridUsable && (hostTransform || gated);
-        gGridByGate += (gridUsable && gated);
-        gGridByHost += (grid && !gated);
-        // source pixels beyond R
-        double ex = grid ? (R + 1) * w.x / shrink - R : R * (w.x - 1.);
-        double ey = grid ? (R + 1) * w.y / shrink - R : R * (w.y - 1.);
+        // source pixels beyond R: the exact prefilter's R (w - 1), or Feline's reach less R
+        double ex = R * (w.x - 1.);
+        double ey = R * (w.y - 1.);
+        if (c.fast) {
+            const double rho = rhoOf(c.filter);
+            const double mn = (std::min)(w.x, w.y);
+            const double r = (std::max)( std::sqrt(mn * mn + rho * rho), 2. * (std::sqrt(w.x * w.x + w.y * w.y) + rho) / 17. );
+            const double N = std::ceil(4. * 0.39055 * r);
+            ex = (std::max)(R * w.x, w.x + rho + R + N) - R;
+            ey = (std::max)(R * w.y, w.y + rho + R + N) - R;
+        }
         if (hostTransform) {
             ex += 0.5;
             ey += 0.5;
@@ -259,7 +266,7 @@ isNear(double a,
 }
 
 // run the case: the margin of Prefilter Downscaling on each side, against expected (if given, else
-// expectedMargin); the RoI with Prefilter off doesn't depend on canTransform or Fast Prefiltering
+// expectedMargin); the RoI with Downscale Filtering off doesn't depend on canTransform or Feline
 void
 runCase(Instance& in,
         const Case& c,
@@ -274,7 +281,7 @@ runCase(Instance& in,
     ++gChecks;
     if ( (off.x1 != offPlain.x1) || (off.y1 != offPlain.y1) || (off.x2 != offPlain.x2) || (off.y2 != offPlain.y2) ) {
         ++gFailures;
-        std::printf("FAIL %s: with Prefilter off, the RoI depends on canTransform or Fast Prefiltering\n", c.id.c_str());
+        std::printf("FAIL %s: with Downscale Filtering off, the RoI depends on canTransform or Feline\n", c.id.c_str());
     }
     const OfxPointD e = expected ? *expected : expectedMargin(c);
     const double got[4] = { off.x1 - on.x1, off.y1 - on.y1, on.x2 - off.x2, on.y2 - off.y2 };
@@ -331,16 +338,17 @@ testByHand()
         bool canTransform;
         OfxPointD e;
     } const cases[] = {
-        // the exact prefilter: R (w - 1)
-        { "hand/cubic", OFX::eFilterCubic, true, false, { 1. * 4, 3. * 4 } },
+        // Exact: R (w - 1)
+        { "hand/cubic", OFX::eFilterCubic, false, false, { 1. * 4, 3. * 4 } },
+        { "hand/keys", OFX::eFilterKeys, false, false, { 2. * 4, 6. * 4 } },
         // canTransform: and half a source pixel
-        { "hand/cubic/canTransform", OFX::eFilterCubic, true, true, { 1.5 * 4, 3.5 * 4 } },
-        // Keys, separable: not the grid without canTransform, even with Fast Prefiltering
-        { "hand/keys/fast", OFX::eFilterKeys, true, false, { 2. * 4, 6. * 4 } },
-        // canTransform and Fast Prefiltering: the grid's reach (R + 1) w / 0.95 - R, and half a pixel
-        { "hand/keys/fast/canTransform", OFX::eFilterKeys, true, true, { (3. * 2 / 0.95 - 2 + 0.5) * 4, (3. * 4 / 0.95 - 2 + 0.5) * 4 } },
-        // canTransform without Fast Prefiltering: the exact prefilter, and half a pixel
+        { "hand/cubic/canTransform", OFX::eFilterCubic, false, true, { 1.5 * 4, 3.5 * 4 } },
         { "hand/keys/canTransform", OFX::eFilterKeys, false, true, { 2.5 * 4, 6.5 * 4 } },
+        // Feline: its reach (handFeline), more than R (w - 1)
+        { "hand/cubic/feline", OFX::eFilterCubic, true, false, { handFeline(OFX::eFilterCubic, 2.) * 4, handFeline(OFX::eFilterCubic, 4.) * 4 } },
+        { "hand/keys/feline", OFX::eFilterKeys, true, false, { handFeline(OFX::eFilterKeys, 2.) * 4, handFeline(OFX::eFilterKeys, 4.) * 4 } },
+        { "hand/keys/feline/canTransform", OFX::eFilterKeys, true, true, { (handFeline(OFX::eFilterKeys, 2.) + 0.5) * 4,
+                                                                            (handFeline(OFX::eFilterKeys, 4.) + 0.5) * 4 } },
     };
     for (const auto& h : cases) {
         c.id = h.id;
@@ -352,7 +360,7 @@ testByHand()
 }
 
 void
-testGrid()
+testCases()
 {
     std::unique_ptr<Instance> instances[2] = { std::unique_ptr<Instance>( new Instance(false) ), std::unique_ptr<Instance>( new Instance(true) ) };
     struct
@@ -404,17 +412,10 @@ testGrid()
     ++gChecks;
     if ( !(gFieldDecides[1][0] > 0 && gFieldDecides[1][1] > 0 && gFieldDecides[0][1] > 0) ) {
         ++gFailures;
-        std::printf("FAIL grid: the fielded render never decides a margin, or the unfielded one never in y\n");
+        std::printf("FAIL cases: the fielded render never decides a margin, or the unfielded one never in y\n");
     }
-    // and both reasons for the grid's reach occur
-    ++gChecks;
-    if ( !(gGridByGate > 0 && gGridByHost > 0) ) {
-        ++gFailures;
-        std::printf("FAIL grid: no render uses the grid's reach by the area gate, or only by the canTransform rule\n");
-    }
-    std::printf("roi action: %d cases; the fielded render decides x in %d, y in %d; the unfielded x in %d, y in %d; "
-                "renders with the grid's reach: %d by the area gate, %d only by canTransform\n",
-                n, gFieldDecides[1][0], gFieldDecides[1][1], gFieldDecides[0][0], gFieldDecides[0][1], gGridByGate, gGridByHost);
+    std::printf("roi action: %d cases; the fielded render decides x in %d, y in %d; the unfielded x in %d, y in %d\n",
+                n, gFieldDecides[1][0], gFieldDecides[1][1], gFieldDecides[0][0], gFieldDecides[0][1]);
 }
 
 // the image of each clip, for the render check: the fake host has no clipGetImage (nor abort)
@@ -439,91 +440,6 @@ int
 neverAbort(OfxImageEffectHandle)
 {
     return 0;
-}
-
-// a float RGBA image of the fake host, its bounds and RoD b, with the values v(x, y) in all components
-struct RenderImage
-{
-    std::vector<float> data;
-    SxMock::Props props;
-
-    template <class F>
-    RenderImage(const OfxRectI& b,
-                F v)
-        : data( (size_t)(b.x2 - b.x1) * (b.y2 - b.y1) * 4 )
-    {
-        for (int y = b.y1; y < b.y2; ++y) {
-            for (int x = b.x1; x < b.x2; ++x) {
-                std::fill_n( &data[( (size_t)(y - b.y1) * (b.x2 - b.x1) + (x - b.x1) ) * 4], 4, v(x, y) );
-            }
-        }
-        props.p[kOfxImagePropData] = { (void*)&data[0] };
-        props.i[kOfxImagePropRowBytes] = { (int)( (b.x2 - b.x1) * 4 * sizeof(float) ) };
-        props.d[kOfxImagePropPixelAspectRatio] = { 1. };
-        props.s[kOfxImageEffectPropComponents] = { kOfxImageComponentRGBA };
-        props.s[kOfxImageEffectPropPixelDepth] = { kOfxBitDepthFloat };
-        props.s[kOfxImageEffectPropPreMultiplication] = { kOfxImagePreMultiplied };
-        props.i[kOfxImagePropRegionOfDefinition] = { b.x1, b.y1, b.x2, b.y2 };
-        props.i[kOfxImagePropBounds] = { b.x1, b.y1, b.x2, b.y2 };
-        props.s[kOfxImagePropField] = { kOfxImageFieldNone };
-        props.s[kOfxImagePropUniqueIdentifier] = { "image" };
-        props.d[kOfxImageEffectPropRenderScale] = { 1., 1. };
-    }
-};
-
-// Clamp with Fast Prefiltering (#304): Transform3x3Plugin::render of a hard 0/1 edge, rotated and scaled
-// down by 5 (the grid applies), with Parzen and Notch, whose kernels are nonnegative but whose grid
-// renders through a Keys stage. With Clamp the output stays within [0, 1]; without, the Keys stage
-// undershoots or overshoots somewhere (else the case would test nothing).
-void
-testRenderClamp()
-{
-    static OfxImageEffectSuiteV1 es = *OFX::Private::gEffectSuite;
-    es.clipGetImage = clipGetImage;
-    es.abort = neverAbort;
-    OFX::Private::gEffectSuite = &es;
-    OFX::getImageEffectHostDescription()->canTransform = false;
-    Instance in(false);
-    in.plugin->inverse = rotation(5., 17.);
-    in.setBool(kParamFilterPrefilter, true);
-    in.setBool(kParamFilterPrefilterFast, true);
-    in.setBool(kParamFilterBlackOutside, false);
-    const OfxRectI srcB = { -150, -150, 350, 350 };
-    const OfxRectI win = { 0, 0, 40, 40 };
-    RenderImage src( srcB, [](int x, int) { return x >= 100 ? 1.f : 0.f; } );
-    for (OFX::FilterEnum filter : { OFX::eFilterParzen, OFX::eFilterNotch }) {
-        for (int clamp = 0; clamp < 2; ++clamp) {
-            RenderImage dst( win, [](int, int) { return -1.f; } );
-            gImages[in.mock.clips[kOfxImageEffectOutputClipName].get()] = &dst.props;
-            gImages[in.mock.clips[kOfxImageEffectSimpleSourceClipName].get()] = &src.props;
-            in.mock.params.params[kParamFilterType]->value[0] = (double)filter;
-            in.setBool(kParamFilterClamp, clamp);
-            OFX::RenderArguments args = OFX::RenderArguments();
-            args.time = 0.;
-            args.renderScale.x = args.renderScale.y = 1.;
-            args.renderWindow = win;
-            args.fieldToRender = OFX::eFieldNone;
-            args.renderQualityDraft = false;
-            static_cast<OFX::ImageEffect&>(*in.plugin).render(args);
-            const float lo = *std::min_element( dst.data.begin(), dst.data.end() );
-            const float hi = *std::max_element( dst.data.begin(), dst.data.end() );
-            const bool inRange = (lo >= 0.f) && (hi <= 1.f);
-            ++gChecks;
-            if ( clamp ? !inRange : inRange ) {
-                ++gFailures;
-                std::printf("FAIL render clamp: filter %d, Clamp %d: the output is in [%.9g, %.9g]%s\n", (int)filter, clamp,
-                            lo, hi, clamp ? ", not within [0, 1]" : ", the Keys stage never overshoots");
-            }
-            // the edge is in the window: some output is 0, some 1 (or near)
-            ++gChecks;
-            if ( !(lo < hi) ) {
-                ++gFailures;
-                std::printf("FAIL render clamp: filter %d, Clamp %d: the edge is not in the window\n", (int)filter, clamp);
-            }
-        }
-    }
-    gImages.clear();
-    std::printf("render clamp: Parzen and Notch, Fast Prefiltering of an edge, with and without Clamp\n");
 }
 
 // the persistent message of the effect ("<type>: <message>"), for the render check of an unknown filter
@@ -567,9 +483,11 @@ clipGetRegionOfDefinition(OfxImageClipHandle,
 
 // An unknown filter (#306): with a Filter value outside FilterEnum (below it, just above it, far above it),
 // Transform3x3Plugin::render throws OFX::Exception::Suite (kOfxStatFailed) with a persistent error
-// message, and the RoI action still sets a source RoI and the RoD action a RoD (those of Cubic). Each casts
-// the value to FilterEnum only after ofxsFilterIsValid: functional_transform3x3_roi_sanitize (-fsanitize=enum)
-// stops at the load of a FilterEnum outside its values if one of them doesn't (#319).
+// message, and the RoI action still sets a source RoI and the RoD action a RoD (those of Cubic). The same for a
+// Downscale Filtering value outside FilterDownscaleEnum (#312, "Unknown downscale filtering"; the RoI is
+// Exact's). Each casts the value to its enum only after ofxsFilterIsValid or ofxsFilterDownscaleIsValid:
+// functional_transform3x3_roi_sanitize (-fsanitize=enum) stops at the load of an enum outside its values if
+// one of them doesn't (#319).
 void
 testRenderUnknownFilter()
 {
@@ -580,13 +498,29 @@ testRenderUnknownFilter()
     OFX::Private::gMessageSuiteV2 = &ms;
     static OfxImageEffectSuiteV1 es = *OFX::Private::gEffectSuite;
     es.clipGetRegionOfDefinition = clipGetRegionOfDefinition;
+    es.clipGetImage = clipGetImage;
+    es.abort = neverAbort;
     OfxImageEffectSuiteV1* const savedEffectSuite = OFX::Private::gEffectSuite;
     OFX::Private::gEffectSuite = &es;
-    for (int value : { -1, (int)OFX::eFilterSinc4 + 1, 1000 }) {
+    struct
+    {
+        const char* param;
+        int value;
+        const char* message;
+    } const cases[] = {
+        { kParamFilterType, -1, "Unknown filter" },
+        { kParamFilterType, (int)OFX::eFilterSinc4 + 1, "Unknown filter" },
+        { kParamFilterType, 1000, "Unknown filter" },
+        { kParamFilterDownscale, -1, "Unknown downscale filtering" },
+        { kParamFilterDownscale, (int)OFX::eFilterDownscaleFeline + 1, "Unknown downscale filtering" },
+        { kParamFilterDownscale, 1000, "Unknown downscale filtering" },
+    };
+    for (const auto& u : cases) {
+        const int value = u.value;
         gPersistentMessage.clear();
         Instance in(false);
         in.plugin->inverse = rotation(1., 0.);
-        in.mock.params.params[kParamFilterType]->value[0] = (double)value;
+        in.mock.params.params[u.param]->value[0] = (double)value;
         OFX::RenderArguments args = OFX::RenderArguments();
         args.time = 0.;
         args.renderScale.x = args.renderScale.y = 1.;
@@ -602,12 +536,12 @@ testRenderUnknownFilter()
         ++gChecks;
         if (status != kOfxStatFailed) {
             ++gFailures;
-            std::printf("FAIL render unknown filter %d: the render returns %s, not kOfxStatFailed\n", value, OFX::mapStatusToString(status));
+            std::printf("FAIL render unknown %s %d: the render returns %s, not kOfxStatFailed\n", u.param, value, OFX::mapStatusToString(status));
         }
         ++gChecks;
-        if (gPersistentMessage != std::string(kOfxMessageError) + ": Unknown filter") {
+        if (gPersistentMessage != std::string(kOfxMessageError) + ": " + u.message) {
             ++gFailures;
-            std::printf("FAIL render unknown filter %d: the persistent message is \"%s\"\n", value, gPersistentMessage.c_str());
+            std::printf("FAIL render unknown %s %d: the persistent message is \"%s\"\n", u.param, value, gPersistentMessage.c_str());
         }
         OFX::RegionsOfInterestArguments rargs;
         rargs.time = 0.;
@@ -622,7 +556,7 @@ testRenderUnknownFilter()
         ++gChecks;
         if (!setter.set) {
             ++gFailures;
-            std::printf("FAIL render unknown filter %d: no source RoI\n", value);
+            std::printf("FAIL render unknown %s %d: no source RoI\n", u.param, value);
         }
         // with Black Outside (on) and exact RoD margins, the RoD is widened by the filter's support
         in.plugin->exactRoDMargins();
@@ -638,12 +572,144 @@ testRenderUnknownFilter()
         ++gChecks;
         if ( !hasRoD || !(rod.x1 < rod.x2) || !(rod.y1 < rod.y2) ) {
             ++gFailures;
-            std::printf("FAIL render unknown filter %d: no RoD\n", value);
+            std::printf("FAIL render unknown %s %d: no RoD\n", u.param, value);
         }
     }
     OFX::Private::gMessageSuiteV2 = saved;
     OFX::Private::gEffectSuite = savedEffectSuite;
 }
+
+// paramDefine of the fake host (which has none): the param, in the effect's param set, with the props
+// that ChoiceParamDescriptor reads
+OfxStatus
+paramDefine(OfxParamSetHandle paramSet,
+            const char* paramType,
+            const char* name,
+            OfxPropertySetHandle* propertySet)
+{
+    SxMock::ParamSet* ps = reinterpret_cast<SxMock::ParamSet*>(paramSet);
+    std::unique_ptr<SxMock::Param>& p = ps->params[name];
+    p.reset(new SxMock::Param);
+    p->name = name;
+    p->type = paramType;
+    p->props.s[kOfxParamPropChoiceOption]; // dimension 0: no option yet
+    p->props.s[kOfxParamPropChoiceEnum];
+    *propertySet = p->props.handle();
+
+    return kOfxStatOK;
+}
+
+// The Downscale Filtering choice (#292, #312): ofxsFilterDescribeParamDownscale describes Off, Exact and
+// Feline, or Off, Exact and Gaussian with eFilterDownscaleSetAxisAligned (Reformat: Feline is the separable
+// Gaussian of an axis-aligned transform, the same value), in the order of FilterDownscaleEnum (their
+// indices are what projects store), with the default given, Off without one.
+void
+testDescribe()
+{
+    static OfxParameterSuiteV1 prs = *OFX::Private::gParamSuite;
+    prs.paramDefine = paramDefine;
+    OFX::Private::gParamSuite = &prs;
+    struct
+    {
+        const char* id;
+        int defaultArgs; // 0: none, 1: the default only, 2: both, 3: the transitional checkbox helper (def Exact: on)
+        OFX::FilterDownscaleEnum def;
+        OFX::FilterDownscaleSetEnum set;
+        const char* last; // the label and enum of the third option
+        const char* lastEnum;
+        int expectedDefault;
+    } const cases[] = {
+        { "describe/no default", 0, OFX::eFilterDownscaleOff, OFX::eFilterDownscaleSetAll, "Feline", "feline", OFX::eFilterDownscaleOff },
+        { "describe/Feline", 1, OFX::eFilterDownscaleFeline, OFX::eFilterDownscaleSetAll, "Feline", "feline", OFX::eFilterDownscaleFeline },
+        { "describe/Off", 1, OFX::eFilterDownscaleOff, OFX::eFilterDownscaleSetAll, "Feline", "feline", OFX::eFilterDownscaleOff },
+        { "describe/Exact", 1, OFX::eFilterDownscaleExact, OFX::eFilterDownscaleSetAll, "Feline", "feline", OFX::eFilterDownscaleExact },
+        { "describe/axis-aligned Exact", 2, OFX::eFilterDownscaleExact, OFX::eFilterDownscaleSetAxisAligned, "Gaussian", "feline", OFX::eFilterDownscaleExact },
+        { "describe/axis-aligned Gaussian", 2, OFX::eFilterDownscaleFeline, OFX::eFilterDownscaleSetAxisAligned, "Gaussian", "feline", OFX::eFilterDownscaleFeline },
+        { "describe/axis-aligned Off", 2, OFX::eFilterDownscaleOff, OFX::eFilterDownscaleSetAxisAligned, "Gaussian", "feline", OFX::eFilterDownscaleOff },
+        { "describe/transitional checkbox on", 3, OFX::eFilterDownscaleExact, OFX::eFilterDownscaleSetAll, "Feline", "feline", OFX::eFilterDownscaleExact },
+        { "describe/transitional checkbox off", 3, OFX::eFilterDownscaleOff, OFX::eFilterDownscaleSetAll, "Feline", "feline", OFX::eFilterDownscaleOff },
+    };
+    for (const auto& c : cases) {
+        SxMock::Effect mock(NULL);
+        OFX::ImageEffectDescriptor desc( mock.handle() );
+        if (c.defaultArgs == 0) {
+            OFX::ofxsFilterDescribeParamDownscale(desc, NULL);
+        } else if (c.defaultArgs == 1) {
+            OFX::ofxsFilterDescribeParamDownscale(desc, NULL, c.def);
+        } else if (c.defaultArgs == 3) {
+            OFX::ofxsFilterDescribeParamPrefilter(desc, NULL, c.def == OFX::eFilterDownscaleExact);
+        } else {
+            OFX::ofxsFilterDescribeParamDownscale(desc, NULL, c.def, c.set);
+        }
+        ++gChecks;
+        const auto it = mock.params.params.find(kParamFilterDownscale);
+        if ( (it == mock.params.params.end()) || (it->second->type != kOfxParamTypeChoice) || (mock.params.params.size() != 1) ) {
+            ++gFailures;
+            std::printf("FAIL %s: not exactly one Choice param %s\n", c.id, kParamFilterDownscale);
+            continue;
+        }
+        SxMock::Props& props = it->second->props;
+        const std::vector<std::string>& options = props.s[kOfxParamPropChoiceOption];
+        const char* const labels[] = { "Off", "Exact", c.last };
+        const char* const enums[] = { "off", "exact", c.lastEnum };
+        bool ok = (options.size() == 3);
+        for (int k = 0; ok && k < 3; ++k) {
+            ok = (options[k] == labels[k]);
+#ifdef OFX_EXTENSIONS_NATRON
+            ok = ok && (props.s[kOfxParamPropChoiceEnum].size() == 3) && (props.s[kOfxParamPropChoiceEnum][k] == enums[k]);
+#endif
+        }
+        (void)enums;
+        ok = ok && (props.i[kOfxParamPropDefault].size() == 1) && (props.i[kOfxParamPropDefault][0] == c.expectedDefault);
+        ok = ok && (props.i[kOfxParamPropAnimates].size() == 1) && (props.i[kOfxParamPropAnimates][0] == 1);
+        ++gChecks;
+        if (!ok) {
+            ++gFailures;
+            std::printf("FAIL %s: %d options (third %s), default %d (expected %d)\n", c.id, (int)options.size(),
+                        options.size() > 2 ? options[2].c_str() : "-", props.i[kOfxParamPropDefault].empty() ? -1 : props.i[kOfxParamPropDefault][0],
+                        c.expectedDefault);
+        }
+    }
+    // the transitional overload of Transform3x3DescribeInContextEnd (openfx-misc master passes a bool): true is
+    // Exact, false Off; a FilterDownscaleEnum, or nothing, takes the enum overload
+    struct
+    {
+        const char* id;
+        int arg; // 0: false, 1: true, 2: eFilterDownscaleFeline, 3: none
+        int expectedDefault;
+    } const ends[] = {
+        { "describe/Transform3x3 true", 1, OFX::eFilterDownscaleExact },
+        { "describe/Transform3x3 false", 0, OFX::eFilterDownscaleOff },
+        { "describe/Transform3x3 Feline", 2, OFX::eFilterDownscaleFeline },
+        { "describe/Transform3x3 no default", 3, OFX::eFilterDownscaleOff },
+    };
+    for (const auto& e : ends) {
+        SxMock::Effect mock(NULL);
+        OFX::ImageEffectDescriptor desc( mock.handle() );
+        const auto params = OFX::Transform3x3Plugin::eTransform3x3ParamsTypeMotionBlur;
+        const auto filtering = OFX::eTransform3x3FilteringSincPrefilter;
+        if (e.arg == 0) {
+            OFX::Transform3x3DescribeInContextEnd(desc, OFX::eContextFilter, NULL, false, params, filtering, false);
+        } else if (e.arg == 1) {
+            OFX::Transform3x3DescribeInContextEnd(desc, OFX::eContextFilter, NULL, false, params, filtering, true);
+        } else if (e.arg == 2) {
+            OFX::Transform3x3DescribeInContextEnd(desc, OFX::eContextFilter, NULL, false, params, filtering, OFX::eFilterDownscaleFeline);
+        } else {
+            OFX::Transform3x3DescribeInContextEnd(desc, OFX::eContextFilter, NULL, false, params, filtering);
+        }
+        const auto it = mock.params.params.find(kParamFilterDownscale);
+        const bool ok = (it != mock.params.params.end()) && (it->second->props.i[kOfxParamPropDefault].size() == 1) &&
+                        (it->second->props.i[kOfxParamPropDefault][0] == e.expectedDefault);
+        ++gChecks;
+        if (!ok) {
+            ++gFailures;
+            std::printf("FAIL %s: Downscale Filtering's default is not %d\n", e.id, e.expectedDefault);
+        }
+    }
+    std::printf("describe: Downscale Filtering with Off, Exact and Feline, and with Off, Exact and Gaussian; the transitional "
+                "checkbox helpers\n");
+}
+
 } // namespace
 
 int
@@ -652,9 +718,9 @@ main()
     SxMock::install();
     SxMock::Host host;
     SxMock::currentHost() = &host;
+    testDescribe();
     testByHand();
-    testGrid();
-    testRenderClamp();
+    testCases();
     testRenderUnknownFilter();
     std::printf("transform3x3 roi: %d checks, %d failed\n", gChecks, gFailures);
 

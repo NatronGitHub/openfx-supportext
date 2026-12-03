@@ -14,16 +14,16 @@
 //   would test nothing): the check counts the samples whose result differs from an image
 //   without RoD.
 // - separable: OfxsFilterPrefilterSeparable, the two-pass render of the scale-only and 90-degree
-//   transforms (#280), gives the output of ofxsFilterInterpolate2DPrefilter at every pixel within
+//   transforms (#280), gives the output of ofxsFilterInterpolate2DPrefilter (and, with Feline's taps, that of
+//   ofxsFilterInterpolate2DFeline, #292) at every pixel within
 //   kSeparableUlps units in the last place, and almost always bit for bit, with random filters, Clamp,
 //   Black Outside and sources cropped inside their RoD, half of them with samples that use the whole float
 //   mantissa (where the order of the sums shows more often). The two sum the same products in another
 //   order (the columns of the footprint first, or its rows), so the last bit may differ (#316): the case
 //   where it was found (Parzen, 90 degrees, 1/2) is checked by itself;
-// - reach: OfxsFilterPrefilterGrid (Fast Prefiltering, #280) reads the source only within
-//   ofxsFilterPrefilterGridReach of the samples, by which getPrefilterRoIExpansion widens the RoI:
-//   the output of a window is the same when the source is cropped to the window's footprint
-//   widened by the reach, and some crops must cut pixels that the exact footprint would keep.
+// - Feline reach: Feline reads the source only within ofxsFilterPrefilterFelineReach of the samples, by which
+//   getPrefilterRoIExpansion widens the RoI with Feline: the output of a window is the same when the source
+//   is cropped to the window's footprint widened by the reach (and not when it is cropped to half of it).
 // - snap: a rotation by a multiple of 90 degrees built from cos and sin (cos(pi/2) is 6.1e-17, not 0),
 //   once ofxsMatSnapNegligible sets its negligible entries to 0 as Transform3x3 does, is the matrix
 //   with exact zeros, takes the two-pass render, and renders bit for bit as that matrix per pixel.
@@ -332,6 +332,27 @@ perPixel(OFX::FilterEnum filter,
     prefilterAny<clamp>(filter, f, J, src, blackOutside, out);
 }
 
+// the per-pixel render of Feline (ofxsFilterInterpolate2DFeline), clamp being the filter's Clamp
+void
+perPixelFeline(OFX::FilterEnum filter,
+               bool clamp,
+               const OFX::Matrix3x3& H,
+               int x,
+               int y,
+               const OFX::Image* src,
+               bool blackOutside,
+               float* out)
+{
+    double f[2];
+    double J[4];
+    if ( !OFX::ofxsFilterTransformPixel(H, x, y, src->getBounds(), blackOutside, &f[0], &f[1], J) ) {
+        std::fill(out, out + 4, 0.f);
+
+        return;
+    }
+    OFX::ofxsFilterInterpolate2DFelineOf<float, 4>(filter, clamp, f[0], f[1], J[0], J[1], J[2], J[3], src, blackOutside, out);
+}
+
 // the rows of a window, into out (4 floats per pixel)
 class WindowOutput
     : public OFX::OfxsFilterPrefilterOutput
@@ -362,38 +383,33 @@ private:
     float* const _out;
 };
 
-// the image of a window: OfxsFilterPrefilterSeparable (grid false) or OfxsFilterPrefilterGrid
+// the image of a window: OfxsFilterPrefilterSeparable
 template <OFX::FilterEnum filter, bool clamp>
 void
-renderWindow(bool grid,
-             const OFX::Matrix3x3& H,
+renderWindow(const OFX::Matrix3x3& H,
              const OFX::Image* src,
              bool blackOutside,
              const OfxRectI& w,
-             float* out)
+             float* out,
+             bool feline)
 {
     WindowOutput put(w, out);
-    if (grid) {
-        OFX::OfxsFilterPrefilterGrid<float, 4> g(H, src, blackOutside, filter, clamp);
-        g.renderTiles(w, put);
-    } else {
-        OFX::OfxsFilterPrefilterSeparable<float, 4> s(H, src, blackOutside, filter, clamp, w);
-        s.render(put);
-    }
+    OFX::OfxsFilterPrefilterSeparable<float, 4> s(H, src, blackOutside, filter, clamp, w, feline);
+    s.render(put);
 }
 
 template <bool clamp>
 void
-renderWindowAny(bool grid,
-                OFX::FilterEnum filter,
+renderWindowAny(OFX::FilterEnum filter,
                 const OFX::Matrix3x3& H,
                 const OFX::Image* src,
                 bool blackOutside,
                 const OfxRectI& w,
-                float* out)
+                float* out,
+                bool feline = false)
 {
     switch (filter) {
-#define SX_CASE(F) case OFX::F: renderWindow<OFX::F, clamp>(grid, H, src, blackOutside, w, out); break;
+#define SX_CASE(F) case OFX::F: renderWindow<OFX::F, clamp>(H, src, blackOutside, w, out, feline); break;
     SX_CASE(eFilterBilinear) SX_CASE(eFilterCubic) SX_CASE(eFilterKeys) SX_CASE(eFilterSimon)
     SX_CASE(eFilterRifman) SX_CASE(eFilterMitchell) SX_CASE(eFilterParzen) SX_CASE(eFilterNotch)
     SX_CASE(eFilterLanczos4) SX_CASE(eFilterLanczos6) SX_CASE(eFilterSinc4)
@@ -428,10 +444,11 @@ ulpDistance(float a,
     return (oa > ob) ? oa - ob : ob - oa;
 }
 
+// the two-pass render against the per-pixel one: the filter's prefilter, or Feline (feline)
 void
-testSeparable()
+testSeparable(bool feline)
 {
-    std::mt19937 g(3);
+    std::mt19937 g(feline ? 5 : 3);
     std::uniform_real_distribution<double> u(0., 1.);
     const OfxRectI rod = { -20, -10, 300, 220 };
     long separable = 0; // the pixels that the two passes render (scaled down, derivatives not 0)
@@ -461,9 +478,9 @@ testSeparable()
         const bool clamp = u(g) < 0.3;
         std::vector<float> out( (size_t)(w.x2 - w.x1) * (w.y2 - w.y1) * 4 );
         if (clamp) {
-            renderWindowAny<true>(false, filter, H, src.img.get(), blackOutside, w, &out[0]);
+            renderWindowAny<true>(filter, H, src.img.get(), blackOutside, w, &out[0], feline);
         } else {
-            renderWindowAny<false>(false, filter, H, src.img.get(), blackOutside, w, &out[0]);
+            renderWindowAny<false>(filter, H, src.img.get(), blackOutside, w, &out[0], feline);
         }
         bool same = true;
         for (int y = w.y1; y < w.y2; ++y) {
@@ -471,7 +488,9 @@ testSeparable()
                 // the per-pixel render with Clamp only for the filters whose kernel has negative weights,
                 // as Transform3x3Processor renders it (ofxsFilterUsesClamp)
                 float ref[4];
-                if ( clamp && OFX::ofxsFilterUsesClamp(filter) ) {
+                if (feline) {
+                    perPixelFeline(filter, clamp && OFX::ofxsFilterUsesClamp(filter), H, x, y, src.img.get(), blackOutside, ref);
+                } else if ( clamp && OFX::ofxsFilterUsesClamp(filter) ) {
                     perPixel<true>(filter, H, x, y, src.img.get(), blackOutside, ref);
                 } else {
                     perPixel<false>(filter, H, x, y, src.img.get(), blackOutside, ref);
@@ -486,8 +505,8 @@ testSeparable()
                 maxUlps = (std::max)(maxUlps, d);
                 if ( (d < 0) || (d > kSeparableUlps) ) {
                     if (same && failed < 10) {
-                        std::printf("FAIL separable/%d: %s, filter %d, clamp %d, Black Outside %d, pixel (%d, %d): %.9g, per pixel %.9g\n",
-                                    n, swapped ? "swapped" : "axis-aligned", (int)filter, (int)clamp, (int)blackOutside, x, y, p[0], ref[0]);
+                        std::printf("FAIL separable%s/%d: %s, filter %d, clamp %d, Black Outside %d, pixel (%d, %d): %.9g, per pixel %.9g\n",
+                                    feline ? " Feline" : "", n, swapped ? "swapped" : "axis-aligned", (int)filter, (int)clamp, (int)blackOutside, x, y, p[0], ref[0]);
                     }
                     same = false;
                 }
@@ -506,7 +525,7 @@ testSeparable()
     }
     // the case of #316: Parzen, rotated by 90 degrees and scaled down by 2, on the samples of
     // functional_transform3x3_paths, where 1 and 2 pixels differ in the last bit
-    {
+    if (!feline) {
         const OFX::Matrix3x3 H(0, -2, 60, 2, 0, 2.5, 0, 0, 1);
         const OfxRectI b = { 0, 0, 40, 30 };
         TestImage src(b, b);
@@ -518,7 +537,7 @@ testSeparable()
         const OfxRectI w = { -5, -5, 45, 35 };
         for (int blackOutside = 0; blackOutside < 2; ++blackOutside) {
             std::vector<float> out( (size_t)(w.x2 - w.x1) * (w.y2 - w.y1) * 4 );
-            renderWindowAny<false>(false, OFX::eFilterParzen, H, src.img.get(), blackOutside, w, &out[0]);
+            renderWindowAny<false>(OFX::eFilterParzen, H, src.img.get(), blackOutside, w, &out[0]);
             long long worst = 0;
             for (int y = w.y1; y < w.y2; ++y) {
                 for (int x = w.x1; x < w.x2; ++x) {
@@ -547,39 +566,38 @@ testSeparable()
     ++gChecks;
     if ( !(separable > 200L * 25 * 20 / 4) ) {
         ++gFailures;
-        std::printf("FAIL separable: only %ld pixels rendered in two passes\n", separable);
+        std::printf("FAIL separable%s: only %ld pixels rendered in two passes\n", feline ? " Feline" : "", separable);
     }
-    std::printf("separable: 200 windows (half of them 90-degree), %ld pixels in two passes, %ld not bit for bit, "
-                "at most %lld ulps (tolerance %lld)\n", separable, notExact, maxUlps, kSeparableUlps);
+    std::printf("separable%s: 200 windows (half of them 90-degree), %ld pixels in two passes, %ld not bit for bit, "
+                "at most %lld ulps (tolerance %lld)\n", feline ? " Feline" : "", separable, notExact, maxUlps, kSeparableUlps);
 }
 
+// Feline's reach (ofxsFilterPrefilterFelineReach), by which getPrefilterRoIExpansion widens the RoI: the
+// per-pixel Feline of a window is the same when the source is cropped to the window's footprint widened by
+// the reach, for rotated anisotropic scale-downs (radii 1 to 16, anisotropy 1 to 16, any angle), axis-aligned
+// ones, and perspectives. Not vacuous: cropped to half the reach, the output changes somewhere.
 void
-testReach()
+testFelineReach()
 {
-    std::mt19937 g(4);
+    std::mt19937 g(6);
     std::uniform_real_distribution<double> u(0., 1.);
-    const OfxRectI rod = { -250, -250, 250, 250 };
+    const OfxRectI rod = { -400, -400, 400, 400 };
     TestImage whole(rod, rod);
-    // the filters that use the grid (ofxsFilterPrefilterGridMinArea)
-    const OFX::FilterEnum filters[] = { OFX::eFilterKeys, OFX::eFilterMitchell, OFX::eFilterLanczos4, OFX::eFilterLanczos6, OFX::eFilterSinc4 };
-    int exactCut = 0; // the windows whose output changes with the RoI of the exact prefilter
+    int halfCut = 0;
     int failed = 0;
-    for (int n = 0; n < 100; ++n) {
-        // a rotation, sometimes projective, scaled down by 4 to 6 (where the grid applies to every filter)
-        const double s = std::exp( std::log(4.) + u(g) * ( std::log(6.) - std::log(4.) ) );
-        const double angle = (0.1 + 0.8 * u(g)) * kPi / 2;
-        OFX::Matrix3x3 H(s * std::cos(angle), -s * std::sin(angle), (u(g) - 0.5) * 100,
-                         s * std::sin(angle), s * std::cos(angle), (u(g) - 0.5) * 100, 0, 0, 1);
+    for (int n = 0; n < 120; ++n) {
+        const double s2 = std::exp( u(g) * std::log(6.) );
+        const double a = std::exp( u(g) * std::log(16.) );
+        const double angle = (n % 4 == 3) ? 0. : u(g) * kPi;
+        const double ca = std::cos(angle), sa = std::sin(angle);
+        OFX::Matrix3x3 H(s2 * a * ca, -s2 * sa, (u(g) - 0.5) * 100, s2 * a * sa, s2 * ca, (u(g) - 0.5) * 100, 0, 0, 1);
         if (n % 3 == 2) {
             H(2, 0) = (u(g) - 0.5) * 2e-3;
             H(2, 1) = (u(g) - 0.5) * 2e-3;
         }
-        const OfxRectI w = { -12 + (int)(u(g) * 10), -9 + (int)(u(g) * 10), 12 + (int)(u(g) * 10), 9 + (int)(u(g) * 10) };
-        const OFX::FilterEnum filter = filters[g() % 5];
+        const OfxRectI w = { -6 + (int)(u(g) * 6), -5 + (int)(u(g) * 6), 6 + (int)(u(g) * 6), 5 + (int)(u(g) * 6) };
+        const OFX::FilterEnum filter = kFilters[g() % 11];
         const bool blackOutside = u(g) < 0.5;
-        const bool clamp = u(g) < 0.3;
-        // the RoI, as getRegionsOfInterest asks it: the bounding box of the window's image, widened by
-        // the reach beyond the radius R, plus the support R - 0.5 of ofxsFilterExpandRoI
         const OfxRectD wr = { (double)w.x1, (double)w.y1, (double)w.x2, (double)w.y2 };
         const OfxPointD wb = OFX::ofxsFilterPrefilterWidthsBound(H, wr);
         double x1 = HUGE_VAL, y1 = HUGE_VAL, x2 = -HUGE_VAL, y2 = -HUGE_VAL;
@@ -590,45 +608,44 @@ testReach()
             y1 = (std::min)(y1, p.y / p.z);
             y2 = (std::max)(y2, p.y / p.z);
         }
-        const int R = OFX::ofxsFilterRadius(filter);
         const auto cropTo = [&](double ex, double ey) {
                                 const OfxRectI r = { (std::max)( rod.x1, (int)std::floor(x1 - ex) ), (std::max)( rod.y1, (int)std::floor(y1 - ey) ),
                                                      (std::min)( rod.x2, (int)std::ceil(x2 + ex) ), (std::min)( rod.y2, (int)std::ceil(y2 + ey) ) };
                                 return r;
                             };
-        // the RoI with the reach, and the RoI of the exact prefilter (R w), which the grid exceeds
-        TestImage crop(cropTo(OFX::ofxsFilterPrefilterGridReach(R, wb.x) - 0.5, OFX::ofxsFilterPrefilterGridReach(R, wb.y) - 0.5), rod);
-        TestImage cropExact(cropTo(R * wb.x - 0.5, R * wb.y - 0.5), rod);
-        std::vector<float> a( (size_t)(w.x2 - w.x1) * (w.y2 - w.y1) * 4 );
-        std::vector<float> c( a.size() );
-        std::vector<float> e( a.size() );
-        if (clamp) {
-            renderWindowAny<true>(true, filter, H, whole.img.get(), blackOutside, w, &a[0]);
-            renderWindowAny<true>(true, filter, H, crop.img.get(), blackOutside, w, &c[0]);
-            renderWindowAny<true>(true, filter, H, cropExact.img.get(), blackOutside, w, &e[0]);
-        } else {
-            renderWindowAny<false>(true, filter, H, whole.img.get(), blackOutside, w, &a[0]);
-            renderWindowAny<false>(true, filter, H, crop.img.get(), blackOutside, w, &c[0]);
-            renderWindowAny<false>(true, filter, H, cropExact.img.get(), blackOutside, w, &e[0]);
+        // the RoI as getRegionsOfInterest asks it (the reach, plus the support R - 0.5 of ofxsFilterExpandRoI
+        // beyond the radius R it includes)
+        const OfxPointD reach = OFX::ofxsFilterPrefilterFelineReach(filter, wb.x, wb.y);
+        TestImage crop(cropTo(reach.x - 0.5, reach.y - 0.5), rod);
+        TestImage half(cropTo(reach.x / 2 - 0.5, reach.y / 2 - 0.5), rod);
+        const size_t np = (size_t)(w.x2 - w.x1) * (w.y2 - w.y1) * 4;
+        std::vector<float> a0(np), c0(np), h0(np);
+        for (int y = w.y1; y < w.y2; ++y) {
+            for (int x = w.x1; x < w.x2; ++x) {
+                const size_t o = ( (size_t)(y - w.y1) * (w.x2 - w.x1) + (x - w.x1) ) * 4;
+                perPixelFeline(filter, false, H, x, y, whole.img.get(), blackOutside, &a0[o]);
+                perPixelFeline(filter, false, H, x, y, crop.img.get(), blackOutside, &c0[o]);
+                perPixelFeline(filter, false, H, x, y, half.img.get(), blackOutside, &h0[o]);
+            }
         }
-        exactCut += (std::memcmp( &a[0], &e[0], a.size() * sizeof(float) ) != 0);
+        halfCut += (std::memcmp( &a0[0], &h0[0], np * sizeof(float) ) != 0);
         ++gChecks;
-        if (std::memcmp( &a[0], &c[0], a.size() * sizeof(float) ) != 0) {
+        if (std::memcmp( &a0[0], &c0[0], np * sizeof(float) ) != 0) {
             ++gFailures;
             if (++failed < 10) {
-                std::printf("FAIL reach/%d: filter %d, clamp %d, Black Outside %d: the output changes when the source is cropped to the reach\n",
-                            n, (int)filter, (int)clamp, (int)blackOutside);
+                std::printf("FAIL Feline reach/%d: filter %d, Black Outside %d: the output changes when the source is cropped to the reach\n",
+                            n, (int)filter, (int)blackOutside);
             }
         }
     }
-    // not vacuous: the grid reads beyond the exact footprint, so the exact RoI must be too small somewhere
     ++gChecks;
-    if (exactCut == 0) {
+    if (halfCut == 0) {
         ++gFailures;
-        std::printf("FAIL reach: no window reads beyond the RoI of the exact prefilter\n");
+        std::printf("FAIL Feline reach: no window reads beyond half the reach\n");
     }
-    std::printf("reach: 100 windows (a third projective), %d need more than the RoI of the exact prefilter\n", exactCut);
+    std::printf("Feline reach: 120 windows (a third projective), %d read beyond half the reach\n", halfCut);
 }
+
 // Whether H, the inverse transform as Transform3x3 renders it, is He (exact), takes the two-pass
 // render (ofxsFilterPrefilterIsSeparable), and renders bit for bit as He does per pixel, in a
 // window w of output pixels, with a random filter and Black Outside.
@@ -650,7 +667,7 @@ snapsToExact(std::mt19937& g,
     const OFX::FilterEnum filter = kFilters[g() % 11];
     std::vector<float> out( (size_t)(w.x2 - w.x1) * (w.y2 - w.y1) * 4 );
     if (same) {
-        renderWindowAny<false>(false, filter, H, src, blackOutside, w, &out[0]);
+        renderWindowAny<false>(filter, H, src, blackOutside, w, &out[0]);
         for (int y = w.y1; y < w.y2 && same; ++y) {
             for (int x = w.x1; x < w.x2 && same; ++x) {
                 float ref[4];
@@ -767,8 +784,9 @@ main()
     SxMock::install();
     testBound();
     testClamp();
-    testSeparable();
-    testReach();
+    testSeparable(false);
+    testSeparable(true);
+    testFelineReach();
     testSnap();
     std::printf("prefilter roi: %d checks, %d failed\n", gChecks, gFailures);
 

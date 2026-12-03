@@ -6,17 +6,23 @@
 // and outside it. The reference interpolates each output pixel with the kernel, then mixes and masks it with
 // ofxsMaskMix, pixel by pixel, without the render's rows. The renders vary:
 // - the row driver (#303): rotations, an upscale and a perspective, with every filter, Clamp, Black Outside and
-//   Prefilter Downscaling, on float RGBA (also with -0, NaN and +-inf samples); and, on fewer cases, byte and
-//   short sources, a masked plug-in with a mask and Mix 0.6, and motion blur (a shutter over a transform that
-//   doesn't move: every sample is the pixel of the transform, so the mean is too);
+//   Downscale Filtering (Off, Exact, Feline), on float RGBA (also with -0, NaN and +-inf samples); and, on
+//   fewer cases, byte and short sources, a masked plug-in with a mask and Mix 0.6, and motion blur (a shutter
+//   over a transform that doesn't move: every sample is the pixel of the transform, so the mean is too);
 // - the pixel copy (#313): integer translations, quarter turns and flips at scale 1, where the interpolating
 //   filters are copied, also on float sources with -0, NaN and +-inf samples (where the render must
 //   interpolate), one of them only in the column of the -1 taps (the sinc-based filters too, since their weights are exact,
 //   #317);
 // - the two passes (#314): the axis-aligned and axis-swapping transforms that scale no pixel down (fractional
 //   translations, upscales, flips, a homogeneous coordinate other than 1), and the downscales by 3.5 of one
-//   axis without Prefilter Downscaling (supersampled per pixel, never in two passes).
-// The transforms that scale down with Prefilter Downscaling and are separable are not compared: their two-pass
+//   axis without Downscale Filtering (supersampled per pixel, never in two passes);
+// - the rotations with a uniform scale down (#315), isotropic footprints that Exact renders per pixel (no
+//   grid approximates them any more);
+// - Feline's lazy render (#292, OfxsFilterFelineLazy) of rotations, a skew and a rotated output scaled down,
+//   which stores the filtered source in float (and with motion blur over a transform that doesn't move,
+//   rendered without it): within 2 units in the last place of 1 (relative beyond 1), non-finite where the
+//   reference is, one level with integer depths.
+// The transforms that scale down with Downscale Filtering and are separable are not compared: their two-pass
 // prefilter (OfxsFilterPrefilterSeparable) may differ from the per-pixel one by one unit in the last place, as
 // ofxsFilter.h says.
 //
@@ -96,8 +102,7 @@ struct Instance
             mock.addParam(kParamMix, kOfxParamTypeDouble, V{0.6});
             mock.addParam(kParamMaskInvert, kOfxParamTypeBoolean, V{0.});
         }
-        mock.addParam(kParamFilterPrefilter, kOfxParamTypeBoolean, V{0.});
-        mock.addParam(kParamFilterPrefilterFast, kOfxParamTypeBoolean, V{0.});
+        mock.addParam(kParamFilterDownscale, kOfxParamTypeChoice, V{(double)OFX::eFilterDownscaleOff});
         mock.addParam(kParamTransform3x3Invert, kOfxParamTypeBoolean, V{0.});
         mock.addParam(kParamTransform3x3MotionBlur, kOfxParamTypeDouble, V{0.});
         mock.addParam(kParamTransform3x3DirectionalBlur, kOfxParamTypeBoolean, V{0.});
@@ -229,7 +234,8 @@ struct Render
     OFX::FilterEnum filter;
     bool clamp;
     bool blackOutside;
-    bool prefilter;
+    bool prefilter; // Downscale Filtering: Exact, or Feline with feline (else Off)
+    bool feline;
     bool masked; // the masked plug-in, with a mask and Mix 0.6
     bool blur; // motion blur, over a transform that doesn't move
 };
@@ -253,7 +259,8 @@ reference(const OFX::Image* src,
 
         return;
     }
-    const OFX::Transform3x3Sampling s = { src, src->getBounds(), r.blackOutside, r.prefilter, r.clamp && OFX::ofxsFilterUsesClamp(r.filter) };
+    const OFX::Transform3x3Sampling s = { src, src->getBounds(), r.blackOutside, r.prefilter, r.clamp && OFX::ofxsFilterUsesClamp(r.filter),
+                                          r.prefilter && r.feline };
     const int w = win.x2 - win.x1;
     std::vector<float> pixels( (size_t)w * 4 );
     ref->assign( (size_t)w * (win.y2 - win.y1) * 4, PIX() );
@@ -271,6 +278,13 @@ reference(const OFX::Image* src,
 }
 
 const OfxRectI kSrcB = { 0, 0, 40, 30 };
+
+// The tolerance of Feline's lazy render (OfxsFilterFelineLazy) against the per-pixel reference, in units in the
+// last place of 1 (relative beyond 1): the largest difference measured is 1 ulp (see the summary line)
+constexpr double kLazyUlps = 2.;
+double gLazyMax = 0.; // the largest difference measured (relative beyond 1), in float
+long gLazyDiffer = 0; // the float values that differ
+double gLazyMaxLevels = 0.; // the largest difference in 8 and 16 bits, in levels
 const OfxRectI kWin = { -5, -5, 45, 35 };
 
 // One render of transform t against the reference, on the source src. Returns the reference, for the pixel copy
@@ -302,7 +316,7 @@ check(Instance& in,
     in.set(kParamFilterType, r.filter);
     in.set(kParamFilterClamp, r.clamp);
     in.set(kParamFilterBlackOutside, r.blackOutside);
-    in.set(kParamFilterPrefilter, r.prefilter);
+    in.set(kParamFilterDownscale, !r.prefilter ? OFX::eFilterDownscaleOff : r.feline ? OFX::eFilterDownscaleFeline : OFX::eFilterDownscaleExact);
     in.set(kParamTransform3x3MotionBlur, r.blur ? 1. : 0.);
     in.set(kParamShutter, r.blur ? 1. : 0.);
     OFX::RenderArguments args = OFX::RenderArguments();
@@ -315,11 +329,36 @@ check(Instance& in,
     std::vector<PIX> ref;
     reference<PIX>(src.image.get(), mask.image.get(), t.H, kWin, r, &ref);
     ++gChecks;
-    if (std::memcmp( &ref[0], &dst.data[0], ref.size() * sizeof(PIX) ) != 0) {
+    bool same = std::memcmp( &ref[0], &dst.data[0], ref.size() * sizeof(PIX) ) == 0;
+    if ( !same && r.prefilter && r.feline && OFX::ofxsFilterIsAffine(t.H) && !OFX::ofxsFilterPrefilterIsSeparable(t.H) ) {
+        // Feline's lazy render (OfxsFilterFelineLazy) stores the filtered source in float: within kLazyUlps of
+        // the reference (units in the last place of 1, relative beyond 1), non-finite where it is; with integer
+        // depths, within one level. Motion blur over a transform that doesn't move renders the same way:
+        // getInverseTransforms keeps a single transform when the samples are all equal, and the render is then
+        // the one without motion blur.
+        same = true;
+        for (size_t i = 0; i < ref.size(); ++i) {
+            const double a = (double)ref[i], b = (double)dst.data[i];
+            if (std::is_floating_point<PIX>::value) {
+                if ( std::isfinite(a) && std::isfinite(b) ) {
+                    const double d = std::abs(a - b) / (std::max)( 1., std::abs(a) );
+                    gLazyMax = (std::max)(gLazyMax, d);
+                    gLazyDiffer += (d != 0.);
+                    same = same && (d <= kLazyUlps * 0x1p-23);
+                } else {
+                    same = same && !std::isfinite(a) && !std::isfinite(b);
+                }
+            } else {
+                gLazyMaxLevels = (std::max)( gLazyMaxLevels, std::abs(a - b) );
+                same = same && (std::abs(a - b) <= 1.);
+            }
+        }
+    }
+    if (!same) {
         ++gFailures;
-        std::printf("FAIL %s, %s source, depth %d: filter %d, Clamp %d, Black Outside %d, Prefilter %d, masked %d, "
+        std::printf("FAIL %s, %s source, depth %d: filter %d, Clamp %d, Black Outside %d, Prefilter %d, Feline %d, masked %d, "
                     "blur %d: the render differs from the per-pixel reference\n", t.name, sourceName, (int)sizeof(PIX),
-                    (int)r.filter, (int)r.clamp, (int)r.blackOutside, (int)r.prefilter, (int)r.masked, (int)r.blur);
+                    (int)r.filter, (int)r.clamp, (int)r.blackOutside, (int)r.prefilter, (int)r.feline, (int)r.masked, (int)r.blur);
     }
     gImages.clear();
 
@@ -348,16 +387,17 @@ testDepth(Instance* inst[2],
         const char* sourceName = samples == eSamplesRandom ? "random" : samples == eSamplesSpecial ? "special" : "NaN column";
         for (size_t t = 0; t < n; ++t) {
             for (int filter = OFX::eFilterImpulse; filter <= OFX::eFilterSinc4; ++filter) {
-                for (int k = 0; k < (all ? 8 : 4); ++k) {
+                for (int k = 0; k < (all ? 12 : 4); ++k) {
                     Render r;
                     r.filter = (OFX::FilterEnum)filter;
                     if (all) {
-                        // every Clamp, Black Outside and Prefilter, unmasked, no blur
-                        r.clamp = k & 1; r.blackOutside = k & 2; r.prefilter = k & 4; r.masked = false; r.blur = false;
+                        // every Clamp, Black Outside and Downscale Filtering (Off, Exact, Feline), unmasked, no blur
+                        r.clamp = k & 1; r.blackOutside = k & 2; r.prefilter = k >= 4; r.feline = k >= 8; r.masked = false; r.blur = false;
                     } else {
                         // masked or not, blur or not, Clamp, Black Outside and Prefilter alternating
                         r.masked = k & 1; r.blur = k & 2; r.clamp = (filter + k) & 1; r.blackOutside = (filter + k) & 2;
-                        r.prefilter = k == 1;
+                        r.prefilter = (k == 1) || (k == 3); // Exact, Feline
+                        r.feline = k == 3;
                     }
                     if (r.prefilter && transforms[t].prefilterOff) {
                         continue;
@@ -469,6 +509,43 @@ testTwoPass(Instance* inst[2])
     testTransforms(inst, transforms, sizeof(transforms) / sizeof(transforms[0]), NULL);
     std::printf("two passes: translations, upscales, flips and quarter turns, and downscales\n");
 }
+
+// #315: rotations by 34 degrees with a uniform scale down, 1/2 to 1/16, and a scale by 1/3 then a rotation:
+// isotropic footprints, which Exact renders per pixel, bit for bit
+void
+testIsotropic(Instance* inst[2])
+{
+    std::vector<Transform> transforms;
+    static char names[4][32];
+    int k = 0;
+    for (double s : { 2., 4., 8., 16. }) {
+        const double c = s * std::cos(0.6), d = s * std::sin(0.6);
+        std::snprintf(names[k], sizeof(names[k]), "rotated 1/%g", s);
+        transforms.push_back( { names[k++], affine(c, -d, 20. - 20. * c + 15. * d, d, c, 15. - 20. * d - 15. * c), false } );
+    }
+    const double c = 3. * std::cos(2.1), d = 3. * std::sin(2.1);
+    transforms.push_back( { "scale 1/3, rotated", affine(c, -d, 25., d, c, 10.), false } );
+    testTransforms(inst, transforms.data(), transforms.size(), NULL);
+    std::printf("isotropic: rotations with a uniform scale down\n");
+}
+
+// #292: the affine transforms that Feline renders lazily (OfxsFilterFelineLazy, where it is cheaper), about
+// and across the source's edges and corners
+void
+testFelineAffine(Instance* inst[2])
+{
+    const double c = std::cos(0.5), s = std::sin(0.5);
+    const Transform transforms[] = {
+        { "rotated, 1/1.5", affine(1.5 * c, -1.5 * s, 12., 1.5 * s, 1.5 * c, -8.), false },
+        { "rotated 3:1", affine(3. * c, -s, 2., 3. * s, c, -20.), false },
+        { "skew 1 at 1/2", affine(2., 2., -30., 0., 2., -15.), false },
+        { "aligned 3:1.5, rotated output", affine(3. * c, -3. * s, 5., 1.5 * s, 1.5 * c, -3.), false },
+    };
+    testTransforms(inst, transforms, sizeof(transforms) / sizeof(transforms[0]), NULL);
+    std::printf("Feline affine: rotations, a skew and a rotated output, scaled down; Feline lazy: %ld float values differ, at most %.3g "
+                "(%.2g ulps of 1, tolerance %g), at most %g levels in 8 and 16 bits\n", gLazyDiffer, gLazyMax, gLazyMax / 0x1p-23,
+                kLazyUlps, gLazyMaxLevels);
+}
 } // namespace
 
 int
@@ -486,6 +563,8 @@ main()
     testRowDriver(inst);
     testPixelCopy(inst);
     testTwoPass(inst);
+    testIsotropic(inst);
+    testFelineAffine(inst);
     std::printf("transform3x3 paths: %d checks, %d failed\n", gChecks, gFailures);
 
     return gFailures ? 1 : 0;

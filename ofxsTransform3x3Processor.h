@@ -59,8 +59,8 @@ protected:
     bool _domask;
     double _mix;
     bool _maskInvert;
-    bool _prefilter; // prefilter when scaling down, instead of supersampling
-    bool _prefilterFast; // approximate the prefilter of the transforms that are not separable
+    FilterDownscaleEnum _downscale; // Downscale Filtering
+    bool _prefilter; // prefilter when scaling down, instead of supersampling (_downscale is not Off)
     const FilterEnum _filter; // see getFilter()
     const bool _clamp; // the plug-in's Clamp, see getClamp()
 
@@ -85,8 +85,8 @@ public:
         , _domask(false)
         , _mix(1.0)
         , _maskInvert(false)
+        , _downscale(eFilterDownscaleOff)
         , _prefilter(false)
-        , _prefilterFast(false)
         , _filter(filter)
         , _clamp(clamp)
     {
@@ -123,16 +123,13 @@ public:
         _domask = v;
     }
 
-    // Prefilter when scaling down (ofxsFilterInterpolate2DPrefilter), instead of supersampling (default)
-    void setPrefilter(bool v)
+    // Downscale Filtering (default Off: supersampling): Exact prefilters every transform per pixel
+    // (ofxsFilterInterpolate2DPrefilter), Feline with EWA by Feline (ofxsFilterInterpolate2DFeline); both in
+    // two passes for the separable transforms (renderPrefiltered)
+    void setDownscale(FilterDownscaleEnum v)
     {
-        _prefilter = v;
-    }
-
-    // With the prefilter, approximate it for the transforms that are not separable (OfxsFilterPrefilterGrid)
-    void setPrefilterFast(bool v)
-    {
-        _prefilterFast = v;
+        _downscale = v;
+        _prefilter = (v != eFilterDownscaleOff);
     }
 
     void setValues(const OFX::Matrix3x3* invtransform, //!< non-generic - must be in PIXEL coords
@@ -164,6 +161,8 @@ struct Transform3x3Sampling
     bool blackOutside;
     bool prefilter; // ofxsFilterInterpolate2DPrefilter, else ofxsFilterInterpolate2DSuper
     bool clamp; // the plug-in's Clamp, used if the filter's kernel has negative weights (ofxsFilterUsesClamp)
+    bool feline = false; // with prefilter: Feline (ofxsFilterInterpolate2DFeline) instead
+    OfxsFilterFelineGaussCache* felineCache = NULL; // Feline's Gaussian, kept by the caller (one per thread), or NULL
 };
 
 // The interpolation of transform3x3InterpolateRow at the source position (fx, fy), with the derivatives J
@@ -177,6 +176,8 @@ transform3x3Interpolate(const Transform3x3Sampling& s,
 {
     if constexpr (filter == eFilterImpulse) {
         ofxsFilterInterpolate2D<PIX, nComponents, filter, clamp>(fx, fy, s.srcImg, s.blackOutside, pix);
+    } else if (s.prefilter && s.feline) {
+        ofxsFilterInterpolate2DFeline<PIX, nComponents, filter, clamp>(fx, fy, J[0], J[1], J[2], J[3], s.srcImg, s.blackOutside, pix, s.felineCache);
     } else if (s.prefilter) {
         ofxsFilterInterpolate2DPrefilter<PIX, nComponents, filter, clamp>(fx, fy, J[0], J[1], J[2], J[3], s.srcImg, s.blackOutside, pix);
     } else {
@@ -625,8 +626,8 @@ transform3x3RenderTwoPass(const Transform3x3Sampling& s,
 // The render of Transform3x3Plugin, one class per depth and component count. It renders row by row: the
 // kernel (transform3x3InterpolateRow, chosen per filter by Transform3x3Plugin's render) fills a row of float
 // pixels, and row() mixes it with the source and masks it into the destination image (ofxsMaskMix), masked
-// if the plug-in is. The prefilter renders (OfxsFilterPrefilterSeparable, OfxsFilterPrefilterGrid) write
-// their rows through the same row().
+// if the plug-in is. The two-pass prefilter (OfxsFilterPrefilterSeparable) writes its rows through the same
+// row().
 template <class PIX, int nComponents, int maxValue>
 class Transform3x3Processor
     : public Transform3x3ProcessorBase
@@ -704,7 +705,8 @@ private:
 
     Transform3x3Sampling sampling() const
     {
-        return Transform3x3Sampling{ _srcImg, _srcImg ? _srcImg->getBounds() : OfxRectI{0, 0, 0, 0}, _blackOutside, _prefilter, _clamp };
+        return Transform3x3Sampling{ _srcImg, _srcImg ? _srcImg->getBounds() : OfxRectI{0, 0, 0, 0}, _blackOutside, _prefilter, _clamp,
+                                     _downscale == eFilterDownscaleFeline };
     }
 
     // a row of float pixels as wide as procWindow
@@ -810,11 +812,13 @@ private:
         return true;
     } // renderPixelCopy
 
-    // Prefilter Downscaling of procWindow, for the transforms that the prefilter renders by itself: in two
+    // Downscale Filtering of procWindow, for the transforms that the prefilter renders by itself: in two
     // passes per output row or column for a scale-only or axis-swapping transform (OfxsFilterPrefilterSeparable,
-    // the same result as per pixel), or with Fast Prefiltering for the other ones (renderPrefilteredUnaligned).
-    // False if procWindow is to be rendered per pixel (renderRows). Impulse and Box are not kernel filters, and
-    // are always rendered per pixel.
+    // Exact's or Feline's taps, the same result as per pixel), and with Feline, for another affine transform,
+    // from the filtered source computed where the probes read it (OfxsFilterFelineLazy) where that is cheaper
+    // than per pixel. False if procWindow is to be rendered per pixel (renderRows). Impulse and Box are not
+    // kernel filters, and are always rendered per pixel. Motion blur renders per pixel (renderRowsMotionBlur):
+    // its pixels average several transforms.
     bool renderPrefiltered(const OfxRectI& procWindow)
     {
         if ( !_prefilter || (_filter == eFilterImpulse) || (_filter == eFilterBox) || !_srcImg || !_srcImg->getPixelData() ) {
@@ -822,34 +826,31 @@ private:
         }
         const OFX::Matrix3x3& H = _invtransform[0];
         if ( ofxsFilterPrefilterIsSeparable(H) ) {
-            OfxsFilterPrefilterSeparable<PIX, nComponents> s(H, _srcImg, _blackOutside, _filter, _clamp, procWindow);
+            OfxsFilterPrefilterSeparable<PIX, nComponents> s(H, _srcImg, _blackOutside, _filter, _clamp, procWindow,
+                                                             _downscale == eFilterDownscaleFeline);
             s.render(*this);
 
             return true;
         }
-        if ( _prefilterFast && (ofxsFilterPrefilterGridMinArea(_filter) < HUGE_VAL) ) {
-            renderPrefilteredUnaligned(procWindow);
+        if ( (_downscale == eFilterDownscaleFeline) && ofxsFilterIsAffine(H) ) {
+            OfxsFilterFelineLazy<PIX, nComponents> a(H, _srcImg, _blackOutside, _filter, _clamp, procWindow);
+            if ( a.lazy() ) {
+                a.render(*this);
 
-            return true;
+                return true;
+            }
         }
 
         return false;
-    }
-
-    // Fast Prefiltering of a transform that is not separable (rotated, skewed, perspective): the grid
-    // approximation of OfxsFilterPrefilterGrid, which writes its rows through row(). The only place that
-    // calls it, to replace it with another prefilter of unaligned footprints.
-    void renderPrefilteredUnaligned(const OfxRectI& procWindow)
-    {
-        OfxsFilterPrefilterGrid<PIX, nComponents> g(_invtransform[0], _srcImg, _blackOutside, _filter, _clamp);
-        g.renderTiles(procWindow, *this);
     }
 
     // the render without motion blur, row by row
     void renderRows(const OfxRectI &procWindow)
     {
         const OFX::Matrix3x3 & H = _invtransform[0];
-        const Transform3x3Sampling s = sampling();
+        OfxsFilterFelineGaussCache felineCache; // this thread's
+        Transform3x3Sampling s = sampling();
+        s.felineCache = &felineCache;
         std::vector<float> pixels = rowBuffer(procWindow);
 
         for (int y = procWindow.y1; y < procWindow.y2; ++y) {
@@ -866,7 +867,9 @@ private:
         float tmpPix[nComponents];
         const double maxErr2 = kTransform3x3ProcessorMotionBlurMaxError * kTransform3x3ProcessorMotionBlurMaxError; // maximum expected squared error
         const int maxIt = kTransform3x3ProcessorMotionBlurMaxIterations; // maximum number of iterations
-        const Transform3x3Sampling s = sampling();
+        OfxsFilterFelineGaussCache felineCache; // this thread's
+        Transform3x3Sampling s = sampling();
+        s.felineCache = &felineCache;
         std::vector<float> pixels = rowBuffer(procWindow);
 
         // Monte Carlo integration, starting with at least 13 regularly spaced samples, and then low discrepancy
