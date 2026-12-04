@@ -3375,61 +3375,75 @@ private:
         }
     }
 
-    // H(x, y) = sum_m g(m) S(x - N + m, y), for x in [_x1, _x1 + _w) and y in [_y1 - N, _y1 + _h + N)
+    // H(x, y) = sum_m g(m) S(x - N + m, y), for x in [_x1, _x1 + _w) and y in [_y1 - N, _y1 + _h + N): the cached
+    // value inline, the computation (computeH) out of line
     const float* valueH(int x,
                         int y)
     {
         const size_t k = (size_t)(y - _y1 + _g.N) * _w + (x - _x1);
+
+        return (_Hs[k] == _stamp) ? &_Hv[k * nComponents] : computeH(x, y, k);
+    }
+
+    NEVER_INLINE const float* computeH(int x,
+                                       int y,
+                                       size_t k)
+    {
         float* v = &_Hv[k * nComponents];
-        if (_Hs[k] != _stamp) {
-            _Hs[k] = _stamp;
-            double acc[nComponents];
-            for (int c = 0; c < nComponents; ++c) {
-                acc[c] = 0.;
-            }
-            const int row = ofxsFilterFelineTap(y, _blackOutside, _bounds.y1, _bounds.y2, _rod.y1, _rod.y2);
-            if (row >= 0) {
-                const PIX* p = (const PIX*)( (const char*)_srcImg->getPixelData() + (std::ptrdiff_t)row * _srcImg->getRowBytes() );
-                const int* cols = &_cols[x - _x1];
-                for (int m = 0; m <= 2 * _g.N; ++m) {
-                    if (cols[m] < 0) {
-                        continue;
-                    }
-                    const PIX* q = p + (size_t)cols[m] * nComponents;
-                    for (int c = 0; c < nComponents; ++c) {
-                        acc[c] += _g.k[m] * q[c];
-                    }
+        _Hs[k] = _stamp;
+        double acc[nComponents];
+        for (int c = 0; c < nComponents; ++c) {
+            acc[c] = 0.;
+        }
+        const int row = ofxsFilterFelineTap(y, _blackOutside, _bounds.y1, _bounds.y2, _rod.y1, _rod.y2);
+        if (row >= 0) {
+            const PIX* p = (const PIX*)( (const char*)_srcImg->getPixelData() + (std::ptrdiff_t)row * _srcImg->getRowBytes() );
+            const int* cols = &_cols[x - _x1];
+            for (int m = 0; m <= 2 * _g.N; ++m) {
+                if (cols[m] < 0) {
+                    continue;
+                }
+                const PIX* q = p + (size_t)cols[m] * nComponents;
+                for (int c = 0; c < nComponents; ++c) {
+                    acc[c] += _g.k[m] * q[c];
                 }
             }
-            for (int c = 0; c < nComponents; ++c) {
-                v[c] = (float)acc[c];
-            }
+        }
+        for (int c = 0; c < nComponents; ++c) {
+            v[c] = (float)acc[c];
         }
 
         return v;
     }
 
-    // F(x, y) = sum_l g(l) H(x, y - N + l), for (x, y) in the region
+    // F(x, y) = sum_l g(l) H(x, y - N + l), for (x, y) in the region: the cached value inline, the computation
+    // (computeF) out of line
     const float* valueF(int x,
                         int y)
     {
         const size_t k = (size_t)(y - _y1) * _w + (x - _x1);
+
+        return (_Fs[k] == _stamp) ? &_F[k * nComponents] : computeF(x, y, k);
+    }
+
+    NEVER_INLINE const float* computeF(int x,
+                                       int y,
+                                       size_t k)
+    {
         float* v = &_F[k * nComponents];
-        if (_Fs[k] != _stamp) {
-            _Fs[k] = _stamp;
-            double acc[nComponents];
+        _Fs[k] = _stamp;
+        double acc[nComponents];
+        for (int c = 0; c < nComponents; ++c) {
+            acc[c] = 0.;
+        }
+        for (int l = 0; l <= 2 * _g.N; ++l) {
+            const float* h = valueH(x, y - _g.N + l);
             for (int c = 0; c < nComponents; ++c) {
-                acc[c] = 0.;
+                acc[c] += _g.k[l] * h[c];
             }
-            for (int l = 0; l <= 2 * _g.N; ++l) {
-                const float* h = valueH(x, y - _g.N + l);
-                for (int c = 0; c < nComponents; ++c) {
-                    acc[c] += _g.k[l] * h[c];
-                }
-            }
-            for (int c = 0; c < nComponents; ++c) {
-                v[c] = (float)acc[c];
-            }
+        }
+        for (int c = 0; c < nComponents; ++c) {
+            v[c] = (float)acc[c];
         }
 
         return v;
