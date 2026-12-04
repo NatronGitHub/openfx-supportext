@@ -121,6 +121,9 @@ add_subdirectory(otherdir)
 #      sub-pixel motions, drags, a tablet's second penDown, the rotation bar) (#274), and a V1 draw
 #      without an OpenGL context, which draws nothing (#325), and the Ramp overlay with an unknown Type (#327); also
 #      built as functional_overlay_pen_sanitize;
+#    - points_draw: the OpenGL calls (a recorder: the program defines the gl* functions) and the
+#      DrawSuite calls (a fake DrawSuite) of PointsInteract's draws, against golden logs, and
+#      its styled points (pointStyle());
 #    - prefilter_roi: the Prefilter Downscaling RoI bound and the clamp of the taps the host
 #      didn't fetch (#281), the two-pass render of the scale-only and 90-degree transforms (bit
 #      for bit the per-pixel one, with the filter's taps and with Feline's), Feline's RoI reach, and the exact
@@ -174,6 +177,10 @@ add_subdirectory(otherdir)
 sx_test_program(functional_overlay_pen overlay_pen.cpp)
 supportext_add_sources(functional_overlay_pen COMPONENTS POSITION_INTERACT TRANSFORM_INTERACT
                        RECTANGLE_INTERACT RAMP TRACKING)
+sx_test_program(functional_points_draw points_draw.cpp)
+supportext_add_sources(functional_points_draw COMPONENTS POSITION_INTERACT)
+# its gl* functions and its current OpenGL context are found by the Support library's dlsym()
+set_target_properties(functional_points_draw PROPERTIES ENABLE_EXPORTS ON)
 sx_test_program(functional_prefilter_roi prefilter_roi.cpp)
 target_include_directories(functional_prefilter_roi PRIVATE "${SX_SUPPORTEXT_DIR}")
 target_link_libraries(functional_prefilter_roi PRIVATE openfx::Support)

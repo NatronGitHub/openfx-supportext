@@ -25,8 +25,10 @@
 #ifndef openfx_supportext_ofxsPositionInteract_h
 #define openfx_supportext_ofxsPositionInteract_h
 
+#include <algorithm>
 #include <cmath>
 #include <cassert>
+#include <limits>
 #include <string>
 #include <vector>
 
@@ -109,6 +111,44 @@ struct PointsInteractPoint
     std::string interactiveName; ///< if not empty, a Boolean param read at pen down instead of updateWhileDragging
 };
 
+/// The largest radius of a styled point, in screen pixels (as G'MIC-Qt's keypoints).
+inline constexpr double kPointsInteractMaxRadius = 100000.;
+
+/// How PointsInteract draws and picks one point at a given time (PointsInteract::pointStyle()).
+/// The default, PointsInteractStyle(), is the drawing of the PointsInteractPoint: a GL point with a
+/// one-pixel shadow, green while the pen hovers or drags it, picked within size + 1 screen pixels
+/// in x and y. A styled point is drawn and picked as G'MIC-Qt draws and picks its keypoints
+/// (GreycLab/gmic-qt, PreviewWidget::paintKeypoints and keypointUnderMouse):
+/// - a disk of the radius (or of diameter size, without a radius) in the point's colour, with a
+///   black halo over it: transparent inside radius - 1, then fading linearly from opaque at
+///   radius - 1 to transparent at radius + 7 (on the DrawSuite, an approximation: see
+///   OverlayDraw::drawHalo()); its trajectory in its darkened colour; all at the point's opacity,
+///   without shadow and without highlight. The hovered point is drawn as the others, the dragged
+///   one is opaque unless keepOpacityWhileDragged. A point of opacity 0 draws nothing (nor its
+///   label), but is picked as a visible one;
+/// - with outlineDotted (G'MIC-Qt's keypoints whose centre is outside the image), instead of the
+///   halo: a disk darker by 1/1.5 (QColor::darker(150)), and a black dotted 2-pixel edge at the
+///   point's opacity;
+/// - at drawAt if it is finite (G'MIC-Qt draws and picks a keypoint outside the image at the
+///   nearest point of the image), else at the param's value; a drag starts from there;
+/// - its label the radius above its centre;
+/// - picked if its distance to the pen, in screen pixels and rounded, is at most radius + 2.
+/// The radius is in screen pixels (kOfxInteractPropPixelScale: "The size of a real screen pixel
+/// under the interact's canonical projection", the pixelScale given to pointStyle()).
+struct PointsInteractStyle
+{
+    bool styled = false; ///< draw and pick the point as a styled one; if false, the other fields are not used
+    double opacity = 1.; ///< clamped to [0, 1] (NaN is 0)
+    bool keepOpacityWhileDragged = false; ///< the dragged point keeps its opacity, else it is opaque
+    double radius = 0.; ///< in screen pixels, at most kPointsInteractMaxRadius; none if not finite or <= 0
+    bool outlineDotted = false; ///< a darker disk with a dotted edge, without the halo
+    OfxPointD drawAt = { std::numeric_limits<double>::quiet_NaN(), std::numeric_limits<double>::quiet_NaN() }; ///< canonical; the param's value if not finite
+
+    bool hasRadius() const { return std::isfinite(radius) && radius > 0.; }
+
+    bool hasDrawAt() const { return std::isfinite(drawAt.x) && std::isfinite(drawAt.y); }
+};
+
 // PointsInteract::draw() depends on OFXS_OVERLAYDRAW_DS (through OverlayDraw): the interacts
 // live in the same inline namespace as OverlayDraw (see "Enabling the DrawSuite backend" in
 // ofxsOverlayDraw.h), so translation units with different values don't share their definitions.
@@ -125,7 +165,8 @@ inline namespace OverlayDrawOpenGLOnly {
    native handle for it (kOfxParamPropUseHostOverlayHandle: at describe time, set it only if the
    descriptor's getHostHasNativeOverlayHandle() is true, or no handle is drawn at all on hosts
    without native handles), and isPointShown() is true. The
-   first point in the list is drawn on top, and picked first.
+   first point in the list is drawn on top, and picked first. pointStyle() may draw and pick a
+   shown point as a styled one (see PointsInteractStyle).
    A drag keeps the offset between the point and the pen at penDown, and sets the point's value,
    rounded to the pixel, with setPointValue(): at each pen motion if it updates while dragging,
    and at pen up. A click or a pressure-only motion (the pen doesn't move), or a motion that
@@ -146,6 +187,7 @@ inline namespace OverlayDrawOpenGLOnly {
        static std::vector<OFX::PointsInteractPoint> myPoints(OFX::ImageEffect* effect);
        // optional: a run-time condition, and the plug-in's bookkeeping (see below)
        bool isPointShown(int i, double time) const OVERRIDE;
+       PointsInteractStyle pointStyle(int i, double time, const OfxPointD& pixelScale) const OVERRIDE;
        void setPointValue(int i, double time, const OfxPointD& p, bool firstChange, bool dragEnd) OVERRIDE;
    };
    ...
@@ -218,6 +260,17 @@ protected:
         return true;
     }
 
+    /// The style of shown point i at time (see PointsInteractStyle), read at each draw before
+    /// any drawing, and at each pick; pixelScale is the action's kOfxInteractPropPixelScale (the
+    /// canonical size of a screen pixel), e.g. for radii relative to the image. It may read params
+    /// (which may throw). The default, PointsInteractStyle(), draws the point as before.
+    virtual PointsInteractStyle pointStyle(int /*i*/,
+                                           double /*time*/,
+                                           const OfxPointD& /*pixelScale*/) const
+    {
+        return PointsInteractStyle();
+    }
+
     /// Set point i to p (already rounded to the pixel) during a drag. It is called:
     /// - at each pen motion of a point that updates while dragging, with dragEnd false, if the
     ///   point moved and p differs from the last value set in this drag (at first, the param's
@@ -268,6 +321,38 @@ private:
     // then on (drawPoints() reads everything from the host before its first GL call)
     virtual bool draw(const OFX::DrawArgs &args) OVERRIDE FINAL;
     bool drawPoints(const OFX::DrawArgs &args);
+    // draws a styled point, in the drawing pass (see PointsInteractStyle); lineWidth is drawPoints()'s,
+    // restored after a dotted edge; makes no host call
+    void drawStyledPoint(OverlayDraw& d,
+                         const PointsInteractStyle& s,
+                         const PointsInteractPoint& p,
+                         const OfxRGBColourD& colour,
+                         const OfxPointD& pos,
+                         const PointTrajectory& trajectory,
+                         bool dragged,
+                         const OfxPointD& pixelScale,
+                         double screenPixelRatio,
+                         GLfloat lineWidth,
+                         TextRenderer::Font font) const;
+
+    // the radius of a styled point p in screen pixels: its style's, else half its size
+    static double styledRadius(const PointsInteractStyle& s,
+                               const PointsInteractPoint& p)
+    {
+        return s.hasRadius() ? (std::min)(s.radius, kPointsInteractMaxRadius) : p.size / 2.;
+    }
+
+    // the opacity a styled point is drawn with: opaque while dragged, unless it keeps its opacity
+    static double styledOpacity(const PointsInteractStyle& s,
+                                bool dragged)
+    {
+        if (dragged && !s.keepOpacityWhileDragged) {
+            return 1.;
+        }
+
+        return (s.opacity > 0.) ? (std::min)(s.opacity, 1.) : 0.;
+    }
+
     virtual bool penMotion(const OFX::PenArgs &args) OVERRIDE FINAL;
     virtual bool penDown(const OFX::PenArgs &args) OVERRIDE FINAL;
     virtual bool penUp(const OFX::PenArgs &args) OVERRIDE FINAL;
@@ -320,7 +405,8 @@ private:
         }
     }
 
-    // the first shown point within size + 1 screen pixels of the pen in x and y, -1 if none
+    // the first shown point within size + 1 screen pixels of the pen in x and y (a styled point:
+    // see PointsInteractStyle), -1 if none
     int pick(const OFX::PenArgs &args) const;
 
     // p rounded to the pixel (see Coords::fround); pscale is the pen's args.pixelScale
@@ -353,7 +439,7 @@ private:
     int _dragged; // the point being dragged, -1 if none
     // where it is drawn: the param's value at penDown, then dragPositionAt() of the last motion
     OfxPointD _dragPosition;
-    OfxPointD _dragStart; // the param's value at penDown
+    OfxPointD _dragStart; // the param's value at penDown (a styled point's drawAt, if it has one)
     OfxPointD _dragPen0; // the pen position at penDown
     bool _dragMoved; // the pen left _dragPen0 during this drag
     bool _dragUpdates; // it is set at each pen motion
@@ -407,6 +493,7 @@ PointsInteract::drawPoints(const OFX::DrawArgs &args)
     std::vector<OfxRGBColourD> colours( shown.size() );
     std::vector<OfxPointD> positions( shown.size() );
     std::vector<PointTrajectory> trajectories( shown.size() );
+    std::vector<PointsInteractStyle> styles( shown.size() );
     // every host call before the first GL call, so that an exception (caught by draw()) can't
     // leave a glBegin open or the projection shifted for the shadow
     for (size_t k = 0; k < shown.size(); ++k) {
@@ -417,6 +504,10 @@ PointsInteract::drawPoints(const OFX::DrawArgs &args)
         }
         positions[k] = position(shown[k], args.time);
         getPointTrajectory(_points[shown[k]].param, &trajectories[k]);
+        styles[k] = pointStyle(shown[k], args.time, args.pixelScale);
+        if ( styles[k].styled && styles[k].hasDrawAt() && (shown[k] != _dragged) ) {
+            positions[k] = styles[k].drawAt;
+        }
     }
     GLdouble projection[16];
     d.glGetDoublev( GL_PROJECTION_MATRIX, projection);
@@ -436,7 +527,8 @@ PointsInteract::drawPoints(const OFX::DrawArgs &args)
     d.glEnable(GL_LINE_SMOOTH);
     d.glEnable(GL_BLEND);
     d.glHint(GL_LINE_SMOOTH_HINT, GL_DONT_CARE);
-    d.glLineWidth(static_cast<GLfloat>(1.5 * screenPixelRatio));
+    const GLfloat lineWidth = static_cast<GLfloat>(1.5 * screenPixelRatio); // of the lines (drawStyledPoint() restores it)
+    d.glLineWidth(lineWidth);
     d.glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
 
     // Draw everything twice
@@ -459,6 +551,13 @@ PointsInteract::drawPoints(const OFX::DrawArgs &args)
             const PointsInteractPoint& p = _points[i].config;
             const OfxRGBColourD& color = colours[k];
             const OfxPointD& pos = positions[k];
+            if (styles[k].styled) {
+                // no shadow: only in the drawing pass
+                if (l == 1) {
+                    drawStyledPoint(d, styles[k], p, color, pos, trajectories[k], i == _dragged, args.pixelScale, screenPixelRatio, lineWidth, font);
+                }
+                continue;
+            }
             const bool active = (i == _dragged) || (_dragged < 0 && i == _hovered);
 
             d.glPointSize(static_cast<GLfloat>( (float)p.size * screenPixelRatio));
@@ -491,6 +590,61 @@ PointsInteract::drawPoints(const OFX::DrawArgs &args)
     return true;
 } // drawPoints
 
+inline void
+PointsInteract::drawStyledPoint(OverlayDraw& d,
+                                const PointsInteractStyle& s,
+                                const PointsInteractPoint& p,
+                                const OfxRGBColourD& colour,
+                                const OfxPointD& pos,
+                                const PointTrajectory& trajectory,
+                                bool dragged,
+                                const OfxPointD& pixelScale,
+                                double screenPixelRatio,
+                                GLfloat lineWidth,
+                                TextRenderer::Font font) const
+{
+    const GLfloat alpha = static_cast<GLfloat>( styledOpacity(s, dragged) );
+
+    if ( !(alpha > 0.f) ) {
+        return; // invisible (but picked)
+    }
+    const double r = styledRadius(s, p);
+    const GLfloat red = static_cast<GLfloat>(colour.r);
+    const GLfloat green = static_cast<GLfloat>(colour.g);
+    const GLfloat blue = static_cast<GLfloat>(colour.b);
+
+    // the trajectory, as the default points draw it, at the opacity
+    d.glPointSize(static_cast<GLfloat>(p.size * screenPixelRatio));
+    d.glEnable(GL_POINT_SMOOTH);
+    d.glColor4f(red * 0.5f, green * 0.5f, blue * 0.5f, alpha);
+    drawPointTrajectory(d, trajectory);
+    d.glDisable(GL_POINT_SMOOTH);
+
+    if (s.outlineDotted) {
+        // a darker disk, and its edge dotted (paintKeypoints, a centre outside the image)
+        const GLfloat darker = 1.f / 1.5f;
+        d.glColor4f(red * darker, green * darker, blue * darker, alpha);
+        d.drawEllipse(pos.x, pos.y, r * pixelScale.x, r * pixelScale.y, true);
+        d.glColor4f(0.f, 0.f, 0.f, alpha);
+        d.glLineWidth( static_cast<GLfloat>(2. * screenPixelRatio) );
+        d.glEnable(GL_LINE_STIPPLE);
+        // Qt::DotLine at width 2: 2 pixels on, 4 off (the DrawSuite's kOfxDrawLineStipplePatternDot)
+        d.glLineStipple(2, 0x4924);
+        d.drawEllipse(pos.x, pos.y, r * pixelScale.x, r * pixelScale.y, false);
+        d.glDisable(GL_LINE_STIPPLE);
+        d.glLineWidth(lineWidth);
+    } else {
+        // the disk, then the halo over it (paintKeypoints)
+        d.glColor4f(red, green, blue, alpha);
+        d.drawEllipse(pos.x, pos.y, r * pixelScale.x, r * pixelScale.y, true);
+        d.drawHalo( pos.x, pos.y, (std::max)(0., r - 1.), (std::max)(0., r - 1.) + 8., alpha );
+    }
+    if ( !p.label.empty() ) {
+        d.glColor4f(red, green, blue, alpha);
+        d.bitmapString( pos.x, pos.y + r * pixelScale.y, p.label.c_str(), font );
+    }
+}
+
 inline int
 PointsInteract::pick(const OFX::PenArgs &args) const
 {
@@ -502,7 +656,19 @@ PointsInteract::pick(const OFX::PenArgs &args) const
         if ( !isShown(i, args.time) ) {
             continue;
         }
-        const OfxPointD pos = position(i, args.time);
+        OfxPointD pos = position(i, args.time);
+        const PointsInteractStyle s = pointStyle(i, args.time, pscale);
+        if (s.styled) {
+            if ( s.hasDrawAt() && (i != _dragged) ) {
+                pos = s.drawAt;
+            }
+            // within radius + 2 screen pixels, the distance rounded (G'MIC-Qt's keypointUnderMouse)
+            const double distance = std::hypot( (penPos.x - pos.x) / pscale.x, (penPos.y - pos.y) / pscale.y );
+            if (std::round(distance) <= styledRadius(s, _points[i].config) + 2.) {
+                return i;
+            }
+            continue;
+        }
         const double tolerance = _points[i].config.size + 1.;
         if ( ( std::fabs(penPos.x - pos.x) <= tolerance * pscale.x) &&
              ( std::fabs(penPos.y - pos.y) <= tolerance * pscale.y) ) {
@@ -574,9 +740,12 @@ PointsInteract::penDown(const OFX::PenArgs &args)
     }
     OfxPointD value;
     h.param->getValueAtTime(args.time, value.x, value.y);
+    // a styled point drawn at drawAt is dragged from there
+    const PointsInteractStyle s = pointStyle(_hovered, args.time, args.pixelScale);
+    const OfxPointD start = (s.styled && s.hasDrawAt()) ? s.drawAt : value;
     _dragged = _hovered;
-    _dragPosition = value;
-    _dragStart = value;
+    _dragPosition = start;
+    _dragStart = start;
     _dragPen0 = args.penPosition;
     _dragMoved = false;
     _dragUpdates = updates;

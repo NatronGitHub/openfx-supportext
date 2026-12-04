@@ -48,6 +48,9 @@
  *   - GL_LINE_STIPPLE maps to the closest OfxDrawLineStipplePattern.
  *   - Blending, smoothing and hints are left to the host.
  *   - TextRenderer::bitmapString maps to drawText (font chosen by the host).
+ *   - drawEllipse() and drawHalo() (not OpenGL): filled ellipses as polygons, their outlines as
+ *     line loops on OpenGL and the DrawSuite's ellipse primitive, and a ring that fades out
+ *     (an OpenGL triangle strip with per-vertex colours, approximated by 4 circles on the DrawSuite).
  *
  * Which backend is used:
  * - the DrawSuite one if the overlay was created by a
@@ -177,6 +180,7 @@
 #include "ofxsMultiThread.h" // OFXS_SUPPORT_HAS_THREAD_SCOPE
 #include "ofxsImageEffect.h"
 #include "ofxsOGLTextRenderer.h"
+#include "ofxsMacros.h" // OFXS_PI
 
 // The openfx Support library tracks the keyboard modifiers of interacts
 // (OFX::Interact::getKeyModifiers(), ofxNatron.h extension 13, openfx ec562898 and later):
@@ -650,7 +654,7 @@ public:
     {
         if (_ctx) {
             if ( (_matrixMode == GL_MODELVIEW) && (x == 0.) && (y == 0.) && (z != 0.) ) {
-                double a = angle * 3.14159265358979323846264338327950288 / 180.;
+                double a = angle * OFXS_PI / 180.;
                 if (z < 0.) {
                     a = -a;
                 }
@@ -738,6 +742,88 @@ public:
             ::glEnd();
         }
     }
+
+    /// An axis-aligned ellipse of centre (x, y) and radii (rx, ry), under the modelview matrix's
+    /// translation and scale (not its rotation), in the current colour: filled, as a GL_POLYGON of
+    /// kEllipseSegments vertices, or its outline in the current line width and stipple, as a
+    /// GL_LINE_LOOP on OpenGL and the DrawSuite's kOfxDrawPrimitiveEllipse ("an axis-aligned
+    /// elliptical line (not filled)").
+    void drawEllipse(double x,
+                     double y,
+                     double rx,
+                     double ry,
+                     bool filled)
+    {
+#if OFXS_OVERLAYDRAW_DS
+        if (_ctx && !filled) {
+            std::vector<OfxPointD> pts(2); // "2 opposite corner points"
+            transformDS(x - rx, y - ry, &pts[0]);
+            transformDS(x + rx, y + ry, &pts[1]);
+            applyColourDS(_state.colour);
+            drawDS(kOfxDrawPrimitiveEllipse, pts);
+
+            return;
+        }
+#endif
+        glBegin(filled ? GL_POLYGON : GL_LINE_LOOP);
+        for (int i = 0; i < kEllipseSegments; ++i) {
+            const double a = i * 2. * OFXS_PI / kEllipseSegments;
+            glVertex2d(x + rx * std::cos(a), y + ry * std::sin(a));
+        }
+        glEnd();
+    }
+
+    /// A black ring of centre (x, y), drawn over what is there (a halo): of the given alpha at
+    /// innerRadius, fading linearly to transparent at outerRadius. The radii are in screen pixels
+    /// (the draw action's pixelScale), as the modelview matrix's translation only. On OpenGL, a
+    /// GL_TRIANGLE_STRIP of kEllipseSegments + 1 vertex pairs with their colours (smooth shading).
+    /// The DrawSuite has no per-vertex colour: an approximation, 4 circles (its ellipse primitive),
+    /// each a quarter of the ring wide, with the alpha of the ring at its radius. The current colour
+    /// is then undefined: set it before drawing more.
+    /// The OpenGL ring relies on smooth shading (GL_SMOOTH, the OpenGL default), which it doesn't set:
+    /// with GL_FLAT, its triangles would be striped.
+    void drawHalo(double x,
+                  double y,
+                  double innerRadius,
+                  double outerRadius,
+                  float alpha)
+    {
+        const double sx = _pixelScale.x;
+        const double sy = _pixelScale.y;
+#if OFXS_OVERLAYDRAW_DS
+        if (_ctx) {
+            const State saved = _state;
+            const int n = 4;
+            const double w = (outerRadius - innerRadius) / n;
+            _state.lineWidth = static_cast<float>(w * _screenPixelRatio); // (syncLineStateDS divides it)
+            _state.stipple = false;
+            for (int k = 0; k < n; ++k) {
+                const double t = (k + 0.5) / n;
+                const double r = innerRadius + t * (outerRadius - innerRadius);
+                setColourState( 0.f, 0.f, 0.f, static_cast<float>(alpha * (1. - t)) );
+                drawEllipse(x, y, r * sx, r * sy, false);
+            }
+            _state = saved;
+
+            return;
+        }
+#endif
+        ::glBegin(GL_TRIANGLE_STRIP);
+        for (int i = 0; i <= kEllipseSegments; ++i) {
+            const double a = i * 2. * OFXS_PI / kEllipseSegments;
+            const double c = std::cos(a);
+            const double s = std::sin(a);
+            ::glColor4f(0.f, 0.f, 0.f, alpha);
+            ::glVertex2d(x + innerRadius * sx * c, y + innerRadius * sy * s);
+            ::glColor4f(0.f, 0.f, 0.f, 0.f);
+            ::glVertex2d(x + outerRadius * sx * c, y + outerRadius * sy * s);
+        }
+        ::glEnd();
+    }
+
+    /// the vertices of drawEllipse()'s and drawHalo()'s circles: within 1/8 pixel of a circle of
+    /// radius 100 pixels
+    static constexpr int kEllipseSegments = 64;
 
     /// TextRenderer::bitmapString(x, y, string, font): the DrawSuite draws the
     /// text with the host's font, left-aligned on the baseline at (x, y).
@@ -936,7 +1022,7 @@ private:
             const int n = 12;
             pts.resize(n);
             for (int i = 0; i < n; ++i) {
-                double a = i * 2. * 3.14159265358979323846264338327950288 / n;
+                double a = i * 2. * OFXS_PI / n;
                 pts[i].x = v.p.x + hx * std::cos(a);
                 pts[i].y = v.p.y + hy * std::sin(a);
             }
