@@ -125,6 +125,9 @@ inline constexpr double kPointsInteractMaxRadius = 100000.;
 ///   without shadow and without highlight. The hovered point is drawn as the others, the dragged
 ///   one is opaque unless keepOpacityWhileDragged. A point of opacity 0 draws nothing (nor its
 ///   label), but is picked as a visible one;
+/// - with outlineDotted (G'MIC-Qt's keypoints whose centre is outside the image), instead of the
+///   halo: a disk darker by 1/1.5 (QColor::darker(150)), and a black dotted 2-pixel edge at the
+///   point's opacity;
 /// - its label the radius above its centre;
 /// - picked if its distance to the pen, in screen pixels and rounded, is at most radius + 2.
 /// The radius is in screen pixels (kOfxInteractPropPixelScale: "The size of a real screen pixel
@@ -135,6 +138,7 @@ struct PointsInteractStyle
     double opacity = 1.; ///< clamped to [0, 1] (NaN is 0)
     bool keepOpacityWhileDragged = false; ///< the dragged point keeps its opacity, else it is opaque
     double radius = 0.; ///< in screen pixels, at most kPointsInteractMaxRadius; none if not finite or <= 0
+    bool outlineDotted = false; ///< a darker disk with a dotted edge, without the halo
 
     bool hasRadius() const { return std::isfinite(radius) && radius > 0.; }
 };
@@ -311,7 +315,8 @@ private:
     // then on (drawPoints() reads everything from the host before its first GL call)
     virtual bool draw(const OFX::DrawArgs &args) OVERRIDE FINAL;
     bool drawPoints(const OFX::DrawArgs &args);
-    // draws a styled point, in the drawing pass (see PointsInteractStyle); makes no host call
+    // draws a styled point, in the drawing pass (see PointsInteractStyle); lineWidth is drawPoints()'s,
+    // restored after a dotted edge; makes no host call
     void drawStyledPoint(OverlayDraw& d,
                          const PointsInteractStyle& s,
                          const PointsInteractPoint& p,
@@ -321,6 +326,7 @@ private:
                          bool dragged,
                          const OfxPointD& pixelScale,
                          double screenPixelRatio,
+                         GLfloat lineWidth,
                          TextRenderer::Font font) const;
 
     // the radius of a styled point p in screen pixels: its style's, else half its size
@@ -512,7 +518,8 @@ PointsInteract::drawPoints(const OFX::DrawArgs &args)
     d.glEnable(GL_LINE_SMOOTH);
     d.glEnable(GL_BLEND);
     d.glHint(GL_LINE_SMOOTH_HINT, GL_DONT_CARE);
-    d.glLineWidth(static_cast<GLfloat>(1.5 * screenPixelRatio));
+    const GLfloat lineWidth = static_cast<GLfloat>(1.5 * screenPixelRatio); // of the lines (drawStyledPoint() restores it)
+    d.glLineWidth(lineWidth);
     d.glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
 
     // Draw everything twice
@@ -538,7 +545,7 @@ PointsInteract::drawPoints(const OFX::DrawArgs &args)
             if (styles[k].styled) {
                 // no shadow: only in the drawing pass
                 if (l == 1) {
-                    drawStyledPoint(d, styles[k], p, color, pos, trajectories[k], i == _dragged, args.pixelScale, screenPixelRatio, font);
+                    drawStyledPoint(d, styles[k], p, color, pos, trajectories[k], i == _dragged, args.pixelScale, screenPixelRatio, lineWidth, font);
                 }
                 continue;
             }
@@ -584,6 +591,7 @@ PointsInteract::drawStyledPoint(OverlayDraw& d,
                                 bool dragged,
                                 const OfxPointD& pixelScale,
                                 double screenPixelRatio,
+                                GLfloat lineWidth,
                                 TextRenderer::Font font) const
 {
     const GLfloat alpha = static_cast<GLfloat>( styledOpacity(s, dragged) );
@@ -603,10 +611,25 @@ PointsInteract::drawStyledPoint(OverlayDraw& d,
     drawPointTrajectory(d, trajectory);
     d.glDisable(GL_POINT_SMOOTH);
 
-    // the disk, then the halo over it (paintKeypoints)
-    d.glColor4f(red, green, blue, alpha);
-    d.drawEllipse(pos.x, pos.y, r * pixelScale.x, r * pixelScale.y, true);
-    d.drawHalo( pos.x, pos.y, (std::max)(0., r - 1.), (std::max)(0., r - 1.) + 8., alpha );
+    if (s.outlineDotted) {
+        // a darker disk, and its edge dotted (paintKeypoints, a centre outside the image)
+        const GLfloat darker = 1.f / 1.5f;
+        d.glColor4f(red * darker, green * darker, blue * darker, alpha);
+        d.drawEllipse(pos.x, pos.y, r * pixelScale.x, r * pixelScale.y, true);
+        d.glColor4f(0.f, 0.f, 0.f, alpha);
+        d.glLineWidth( static_cast<GLfloat>(2. * screenPixelRatio) );
+        d.glEnable(GL_LINE_STIPPLE);
+        // Qt::DotLine at width 2: 2 pixels on, 4 off (the DrawSuite's kOfxDrawLineStipplePatternDot)
+        d.glLineStipple(2, 0x4924);
+        d.drawEllipse(pos.x, pos.y, r * pixelScale.x, r * pixelScale.y, false);
+        d.glDisable(GL_LINE_STIPPLE);
+        d.glLineWidth(lineWidth);
+    } else {
+        // the disk, then the halo over it (paintKeypoints)
+        d.glColor4f(red, green, blue, alpha);
+        d.drawEllipse(pos.x, pos.y, r * pixelScale.x, r * pixelScale.y, true);
+        d.drawHalo( pos.x, pos.y, (std::max)(0., r - 1.), (std::max)(0., r - 1.) + 8., alpha );
+    }
     if ( !p.label.empty() ) {
         d.glColor4f(red, green, blue, alpha);
         d.bitmapString( pos.x, pos.y + r * pixelScale.y, p.label.c_str(), font );

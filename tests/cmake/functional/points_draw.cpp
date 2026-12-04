@@ -10,6 +10,7 @@
 // highlight, opaque when dragged unless it keeps its opacity, its trajectory, an opacity 0 that
 // draws nothing and is picked, the radius in screen pixels (an anisotropic pixel scale too), the
 // label above it, the pick within radius + 2 pixels (rounded), loseFocus during a drag.
+// outlineDotted: a darker disk with a dotted edge, without the halo.
 // Why: the overlays had no test of their drawing, only of their pen logic (overlay_pen.cpp).
 //
 // The OpenGL recorder: this program defines the gl* functions that OverlayDraw calls, so that the
@@ -901,6 +902,36 @@ testStyledPick(OfxPluginEntryPoint* entry,
         check(t.writes("point0") == 1 && t.writes("point1") == 0, id, "point0 is dragged");
     }
 }
+
+// outlineDotted (a centre outside the image, in G'MIC-Qt): a disk darker by 1/1.5, and a black
+// dotted 2-pixel edge at the point's opacity (OpenGL: a stippled line loop of 64 vertices, then the
+// stipple disabled and the line width restored; DrawSuite: its ellipse primitive with the dot
+// pattern), without the halo.
+void
+testStyledOutline(OfxPluginEntryPoint* entry,
+                  bool ds)
+{
+    const std::string id = std::string(ds ? "drawsuite/" : "opengl/") + "styled/outline_dotted";
+    OFX::PointsInteractStyle s = styled(0.5, 9.);
+    s.outlineDotted = true;
+    Styled t(id, entry, ds, s);
+    const std::string log = t.draw();
+    const std::string disk = lineStarting(log, ds ? "draw Polygon (109,50)" : "GL_POLYGON (109,50)");
+    check(has(log, ( std::string(ds ? "setColour 0.666667 0 0 0.5\n" : "glColor4f 0.666667 0 0 0.5\n") + disk ).c_str()),
+          id, "a darker disk, at the opacity");
+    if (ds) {
+        check(has(log, (disk + "\nsetColour 0 0 0 0.5\nsetLineWidth 2\nsetLineStipple 1\ndraw Ellipse (91,41) (109,59)\n").c_str()),
+              id, "then its edge, a black dotted ellipse 2 pixels wide");
+        check(!has(log, "setColour 0 0 0 0.4375"), id, "no halo");
+    } else {
+        const std::string loop = lineStarting(log, "GL_LINE_LOOP (109,50)");
+        check(has( log, (disk + "\nglColor4f 0 0 0 0.5\nglLineWidth 2\nglEnable GL_LINE_STIPPLE\nglLineStipple 2 0x4924\n" +
+                         loop + "\nglDisable GL_LINE_STIPPLE\nglLineWidth 1.5\n").c_str() ),
+              id, "then its edge, a black stippled line loop 2 pixels wide, then the stipple and the width restored");
+        check(vertexCount(loop) == 64, id, "of 64 vertices");
+        check(!has(log, "GL_TRIANGLE_STRIP"), id, "no halo");
+    }
+}
 } // namespace
 
 int
@@ -914,6 +945,7 @@ main()
     testStyledDraw(TestPointsDescriptorV1().getMainEntry(), false);
     testStyledRadius(TestPointsDescriptorV1().getMainEntry(), false);
     testStyledPick(TestPointsDescriptorV1().getMainEntry(), false);
+    testStyledOutline(TestPointsDescriptorV1().getMainEntry(), false);
 #endif
     {
         // registered as V2: the instances draw with the DrawSuite, and the dispatcher calls draw()
@@ -925,6 +957,7 @@ main()
         testStyledDraw(desc.getMainEntry(), true);
         testStyledRadius(desc.getMainEntry(), true);
         testStyledPick(desc.getMainEntry(), true);
+        testStyledOutline(desc.getMainEntry(), true);
     }
 
     std::printf("points draw: %d checks, %d failed\n", gChecks, gFailures);
