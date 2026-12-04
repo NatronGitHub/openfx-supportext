@@ -133,6 +133,9 @@ inline constexpr double kPointsInteractMaxRadius = 100000.;
 ///   nearest point of the image), else at the param's value;
 /// - dragged with its centre under the pen, without keeping the offset of the pick (G'MIC-Qt's
 ///   mouseMoveEvent sets the keypoint to the pen's position);
+/// - a click without a motion (or a pressure-only motion) moves its centre to the click, as
+///   G'MIC-Qt's mouseReleaseEvent does: one setPointValue() call, a first change and the drag
+///   end, unless the rounded click is the param's value;
 /// - its label the radius above its centre;
 /// - picked if its distance to the pen, in screen pixels and rounded, is at most radius + 2.
 /// The radius is in screen pixels (kOfxInteractPropPixelScale: "The size of a real screen pixel
@@ -172,7 +175,8 @@ inline namespace OverlayDrawOpenGLOnly {
    A drag keeps the offset between the point and the pen at penDown (a styled point's centre
    follows the pen itself), and sets the point's value,
    rounded to the pixel, with setPointValue(): at each pen motion if it updates while dragging,
-   and at pen up. A click or a pressure-only motion (the pen doesn't move), or a motion that
+   and at pen up. A click or a pressure-only motion (the pen doesn't move: a styled point moves
+   to the click, see PointsInteractStyle), or a motion that
    leaves the rounded value equal to the last one set (or, before any, to the param's value at
    penDown), sets nothing (no keyframe, no undo step). The drag state is reset before setPointValue() is called
    at the end of a drag, so a host error can't leave the point following the pen. loseFocus, or the
@@ -284,7 +288,8 @@ protected:
     ///   from that value, or if an earlier call of this drag returned normally (the drag end is
     ///   then delivered, p maybe the last value set). A click or a pressure-only motion (the pen
     ///   doesn't move), or a drag that leaves the rounded value equal to the param's value,
-    ///   calls nothing;
+    ///   calls nothing. A styled point's drag ends at the pen-up position, and its click is a
+    ///   drag to it: one call, with firstChange and dragEnd true, if it isn't the param's value;
     /// - once when the drag is abandoned (loseFocus, or the point hidden or disabled during
     ///   the drag), with dragEnd true and p the last value set, only if an earlier call of this
     ///   drag returned normally (so only for points that update while dragging): the point
@@ -775,13 +780,14 @@ PointsInteract::penUp(const OFX::PenArgs &args)
     const bool firstChange = !_dragChanged;
     const OfxPointD lastValue = _dragLastValue;
     // with update while dragging, as the last pen motion would: the pen-up position;
-    // otherwise the position of the last pen motion, where the point is drawn
-    const OfxPointD drag = _dragUpdates ? dragPositionAt(args.penPosition) : _dragPosition;
-    const bool moved = _dragMoved ||
+    // otherwise the position of the last pen motion, where the point is drawn. A styled point
+    // goes to the pen-up position, even after a click (G'MIC-Qt's mouseReleaseEvent)
+    const OfxPointD drag = (_dragUpdates || _dragFollowsPen) ? dragPositionAt(args.penPosition) : _dragPosition;
+    const bool moved = _dragFollowsPen || _dragMoved ||
                        ( _dragUpdates && ( (args.penPosition.x != _dragPen0.x) || (args.penPosition.y != _dragPen0.y) ) );
     const OfxPointD pos = fround(drag, args.pixelScale);
-    // a click without a motion, or a drag that leaves the rounded value that of the param, sets
-    // nothing; once the drag has set a value, its end is delivered
+    // a click without a motion (but on a styled point), or a drag that leaves the rounded value
+    // that of the param, sets nothing; once the drag has set a value, its end is delivered
     const bool set = !firstChange || ( moved && ( (pos.x != lastValue.x) || (pos.y != lastValue.y) ) );
     // leave the drag state first, so that a host error doesn't leave the overlay
     // dragging; penMotion below then only refreshes the hover state

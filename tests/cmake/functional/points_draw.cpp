@@ -10,7 +10,7 @@
 // highlight, opaque when dragged unless it keeps its opacity, its trajectory, an opacity 0 that
 // draws nothing and is picked, the radius in screen pixels (an anisotropic pixel scale too), the
 // label above it, the pick within radius + 2 pixels (rounded), loseFocus during a drag, the drag
-// with the centre under the pen (no offset).
+// with the centre under the pen (no offset), the click that moves the point.
 // outlineDotted: a darker disk with a dotted edge, without the halo.
 // drawAt: a styled point drawn, picked and dragged there.
 // Why: the overlays had no test of their drawing, only of their pen logic (overlay_pen.cpp).
@@ -305,6 +305,19 @@ private:
 // TextRenderer, whose OpenGL calls are not recorded)
 std::string gLabel0;
 
+// point0 updates while dragging in the next sessions
+bool gUpdates0 = false;
+
+// the calls of TestPoints::setPointValue()
+struct SetCall
+{
+    int i;
+    OfxPointD p;
+    bool firstChange;
+    bool dragEnd;
+};
+std::vector<SetCall> gSetCalls;
+
 // the styles that TestPoints::pointStyle() returns for point0 and point1 (by default, the golden
 // logs), and if > 0, their radius in canonical units of x (radius * pixelScale.x, as G'MIC's
 // "N%" radii depend on the pixel scale)
@@ -330,6 +343,7 @@ private:
         p.back().colour.r = 1.;
         p.back().colour.g = p.back().colour.b = 0.;
         p.back().label = gLabel0;
+        p.back().updateWhileDragging = gUpdates0;
         p.push_back( OFX::PointsInteractPoint("point1") );
         p.back().size = 7.;
 
@@ -345,6 +359,12 @@ private:
         }
 
         return s;
+    }
+
+    void setPointValue(int i, double time, const OfxPointD& p, bool firstChange, bool dragEnd) OVERRIDE
+    {
+        gSetCalls.push_back( SetCall{i, p, firstChange, dragEnd} );
+        OFX::PointsInteract::setPointValue(i, time, p, firstChange, dragEnd);
     }
 };
 
@@ -374,6 +394,7 @@ public:
         , _drawSuite(drawSuite)
     {
         SxMock::currentHost() = &_host;
+        gSetCalls.clear();
         _mock.addParam("point0", kOfxParamTypeDouble2D, V{100., 50.});
         // keys at 0 and 1, and it moves by (10, 5) from one to the other
         SxMock::Param& point1 = _mock.addParam("point1", kOfxParamTypeDouble2D, V{200., 80.});
@@ -924,6 +945,56 @@ testStyledDrag(OfxPluginEntryPoint* entry,
     check(t.writes("point0") == 1 && t.value("point0", 0) == 120. && t.value("point0", 1) == 75., id, "set to the pen at pen up");
 }
 
+// A click without a motion on a styled point (or a pressure-only motion) moves its centre to the
+// click (G'MIC-Qt's mouseReleaseEvent: kp.setPosition(pointInWidgetToKeypointPosition(e->pos()))):
+// one setPointValue() call, a first change and the drag end, whether the point updates while
+// dragging or not; nothing if the rounded click is its value. A drag that updates while dragging:
+// a first change at the motion, then the drag end at pen up.
+void
+testStyledClick(OfxPluginEntryPoint* entry,
+                bool ds)
+{
+    const std::string prefix = ds ? "drawsuite/" : "opengl/";
+    for (int updates = 0; updates < 2; ++updates) {
+        for (int pressure = 0; pressure < 2; ++pressure) {
+            const std::string id = prefix + "styled/click" + (updates ? "_updates" : "") + (pressure ? "_pressure" : "");
+            gUpdates0 = (updates != 0);
+            Styled t(id, entry, ds, styled(1., 9.));
+            gUpdates0 = false;
+            check(t.down(103.2, 52.) == kOfxStatOK, id, "penDown on point0 is trapped");
+            if (pressure) {
+                t.motion(103.2, 52.);
+            }
+            check(gSetCalls.empty(), id, "nothing set before pen up");
+            t.up(103.2, 52.);
+            check(gSetCalls.size() == 1 && gSetCalls[0].i == 0 && gSetCalls[0].p.x == 103. && gSetCalls[0].p.y == 52. &&
+                  gSetCalls[0].firstChange && gSetCalls[0].dragEnd, id, "one call at pen up: the rounded click, a first change and the drag end");
+            check(t.value("point0", 0) == 103. && t.value("point0", 1) == 52., id, "the point is at the click");
+            check(has(t.draw(), ds ? "draw Polygon (112,52)" : "GL_POLYGON (112,52)"), id, "and drawn there");
+        }
+    }
+    {
+        const std::string id = prefix + "styled/click_at_value";
+        Styled t(id, entry, ds, styled(1., 9.));
+        check(t.down(100.2, 49.9) == kOfxStatOK, id, "penDown on point0 is trapped");
+        t.up(100.2, 49.9);
+        check(gSetCalls.empty() && t.writes() == 0, id, "a click at its rounded value sets nothing");
+    }
+    {
+        const std::string id = prefix + "styled/drag_updates";
+        gUpdates0 = true;
+        Styled t(id, entry, ds, styled(1., 9.));
+        gUpdates0 = false;
+        check(t.down(97., 48.) == kOfxStatOK, id, "penDown on point0 is trapped");
+        t.motion(110., 70.);
+        check(gSetCalls.size() == 1 && gSetCalls[0].p.x == 110. && gSetCalls[0].p.y == 70. && gSetCalls[0].firstChange && !gSetCalls[0].dragEnd,
+              id, "the motion: the pen, a first change");
+        t.up(111., 70.);
+        check(gSetCalls.size() == 2 && gSetCalls[1].p.x == 111. && gSetCalls[1].p.y == 70. && !gSetCalls[1].firstChange && gSetCalls[1].dragEnd,
+              id, "pen up: the pen, the drag end");
+    }
+}
+
 // outlineDotted (a centre outside the image, in G'MIC-Qt): a disk darker by 1/1.5, and a black
 // dotted 2-pixel edge at the point's opacity (OpenGL: a stippled line loop of 64 vertices, then the
 // stipple disabled and the line width restored; DrawSuite: its ellipse primitive with the dot
@@ -999,6 +1070,7 @@ main()
     testStyledRadius(TestPointsDescriptorV1().getMainEntry(), false);
     testStyledPick(TestPointsDescriptorV1().getMainEntry(), false);
     testStyledDrag(TestPointsDescriptorV1().getMainEntry(), false);
+    testStyledClick(TestPointsDescriptorV1().getMainEntry(), false);
     testStyledOutline(TestPointsDescriptorV1().getMainEntry(), false);
     testStyledDrawAt(TestPointsDescriptorV1().getMainEntry(), false);
 #endif
@@ -1013,6 +1085,7 @@ main()
         testStyledRadius(desc.getMainEntry(), true);
         testStyledPick(desc.getMainEntry(), true);
         testStyledDrag(desc.getMainEntry(), true);
+        testStyledClick(desc.getMainEntry(), true);
         testStyledOutline(desc.getMainEntry(), true);
         testStyledDrawAt(desc.getMainEntry(), true);
     }
