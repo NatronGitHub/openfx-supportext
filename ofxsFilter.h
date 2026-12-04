@@ -3508,7 +3508,7 @@ private:
 #undef OFXS_GETPIX
 #undef OFXS_GETI
 #undef OFXS_GETPIX4
-#undef OFXS_GETI
+#undef OFXS_GETI4
 #undef OFXS_I44
 
 
