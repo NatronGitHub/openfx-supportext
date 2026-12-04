@@ -141,7 +141,13 @@ inline constexpr double kPointsInteractMaxRadius = 100000.;
 /// - its label the radius above its centre;
 /// - picked if its distance to the pen, in screen pixels and rounded, is at most radius + 2.
 /// The radius is in screen pixels (kOfxInteractPropPixelScale: "The size of a real screen pixel
-/// under the interact's canonical projection", the pixelScale given to pointStyle()).
+/// under the interact's canonical projection", the pixelScale given to pointStyle()). Like the
+/// pick tolerance and label offset of the unstyled points, and the halo and pick margins, it is a
+/// canonical size, not multiplied by the screen pixel ratio (the hiDPI param, and Natron's
+/// kOfxInteractPropScreenPixelRatio), which only scales the OpenGL point sizes and line widths,
+/// in framebuffer pixels. Natron's pixel scale is per logical pixel, so on Natron the radius is
+/// in logical pixels, as G'MIC-Qt's radii and the unstyled point sizes; on a host whose pixel
+/// scale is per physical pixel, it is in physical pixels.
 struct PointsInteractStyle
 {
     bool styled = false; ///< draw and pick the point as a styled one; if false, the other fields are not used
