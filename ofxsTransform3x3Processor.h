@@ -28,6 +28,7 @@
 #include <algorithm>
 #include <climits>
 #include <cmath>
+#include <cstdint> // std::uint32_t
 #include <type_traits>
 #include <vector>
 
@@ -148,6 +149,22 @@ public:
     }
 };
 
+
+// The seed-th element of the van der Corput sequence in base 2
+// (http://en.wikipedia.org/wiki/Van_der_Corput_sequence): the bits of seed mirrored about the binary point,
+// sum_k bit_k 2^-(k+1). Every term is a power of 2 and there are at most 32 of them, so the sum of the digits
+// one by one was exact in double: the bits reversed, times 2^-32, is the same value, without a loop per bit.
+inline double
+ofxsTransform3x3VanDerCorput2(std::uint32_t seed)
+{
+    seed = ( (seed >> 1) & 0x55555555u ) | ( (seed & 0x55555555u) << 1 );
+    seed = ( (seed >> 2) & 0x33333333u ) | ( (seed & 0x33333333u) << 2 );
+    seed = ( (seed >> 4) & 0x0F0F0F0Fu ) | ( (seed & 0x0F0F0F0Fu) << 4 );
+    seed = ( (seed >> 8) & 0x00FF00FFu ) | ( (seed & 0x00FF00FFu) << 8 );
+    seed = (seed >> 16) | (seed << 16);
+
+    return seed * (1. / 4294967296.);
+}
 
 // What the interpolation of a render reads, the same for all its rows (transform3x3InterpolateRow)
 struct Transform3x3Sampling
@@ -910,13 +927,12 @@ private:
                 int maxsamples = minsamples;
                 while (sample < maxsamples) {
                     for (; sample < maxsamples; ++sample, ++seed) {
-                        //int t = 0.5*(van_der_corput<2>(seed1) + van_der_corput<3>(seed2)) * _invtransform.size();
                         int t;
                         if (sample < minsamples) {
                             // distribute the first samples evenly over the interval
-                            t = (int)( ( sample  + van_der_corput<2>(seed) ) * _invtransformsize / (double)minsamples );
+                            t = (int)( ( sample  + ofxsTransform3x3VanDerCorput2(seed) ) * _invtransformsize / (double)minsamples );
                         } else {
-                            t = (int)(van_der_corput<2>(seed) * _invtransformsize);
+                            t = (int)(ofxsTransform3x3VanDerCorput2(seed) * _invtransformsize);
                         }
                         // NON-GENERIC TRANSFORM
                         _interpolateRow(s, _invtransform[t], y, x, x + 1, tmpPix);
@@ -999,28 +1015,6 @@ private:
         }
     } // renderRowsMotionBlur
 
-    // Compute the /seed/th element of the van der Corput sequence
-    // see http://en.wikipedia.org/wiki/Van_der_Corput_sequence
-    template <int base>
-    double van_der_corput(unsigned int seed)
-    {
-        double base_inv;
-        int digit;
-        double r;
-
-        r = 0.0;
-
-        base_inv = 1.0 / ( (double)base );
-
-        while (seed != 0) {
-            digit = seed % base;
-            r = r + ( (double)digit ) * base_inv;
-            base_inv = base_inv / ( (double)base );
-            seed = seed / base;
-        }
-
-        return r;
-    }
 
     unsigned int hash(unsigned int a)
     {

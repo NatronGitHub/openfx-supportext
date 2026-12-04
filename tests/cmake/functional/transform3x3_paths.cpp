@@ -27,6 +27,7 @@
 //   ofxsMaskDescribeParams define Fringe, and ofxsPremultDescribeParams Invert, only when asked; a channel selector
 //   (G unchecked) in the render's rows, where G is the source's, also with Mix 1 and no mask, and in the RoD and
 //   the RoI, which then contain the source; and ImageBlenderMasked's copy of the channels that it doesn't blend.
+// - the motion blur's sample times (ofxsTransform3x3VanDerCorput2) against the per-digit van der Corput loop.
 // The transforms that scale down with Downscale Filtering and are separable are not compared: their two-pass
 // prefilter (OfxsFilterPrefilterSeparable) may differ from the per-pixel one by one unit in the last place, as
 // ofxsFilter.h says.
@@ -37,6 +38,7 @@
 // Prints one line per failed check, and exits with 0 if all passed.
 #include <algorithm>
 #include <cmath>
+#include <cstdint>
 #include <cstdio>
 #include <cstring>
 #include <map>
@@ -582,6 +584,41 @@ testFelineAffine(Instance* inst[2])
                 "(%.2g ulps of 1, tolerance %g), at most %g levels in 8 and 16 bits\n", gLazyDiffer, gLazyMax, gLazyMax / 0x1p-23,
                 kLazyUlps, gLazyMaxLevels);
 }
+// The motion blur's sample times (ofxsTransform3x3VanDerCorput2) are the van der Corput sequence in base 2 as the
+// per-digit loop computed it, bit for bit: seeds 0 to 2^20, and 2^16 pseudo-random 32-bit seeds
+void
+testVanDerCorput()
+{
+    auto perDigit = [](unsigned int seed) {
+        double r = 0.;
+        double baseInv = 1. / 2.;
+        while (seed != 0) {
+            r = r + (double)(seed % 2) * baseInv;
+            baseInv = baseInv / 2.;
+            seed = seed / 2;
+        }
+
+        return r;
+    };
+    int differ = 0;
+    std::uint32_t h = 2463534242u;
+    for (std::uint32_t i = 0; i <= (1u << 20) + (1u << 16); ++i) {
+        std::uint32_t seed = i;
+        if (i > (1u << 20)) {
+            h ^= h << 13; h ^= h >> 17; h ^= h << 5; // xorshift32
+            seed = h;
+        }
+        const double a = perDigit(seed), b = OFX::ofxsTransform3x3VanDerCorput2(seed);
+        differ += std::memcmp( &a, &b, sizeof(a) ) != 0;
+    }
+    ++gChecks;
+    if (differ) {
+        ++gFailures;
+        std::printf("FAIL van der Corput: %d seeds differ from the per-digit loop\n", differ);
+    }
+    std::printf("van der Corput: the bit reversal is the per-digit loop for %u seeds\n", (1u << 20) + (1u << 16) + 1u);
+}
+
 // Fringe (kParamMaskFringe), with and without Invert Mask, on a mask image with values in [-0.5, 1.5): the render
 // is the reference masked by the Fringe weights (ofxsMaskFringe, checked by functional_mask_fringe_premult_invert),
 // also where there is no mask pixel (a mask of 0)
@@ -846,6 +883,7 @@ main()
     testChannels(options);
     testBlenderChannels(options);
     testDescribeOptIn();
+    testVanDerCorput();
     std::printf("transform3x3 paths: %d checks, %d failed\n", gChecks, gFailures);
 
     return gFailures ? 1 : 0;
