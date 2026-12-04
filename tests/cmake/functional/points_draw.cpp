@@ -6,6 +6,10 @@
 // recorded before PointsInteract had styles), so that a change of the drawing code can't change what
 // the existing plug-ins draw. The trajectory is a straight line (point1 moves at a constant rate):
 // the logs check its calls and vertices, not the shape of a curve.
+// And the styled points of pointStyle(): a disk and a halo, at the opacity, without shadow and
+// highlight, opaque when dragged unless it keeps its opacity, its trajectory, an opacity 0 that
+// draws nothing and is picked, the radius in screen pixels (an anisotropic pixel scale too), the
+// label above it, the pick within radius + 2 pixels (rounded), loseFocus during a drag.
 // Why: the overlays had no test of their drawing, only of their pen logic (overlay_pen.cpp).
 //
 // The OpenGL recorder: this program defines the gl* functions that OverlayDraw calls, so that the
@@ -21,8 +25,10 @@
 //
 // Prints one line per failed check (with the recorded log, for the golden ones), and exits with 0
 // if all passed.
+#include <algorithm>
 #include <cstdarg>
 #include <cstdio>
+#include <limits>
 #include <memory>
 #include <string>
 #include <vector>
@@ -296,6 +302,12 @@ private:
 // TextRenderer, whose OpenGL calls are not recorded)
 std::string gLabel0;
 
+// the styles that TestPoints::pointStyle() returns for point0 and point1 (by default, the golden
+// logs), and if > 0, their radius in canonical units of x (radius * pixelScale.x, as G'MIC's
+// "N%" radii depend on the pixel scale)
+OFX::PointsInteractStyle gStyles[2];
+double gCanonicalRadius[2] = { 0., 0. };
+
 // Two points: point0 at (100, 50), red, size 5; point1 at (200, 80), the default colour and size 7,
 // with two keys (its trajectory).
 class TestPoints
@@ -319,6 +331,17 @@ private:
         p.back().size = 7.;
 
         return p;
+    }
+
+    OFX::PointsInteractStyle pointStyle(int i, double, const OfxPointD& pixelScale) const OVERRIDE
+    {
+        OFX::PointsInteractStyle s = gStyles[i];
+
+        if (gCanonicalRadius[i] > 0.) {
+            s.radius = gCanonicalRadius[i] / pixelScale.x;
+        }
+
+        return s;
     }
 };
 
@@ -606,6 +629,278 @@ testDefault(OfxPluginEntryPoint* entry,
     t.up(206., 80.);
     check(t.writes() == 1, id, "the drag writes point1 once");
 }
+
+// does the log have text (several lines with '\n')?
+bool
+has(const std::string& log,
+    const char* text)
+{
+    return log.find(text) != std::string::npos;
+}
+
+// the number of times text is in the log
+int
+count(const std::string& log,
+      const char* text)
+{
+    int n = 0;
+    for (size_t i = log.find(text); i != std::string::npos; i = log.find(text, i + 1)) {
+        ++n;
+    }
+
+    return n;
+}
+
+// the first line of the log that starts with prefix, empty if none
+std::string
+lineStarting(const std::string& log,
+             const char* prefix)
+{
+    const size_t start = ("\n" + log).find(std::string("\n") + prefix);
+    if (start == std::string::npos) {
+        return std::string();
+    }
+
+    return log.substr( start, log.find('\n', start) - start );
+}
+
+// the number of vertices "(x,y)" of a logged primitive
+int
+vertexCount(const std::string& line)
+{
+    return (int)std::count(line.begin(), line.end(), '(');
+}
+
+// A Session with the styles of point0 and point1 (TestPoints::pointStyle()), reset at the end.
+struct Styled
+    : public Session
+{
+    Styled(const std::string& id,
+           OfxPluginEntryPoint* entry,
+           bool drawSuite,
+           const OFX::PointsInteractStyle& s0,
+           const OFX::PointsInteractStyle& s1 = OFX::PointsInteractStyle())
+        : Session(id, entry, drawSuite)
+    {
+        gStyles[0] = s0;
+        gStyles[1] = s1;
+    }
+
+    ~Styled()
+    {
+        gStyles[0] = gStyles[1] = OFX::PointsInteractStyle();
+        gCanonicalRadius[0] = gCanonicalRadius[1] = 0.;
+    }
+};
+
+OFX::PointsInteractStyle
+styled(double opacity,
+       double radius,
+       bool keep = false)
+{
+    OFX::PointsInteractStyle s;
+
+    s.styled = true;
+    s.opacity = opacity;
+    s.radius = radius;
+    s.keepOpacityWhileDragged = keep;
+
+    return s;
+}
+
+const char* const kNoGreen[2] = { "glColor3f 0 1 0", "setColour 0 1 0" };
+
+// A styled point: a disk (a polygon of 64 vertices) and a halo over it (OpenGL: a triangle strip of
+// 65 vertex pairs, from the opacity at radius - 1 to 0 at radius + 7; DrawSuite: 4 circles 2 pixels
+// wide at radius - 1 + 1, 3, 5, 7, at 7/8, 5/8, 3/8 and 1/8 of the opacity), without shadow and
+// without highlight, its trajectory at the opacity; dragged, it is opaque unless it keeps its
+// opacity; an opacity above 1 is 1; opacity 0 draws nothing, and the point is picked and dragged.
+// point0 is at (100, 50), red, size 5.
+void
+testStyledDraw(OfxPluginEntryPoint* entry,
+               bool ds)
+{
+    const std::string prefix = ds ? "drawsuite/" : "opengl/";
+    {
+        const std::string id = prefix + "styled/disk_halo";
+        Styled t(id, entry, ds, styled(0.5, 9.));
+        const std::string log = t.draw();
+        const std::string disk = lineStarting(log, ds ? "draw Polygon (109,50)" : "GL_POLYGON (109,50)");
+        check(vertexCount(disk) == 64, id, "a disk of 64 vertices");
+        check(has(log, ds ? "setColour 1 0 0 0.5\ndraw Polygon (109,50)" : "glColor4f 1 0 0 0.5\nGL_POLYGON (109,50)"), id, "in its colour, at its opacity");
+        check(count(log, ds ? "draw Polygon (109,50)" : "GL_POLYGON (109,50)") == 1, id, "once: no shadow");
+        if (ds) {
+            check(has(log, (disk + "\nsetColour 0 0 0 0.4375\nsetLineWidth 2\ndraw Ellipse (91,41) (109,59)\n"
+                            "setColour 0 0 0 0.3125\ndraw Ellipse (89,39) (111,61)\n"
+                            "setColour 0 0 0 0.1875\ndraw Ellipse (87,37) (113,63)\n"
+                            "setColour 0 0 0 0.0625\ndraw Ellipse (85,35) (115,65)\n").c_str()), id, "then the halo, 4 circles");
+        } else {
+            const std::string halo = lineStarting(log, "GL_TRIANGLE_STRIP [0 0 0 0.5] (108,50) [0 0 0 0] (116,50) [0 0 0 0.5]");
+            check(vertexCount(halo) == 130, id, "then the halo, a strip of 65 vertex pairs");
+            check(has( log, (disk + "\n" + halo + "\n").c_str() ), id, "right after the disk");
+        }
+        check(!has(log, kNoGreen[ds]), id, "no highlight");
+    }
+    {
+        const std::string id = prefix + "styled/hovered";
+        Styled t(id, entry, ds, styled(0.5, 0.));
+        t.motion(101., 50.);
+        const std::string log = t.draw();
+        check(has(log, ds ? "setColour 1 0 0 0.5\ndraw Polygon (102.5,50)" : "glColor4f 1 0 0 0.5\nGL_POLYGON (102.5,50)"), id,
+              "the hovered point keeps its colour and opacity (a disk of diameter size)");
+        check(!has(log, kNoGreen[ds]), id, "no green highlight");
+    }
+    {
+        // keepOpacityWhileDragged alone: still a styled point (no highlight)
+        const std::string id = prefix + "styled/keep_only";
+        Styled t(id, entry, ds, styled(1., 0., true));
+        t.motion(101., 50.);
+        check(!has(t.draw(), kNoGreen[ds]), id, "no green highlight");
+    }
+    for (int keep = 0; keep < 2; ++keep) {
+        const std::string id = prefix + (keep ? "styled/dragged_keeps_opacity" : "styled/dragged_opaque");
+        Styled t(id, entry, ds, styled(0.5, 9., keep != 0));
+        check(t.down(101., 50.) == kOfxStatOK, id, "penDown on point0 is trapped");
+        t.motion(106., 50.);
+        const std::string log = t.draw();
+        check(has(log, keep ? (ds ? "setColour 1 0 0 0.5\ndraw Polygon (114,50)" : "glColor4f 1 0 0 0.5\nGL_POLYGON (114,50)") :
+                  (ds ? "setColour 1 0 0 1\ndraw Polygon (114,50)" : "glColor4f 1 0 0 1\nGL_POLYGON (114,50)")),
+              id, keep ? "the dragged point keeps its opacity" : "the dragged point is opaque");
+        check(!has(log, kNoGreen[ds]), id, "no green highlight");
+    }
+    {
+        const std::string id = prefix + "styled/opacity_above_1";
+        Styled t(id, entry, ds, styled(1.5, 9.));
+        check(has(t.draw(), ds ? "setColour 1 0 0 1\ndraw Polygon (109,50)" : "glColor4f 1 0 0 1\nGL_POLYGON (109,50)"), id, "opacity 1");
+    }
+    for (int keep = 0; keep < 2; ++keep) {
+        // as G'MIC's alpha 0 and "-0"
+        const std::string id = prefix + (keep ? "styled/zero_keeps_opacity" : "styled/zero");
+        Styled t(id, entry, ds, styled(0., 9., keep != 0));
+        t.motion(101., 50.);
+        check(!has(t.draw(), "(10"), id, "the hovered point of opacity 0 draws nothing");
+        check(t.down(101., 50.) == kOfxStatOK, id, "penDown on it is trapped");
+        t.motion(106., 50.);
+        check(has(t.draw(), "(114,50)") != (keep != 0), id, keep ? "dragged, it draws nothing" : "dragged, it is drawn (opaque)");
+        t.up(106., 50.);
+        check(t.writes("point0") == 1, id, "the drag writes it once");
+    }
+    {
+        // point1's keys (smooth points) and curve, in its darkened colour, at its opacity, once (no shadow)
+        const std::string id = prefix + "styled/trajectory";
+        Styled t(id, entry, ds, OFX::PointsInteractStyle(), styled(0.25, 0.));
+        const std::string log = t.draw();
+        check(has(log, ds ? "setColour 0.4 0.4 0.4 0.25\nsetLineWidth 1.5\nsetLineStipple 0\ndraw Polygon (203.5,80)" :
+                  "glColor4f 0.4 0.4 0.4 0.25\nGL_POINTS (200,80) (210,85)\nGL_LINE_STRIP (200,80)"), id, "the trajectory has the opacity");
+        check(count(log, ds ? "draw LineStrip" : "GL_LINE_STRIP") == 1, id, "no shadow");
+    }
+    {
+        // the drag is abandoned: the point is back at its value, at its opacity, and doesn't follow the pen
+        const std::string id = prefix + "styled/lose_focus";
+        Styled t(id, entry, ds, styled(0.5, 9.));
+        check(t.down(101., 50.) == kOfxStatOK, id, "penDown on point0 is trapped");
+        t.motion(106., 50.);
+        t.loseFocus();
+        const char* back = ds ? "setColour 1 0 0 0.5\ndraw Polygon (109,50)" : "glColor4f 1 0 0 0.5\nGL_POLYGON (109,50)";
+        check(has(t.draw(), back), id, "drawn at its value and opacity");
+        t.motion(120., 50.);
+        check(has(t.draw(), back) && t.writes() == 0, id, "it doesn't follow the pen, nothing is written");
+    }
+}
+
+// The radius: none if not finite or <= 0 (a disk of diameter size), in screen pixels with an
+// anisotropic pixel scale (a circle on the screen), from a pointStyle() that depends on the pixel
+// scale (gCanonicalRadius); the label the radius above the centre (DrawSuite only: the OpenGL labels
+// are not recorded).
+void
+testStyledRadius(OfxPluginEntryPoint* entry,
+                 bool ds)
+{
+    const std::string prefix = ds ? "drawsuite/" : "opengl/";
+    const double noRadius[] = { -3., 0., std::numeric_limits<double>::quiet_NaN(), std::numeric_limits<double>::infinity() };
+    for (double r : noRadius) {
+        const std::string id = prefix + "radius/none_" + std::to_string(r);
+        Styled t(id, entry, ds, styled(1., r));
+        check(has(t.draw(), ds ? "draw Polygon (102.5,50)" : "GL_POLYGON (102.5,50)"), id, "a disk of diameter size");
+    }
+    {
+        Styled t(prefix + "radius/none_inf_pick", entry, ds, styled(1., std::numeric_limits<double>::infinity()));
+        check(t.down(150., 50.) == kOfxStatReplyDefault, prefix + "radius/none_inf_pick", "not picked far away");
+    }
+    {
+        const std::string id = prefix + "radius/large";
+        Styled t(id, entry, ds, styled(1., 1e9));
+        check(has(t.draw(), ds ? "draw Polygon (100100,50)" : "GL_POLYGON (100100,50)"), id, "at most 100000 pixels");
+    }
+    {
+        const std::string id = prefix + "radius/anisotropic";
+        Styled t(id, entry, ds, styled(1., 0.));
+        gCanonicalRadius[0] = 18.; // 9 pixels at a pixel scale of 2
+        t.setPixelScale(2., 0.5);
+        const std::string log = t.draw();
+        const std::string disk = lineStarting(log, ds ? "draw Polygon (118,50)" : "GL_POLYGON (118,50)");
+        check(vertexCount(disk) == 64 && has(disk, "(100,54.5)"), id, "the disk is a circle of 9 screen pixels");
+        check(has(log, ds ? "draw Ellipse (82,45.5) (118,54.5)" : "GL_TRIANGLE_STRIP [0 0 0 1] (116,50) [0 0 0 0] (132,50)"),
+              id, "and its halo too");
+    }
+    if (ds) {
+        for (int r = 0; r < 2; ++r) {
+            const std::string id = prefix + (r ? "label/radius" : "label/default");
+            gLabel0 = "p0";
+            Styled t(id, entry, ds, r ? styled(1., 9.) : OFX::PointsInteractStyle());
+            gLabel0.clear();
+            check(has(t.draw(), r ? "drawText p0 (100,59)" : "drawText p0 (100,55)"), id, r ? "the radius above" : "the size above");
+        }
+    }
+}
+
+// The pick of a styled point: its distance to the pen, in screen pixels and rounded, at most radius
+// + 2 (a circle, not the square of the default points), whatever its opacity; with an anisotropic
+// pixel scale too; and the first point on top of another is picked.
+void
+testStyledPick(OfxPluginEntryPoint* entry,
+               bool ds)
+{
+    const std::string prefix = ds ? "drawsuite/" : "opengl/";
+    struct Pick
+    {
+        double dx, dy, r, o, psx, psy;
+        bool picked;
+        const char* name;
+    };
+    const Pick picks[] = {
+        { 10.9, 0., 9., 1., 1., 1., true, "radius_plus_2" },
+        { 11.4, 0., 9., 1., 1., 1., true, "rounded" }, // 11.4 rounds to 11
+        { 11.6, 0., 9., 1., 1., 1., false, "beyond" },
+        { -7.9, 7.9, 9., 1., 1., 1., true, "diagonal_inside" }, // 11.17 pixels away
+        { 8.3, -8.3, 9., 1., 1., 1., false, "diagonal_outside" }, // 11.74 pixels away, in the square of side 2 * 11
+        { 10.9, 0., 9., 0., 1., 1., true, "opacity_zero" },
+        { 4., 0., 1., 1., 1., 1., false, "small_radius" }, // within size + 1 (the default square)
+        { 4., 0., 0., 1., 1., 1., true, "no_radius" }, // half the size, 2.5 + 2
+        { 30., 0., 30., 1., 1., 1., true, "large_radius" },
+        { 22.8, 0., 0., 1., 2., 0.5, true, "anisotropic_x" }, // 11.4 pixels, gCanonicalRadius 18
+        { 0., 5.8, 0., 1., 2., 0.5, false, "anisotropic_y" }, // 11.6 pixels
+        { 23.2, 0., 0., 1., 2., 0.5, false, "anisotropic_beyond" },
+    };
+    for (const Pick& k : picks) {
+        const std::string id = prefix + "pick/" + k.name;
+        Styled t(id, entry, ds, styled(k.o, k.r));
+        if (k.psx != 1.) {
+            gCanonicalRadius[0] = 18.;
+        }
+        t.setPixelScale(k.psx, k.psy);
+        check( (t.down(100. + k.dx, 50. + k.dy) == kOfxStatOK) == k.picked, id, k.picked ? "picked" : "not picked" );
+    }
+    {
+        // point0's disk covers point1: a press on point1 drags point0
+        const std::string id = prefix + "pick/first_on_top";
+        Styled t(id, entry, ds, styled(1., 150.), styled(1., 9.));
+        check(t.down(201., 80.) == kOfxStatOK, id, "penDown is trapped");
+        t.motion(206., 80.);
+        t.up(206., 80.);
+        check(t.writes("point0") == 1 && t.writes("point1") == 0, id, "point0 is dragged");
+    }
+}
 } // namespace
 
 int
@@ -616,6 +911,9 @@ main()
 
 #ifndef _WIN32
     testDefault(TestPointsDescriptorV1().getMainEntry(), false, kGLHovered, kGLDragged);
+    testStyledDraw(TestPointsDescriptorV1().getMainEntry(), false);
+    testStyledRadius(TestPointsDescriptorV1().getMainEntry(), false);
+    testStyledPick(TestPointsDescriptorV1().getMainEntry(), false);
 #endif
     {
         // registered as V2: the instances draw with the DrawSuite, and the dispatcher calls draw()
@@ -624,6 +922,9 @@ main()
         desc.setRegisteredAsV2(true);
         OFX::Private::setOverlayInteractV2( desc.getMainEntry() );
         testDefault(desc.getMainEntry(), true, kDSHovered, kDSDragged);
+        testStyledDraw(desc.getMainEntry(), true);
+        testStyledRadius(desc.getMainEntry(), true);
+        testStyledPick(desc.getMainEntry(), true);
     }
 
     std::printf("points draw: %d checks, %d failed\n", gChecks, gFailures);

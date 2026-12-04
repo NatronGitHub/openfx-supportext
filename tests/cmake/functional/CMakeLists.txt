@@ -122,7 +122,8 @@ add_subdirectory(otherdir)
 #      without an OpenGL context, which draws nothing (#325), and the Ramp overlay with an unknown Type (#327); also
 #      built as functional_overlay_pen_sanitize;
 #    - points_draw: the OpenGL calls (a recorder: the program defines the gl* functions) and the
-#      DrawSuite calls (a fake DrawSuite) of PointsInteract's draws, against golden logs;
+#      DrawSuite calls (a fake DrawSuite) of PointsInteract's draws, against golden logs, and
+#      its styled points (pointStyle());
 #    - prefilter_roi: the Prefilter Downscaling RoI bound and the clamp of the taps the host
 #      didn't fetch (#281), the two-pass render of the scale-only and 90-degree transforms (bit
 #      for bit the per-pixel one, with the filter's taps and with Feline's), Feline's RoI reach, and the exact
