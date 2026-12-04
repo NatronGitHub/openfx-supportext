@@ -201,6 +201,7 @@ inline namespace OverlayDrawOpenGLOnly {
        static std::vector<OFX::PointsInteractPoint> myPoints(OFX::ImageEffect* effect);
        // optional: a run-time condition, and the plug-in's bookkeeping (see below)
        bool isPointShown(int i, double time) const OVERRIDE;
+       double pointTime(int i, double time) const OVERRIDE;
        PointsInteractStyle pointStyle(int i, double time, const OfxPointD& pixelScale) const OVERRIDE;
        void setPointValue(int i, double time, const OfxPointD& p, bool firstChange, bool dragEnd) OVERRIDE;
    };
@@ -275,6 +276,18 @@ protected:
         return true;
     }
 
+    /// The time at which point i's param is read when the viewer is at time, e.g. the frame a
+    /// sequence generator's filter reads its points at. The param's value is read there for the
+    /// drawing, the pick, the start of a drag and the check that a drag changed the value, and
+    /// setPointValue() gets it, so that a point is written at the time it is read.
+    /// isPointShown() and pointStyle() get the viewer's time, and the trajectory is the param's
+    /// whole curve, on which the point stays. The default is time.
+    virtual double pointTime(int /*i*/,
+                             double time) const
+    {
+        return time;
+    }
+
     /// The style of shown point i at time (see PointsInteractStyle), read at each draw before
     /// any drawing, and at each pick; pixelScale is the action's kOfxInteractPropPixelScale (the
     /// canonical size of a screen pixel), e.g. for radii relative to the image. It may read params
@@ -286,7 +299,8 @@ protected:
         return PointsInteractStyle();
     }
 
-    /// Set point i to p (already rounded to the pixel) during a drag. It is called:
+    /// Set point i to p (already rounded to the pixel) during a drag, at time, which is
+    /// pointTime() of the viewer's time (the time the value was read at). It is called:
     /// - at each pen motion of a point that updates while dragging, with dragEnd false, if the
     ///   point moved and p differs from the last value set in this drag (at first, the param's
     ///   value at penDown);
@@ -421,7 +435,7 @@ private:
         if (i == _dragged) {
             pos = _dragPosition;
         } else {
-            _points[i].param->getValueAtTime(time, pos.x, pos.y);
+            _points[i].param->getValueAtTime(pointTime(i, time), pos.x, pos.y);
         }
 
         return pos;
@@ -438,7 +452,7 @@ private:
         _dragChanged = false;
         requestRedraw();
         if ( (i >= 0) && changed ) {
-            setPointValue(i, time, _dragLastValue, false, true);
+            setPointValue(i, pointTime(i, time), _dragLastValue, false, true);
         }
     }
 
@@ -745,7 +759,7 @@ PointsInteract::penMotion(const OFX::PenArgs &args)
             const OfxPointD value = fround(_dragPosition, args.pixelScale);
             // not if the param already has it (a motion that leaves the rounded value unchanged)
             if ( (value.x != _dragLastValue.x) || (value.y != _dragLastValue.y) ) {
-                setPointValue(_dragged, args.time, value, !_dragChanged, false);
+                setPointValue(_dragged, pointTime(_dragged, args.time), value, !_dragChanged, false);
                 _dragChanged = true;
                 _dragLastValue = value;
             }
@@ -787,7 +801,7 @@ PointsInteract::penDown(const OFX::PenArgs &args)
         h.interactive->getValueAtTime(args.time, updates);
     }
     OfxPointD value;
-    h.param->getValueAtTime(args.time, value.x, value.y);
+    h.param->getValueAtTime(pointTime(_hovered, args.time), value.x, value.y);
     _dragged = _hovered;
     _dragFollowsPen = pointStyle(_hovered, args.time, args.pixelScale).styled;
     _dragPosition = value;
@@ -828,13 +842,13 @@ PointsInteract::penUp(const OFX::PenArgs &args)
     if ( !isShown(i, args.time) ) {
         // hidden or disabled while dragged: an abandoned drag (see setPointValue)
         if (!firstChange) {
-            setPointValue(i, args.time, lastValue, false, true);
+            setPointValue(i, pointTime(i, args.time), lastValue, false, true);
         }
 
         return false;
     }
     if (set) {
-        setPointValue(i, args.time, pos, firstChange, true);
+        setPointValue(i, pointTime(i, args.time), pos, firstChange, true);
     }
     penMotion(args);
 

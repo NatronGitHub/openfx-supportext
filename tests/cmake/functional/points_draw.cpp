@@ -14,6 +14,7 @@
 // drawInside: a styled point drawn and picked at its position clamped into it, dotted outside it,
 // also while dragged; a styled point at a NaN position is neither drawn nor picked.
 // Unstyled points: the other fields of the style change nothing.
+// pointTime(): the time the points are read at, for the drawing, the pick and the drag.
 // Why: the overlays had no test of their drawing, only of their pen logic (overlay_pen.cpp).
 //
 // The OpenGL recorder: this program defines the gl* functions that OverlayDraw calls, so that the
@@ -306,8 +307,12 @@ private:
 // TextRenderer, whose OpenGL calls are not recorded)
 std::string gLabel0;
 
-// point0 updates while dragging in the next sessions
+// added to the viewer's time by TestPoints::pointTime() for point1
+double gPoint1TimeOffset = 0.;
+
+// point0 and point1 update while dragging in the next sessions
 bool gUpdates0 = false;
+bool gUpdates1 = false;
 
 // the calls of TestPoints::setPointValue()
 struct SetCall
@@ -316,8 +321,14 @@ struct SetCall
     OfxPointD p;
     bool firstChange;
     bool dragEnd;
+    double time;
 };
 std::vector<SetCall> gSetCalls;
+
+// the times that TestPoints::isPointShown() and pointStyle() get for point1
+std::vector<double> gShownTimes;
+bool gHide1 = false; // isPointShown() is false for point1
+std::vector<double> gStyleTimes;
 
 // the styles that TestPoints::pointStyle() returns for point0 and point1 (by default, the golden
 // logs), and if > 0, their radius in canonical units of x (radius * pixelScale.x, as G'MIC's
@@ -347,12 +358,27 @@ private:
         p.back().updateWhileDragging = gUpdates0;
         p.push_back( OFX::PointsInteractPoint("point1") );
         p.back().size = 7.;
+        p.back().updateWhileDragging = gUpdates1;
 
         return p;
     }
 
-    OFX::PointsInteractStyle pointStyle(int i, double, const OfxPointD& pixelScale) const OVERRIDE
+    bool isPointShown(int i, double time) const OVERRIDE
     {
+        if (i == 1) {
+            gShownTimes.push_back(time);
+
+            return !gHide1;
+        }
+
+        return true;
+    }
+
+    OFX::PointsInteractStyle pointStyle(int i, double time, const OfxPointD& pixelScale) const OVERRIDE
+    {
+        if (i == 1) {
+            gStyleTimes.push_back(time);
+        }
         OFX::PointsInteractStyle s = gStyles[i];
 
         if (gCanonicalRadius[i] > 0.) {
@@ -362,9 +388,21 @@ private:
         return s;
     }
 
+    double pointTime(int i, double time) const OVERRIDE
+    {
+        return (i == 1) ? time + gPoint1TimeOffset : time;
+    }
+
     void setPointValue(int i, double time, const OfxPointD& p, bool firstChange, bool dragEnd) OVERRIDE
     {
-        gSetCalls.push_back( SetCall{i, p, firstChange, dragEnd} );
+        gSetCalls.push_back( SetCall{i, p, firstChange, dragEnd, time} );
+        if (i == 1) {
+            // as a host setting a key at time on the animated point1, which moves by (10, 5) per
+            // unit of time (see Session): its value at time is then p
+            pointParam(i)->setValue(p.x - 10. * time, p.y - 5. * time);
+
+            return;
+        }
         OFX::PointsInteract::setPointValue(i, time, p, firstChange, dragEnd);
     }
 };
@@ -396,6 +434,8 @@ public:
     {
         SxMock::currentHost() = &_host;
         gSetCalls.clear();
+        gShownTimes.clear();
+        gStyleTimes.clear();
         _mock.addParam("point0", kOfxParamTypeDouble2D, V{100., 50.});
         // keys at 0 and 1, and it moves by (10, 5) from one to the other
         SxMock::Param& point1 = _mock.addParam("point1", kOfxParamTypeDouble2D, V{200., 80.});
@@ -1168,6 +1208,76 @@ testUnstyled(OfxPluginEntryPoint* entry,
         check(gSetCalls.empty() && t.writes() == 0, id, "a click sets nothing");
     }
 }
+// pointTime(): point1 (animated, at (200 + 10 t, 80 + 5 t) at time t) read at 0.4 when the viewer is
+// at 0: drawn and picked at (204, 82), not at (200, 80), and dragged from there; a drag that ends
+// at its rounded value there sets nothing. setPointValue() gets pointTime, and the point set there
+// (TestPoints sets point1 as a key at that time) stays where the pen left it; isPointShown() and
+// pointStyle() get the viewer's time.
+void
+testPointTime(OfxPluginEntryPoint* entry,
+              bool ds)
+{
+    const std::string prefix = ds ? "drawsuite/" : "opengl/";
+    gPoint1TimeOffset = 0.4;
+    {
+        const std::string id = prefix + "point_time/draw";
+        Session t(id, entry, ds);
+        const std::string log = t.draw();
+        check(has(log, ds ? "draw Rectangle (200.5,78.5) (207.5,85.5)" : "GL_POINTS (204,82)\n"), id, "drawn at its value at pointTime");
+        check(!has(log, ds ? "draw Rectangle (196.5,76.5)" : "GL_POINTS (200,80)\n"), id, "not at its value at the viewer's time");
+        check(!gShownTimes.empty() && std::all_of(gShownTimes.begin(), gShownTimes.end(), [](double x) { return x == 0.; }), id,
+              "isPointShown() gets the viewer's time");
+        check(!gStyleTimes.empty() && std::all_of(gStyleTimes.begin(), gStyleTimes.end(), [](double x) { return x == 0.; }), id,
+              "pointStyle() gets the viewer's time");
+    }
+    for (int updates = 0; updates < 2; ++updates) {
+        // with update while dragging: set at the motion, then the drag end at pen up
+        const std::string id = prefix + "point_time/drag" + (updates ? "_updates" : "");
+        gUpdates1 = (updates != 0);
+        Session t(id, entry, ds);
+        gUpdates1 = false;
+        check(t.down(211., 86.) == kOfxStatOK, id, "picked at its value at pointTime");
+        t.motion(212., 86.);
+        t.up(212., 86.);
+        check(gSetCalls.size() == (updates ? 2u : 1u) && gSetCalls[0].i == 1 && gSetCalls[0].p.x == 205. && gSetCalls[0].p.y == 82., id,
+              "dragged from its value at pointTime");
+        check(!gSetCalls.empty() && std::all_of(gSetCalls.begin(), gSetCalls.end(), [](const SetCall& c) { return c.time == 0.4; }), id,
+              "set at pointTime");
+        check(!gShownTimes.empty() && std::all_of(gShownTimes.begin(), gShownTimes.end(), [](double x) { return x == 0.; }), id,
+              "isPointShown() gets the viewer's time");
+        check(!gStyleTimes.empty() && std::all_of(gStyleTimes.begin(), gStyleTimes.end(), [](double x) { return x == 0.; }), id,
+              "pointStyle() gets the viewer's time");
+        check(has(t.draw(), ds ? "draw Rectangle (201.5,78.5) (208.5,85.5)" : "GL_POINTS (205,82)\n"), id,
+              "then drawn where it was set (written at pointTime, it doesn't snap back)");
+    }
+    {
+        const std::string id = prefix + "point_time/unchanged";
+        Session t(id, entry, ds);
+        check(t.down(211., 86.) == kOfxStatOK, id, "picked at its value at pointTime");
+        t.motion(211.2, 86.);
+        t.up(211.2, 86.);
+        check(gSetCalls.empty() && t.writes() == 0, id, "a drag back to its rounded value at pointTime sets nothing");
+    }
+    for (int hide = 0; hide < 2; ++hide) {
+        // an abandoned drag delivers its end at pointTime: loseFocus, or point1 hidden before pen up
+        const std::string id = prefix + (hide ? "point_time/hidden_end" : "point_time/lose_focus");
+        gUpdates1 = true;
+        Session t(id, entry, ds);
+        gUpdates1 = false;
+        check(t.down(211., 86.) == kOfxStatOK, id, "picked at its value at pointTime");
+        t.motion(215., 86.);
+        if (hide) {
+            gHide1 = true;
+            t.up(215., 86.);
+            gHide1 = false;
+        } else {
+            t.loseFocus();
+        }
+        check(gSetCalls.size() == 2 && gSetCalls.back().dragEnd && gSetCalls.back().time == 0.4, id,
+              "the drag end, at pointTime");
+    }
+    gPoint1TimeOffset = 0.;
+}
 } // namespace
 
 int
@@ -1187,6 +1297,7 @@ main()
     testStyledDrawInside(TestPointsDescriptorV1().getMainEntry(), false);
     testStyledNaN(TestPointsDescriptorV1().getMainEntry(), false);
     testUnstyled(TestPointsDescriptorV1().getMainEntry(), false);
+    testPointTime(TestPointsDescriptorV1().getMainEntry(), false);
 #endif
     {
         // registered as V2: the instances draw with the DrawSuite, and the dispatcher calls draw()
@@ -1204,6 +1315,7 @@ main()
         testStyledDrawInside(desc.getMainEntry(), true);
         testStyledNaN(desc.getMainEntry(), true);
         testUnstyled(desc.getMainEntry(), true);
+        testPointTime(desc.getMainEntry(), true);
     }
 
     std::printf("points draw: %d checks, %d failed\n", gChecks, gFailures);
