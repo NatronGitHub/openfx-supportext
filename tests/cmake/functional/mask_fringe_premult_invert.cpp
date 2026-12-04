@@ -13,6 +13,7 @@
 //   d <= 0 (alpha >= 1, also for an infinite colour) and for a NaN alpha, keep alpha, also for byte samples, and
 //   ofxsPremultMaskMixPix passes premultInvert on; without it (the default), they give the former results, bit
 //   for bit;
+// - without Invert, an infinite alpha (un)premultiplies as FLT_MAX, which gives back a finite colour;
 // - ofxsCopyBackUnprocessedChannels copies the channels that are not processed (A of an Alpha image, 0 without
 //   a source pixel), and leaves an XY image as the compile-time overload does; ofxsProcessChannelsNone and
 //   ofxsProcessChannelsAll tell when no channel and when every channel of an image is processed.
@@ -182,6 +183,25 @@ checkPremultInvert()
     }
 }
 
+// The default (un)premult of an infinite alpha: as by FLT_MAX, a finite colour (c / inf = 0, then 0 * inf, gave
+// NaN), the colour of a no-op process, as for a finite alpha >= 1
+void
+checkInfiniteAlpha()
+{
+    using OFX::ofxsPremult;
+    using OFX::ofxsUnPremult;
+    const float src[4] = { 0.5f, -0.25f, 0.f, INFINITY };
+    float unp[4], pre[4];
+    ofxsUnPremult<float, 4, 1>(src, unp, true, 3);
+    ofxsPremult<float, 4, 1>(unp, pre, true, 3);
+    check( (std::abs(pre[0] - 0.5f) <= 1e-5f) && (std::abs(pre[1] + 0.25f) <= 1e-5f) && (pre[2] == 0.f) && (pre[3] == FLT_MAX),
+           "(un)premult, alpha = +inf: the colour, finite", pre[0] );
+    const float zero[4] = { 0.f, -0.f, 0.f, INFINITY };
+    ofxsPremult<float, 4, 1>(zero, pre, true, 3);
+    check( (pre[0] == 0.f) && !std::signbit(pre[0]) && (pre[1] == 0.f) && std::signbit(pre[1]) && (pre[3] == FLT_MAX),
+           "ofxsPremult, alpha = +inf: a colour of 0 stays a signed 0", pre[0] );
+}
+
 void
 checkChannels()
 {
@@ -227,6 +247,7 @@ main()
 {
     checkFringe();
     checkPremultInvert();
+    checkInfiniteAlpha();
     checkChannels();
     std::printf("mask fringe, premult invert, channels: %d checks, %d failed\n", gChecks, gFailures);
 

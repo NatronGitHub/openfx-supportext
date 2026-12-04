@@ -329,7 +329,7 @@ ofxsToRGBA(const PIX *srcPix,
 
 // normalize in [0,1] and unpremultiply srcPix
 // if premult is false, just normalize
-// unpremult by alpha <= 0 gives identity
+// unpremult by alpha <= 0 gives identity, by alpha = +inf as by FLT_MAX
 // premult(unpremult(p)) or unpremult(premult(p)) is thus not identity for alpha <= 0
 // premultInvert (the (un)premult Invert, kParamPremultInvert): divide by d = 1 - alpha instead, only where
 // FLT_EPSILON < d < 1, as openfx-misc's reference cases (openfx-misc#271): d >= 1 (alpha <= 0) and d <= 0 (alpha >= 1)
@@ -400,10 +400,12 @@ ofxsUnPremult(const PIX *srcPix,
         // float range gives +-FLT_MAX instead of +-inf (a huge colour with a tiny alpha, which then
         // gave inf * 0 or inf - inf = NaN downstream; an infinite colour also gives +-FLT_MAX). The
         // double quotient of two floats rounded to float is the float quotient, so every finite
-        // result is unchanged; a NaN colour falls through.
-        unpPix[0] = clampBeyondFloatRange<float>(srcPix[0] / (double)alpha);
-        unpPix[1] = clampBeyondFloatRange<float>(srcPix[1] / (double)alpha);
-        unpPix[2] = clampBeyondFloatRange<float>(srcPix[2] / (double)alpha);
+        // result is unchanged; a NaN colour falls through. An infinite alpha divides as FLT_MAX, as ofxsPremult
+        // multiplies by it (c / inf gave 0, which ofxsPremult then multiplied by inf: 0 * inf = NaN).
+        const double a = (std::min)( (double)alpha, (double)FLT_MAX );
+        unpPix[0] = clampBeyondFloatRange<float>(srcPix[0] / a);
+        unpPix[1] = clampBeyondFloatRange<float>(srcPix[1] / a);
+        unpPix[2] = clampBeyondFloatRange<float>(srcPix[2] / a);
     } else {
         unpPix[0] = srcPix[0] / (float)maxValue;
         unpPix[1] = srcPix[1] / (float)maxValue;
@@ -415,7 +417,7 @@ ofxsUnPremult(const PIX *srcPix,
 // unpPix is in [0, 1]
 // premultiply and denormalize in [0, maxValue]
 // if premult is false, just denormalize
-// premult by alpha <= 0 gives 0
+// premult by alpha <= 0 gives 0, by alpha = +inf as by FLT_MAX
 // premult(unpremult(p)) or unpremult(premult(p)) is thus not identity for alpha <= 0
 // premultInvert (the (un)premult Invert, kParamPremultInvert): multiply by d = 1 - alpha instead, as openfx-misc's
 // reference cases (openfx-misc#271): d <= 0 (alpha >= 1) or a NaN alpha gives 0, d >= 1 (alpha <= 0) leaves the
@@ -460,8 +462,9 @@ ofxsPremult(const float unpPix[4],
         return;
     }
 
-    // premult by alpha <= 0 gives 0
-    float alpha = (std::max)(0.f, unpPix[3]);
+    // premult by alpha <= 0 gives 0, and by an infinite alpha as by the largest finite one, FLT_MAX, as ofxsUnPremult
+    // divides (0 * inf gave NaN)
+    float alpha = (std::min)( (std::max)(0.f, unpPix[3]), FLT_MAX );
 
     if (alpha == 0.f) {
         // a signed zero, as c * 0 gives for a finite c: an infinite colour (HDR values that
