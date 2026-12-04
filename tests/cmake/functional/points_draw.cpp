@@ -13,6 +13,7 @@
 // with the centre under the pen (no offset), the click that moves the point.
 // drawInside: a styled point drawn and picked at its position clamped into it, dotted outside it,
 // also while dragged; a styled point at a NaN position is neither drawn nor picked.
+// Unstyled points: the other fields of the style change nothing.
 // Why: the overlays had no test of their drawing, only of their pen logic (overlay_pen.cpp).
 //
 // The OpenGL recorder: this program defines the gl* functions that OverlayDraw calls, so that the
@@ -1122,6 +1123,51 @@ testStyledDrawInside(OfxPluginEntryPoint* entry,
         check(has(log, ds ? "draw Polygon (309,70)" : "GL_POLYGON (309,70)") && has(log, edge), id, "then drawn pinned at its edge, dotted");
     }
 }
+// An unstyled point keeps its drawing and pen, whatever the other fields of its style: drawn as with
+// the default style (the golden logs), its drag keeps the offset of the pick, a click sets nothing
+// (whether it updates while dragging or not), and drawInside is ignored.
+void
+testUnstyled(OfxPluginEntryPoint* entry,
+             bool ds)
+{
+    const std::string prefix = ds ? "drawsuite/" : "opengl/";
+    OFX::PointsInteractStyle s;
+    s.opacity = 0.5;
+    s.radius = 9.;
+    s.keepOpacityWhileDragged = true;
+    s.drawInside = OfxRectD{120., 0., 300., 200.};
+    {
+        const std::string id = prefix + "unstyled/draw";
+        std::string log0;
+        {
+            Session d(id, entry, ds);
+            log0 = d.draw();
+        }
+        Styled t(id, entry, ds, s);
+        checkLog(id, t.draw(), log0.c_str());
+        check(t.down(121., 50.) == kOfxStatReplyDefault, id, "not picked in drawInside");
+    }
+    {
+        const std::string id = prefix + "unstyled/drag";
+        Styled t(id, entry, ds, s);
+        check(t.down(101., 50.) == kOfxStatOK, id, "penDown on point0 is trapped");
+        t.motion(106., 52.);
+        check(has(t.draw(), ds ? "draw Rectangle (102.5,49.5) (107.5,54.5)" : "GL_POINTS (105,52)"), id, "drawn with the offset of the pick");
+        t.up(106., 52.);
+        check(gSetCalls.size() == 1 && gSetCalls[0].p.x == 105. && gSetCalls[0].p.y == 52. && gSetCalls[0].firstChange && gSetCalls[0].dragEnd,
+              id, "set once, with the offset of the pick");
+    }
+    for (int updates = 0; updates < 2; ++updates) {
+        const std::string id = prefix + "unstyled/click" + (updates ? "_updates" : "");
+        gUpdates0 = (updates != 0);
+        Styled t(id, entry, ds, s);
+        gUpdates0 = false;
+        check(t.down(103., 52.) == kOfxStatOK, id, "penDown on point0 is trapped");
+        t.motion(103., 52.);
+        t.up(103., 52.);
+        check(gSetCalls.empty() && t.writes() == 0, id, "a click sets nothing");
+    }
+}
 } // namespace
 
 int
@@ -1140,6 +1186,7 @@ main()
     testStyledOutside(TestPointsDescriptorV1().getMainEntry(), false);
     testStyledDrawInside(TestPointsDescriptorV1().getMainEntry(), false);
     testStyledNaN(TestPointsDescriptorV1().getMainEntry(), false);
+    testUnstyled(TestPointsDescriptorV1().getMainEntry(), false);
 #endif
     {
         // registered as V2: the instances draw with the DrawSuite, and the dispatcher calls draw()
@@ -1156,6 +1203,7 @@ main()
         testStyledOutside(desc.getMainEntry(), true);
         testStyledDrawInside(desc.getMainEntry(), true);
         testStyledNaN(desc.getMainEntry(), true);
+        testUnstyled(desc.getMainEntry(), true);
     }
 
     std::printf("points draw: %d checks, %d failed\n", gChecks, gFailures);
