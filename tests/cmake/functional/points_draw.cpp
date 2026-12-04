@@ -9,7 +9,8 @@
 // And the styled points of pointStyle(): a disk and a halo, at the opacity, without shadow and
 // highlight, opaque when dragged unless it keeps its opacity, its trajectory, an opacity 0 that
 // draws nothing and is picked, the radius in screen pixels (an anisotropic pixel scale too), the
-// label above it, the pick within radius + 2 pixels (rounded), loseFocus during a drag.
+// label above it, the pick within radius + 2 pixels (rounded), loseFocus during a drag, the drag
+// with the centre under the pen (no offset).
 // outlineDotted: a darker disk with a dotted edge, without the halo.
 // drawAt: a styled point drawn, picked and dragged there.
 // Why: the overlays had no test of their drawing, only of their pen logic (overlay_pen.cpp).
@@ -765,8 +766,8 @@ testStyledDraw(OfxPluginEntryPoint* entry,
         check(t.down(101., 50.) == kOfxStatOK, id, "penDown on point0 is trapped");
         t.motion(106., 50.);
         const std::string log = t.draw();
-        check(has(log, keep ? (ds ? "setColour 1 0 0 0.5\ndraw Polygon (114,50)" : "glColor4f 1 0 0 0.5\nGL_POLYGON (114,50)") :
-                  (ds ? "setColour 1 0 0 1\ndraw Polygon (114,50)" : "glColor4f 1 0 0 1\nGL_POLYGON (114,50)")),
+        check(has(log, keep ? (ds ? "setColour 1 0 0 0.5\ndraw Polygon (115,50)" : "glColor4f 1 0 0 0.5\nGL_POLYGON (115,50)") :
+                  (ds ? "setColour 1 0 0 1\ndraw Polygon (115,50)" : "glColor4f 1 0 0 1\nGL_POLYGON (115,50)")),
               id, keep ? "the dragged point keeps its opacity" : "the dragged point is opaque");
         check(!has(log, kNoGreen[ds]), id, "no green highlight");
     }
@@ -783,7 +784,7 @@ testStyledDraw(OfxPluginEntryPoint* entry,
         check(!has(t.draw(), "(10"), id, "the hovered point of opacity 0 draws nothing");
         check(t.down(101., 50.) == kOfxStatOK, id, "penDown on it is trapped");
         t.motion(106., 50.);
-        check(has(t.draw(), "(114,50)") != (keep != 0), id, keep ? "dragged, it draws nothing" : "dragged, it is drawn (opaque)");
+        check(has(t.draw(), "(115,50)") != (keep != 0), id, keep ? "dragged, it draws nothing" : "dragged, it is drawn (opaque)");
         t.up(106., 50.);
         check(t.writes("point0") == 1, id, "the drag writes it once");
     }
@@ -904,6 +905,25 @@ testStyledPick(OfxPluginEntryPoint* entry,
     }
 }
 
+// The drag of a styled point puts its centre under the pen, without the offset of the pick
+// (G'MIC-Qt's mouseMoveEvent: kp.setPosition(pointInWidgetToKeypointPosition(e->pos()))): drawn
+// there at each motion, and set there at pen up; picked 3 pixels left of and 2 below its centre.
+void
+testStyledDrag(OfxPluginEntryPoint* entry,
+               bool ds)
+{
+    const std::string id = std::string(ds ? "drawsuite/" : "opengl/") + "styled/drag_no_offset";
+    Styled t(id, entry, ds, styled(1., 9.));
+    check(t.down(97., 48.) == kOfxStatOK, id, "penDown on point0 is trapped");
+    check(has(t.draw(), ds ? "draw Polygon (109,50)" : "GL_POLYGON (109,50)"), id, "at its value until the pen moves");
+    t.motion(110., 70.);
+    check(has(t.draw(), ds ? "draw Polygon (119,70)" : "GL_POLYGON (119,70)"), id, "its centre under the pen");
+    t.motion(120., 75.);
+    check(has(t.draw(), ds ? "draw Polygon (129,75)" : "GL_POLYGON (129,75)"), id, "at each motion");
+    t.up(120., 75.);
+    check(t.writes("point0") == 1 && t.value("point0", 0) == 120. && t.value("point0", 1) == 75., id, "set to the pen at pen up");
+}
+
 // outlineDotted (a centre outside the image, in G'MIC-Qt): a disk darker by 1/1.5, and a black
 // dotted 2-pixel edge at the point's opacity (OpenGL: a stippled line loop of 64 vertices, then the
 // stipple disabled and the line width restored; DrawSuite: its ellipse primitive with the dot
@@ -934,7 +954,8 @@ testStyledOutline(OfxPluginEntryPoint* entry,
     }
 }
 
-// drawAt: a styled point is drawn and picked there (not at its value), and dragged from there.
+// drawAt: a styled point is drawn and picked there (not at its value), and dragged with its
+// centre under the pen.
 void
 testStyledDrawAt(OfxPluginEntryPoint* entry,
                  bool ds)
@@ -959,9 +980,9 @@ testStyledDrawAt(OfxPluginEntryPoint* entry,
         Styled t(id, entry, ds, s);
         check(t.down(151., 60.) == kOfxStatOK, id, "picked at drawAt");
         t.motion(156., 60.);
-        check(has(t.draw(), ds ? "draw Polygon (164,60)" : "GL_POLYGON (164,60)"), id, "dragged from drawAt");
+        check(has(t.draw(), ds ? "draw Polygon (165,60)" : "GL_POLYGON (165,60)"), id, "its centre under the pen");
         t.up(156., 60.);
-        check(t.writes("point0") == 1 && t.value("point0", 0) == 155. && t.value("point0", 1) == 60., id, "set to drawAt + the motion");
+        check(t.writes("point0") == 1 && t.value("point0", 0) == 156. && t.value("point0", 1) == 60., id, "set to the pen");
     }
 }
 } // namespace
@@ -977,6 +998,7 @@ main()
     testStyledDraw(TestPointsDescriptorV1().getMainEntry(), false);
     testStyledRadius(TestPointsDescriptorV1().getMainEntry(), false);
     testStyledPick(TestPointsDescriptorV1().getMainEntry(), false);
+    testStyledDrag(TestPointsDescriptorV1().getMainEntry(), false);
     testStyledOutline(TestPointsDescriptorV1().getMainEntry(), false);
     testStyledDrawAt(TestPointsDescriptorV1().getMainEntry(), false);
 #endif
@@ -990,6 +1012,7 @@ main()
         testStyledDraw(desc.getMainEntry(), true);
         testStyledRadius(desc.getMainEntry(), true);
         testStyledPick(desc.getMainEntry(), true);
+        testStyledDrag(desc.getMainEntry(), true);
         testStyledOutline(desc.getMainEntry(), true);
         testStyledDrawAt(desc.getMainEntry(), true);
     }

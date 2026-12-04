@@ -130,7 +130,9 @@ inline constexpr double kPointsInteractMaxRadius = 100000.;
 ///   halo: a disk darker by 1/1.5 (QColor::darker(150)), and a black dotted 2-pixel edge at the
 ///   point's opacity;
 /// - at drawAt if it is finite (G'MIC-Qt draws and picks a keypoint outside the image at the
-///   nearest point of the image), else at the param's value; a drag starts from there;
+///   nearest point of the image), else at the param's value;
+/// - dragged with its centre under the pen, without keeping the offset of the pick (G'MIC-Qt's
+///   mouseMoveEvent sets the keypoint to the pen's position);
 /// - its label the radius above its centre;
 /// - picked if its distance to the pen, in screen pixels and rounded, is at most radius + 2.
 /// The radius is in screen pixels (kOfxInteractPropPixelScale: "The size of a real screen pixel
@@ -167,7 +169,8 @@ inline namespace OverlayDrawOpenGLOnly {
    without native handles), and isPointShown() is true. The
    first point in the list is drawn on top, and picked first. pointStyle() may draw and pick a
    shown point as a styled one (see PointsInteractStyle).
-   A drag keeps the offset between the point and the pen at penDown, and sets the point's value,
+   A drag keeps the offset between the point and the pen at penDown (a styled point's centre
+   follows the pen itself), and sets the point's value,
    rounded to the pixel, with setPointValue(): at each pen motion if it updates while dragging,
    and at pen up. A click or a pressure-only motion (the pen doesn't move), or a motion that
    leaves the rounded value equal to the last one set (or, before any, to the param's value at
@@ -206,6 +209,7 @@ public:
         , _hovered(-1)
         , _dragged(-1)
         , _dragMoved(false)
+        , _dragFollowsPen(false)
         , _dragUpdates(false)
         , _dragChanged(false)
         , _drawMode( OFX::ofxsOverlayDrawModeForNewInteract() )
@@ -422,9 +426,13 @@ private:
     }
 
     // the dragged point's position for the pen at pen: its value at penDown plus the pen's
-    // motion since penDown (exactly that value while the pen is at its penDown position)
+    // motion since penDown (exactly that value while the pen is at its penDown position); a
+    // styled point's is the pen's position
     OfxPointD dragPositionAt(const OfxPointD& pen) const
     {
+        if (_dragFollowsPen) {
+            return pen;
+        }
         OfxPointD pos;
 
         pos.x = _dragStart.x + (pen.x - _dragPen0.x);
@@ -442,6 +450,7 @@ private:
     OfxPointD _dragStart; // the param's value at penDown (a styled point's drawAt, if it has one)
     OfxPointD _dragPen0; // the pen position at penDown
     bool _dragMoved; // the pen left _dragPen0 during this drag
+    bool _dragFollowsPen; // a styled point: its centre is the pen's position (dragPositionAt())
     bool _dragUpdates; // it is set at each pen motion
     bool _dragChanged; // its value was set during this drag
     // the param's value at penDown, then the last value set during this drag, so that a motion
@@ -740,10 +749,11 @@ PointsInteract::penDown(const OFX::PenArgs &args)
     }
     OfxPointD value;
     h.param->getValueAtTime(args.time, value.x, value.y);
-    // a styled point drawn at drawAt is dragged from there
+    // a styled point drawn at drawAt stays there until the pen moves
     const PointsInteractStyle s = pointStyle(_hovered, args.time, args.pixelScale);
     const OfxPointD start = (s.styled && s.hasDrawAt()) ? s.drawAt : value;
     _dragged = _hovered;
+    _dragFollowsPen = s.styled;
     _dragPosition = start;
     _dragStart = start;
     _dragPen0 = args.penPosition;
