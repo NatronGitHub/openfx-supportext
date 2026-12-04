@@ -24,30 +24,29 @@
 #ifndef openfx_supportext_ofxsChoiceToEnum_h
 #define openfx_supportext_ofxsChoiceToEnum_h
 
+#include <optional>
 #include <type_traits>
 
 namespace OFX {
 
-// The Choice value as the enum E, whose options are 0 to last: if value is one of them, sets *out and returns
-// true, else returns false and leaves *out unchanged (a corrupt project, a buggy host or a script), since casting
-// an int outside an enum's range is undefined. A render that gets false fails with a persistent error message
-// rather than render another option or leave its output unwritten (Transform3x3Plugin::render, #306); the
-// other actions use the value *out had (a default).
-//     FilterEnum filter = eFilterCubic;
-//     if ( !ofxsChoiceToEnum(_filter->getValueAtTime(time), eFilterSinc4, &filter) ) { ...the render fails }
+// The Choice value as the enum E, whose options are 0 to last, or no value if it is not one of them (a corrupt
+// project, a buggy host or a script), since casting an int outside an enum's range is undefined. A render that
+// gets no value fails with a persistent error message rather than render another option or leave its output
+// unwritten (Transform3x3Plugin::render, #306); the other actions use a default.
+//     const std::optional<FilterEnum> filter = ofxsChoiceToEnum(_filter->getValueAtTime(time), eFilterSinc4);
+//     if (!filter) { ...the render fails }
+//     const FilterEnum roiFilter = ofxsChoiceToEnum(value, eFilterSinc4).value_or(eFilterCubic);
 template <class E>
-constexpr bool
+[[nodiscard]] constexpr std::optional<E>
 ofxsChoiceToEnum(int value,
-                 E last,
-                 E* out)
+                 E last)
 {
     static_assert(std::is_enum<E>::value, "ofxsChoiceToEnum converts to an enum");
     if ( (value < 0) || ( value > static_cast<int>(last) ) ) {
-        return false;
+        return std::nullopt;
     }
-    *out = static_cast<E>(value);
 
-    return true;
+    return static_cast<E>(value);
 }
 } // namespace OFX
 

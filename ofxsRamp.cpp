@@ -54,10 +54,7 @@ static RampTypeEnum
 rampTypeOf(ChoiceParam* type,
            double time)
 {
-    RampTypeEnum t = eRampTypeNone;
-    ofxsChoiceToEnum(type->getValueAtTime(time), eRampTypeNone, &t);
-
-    return t;
+    return ofxsChoiceToEnum(type->getValueAtTime(time), eRampTypeNone).value_or(eRampTypeNone);
 }
 
 static inline

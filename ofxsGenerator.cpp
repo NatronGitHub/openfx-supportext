@@ -28,6 +28,7 @@
 #include <cfloat> // DBL_MAX
 #include <cassert>
 #include <limits>
+#include <optional>
 
 #include "ofxsChoiceToEnum.h"
 #include "ofxsFormatResolution.h"
@@ -50,10 +51,7 @@ OFXS_NAMESPACE_ANONYMOUS_ENTER
 GeneratorExtentEnum
 extentOf(OFX::ChoiceParam* extent)
 {
-    GeneratorExtentEnum e = eGeneratorExtentDefault;
-    OFX::ofxsChoiceToEnum(extent->getValue(), eGeneratorExtentDefault, &e);
-
-    return e;
+    return OFX::ofxsChoiceToEnum(extent->getValue(), eGeneratorExtentDefault).value_or(eGeneratorExtentDefault);
 }
 
 // The entry of _outputComponentsMap or _outputBitDepthMap (filled up to its none) for the value of their Choice
@@ -332,11 +330,11 @@ GeneratorPlugin::changedParam(const InstanceChangedArgs &args,
     } else if (paramName == kParamGeneratorFormat) {
         //the host does not handle the format itself, do it ourselves; a Format value that is not one of its
         //options (a corrupt project, a buggy host or a script, #327) leaves the size and PAR as they are
-        EParamFormat format = eParamFormatPCVideo;
-        if ( ofxsChoiceToEnum(_format->getValue(), (EParamFormat)(eParamFormatCount - 1), &format) ) {
+        if ( const std::optional<EParamFormat> format =
+                 ofxsChoiceToEnum(_format->getValue(), (EParamFormat)(eParamFormatCount - 1)) ) {
             int w = 0, h = 0;
             double par = -1;
-            getFormatResolution(format, &w, &h, &par);
+            getFormatResolution(*format, &w, &h, &par);
             assert(par != -1);
             _formatPar->setValue(par);
             _formatSize->setValue(w, h);
