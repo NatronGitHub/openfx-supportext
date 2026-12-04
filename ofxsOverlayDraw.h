@@ -177,6 +177,7 @@
 #include "ofxsMultiThread.h" // OFXS_SUPPORT_HAS_THREAD_SCOPE
 #include "ofxsImageEffect.h"
 #include "ofxsOGLTextRenderer.h"
+#include "ofxsMacros.h" // OFXS_PI
 
 // The openfx Support library tracks the keyboard modifiers of interacts
 // (OFX::Interact::getKeyModifiers(), ofxNatron.h extension 13, openfx ec562898 and later):
@@ -650,7 +651,7 @@ public:
     {
         if (_ctx) {
             if ( (_matrixMode == GL_MODELVIEW) && (x == 0.) && (y == 0.) && (z != 0.) ) {
-                double a = angle * 3.14159265358979323846264338327950288 / 180.;
+                double a = angle * OFXS_PI / 180.;
                 if (z < 0.) {
                     a = -a;
                 }
@@ -936,7 +937,7 @@ private:
             const int n = 12;
             pts.resize(n);
             for (int i = 0; i < n; ++i) {
-                double a = i * 2. * 3.14159265358979323846264338327950288 / n;
+                double a = i * 2. * OFXS_PI / n;
                 pts[i].x = v.p.x + hx * std::cos(a);
                 pts[i].y = v.p.y + hy * std::sin(a);
             }
