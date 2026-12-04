@@ -111,8 +111,7 @@ The rule is the guide's "Saved projects" row of
 [Differences between the repositories](https://natron.readthedocs.io/en/rb-2.6/maintainers/guidelines.html#differences-between-the-repositories);
 the maintainer decides borderline cases. Before "fixing" output that looks
 odd, ask whether it is intended: for example, DirBlur's reversed fading with
-a negative Amount is intended
-([#20](https://github.com/NatronGitHub/openfx-supportext/pull/20)).
+a negative Amount is intended.
 
 The changelog lines are in each pull request's description (the guide's
 "CHANGELOG" row of
