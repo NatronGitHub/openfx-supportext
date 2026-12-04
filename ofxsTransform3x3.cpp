@@ -52,6 +52,7 @@
 
 #include <cfloat> // DBL_MAX
 #include <memory>
+#include <optional>
 #include <algorithm>
 
 #include "ofxsTransform3x3.h"
@@ -96,13 +97,13 @@ shutterOffsetOf(ChoiceParam* shutteroffset,
                 double time,
                 bool* known = NULL)
 {
-    ShutterOffsetEnum offset = eShutterOffsetStart;
-    const bool k = ofxsChoiceToEnum(shutteroffset->getValueAtTime(time), eShutterOffsetCustom, &offset);
+    const std::optional<ShutterOffsetEnum> offset =
+        ofxsChoiceToEnum(shutteroffset->getValueAtTime(time), eShutterOffsetCustom);
     if (known) {
-        *known = k;
+        *known = offset.has_value();
     }
 
-    return offset;
+    return offset.value_or(eShutterOffsetStart);
 }
 
 Transform3x3Plugin::Transform3x3Plugin(OfxImageEffectHandle handle,
@@ -802,7 +803,7 @@ Transform3x3Plugin::getRegionOfDefinition(const RegionOfDefinitionArguments &arg
     if (_exactRoDMargins && blackOutside && expandForBlackOutside) {
         FilterEnum filter = eFilterCubic; // also for an unknown value: the render then fails (#306)
         if (_filter) {
-            ofxsChoiceToEnum(_filter->getValueAtTime(time), eFilterSinc4, &filter);
+            filter = ofxsChoiceToEnum(_filter->getValueAtTime(time), eFilterSinc4).value_or(filter);
         }
         const double support = ofxsFilterSupport(filter);
         const double srcPar = _srcClip->getPixelAspectRatio();
@@ -841,16 +842,15 @@ Transform3x3Plugin::getDownscale(double time,
     if (!_downscale) {
         return eFilterDownscaleOff;
     }
-    FilterDownscaleEnum downscale = eFilterDownscaleExact;
-    if ( !ofxsChoiceToEnum(_downscale->getValueAtTime(time), eFilterDownscaleFeline, &downscale) ) {
-        // a corrupt project, a buggy host, an option of a later version: the render fails (#306), and the RoI
-        // is Exact's, the documented default
-        if (known) {
-            *known = false;
-        }
+    const std::optional<FilterDownscaleEnum> downscale =
+        ofxsChoiceToEnum(_downscale->getValueAtTime(time), eFilterDownscaleFeline);
+    // an unknown value (a corrupt project, a buggy host, an option of a later version): the render fails (#306),
+    // and the RoI is Exact's, the documented default
+    if (known) {
+        *known = downscale.has_value();
     }
 
-    return downscale;
+    return downscale.value_or(eFilterDownscaleExact);
 }
 
 // Downscale Filtering: the kernel of radius R (prefilterRadius) is widened by the derivative of the
@@ -987,7 +987,7 @@ Transform3x3Plugin::getRegionsOfInterest(const RegionsOfInterestArguments &args,
 
     FilterEnum filter = eFilterCubic; // also for an unknown value: the render then fails (#306)
     if (_filter) {
-        ofxsChoiceToEnum(_filter->getValueAtTime(time), eFilterSinc4, &filter);
+        filter = ofxsChoiceToEnum(_filter->getValueAtTime(time), eFilterSinc4).value_or(filter);
     }
 
     assert(srcRoI.x1 <= srcRoI.x2 && srcRoI.y1 <= srcRoI.y2);
@@ -1073,7 +1073,9 @@ Transform3x3Plugin::renderInternalForBitDepth(const RenderArguments &args)
     bool knownFilter = true;
 
     if (!args.renderQualityDraft && _filter) {
-        knownFilter = ofxsChoiceToEnum(_filter->getValueAtTime(time), eFilterSinc4, &filter);
+        const std::optional<FilterEnum> f = ofxsChoiceToEnum(_filter->getValueAtTime(time), eFilterSinc4);
+        knownFilter = f.has_value();
+        filter = f.value_or(filter);
     }
     bool clamp = false;
     if (_clamp) {

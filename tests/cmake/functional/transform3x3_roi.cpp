@@ -67,21 +67,25 @@ public:
     }
 
     OFX::Matrix3x3 inverse;
+    double velocity = 0.; // the inverse transform's translation in x per frame (0: not animated)
 
     // setExactRoDMargins(true), for the RoD check of an unknown filter
     void exactRoDMargins() { setExactRoDMargins(true); }
 
 private:
-    bool getInverseTransformCanonical(double /*time*/,
+    bool getInverseTransformCanonical(double time,
                                       int /*view*/,
                                       double /*amount*/,
                                       bool invert,
                                       OFX::Matrix3x3* invtransform) const OVERRIDE
     {
+        OFX::Matrix3x3 H = inverse;
+        H.m[2] += velocity * time;
         if (invert) {
-            return false; // (never inverted here)
+            // the forward transform, which the RoD action asks for
+            return H.inverse(invtransform);
         }
-        *invtransform = inverse;
+        *invtransform = H;
 
         return true;
     }
@@ -497,14 +501,16 @@ clipGetRegionOfDefinition(OfxImageClipHandle,
     return kOfxStatOK;
 }
 
-// The source RoI (*roi) and the RoD (*rod) of an instance at the identity, with Black Outside (on) and exact RoD
-// margins (the RoD is widened by the filter's support): 1 if the RoI is set, plus 2 if the RoD is
+// The source RoI (*roi) and the RoD (*rod) of an instance with the inverse transform H (by default the identity,
+// translated), with Black Outside (on) and exact RoD margins (the RoD is widened by the filter's support): 1 if the
+// RoI is set, plus 2 if the RoD is
 int
 regionsOf(Instance& in,
           OfxRectD* roi,
-          OfxRectD* rod)
+          OfxRectD* rod,
+          const OFX::Matrix3x3& H = rotation(1., 0.))
 {
-    in.plugin->inverse = rotation(1., 0.);
+    in.plugin->inverse = H;
     OFX::RegionsOfInterestArguments rargs;
     rargs.time = 0.;
     rargs.renderScale.x = rargs.renderScale.y = 1.;
@@ -606,11 +612,43 @@ testRenderUnknownFilter()
         { kParamShutterOffset, (int)eShutterOffsetCustom + 1, "Unknown shutter offset" },
         { kParamShutterOffset, 1000, "Unknown shutter offset" },
     };
-    // the Shutter Offset cases have motion blur (the offset is used), and their RoI and RoD are those of Start
-    OfxRectD startRoI = { 0., 0., 0., 0. }, startRoD = { 0., 0., 0., 0. };
+    // The RoI and RoD of an unknown value are those of the option it falls back to (fallback), which they are
+    // compared with, with an inverse transform H where that option's differ from those of another one (other),
+    // checked first: for the Filter, a scale-up by 4, whose RoD the filter's support widens by more than a pixel,
+    // and the RoI too; for Downscale Filtering, a scale-down by 4, whose RoI the prefilter widens; for the Shutter
+    // Offset cases, which have motion blur (the offset is used), a transform that moves (velocity), whose shutter
+    // interval the offset shifts.
+    struct Fallback
     {
-        Instance start(false, true, eShutterOffsetStart);
-        regionsOf(start, &startRoI, &startRoD);
+        const char* param;
+        int fallback;
+        int other;
+        OFX::Matrix3x3 H;
+    };
+    const Fallback fallbacks[] = {
+        { kParamFilterType, (int)OFX::eFilterCubic, (int)OFX::eFilterImpulse, rotation(0.25, 0.) },
+        { kParamFilterDownscale, (int)OFX::eFilterDownscaleExact, (int)OFX::eFilterDownscaleOff, rotation(4., 0.) },
+        { kParamShutterOffset, (int)eShutterOffsetStart, (int)eShutterOffsetCentered, rotation(1., 0.) },
+    };
+    const auto regionsWith = [](const Fallback& f,
+                                int value,
+                                OfxRectD* roi,
+                                OfxRectD* rod) {
+        const bool shutter = (std::string(f.param) == kParamShutterOffset);
+        Instance in(false, shutter);
+        in.plugin->velocity = shutter ? 8. : 0.;
+        in.mock.params.params[f.param]->value[0] = (double)value;
+        regionsOf(in, roi, rod, f.H);
+    };
+    for (const auto& f : fallbacks) {
+        OfxRectD roi, rod, otherRoI, otherRoD;
+        regionsWith(f, f.fallback, &roi, &rod);
+        regionsWith(f, f.other, &otherRoI, &otherRoD);
+        ++gChecks;
+        if ( sameRect(roi, otherRoI) && sameRect(rod, otherRoD) ) {
+            ++gFailures;
+            std::printf("FAIL render unknown %s: options %d and %d have the same RoI and RoD\n", f.param, f.fallback, f.other);
+        }
     }
     for (const auto& u : cases) {
         const int value = u.value;
@@ -653,11 +691,17 @@ testRenderUnknownFilter()
             ++gFailures;
             std::printf("FAIL render unknown %s %d: no RoD\n", u.param, value);
         }
-        if (shutter) {
+        for (const auto& f : fallbacks) {
+            if (std::string(f.param) != u.param) {
+                continue;
+            }
+            OfxRectD fallbackRoI, fallbackRoD;
+            regionsWith(f, f.fallback, &fallbackRoI, &fallbackRoD);
+            regionsWith(f, value, &roi, &rod);
             ++gChecks;
-            if ( !sameRect(roi, startRoI) || !sameRect(rod, startRoD) ) {
+            if ( !sameRect(roi, fallbackRoI) || !sameRect(rod, fallbackRoD) ) {
                 ++gFailures;
-                std::printf("FAIL render unknown %s %d: the RoI or RoD is not that of Start\n", u.param, value);
+                std::printf("FAIL render unknown %s %d: the RoI or RoD is not that of option %d\n", u.param, value, f.fallback);
             }
         }
     }

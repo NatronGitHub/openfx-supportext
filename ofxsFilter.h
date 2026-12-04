@@ -72,13 +72,11 @@ enum FilterDownscaleEnum
 
 // Whether a Downscale Filtering value (kParamFilterDownscale) is a FilterDownscaleEnum: check it before the
 // cast, as ofxsFilterIsValid (a corrupt project, a buggy host, an option of a later version).
-// ofxsChoiceToEnum(value, eFilterDownscaleFeline, &downscale) checks and converts in one call.
+// ofxsChoiceToEnum(value, eFilterDownscaleFeline) checks and converts in one call.
 constexpr bool
 ofxsFilterDownscaleIsValid(int value)
 {
-    FilterDownscaleEnum d = eFilterDownscaleOff;
-
-    return ofxsChoiceToEnum(value, eFilterDownscaleFeline, &d);
+    return ofxsChoiceToEnum(value, eFilterDownscaleFeline).has_value();
 }
 
 // The options a plug-in describes: Off, Exact and Feline, or only Off and Exact (Reformat, whose transform is
@@ -108,13 +106,11 @@ enum FilterEnum
 
 // Whether a Filter parameter's value (kParamFilterType) is a FilterEnum: check it before the cast, since
 // casting an int outside the enum's range to FilterEnum is undefined (a corrupt project, a buggy host, #306).
-// ofxsChoiceToEnum(value, eFilterSinc4, &filter) checks and converts in one call.
+// ofxsChoiceToEnum(value, eFilterSinc4) checks and converts in one call.
 constexpr bool
 ofxsFilterIsValid(int filter)
 {
-    FilterEnum f = eFilterImpulse;
-
-    return ofxsChoiceToEnum(filter, eFilterSinc4, &f);
+    return ofxsChoiceToEnum(filter, eFilterSinc4).has_value();
 }
 
 // Which filters a Filter parameter lists (ofxsFilterDescribeParamsInterpolate2D): the sinc-based ones

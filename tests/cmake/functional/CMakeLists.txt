@@ -143,7 +143,7 @@ add_subdirectory(otherdir)
 #    - filter_dispatch: ofxsFilterDispatch() selects the filter and Clamp of the plug-ins' former
 #      switches, for both filter sets (#303). Header-only, as prefilter_roi;
 #    - choice_to_enum: ofxsChoiceToEnum() converts a Choice value to an enum only if it is one of its options,
-#      and leaves the default otherwise (#327). Header-only, and without the Support library;
+#      and returns no value otherwise (#327). Header-only, and without the Support library;
 #    - coords_par: Coords::parOrOne() and formatToCanonical() give what the plug-ins' copies compute, bit for
 #      bit, and 1 for a PAR that is not > 0. Header-only, as prefilter_roi;
 #    - lut_exact: ofxsLut.h's unclamped sRGB functions, hueOf and the exact BT.709 Y'PbPr matrix give the
