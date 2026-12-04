@@ -1998,10 +1998,11 @@ ofxsFilterPrefilterSum(const OfxsFilterPrefilterTaps& tx,
                 acc[c] += ky[j] * (r0[c] + r1[c]);
             }
             if (clamp) {
-                for (int i = 0; i < nx * nComponents; ++i) {
-                    const int c = i % nComponents;
-                    vmin[c] = (std::min)(vmin[c], (double)p[i]);
-                    vmax[c] = (std::max)(vmax[c], (double)p[i]);
+                for (int i = 0; i < nx; ++i) {
+                    for (int c = 0; c < nComponents; ++c) {
+                        vmin[c] = (std::min)(vmin[c], (double)p[i * nComponents + c]);
+                        vmax[c] = (std::max)(vmax[c], (double)p[i * nComponents + c]);
+                    }
                 }
             }
         }
