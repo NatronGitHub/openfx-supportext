@@ -689,6 +689,14 @@ private:
                     const float* pixels,
                     PIX* dstPix) const
     {
+        if ( !masked && ( (float)_mix == 1.f ) ) {
+            // ofxsMaskMix unmasked with Mix 1 is ofxsPix: one loop over the row
+            for (int i = 0; i < (x2 - x1) * nComponents; ++i) {
+                dstPix[i] = ofxsClampIfInt<PIX, maxValue>(pixels[i], 0, maxValue);
+            }
+
+            return;
+        }
         const bool all = !masked || ofxsProcessChannelsAll(_process, nComponents);
         for (int x = x1; x < x2; ++x, dstPix += nComponents, pixels += nComponents) {
             ofxsMaskMix<PIX, nComponents, maxValue, masked>(pixels, x, y, _srcImg, _domask, _maskImg, (float)_mix, _maskInvert, dstPix, _maskFringe);
