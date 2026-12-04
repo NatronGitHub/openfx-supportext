@@ -35,6 +35,7 @@
 #include "ofxsMatrix2D.h"
 #include "ofxsFilter.h"
 #include "ofxsMaskMix.h"
+#include "ofxsRGBAProcessing.h"
 #include "ofxsMacros.h"
 
 // constants for the motion blur algorithm (may depend on _motionblur)
@@ -59,6 +60,8 @@ protected:
     bool _domask;
     double _mix;
     bool _maskInvert;
+    bool _maskFringe; // apply the effect only at the edge of the mask (ofxsMaskFringe)
+    OfxsProcessChannels _process; // the channels to transform; the others are the source's (masked plug-ins)
     FilterDownscaleEnum _downscale; // Downscale Filtering
     bool _prefilter; // prefilter when scaling down, instead of supersampling (_downscale is not Off)
     const FilterEnum _filter; // the filter of the render
@@ -80,6 +83,8 @@ public:
         , _domask(false)
         , _mix(1.0)
         , _maskInvert(false)
+        , _maskFringe(false)
+        , _process{true, true, true, true}
         , _downscale(eFilterDownscaleOff)
         , _prefilter(false)
         , _filter(filter)
@@ -95,15 +100,23 @@ public:
 
     /** @brief set the optional mask image */
     void setMaskImg(const OFX::Image *v,
-                    bool maskInvert)
+                    bool maskInvert,
+                    bool maskFringe = false)
     {
-        _maskImg = v; _maskInvert = maskInvert;
+        _maskImg = v; _maskInvert = maskInvert; _maskFringe = maskFringe;
     }
 
     // Are we masking. We can't derive this from the mask image being set as NULL is a valid value for an input image
     void doMasking(bool v)
     {
         _domask = v;
+    }
+
+    // the channels to transform (a masked plug-in's channel selector): the others are copied from the
+    // source pixel under the output pixel
+    void setProcessChannels(const OfxsProcessChannels& v)
+    {
+        _process = v;
     }
 
     // Downscale Filtering (default Off: supersampling): Exact prefilters every transform per pixel
@@ -676,8 +689,13 @@ private:
                     const float* pixels,
                     PIX* dstPix) const
     {
+        const bool all = !masked || ofxsProcessChannelsAll(_process, nComponents);
         for (int x = x1; x < x2; ++x, dstPix += nComponents, pixels += nComponents) {
-            ofxsMaskMix<PIX, nComponents, maxValue, masked>(pixels, x, y, _srcImg, _domask, _maskImg, (float)_mix, _maskInvert, dstPix);
+            ofxsMaskMix<PIX, nComponents, maxValue, masked>(pixels, x, y, _srcImg, _domask, _maskImg, (float)_mix, _maskInvert, dstPix, _maskFringe);
+            if (!all) {
+                const PIX* srcPix = _srcImg ? (const PIX*)_srcImg->getPixelAddress(x, y) : NULL;
+                ofxsCopyBackUnprocessedChannels<PIX, nComponents>(srcPix, dstPix, _process);
+            }
         }
     }
 

@@ -23,6 +23,7 @@
 
 #include "ofxsProcessing.H"
 #include "ofxsMaskMix.h"
+#include "ofxsRGBAProcessing.h"
 #include "ofxsImageBlender.H"
 #include "ofxsMacros.h"
 
@@ -35,6 +36,9 @@ protected:
     bool _doMasking;
     const OFX::Image *_maskImg;
     bool _maskInvert;
+    bool _maskFringe; // apply the effect only at the edge of the mask (ofxsMaskFringe)
+    OfxsProcessChannels _process; // the channels to blend
+    const OFX::Image *_unprocessedImg; // the image of the channels that are not blended
 
 public:
     /** @brief no arg ctor */
@@ -43,18 +47,31 @@ public:
         , _doMasking(false)
         , _maskImg(NULL)
         , _maskInvert(false)
+        , _maskFringe(false)
+        , _process{true, true, true, true}
+        , _unprocessedImg(NULL)
     {
     }
 
     void setMaskImg(const OFX::Image *v,
-                    bool maskInvert)
+                    bool maskInvert,
+                    bool maskFringe = false)
     {
-        _maskImg = v; _maskInvert = maskInvert;
+        _maskImg = v; _maskInvert = maskInvert; _maskFringe = maskFringe;
     }
 
     void doMasking(bool v)
     {
         _doMasking = v;
+    }
+
+    // the channels to blend (a channel selector): the others are copied from unprocessedImg (black and
+    // transparent if it is NULL)
+    void setProcessChannels(const OfxsProcessChannels& process,
+                            const OFX::Image *unprocessedImg)
+    {
+        _process = process;
+        _unprocessedImg = unprocessedImg;
     }
 };
 
@@ -91,6 +108,7 @@ public:
         float tmpPix[nComponents];
         float blend = _blend;
         float blendComp = 1.0f - blend;
+        const bool all = ofxsProcessChannelsAll(_process, nComponents);
 
         for (int y = procWindow.y1; y < procWindow.y2; y++) {
             if ( _effect.abort() ) {
@@ -108,7 +126,7 @@ public:
                         // all images are supposed to be black and transparent outside their bounds
                         tmpPix[c] = toPix ? (float)toPix[c] : 0.f;
                     }
-                    ofxsMaskMixPix<PIX, nComponents, maxValue, masked>(tmpPix, x, y, fromPix, _doMasking, _maskImg, blend, _maskInvert, dstPix);
+                    ofxsMaskMixPix<PIX, nComponents, maxValue, masked>(tmpPix, x, y, fromPix, _doMasking, _maskImg, blend, _maskInvert, dstPix, _maskFringe);
                 } else if (fromPix && toPix) {
                     assert(!masked);
                     for (int c = 0; c < nComponents; ++c) {
@@ -129,6 +147,9 @@ public:
                     for (int c = 0; c < nComponents; ++c) {
                         dstPix[c] = PIX(0);
                     }
+                }
+                if (!all) {
+                    ofxsCopyBackUnprocessedChannels<PIX, nComponents>(_unprocessedImg ? (const PIX *)_unprocessedImg->getPixelAddress(x, y) : NULL, dstPix, _process);
                 }
 
                 dstPix += nComponents;

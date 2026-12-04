@@ -264,6 +264,11 @@ protected:
     OFX::DoubleParam* _mix;
     OFX::BooleanParam* _maskApply;
     OFX::BooleanParam* _maskInvert;
+    OFX::BooleanParam* _maskFringe; // NULL if the plug-in has no Fringe param (Transform3x3DescribeInContextEnd)
+    OFX::OfxsProcessParams _process; // the channel selector of the masked plug-ins (NULLs if none)
+
+    // whether the channel selector leaves some channels of the output untransformed (they are the source's)
+    bool processesSomeChannelsOnly(double time) const;
 
 private:
     bool _exactRoDMargins; // see setExactRoDMargins()
@@ -283,7 +288,8 @@ OFX::PageParamDescriptor * Transform3x3DescribeInContextBegin(OFX::ImageEffectDe
 // parameter added in the middle doesn't affect saved projects. downscaleDefault is the choice's default
 // (with eTransform3x3FilteringSincPrefilter only), Off unless given, so that a plug-in that passes nothing
 // renders its projects as before: the new versions of a plug-in pass their default (Exact), the released
-// ones Off.
+// ones Off. maskFringe (masked only) opts in to the Fringe checkbox of the mask (ofxsMaskDescribeParams), which
+// Transform3x3Plugin then applies.
 enum Transform3x3FilteringEnum
 {
     eTransform3x3FilteringCubic = 0, // Impulse to Notch, supersampling when scaling down
@@ -292,7 +298,8 @@ enum Transform3x3FilteringEnum
 
 void Transform3x3DescribeInContextEnd(OFX::ImageEffectDescriptor &desc, OFX::ContextEnum context, OFX::PageParamDescriptor* page, bool masked, OFX::Transform3x3Plugin::Transform3x3ParamsTypeEnum paramsType,
                                       Transform3x3FilteringEnum filtering = eTransform3x3FilteringCubic,
-                                      FilterDownscaleEnum downscaleDefault = eFilterDownscaleOff);
+                                      FilterDownscaleEnum downscaleDefault = eFilterDownscaleOff,
+                                      bool maskFringe = false);
 
 // Transitional source compatibility, until openfx-misc bumps SupportExt (openfx-misc#493; remove it then):
 // openfx-misc master passes the Prefilter Downscaling checkbox's default as a bool. prefilterDefault true (the

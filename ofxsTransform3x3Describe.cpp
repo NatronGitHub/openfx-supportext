@@ -167,7 +167,8 @@ Transform3x3DescribeInContextEnd(ImageEffectDescriptor &desc,
                                  bool masked,
                                  Transform3x3Plugin::Transform3x3ParamsTypeEnum paramsType,
                                  Transform3x3FilteringEnum filtering,
-                                 FilterDownscaleEnum downscaleDefault)
+                                 FilterDownscaleEnum downscaleDefault,
+                                 bool maskFringe)
 {
     // invert
     {
@@ -259,7 +260,7 @@ Transform3x3DescribeInContextEnd(ImageEffectDescriptor &desc,
     if (masked) {
         // GENERIC (MASKED)
         //
-        ofxsMaskMixDescribeParams(desc, page);
+        ofxsMaskMixDescribeParams(desc, page, maskFringe);
     }
 } // Transform3x3DescribeInContextEnd
 } // namespace OFX

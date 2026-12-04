@@ -401,7 +401,7 @@ public:
                     std::fill(tmpPix, tmpPix + nComponents, 0.f); // no src pixel here, be black and transparent
                 }
                 // dstx,dsty are the mask image coordinates (no boundary conditions)
-                ofxsMaskMixPix<PIX, nComponents, maxValue, masked>(tmpPix, dstx, dsty, origPix, _doMasking, _maskImg, (float)_mix, _maskInvert, dstPix);
+                ofxsMaskMixPix<PIX, nComponents, maxValue, masked>(tmpPix, dstx, dsty, origPix, _doMasking, _maskImg, (float)_mix, _maskInvert, dstPix, _maskFringe);
                 // increment the dst pixel
                 dstPix += nComponents;
             }
@@ -493,7 +493,7 @@ public:
                         dstPix[c] = DSTPIX();
                     }
                 } else {
-                    ofxsUnPremult<SRCPIX, srcNComponents, srcMaxValue>(srcPix, unpPix, _premult, _premultChannel);
+                    ofxsUnPremult<SRCPIX, srcNComponents, srcMaxValue>(srcPix, unpPix, _premult, _premultChannel, _premultInvert);
                     for (int c = 0; c < dstNComponents; ++c) {
                         // the only component of an Alpha image is the alpha, in unpPix[3]
                         // (unpPix[0] is 0 for an Alpha source)
@@ -604,7 +604,7 @@ public:
                     // unpPix is in [0, 1]
                     // premultiply and denormalize in [0, maxValue]
                     // if premult is false, just denormalize
-                    ofxsPremult<DSTPIX, dstNComponents, dstMaxValue>(unpPix, pPix, _premult, _premultChannel);
+                    ofxsPremult<DSTPIX, dstNComponents, dstMaxValue>(unpPix, pPix, _premult, _premultChannel, _premultInvert);
                     for (int c = 0; c < dstNComponents; ++c) {
                         dstPix[c] = ofxsClampIfInt<DSTPIX, dstMaxValue>(pPix[c], 0, dstMaxValue);
                     }
@@ -712,7 +712,7 @@ public:
                         unpPix[3] = (srcNComponents == 4) ? (srcPix[3] * (1.f / srcMaxValue)) : 1.0f;
                     }
                     // dstx,dsty are the mask image coordinates (no boundary conditions)
-                    ofxsPremultMaskMixPix<DSTPIX, dstNComponents, dstMaxValue, true>(unpPix, _premult, _premultChannel, dstx, dsty, origPix, _doMasking, _maskImg, (float)_mix, _maskInvert, dstPix);
+                    ofxsPremultMaskMixPix<DSTPIX, dstNComponents, dstMaxValue, true>(unpPix, _premult, _premultChannel, _premultInvert, dstx, dsty, origPix, _doMasking, _maskImg, (float)_mix, _maskInvert, dstPix, _maskFringe);
                 }
                 // increment the dst pixel
                 dstPix += dstNComponents;

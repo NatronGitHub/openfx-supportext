@@ -31,8 +31,179 @@
 #include "ofxsImageEffect.h"
 #include "ofxsCoords.h"
 #include "ofxsMaskMix.h"
+#ifdef OFX_EXTENSIONS_NATRON
+#include "ofxNatron.h"
+#endif
+
+// The R, G, B and A checkboxes of the channel selector (ofxsProcessDescribeParams): Natron shows the
+// kNatronOfxParamProcess* params in its own channel selector.
+#ifdef OFX_EXTENSIONS_NATRON
+#define kOfxsParamProcessR kNatronOfxParamProcessR
+#define kOfxsParamProcessRLabel kNatronOfxParamProcessRLabel
+#define kOfxsParamProcessRHint kNatronOfxParamProcessRHint
+#define kOfxsParamProcessG kNatronOfxParamProcessG
+#define kOfxsParamProcessGLabel kNatronOfxParamProcessGLabel
+#define kOfxsParamProcessGHint kNatronOfxParamProcessGHint
+#define kOfxsParamProcessB kNatronOfxParamProcessB
+#define kOfxsParamProcessBLabel kNatronOfxParamProcessBLabel
+#define kOfxsParamProcessBHint kNatronOfxParamProcessBHint
+#define kOfxsParamProcessA kNatronOfxParamProcessA
+#define kOfxsParamProcessALabel kNatronOfxParamProcessALabel
+#define kOfxsParamProcessAHint kNatronOfxParamProcessAHint
+#else
+#define kOfxsParamProcessR      "processR"
+#define kOfxsParamProcessRLabel "R"
+#define kOfxsParamProcessRHint  "Process red channel."
+#define kOfxsParamProcessG      "processG"
+#define kOfxsParamProcessGLabel "G"
+#define kOfxsParamProcessGHint  "Process green channel."
+#define kOfxsParamProcessB      "processB"
+#define kOfxsParamProcessBLabel "B"
+#define kOfxsParamProcessBHint  "Process blue channel."
+#define kOfxsParamProcessA      "processA"
+#define kOfxsParamProcessALabel "A"
+#define kOfxsParamProcessAHint  "Process alpha channel."
+#endif
 
 namespace OFX {
+/** @brief Define the checkboxes of a channel selector, on one line: R, G, B, and A unless alpha is false (for
+   an effect that never changes alpha). They are all checked by default, so that a plug-in that adds them to
+   an existing version keeps its output. Their names are Natron's (kNatronOfxParamProcess*), which it shows
+   in its channel selector; a plug-in that defines its own kParamProcess* macros keeps them. */
+inline void
+ofxsProcessDescribeParams(ImageEffectDescriptor &desc,
+                          PageParamDescriptor *page,
+                          bool alpha = true)
+{
+    const struct {
+        const char* name;
+        const char* label;
+        const char* hint;
+    } params[4] = {
+        { kOfxsParamProcessR, kOfxsParamProcessRLabel, kOfxsParamProcessRHint },
+        { kOfxsParamProcessG, kOfxsParamProcessGLabel, kOfxsParamProcessGHint },
+        { kOfxsParamProcessB, kOfxsParamProcessBLabel, kOfxsParamProcessBHint },
+        { kOfxsParamProcessA, kOfxsParamProcessALabel, kOfxsParamProcessAHint },
+    };
+    const int n = alpha ? 4 : 3;
+    for (int i = 0; i < n; ++i) {
+        BooleanParamDescriptor* param = desc.defineBooleanParam(params[i].name);
+        param->setLabel(params[i].label);
+        param->setHint(params[i].hint);
+        param->setDefault(true);
+#ifdef OFX_EXTENSIONS_NUKE
+        if (i < n - 1) {
+            param->setLayoutHint(eLayoutHintNoNewLine, 1);
+        }
+#endif
+        if (page) {
+            page->addChild(*param);
+        }
+    }
+}
+
+/** @brief The channels to process of a channel selector (ofxsProcessDescribeParams). */
+struct OfxsProcessChannels
+{
+    bool r, g, b, a;
+};
+
+/** @brief The params of a channel selector (ofxsProcessDescribeParams), NULL where the plug-in has none. */
+struct OfxsProcessParams
+{
+    BooleanParam* r;
+    BooleanParam* g;
+    BooleanParam* b;
+    BooleanParam* a;
+
+    /** @brief The channels to process at time: a channel without a param is processed. */
+    OfxsProcessChannels atTime(double time) const
+    {
+        OfxsProcessChannels c = {
+            !r || r->getValueAtTime(time),
+            !g || g->getValueAtTime(time),
+            !b || b->getValueAtTime(time),
+            !a || a->getValueAtTime(time),
+        };
+
+        return c;
+    }
+};
+
+/** @brief Fetch the params of a channel selector (ofxsProcessDescribeParams), if the plug-in defines them. */
+inline OfxsProcessParams
+ofxsProcessFetchParams(ImageEffect &effect)
+{
+    const char* names[4] = { kOfxsParamProcessR, kOfxsParamProcessG, kOfxsParamProcessB, kOfxsParamProcessA };
+    BooleanParam* params[4];
+    for (int i = 0; i < 4; ++i) {
+        params[i] = effect.paramExists(names[i]) ? effect.fetchBooleanParam(names[i]) : NULL;
+    }
+    OfxsProcessParams p = { params[0], params[1], params[2], params[3] };
+
+    return p;
+}
+
+/** @brief Whether the channel selector leaves every channel of an image with nComponents components
+   unprocessed (then the effect is an identity). An XY image (2 components) is processed whole, as by the
+   compile-time ofxsCopyBackUnprocessedChannels. */
+inline bool
+ofxsProcessChannelsNone(const OfxsProcessChannels& c,
+                        int nComponents)
+{
+    switch (nComponents) {
+    case 1:
+        return !c.a;
+    case 2:
+        return false;
+    case 3:
+        return !c.r && !c.g && !c.b;
+    default:
+        return !c.r && !c.g && !c.b && !c.a;
+    }
+}
+
+/** @brief Whether the channel selector processes every channel of an image with nComponents components (an XY
+   image is processed whole). */
+inline bool
+ofxsProcessChannelsAll(const OfxsProcessChannels& c,
+                       int nComponents)
+{
+    switch (nComponents) {
+    case 1:
+        return c.a;
+    case 2:
+        return true;
+    case 3:
+        return c.r && c.g && c.b;
+    default:
+        return c.r && c.g && c.b && c.a;
+    }
+}
+
+/** @brief Copy back the source values of the channels that the selector does not process (0 if there is
+   no source pixel), as the compile-time ofxsCopyBackUnprocessedChannels does: an image with 1 component is A,
+   3 RGB and 4 RGBA, and an XY image (2 components) is left as it is. */
+template <class PIX, int nComponents>
+inline void
+ofxsCopyBackUnprocessedChannels(const PIX *srcPix,
+                                PIX *dstPix,
+                                const OfxsProcessChannels& c)
+{
+    if (nComponents == 1) {
+        if (!c.a) {
+            dstPix[0] = srcPix ? srcPix[0] : PIX();
+        }
+    } else if (nComponents >= 3) {
+        const bool process[4] = { c.r, c.g, c.b, c.a };
+        for (int i = 0; i < nComponents; ++i) {
+            if (!process[i]) {
+                dstPix[i] = srcPix ? srcPix[i] : PIX();
+            }
+        }
+    }
+}
+
 // Implementation of ofxsProcessRGBA() and ofxsProcessRGB(): each function turns one
 // runtime bool into a template argument, then calls the function for the next channel.
 namespace RGBAProcessingDetail {

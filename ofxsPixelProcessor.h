@@ -350,9 +350,11 @@ protected:
     const OFX::Image *_maskImg;
     bool _premult;
     int _premultChannel;
+    bool _premultInvert; // (un)premult by 1 - alpha (ofxsPremult)
     bool _doMasking;
     double _mix;
     bool _maskInvert;
+    bool _maskFringe; // apply the effect only at the edge of the mask (ofxsMaskFringe)
 
 public:
     /** @brief no arg ctor */
@@ -370,9 +372,11 @@ public:
         , _maskImg(NULL)
         , _premult(false)
         , _premultChannel(3)
+        , _premultInvert(false)
         , _doMasking(false)
         , _mix(1.)
         , _maskInvert(false)
+        , _maskFringe(false)
     {
     }
 
@@ -428,10 +432,12 @@ public:
     }
 
     void setMaskImg(const OFX::Image *v,
-                    bool maskInvert)
+                    bool maskInvert,
+                    bool maskFringe = false)
     {
         _maskImg = v;
         _maskInvert = maskInvert;
+        _maskFringe = maskFringe;
     }
 
     void doMasking(bool v)
@@ -441,11 +447,13 @@ public:
 
     void setPremultMaskMix(bool premult,
                            int premultChannel,
-                           double mix)
+                           double mix,
+                           bool premultInvert = false)
     {
         _premult = premult;
         _premultChannel = premultChannel;
         _mix = mix;
+        _premultInvert = premultInvert;
     }
 
 protected:

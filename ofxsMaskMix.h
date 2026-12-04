@@ -38,6 +38,12 @@
     "Divide the image by the alpha channel before processing, and re-multiply it afterwards. " \
     "Use if the input images are premultiplied."
 
+// The sentence of the plug-in descriptions about the (Un)premult default (ofxsPremultUpdateFromSourceClip).
+#define kParamPremultAutoDescription \
+    "\n\n(Un)premult is checked when a premultiplied input is connected, so that the colors are processed " \
+    "unpremultiplied (and unchecked for an opaque or unpremultiplied one), as long as it was not changed by hand; " \
+    "uncheck it to process the premultiplied values."
+
 #define kParamPremultChannel "premultChannel"
 #define kParamPremultChannelLabel "By"
 #define kParamPremultChannelHint \
@@ -46,6 +52,12 @@
 #define kParamPremultChannelG "G", "G channel from input", "g"
 #define kParamPremultChannelB "B", "B channel from input", "b"
 #define kParamPremultChannelA "A", "A channel from input", "a"
+
+#define kParamPremultInvert "premultInvert"
+#define kParamPremultInvertLabel "Invert"
+#define kParamPremultInvertHint \
+    "When checked, (un)premult divides by 1 - alpha before processing, and re-multiplies by it afterwards, " \
+    "instead of alpha."
 
 #define kParamMix "mix"
 #define kParamMixLabel "Mix"
@@ -56,12 +68,20 @@
 #define kParamMaskInvert "maskInvert"
 #define kParamMaskInvertLabel "Invert Mask"
 #define kParamMaskInvertHint "When checked, the effect is fully applied where the mask is 0."
+#define kParamMaskFringe "maskFringe"
+#define kParamMaskFringeLabel "Fringe"
+#define kParamMaskFringeHint "When checked, the effect is only applied at the edge of the mask, by 4m(1-m) for a mask value m: " \
+    "fully where the mask is 0.5, and not where it is 0 or 1. With Invert Mask, by 1-4m(1-m) below 1, and 0 from 1 on: " \
+    "fully where the mask is 0, not where it is 0.5, nearly fully just below 1, and not inside the mask, where it is 1."
 
 namespace OFX {
+// The (Un)premult checkbox, and its Invert if premultInvert (opt-in: a plug-in that passes true reads
+// kParamPremultInvert and gives it to ofxsUnPremult and ofxsPremult).
 inline
 void
 ofxsPremultDescribeParams(OFX::ImageEffectDescriptor &desc,
-                          OFX::PageParamDescriptor *page)
+                          OFX::PageParamDescriptor *page,
+                          bool premultInvert = false)
 {
     {
         OFX::BooleanParamDescriptor* param = desc.defineBooleanParam(kParamPremult);
@@ -85,6 +105,15 @@ ofxsPremultDescribeParams(OFX::ImageEffectDescriptor &desc,
         param->appendOption(kParamPremultChannelA);
         param->setDefault(3); // alpha
         param->setIsSecret(true); // not yet implemented
+        if (page) {
+            page->addChild(*param);
+        }
+    }
+    if (premultInvert) {
+        OFX::BooleanParamDescriptor* param = desc.defineBooleanParam(kParamPremultInvert);
+        param->setLabel(kParamPremultInvertLabel);
+        param->setHint(kParamPremultInvertHint);
+        param->setDefault(false);
         if (page) {
             page->addChild(*param);
         }
@@ -136,10 +165,13 @@ ofxsMaskGetRoDPixel(OFX::Clip* maskClip,
     return true;
 }
 
+// The Mask checkbox (on hosts where the mask clip always looks connected), Invert Mask, and Fringe if maskFringe
+// (opt-in: a plug-in that passes true reads kParamMaskFringe and gives it to ofxsMaskMixPix).
 inline
 void
 ofxsMaskDescribeParams(OFX::ImageEffectDescriptor &desc,
-                       OFX::PageParamDescriptor *page)
+                       OFX::PageParamDescriptor *page,
+                       bool maskFringe = false)
 {
     // If the host always sees mask clips are connected, this is a problem because
     // mask will appear as black and transparent, although it is not connected
@@ -159,6 +191,35 @@ ofxsMaskDescribeParams(OFX::ImageEffectDescriptor &desc,
             page->addChild(*param);
         }
     }
+    if (maskFringe) {
+        OFX::BooleanParamDescriptor* param = desc.defineBooleanParam(kParamMaskFringe);
+        param->setLabel(kParamMaskFringeLabel);
+        param->setHint(kParamMaskFringeHint);
+        param->setDefault(false);
+        if (page) {
+            page->addChild(*param);
+        }
+    }
+}
+
+/// Fringe (kParamMaskFringe): the weight of the effect at a pixel whose mask value is m (before Invert Mask), to
+/// apply the effect only at the edge of the mask, where 0 < m < 1. Without Invert Mask, it is 4 m (1 - m) for m
+/// clamped to [0, 1]: 1 at 0.5, 0 at 0 and 1. With Invert Mask, it is 1 - 4 m (1 - m) for m < 1, and 0 where
+/// m >= 1: the effect applies fully outside the mask and at its outer edge, gradually less up to 0.5, more
+/// again up to the inside, and not inside the mask. Both match openfx-misc's reference cases (tests/nuke) on its
+/// branch color/fringe-invert-channels (openfx-misc#271).
+inline
+float
+ofxsMaskFringe(float m,
+               bool maskInvert)
+{
+    const float c = (std::max)( 0.f, (std::min)(m, 1.f) ); // also NaN gives 0
+    const float f = 4.f * c * (1.f - c);
+    if (!maskInvert) {
+        return f;
+    }
+
+    return (m >= 1.f) ? 0.f : 1.f - f;
 }
 
 inline
@@ -185,11 +246,12 @@ ofxsMixDescribeParams(OFX::ImageEffectDescriptor &desc,
 inline
 void
 ofxsMaskMixDescribeParams(OFX::ImageEffectDescriptor &desc,
-                          OFX::PageParamDescriptor *page)
+                          OFX::PageParamDescriptor *page,
+                          bool maskFringe = false) //!< opt-in Fringe (ofxsMaskDescribeParams)
 {
     // GENERIC (MASKED)
     //
-    ofxsMaskDescribeParams(desc, page);
+    ofxsMaskDescribeParams(desc, page, maskFringe);
     ofxsMixDescribeParams(desc, page);
 }
 
@@ -267,14 +329,18 @@ ofxsToRGBA(const PIX *srcPix,
 
 // normalize in [0,1] and unpremultiply srcPix
 // if premult is false, just normalize
-// unpremult by alpha <= 0 gives identity
+// unpremult by alpha <= 0 gives identity, by alpha = +inf as by FLT_MAX
 // premult(unpremult(p)) or unpremult(premult(p)) is thus not identity for alpha <= 0
+// premultInvert (the (un)premult Invert, kParamPremultInvert): divide by d = 1 - alpha instead, only where
+// FLT_EPSILON < d < 1, as openfx-misc's reference cases (openfx-misc#271): d >= 1 (alpha <= 0) and d <= 0 (alpha >= 1)
+// give identity
 template <class PIX, int nComponents, int maxValue>
 void
 ofxsUnPremult(const PIX *srcPix,
               float unpPix[4],
               bool premult,
-              int /*premultChannel*/)
+              int /*premultChannel*/,
+              bool premultInvert = false)
 {
     if (!srcPix) {
         // no src pixel here, be black and transparent
@@ -303,6 +369,20 @@ ofxsUnPremult(const PIX *srcPix,
         return;
     }
 
+    if ( premult && premultInvert && (nComponents == 4) ) {
+        // the colour divided by 1 - alpha
+        const float a = srcPix[3] / (float)maxValue;
+        const float d = 1.f - a;
+        for (int c = 0; c < 3; ++c) {
+            const float v = srcPix[c] / (float)maxValue;
+            // as below: a quotient beyond the float range gives +-FLT_MAX
+            unpPix[c] = ( (FLT_EPSILON < d) && (d < 1.f) ) ? clampBeyondFloatRange<float>(v / (double)d) : v;
+        }
+        unpPix[3] = a;
+
+        return;
+    }
+
     // unpremult by alpha <= 0 gives identity
     if ( !premult || (nComponents == 3) || (srcPix[3] <= 0) ) {
         unpPix[0] = srcPix[0] / (float)maxValue;
@@ -320,10 +400,12 @@ ofxsUnPremult(const PIX *srcPix,
         // float range gives +-FLT_MAX instead of +-inf (a huge colour with a tiny alpha, which then
         // gave inf * 0 or inf - inf = NaN downstream; an infinite colour also gives +-FLT_MAX). The
         // double quotient of two floats rounded to float is the float quotient, so every finite
-        // result is unchanged; a NaN colour falls through.
-        unpPix[0] = clampBeyondFloatRange<float>(srcPix[0] / (double)alpha);
-        unpPix[1] = clampBeyondFloatRange<float>(srcPix[1] / (double)alpha);
-        unpPix[2] = clampBeyondFloatRange<float>(srcPix[2] / (double)alpha);
+        // result is unchanged; a NaN colour falls through. An infinite alpha divides as FLT_MAX, as ofxsPremult
+        // multiplies by it (c / inf gave 0, which ofxsPremult then multiplied by inf: 0 * inf = NaN).
+        const double a = (std::min)( (double)alpha, (double)FLT_MAX );
+        unpPix[0] = clampBeyondFloatRange<float>(srcPix[0] / a);
+        unpPix[1] = clampBeyondFloatRange<float>(srcPix[1] / a);
+        unpPix[2] = clampBeyondFloatRange<float>(srcPix[2] / a);
     } else {
         unpPix[0] = srcPix[0] / (float)maxValue;
         unpPix[1] = srcPix[1] / (float)maxValue;
@@ -335,14 +417,18 @@ ofxsUnPremult(const PIX *srcPix,
 // unpPix is in [0, 1]
 // premultiply and denormalize in [0, maxValue]
 // if premult is false, just denormalize
-// premult by alpha <= 0 gives 0
+// premult by alpha <= 0 gives 0, by alpha = +inf as by FLT_MAX
 // premult(unpremult(p)) or unpremult(premult(p)) is thus not identity for alpha <= 0
+// premultInvert (the (un)premult Invert, kParamPremultInvert): multiply by d = 1 - alpha instead, as openfx-misc's
+// reference cases (openfx-misc#271): d <= 0 (alpha >= 1) or a NaN alpha gives 0, d >= 1 (alpha <= 0) leaves the
+// colour unchanged (as ofxsUnPremult, which then does not divide), and alpha is unchanged
 template <class PIX, int nComponents, int maxValue>
 void
 ofxsPremult(const float unpPix[4],
             float *tmpPix,
             bool premult,
-            int /*premultChannel*/)
+            int /*premultChannel*/,
+            bool premultInvert = false)
 {
     if (nComponents == 1) {
         tmpPix[0] = unpPix[3] * maxValue;
@@ -365,8 +451,20 @@ ofxsPremult(const float unpPix[4],
         return;
     }
 
-    // premult by alpha <= 0 gives 0
-    float alpha = (std::max)(0.f, unpPix[3]);
+    if (premultInvert && nComponents == 4) {
+        const float d = 1.f - unpPix[3];
+        for (int c = 0; c < 3; ++c) {
+            // a signed zero for d <= 0 and for a NaN alpha (not d > 0), as below
+            tmpPix[c] = (d > 0.f) ? ( (d >= 1.f) ? unpPix[c] * maxValue : unpPix[c] * d * maxValue ) : std::copysign(0.f, unpPix[c]);
+        }
+        tmpPix[3] = unpPix[3] * maxValue;
+
+        return;
+    }
+
+    // premult by alpha <= 0 gives 0, and by an infinite alpha as by the largest finite one, FLT_MAX, as ofxsUnPremult
+    // divides (0 * inf gave NaN)
+    float alpha = (std::min)( (std::max)(0.f, unpPix[3]), FLT_MAX );
 
     if (alpha == 0.f) {
         // a signed zero, as c * 0 gives for a finite c: an infinite colour (HDR values that
@@ -410,12 +508,13 @@ void
 ofxsPremultPix(const float unpPix[4], //!< interpolated unpremultiplied pixel
                bool premult,
                int premultChannel,
-               PIX *dstPix) //!< destination pixel
+               PIX *dstPix, //!< destination pixel
+               bool premultInvert = false) //!< (un)premult by 1 - alpha (ofxsPremult)
 {
     float tmpPix[nComponents];
 
     // unpPix is in [0..1]
-    ofxsPremult<PIX, nComponents, maxValue>(unpPix, tmpPix, premult, premultChannel);
+    ofxsPremult<PIX, nComponents, maxValue>(unpPix, tmpPix, premult, premultChannel, premultInvert);
     // tmpPix is in [0..maxValue]
     ofxsPix<PIX, nComponents, maxValue>(tmpPix, dstPix);
 }
@@ -497,7 +596,8 @@ ofxsMaskMixPix(const float *tmpPix, //!< interpolated pixel
                const OFX::Image *maskImg, //!< the mask image (ignored if masked=false or domask=false), which must be Alpha
                float mix, //!< mix factor between the output and bkImg
                bool maskInvert, //!< invert mask behavior
-               PIX *dstPix) //!< destination pixel
+               PIX *dstPix, //!< destination pixel
+               bool maskFringe = false) //!< apply the effect only at the edge of the mask (ofxsMaskFringe)
 {
     // For a multi-planar effect, the mask image may have any components
     assert(!domask || !maskImg || maskImg->getPixelComponentCount() > 0);
@@ -513,12 +613,14 @@ ofxsMaskMixPix(const float *tmpPix, //!< interpolated pixel
             maskPix = maskImg ? (const PIX *)maskImg->getPixelAddress(x, y) : 0;
             // figure the scale factor from that pixel
             if (maskPix == 0) {
-                maskScale = maskInvert ? 1.f : 0.f;
+                maskScale = maskFringe ? ofxsMaskFringe(0.f, maskInvert) : (maskInvert ? 1.f : 0.f);
             } else {
                 // a NaN or infinite mask sample gave inf * 0 or inf - inf = NaN: make it finite
                 // (NaN gives 0, +-inf gives +-FLT_MAX); every finite mask, also outside [0, 1], is unchanged
                 maskScale = clampToFloatRange(*maskPix / float(maxValue));
-                if (maskInvert) {
+                if (maskFringe) {
+                    maskScale = ofxsMaskFringe(maskScale, maskInvert);
+                } else if (maskInvert) {
                     maskScale = 1.f - maskScale;
                 }
             }
@@ -555,6 +657,34 @@ ofxsMaskMixPix(const float *tmpPix, //!< interpolated pixel
 } // ofxsMaskMixPix
 
 // unpPix is normalized between [0,1]
+// premultInvert comes right after premultChannel and maskFringe after dstPix, without defaults, so that the two
+// flags can't be swapped by mistake (I.24); the overload below, without either, is the former one
+template <class PIX, int nComponents, int maxValue, bool masked>
+void
+ofxsPremultMaskMixPix(const float unpPix[4], //!< interpolated unpremultiplied pixel
+                      bool premult,
+                      int premultChannel,
+                      bool premultInvert, //!< (un)premult by 1 - alpha (ofxsPremult)
+                      int x, //!< coordinates for the pixel to be computed (PIXEL coordinates)
+                      int y,
+                      const PIX *srcPix, //!< the background image (the output is srcImg where maskImg=0, else it is tmpPix)
+                      bool domask, //!< apply the mask?
+                      const OFX::Image *maskImg, //!< the mask image (ignored if masked=false or domask=false)
+                      float mix, //!< mix factor between the output and bkImg
+                      bool maskInvert, //!< invert mask behavior
+                      PIX *dstPix, //!< destination pixel
+                      bool maskFringe) //!< apply the effect only at the edge of the mask (ofxsMaskFringe)
+{
+    assert(!domask || !maskImg || maskImg->getPixelComponents() == ePixelComponentAlpha);
+    float tmpPix[nComponents];
+
+    // unpPix is in [0..1]
+    ofxsPremult<PIX, nComponents, maxValue>(unpPix, tmpPix, premult, premultChannel, premultInvert);
+    // tmpPix is in [0..maxValue]
+    ofxsMaskMixPix<PIX, nComponents, maxValue, masked>(tmpPix, x, y, srcPix, domask, maskImg, mix, maskInvert, dstPix, maskFringe);
+}
+
+// unpPix is normalized between [0,1]: (un)premult by alpha, without Fringe
 template <class PIX, int nComponents, int maxValue, bool masked>
 void
 ofxsPremultMaskMixPix(const float unpPix[4], //!< interpolated unpremultiplied pixel
@@ -569,13 +699,8 @@ ofxsPremultMaskMixPix(const float unpPix[4], //!< interpolated unpremultiplied p
                       bool maskInvert, //!< invert mask behavior
                       PIX *dstPix) //!< destination pixel
 {
-    assert(!domask || !maskImg || maskImg->getPixelComponents() == ePixelComponentAlpha);
-    float tmpPix[nComponents];
-
-    // unpPix is in [0..1]
-    ofxsPremult<PIX, nComponents, maxValue>(unpPix, tmpPix, premult, premultChannel);
-    // tmpPix is in [0..maxValue]
-    ofxsMaskMixPix<PIX, nComponents, maxValue, masked>(tmpPix, x, y, srcPix, domask, maskImg, mix, maskInvert, dstPix);
+    ofxsPremultMaskMixPix<PIX, nComponents, maxValue, masked>(unpPix, premult, premultChannel, false, x, y, srcPix, domask, maskImg, mix,
+                                                              maskInvert, dstPix, false);
 }
 
 // unpPix is normalized between [0,1]
@@ -586,12 +711,13 @@ ofxsPremultMixPix(const float unpPix[4], //!< interpolated unpremultiplied pixel
                   int premultChannel,
                   const PIX *srcPix, //!< the background image (the output is srcImg where maskImg=0, else it is tmpPix)
                   float mix, //!< mix factor between the output and bkImg
-                  PIX *dstPix) //!< destination pixel
+                  PIX *dstPix, //!< destination pixel
+                  bool premultInvert = false) //!< (un)premult by 1 - alpha (ofxsPremult)
 {
     float tmpPix[nComponents];
 
     // unpPix is in [0..1]
-    ofxsPremult<PIX, nComponents, maxValue>(unpPix, tmpPix, premult, premultChannel);
+    ofxsPremult<PIX, nComponents, maxValue>(unpPix, tmpPix, premult, premultChannel, premultInvert);
     // tmpPix is in [0..maxValue]
     ofxsMixPix<PIX, nComponents, maxValue>(tmpPix, srcPix, mix, dstPix);
 }
@@ -607,7 +733,8 @@ ofxsMaskMix(const float *tmpPix, //!< interpolated pixel
             const OFX::Image *maskImg, //!< the mask image (ignored if masked=false or domask=false)
             float mix, //!< mix factor between the output and bkImg
             bool maskInvert, //!< invert mask behavior
-            PIX *dstPix) //!< destination pixel
+            PIX *dstPix, //!< destination pixel
+            bool maskFringe = false) //!< apply the effect only at the edge of the mask (ofxsMaskFringe)
 {
     assert(!domask || !maskImg || maskImg->getPixelComponents() == ePixelComponentAlpha);
     const PIX *srcPix = NULL;
@@ -619,7 +746,7 @@ ofxsMaskMix(const float *tmpPix, //!< interpolated pixel
         }
     }
 
-    return ofxsMaskMixPix<PIX, nComponents, maxValue, masked>(tmpPix, x, y, srcPix, domask, maskImg, mix, maskInvert, dstPix);
+    return ofxsMaskMixPix<PIX, nComponents, maxValue, masked>(tmpPix, x, y, srcPix, domask, maskImg, mix, maskInvert, dstPix, maskFringe);
 }
 } // OFX
 

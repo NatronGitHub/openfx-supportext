@@ -131,6 +131,8 @@ Transform3x3Plugin::Transform3x3Plugin(OfxImageEffectHandle handle,
     , _mix(NULL)
     , _maskApply(NULL)
     , _maskInvert(NULL)
+    , _maskFringe(NULL)
+    , _process()
     , _exactRoDMargins(false)
 {
     _dstClip = fetchClip(kOfxImageEffectOutputClipName);
@@ -172,6 +174,8 @@ Transform3x3Plugin::Transform3x3Plugin(OfxImageEffectHandle handle,
             _maskApply = ( ofxsMaskIsAlwaysConnected( OFX::getImageEffectHostDescription() ) && paramExists(kParamMaskApply) ) ? fetchBooleanParam(kParamMaskApply) : 0;
             _maskInvert = fetchBooleanParam(kParamMaskInvert);
             assert(_mix && _maskInvert);
+            _maskFringe = paramExists(kParamMaskFringe) ? fetchBooleanParam(kParamMaskFringe) : NULL; // opt-in (maskFringe of Transform3x3DescribeInContextEnd)
+            _process = ofxsProcessFetchParams(*this);
         }
 
         if (paramsType == eTransform3x3ParamsTypeMotionBlur) {
@@ -431,7 +435,10 @@ Transform3x3Plugin::setupAndProcess(Transform3x3ProcessorBase &processor,
         processor.doMasking(true);
 
         // Set it in the processor
-        processor.setMaskImg(mask.get(), maskInvert);
+        processor.setMaskImg( mask.get(), maskInvert, _maskFringe && _maskFringe->getValueAtTime(time) );
+    }
+    if (_masked) {
+        processor.setProcessChannels( _process.atTime(time) );
     }
 
     // set the images
@@ -822,8 +829,8 @@ Transform3x3Plugin::getRegionOfDefinition(const RegionOfDefinitionArguments &arg
         ofxsFilterExpandRoD(this, _dstClip->getPixelAspectRatio(), args.renderScale, blackOutside, &rod);
     }
 
-    if ( _masked && ( doMasking || (mix != 1.) ) ) {
-        // for masking or mixing, the output also contains the source image:
+    if ( _masked && ( doMasking || (mix != 1.) || processesSomeChannelsOnly(time) ) ) {
+        // for masking or mixing, or the channels that are not transformed, the output also contains the source image:
         // compute the union of both RODs
         Coords::rectBoundingBox(rod, srcRoD, &rod);
     }
@@ -1006,7 +1013,8 @@ Transform3x3Plugin::getRegionsOfInterest(const RegionsOfInterestArguments &args,
         ofxsFilterExpandRect(e.x, e.y, &srcRoI);
     }
 
-    ofxsFilterExpandRoI(roi, _srcClip->getPixelAspectRatio(), args.renderScale, filter, doMasking, mix, &srcRoI);
+    const bool someChannelsOnly = _masked && processesSomeChannelsOnly(time);
+    ofxsFilterExpandRoI(roi, _srcClip->getPixelAspectRatio(), args.renderScale, filter, doMasking || someChannelsOnly, mix, &srcRoI);
 
     if ( Coords::rectIsInfinite(srcRoI) ) {
         // RoI cannot be infinite.
@@ -1055,8 +1063,8 @@ Transform3x3Plugin::getRegionsOfInterest(const RegionsOfInterestArguments &args,
         }
     }
 
-    if ( _masked && ( doMasking || (mix != 1.) ) ) {
-        // masking or mixing also reads the source under the output: compute the bounding box with the default ROI
+    if ( _masked && ( doMasking || (mix != 1.) || someChannelsOnly ) ) {
+        // masking or mixing, and the channels that are not transformed, also read the source under the output: compute the bounding box with the default ROI
         Coords::rectBoundingBox(srcRoI, args.regionOfInterest, &srcRoI);
     }
 
@@ -1259,10 +1267,23 @@ Transform3x3Plugin::isIdentity(const IsIdentityArguments &args,
 
             return true;
         }
+
+        // or if the channel selector transforms no channel of the output
+        if ( ofxsProcessChannelsNone( _process.atTime(time), _dstClip->getPixelComponentCount() ) ) {
+            identityClip = _srcClip;
+
+            return true;
+        }
     }
 
     return false;
 } // Transform3x3Plugin::isIdentity
+
+bool
+Transform3x3Plugin::processesSomeChannelsOnly(double time) const
+{
+    return !ofxsProcessChannelsAll( _process.atTime(time), _dstClip->getPixelComponentCount() );
+}
 
 #ifdef OFX_EXTENSIONS_NUKE
 // overridden getTransform
