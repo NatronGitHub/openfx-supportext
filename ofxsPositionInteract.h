@@ -28,6 +28,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cassert>
+#include <limits>
 #include <string>
 #include <vector>
 
@@ -128,6 +129,8 @@ inline constexpr double kPointsInteractMaxRadius = 100000.;
 /// - with outlineDotted (G'MIC-Qt's keypoints whose centre is outside the image), instead of the
 ///   halo: a disk darker by 1/1.5 (QColor::darker(150)), and a black dotted 2-pixel edge at the
 ///   point's opacity;
+/// - at drawAt if it is finite (G'MIC-Qt draws and picks a keypoint outside the image at the
+///   nearest point of the image), else at the param's value; a drag starts from there;
 /// - its label the radius above its centre;
 /// - picked if its distance to the pen, in screen pixels and rounded, is at most radius + 2.
 /// The radius is in screen pixels (kOfxInteractPropPixelScale: "The size of a real screen pixel
@@ -139,8 +142,11 @@ struct PointsInteractStyle
     bool keepOpacityWhileDragged = false; ///< the dragged point keeps its opacity, else it is opaque
     double radius = 0.; ///< in screen pixels, at most kPointsInteractMaxRadius; none if not finite or <= 0
     bool outlineDotted = false; ///< a darker disk with a dotted edge, without the halo
+    OfxPointD drawAt = { std::numeric_limits<double>::quiet_NaN(), std::numeric_limits<double>::quiet_NaN() }; ///< canonical; the param's value if not finite
 
     bool hasRadius() const { return std::isfinite(radius) && radius > 0.; }
+
+    bool hasDrawAt() const { return std::isfinite(drawAt.x) && std::isfinite(drawAt.y); }
 };
 
 // PointsInteract::draw() depends on OFXS_OVERLAYDRAW_DS (through OverlayDraw): the interacts
@@ -433,7 +439,7 @@ private:
     int _dragged; // the point being dragged, -1 if none
     // where it is drawn: the param's value at penDown, then dragPositionAt() of the last motion
     OfxPointD _dragPosition;
-    OfxPointD _dragStart; // the param's value at penDown
+    OfxPointD _dragStart; // the param's value at penDown (a styled point's drawAt, if it has one)
     OfxPointD _dragPen0; // the pen position at penDown
     bool _dragMoved; // the pen left _dragPen0 during this drag
     bool _dragUpdates; // it is set at each pen motion
@@ -499,6 +505,9 @@ PointsInteract::drawPoints(const OFX::DrawArgs &args)
         positions[k] = position(shown[k], args.time);
         getPointTrajectory(_points[shown[k]].param, &trajectories[k]);
         styles[k] = pointStyle(shown[k], args.time, args.pixelScale);
+        if ( styles[k].styled && styles[k].hasDrawAt() && (shown[k] != _dragged) ) {
+            positions[k] = styles[k].drawAt;
+        }
     }
     GLdouble projection[16];
     d.glGetDoublev( GL_PROJECTION_MATRIX, projection);
@@ -647,9 +656,12 @@ PointsInteract::pick(const OFX::PenArgs &args) const
         if ( !isShown(i, args.time) ) {
             continue;
         }
-        const OfxPointD pos = position(i, args.time);
+        OfxPointD pos = position(i, args.time);
         const PointsInteractStyle s = pointStyle(i, args.time, pscale);
         if (s.styled) {
+            if ( s.hasDrawAt() && (i != _dragged) ) {
+                pos = s.drawAt;
+            }
             // within radius + 2 screen pixels, the distance rounded (G'MIC-Qt's keypointUnderMouse)
             const double distance = std::hypot( (penPos.x - pos.x) / pscale.x, (penPos.y - pos.y) / pscale.y );
             if (std::round(distance) <= styledRadius(s, _points[i].config) + 2.) {
@@ -728,9 +740,12 @@ PointsInteract::penDown(const OFX::PenArgs &args)
     }
     OfxPointD value;
     h.param->getValueAtTime(args.time, value.x, value.y);
+    // a styled point drawn at drawAt is dragged from there
+    const PointsInteractStyle s = pointStyle(_hovered, args.time, args.pixelScale);
+    const OfxPointD start = (s.styled && s.hasDrawAt()) ? s.drawAt : value;
     _dragged = _hovered;
-    _dragPosition = value;
-    _dragStart = value;
+    _dragPosition = start;
+    _dragStart = start;
     _dragPen0 = args.penPosition;
     _dragMoved = false;
     _dragUpdates = updates;

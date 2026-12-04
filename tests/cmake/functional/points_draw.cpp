@@ -11,6 +11,7 @@
 // draws nothing and is picked, the radius in screen pixels (an anisotropic pixel scale too), the
 // label above it, the pick within radius + 2 pixels (rounded), loseFocus during a drag.
 // outlineDotted: a darker disk with a dotted edge, without the halo.
+// drawAt: a styled point drawn, picked and dragged there.
 // Why: the overlays had no test of their drawing, only of their pen logic (overlay_pen.cpp).
 //
 // The OpenGL recorder: this program defines the gl* functions that OverlayDraw calls, so that the
@@ -932,6 +933,37 @@ testStyledOutline(OfxPluginEntryPoint* entry,
         check(!has(log, "GL_TRIANGLE_STRIP"), id, "no halo");
     }
 }
+
+// drawAt: a styled point is drawn and picked there (not at its value), and dragged from there.
+void
+testStyledDrawAt(OfxPluginEntryPoint* entry,
+                 bool ds)
+{
+    const std::string prefix = ds ? "drawsuite/" : "opengl/";
+    OFX::PointsInteractStyle s = styled(1., 9.);
+    s.drawAt = OfxPointD{150., 60.};
+    {
+        const std::string id = prefix + "draw_at/draw";
+        Styled t(id, entry, ds, s);
+        const std::string log = t.draw();
+        check(has(log, ds ? "draw Polygon (159,60)" : "GL_POLYGON (159,60)"), id, "drawn at drawAt");
+        check(!has(log, "(109,50)"), id, "not at its value");
+    }
+    {
+        const std::string id = prefix + "draw_at/not_at_value";
+        Styled t(id, entry, ds, s);
+        check(t.down(101., 50.) == kOfxStatReplyDefault, id, "not picked at its value");
+    }
+    {
+        const std::string id = prefix + "draw_at/drag";
+        Styled t(id, entry, ds, s);
+        check(t.down(151., 60.) == kOfxStatOK, id, "picked at drawAt");
+        t.motion(156., 60.);
+        check(has(t.draw(), ds ? "draw Polygon (164,60)" : "GL_POLYGON (164,60)"), id, "dragged from drawAt");
+        t.up(156., 60.);
+        check(t.writes("point0") == 1 && t.value("point0", 0) == 155. && t.value("point0", 1) == 60., id, "set to drawAt + the motion");
+    }
+}
 } // namespace
 
 int
@@ -946,6 +978,7 @@ main()
     testStyledRadius(TestPointsDescriptorV1().getMainEntry(), false);
     testStyledPick(TestPointsDescriptorV1().getMainEntry(), false);
     testStyledOutline(TestPointsDescriptorV1().getMainEntry(), false);
+    testStyledDrawAt(TestPointsDescriptorV1().getMainEntry(), false);
 #endif
     {
         // registered as V2: the instances draw with the DrawSuite, and the dispatcher calls draw()
@@ -958,6 +991,7 @@ main()
         testStyledRadius(desc.getMainEntry(), true);
         testStyledPick(desc.getMainEntry(), true);
         testStyledOutline(desc.getMainEntry(), true);
+        testStyledDrawAt(desc.getMainEntry(), true);
     }
 
     std::printf("points draw: %d checks, %d failed\n", gChecks, gFailures);
