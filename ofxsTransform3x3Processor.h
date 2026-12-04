@@ -397,7 +397,9 @@ struct Transform3x3AxisOf
 };
 
 // The per-filter steps of transform3x3RenderTwoPass, which the render calls through pointers, once per line
-// (transform3x3TwoPassRowsOf): one render per depth and component count, the filter chosen at run time
+// (transform3x3TwoPassRowsOf): one render per depth and component count, the filter chosen at run time. The
+// interpolations are indexed by Clamp ([1]: clamped), a template argument of the steps, so that the
+// per-value interpolation has no Clamp test (#328).
 template <class PIX, int nComponents>
 struct Transform3x3TwoPassRows
 {
@@ -407,18 +409,18 @@ struct Transform3x3TwoPassRows
     void (*axes)(const double* f, int n, int lo, int hi, bool blackOutside, Transform3x3Axis* a);
     // out[k * nComponents + c], k < n: the interpolation along x at a[k] of the source row (its pixels from x1, or
     // NULL outside the bounds; 0 outside [x1, x2))
-    void (*across)(const PIX* row, int x1, int x2, const Transform3x3Axis* a, int n, bool clamp, double* out);
+    void (*across[2])(const PIX* row, int x1, int x2, const Transform3x3Axis* a, int n, double* out);
     // out[r * nComponents + c], r < rows: across at a of the source rows row, row + rowBytes, ... (inside the
     // bounds): one call per output row in the swapped path, instead of one per source row (#323)
-    void (*acrossRows)(const PIX* row, std::ptrdiff_t rowBytes, int rows, int x1, int x2, const Transform3x3Axis& a, bool clamp, double* out);
+    void (*acrossRows[2])(const PIX* row, std::ptrdiff_t rowBytes, int rows, int x1, int x2, const Transform3x3Axis& a, double* out);
     // pixels[x * nComponents + c], x < n: the interpolation along y at a of the rows h[0] ... h[taps - 1]
-    void (*down)(const double* const* h, const Transform3x3Axis& a, int n, bool clamp, float* pixels);
+    void (*down[2])(const double* const* h, const Transform3x3Axis& a, int n, float* pixels);
     // pixels[x * nComponents + c], x < n: the interpolation along y at a[x] of the rows v of the source rows
     // [jlo, jhi], and outside them of outside
-    void (*gather)(const double* v, int jlo, int jhi, double outside, const Transform3x3Axis* a, int n, bool clamp, float* pixels);
+    void (*gather[2])(const double* v, int jlo, int jhi, double outside, const Transform3x3Axis* a, int n, float* pixels);
 };
 
-template <class PIX, int nComponents, FilterEnum filter>
+template <class PIX, int nComponents, FilterEnum filter, bool clamp>
 struct Transform3x3TwoPassSteps
 {
     typedef Transform3x3AxisOf<filter> Of;
@@ -440,7 +442,6 @@ struct Transform3x3TwoPassSteps
                        int x2,
                        const Transform3x3Axis* a,
                        int n,
-                       bool clamp,
                        double* out)
     {
         double v[Of::n];
@@ -461,18 +462,16 @@ struct Transform3x3TwoPassSteps
                            int x1,
                            int x2,
                            const Transform3x3Axis& a,
-                           bool clamp,
                            double* out)
     {
         for (int r = 0; r < rows; ++r) {
-            across( (const PIX*)( (const char*)row + r * rowBytes ), x1, x2, &a, 1, clamp, &out[(size_t)r * nComponents] );
+            across( (const PIX*)( (const char*)row + r * rowBytes ), x1, x2, &a, 1, &out[(size_t)r * nComponents] );
         }
     }
 
     static void down(const double* const* h,
                      const Transform3x3Axis& a,
                      int n,
-                     bool clamp,
                      float* pixels)
     {
         double v[Of::n];
@@ -492,7 +491,6 @@ struct Transform3x3TwoPassSteps
                        double outside,
                        const Transform3x3Axis* a,
                        int n,
-                       bool clamp,
                        float* pixels)
     {
         double v[Of::n];
@@ -514,12 +512,16 @@ Transform3x3TwoPassRows<PIX, nComponents>
 transform3x3TwoPassRowsOf()
 {
     if constexpr ( (filter == eFilterImpulse) || (filter == eFilterBox) ) {
-        return Transform3x3TwoPassRows<PIX, nComponents>{ 0, false, NULL, NULL, NULL, NULL, NULL };
+        return Transform3x3TwoPassRows<PIX, nComponents>{ 0, false, NULL, { NULL, NULL }, { NULL, NULL }, { NULL, NULL }, { NULL, NULL } };
     } else {
-        typedef Transform3x3TwoPassSteps<PIX, nComponents, filter> S;
+        typedef Transform3x3TwoPassSteps<PIX, nComponents, filter, false> S;
+        // [1], clamped: the clamped steps for the filters that use Clamp; for the others, the same steps as [0],
+        // never used (transform3x3RenderTwoPass tests k.clamps)
+        typedef Transform3x3TwoPassSteps<PIX, nComponents, filter, ofxsFilterUsesClamp(filter)> Sc;
 
-        return Transform3x3TwoPassRows<PIX, nComponents>{ Transform3x3AxisOf<filter>::n, ofxsFilterUsesClamp(filter),
-                                                          &S::axes, &S::across, &S::acrossRows, &S::down, &S::gather };
+        return Transform3x3TwoPassRows<PIX, nComponents>{ Transform3x3AxisOf<filter>::n, ofxsFilterUsesClamp(filter), &S::axes,
+                                                          { &S::across, &Sc::across }, { &S::acrossRows, &Sc::acrossRows },
+                                                          { &S::down, &Sc::down }, { &S::gather, &Sc::gather } };
     }
 }
 
@@ -580,12 +582,12 @@ transform3x3RenderTwoPass(const Transform3x3Sampling& s,
                 const int slot = (int)( ( (long long)j % T + T ) % T );
                 double* hs = &rows[(size_t)slot * W * nComponents];
                 if (cached[slot] != j) {
-                    k.across(srcRow(j), b.x1, b.x2, cols.data(), W, clamp, hs);
+                    k.across[clamp](srcRow(j), b.x1, b.x2, cols.data(), W, hs);
                     cached[slot] = j;
                 }
                 h[i] = hs;
             }
-            k.down(h, ay, W, clamp, pixels.data());
+            k.down[clamp](h, ay, W, pixels.data());
             out.row(y, window.x1, window.x2, pixels.data());
         }
     } else {
@@ -609,11 +611,11 @@ transform3x3RenderTwoPass(const Transform3x3Sampling& s,
             k.axes(&fx, 1, b.x1, b.x2, s.blackOutside, &ax);
             // the interpolation along x of every source row at fx, and of a row outside the bounds (zeros)
             double outside[nComponents];
-            k.across(NULL, b.x1, b.x2, &ax, 1, clamp, outside);
+            k.across[clamp](NULL, b.x1, b.x2, &ax, 1, outside);
             if (jhi >= jlo) {
-                k.acrossRows(srcRow(jlo), s.srcImg->getRowBytes(), jhi - jlo + 1, b.x1, b.x2, ax, clamp, rows.data());
+                k.acrossRows[clamp](srcRow(jlo), s.srcImg->getRowBytes(), jhi - jlo + 1, b.x1, b.x2, ax, rows.data());
             }
-            k.gather(rows.data(), jlo, jhi, outside[0], cols.data(), W, clamp, pixels.data());
+            k.gather[clamp](rows.data(), jlo, jhi, outside[0], cols.data(), W, pixels.data());
             out.row(y, window.x1, window.x2, pixels.data());
         }
     }
@@ -689,6 +691,14 @@ private:
                     const float* pixels,
                     PIX* dstPix) const
     {
+        if ( !masked && ( (float)_mix == 1.f ) ) {
+            // ofxsMaskMix unmasked with Mix 1 is ofxsPix: one loop over the row
+            for (int i = 0; i < (x2 - x1) * nComponents; ++i) {
+                dstPix[i] = ofxsClampIfInt<PIX, maxValue>(pixels[i], 0, maxValue);
+            }
+
+            return;
+        }
         const bool all = !masked || ofxsProcessChannelsAll(_process, nComponents);
         for (int x = x1; x < x2; ++x, dstPix += nComponents, pixels += nComponents) {
             ofxsMaskMix<PIX, nComponents, maxValue, masked>(pixels, x, y, _srcImg, _domask, _maskImg, (float)_mix, _maskInvert, dstPix, _maskFringe);
