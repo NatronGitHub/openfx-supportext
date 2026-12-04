@@ -245,6 +245,8 @@ struct Param
     std::string type;
     std::vector<double> value;
     std::string str; // a String param's value
+    std::vector<double> keys; // its key times, in increasing order
+    std::vector<double> rate; // per unit of time, added to the value at times other than 0 (empty: constant)
     Props props;
 };
 
@@ -311,9 +313,9 @@ param(OfxParamHandle h)
     return reinterpret_cast<Param*>(h);
 }
 
-// the value of p into the pointers of ap (paramGetValue's variadic arguments)
+// the value of p at time into the pointers of ap (paramGetValue's variadic arguments)
 inline OfxStatus
-getValueV(Param* p, va_list ap)
+getValueV(Param* p, double time, va_list ap)
 {
     if (p->type == kOfxParamTypeString) {
         *va_arg(ap, const char**) = p->str.c_str();
@@ -328,7 +330,7 @@ getValueV(Param* p, va_list ap)
         if ( isIntType(p->type) ) {
             *va_arg(ap, int*) = (int)p->value[k];
         } else {
-            *va_arg(ap, double*) = p->value[k];
+            *va_arg(ap, double*) = p->value[k] + ( (k < (int)p->rate.size()) ? p->rate[k] * time : 0. );
         }
     }
 
@@ -402,7 +404,7 @@ paramGetValue(OfxParamHandle h, ...)
 {
     va_list ap;
     va_start(ap, h);
-    const OfxStatus st = getValueV(param(h), ap);
+    const OfxStatus st = getValueV(param(h), 0., ap);
     va_end(ap);
 
     return st;
@@ -413,7 +415,7 @@ paramGetValueAtTime(OfxParamHandle h, OfxTime time, ...)
 {
     va_list ap;
     va_start(ap, time);
-    const OfxStatus st = getValueV(param(h), ap);
+    const OfxStatus st = getValueV(param(h), time, ap);
     va_end(ap);
 
     return st;
@@ -442,9 +444,20 @@ paramSetValueAtTime(OfxParamHandle h, OfxTime time, ...)
 }
 
 inline OfxStatus
-paramGetNumKeys(OfxParamHandle, unsigned int* n)
+paramGetNumKeys(OfxParamHandle h, unsigned int* n)
 {
-    *n = 0; // no animation
+    *n = (unsigned int)param(h)->keys.size(); // none: no animation
+
+    return kOfxStatOK;
+}
+
+inline OfxStatus
+paramGetKeyTime(OfxParamHandle h, unsigned int nthKey, OfxTime* time)
+{
+    if ( nthKey >= param(h)->keys.size() ) {
+        return kOfxStatErrBadIndex;
+    }
+    *time = param(h)->keys[nthKey];
 
     return kOfxStatOK;
 }
@@ -637,6 +650,7 @@ install()
     prs.paramSetValue = paramSetValue;
     prs.paramSetValueAtTime = paramSetValueAtTime;
     prs.paramGetNumKeys = paramGetNumKeys;
+    prs.paramGetKeyTime = paramGetKeyTime;
     prs.paramEditBegin = paramEditBegin;
     prs.paramEditEnd = paramEditEnd;
 
