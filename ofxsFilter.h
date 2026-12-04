@@ -1198,6 +1198,34 @@ ofxsFilterInterpolate2DSinc(double fx,
 
         return false;
     }
+#ifdef OFXS_FILTER_HAS_D4
+    if constexpr ( std::is_same<PIX, float>::value && (nComponents == 4) ) {
+        // float RGBA: the 4 channels at once (OfxsFilterD4), the same arithmetic per channel
+        OfxsFilterD4 row[N];
+        for (int j = 0; j < N; ++j) {
+            OfxsFilterD4 I = { 0., 0., 0., 0. };
+            for (int i = 0; i < N; ++i) {
+                I += wx[i] * ofxsFilterLoadD4(P[j][i]);
+            }
+            if (clamp) {
+                I = ofxsFilterClampVal( I, ofxsFilterLoadD4(P[j][R - 1]), ofxsFilterLoadD4(P[j][R]) );
+            }
+            row[j] = I;
+        }
+        OfxsFilterD4 I = { 0., 0., 0., 0. };
+        for (int j = 0; j < N; ++j) {
+            I += wy[j] * row[j];
+        }
+        if (clamp) {
+            I = ofxsFilterClampVal(I, row[R - 1], row[R]);
+        }
+        for (int c = 0; c < 4; ++c) {
+            tmpPix[c] = (float)I[c];
+        }
+
+        return true;
+    }
+#endif
     for (int c = 0; c < nComponents; ++c) {
         double row[N];
         for (int j = 0; j < N; ++j) {
