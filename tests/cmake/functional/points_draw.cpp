@@ -11,8 +11,8 @@
 // draws nothing and is picked, the radius in screen pixels (an anisotropic pixel scale too), the
 // label above it, the pick within radius + 2 pixels (rounded), loseFocus during a drag, the drag
 // with the centre under the pen (no offset), the click that moves the point.
-// outlineDotted: a darker disk with a dotted edge, without the halo.
-// drawAt: a styled point drawn, picked and dragged there.
+// drawInside: a styled point drawn and picked at its position clamped into it, dotted outside it,
+// also while dragged; a styled point at a NaN position is neither drawn nor picked.
 // Why: the overlays had no test of their drawing, only of their pen logic (overlay_pen.cpp).
 //
 // The OpenGL recorder: this program defines the gl* functions that OverlayDraw calls, so that the
@@ -450,6 +450,9 @@ public:
 
         return gLog;
     }
+
+    // set the value of param, as the user would
+    void setValue(const std::string& param, double x, double y) { _mock.params.params.find(param)->second->value = V{x, y}; }
 
     // the value of param (component c)
     double value(const std::string& param, int c) const { return _mock.params.params.find(param)->second->value[c]; }
@@ -995,28 +998,31 @@ testStyledClick(OfxPluginEntryPoint* entry,
     }
 }
 
-// outlineDotted (a centre outside the image, in G'MIC-Qt): a disk darker by 1/1.5, and a black
-// dotted 2-pixel edge at the point's opacity (OpenGL: a stippled line loop of 64 vertices, then the
-// stipple disabled and the line width restored; DrawSuite: its ellipse primitive with the dot
-// pattern), without the halo.
+// A styled point with a drawInside rectangle (G'MIC-Qt's image): outside it (point0 at (100, 50),
+// left of x = 120), drawn at its position clamped into it, as G'MIC-Qt's
+// keypointToVisiblePointInWidget, and drawn as G'MIC-Qt's keypoints whose centre is outside the
+// image: a disk darker by 1/1.5, and a black dotted 2-pixel edge at the point's opacity (OpenGL: a
+// stippled line loop of 64 vertices, then the stipple disabled and the line width restored;
+// DrawSuite: its ellipse primitive with the dot pattern), without the halo.
 void
-testStyledOutline(OfxPluginEntryPoint* entry,
+testStyledOutside(OfxPluginEntryPoint* entry,
                   bool ds)
 {
-    const std::string id = std::string(ds ? "drawsuite/" : "opengl/") + "styled/outline_dotted";
+    const std::string id = std::string(ds ? "drawsuite/" : "opengl/") + "draw_inside/outside";
     OFX::PointsInteractStyle s = styled(0.5, 9.);
-    s.outlineDotted = true;
+    s.drawInside = OfxRectD{120., 0., 300., 200.};
     Styled t(id, entry, ds, s);
     const std::string log = t.draw();
-    const std::string disk = lineStarting(log, ds ? "draw Polygon (109,50)" : "GL_POLYGON (109,50)");
+    const std::string disk = lineStarting(log, ds ? "draw Polygon (129,50)" : "GL_POLYGON (129,50)");
     check(has(log, ( std::string(ds ? "setColour 0.666667 0 0 0.5\n" : "glColor4f 0.666667 0 0 0.5\n") + disk ).c_str()),
-          id, "a darker disk, at the opacity");
+          id, "a darker disk at the nearest point of drawInside, at the opacity");
+    check(!has(log, "(109,50)"), id, "not at its value");
     if (ds) {
-        check(has(log, (disk + "\nsetColour 0 0 0 0.5\nsetLineWidth 2\nsetLineStipple 1\ndraw Ellipse (91,41) (109,59)\n").c_str()),
+        check(has(log, (disk + "\nsetColour 0 0 0 0.5\nsetLineWidth 2\nsetLineStipple 1\ndraw Ellipse (111,41) (129,59)\n").c_str()),
               id, "then its edge, a black dotted ellipse 2 pixels wide");
         check(!has(log, "setColour 0 0 0 0.4375"), id, "no halo");
     } else {
-        const std::string loop = lineStarting(log, "GL_LINE_LOOP (109,50)");
+        const std::string loop = lineStarting(log, "GL_LINE_LOOP (129,50)");
         check(has( log, (disk + "\nglColor4f 0 0 0 0.5\nglLineWidth 2\nglEnable GL_LINE_STIPPLE\nglLineStipple 2 0x4924\n" +
                          loop + "\nglDisable GL_LINE_STIPPLE\nglLineWidth 1.5\n").c_str() ),
               id, "then its edge, a black stippled line loop 2 pixels wide, then the stipple and the width restored");
@@ -1025,35 +1031,95 @@ testStyledOutline(OfxPluginEntryPoint* entry,
     }
 }
 
-// drawAt: a styled point is drawn and picked there (not at its value), and dragged with its
-// centre under the pen.
+// A styled point whose position is not finite is neither drawn nor picked, with or without
+// drawInside (G'MIC-Qt's paintKeypoints and keypointUnderMouse skip the NaN keypoints).
 void
-testStyledDrawAt(OfxPluginEntryPoint* entry,
-                 bool ds)
+testStyledNaN(OfxPluginEntryPoint* entry,
+              bool ds)
 {
     const std::string prefix = ds ? "drawsuite/" : "opengl/";
-    OFX::PointsInteractStyle s = styled(1., 9.);
-    s.drawAt = OfxPointD{150., 60.};
+    for (int inside = 0; inside < 2; ++inside) {
+        const std::string id = prefix + "styled/nan" + (inside ? "_draw_inside" : "");
+        OFX::PointsInteractStyle s = styled(1., 9.);
+        if (inside) {
+            s.drawInside = OfxRectD{0., 0., 300., 200.};
+        }
+        Styled t(id, entry, ds, s);
+        t.setValue("point0", std::numeric_limits<double>::quiet_NaN(), 50.);
+        const std::string log = t.draw();
+        check(!has(log, "nan") && !has(log, "(9,50)") && !has(log, ds ? "setColour 1 0 0" : "glColor4f 1 0 0"), id, "not drawn");
+        check(t.down(0., 50.) == kOfxStatReplyDefault && t.down(9., 50.) == kOfxStatReplyDefault, id, "not picked");
+    }
+}
+
+// drawInside: inside it or on its edge, a styled point is drawn at its value, with the halo; an
+// empty, NaN or inverted rectangle is none; outside it, the point is picked at the nearest point of the
+// rectangle, not at its value; dragged out of it, the point is drawn pinned at its edge, dotted,
+// while its value follows the pen (G'MIC-Qt's mouseMoveEvent sets the keypoint to the pen, and
+// paintKeypoints draws it at keypointToVisiblePointInWidget), and back inside, under the pen
+// again, with the halo.
+void
+testStyledDrawInside(OfxPluginEntryPoint* entry,
+                     bool ds)
+{
+    const std::string prefix = ds ? "drawsuite/" : "opengl/";
+    const char* const halo = ds ? "setColour 0 0 0 0.4375" : "GL_TRIANGLE_STRIP";
+    const char* const edge = ds ? "setLineStipple 1" : "glEnable GL_LINE_STIPPLE";
+    const double nan = std::numeric_limits<double>::quiet_NaN();
+    struct Rect
     {
-        const std::string id = prefix + "draw_at/draw";
+        OfxRectD r;
+        const char* name;
+    };
+    const Rect inside[] = {
+        { OfxRectD{0., 0., 300., 200.}, "inside" },
+        { OfxRectD{100., 50., 300., 200.}, "on_edge" },
+        { OfxRectD{120., 0., 120., 200.}, "empty" },
+        { OfxRectD{120., 0., 300., nan}, "nan" },
+        { OfxRectD{300., 0., 120., 200.}, "inverted" },
+    };
+    for (const Rect& k : inside) {
+        const std::string id = prefix + "draw_inside/" + k.name;
+        OFX::PointsInteractStyle s = styled(0.5, 9.);
+        s.drawInside = k.r;
         Styled t(id, entry, ds, s);
         const std::string log = t.draw();
-        check(has(log, ds ? "draw Polygon (159,60)" : "GL_POLYGON (159,60)"), id, "drawn at drawAt");
-        check(!has(log, "(109,50)"), id, "not at its value");
+        check(has(log, ds ? "setColour 1 0 0 0.5\ndraw Polygon (109,50)" : "glColor4f 1 0 0 0.5\nGL_POLYGON (109,50)"), id, "at its value, in its colour");
+        check(has(log, halo) && !has(log, edge), id, "with the halo, not dotted");
     }
+    OFX::PointsInteractStyle s = styled(1., 9.);
+    s.drawInside = OfxRectD{120., 0., 300., 200.};
+    const char* const haloOpaque = ds ? "setColour 0 0 0 0.875" : "GL_TRIANGLE_STRIP"; // the halo at opacity 1
     {
-        const std::string id = prefix + "draw_at/not_at_value";
+        const std::string id = prefix + "draw_inside/pick";
         Styled t(id, entry, ds, s);
         check(t.down(101., 50.) == kOfxStatReplyDefault, id, "not picked at its value");
+        check(t.down(121., 50.) == kOfxStatOK, id, "picked at the nearest point of drawInside");
     }
-    {
-        const std::string id = prefix + "draw_at/drag";
+    for (int updates = 0; updates < 2; ++updates) {
+        const std::string id = prefix + "draw_inside/drag" + (updates ? "_updates" : "");
+        gUpdates0 = (updates != 0);
         Styled t(id, entry, ds, s);
-        check(t.down(151., 60.) == kOfxStatOK, id, "picked at drawAt");
-        t.motion(156., 60.);
-        check(has(t.draw(), ds ? "draw Polygon (165,60)" : "GL_POLYGON (165,60)"), id, "its centre under the pen");
-        t.up(156., 60.);
-        check(t.writes("point0") == 1 && t.value("point0", 0) == 156. && t.value("point0", 1) == 60., id, "set to the pen");
+        gUpdates0 = false;
+        check(t.down(121., 50.) == kOfxStatOK, id, "penDown on point0 is trapped");
+        t.motion(350., 60.);
+        std::string log = t.draw();
+        check(has(log, ds ? "draw Polygon (309,60)" : "GL_POLYGON (309,60)") && has(log, edge) && !has(log, haloOpaque), id,
+              "dragged outside: pinned at the edge of drawInside, dotted");
+        check(updates ? (t.value("point0", 0) == 350. && t.value("point0", 1) == 60.) : (t.writes() == 0), id,
+              updates ? "its value is the pen" : "nothing set before pen up");
+        t.motion(250., -40.);
+        log = t.draw();
+        check(has(log, ds ? "draw Polygon (259,0)" : "GL_POLYGON (259,0)") && has(log, edge), id, "pinned in y too");
+        t.motion(250., 60.);
+        log = t.draw();
+        check(has(log, ds ? "draw Polygon (259,60)" : "GL_POLYGON (259,60)") && has(log, haloOpaque) && !has(log, edge), id,
+              "back inside: under the pen, with the halo");
+        t.motion(400., 70.);
+        t.up(400., 70.);
+        check(t.value("point0", 0) == 400. && t.value("point0", 1) == 70., id, "set to the pen outside drawInside, unclamped");
+        log = t.draw();
+        check(has(log, ds ? "draw Polygon (309,70)" : "GL_POLYGON (309,70)") && has(log, edge), id, "then drawn pinned at its edge, dotted");
     }
 }
 } // namespace
@@ -1071,8 +1137,9 @@ main()
     testStyledPick(TestPointsDescriptorV1().getMainEntry(), false);
     testStyledDrag(TestPointsDescriptorV1().getMainEntry(), false);
     testStyledClick(TestPointsDescriptorV1().getMainEntry(), false);
-    testStyledOutline(TestPointsDescriptorV1().getMainEntry(), false);
-    testStyledDrawAt(TestPointsDescriptorV1().getMainEntry(), false);
+    testStyledOutside(TestPointsDescriptorV1().getMainEntry(), false);
+    testStyledDrawInside(TestPointsDescriptorV1().getMainEntry(), false);
+    testStyledNaN(TestPointsDescriptorV1().getMainEntry(), false);
 #endif
     {
         // registered as V2: the instances draw with the DrawSuite, and the dispatcher calls draw()
@@ -1086,8 +1153,9 @@ main()
         testStyledPick(desc.getMainEntry(), true);
         testStyledDrag(desc.getMainEntry(), true);
         testStyledClick(desc.getMainEntry(), true);
-        testStyledOutline(desc.getMainEntry(), true);
-        testStyledDrawAt(desc.getMainEntry(), true);
+        testStyledOutside(desc.getMainEntry(), true);
+        testStyledDrawInside(desc.getMainEntry(), true);
+        testStyledNaN(desc.getMainEntry(), true);
     }
 
     std::printf("points draw: %d checks, %d failed\n", gChecks, gFailures);
