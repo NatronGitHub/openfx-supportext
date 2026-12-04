@@ -19,9 +19,8 @@
 
 /*
  * The describe helpers of the Transform3x3 plug-ins (Transform3x3Describe, Transform3x3DescribeInContextBegin
- * and Transform3x3DescribeInContextEnd): the TRANSFORM3X3_DESCRIBE component of cmake/SupportExt.cmake, for the
- * plug-ins that describe themselves as Transform3x3 ones without deriving from Transform3x3Plugin (openfx-arena's
- * Text), so that they don't compile its render (ofxsTransform3x3.cpp, the TRANSFORM3X3 component).
+ * and Transform3x3DescribeInContextEnd), in the TRANSFORM3X3 component of cmake/SupportExt.cmake with
+ * ofxsTransform3x3.cpp (Transform3x3Plugin and its render).
  */
 
 // as in ofxsTransform3x3.cpp

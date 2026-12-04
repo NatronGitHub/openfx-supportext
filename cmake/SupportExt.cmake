@@ -21,12 +21,9 @@
 #   LUT                 ofxsLut.cpp
 #   MULTIPLANE          ofxsMultiPlane.cpp
 #   SHUTTER             ofxsShutter.cpp
-#   TRANSFORM3X3        ofxsTransform3x3.cpp, Transform3x3Plugin and its render (+ TRANSFORM3X3_DESCRIBE;
-#                       adds /bigobj with MSVC, -Wa,-mbig-obj with MinGW GCC)
-#   TRANSFORM3X3_DESCRIBE  ofxsTransform3x3Describe.cpp, Transform3x3Describe() and
-#                       Transform3x3DescribeInContextBegin/End(), for a plug-in that
-#                       describes itself with them without deriving from
-#                       Transform3x3Plugin (+ SHUTTER)
+#   TRANSFORM3X3        ofxsTransform3x3.cpp ofxsTransform3x3Describe.cpp, Transform3x3Plugin, its render
+#                       and its describe helpers (+ SHUTTER; adds /bigobj with MSVC, -Wa,-mbig-obj with
+#                       MinGW GCC)
 #   TEXT                ofxsOGLTextRenderer.cpp ofxsOGLFontData.cpp
 #   OVERLAY             no source, for plug-ins whose own code draws text with the
 #                       header-only overlay code (OverlayDraw::bitmapString,
@@ -215,7 +212,7 @@ function(supportext_add_sources TARGET)
   # component -> sources (relative to the SupportExt directory) and dependencies.
   # These are function variables, so the function works from any directory
   # (see above for the imported targets it links).
-  set(_components THREADS FILEOPEN LUT MULTIPLANE SHUTTER TRANSFORM3X3 TRANSFORM3X3_DESCRIBE TEXT OVERLAY
+  set(_components THREADS FILEOPEN LUT MULTIPLANE SHUTTER TRANSFORM3X3 TEXT OVERLAY
       POSITION_INTERACT TRANSFORM_INTERACT RECTANGLE_INTERACT GENERATOR RAMP TRACKING
       OGL_FUNCTIONS EGL OPENMP)
   set(_internal GLAD OPENGL OSMESA)
@@ -224,10 +221,8 @@ function(supportext_add_sources TARGET)
   set(_LUT_SOURCES                ofxsLut.cpp)
   set(_MULTIPLANE_SOURCES         ofxsMultiPlane.cpp)
   set(_SHUTTER_SOURCES            ofxsShutter.cpp)
-  set(_TRANSFORM3X3_SOURCES       ofxsTransform3x3.cpp)
-  set(_TRANSFORM3X3_DEPENDS       TRANSFORM3X3_DESCRIBE SHUTTER)
-  set(_TRANSFORM3X3_DESCRIBE_SOURCES ofxsTransform3x3Describe.cpp)
-  set(_TRANSFORM3X3_DESCRIBE_DEPENDS SHUTTER)
+  set(_TRANSFORM3X3_SOURCES       ofxsTransform3x3.cpp ofxsTransform3x3Describe.cpp)
+  set(_TRANSFORM3X3_DEPENDS       SHUTTER)
   set(_TEXT_SOURCES               ofxsOGLTextRenderer.cpp ofxsOGLFontData.cpp)
   set(_OVERLAY_DEPENDS            TEXT)
   set(_POSITION_INTERACT_DEPENDS  OVERLAY)
