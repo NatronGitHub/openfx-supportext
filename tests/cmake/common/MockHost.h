@@ -14,12 +14,15 @@
 #include <cstring>
 #include <map>
 #include <memory>
+#include <mutex>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include "ofxCore.h"
 #include "ofxImageEffect.h"
 #include "ofxInteract.h"
+#include "ofxMultiThread.h"
 #include "ofxParam.h"
 #include "ofxProperty.h"
 #include "ofxsSupportPrivate.h"
@@ -673,6 +676,62 @@ install()
     OFX::Private::gEffectSuite = &es;
     OFX::Private::gInteractSuite = &is;
     OFX::gHostDescriptionHasInit = true;
+}
+
+/// An opt-in host thread suite: after setThreads(n) (n > 0), the Support library's multiThread() runs
+/// its function on n std::threads, as a host would, and getNumCPUs() is n; setThreads(0) removes it (the
+/// default: the Support library then calls the function once, in the calling thread). The mutexes are
+/// recursive, as the OFX mutexes are.
+namespace Threads {
+inline unsigned&
+count()
+{
+    static unsigned n = 0;
+
+    return n;
+}
+
+inline thread_local unsigned tIndex = 0;
+inline thread_local int tSpawned = 0;
+
+inline OfxStatus
+multiThread(OfxThreadFunctionV1 func,
+            unsigned int nThreads,
+            void* arg)
+{
+    std::vector<std::thread> threads;
+    for (unsigned i = 1; i < nThreads; ++i) {
+        threads.emplace_back([=] {
+            tIndex = i;
+            tSpawned = 1;
+            func(i, nThreads, arg);
+        });
+    }
+    func(0, nThreads, arg);
+    for (std::thread& t : threads) {
+        t.join();
+    }
+
+    return kOfxStatOK;
+}
+
+inline OfxStatus numCPUs(unsigned int* n) { *n = count(); return kOfxStatOK; }
+inline OfxStatus index(unsigned int* i) { *i = tIndex; return kOfxStatOK; }
+inline int isSpawned() { return tSpawned; }
+inline OfxStatus mutexCreate(OfxMutexHandle* m, int) { *m = (OfxMutexHandle)new std::recursive_mutex; return kOfxStatOK; }
+inline OfxStatus mutexDestroy(const OfxMutexHandle m) { delete (std::recursive_mutex*)m; return kOfxStatOK; }
+inline OfxStatus mutexLock(const OfxMutexHandle m) { ( (std::recursive_mutex*)m )->lock(); return kOfxStatOK; }
+inline OfxStatus mutexUnLock(const OfxMutexHandle m) { ( (std::recursive_mutex*)m )->unlock(); return kOfxStatOK; }
+inline OfxStatus mutexTryLock(const OfxMutexHandle m) { return ( (std::recursive_mutex*)m )->try_lock() ? kOfxStatOK : kOfxStatFailed; }
+} // namespace Threads
+
+inline void
+setThreads(unsigned n)
+{
+    static OfxMultiThreadSuiteV1 ts = { Threads::multiThread, Threads::numCPUs, Threads::index, Threads::isSpawned, Threads::mutexCreate,
+                                        Threads::mutexDestroy, Threads::mutexLock, Threads::mutexUnLock, Threads::mutexTryLock };
+    Threads::count() = n;
+    OFX::Private::gThreadSuite = (n > 0) ? &ts : NULL;
 }
 } // namespace SxMock
 

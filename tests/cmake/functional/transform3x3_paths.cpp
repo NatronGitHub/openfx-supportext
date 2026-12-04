@@ -27,7 +27,9 @@
 //   ofxsMaskDescribeParams define Fringe, and ofxsPremultDescribeParams Invert, only when asked; a channel selector
 //   (G unchecked) in the render's rows, where G is the source's, also with Mix 1 and no mask, and in the RoD and
 //   the RoI, which then contain the source; and ImageBlenderMasked's copy of the channels that it doesn't blend.
-// - the motion blur's sample times (ofxsTransform3x3VanDerCorput2) against the per-digit van der Corput loop.
+// - the host's threads: renders with 1, 2, 4 and 8 threads (SxMock::setThreads) give the same bytes as without
+//   threads, for the renders that take blocks of rows and for those that keep bands; and the motion blur's
+//   sample times (ofxsTransform3x3VanDerCorput2) against the per-digit van der Corput loop.
 // The transforms that scale down with Downscale Filtering and are separable are not compared: their two-pass
 // prefilter (OfxsFilterPrefilterSeparable) may differ from the per-pixel one by one unit in the last place, as
 // ofxsFilter.h says.
@@ -78,9 +80,10 @@ public:
     OFX::Matrix3x3 inverse;
     OFX::Matrix3x3 forward; // the transform (source to output), for the RoD, if hasForward
     bool hasForward = false;
+    double moveX = 0.; // the inverse transform moves the source by moveX pixels along x per unit of time
 
 private:
-    bool getInverseTransformCanonical(double /*time*/,
+    bool getInverseTransformCanonical(double time,
                                       int /*view*/,
                                       double /*amount*/,
                                       bool invert,
@@ -92,6 +95,7 @@ private:
             return hasForward;
         }
         *invtransform = inverse;
+        (*invtransform)(0,2) += moveX * time;
 
         return true;
     }
@@ -584,6 +588,100 @@ testFelineAffine(Instance* inst[2])
                 "(%.2g ulps of 1, tolerance %g), at most %g levels in 8 and 16 bits\n", gLazyDiffer, gLazyMax, gLazyMax / 0x1p-23,
                 kLazyUlps, gLazyMaxLevels);
 }
+// The host's threads (SxMock::setThreads): Transform3x3Processor gives the free threads blocks of rows, except for
+// the renders that keep one band per thread (rendersInBands). The output must not depend on the number of threads:
+// renders of a 210 x 157 window (at least 4096 pixels per thread, rows not a multiple of the 16-row blocks, not
+// starting at 0) with 1, 2, 4 and 8 threads give the same bytes as without the thread suite. The renders: per
+// pixel (rotations, a perspective, with Clamp and Black Outside), motion blur over a moving transform, two passes
+// and the separable prefilter (bands), Exact per pixel, and Feline's cached render (bands), on float RGBA (the
+// vector path) and bytes.
+template <class PIX>
+void
+testThreadsOf(Instance& in)
+{
+    const OfxRectI srcB = { 0, 0, 160, 120 };
+    const OfxRectI win = { -20, -15, 190, 142 };
+    TestImage<PIX> src(srcB, 4, eSamplesRandom, 4321);
+    const double c = std::cos(0.4), s = std::sin(0.4);
+    struct Case
+    {
+        const char* name;
+        OFX::Matrix3x3 H;
+        OFX::FilterEnum filter;
+        bool clamp;
+        bool blackOutside;
+        OFX::FilterDownscaleEnum downscale;
+        double blur; // motion blur, over a transform that moves by 6 pixels along x over the shutter
+    };
+    OFX::Matrix3x3 perspective = affine(0.9 * c, -0.9 * s, 30., 0.9 * s, 0.9 * c, -10.);
+    perspective(2,0) = 0.002;
+    perspective(2,1) = 0.001;
+    const Case cases[] = {
+        { "per pixel, rotation", affine(c, -s, 40., s, c, -30.), OFX::eFilterCubic, false, true, OFX::eFilterDownscaleOff, 0. },
+        { "per pixel, rotation, Keys, Clamp, edges", affine(1.1 * c, -1.1 * s, 60., 1.1 * s, 1.1 * c, -40.), OFX::eFilterKeys, true, false,
+          OFX::eFilterDownscaleOff, 0. },
+        { "per pixel, perspective, Lanczos4", perspective, OFX::eFilterLanczos4, false, true, OFX::eFilterDownscaleOff, 0. },
+        { "motion blur, moving rotation", affine(c, -s, 40., s, c, -30.), OFX::eFilterCubic, false, true, OFX::eFilterDownscaleOff, 1. },
+        { "two passes, fractional translation", affine(1., 0., 3.25, 0., 1., -2.5), OFX::eFilterKeys, false, true, OFX::eFilterDownscaleOff, 0. },
+        { "separable prefilter, scale 1/2", affine(2., 0., 1.5, 0., 2., -3.), OFX::eFilterCubic, false, true, OFX::eFilterDownscaleExact, 0. },
+        { "Exact, rotation scaled down", affine(1.8 * c, -1.8 * s, 50., 1.8 * s, 1.8 * c, -20.), OFX::eFilterCubic, true, true,
+          OFX::eFilterDownscaleExact, 0. },
+        { "Feline, rotation scaled down", affine(1.8 * c, -1.8 * s, 50., 1.8 * s, 1.8 * c, -20.), OFX::eFilterCubic, false, true,
+          OFX::eFilterDownscaleFeline, 0. },
+    };
+    for (const char* cl : { kOfxImageEffectOutputClipName, kOfxImageEffectSimpleSourceClipName }) {
+        in.mock.clips[cl]->s[kOfxImageEffectPropComponents] = { kOfxImageComponentRGBA };
+        in.mock.clips[cl]->s[kOfxImageEffectPropPixelDepth] = { depthOf<PIX>() };
+    }
+    for (const Case& k : cases) {
+        in.plugin->inverse = k.H;
+        in.plugin->moveX = (k.blur != 0.) ? 6. : 0.;
+        in.set(kParamFilterType, k.filter);
+        in.set(kParamFilterClamp, k.clamp);
+        in.set(kParamFilterBlackOutside, k.blackOutside);
+        in.set(kParamFilterDownscale, k.downscale);
+        in.set(kParamTransform3x3MotionBlur, k.blur);
+        in.set(kParamShutter, k.blur);
+        std::vector<PIX> first;
+        for (int threads : { 0, 1, 2, 4, 8 }) {
+            SxMock::setThreads(threads);
+            TestImage<PIX> dst(win, 4, eSamplesZero);
+            gImages.clear();
+            gImages[in.mock.clips[kOfxImageEffectOutputClipName].get()] = &dst.props;
+            gImages[in.mock.clips[kOfxImageEffectSimpleSourceClipName].get()] = &src.props;
+            OFX::RenderArguments args = OFX::RenderArguments();
+            args.renderScale.x = args.renderScale.y = 1.;
+            args.renderWindow = win;
+            args.fieldToRender = OFX::eFieldNone;
+            static_cast<OFX::ImageEffect&>(*in.plugin).render(args);
+            if (threads == 0) {
+                first = dst.data;
+                continue;
+            }
+            ++gChecks;
+            if ( std::memcmp( &first[0], &dst.data[0], first.size() * sizeof(PIX) ) != 0 ) {
+                ++gFailures;
+                std::printf("FAIL threads, %s, depth %d, %d threads: the render differs from the one without the thread suite\n", k.name,
+                            (int)sizeof(PIX), threads);
+            }
+        }
+        SxMock::setThreads(0);
+        gImages.clear();
+    }
+    in.plugin->moveX = 0.;
+    in.set(kParamTransform3x3MotionBlur, 0.);
+    in.set(kParamShutter, 0.);
+}
+
+void
+testThreads(Instance& in)
+{
+    testThreadsOf<float>(in);
+    testThreadsOf<unsigned char>(in);
+    std::printf("threads: per pixel, motion blur over a moving transform, two passes, the separable prefilter, Exact and Feline, "
+                "with 1, 2, 4 and 8 threads\n");
+}
+
 // The motion blur's sample times (ofxsTransform3x3VanDerCorput2) are the van der Corput sequence in base 2 as the
 // per-digit loop computed it, bit for bit: seeds 0 to 2^20, and 2^16 pseudo-random 32-bit seeds
 void
@@ -883,6 +981,7 @@ main()
     testChannels(options);
     testBlenderChannels(options);
     testDescribeOptIn();
+    testThreads(unmasked);
     testVanDerCorput();
     std::printf("transform3x3 paths: %d checks, %d failed\n", gChecks, gFailures);
 

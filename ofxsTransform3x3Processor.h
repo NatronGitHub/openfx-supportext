@@ -26,6 +26,7 @@
 #define MISC_TRANSFORMPROCESSOR_H
 
 #include <algorithm>
+#include <atomic>
 #include <climits>
 #include <cmath>
 #include <cstdint> // std::uint32_t
@@ -672,11 +673,71 @@ private:
     const InterpolateRow _interpolateRow;
     const TwoPassRows _twoPassRows;
     const bool _masked;
+    // the first row not yet given to a thread (multiThreadFunction)
+    std::atomic<int> _nextRow{0};
+
+    void preProcess() OVERRIDE
+    {
+        _nextRow = _renderWindow.y1;
+    }
+
+    // The render window is shared by the threads in blocks of rows, each taken by the next thread that is
+    // free, instead of one band of rows per thread: the regions where a pixel is cheap (outside the source,
+    // the far side of a perspective) no longer leave threads idle. About 4 blocks per thread, of at least 16
+    // rows. One thread, and the renders that rendersInBands() names, keep one band per thread.
+    void multiThreadFunction(unsigned int threadId,
+                             unsigned int nThreads) OVERRIDE
+    {
+        if ( (nThreads <= 1) || rendersInBands() ) {
+            OFX::ImageProcessor::multiThreadFunction(threadId, nThreads);
+
+            return;
+        }
+        const int y2 = _renderWindow.y2;
+        const int block = (int)(std::max)( 16LL, ( (long long)y2 - _renderWindow.y1 ) / (4LL * nThreads) );
+        for (;;) {
+            // take the rows [y1, y1 + n), without moving _nextRow beyond y2 (no int overflow near INT_MAX)
+            int y1 = _nextRow.load();
+            int n = 0;
+            do {
+                if (y1 >= y2) {
+                    return;
+                }
+                n = (int)(std::min)( (long long)block, (long long)y2 - y1 );
+            } while ( !_nextRow.compare_exchange_weak(y1, y1 + n) );
+            if ( _effect.abort() ) {
+                return;
+            }
+            OfxRectI win = _renderWindow;
+            win.y1 = y1;
+            win.y2 = y1 + n;
+            multiThreadProcessImages(win, _renderScale);
+        }
+    }
+
+    // The renders that keep one band of rows per thread (multiThreadFunction). Each output pixel of renderRows
+    // and renderRowsMotionBlur depends only on its own position, so these take blocks. Of the renders that
+    // multiThreadProcessImages tries first:
+    // - the transforms that only scale, translate or swap the axes (renderPixelCopy, renderTwoPass, and in
+    //   renderPrefiltered OfxsFilterPrefilterSeparable) cost the same on every row, and set up a window's columns
+    //   (and, in two passes, its first source rows) once per window, which blocks would repeat;
+    // - Feline's cached render (renderPrefiltered, OfxsFilterFelineLazy): its output doesn't depend on the window
+    //   (functional_prefilter_feline, "lazy split"), but its rows cost about the same, and blocks would cut its
+    //   16-row tiles and repeat their set-up.
+    // Keep this in step with multiThreadProcessImages and renderPrefiltered.
+    bool rendersInBands() const
+    {
+        const OFX::Matrix3x3& H = _invtransform[0];
+
+        return (_motionblur == 0.) &&
+               ( ofxsFilterPrefilterIsSeparable(H) || ( _prefilter && (_downscale == eFilterDownscaleFeline) && ofxsFilterIsAffine(H) ) );
+    }
 
     void multiThreadProcessImages(const OfxRectI& procWindow, const OfxPointD& rs) OVERRIDE
     {
         unused(rs);
         assert(_invtransform);
+        // keep rendersInBands() in step with this dispatch
         if (_motionblur == 0.) { // no motion blur
             if ( !renderPixelCopy(procWindow) && !renderTwoPass(procWindow) && !renderPrefiltered(procWindow) ) {
                 renderRows(procWindow);
@@ -847,6 +908,7 @@ private:
     // than per pixel. False if procWindow is to be rendered per pixel (renderRows). Impulse and Box are not
     // kernel filters, and are always rendered per pixel. Motion blur renders per pixel (renderRowsMotionBlur):
     // its pixels average several transforms.
+    // rendersInBands() mirrors which of these renders keep one band per thread.
     bool renderPrefiltered(const OfxRectI& procWindow)
     {
         if ( !_prefilter || (_filter == eFilterImpulse) || (_filter == eFilterBox) || !_srcImg || !_srcImg->getPixelData() ) {
