@@ -63,6 +63,9 @@ add_subdirectory(functional)
 # the runner's CMake (#275); elsewhere, without a CMake 3, it is disabled.
 set(SX_CMAKE3 "" CACHE FILEPATH "a CMake 3.x executable for regression_oldpolicy, if this CMake is 4 or later")
 option(SX_REQUIRE_CMAKE3 "make regression_oldpolicy fail, instead of disabling it, without a CMake 3.x" OFF)
+# SX_REQUIRE_VECTOR_KERNEL (CI's GCC and clang jobs): functional_vector_identity fails if its vector build has
+# the float RGBA vector type off (OFXS_FILTER_HAS_D4, ofxsFilter.h), so that the job really compares it
+option(SX_REQUIRE_VECTOR_KERNEL "make functional_vector_identity fail if the vector type is off in its vector build" OFF)
 set(_sx_cmake3 "")
 if(CMAKE_VERSION VERSION_LESS 4)
   set(_sx_cmake3 "${CMAKE_COMMAND}")

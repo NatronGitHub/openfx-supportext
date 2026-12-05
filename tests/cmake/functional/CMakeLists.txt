@@ -165,6 +165,9 @@ add_subdirectory(otherdir)
 #      1e-6 (#292); Fringe on a mask, and its opt-in, and a channel selector in the render, the RoD and the RoI
 #      and in ImageBlenderMasked (openfx-misc#271). Also built as
 #      functional_transform3x3_paths_contract, with the options of prefilter_roi_contract.
+#    - vector_identity: the float RGBA vector kernel (OfxsFilterD4) gives the per-channel doubles' bytes, with
+#      this compiler's default contraction and with -ffp-contract=fast; see the comment before
+#      sx_vector_identity below.
 sx_test_program(functional_overlay_pen overlay_pen.cpp)
 supportext_add_sources(functional_overlay_pen COMPONENTS POSITION_INTERACT TRANSFORM_INTERACT
                        RECTANGLE_INTERACT RAMP TRACKING)
@@ -208,6 +211,48 @@ if(NOT MSVC)
   target_link_libraries(functional_transform3x3_paths_contract PRIVATE Threads::Threads)
   supportext_add_sources(functional_transform3x3_paths_contract COMPONENTS TRANSFORM3X3)
   target_compile_options(functional_transform3x3_paths_contract PRIVATE ${_sx_contract_options})
+endif()
+# functional_vector_identity: vector_identity.cpp, built as is (_vector) and with OFXS_FILTER_NO_D4 (_scalar)
+# with the same flags, optimised as the plug-in packages are (-O3; the Release build type with MSVC), and
+# vector_identity.cmake compares their outputs: the float RGBA vector kernel gives the per-channel doubles'
+# bytes. On x86-64 with GCC or clang (not on Windows, where ofxsFilter.h keeps GCC scalar), with -mavx and -mfma if
+# this CPU runs them (checked at every configure), so that GCC enables the vector type (__AVX__) and both builds
+# fuse multiply-adds. Also as functional_vector_identity_contract, with -ffp-contract=fast (GCC's default in GNU
+# mode; clang's default is on). The two programs are built by their _build tests and run only by the comparison.
+set(_sx_vector_options)
+if(NOT MSVC)
+  set(_sx_vector_options -O3)
+  if(NOT WIN32 AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64|amd64|i.86)$")
+    include(CheckCXXSourceRuns)
+    unset(SX_CPU_RUNS_AVX_FMA CACHE)
+    set(CMAKE_REQUIRED_FLAGS "-mavx -mfma")
+    check_cxx_source_runs("int main() { return __builtin_cpu_supports(\"avx\") && __builtin_cpu_supports(\"fma\") ? 0 : 1; }"
+                          SX_CPU_RUNS_AVX_FMA)
+    unset(CMAKE_REQUIRED_FLAGS)
+    if(SX_CPU_RUNS_AVX_FMA)
+      list(APPEND _sx_vector_options -mavx -mfma)
+    endif()
+  endif()
+endif()
+function(sx_vector_identity NAME)
+  foreach(_kind vector scalar)
+    # as sx_test_program, without the test that would run the program on its own
+    add_executable(${NAME}_${_kind} vector_identity.cpp)
+    target_include_directories(${NAME}_${_kind} PRIVATE "${OPENFX_DIR}/Support/Library" "${SX_COMMON_DIR}" "${SX_SUPPORTEXT_DIR}")
+    target_link_libraries(${NAME}_${_kind} PRIVATE openfx::Support)
+    target_compile_options(${NAME}_${_kind} PRIVATE ${ARGN})
+    add_test(NAME ${NAME}_${_kind}_build COMMAND "${CMAKE_COMMAND}" --build "${CMAKE_BINARY_DIR}" --target ${NAME}_${_kind})
+    set_tests_properties(${NAME}_${_kind}_build PROPERTIES RESOURCE_LOCK sx_build_tree FIXTURES_SETUP ${NAME}_${_kind})
+  endforeach()
+  target_compile_definitions(${NAME}_scalar PRIVATE OFXS_FILTER_NO_D4)
+  add_test(NAME ${NAME} COMMAND "${CMAKE_COMMAND}" "-DVECTOR=$<TARGET_FILE:${NAME}_vector>" "-DSCALAR=$<TARGET_FILE:${NAME}_scalar>"
+           "-DREQUIRE_VECTOR=${SX_REQUIRE_VECTOR_KERNEL}" -P "${CMAKE_CURRENT_SOURCE_DIR}/vector_identity.cmake")
+  set_tests_properties(${NAME} PROPERTIES FIXTURES_REQUIRED "${NAME}_vector;${NAME}_scalar")
+  message(STATUS "${NAME}: ${ARGN}")
+endfunction()
+sx_vector_identity(functional_vector_identity ${_sx_vector_options})
+if(NOT MSVC)
+  sx_vector_identity(functional_vector_identity_contract ${_sx_vector_options} -ffp-contract=fast)
 endif()
 sx_test_program(functional_prefilter_feline prefilter_feline.cpp)
 target_include_directories(functional_prefilter_feline PRIVATE "${SX_SUPPORTEXT_DIR}")

@@ -395,10 +395,11 @@ ofxsFilterDescribeParamDownscale(OFX::ImageEffectDescriptor &desc,
  */
 // Four doubles in one vector (clang), for the 4 channels of a float RGBA pixel in ofxsFilterInterpolate2D: the 1D
 // filters below take it as their sample type, and compute each lane with the same expression as a double, so with
-// the same roundings and the same fused multiply-adds (#303 stage 3), as the harness and functional_transform3x3_paths
-// show with clang. GCC and the other compilers (MSVC) keep the per-channel doubles until a GCC build checks that its
-// fused multiply-adds (-ffp-contract=fast by default) are the same on the vector lanes.
-#if defined(__clang__)
+// the same roundings and the same fused multiply-adds (#303 stage 3). functional_vector_identity compares it with
+// the per-channel doubles, with the compiler's default contraction and with -ffp-contract=fast. GCC and the other
+// compilers (MSVC) keep the per-channel doubles, as does any build with OFXS_FILTER_NO_D4 defined
+// (functional_vector_identity's scalar build).
+#if !defined(OFXS_FILTER_NO_D4) && defined(__clang__)
 #define OFXS_FILTER_HAS_D4 1
 typedef double OfxsFilterD4 __attribute__( (vector_size(4 * sizeof(double))) );
 #endif
