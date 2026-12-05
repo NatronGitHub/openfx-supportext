@@ -126,8 +126,9 @@ add_subdirectory(otherdir)
 #      continuous (its probe count, its aligned and unaligned computations), and is at most 1.15 times
 #      the best Exact's RMS from a brute-force EWA for unaligned footprints. Header-only, as prefilter_roi;
 #    - transform3x3_roi: the Downscale Filtering choice (#312), and the source RoI of Transform3x3Plugin's
-#      RoI action with it (render scale, PAR, fields, Feline's reach, the canTransform rule) (#288, #292); also
-#      built as functional_transform3x3_roi_sanitize, see below;
+#      RoI action with it (render scale, PAR, fields, Feline's reach, the canTransform rule) (#288, #292), and the opt-in
+#      Extend Edges (the RoD with and without it, with Black Outside and at the identity, its render, enabled state and
+#      describe, openfx-misc#534); also built as functional_transform3x3_roi_sanitize, see below;
 #    - generator_choices: GeneratorPlugin's RoD and clip preferences with Extent and Output Components values
 #      that are not options (#327); also built as functional_generator_choices_sanitize;
 #    - matrix_rotation: ofxsMatrix2D.h's rotations are exact at the multiples of 90 degrees, and bit

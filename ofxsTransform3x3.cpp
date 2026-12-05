@@ -118,6 +118,7 @@ Transform3x3Plugin::Transform3x3Plugin(OfxImageEffectHandle handle,
     , _filter(NULL)
     , _clamp(NULL)
     , _blackOutside(NULL)
+    , _extendEdges(NULL)
     , _downscale(NULL)
     , _motionblur(NULL)
     , _dirBlurAmount(NULL)
@@ -160,6 +161,11 @@ Transform3x3Plugin::Transform3x3Plugin(OfxImageEffectHandle handle,
         _clamp = fetchBooleanParam(kParamFilterClamp);
         _blackOutside = fetchBooleanParam(kParamFilterBlackOutside);
         assert(_invert && _filter && _clamp && _blackOutside);
+        if ( paramExists(kParamTransform3x3ExtendEdges) ) {
+            // opt-in (extendEdges of Transform3x3DescribeInContextEnd)
+            _extendEdges = fetchBooleanParam(kParamTransform3x3ExtendEdges);
+            _extendEdges->setEnabled( !_blackOutside->getValueAtTime( timeLineGetTime() ) );
+        }
         if ( paramExists(kParamTransform3x3MotionBlur) ) {
             _motionblur = fetchDoubleParam(kParamTransform3x3MotionBlur); // GodRays may not have have _motionblur
             assert(_motionblur);
@@ -837,6 +843,12 @@ Transform3x3Plugin::getRegionOfDefinition(const RegionOfDefinitionArguments &arg
         // compute the union of both RODs
         Coords::rectBoundingBox(rod, srcRoD, &rod);
     }
+    if ( _extendEdges && !blackOutside && !identity && _extendEdges->getValueAtTime(time) ) {
+        // Extend Edges: the render repeats the edge pixels of the source outside it (and the RoI reaches the
+        // nearest edge, see getRegionsOfInterest), so the output also covers the source RoD (at the identity, the RoD
+        // is already the source RoD)
+        Coords::rectBoundingBox(rod, srcRoD, &rod);
+    }
 
     // say we set it
     return true;
@@ -1306,6 +1318,12 @@ Transform3x3Plugin::getTransform(const TransformArguments &args,
 
     const double time = args.time;
 
+    // Extend Edges: the RoD also covers the source RoD (getRegionOfDefinition), which a host that concatenates this
+    // transform with others would not use, also in a draft render
+    if ( _extendEdges && _extendEdges->getValueAtTime(time) && !_blackOutside->getValueAtTime(time) && !isIdentity(time) ) {
+        return false;
+    }
+
     if (!args.renderQualityDraft) {
         // first, check if effect has blur, see Transform3x3Plugin::setupAndProcess()
         double motionblur = 0.;
@@ -1468,6 +1486,9 @@ Transform3x3Plugin::changedParam(const InstanceChangedArgs &args,
         assert(paramName != kParamTransform3x3MotionBlur);
 
         changedTransform(args);
+    }
+    if ( (paramName == kParamFilterBlackOutside) && _extendEdges && _blackOutside ) {
+        _extendEdges->setEnabled( !_blackOutside->getValueAtTime(args.time) );
     }
     if (paramName == kParamTransform3x3DirectionalBlur && _directionalBlur) {
         bool directionalBlur;

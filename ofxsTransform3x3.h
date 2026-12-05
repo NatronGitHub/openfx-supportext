@@ -43,6 +43,11 @@
 #define kParamTransform3x3MotionBlurLabel "Motion Blur"
 #define kParamTransform3x3MotionBlurHint "Quality of motion blur rendering. 0 disables motion blur, 1 is a good value. Increasing this slows down rendering."
 
+// opt-in (extendEdges of Transform3x3DescribeInContextEnd): with Black Outside off, the RoD also contains the source's
+#define kParamTransform3x3ExtendEdges "extendEdges"
+#define kParamTransform3x3ExtendEdgesLabel "Extend Edges"
+#define kParamTransform3x3ExtendEdgesHint "When Black outside is unchecked, the output also covers the region of the source image, filled by extending the transformed image's edge pixels outward, so that a moved, rotated or shrunk image leaves no transparent area there (with a perspective, the area behind the camera stays black). Ignored when Black outside is checked."
+
 // extra parameters for DirBlur:
 
 #define kParamTransform3x3DirBlurAmount "amount"
@@ -251,6 +256,7 @@ protected:
     OFX::ChoiceParam* _filter;
     OFX::BooleanParam* _clamp;
     OFX::BooleanParam* _blackOutside;
+    OFX::BooleanParam* _extendEdges; // NULL if the plug-in has no Extend Edges param (Transform3x3DescribeInContextEnd)
     OFX::ChoiceParam* _downscale; // may be NULL (kParamFilterDownscale, optional: Off)
     OFX::DoubleParam* _motionblur;
     OFX::DoubleParam* _dirBlurAmount; // DirBlur only
@@ -287,7 +293,11 @@ OFX::PageParamDescriptor * Transform3x3DescribeInContextBegin(OFX::ImageEffectDe
 // (with eTransform3x3FilteringSincPrefilter only), Off unless given, so that a plug-in that passes nothing
 // renders its projects as before: the new versions of a plug-in pass their default (Exact), the released
 // ones Off. maskFringe (masked only) opts in to the Fringe checkbox of the mask (ofxsMaskDescribeParams), which
-// Transform3x3Plugin then applies.
+// Transform3x3Plugin then applies. extendEdges opts in to the Extend Edges checkbox (kParamTransform3x3ExtendEdges, off
+// by default): when it is checked, Black Outside is off and the transform is not the identity, the RoD is the union of
+// the transformed source RoD and the source RoD, which the render fills from the source extended by repeating its edge
+// pixels, and getTransform gives no transform (a host that concatenates it would lose that RoD). The next opt-in
+// should make these options a struct, rather than a tenth argument.
 enum Transform3x3FilteringEnum
 {
     eTransform3x3FilteringCubic = 0, // Impulse to Notch, supersampling when scaling down
@@ -297,6 +307,7 @@ enum Transform3x3FilteringEnum
 void Transform3x3DescribeInContextEnd(OFX::ImageEffectDescriptor &desc, OFX::ContextEnum context, OFX::PageParamDescriptor* page, bool masked, OFX::Transform3x3Plugin::Transform3x3ParamsTypeEnum paramsType,
                                       Transform3x3FilteringEnum filtering = eTransform3x3FilteringCubic,
                                       FilterDownscaleEnum downscaleDefault = eFilterDownscaleOff,
-                                      bool maskFringe = false);
+                                      bool maskFringe = false,
+                                      bool extendEdges = false);
 } // namespace OFX
 #endif /* defined(openfx_supportext_ofxsTransform3x3_h) */

@@ -249,7 +249,8 @@ struct Param
     std::vector<double> value;
     std::string str; // a String param's value
     std::vector<double> keys; // its key times, in increasing order
-    std::vector<double> rate; // per unit of time, added to the value at times other than 0 (empty: constant)
+    std::vector<double> rate; // per unit of time, added to the value at times other than 0 (empty: constant; the integer
+                              // types, Boolean and Choice too, truncate the sum)
     Props props;
 };
 
@@ -330,10 +331,11 @@ getValueV(Param* p, double time, va_list ap)
         return kOfxStatErrBadHandle;
     }
     for (int k = 0; k < n; ++k) {
+        const double v = p->value[k] + ( (k < (int)p->rate.size()) ? p->rate[k] * time : 0. );
         if ( isIntType(p->type) ) {
-            *va_arg(ap, int*) = (int)p->value[k];
+            *va_arg(ap, int*) = (int)v;
         } else {
-            *va_arg(ap, double*) = p->value[k] + ( (k < (int)p->rate.size()) ? p->rate[k] * time : 0. );
+            *va_arg(ap, double*) = v;
         }
     }
 
