@@ -26,8 +26,10 @@
 #define MISC_TRANSFORMPROCESSOR_H
 
 #include <algorithm>
+#include <atomic>
 #include <climits>
 #include <cmath>
+#include <cstdint> // std::uint32_t
 #include <type_traits>
 #include <vector>
 
@@ -148,6 +150,22 @@ public:
     }
 };
 
+
+// The seed-th element of the van der Corput sequence in base 2
+// (http://en.wikipedia.org/wiki/Van_der_Corput_sequence): the bits of seed mirrored about the binary point,
+// sum_k bit_k 2^-(k+1). Every term is a power of 2 and there are at most 32 of them, so the sum of the digits
+// one by one was exact in double: the bits reversed, times 2^-32, is the same value, without a loop per bit.
+inline double
+ofxsTransform3x3VanDerCorput2(std::uint32_t seed)
+{
+    seed = ( (seed >> 1) & 0x55555555u ) | ( (seed & 0x55555555u) << 1 );
+    seed = ( (seed >> 2) & 0x33333333u ) | ( (seed & 0x33333333u) << 2 );
+    seed = ( (seed >> 4) & 0x0F0F0F0Fu ) | ( (seed & 0x0F0F0F0Fu) << 4 );
+    seed = ( (seed >> 8) & 0x00FF00FFu ) | ( (seed & 0x00FF00FFu) << 8 );
+    seed = (seed >> 16) | (seed << 16);
+
+    return seed * (1. / 4294967296.);
+}
 
 // What the interpolation of a render reads, the same for all its rows (transform3x3InterpolateRow)
 struct Transform3x3Sampling
@@ -655,11 +673,71 @@ private:
     const InterpolateRow _interpolateRow;
     const TwoPassRows _twoPassRows;
     const bool _masked;
+    // the first row not yet given to a thread (multiThreadFunction)
+    std::atomic<int> _nextRow{0};
+
+    void preProcess() OVERRIDE
+    {
+        _nextRow = _renderWindow.y1;
+    }
+
+    // The render window is shared by the threads in blocks of rows, each taken by the next thread that is
+    // free, instead of one band of rows per thread: the regions where a pixel is cheap (outside the source,
+    // the far side of a perspective) no longer leave threads idle. About 4 blocks per thread, of at least 16
+    // rows. One thread, and the renders that rendersInBands() names, keep one band per thread.
+    void multiThreadFunction(unsigned int threadId,
+                             unsigned int nThreads) OVERRIDE
+    {
+        if ( (nThreads <= 1) || rendersInBands() ) {
+            OFX::ImageProcessor::multiThreadFunction(threadId, nThreads);
+
+            return;
+        }
+        const int y2 = _renderWindow.y2;
+        const int block = (int)(std::max)( 16LL, ( (long long)y2 - _renderWindow.y1 ) / (4LL * nThreads) );
+        for (;;) {
+            // take the rows [y1, y1 + n), without moving _nextRow beyond y2 (no int overflow near INT_MAX)
+            int y1 = _nextRow.load();
+            int n = 0;
+            do {
+                if (y1 >= y2) {
+                    return;
+                }
+                n = (int)(std::min)( (long long)block, (long long)y2 - y1 );
+            } while ( !_nextRow.compare_exchange_weak(y1, y1 + n) );
+            if ( _effect.abort() ) {
+                return;
+            }
+            OfxRectI win = _renderWindow;
+            win.y1 = y1;
+            win.y2 = y1 + n;
+            multiThreadProcessImages(win, _renderScale);
+        }
+    }
+
+    // The renders that keep one band of rows per thread (multiThreadFunction). Each output pixel of renderRows
+    // and renderRowsMotionBlur depends only on its own position, so these take blocks. Of the renders that
+    // multiThreadProcessImages tries first:
+    // - the transforms that only scale, translate or swap the axes (renderPixelCopy, renderTwoPass, and in
+    //   renderPrefiltered OfxsFilterPrefilterSeparable) cost the same on every row, and set up a window's columns
+    //   (and, in two passes, its first source rows) once per window, which blocks would repeat;
+    // - Feline's cached render (renderPrefiltered, OfxsFilterFelineLazy): its output doesn't depend on the window
+    //   (functional_prefilter_feline, "lazy split"), but its rows cost about the same, and blocks would cut its
+    //   16-row tiles and repeat their set-up.
+    // Keep this in step with multiThreadProcessImages and renderPrefiltered.
+    bool rendersInBands() const
+    {
+        const OFX::Matrix3x3& H = _invtransform[0];
+
+        return (_motionblur == 0.) &&
+               ( ofxsFilterPrefilterIsSeparable(H) || ( _prefilter && (_downscale == eFilterDownscaleFeline) && ofxsFilterIsAffine(H) ) );
+    }
 
     void multiThreadProcessImages(const OfxRectI& procWindow, const OfxPointD& rs) OVERRIDE
     {
         unused(rs);
         assert(_invtransform);
+        // keep rendersInBands() in step with this dispatch
         if (_motionblur == 0.) { // no motion blur
             if ( !renderPixelCopy(procWindow) && !renderTwoPass(procWindow) && !renderPrefiltered(procWindow) ) {
                 renderRows(procWindow);
@@ -830,6 +908,7 @@ private:
     // than per pixel. False if procWindow is to be rendered per pixel (renderRows). Impulse and Box are not
     // kernel filters, and are always rendered per pixel. Motion blur renders per pixel (renderRowsMotionBlur):
     // its pixels average several transforms.
+    // rendersInBands() mirrors which of these renders keep one band per thread.
     bool renderPrefiltered(const OfxRectI& procWindow)
     {
         if ( !_prefilter || (_filter == eFilterImpulse) || (_filter == eFilterBox) || !_srcImg || !_srcImg->getPixelData() ) {
@@ -910,13 +989,12 @@ private:
                 int maxsamples = minsamples;
                 while (sample < maxsamples) {
                     for (; sample < maxsamples; ++sample, ++seed) {
-                        //int t = 0.5*(van_der_corput<2>(seed1) + van_der_corput<3>(seed2)) * _invtransform.size();
                         int t;
                         if (sample < minsamples) {
                             // distribute the first samples evenly over the interval
-                            t = (int)( ( sample  + van_der_corput<2>(seed) ) * _invtransformsize / (double)minsamples );
+                            t = (int)( ( sample  + ofxsTransform3x3VanDerCorput2(seed) ) * _invtransformsize / (double)minsamples );
                         } else {
-                            t = (int)(van_der_corput<2>(seed) * _invtransformsize);
+                            t = (int)(ofxsTransform3x3VanDerCorput2(seed) * _invtransformsize);
                         }
                         // NON-GENERIC TRANSFORM
                         _interpolateRow(s, _invtransform[t], y, x, x + 1, tmpPix);
@@ -999,28 +1077,6 @@ private:
         }
     } // renderRowsMotionBlur
 
-    // Compute the /seed/th element of the van der Corput sequence
-    // see http://en.wikipedia.org/wiki/Van_der_Corput_sequence
-    template <int base>
-    double van_der_corput(unsigned int seed)
-    {
-        double base_inv;
-        int digit;
-        double r;
-
-        r = 0.0;
-
-        base_inv = 1.0 / ( (double)base );
-
-        while (seed != 0) {
-            digit = seed % base;
-            r = r + ( (double)digit ) * base_inv;
-            base_inv = base_inv / ( (double)base );
-            seed = seed / base;
-        }
-
-        return r;
-    }
 
     unsigned int hash(unsigned int a)
     {

@@ -25,19 +25,19 @@ Transform3x3 list the last three only with `eFilterSetSinc`.
 | Mitchell | B = ⅓, C = ⅓ | 2 | no (smooths) | yes | — |
 | Parzen | B = 1, C = 0 (cubic B-spline) | 2 | no (smooths) | no | — |
 | Notch | B = 1.5, C = −¼ | 2 | no (smooths) | no | — |
-| Lanczos4 | sinc(x) sinc(x/2) | 2 | yes | yes | yes (#317) |
-| Lanczos6 | sinc(x) sinc(x/3) | 3 | yes | yes | yes (#317) |
-| Sinc4 | sinc(x), truncated | 2 | yes | yes | yes (#317) |
+| Lanczos4 | sinc(x) sinc(x/2) | 2 | yes | yes | yes |
+| Lanczos6 | sinc(x) sinc(x/3) | 3 | yes | yes | yes |
+| Sinc4 | sinc(x), truncated | 2 | yes | yes | yes |
 
 - **Interpolating:** the kernel is 1 at 0 and 0 at the other integers, so the
   filter returns a pixel's value at its centre.
-- **Clamp** (`ofxsFilterUsesClamp`, #304): a stage whose weights can be negative
+- **Clamp** (`ofxsFilterUsesClamp`): a stage whose weights can be negative
   clamps its result to the range of its inputs when Clamp is checked. A stage
   with nonnegative weights cannot overshoot and is not clamped. The column
   shows the filters whose own kernel has negative weights.
 - **Exact zeros:** the weights at nonzero integer offsets are exactly 0.0 and
   the centre's exactly 1.0. The sinc-based weights are set exactly there,
-  rather than taken from sin(πk)/(πk) in double (#317). This is what lets the
+  rather than taken from sin(πk)/(πk) in double (`ofxsFilterSinc`). This is what lets the
   copy path include these filters.
 
 The render paths
@@ -46,20 +46,20 @@ The render paths
 Transform3x3's processor takes, in this order, the first path that applies.
 Each gives the per-pixel interpolation's result.
 
-1. **Copy** (#313): an integer translation, quarter turn or flip at scale 1,
+1. **Copy**: an integer translation, quarter turn or flip at scale 1,
    with an interpolating filter, and no -0, NaN or ±inf among the samples read.
    The output is a pixel copy, bit for bit the interpolation.
-2. **Two passes** (#314): an axis-aligned or axis-swapping transform. The
+2. **Two passes**: an axis-aligned or axis-swapping transform. The
    vertical pass sums the source rows into one line, and the horizontal pass
    samples that line.
-   - Where nothing is scaled down (#314), the output is the per-pixel
+   - Where nothing is scaled down, the output is the per-pixel
      interpolation bit for bit, as the tests check.
    - Scaled-down pixels with Downscale Filtering (`OfxsFilterPrefilterSeparable`,
      Exact's or Feline's taps) are summed in another order than the per-pixel
      prefilter, so the float output may differ from it in the last bit: at most
-     1 unit in the last place was measured, and the tests allow 2 (#316). With
+     1 unit in the last place was measured, and the tests allow 2. With
      Feline's taps, no difference was measured.
-3. **Feline, lazily** (#292): with Feline, another affine transform, where the
+3. **Feline, lazily**: with Feline, another affine transform, where the
    cost rule below prefers it (`OfxsFilterFelineLazy`). The derivatives, the
    footprint and its probes are then the same at every pixel, and the probes
    of nearby pixels read the same values of the Gaussian-filtered source.
@@ -83,7 +83,7 @@ openfx-misc pass Exact in their new versions (Transform, TransformMasked,
 Card3D, and CornerPin, CornerPinMasked and Reformat from version 2) and Off in
 their released ones; DirBlur passes nothing (Off). A value outside the options
 fails the render
-with "Unknown downscale filtering", as an unknown Filter does (#306).
+with "Unknown downscale filtering", as an unknown Filter does.
 
 - **Off**: the image is supersampled with the bilinear filter where it is
   scaled down. This is the filtering of the versions before this parameter,
@@ -91,7 +91,7 @@ with "Unknown downscale filtering", as an unknown Filter does (#306).
 - **Exact**: the chosen filter's kernel is widened by the norm of each row of J
   (up to 16) along each source axis (`ofxsFilterInterpolate2DPrefilter`). This
   is exact where the rows of J are orthogonal (scales, quarter turns,
-  rotations with a uniform scale, #315). Elsewhere (skews, rotated non-uniform
+  rotations with a uniform scale). Elsewhere (skews, rotated non-uniform
   scales, perspective), it blurs the footprint's long axis and aliases along
   its short one.
 - **Feline**: the elliptical Gaussian (EWA, Heckbert 1989) of each output
@@ -183,7 +183,7 @@ reconstruction included: T = √(R² + ρ²), with ρ = σ_recon / c from the ta
   per-pixel evaluation (no difference measured; the tests allow 2 units in the
   last place). The aligned and unaligned computations agree
   where they meet (a rotation by 10⁻⁹ degrees, within 10⁻⁴).
-- **Clamp** (#304): the Gaussian and the line have nonnegative weights and
+- **Clamp**: the Gaussian and the line have nonnegative weights and
   don't clamp. The interpolation clamps as the chosen filter does: each row to
   its two nearest values, then the column to its two nearest rows, on the
   Gaussian-filtered values. A probe that clamps can't be merged, so with Clamp
@@ -207,7 +207,7 @@ smaller, which matches the measurements below. Its memory is two regions of at
 most 2¹⁸ source pixels (a tile's taps), each value 4 floats and an int with
 RGBA: about 10 MB per thread. The last discrete Gaussian computed is kept by
 the caller (per thread in the processor, per object in the two-pass and lazy
-renders), not in thread-local storage, which macOS never unloads (#263).
+renders), not in thread-local storage, which macOS never unloads.
 
 ### Measurements
 
@@ -354,7 +354,7 @@ coordinates, by the larger of the unfielded and the fielded render's margin:
   reads the same taps.
 - **canTransform**: a host that concatenates the transform with upstream ones
   (Natron) renders a footprint up to half a source pixel larger than this
-  effect's (#282), so half a pixel is added on each side.
+  effect's, so half a pixel is added on each side.
 
 The tests `functional_prefilter_roi` (the width bound, Feline's reach) and
 `functional_transform3x3_roi` (the RoI action's conversion to canonical

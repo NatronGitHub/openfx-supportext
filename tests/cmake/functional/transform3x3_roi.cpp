@@ -781,7 +781,7 @@ testDescribe()
     struct
     {
         const char* id;
-        int defaultArgs; // 0: none, 1: the default only, 2: both, 3: the transitional checkbox helper (def Exact: on)
+        int defaultArgs; // 0: none, 1: the default only, 2: both
         OFX::FilterDownscaleEnum def;
         OFX::FilterDownscaleSetEnum set;
         const char* last; // the label and enum of the third option, NULL for none
@@ -795,8 +795,6 @@ testDescribe()
         { "describe/Off-Exact Exact", 2, OFX::eFilterDownscaleExact, OFX::eFilterDownscaleSetOffExact, NULL, NULL, OFX::eFilterDownscaleExact },
         { "describe/Off-Exact Off", 2, OFX::eFilterDownscaleOff, OFX::eFilterDownscaleSetOffExact, NULL, NULL, OFX::eFilterDownscaleOff },
         { "describe/Off-Exact Feline", 2, OFX::eFilterDownscaleFeline, OFX::eFilterDownscaleSetOffExact, NULL, NULL, OFX::eFilterDownscaleExact },
-        { "describe/transitional checkbox on", 3, OFX::eFilterDownscaleExact, OFX::eFilterDownscaleSetAll, "Feline", "feline", OFX::eFilterDownscaleExact },
-        { "describe/transitional checkbox off", 3, OFX::eFilterDownscaleOff, OFX::eFilterDownscaleSetAll, "Feline", "feline", OFX::eFilterDownscaleOff },
     };
     for (const auto& c : cases) {
         SxMock::Effect mock(NULL);
@@ -805,8 +803,6 @@ testDescribe()
             OFX::ofxsFilterDescribeParamDownscale(desc, NULL);
         } else if (c.defaultArgs == 1) {
             OFX::ofxsFilterDescribeParamDownscale(desc, NULL, c.def);
-        } else if (c.defaultArgs == 3) {
-            OFX::ofxsFilterDescribeParamPrefilter(desc, NULL, c.def == OFX::eFilterDownscaleExact);
         } else {
             OFX::ofxsFilterDescribeParamDownscale(desc, NULL, c.def, c.set);
         }
@@ -840,29 +836,23 @@ testDescribe()
                         c.expectedDefault);
         }
     }
-    // the transitional overload of Transform3x3DescribeInContextEnd (openfx-misc master passes a bool): true is
-    // Exact, false Off; a FilterDownscaleEnum, or nothing, takes the enum overload
+    // Transform3x3DescribeInContextEnd, with the sinc filters: its default reaches the choice (Feline), and without
+    // one the choice defaults to Off
     struct
     {
         const char* id;
-        int arg; // 0: false, 1: true, 2: eFilterDownscaleFeline, 3: none
+        bool feline; // pass eFilterDownscaleFeline, else no default
         int expectedDefault;
     } const ends[] = {
-        { "describe/Transform3x3 true", 1, OFX::eFilterDownscaleExact },
-        { "describe/Transform3x3 false", 0, OFX::eFilterDownscaleOff },
-        { "describe/Transform3x3 Feline", 2, OFX::eFilterDownscaleFeline },
-        { "describe/Transform3x3 no default", 3, OFX::eFilterDownscaleOff },
+        { "describe/Transform3x3 sinc Feline", true, OFX::eFilterDownscaleFeline },
+        { "describe/Transform3x3 no default", false, OFX::eFilterDownscaleOff },
     };
     for (const auto& e : ends) {
         SxMock::Effect mock(NULL);
         OFX::ImageEffectDescriptor desc( mock.handle() );
         const auto params = OFX::Transform3x3Plugin::eTransform3x3ParamsTypeMotionBlur;
         const auto filtering = OFX::eTransform3x3FilteringSincPrefilter;
-        if (e.arg == 0) {
-            OFX::Transform3x3DescribeInContextEnd(desc, OFX::eContextFilter, NULL, false, params, filtering, false);
-        } else if (e.arg == 1) {
-            OFX::Transform3x3DescribeInContextEnd(desc, OFX::eContextFilter, NULL, false, params, filtering, true);
-        } else if (e.arg == 2) {
+        if (e.feline) {
             OFX::Transform3x3DescribeInContextEnd(desc, OFX::eContextFilter, NULL, false, params, filtering, OFX::eFilterDownscaleFeline);
         } else {
             OFX::Transform3x3DescribeInContextEnd(desc, OFX::eContextFilter, NULL, false, params, filtering);
@@ -876,8 +866,8 @@ testDescribe()
             std::printf("FAIL %s: Downscale Filtering's default is not %d\n", e.id, e.expectedDefault);
         }
     }
-    std::printf("describe: Downscale Filtering with Off, Exact and Feline, and with Off and Exact; the transitional "
-                "checkbox helpers\n");
+    std::printf("describe: Downscale Filtering with Off, Exact and Feline, and with Off and Exact; Transform3x3 with the "
+                "sinc filters, with Feline and without a default\n");
 }
 
 } // namespace
