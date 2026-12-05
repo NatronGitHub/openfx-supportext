@@ -393,13 +393,17 @@ ofxsFilterDescribeParamDownscale(OFX::ImageEffectDescriptor &desc,
    collect(subs({B=3/2,C=-1/4},R(d)),d);
    collect(subs({B=3/2,C=-1/4},R0(d)),d);
  */
-// Four doubles in one vector (clang), for the 4 channels of a float RGBA pixel in ofxsFilterInterpolate2D: the 1D
-// filters below take it as their sample type, and compute each lane with the same expression as a double, so with
-// the same roundings and the same fused multiply-adds (#303 stage 3). functional_vector_identity compares it with
-// the per-channel doubles, with the compiler's default contraction and with -ffp-contract=fast. GCC and the other
-// compilers (MSVC) keep the per-channel doubles, as does any build with OFXS_FILTER_NO_D4 defined
-// (functional_vector_identity's scalar build).
-#if !defined(OFXS_FILTER_NO_D4) && defined(__clang__)
+// Four doubles in one vector, for the 4 channels of a float RGBA pixel in ofxsFilterInterpolate2D: the 1D filters
+// below take it as their sample type, and compute each lane with the same expression as a double, so with the same
+// roundings and the same fused multiply-adds (#303 stage 3). functional_vector_identity compares it with the
+// per-channel doubles, with the compiler's default contraction and with -ffp-contract=fast. Enabled with clang, and
+// with GCC on aarch64 and on x86 with AVX (without AVX, GCC passes these 32-byte vectors differently and notes it,
+// -Wpsabi), but not on Windows (MinGW, Cygwin), whose GCC doesn't align the stack for 32-byte vectors (GCC bug
+// 54412). MSVC, which has no vector extensions, GCC on Windows and GCC on x86 without AVX keep the per-channel
+// doubles, as does any build with OFXS_FILTER_NO_D4 defined (functional_vector_identity's scalar build).
+#if !defined(OFXS_FILTER_NO_D4) && \
+    ( defined(__clang__) || \
+      ( defined(__GNUC__) && !defined(_WIN32) && !defined(__CYGWIN__) && ( defined(__aarch64__) || defined(__AVX__) ) ) )
 #define OFXS_FILTER_HAS_D4 1
 typedef double OfxsFilterD4 __attribute__( (vector_size(4 * sizeof(double))) );
 #endif
