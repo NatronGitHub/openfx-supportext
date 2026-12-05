@@ -90,9 +90,11 @@ jobs:
           # (SX_REQUIRE_CMAKE3) instead of disabling it (#275)
           # Linux and macOS: openfx's plugin-unload-test must exist, else the configure fails,
           # instead of the unload tests being left out (SX_REQUIRE_UNLOAD_TEST, #287)
+          # Linux (GCC) and macOS (clang): functional_vector_identity's vector build must have the float RGBA
+          # vector type (SX_REQUIRE_VECTOR_KERNEL), which that test then compares with the per-channel doubles
           unload=()
           if [ "$RUNNER_OS" = Linux ] || [ "$RUNNER_OS" = macOS ]; then
-            unload=(-DSX_REQUIRE_UNLOAD_TEST=ON)
+            unload=(-DSX_REQUIRE_UNLOAD_TEST=ON -DSX_REQUIRE_VECTOR_KERNEL=ON)
           fi
           cmake3=()
           if [ "$RUNNER_OS" = Linux ]; then

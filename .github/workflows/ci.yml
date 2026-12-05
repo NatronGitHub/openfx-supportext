@@ -3,7 +3,8 @@ name: Continuous Integration
 # On pushes to master, RB-* and tags, on ready (non-draft) pull requests, and on demand
 # (`gh workflow run ci.yml --ref <branch>`, e.g. a draft's rebased branch before it is marked
 # ready): one build per platform in C++17: Linux (see build-one.yml) and Windows (an MSVC x64
-# compile check and the CMake helper tests), then macOS, which doesn't run on demand. The Windows MSYS2 UCRT64 build is weekly (extended.yml),
+# compile check and the CMake helper tests), the CMake helper tests with GCC 14 on arm64 (informative), then macOS
+# (informative), which doesn't run on demand. The Windows MSYS2 UCRT64 build is weekly (extended.yml),
 # following the maintainer's Windows policy (one fast C++17 Windows build per change).
 # Extra variants (C++20, C++23, other openfx versions) are in extended.yml.
 
@@ -49,6 +50,51 @@ jobs:
       name: ${{ matrix.name }}
       os: ${{ matrix.os }}
       shell: ${{ matrix.shell }}
+
+  # GCC 14 on arm64 (aarch64), the compiler of Natron's Linux aarch64 packages, where ofxsFilter.h enables the
+  # float RGBA vector kernel: the CMake helper tests only (tests/cmake, whose functional_vector_identity compares that
+  # kernel with the per-channel doubles at -O3, with GCC's default contraction and with -ffp-contract=fast). No
+  # packages, no openfx-misc build. Informative, as macOS: merging only requires Linux and Windows, but this job
+  # must be green before a change to the vector kernel or its guard merges.
+  arm64:
+    name: Ubuntu 24.04 arm64 (GCC 14, tests, informative)
+    # no CI on draft pull requests (run it on demand instead)
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 30
+    steps:
+      - name: Checkout openfx-supportext
+        uses: actions/checkout@v7
+      - name: Checkout openfx master
+        uses: actions/checkout@v7
+        with:
+          repository: NatronGitHub/openfx
+          ref: master
+          path: openfx
+      - name: Install Ubuntu packages
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libgl-dev libglu1-mesa-dev libegl-dev libexpat1-dev g++-14
+      - name: Compiler version
+        run: g++-14 --version
+      - name: CMake helper, functional tests
+        run: |
+          set -eo pipefail
+          cmake -S tests/cmake -B "$RUNNER_TEMP/supportext-cmake-tests" -DOPENFX_DIR="$PWD/openfx" \
+            -DCMAKE_CXX_COMPILER=g++-14 -DSX_REQUIRE_UNLOAD_TEST=ON -DSX_REQUIRE_VECTOR_KERNEL=ON
+          CMAKE_BUILD_PARALLEL_LEVEL="$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 4)" \
+            ctest --test-dir "$RUNNER_TEMP/supportext-cmake-tests" -R functional_ --output-on-failure --no-tests=error
+      - name: Renders that differ in NaN signs only
+        # transform3x3_paths compares the two-pass render (scalar) with the per-pixel one (the vector kernel here)
+        # with every NaN as one value, and counts the renders that differ only in NaN signs: printed here, since
+        # ctest shows a passing test's output only on failure
+        if: ${{ !cancelled() }}
+        run: |
+          set -eo pipefail
+          for t in functional_transform3x3_paths functional_transform3x3_paths_contract; do
+            echo "$t:"
+            "$RUNNER_TEMP/supportext-cmake-tests/functional/$t" | grep -E "NaN signs only|checks,"
+          done
 
   macos:
     name: macOS 15 arm64 (Xcode clang)

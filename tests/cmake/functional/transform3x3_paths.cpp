@@ -37,6 +37,10 @@
 // Why: the paths are only taken by transforms that the other tests don't render, the row driver serves every
 // Transform3x3 plug-in, and their output must not change existing projects.
 //
+// Float renders are compared with every NaN as one value (SxNaN.h): the per-pixel render's float RGBA vector
+// kernel may give a NaN the other sign than the two-pass render's scalar code. The renders that differ only so are
+// counted ("N renders differ ... in NaN signs only"); a number that differs fails, with its bits.
+//
 // Prints one line per failed check, and exits with 0 if all passed.
 #include <algorithm>
 #include <cmath>
@@ -50,6 +54,7 @@
 #include <vector>
 
 #include "MockHost.h"
+#include "SxNaN.h"
 
 #include "ofxsFilter.h"
 #include "ofxsImageBlenderMasked.h"
@@ -62,6 +67,13 @@ namespace {
 
 int gChecks = 0;
 int gFailures = 0;
+int gNaNSignsOnly = 0; // the float renders whose bytes differ from the reference in NaN signs or payloads only
+struct
+{
+    std::uint32_t reference;
+    std::uint32_t render;
+    size_t index;
+} gFirstDifference = { 0, 0, 0 }; // the first differing value of the last float render that differs in a number
 
 typedef std::vector<double> V;
 
@@ -372,6 +384,19 @@ check(Instance& in,
     }
     ++gChecks;
     bool same = std::memcmp( &ref[0], &dst.data[0], ref.size() * sizeof(PIX) ) == 0;
+    if constexpr (std::is_same<PIX, float>::value) {
+        // every NaN as one value (SxNaN.h): the per-pixel render's float RGBA vector kernel may give a NaN the other
+        // sign than the two-pass render's scalar code; every number must still be the same
+        if (!same) {
+            const size_t i = SxNaN::firstDifference( &ref[0], &dst.data[0], ref.size() );
+            if ( i == ref.size() ) {
+                ++gNaNSignsOnly;
+                same = true;
+            } else {
+                gFirstDifference = { SxNaN::bits(ref[i]), SxNaN::bits(dst.data[i]), i };
+            }
+        }
+    }
     if ( !same && r.prefilter && r.feline && OFX::ofxsFilterIsAffine(t.H) && !OFX::ofxsFilterPrefilterIsSeparable(t.H) ) {
         // Feline's lazy render (OfxsFilterFelineLazy) stores the filtered source in float: within kLazyUlps of
         // the reference (units in the last place of 1, relative beyond 1), non-finite where it is; with integer
@@ -401,6 +426,10 @@ check(Instance& in,
         std::printf("FAIL %s, %s source, depth %d: filter %d, Clamp %d, Black Outside %d, Prefilter %d, Feline %d, masked %d, "
                     "blur %d: the render differs from the per-pixel reference\n", t.name, sourceName, (int)sizeof(PIX),
                     (int)r.filter, (int)r.clamp, (int)r.blackOutside, (int)r.prefilter, (int)r.feline, (int)r.masked, (int)r.blur);
+        if constexpr (std::is_same<PIX, float>::value) {
+            std::printf("  first differing value %zu: reference 0x%08x, render 0x%08x\n", gFirstDifference.index,
+                        (unsigned)gFirstDifference.reference, (unsigned)gFirstDifference.render);
+        }
     }
     gImages.clear();
 
@@ -983,6 +1012,7 @@ main()
     testDescribeOptIn();
     testThreads(unmasked);
     testVanDerCorput();
+    std::printf("transform3x3 paths: %d renders differ from the reference in NaN signs only (every number the same)\n", gNaNSignsOnly);
     std::printf("transform3x3 paths: %d checks, %d failed\n", gChecks, gFailures);
 
     return gFailures ? 1 : 0;
