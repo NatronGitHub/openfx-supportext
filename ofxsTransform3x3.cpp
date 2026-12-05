@@ -135,8 +135,11 @@ Transform3x3Plugin::Transform3x3Plugin(OfxImageEffectHandle handle,
     , _process()
     , _exactRoDMargins(false)
 {
+    // an unconnected clip has the components kOfxImageComponentNone (ofxImageEffect.h), and at
+    // createInstance even the mandatory clips are unconnected (and in Natron, an Output with no
+    // node downstream)
     _dstClip = fetchClip(kOfxImageEffectOutputClipName);
-    assert(1 <= _dstClip->getPixelComponentCount() && _dstClip->getPixelComponentCount() <= 4);
+    assert( !_dstClip->isConnected() || (1 <= _dstClip->getPixelComponentCount() && _dstClip->getPixelComponentCount() <= 4) );
     _srcClip = getContext() == eContextGenerator ? NULL : fetchClip(kOfxImageEffectSimpleSourceClipName);
     assert( !_srcClip || !_srcClip->isConnected() || (1 <= _srcClip->getPixelComponentCount() && _srcClip->getPixelComponentCount() <= 4) );
     // name of mask clip depends on the context

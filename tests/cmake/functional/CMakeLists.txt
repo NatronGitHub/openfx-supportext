@@ -164,10 +164,13 @@ add_subdirectory(otherdir)
 #      the rotations with a uniform scale down (#315); Feline's lazy render of the affine transforms within
 #      1e-6 (#292); Fringe on a mask, and its opt-in, and a channel selector in the render, the RoD and the RoI
 #      and in ImageBlenderMasked (openfx-misc#271). Also built as
-#      functional_transform3x3_paths_contract, with the options of prefilter_roi_contract.
+#      functional_transform3x3_paths_contract, with the options of prefilter_roi_contract;
 #    - vector_identity: the float RGBA vector kernel (OfxsFilterD4) gives the per-channel doubles' bytes, with
 #      this compiler's default contraction and with -ffp-contract=fast; see the comment before
-#      sx_vector_identity below.
+#      sx_vector_identity below;
+#    - unconnected_clips: GenericTrackerPlugin's and Transform3x3Plugin's constructors accept unconnected
+#      clips that report the components None, as at createInstance (openfx-misc#535). Built with NDEBUG
+#      undefined, the SupportExt sources too, so that their asserts run in any build type.
 sx_test_program(functional_overlay_pen overlay_pen.cpp)
 supportext_add_sources(functional_overlay_pen COMPONENTS POSITION_INTERACT TRANSFORM_INTERACT
                        RECTANGLE_INTERACT RAMP TRACKING)
@@ -313,6 +316,9 @@ sx_test_program(functional_multiplane_disconnected multiplane_disconnected.cpp)
 supportext_add_sources(functional_multiplane_disconnected COMPONENTS MULTIPLANE)
 sx_test_program(functional_transform3x3_paths transform3x3_paths.cpp)
 supportext_add_sources(functional_transform3x3_paths COMPONENTS TRANSFORM3X3)
+sx_test_program(functional_unconnected_clips unconnected_clips.cpp)
+supportext_add_sources(functional_unconnected_clips COMPONENTS TRACKING TRANSFORM3X3)
+target_compile_options(functional_unconnected_clips PRIVATE $<IF:$<CXX_COMPILER_ID:MSVC>,/UNDEBUG,-UNDEBUG>)
 # the threads case runs the fake host's std::thread suite (SxMock::setThreads)
 find_package(Threads REQUIRED)
 target_link_libraries(functional_transform3x3_paths PRIVATE Threads::Threads)
