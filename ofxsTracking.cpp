@@ -61,13 +61,18 @@ GenericTrackerPlugin::GenericTrackerPlugin(OfxImageEffectHandle handle)
     , _forwardButton(NULL)
     , _instanceName(NULL)
 {
+    // an unconnected clip has the components kOfxImageComponentNone (ofxImageEffect.h), and at
+    // createInstance even the mandatory clips are unconnected (and in Natron, an Output with no
+    // node downstream)
     _dstClip = fetchClip(kOfxImageEffectOutputClipName);
-    assert(_dstClip->getPixelComponents() == ePixelComponentAlpha ||
+    assert(!_dstClip->isConnected() ||
+           _dstClip->getPixelComponents() == ePixelComponentAlpha ||
            _dstClip->getPixelComponents() == ePixelComponentRGB ||
            _dstClip->getPixelComponents() == ePixelComponentRGBA);
     _srcClip = getContext() == eContextGenerator ? NULL : fetchClip(kOfxImageEffectSimpleSourceClipName);
     assert( (!_srcClip && getContext() == eContextGenerator) ||
-            (_srcClip->getPixelComponents() == ePixelComponentAlpha ||
+            (!_srcClip->isConnected() ||
+             _srcClip->getPixelComponents() == ePixelComponentAlpha ||
              _srcClip->getPixelComponents() == ePixelComponentRGB ||
              _srcClip->getPixelComponents() == ePixelComponentRGBA) );
 

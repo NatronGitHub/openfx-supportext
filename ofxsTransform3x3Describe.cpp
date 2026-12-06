@@ -167,7 +167,8 @@ Transform3x3DescribeInContextEnd(ImageEffectDescriptor &desc,
                                  Transform3x3Plugin::Transform3x3ParamsTypeEnum paramsType,
                                  Transform3x3FilteringEnum filtering,
                                  FilterDownscaleEnum downscaleDefault,
-                                 bool maskFringe)
+                                 bool maskFringe,
+                                 bool extendEdges)
 {
     // invert
     {
@@ -189,6 +190,17 @@ Transform3x3DescribeInContextEnd(ImageEffectDescriptor &desc,
         // with the filtering parameters, after Black Outside: the other parameters keep Nuke's order
         // (Nuke has no such knob)
         ofxsFilterDescribeParamDownscale(desc, page, downscaleDefault);
+    }
+    if (extendEdges) {
+        // after the filtering parameters, with Black Outside, which disables it
+        BooleanParamDescriptor* param = desc.defineBooleanParam(kParamTransform3x3ExtendEdges);
+        param->setLabel(kParamTransform3x3ExtendEdgesLabel);
+        param->setHint(kParamTransform3x3ExtendEdgesHint);
+        param->setDefault(false);
+        param->setAnimates(true);
+        if (page) {
+            page->addChild(*param);
+        }
     }
 
     // motionBlur
