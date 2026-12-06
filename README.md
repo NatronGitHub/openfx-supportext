@@ -32,8 +32,8 @@ Filtering and transforms
 ------------------------
 
 [doc/filtering.md](doc/filtering.md) describes the filters, the render paths of
-Transform3x3, Downscale Filtering (Exact, Feline and Rows, with Feline's definition and
-measurements and Rows' definition), and the RoI rules.
+Transform3x3, Downscale Filtering (Exact, Feline and Rows: their definitions, and the
+measurements of Feline and Rows), and the RoI rules.
 
 Contributing
 ------------
