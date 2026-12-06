@@ -1,5 +1,5 @@
 // a plug-in using the header-only PositionInteract and PointsInteract overlays (#228, #223);
-// its NoThrowEditBlock is the example that ofxsPositionInteract.h's setPointValue doc names
+// its setPointValue is the edit block example that ofxsPositionInteract.h's setPointValue doc names
 #include "ofxsPositionInteract.h"
 struct SxTestPositionParam
 {
@@ -41,42 +41,11 @@ private:
     // point1 is hidden while the showPoint1 checkbox is off
     bool isPointShown(int i, double time) const OVERRIDE { return i != 1 || _showPoint1->getValueAtTime(time); }
 
-    // an edit block that never throws (before openfx 45578b69, the Support library's
-    // EditBlock throws from its destructor if the host fails paramEditEnd)
-    class NoThrowEditBlock
-    {
-    public:
-        NoThrowEditBlock(OFX::ParamSet& params, const char* name)
-            : _params(&params)
-        {
-            try {
-                _params->beginEditBlock(name);
-            } catch (...) {
-                _params = NULL; // no block to end
-            }
-        }
-
-        ~NoThrowEditBlock()
-        {
-            if (_params) {
-                try {
-                    _params->endEditBlock();
-                } catch (...) {
-                }
-            }
-        }
-
-        NoThrowEditBlock(const NoThrowEditBlock&) = delete;
-        NoThrowEditBlock& operator=(const NoThrowEditBlock&) = delete;
-
-    private:
-        OFX::ParamSet* _params;
-    };
-
     void setPointValue(int i, double time, const OfxPointD& p, bool firstChange, bool dragEnd) OVERRIDE
     {
         // the bookkeeping shares the undo step of the move: every change gets an edit block
-        NoThrowEditBlock block(*_effect, "Move point");
+        OFX::ParamSet::EditBlock block(*_effect, "Move point",
+                                       OFX::ParamSet::EditBlock::eBeginNow, OFX::ParamSet::EditBlock::eHostErrorsIgnore);
         // ... the plug-in's bookkeeping, if firstChange || dragEnd
         OFX::PointsInteract::setPointValue(i, time, p, firstChange, dragEnd);
     }
