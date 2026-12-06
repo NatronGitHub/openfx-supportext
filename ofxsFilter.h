@@ -61,11 +61,8 @@ namespace OFX {
     "elliptical Gaussian (EWA), approximated by Gaussian samples along its long axis (Feline, McCormack et al. 1999): " \
     "skews, rotations and perspectives are filtered along the directions they stretch and shrink the image. Where the " \
     "image is not scaled down, the filter interpolates it.", "feline"
-#define kParamFilterDownscaleOptionRows "Rows", "Filter along the rows of the output, as the reference host's Transform does: a row of the " \
-    "output is a line across the source; along the source axis that this line follows most, the filter is centred on " \
-    "the source position and as wide as the step along the row, and in each source column (or row) it takes in, the " \
-    "filter of the other axis is centred on the line. This changes the image where it is not scaled down too: a " \
-    "rotated image stays sharper than with the other options. The filters are read from a table of 64 entries per pixel.", "rows"
+#define kParamFilterDownscaleOptionRows "Rows", "Filter along the rows of the output: a rotated or skewed image stays " \
+    "sharper than with Exact or Feline. Unlike them, this option changes the image even where it is not scaled down.", "rows"
 
 // The options of Downscale Filtering (kParamFilterDownscale), in their order in the Choice
 enum FilterDownscaleEnum
