@@ -817,10 +817,7 @@ Transform3x3Plugin::getRegionOfDefinition(const RegionOfDefinitionArguments &arg
     // The source RoD is finite here (an infinite one returned above).
     OfxRectD srcRoDFiltered = srcRoD;
     if (_exactRoDMargins && blackOutside && expandForBlackOutside) {
-        FilterEnum filter = eFilterCubic; // also for an unknown value: the render then fails (#306)
-        if (_filter) {
-            filter = ofxsChoiceToEnum(_filter->getValueAtTime(time), eFilterSinc4).value_or(filter);
-        }
+        const FilterEnum filter = getRegionFilter(time);
         const double support = ofxsFilterSupport(filter);
         const double srcPar = _srcClip->getPixelAspectRatio();
         // in y, field lines of 2 canonical rows (ofxsMatPixelToCanonical), since the field is not known
@@ -873,6 +870,17 @@ Transform3x3Plugin::getDownscale(double time,
     }
 
     return downscale.value_or(eFilterDownscaleExact);
+}
+
+FilterEnum
+Transform3x3Plugin::getRegionFilter(double time) const
+{
+    if (!_filter) {
+        return eFilterCubic;
+    }
+
+    // Cubic also for an unknown value: the render then fails (#306)
+    return ofxsChoiceToEnum(_filter->getValueAtTime(time), eFilterSinc4).value_or(eFilterCubic);
 }
 
 // Downscale Filtering: the kernel of radius R (prefilterRadius) is widened by the derivative of the
@@ -1007,10 +1015,7 @@ Transform3x3Plugin::getRegionsOfInterest(const RegionsOfInterestArguments &args,
     // set srcRoI from roi
     transformRegion(roi, time, view, blur, isIdentity(time), &srcRoI);
 
-    FilterEnum filter = eFilterCubic; // also for an unknown value: the render then fails (#306)
-    if (_filter) {
-        filter = ofxsChoiceToEnum(_filter->getValueAtTime(time), eFilterSinc4).value_or(filter);
-    }
+    const FilterEnum filter = getRegionFilter(time);
 
     assert(srcRoI.x1 <= srcRoI.x2 && srcRoI.y1 <= srcRoI.y2);
 

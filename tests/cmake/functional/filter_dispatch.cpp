@@ -14,7 +14,18 @@
 // same (filter, Clamp) for every value; a mismatch renders another filter, or with Clamp where the
 // released plug-ins render without it. ofxsFilter.h is header-only: no component, only the Support library.
 //
+// It also checks ofxsFilterSincAxis(), the taps and weights of one axis of the sinc-based filters (Lanczos4,
+// Lanczos6, Sinc4), which the per-pixel and the two-pass renders share:
+// - the weights at a few positions d, against the closed-form kernel (sin(pi x) / (pi x), times
+//   sin(pi x / a) / (pi x / a) for Lanczos a), divided by their sum, and their sum, 1;
+// - the returned d, and the taps c - R + 1 ... c + R, clamped to [lo, hi) without Black Outside;
+// - near the int range limits, with Black Outside, the taps clamped to INT_MIN and INT_MAX.
+// Why: since both renders call it, transform3x3_paths, which compares them bit for bit, no longer checks its
+// weights; a wrong weight that is exact at d = 0 and 1 passes every render test but prefilter_feline's.
+//
 // Prints one line per failed check, and exits with 0 if all passed.
+#include <climits>
+#include <cmath>
 #include <cstdio>
 #include <cstring>
 
@@ -85,6 +96,88 @@ testSet()
     check(calls == 0, "no call outside FilterEnum", OFX::eFilterSinc4 + 1, true);
     check(!called, "returns false outside FilterEnum", OFX::eFilterSinc4 + 1, true);
 }
+// the closed-form 1D kernel of a sinc-based filter at x (not an integer), independent of ofxsFilterKernel
+double
+closedForm(OFX::FilterEnum filter,
+           double x)
+{
+    const double a = (filter == OFX::eFilterLanczos6) ? 3. : 2.;
+    if ( !(std::abs(x) < a) ) {
+        return 0.;
+    }
+    const double px = OFXS_PI * x;
+    const double sinc = std::sin(px) / px;
+
+    return (filter == OFX::eFilterSinc4) ? sinc : sinc * std::sin(px / a) / (px / a);
+}
+
+template <OFX::FilterEnum filter>
+void
+testSincAxis()
+{
+    constexpr int R = OFX::ofxsFilterSincRadius(filter);
+    // f = c + 0.5 + d, c = 10, in the bounds [0, 64)
+    for (double d : { 0.25, 0.5, 0.8 }) {
+        const double f = 10.5 + d;
+        int tap[2 * R];
+        double w[2 * R];
+        const double got = OFX::ofxsFilterSincAxis<filter>(f, 0, 64, false, tap, w);
+        check(std::abs(got - d) < 1e-15, "sinc axis: d", filter, false);
+        double ref[2 * R];
+        double refSum = 0.;
+        for (int k = 0; k < 2 * R; ++k) {
+            ref[k] = closedForm(filter, (f - 10.5) - (k - (R - 1)));
+            refSum += ref[k];
+        }
+        double sum = 0.;
+        bool same = true;
+        bool taps = true;
+        for (int k = 0; k < 2 * R; ++k) {
+            same = same && std::abs(w[k] - ref[k] / refSum) < 1e-14;
+            sum += w[k];
+            taps = taps && tap[k] == 10 + k - (R - 1);
+        }
+        check(same, "sinc axis: the closed-form weights", filter, false);
+        check(std::abs(sum - 1.) < 1e-14, "sinc axis: the weights sum to 1", filter, false);
+        check(taps, "sinc axis: the taps c - R + 1 ... c + R", filter, false);
+    }
+    // the taps at the edges of the bounds [0, 64): clamped without Black Outside, not with it
+    for (bool blackOutside : { false, true }) {
+        int tap[2 * R];
+        double w[2 * R];
+        OFX::ofxsFilterSincAxis<filter>(0.25, 0, 64, blackOutside, tap, w); // c = -1
+        bool ok = true;
+        for (int k = 0; k < 2 * R; ++k) {
+            const int t = -1 + k - (R - 1);
+            ok = ok && tap[k] == (blackOutside ? t : (std::max)(t, 0));
+        }
+        OFX::ofxsFilterSincAxis<filter>(63.75, 0, 64, blackOutside, tap, w); // c = 63
+        for (int k = 0; k < 2 * R; ++k) {
+            const int t = 63 + k - (R - 1);
+            ok = ok && tap[k] == (blackOutside ? t : (std::min)(t, 63));
+        }
+        check(ok, blackOutside ? "sinc axis: the taps at the edges, Black Outside" : "sinc axis: the taps clamped to the bounds",
+              filter, blackOutside);
+    }
+    // near the int range limits (ofxsFloorToPixel clamps c to [INT_MIN + 1, INT_MAX - 2]), with Black Outside:
+    // the taps beyond are clamped to the int range, outside any image
+    {
+        int tap[2 * R];
+        double w[2 * R];
+        OFX::ofxsFilterSincAxis<filter>(1e300, 0, 64, true, tap, w);
+        bool ok = true;
+        for (int k = 0; k < 2 * R; ++k) {
+            const long long t = (long long)(INT_MAX - 2) + k - (R - 1);
+            ok = ok && tap[k] == (int)(std::min)(t, (long long)INT_MAX);
+        }
+        OFX::ofxsFilterSincAxis<filter>(-1e300, 0, 64, true, tap, w);
+        for (int k = 0; k < 2 * R; ++k) {
+            const long long t = (long long)(INT_MIN + 1) + k - (R - 1);
+            ok = ok && tap[k] == (int)(std::max)(t, (long long)INT_MIN);
+        }
+        check(ok, "sinc axis: the taps clamped to the int range", filter, true);
+    }
+}
 } // namespace
 
 int
@@ -105,6 +198,9 @@ main()
     static_assert(OFX::ofxsFilterDownscaleIsValid(2) && !OFX::ofxsFilterDownscaleIsValid(3), "a constant expression");
     testSet<OFX::eFilterSetSinc>();
     testSet<OFX::eFilterSetCubic>();
+    testSincAxis<OFX::eFilterLanczos4>();
+    testSincAxis<OFX::eFilterLanczos6>();
+    testSincAxis<OFX::eFilterSinc4>();
     std::printf("filter dispatch: %d checks, %d failed\n", gChecks, gFailures);
 
     return gFailures ? 1 : 0;

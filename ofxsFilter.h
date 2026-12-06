@@ -1148,6 +1148,38 @@ ofxsNearestPixel(double v)
     Ipn, Icn, Inn, Ian, \
     Ipa, Ica, Ina, Iaa
 
+// One axis of ofxsFilterInterpolate2DSinc() at the source coordinate f, on an axis of the bounds [lo, hi): the
+// 2R taps (c - R + 1 ... c + R, c the pixel whose centre is at or before f), clamped to the bounds without Black
+// Outside, and the weights w; returns the position d of f between the taps c and c + 1. tap and w have room for
+// 2R values (R = ofxsFilterSincRadius(filter)). Transform3x3AxisOf (ofxsTransform3x3Processor.h) uses it too,
+// for the two-pass render. ofxsFloorToPixel() only leaves room for the taps -1 ... +2 in int, so the taps are
+// computed in 64 bits (ES.103) and clamped to the bounds (no Black Outside) or to the int range (outside any
+// image: black).
+template <FilterEnum filter>
+double
+ofxsFilterSincAxis(double f,
+                   int lo,
+                   int hi,
+                   bool blackOutside,
+                   int* tap,
+                   double* w)
+{
+    constexpr int R = ofxsFilterSincRadius(filter);
+    const int c = ofxsFloorToPixel(f - 0.5);
+    const double d = (std::max)( 0., (std::min)(f - 0.5 - c, 1.) );
+
+    ofxsFilterSincWeights<filter>(d, w);
+    for (int k = 0; k < 2 * R; ++k) {
+        long long t = (long long)c + k - (R - 1);
+        if (!blackOutside) {
+            t = (std::max)( (long long)lo, (std::min)(t, (long long)hi - 1) );
+        }
+        tap[k] = (int)(std::max)( (long long)INT_MIN, (std::min)(t, (long long)INT_MAX) );
+    }
+
+    return d;
+}
+
 // The sinc-based filters (Lanczos4, Lanczos6, Sinc4), separable, on 2R x 2R pixels
 // (R = ofxsFilterSincRadius(filter)). With clamp, each 1D interpolation is clamped to the two nearest
 // values, as for the cubic filters.
@@ -1162,32 +1194,15 @@ ofxsFilterInterpolate2DSinc(double fx,
 {
     constexpr int R = ofxsFilterSincRadius(filter);
     constexpr int N = 2 * R;
-    const int cx = ofxsFloorToPixel(fx - 0.5);
-    const int cy = ofxsFloorToPixel(fy - 0.5);
-    const double dx = (std::max)( 0., (std::min)(fx - 0.5 - cx, 1.) );
-    const double dy = (std::max)( 0., (std::min)(fy - 0.5 - cy, 1.) );
-    double wx[N];
-    double wy[N];
-
-    ofxsFilterSincWeights<filter>(dx, wx);
-    ofxsFilterSincWeights<filter>(dy, wy);
-
-    // the taps (cx - R + 1 ... cx + R), clamped to the image without Black Outside. ofxsFloorToPixel()
-    // only leaves room for the taps -1 ... +2 in int, so compute them in 64 bits (ES.103) and clamp them
-    // to the image (no Black Outside) or to the int range (outside any image: black)
     const OfxRectI& bounds = srcImg->getBounds();
     int tx[N];
     int ty[N];
-    for (int k = 0; k < N; ++k) {
-        long long x = (long long)cx + k - (R - 1);
-        long long y = (long long)cy + k - (R - 1);
-        if (!blackOutside) {
-            x = (std::max)( (long long)bounds.x1, (std::min)(x, (long long)bounds.x2 - 1) );
-            y = (std::max)( (long long)bounds.y1, (std::min)(y, (long long)bounds.y2 - 1) );
-        }
-        tx[k] = (int)(std::max)( (long long)INT_MIN, (std::min)(x, (long long)INT_MAX) );
-        ty[k] = (int)(std::max)( (long long)INT_MIN, (std::min)(y, (long long)INT_MAX) );
-    }
+    double wx[N];
+    double wy[N];
+
+    // (the position between the taps that it returns is used here only through the weights)
+    ofxsFilterSincAxis<filter>(fx, bounds.x1, bounds.x2, blackOutside, tx, wx);
+    ofxsFilterSincAxis<filter>(fy, bounds.y1, bounds.y2, blackOutside, ty, wy);
     const PIX* P[N][N];
     bool any = false;
     for (int j = 0; j < N; ++j) {
@@ -1259,7 +1274,8 @@ ofxsFilterInterpolate2DSinc(double fx,
 // note that the center of pixel (0,0) has pixel coordinates (0.5,0.5)
 // Transform3x3AxisOf (ofxsTransform3x3Processor.h) repeats its taps, positions and 1D formulas, along x then y, for
 // the two-pass render of the axis-aligned transforms (#314), which must give the same output bit for bit: keep
-// them in step (functional_transform3x3_paths checks it).
+// them in step (functional_transform3x3_paths checks it). The sinc-based filters' taps and weights are shared
+// (ofxsFilterSincAxis).
 template <class PIX, int nComponents, FilterEnum filter, bool clamp>
 bool
 ofxsFilterInterpolate2D(double fx,
@@ -1999,6 +2015,23 @@ struct OfxsFilterPrefilterTaps
     int index[kOfxsFilterPrefilterMaxTaps]; // the pixel of each tap from the start of the bounds, or -1 (black)
 };
 
+// The source pixel of the tap at the pixel x along an axis of bounds [b1, b2) and RoD [r1, r2), from b1, or -1
+// if it is black: clamped to the bounds without Black Outside, and with it inside the RoD (see
+// ofxsFilterPrefilterTaps). The prefilters (ofxsFilterPrefilterTaps, Feline's taps and its lazy render) read the
+// source through it.
+inline int
+ofxsFilterPrefilterTapIndex(int x,
+                            bool blackOutside,
+                            int b1,
+                            int b2,
+                            int r1,
+                            int r2)
+{
+    const int xs = ( !blackOutside || (r1 <= x && x < r2) ) ? (std::max)( b1, (std::min)(x, b2 - 1) ) : x;
+
+    return ( (b1 <= xs) && (xs < b2) ) ? xs - b1 : -1;
+}
+
 // The taps of the kernel widened by w (clamped, see ofxsFilterPrefilterClampWidth) at the source
 // coordinate f along one axis: the pixels whose centre (i + 0.5) is within radius * w of f. The source
 // image has the bounds [b1, b2) and the RoD [r1, r2) along that axis. The taps are clamped to the bounds
@@ -2032,11 +2065,8 @@ ofxsFilterPrefilterTaps(double f,
         return false;
     }
     for (int i = 0; i < n; ++i) {
-        const int x = i1 + i;
-        const int xs = ( !blackOutside || (r1 <= x && x < r2) ) ? (std::max)( b1, (std::min)(x, b2 - 1) ) : x;
-        const bool in = (b1 <= xs) && (xs < b2);
-        taps->index[i] = in ? xs - b1 : -1;
-        taps->black |= !in;
+        taps->index[i] = ofxsFilterPrefilterTapIndex(i1 + i, blackOutside, b1, b2, r1, r2);
+        taps->black |= (taps->index[i] < 0);
         taps->k[i] /= sum;
     }
 
@@ -2249,37 +2279,11 @@ ofxsFilterInterpolate2DPrefilter(double fx,
     ofxsFilterPrefilterSum<PIX, nComponents, clamp>(tx, ty, srcImg, tmpPix);
 } // ofxsFilterInterpolate2DPrefilter
 
-// ofxsFilterInterpolate2DPrefilter() for a filter known at run time: the per-pixel fallback of
-// OfxsFilterPrefilterSeparable, which is not templated on the filter. These
-// are the instantiations that Transform3x3Processor's per-pixel render uses anyway.
-template <class PIX, int nComponents, bool clamp>
-void
-ofxsFilterInterpolate2DPrefilterOf(FilterEnum filter,
-                                   double fx,
-                                   double fy,
-                                   double Jxx,
-                                   double Jxy,
-                                   double Jyx,
-                                   double Jyy,
-                                   const OFX::Image *srcImg,
-                                   bool blackOutside,
-                                   float *tmpPix)
-{
-    switch (filter) {
-#define OFXS_FILTER_CASE(F) \
-    case F: \
-        ofxsFilterInterpolate2DPrefilter<PIX, nComponents, F, clamp>(fx, fy, Jxx, Jxy, Jyx, Jyy, srcImg, blackOutside, tmpPix); \
-        break;
-    OFXS_FILTER_CASE(eFilterImpulse) OFXS_FILTER_CASE(eFilterBox) OFXS_FILTER_CASE(eFilterBilinear)
-    OFXS_FILTER_CASE(eFilterCubic) OFXS_FILTER_CASE(eFilterKeys) OFXS_FILTER_CASE(eFilterSimon)
-    OFXS_FILTER_CASE(eFilterRifman) OFXS_FILTER_CASE(eFilterMitchell) OFXS_FILTER_CASE(eFilterParzen)
-    OFXS_FILTER_CASE(eFilterNotch) OFXS_FILTER_CASE(eFilterLanczos4) OFXS_FILTER_CASE(eFilterLanczos6)
-    OFXS_FILTER_CASE(eFilterSinc4)
-#undef OFXS_FILTER_CASE
-    }
-}
-
-// The same, with Clamp known at run time
+// ofxsFilterInterpolate2DPrefilter() for a filter and Clamp known at run time: the per-pixel fallback of
+// OfxsFilterPrefilterSeparable, which is not templated on the filter. clamp applies only to the filters that
+// ofxsFilterUsesClamp lists, as in ofxsFilterDispatch, which instantiates Clamp for those only: for the others
+// it is ignored (their weights are not negative, so the result is within the taps' range, up to rounding). The
+// output is 0 for a filter outside FilterEnum.
 template <class PIX, int nComponents>
 void
 ofxsFilterInterpolate2DPrefilterOf(FilterEnum filter,
@@ -2294,10 +2298,10 @@ ofxsFilterInterpolate2DPrefilterOf(FilterEnum filter,
                                    bool blackOutside,
                                    float *tmpPix)
 {
-    if (clamp) {
-        ofxsFilterInterpolate2DPrefilterOf<PIX, nComponents, true>(filter, fx, fy, Jxx, Jxy, Jyx, Jyy, srcImg, blackOutside, tmpPix);
-    } else {
-        ofxsFilterInterpolate2DPrefilterOf<PIX, nComponents, false>(filter, fx, fy, Jxx, Jxy, Jyx, Jyy, srcImg, blackOutside, tmpPix);
+    if ( !ofxsFilterDispatch<eFilterSetSinc>(filter, clamp, [&](auto f, auto c) {
+        ofxsFilterInterpolate2DPrefilter<PIX, nComponents, decltype(f)::value, decltype(c)::value>(fx, fy, Jxx, Jxy, Jyx, Jyy, srcImg, blackOutside, tmpPix);
+    }) ) {
+        std::fill(tmpPix, tmpPix + nComponents, 0.f);
     }
 }
 
@@ -2586,22 +2590,6 @@ ofxsFilterFelineInterpTaps(FilterEnum filter,
     return i1;
 }
 
-// The source pixel of the coordinate x along an axis of bounds [b1, b2) and RoD [r1, r2), from b1, or -1 if it
-// is black: the rule of ofxsFilterPrefilterTaps (clamped to the bounds without Black Outside, and with it
-// inside the RoD)
-inline int
-ofxsFilterFelineTap(int x,
-                    bool blackOutside,
-                    int b1,
-                    int b2,
-                    int r1,
-                    int r2)
-{
-    const int xs = ( !blackOutside || (r1 <= x && x < r2) ) ? (std::max)( b1, (std::min)(x, b2 - 1) ) : x;
-
-    return ( (b1 <= xs) && (xs < b2) ) ? xs - b1 : -1;
-}
-
 // The taps along one axis, at the source coordinate f, of the probes at f + t[k] (the line's, or one probe at
 // t = 0): sum_k w[k] (the chosen filter's interpolation at f + t[k] of the source filtered by the Gaussian g).
 // False if there is no tap.
@@ -2644,7 +2632,7 @@ ofxsFilterFelineTaps(FilterEnum filter,
     taps->n = n;
     taps->black = false;
     for (int i = 0; i < n; ++i) {
-        taps->index[i] = ofxsFilterFelineTap(i1 + i, blackOutside, b1, b2, r1, r2);
+        taps->index[i] = ofxsFilterPrefilterTapIndex(i1 + i, blackOutside, b1, b2, r1, r2);
         taps->black |= (taps->index[i] < 0);
     }
 
@@ -2786,7 +2774,7 @@ ofxsFilterFelineInterpolate(int R,
 
 // Feline's probe at (px, py) with Clamp: the chosen filter's interpolation, clamped, of the source filtered by
 // the Gaussian g, into v. The filtered source F is computed on the 2R x 2R taps of the interpolation, in two
-// passes (rows, then columns), the source pixels as Feline's taps read them (ofxsFilterFelineTap). False if no
+// passes (rows, then columns), the source pixels as Feline's taps read them (ofxsFilterPrefilterTapIndex). False if no
 // source row is read.
 template <class PIX, int nComponents>
 bool
@@ -2811,14 +2799,14 @@ ofxsFilterFelineProbeClamped(FilterEnum filter,
     const std::ptrdiff_t rowBytes = srcImg->getRowBytes();
     int cols[2 * 3 + 2 * OfxsFilterFelineGauss::kMaxN];
     for (int i = 0; i < n + 2 * N; ++i) {
-        cols[i] = ofxsFilterFelineTap(x1 - N + i, blackOutside, b.x1, b.x2, rod.x1, rod.x2);
+        cols[i] = ofxsFilterPrefilterTapIndex(x1 - N + i, blackOutside, b.x1, b.x2, rod.x1, rod.x2);
     }
     // H(i, j) = sum_m g(m) S(x1 + i - N + m, y1 + j - N), then F(i, j) = sum_l g(l) H(i, j + l)
     double H[(2 * 3 + 2 * OfxsFilterFelineGauss::kMaxN) * 2 * 3 * nComponents];
     bool rowIn[2 * 3 + 2 * OfxsFilterFelineGauss::kMaxN];
     bool any = false;
     for (int j = 0; j < n + 2 * N; ++j) {
-        const int row = ofxsFilterFelineTap(y1 - N + j, blackOutside, b.y1, b.y2, rod.y1, rod.y2);
+        const int row = ofxsFilterPrefilterTapIndex(y1 - N + j, blackOutside, b.y1, b.y2, rod.y1, rod.y2);
         rowIn[j] = (row >= 0);
         if (row < 0) {
             continue;
@@ -3513,7 +3501,7 @@ private:
         ++_stamp;
         _cols.resize(_w + 2 * _g.N);
         for (int i = 0; i < _w + 2 * _g.N; ++i) {
-            _cols[i] = ofxsFilterFelineTap(_x1 - _g.N + i, _blackOutside, _bounds.x1, _bounds.x2, _rod.x1, _rod.x2);
+            _cols[i] = ofxsFilterPrefilterTapIndex(_x1 - _g.N + i, _blackOutside, _bounds.x1, _bounds.x2, _rod.x1, _rod.x2);
         }
     }
 
@@ -3537,7 +3525,7 @@ private:
         for (int c = 0; c < nComponents; ++c) {
             acc[c] = 0.;
         }
-        const int row = ofxsFilterFelineTap(y, _blackOutside, _bounds.y1, _bounds.y2, _rod.y1, _rod.y2);
+        const int row = ofxsFilterPrefilterTapIndex(y, _blackOutside, _bounds.y1, _bounds.y2, _rod.y1, _rod.y2);
         if (row >= 0) {
             const PIX* p = (const PIX*)( (const char*)_srcImg->getPixelData() + (std::ptrdiff_t)row * _srcImg->getRowBytes() );
             const int* cols = &_cols[x - _x1];

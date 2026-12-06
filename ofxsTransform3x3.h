@@ -241,6 +241,10 @@ private:
 
     RegionBlurParams getRegionBlurParams(double time) const;
 
+    // the Filter at time that the RoD and the RoI read: Cubic without the param, and also for a value outside
+    // FilterEnum (the render then fails)
+    FilterEnum getRegionFilter(double time) const;
+
     void transformRegion(const OfxRectD &rectFrom,
                          double time,
                          int view,

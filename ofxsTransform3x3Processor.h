@@ -327,7 +327,8 @@ transform3x3HasSpecialSamples(const OFX::Image* img,
     }
 }
 
-// One axis of ofxsFilterInterpolate2D (keep in step with it, see its comment) at a source position (fx or fy):
+// One axis of ofxsFilterInterpolate2D (keep in step with it, see its comment; the sinc-based filters share
+// ofxsFilterSincAxis with it) at a source position (fx or fy):
 // its taps (clamped to the bounds without Black Outside), the position d between them, and the weights of the
 // sinc-based filters. At most 6 taps (Lanczos6).
 struct Transform3x3Axis
@@ -352,19 +353,10 @@ struct Transform3x3AxisOf
                      bool blackOutside,
                      Transform3x3Axis* a)
     {
-        const int c = ofxsFloorToPixel(f - 0.5);
         if constexpr (sinc) {
-            constexpr int R = ofxsFilterSincRadius(filter);
-            a->d = (std::max)( 0., (std::min)(f - 0.5 - c, 1.) );
-            ofxsFilterSincWeights<filter>(a->d, a->w);
-            for (int k = 0; k < n; ++k) {
-                long long t = (long long)c + k - (R - 1);
-                if (!blackOutside) {
-                    t = (std::max)( (long long)lo, (std::min)(t, (long long)hi - 1) );
-                }
-                a->tap[k] = (int)(std::max)( (long long)INT_MIN, (std::min)(t, (long long)INT_MAX) );
-            }
+            a->d = ofxsFilterSincAxis<filter>(f, lo, hi, blackOutside, a->tap, a->w);
         } else {
+            const int c = ofxsFloorToPixel(f - 0.5);
             // the taps c (-1) ... c + 1 (+2), each clamped, and d from the clamped c
             for (int k = 0; k < n; ++k) {
                 a->tap[k] = c + k - (n == 4 ? 1 : 0);
