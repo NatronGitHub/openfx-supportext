@@ -2534,6 +2534,46 @@ ofxsFilterInterpolate2DRows(double fx,
     }
 } // ofxsFilterInterpolate2DRows
 
+// The output pixels that ofxsFilterInterpolate2DRows() renders with Black Outside, as the reference does: those
+// that overlap the image of the source RoD grown by one source pixel on each side (in output pixel coordinates,
+// the bounding box of its corners mapped by the inverse of H), the others are black. Measured: with a scale
+// by s, an output pixel is black from 0.5 + s output pixels beyond the image of the edge (s = 0.3, 0.5 and 0.8,
+// the edge moved by 1/20 pixel; at an exact boundary, measured once each way, the last pixel is taken). Without
+// it, the widened filters of a picture scaled down reached one pixel further, where the reference is black (its
+// last column, row and their first ones). H is the inverse transform in pixel coordinates (output to source),
+// rod the source RoD in pixels. False if every pixel is rendered: H can't be inverted, or a corner maps to
+// infinity or behind the camera.
+inline bool
+ofxsFilterRowsOutputBox(const OFX::Matrix3x3& H,
+                        const OfxRectI& rod,
+                        OfxRectI* box)
+{
+    OFX::Matrix3x3 F;
+    if ( !H.inverse(&F) ) {
+        return false;
+    }
+    double x1 = HUGE_VAL, y1 = HUGE_VAL, x2 = -HUGE_VAL, y2 = -HUGE_VAL;
+    for (int c = 0; c < 4; ++c) {
+        const OFX::Point3D p( (c & 1) ? rod.x2 + 1. : rod.x1 - 1., (c & 2) ? rod.y2 + 1. : rod.y1 - 1., 1. );
+        const OFX::Point3D q = F * p;
+        if ( !(q.z > 0.) || !(q.z < HUGE_VAL) ) {
+            return false;
+        }
+        const double x = q.x / q.z, y = q.y / q.z;
+        if ( !std::isfinite(x) || !std::isfinite(y) ) {
+            return false;
+        }
+        x1 = (std::min)(x1, x); x2 = (std::max)(x2, x);
+        y1 = (std::min)(y1, y); y2 = (std::max)(y2, y);
+    }
+    box->x1 = ofxsFloorToPixel(x1);
+    box->y1 = ofxsFloorToPixel(y1);
+    box->x2 = ofxsFloorToPixel(x2) + 1;
+    box->y2 = ofxsFloorToPixel(y2) + 1;
+
+    return true;
+}
+
 // ofxsFilterInterpolate2DPrefilter() for a filter and Clamp known at run time: the per-pixel fallback of
 // OfxsFilterPrefilterSeparable, which is not templated on the filter. clamp applies only to the filters that
 // ofxsFilterUsesClamp lists, as in ofxsFilterDispatch, which instantiates Clamp for those only: for the others

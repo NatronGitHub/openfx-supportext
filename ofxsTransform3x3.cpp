@@ -812,13 +812,19 @@ Transform3x3Plugin::getRegionOfDefinition(const RegionOfDefinitionArguments &arg
     // This is exact with Prefilter Downscaling and supersampling too, because it relies on a rule of the
     // render (ofxsTransform3x3Processor.h): with Black Outside, a sample more than half a source pixel
     // outside the source image has no Jacobian, so it gets the plain filter, whose reach is the support.
+    // Downscale Filtering Rows doesn't follow that rule (its widened filters reach the image from anywhere), but
+    // it renders black the output pixels beyond the image of the source grown by one source pixel
+    // (ofxsFilterRowsOutputBox): with Rows, the support is at least one source pixel.
     // It assumes that the bounds of the source image are the source RoD enclosed in pixels, as hosts
     // give it (the spec allows larger bounds, black beyond the RoD, where the prefilter reaches further).
     // The source RoD is finite here (an infinite one returned above).
     OfxRectD srcRoDFiltered = srcRoD;
     if (_exactRoDMargins && blackOutside && expandForBlackOutside) {
         const FilterEnum filter = getRegionFilter(time);
-        const double support = ofxsFilterSupport(filter);
+        double support = ofxsFilterSupport(filter);
+        if (getDownscale(time) == eFilterDownscaleRows) {
+            support = (std::max)(support, 1.);
+        }
         const double srcPar = _srcClip->getPixelAspectRatio();
         // in y, field lines of 2 canonical rows (ofxsMatPixelToCanonical), since the field is not known
         // here: their grid contains the unfielded one

@@ -220,10 +220,16 @@ transform3x3InterpolateRow(const Transform3x3Sampling& s,
     static constexpr OfxRectI anywhere = {INT_MIN, INT_MIN, INT_MAX, INT_MAX};
     const OfxRectI& jacobianBounds = s.rows ? anywhere : s.srcBounds;
     const bool jacobianBlackOutside = !s.rows && s.blackOutside;
+    // Rows with Black Outside: black beyond the output pixels that overlap the image of the source grown by one
+    // source pixel (ofxsFilterRowsOutputBox)
+    OfxRectI box;
+    const bool cut = s.rows && s.blackOutside && s.srcImg && ofxsFilterRowsOutputBox(H, s.srcImg->getRegionOfDefinition(), &box);
+    const bool rowOutside = cut && ( (y < box.y1) || (y >= box.y2) );
     for (int x = x1; x < x2; ++x, pixels += nComponents) {
         double fx, fy, J[4];
-        if ( !s.srcImg || !ofxsFilterTransformPixel(H, x, y, jacobianBounds, jacobianBlackOutside, &fx, &fy, J) ) {
-            // the back-transformed point is at infinity (==0) or behind the camera (<0)
+        if ( !s.srcImg || rowOutside || ( cut && ( (x < box.x1) || (x >= box.x2) ) ) ||
+             !ofxsFilterTransformPixel(H, x, y, jacobianBounds, jacobianBlackOutside, &fx, &fy, J) ) {
+            // the back-transformed point is at infinity (==0) or behind the camera (<0), or Rows' black
             for (int c = 0; c < nComponents; ++c) {
                 pixels[c] = 0;
             }

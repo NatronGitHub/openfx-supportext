@@ -17,7 +17,9 @@
 //   Cubic, Mitchell, Lanczos6 and Sinc4, without and with Clamp and Black Outside, for derivatives that follow
 //   the rows or the columns of the source (rotations, scales down to 1/20 (the cap), skews), inside the source
 //   and across its edges;
-// - Impulse and Box, which are not kernel filters, are ofxsFilterInterpolate2D bit for bit.
+// - Impulse and Box, which are not kernel filters, are ofxsFilterInterpolate2D bit for bit;
+// - the output pixels that Rows renders with Black Outside (ofxsFilterRowsOutputBox), against the first and last
+//   ones the reference renders for scales by 0.3, 0.5 and 0.8 and fractional translations.
 //
 // Why: Rows must compute its definition, which is what the reference host's Transform computes (measured: see
 // doc/filtering.md), and the host must be asked for every pixel it reads.
@@ -419,6 +421,34 @@ main()
             }
             check(std::abs(x - 0.473899 * 32.) <= 32e-6, "the single-precision tie interpolates the ramp as the reference", x);
         }
+    }
+
+    // the output pixels that Rows renders with Black Outside (ofxsFilterRowsOutputBox), as measured on the reference
+    // with a 32 x 32 source scaled by s and translated by t on both axes (Mitchell): the first and last columns
+    // (and rows) it renders, the others black (none where the grown source's image ends on a pixel edge, where
+    // the reference's rounding decides)
+    {
+        const struct
+        {
+            double s, t;
+            int first, last;
+        } boxes[] = {
+            { 0.5, 0., -1, 16 }, { 0.3, 0., -1, 9 }, { 0.3, 0.15, -1, 10 }, { 0.3, 0.35, 0, 10 }, { 0.5, 0.4, -1, 16 },
+            { 0.5, 0.6, 0, 17 }, { 0.8, 0.5, -1, 26 }, { 0.8, 0.65, -1, 27 }, { 0.8, 0.85, 0, 27 },
+        };
+        const OfxRectI rod = { 0, 0, 32, 32 };
+        for (const auto& b : boxes) {
+            // the inverse transform, output to source pixels
+            const OFX::Matrix3x3 H(1. / b.s, 0., -b.t / b.s, 0., 1. / b.s, -b.t / b.s, 0., 0., 1.);
+            OfxRectI box;
+            const bool ok = OFX::ofxsFilterRowsOutputBox(H, rod, &box);
+            check(ok && (box.x1 == b.first) && (box.x2 == b.last + 1) && (box.y1 == b.first) && (box.y2 == b.last + 1),
+                  "Rows renders the output pixels that overlap the source grown by one pixel", b.s + b.t);
+        }
+        // behind the camera: every pixel is rendered
+        OfxRectI box;
+        check(!OFX::ofxsFilterRowsOutputBox(OFX::Matrix3x3(1., 0., 0., 0., 1., 0., 0.1, 0., 1.), rod, &box),
+              "no box when a corner of the source is behind the camera", 0);
     }
 
     testReach<OFX::eFilterCubic>("the reach of Cubic");
