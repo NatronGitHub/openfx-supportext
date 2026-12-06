@@ -462,9 +462,7 @@ RampInteractHelper::setDragValue(InteractState state,
     const OfxPointD& drag = first ? _point0DragPos : _point1DragPos;
     OfxPointD& written = first ? _point0Written : _point1Written;
     // round newx/y to the closest int, 1/10 int, etc: this makes parameter editing easier
-    OfxPointD p;
-    p.x = Coords::fround(drag.x, pscale.x);
-    p.y = Coords::fround(drag.y, pscale.y);
+    const OfxPointD p = Coords::fround(drag, pscale);
     if ( (p.x == written.x) && (p.y == written.y) ) {
         // the param already has this value: no keyframe, no undo step
         return;

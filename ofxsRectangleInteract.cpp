@@ -986,8 +986,7 @@ RectangleInteract::setValue(OfxPointD btmLeft,
         btmLeft.y += d.y - (sina * d.x + cosa * d.y);
     } else if (_mouseState == eMouseStateDraggingCenter) {
         // round newx/y to the closest int, 1/10 int, etc: this makes parameter editing easier
-        btmLeft.x = Coords::fround(btmLeft.x, pscale.x);
-        btmLeft.y = Coords::fround(btmLeft.y, pscale.y);
+        btmLeft = Coords::fround(btmLeft, pscale);
     } else {
         // round the side that moves, so that the opposite side stays exactly where it was
         roundMovingSide(&btmLeft.x, &size.x, sideX, centered, pscale.x);

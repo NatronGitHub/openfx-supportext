@@ -10,7 +10,8 @@
 // highlight, opaque when dragged unless it keeps its opacity, its trajectory, an opacity 0 that
 // draws nothing and is picked, the radius in screen pixels (an anisotropic pixel scale too), the
 // label above it, the pick within radius + 2 pixels (rounded), loseFocus during a drag, the drag
-// with the centre under the pen (no offset), the click that moves the point.
+// with the centre under the pen (no offset), the click that moves the point, the drag with a NaN
+// pixel scale (unrounded).
 // drawInside: a styled point drawn and picked at its position clamped into it, dotted outside it,
 // also while dragged; a styled point at a NaN position is neither drawn nor picked.
 // Unstyled points: the other fields of the style change nothing.
@@ -987,6 +988,18 @@ testStyledDrag(OfxPluginEntryPoint* entry,
     check(has(t.draw(), ds ? "draw Polygon (129,75)" : "GL_POLYGON (129,75)"), id, "at each motion");
     t.up(120., 75.);
     check(t.writes("point0") == 1 && t.value("point0", 0) == 120. && t.value("point0", 1) == 75., id, "set to the pen at pen up");
+    {
+        // a NaN pixel scale (buggy host) leaves the value unrounded (Coords::fround), not NaN
+        const std::string idNaN = std::string(ds ? "drawsuite/" : "opengl/") + "styled/drag_nan_pixel_scale";
+        Styled u(idNaN, entry, ds, styled(1., 9.));
+        check(u.down(97., 48.) == kOfxStatOK, idNaN, "penDown on point0 is trapped");
+        const double nan = std::numeric_limits<double>::quiet_NaN();
+        u.setPixelScale(nan, nan);
+        u.motion(110.25, 70.75);
+        u.up(120.25, 75.75);
+        check(u.writes("point0") == 1 && u.value("point0", 0) == 120.25 && u.value("point0", 1) == 75.75, idNaN,
+              "set to the unrounded pen at pen up");
+    }
 }
 
 // A click without a motion on a styled point (or a pressure-only motion) moves its centre to the

@@ -451,18 +451,6 @@ private:
     // see PointsInteractStyle), -1 if none
     int pick(const OFX::PenArgs &args) const;
 
-    // p rounded to the pixel (see Coords::fround); pscale is the pen's args.pixelScale
-    static OfxPointD fround(const OfxPointD& p,
-                            const OfxPointD& pscale)
-    {
-        OfxPointD r;
-
-        r.x = Coords::fround(p.x, pscale.x);
-        r.y = Coords::fround(p.y, pscale.y);
-
-        return r;
-    }
-
     // the dragged point's position for the pen at pen: its value at penDown plus the pen's
     // motion since penDown (exactly that value while the pen is at its penDown position); a
     // styled point's is the pen's position
@@ -747,7 +735,7 @@ PointsInteract::penMotion(const OFX::PenArgs &args)
         }
         _dragPosition = dragPositionAt(args.penPosition);
         if (_dragUpdates && _dragMoved) {
-            const OfxPointD value = fround(_dragPosition, args.pixelScale);
+            const OfxPointD value = Coords::fround(_dragPosition, args.pixelScale);
             // not if the param already has it (a motion that leaves the rounded value unchanged)
             if ( (value.x != _dragLastValue.x) || (value.y != _dragLastValue.y) ) {
                 setPointValue(_dragged, pointTime(_dragged, args.time), value, !_dragChanged, false);
@@ -821,7 +809,7 @@ PointsInteract::penUp(const OFX::PenArgs &args)
     const OfxPointD drag = (_dragUpdates || _dragFollowsPen) ? dragPositionAt(args.penPosition) : _dragPosition;
     const bool moved = _dragFollowsPen || _dragMoved ||
                        ( _dragUpdates && ( (args.penPosition.x != _dragPen0.x) || (args.penPosition.y != _dragPen0.y) ) );
-    const OfxPointD pos = fround(drag, args.pixelScale);
+    const OfxPointD pos = Coords::fround(drag, args.pixelScale);
     // a click without a motion (but on a styled point), or a drag that leaves the rounded value
     // that of the param, sets nothing; once the drag has set a value, its end is delivered
     const bool set = !firstChange || ( moved && ( (pos.x != lastValue.x) || (pos.y != lastValue.y) ) );
