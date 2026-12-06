@@ -99,10 +99,10 @@ main()
     for (int f : { -1000, -1, 0, 12, 13, 15, 16, 1000 }) {
         check(OFX::ofxsFilterIsValid(f) == (f >= 0 && f <= 12), "ofxsFilterIsValid", f, false);
     }
-    for (int d : { -1000, -1, 0, 1, 2, 3, 1000 }) {
-        check(OFX::ofxsFilterDownscaleIsValid(d) == (d >= 0 && d <= 2), "ofxsFilterDownscaleIsValid", d, false);
+    for (int d : { -1000, -1, 0, 1, 2, 3, 4, 1000 }) {
+        check(OFX::ofxsFilterDownscaleIsValid(d) == (d >= 0 && d <= 3), "ofxsFilterDownscaleIsValid", d, false);
     }
-    static_assert(OFX::ofxsFilterDownscaleIsValid(2) && !OFX::ofxsFilterDownscaleIsValid(3), "a constant expression");
+    static_assert(OFX::ofxsFilterDownscaleIsValid(3) && !OFX::ofxsFilterDownscaleIsValid(4), "a constant expression");
     testSet<OFX::eFilterSetSinc>();
     testSet<OFX::eFilterSetCubic>();
     std::printf("filter dispatch: %d checks, %d failed\n", gChecks, gFailures);
