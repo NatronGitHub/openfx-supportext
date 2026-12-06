@@ -9,7 +9,8 @@
 //   (0.89 at 0, 0.055 at one pixel), and the sinc-based filters corrected so that the entries one pixel apart
 //   sum to 1, on the entry within half a pixel of the sample (-32 < entry <= 32) only;
 // - the taps (ofxsFilterRowsTaps): they sum to 1, a tap exactly half an entry away reads the lower entry (a
-//   filter widened by 1 / 0.7 at a source position between two pixels), and they stay within the reach that
+//   filter widened by 1 / 0.7 at a source position between two pixels), and so does a tap within single
+//   precision of a tie (the reference's weights of a scale by 0.7, measured), and they stay within the reach that
 //   Transform3x3Plugin::getPrefilterRoIExpansion adds to the source RoI (ofxsFilterRowsReach), for 6000 derivatives,
 //   among them the widths that the table rounds up the most and rows at nearly 45 degrees;
 // - the definition: ofxsFilterInterpolate2DRows is, within 1e-6, the definition evaluated naively here, for
@@ -147,7 +148,8 @@ naiveTaps(OFX::FilterEnum filter,
     k->assign(121, 0.);
     double sum = 0.;
     for (int i = 0; i < 121; ++i) {
-        const double entry = std::ceil( (*first + i + 0.5 - f) * entries - 0.5 );
+        // the distance in entries in single precision, then a tie to the lower entry
+        const double entry = std::ceil( (double)(float)( (*first + i + 0.5 - f) * entries ) - 0.5 );
         if (std::abs(entry) <= 4. * kN) {
             (*k)[i] = tableKernel(filter, (int)entry);
             sum += (*k)[i];
@@ -391,6 +393,31 @@ main()
             const double e23 = OFX::ofxsFilterRowsKernel<OFX::eFilterLanczos4>(-23), e22 = OFX::ofxsFilterRowsKernel<OFX::eFilterLanczos4>(22);
             check(std::abs(k36 * e22 - k37 * e23) <= 1e-15, "a tie reads the lower entry", k36 / k37);
             check(k36 < k37, "the two taps of a tie differ", k36 / k37);
+        }
+    }
+
+    // a tie in single precision, measured on the reference: a scale by 0.7 about x = 16.2 (45 entries per pixel)
+    // puts the output column 15 at 15.2, which is 15.1999999999999993 in double. The taps of the pixels 14, 15 and
+    // 16 are -31.5, 13.5 and 58.5 entries away to 3e-14 (above in double), and the reference reads the entries -32,
+    // 13 and 58: its weights are those (Cubic, normalised), and the ramp x + 0.5 interpolates to 15.164773 (the
+    // reference's 0.473899 times 32), not 15.143128 (the entries -31, 14 and 59)
+    {
+        const double f = 15.2;
+        OFX::OfxsFilterPrefilterTaps t;
+        const bool ok = OFX::ofxsFilterRowsTaps<OFX::eFilterCubic>(f, 1. / 0.7, true, 0, kW, 0, kW, &t);
+        check(ok, "the taps of the single-precision tie", 0);
+        if (ok) {
+            const double e[3] = { OFX::ofxsFilterRowsKernel<OFX::eFilterCubic>(-32), OFX::ofxsFilterRowsKernel<OFX::eFilterCubic>(13),
+                                  OFX::ofxsFilterRowsKernel<OFX::eFilterCubic>(58) };
+            const double sum = e[0] + e[1] + e[2];
+            double x = 0.;
+            for (int i = 0; i < t.n; ++i) {
+                const int p = t.first + i;
+                const double expected = (p >= 14 && p <= 16) ? e[p - 14] / sum : 0.;
+                check(std::abs(t.k[i] - expected) <= 1e-15, "a single-precision tie reads the lower entry", t.k[i] - expected);
+                x += t.k[i] * (p + 0.5);
+            }
+            check(std::abs(x - 0.473899 * 32.) <= 32e-6, "the single-precision tie interpolates the ramp as the reference", x);
         }
     }
 

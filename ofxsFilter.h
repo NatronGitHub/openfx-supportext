@@ -2412,8 +2412,11 @@ ofxsFilterRowsTaps(double f,
     const double* table = ofxsFilterRowsTable<filter>();
     double sum = 0.;
     for (int i = 0; i < n; ++i) {
-        // a tie (a tap half an entry away) goes to the lower entry, as measured
-        const double entry = std::ceil( (i1 + i + 0.5 - f) * entries - 0.5 );
+        // a tie (a tap half an entry away) goes to the lower entry, as measured. The distance in entries is
+        // rounded to single precision first, as the reference computes it: a tap within about 1e-7 (relative) of
+        // a tie is then on it. Measured: a scale by 0.7 about x = 16.2 puts column 15 at 15.2 (in double, just
+        // below), whose taps are 13.5 entries away to 3e-14 in double; the reference reads the entry 13, not 14.
+        const double entry = std::ceil( (double)(float)( (i1 + i + 0.5 - f) * entries ) - 0.5 );
         taps->k[i] = (std::abs(entry) <= RN) ? table[(int)entry] : 0.;
         sum += taps->k[i];
     }
