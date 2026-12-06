@@ -36,14 +36,15 @@ endif()
 #      as ofxsOverlayDraw.h's bitmapString calls TextRenderer), and no other component
 #      pulls it in here (#46); position.cpp instantiates PositionInteract, a
 #      PointsInteract subclass and both V2 overlay descriptors (#228, #223).
-#    - transform_interact_only: TRANSFORM_INTERACT alone links. Built with -O3, as GCC then
-#      emits the inline PointsInteract code, which calls TextRenderer, if
-#      ofxsTransformInteract.cpp includes ofxsPositionInteract.h (openfx-misc#453); clang never
-#      emits it. TRANSFORM_INTERACT now brings TEXT itself (through OVERLAY, see below).
 #    - rectangle_interact_brings_text, transform_interact_brings_text: RECTANGLE_INTERACT and
 #      TRANSFORM_INTERACT alone bring TEXT (through OVERLAY): their headers include
 #      ofxsOverlayDraw.h, and rectangle_text.cpp and transform_text.cpp call its bitmapString,
 #      which calls TextRenderer, as a plug-in drawing text in its overlay does.
+#      transform_interact_brings_text is built with -O3, where GCC emits inline code of the
+#      component's sources that clang never emits. In openfx-misc#453, such code (the inline
+#      PointsInteract code, as ofxsTransformInteract.cpp included ofxsPositionInteract.h) called
+#      TEXT, which TRANSFORM_INTERACT didn't bring; transform_text.cpp now needs TEXT at every
+#      level, and the -O3 build fails to link if such code calls any other component.
 #    - ramp_brings_overlay, tracking_brings_overlay: RAMP and TRACKING alone record OVERLAY
 #      (and TEXT): their headers include ofxsOverlayDraw.h too.
 #    - all_with_opengl: ALL is every component and OPENGL (glad, EGL on Linux, dl) (#46).
@@ -56,7 +57,6 @@ endif()
 #    <name>|<sources>|<calls>|<expected>
 set(_cases
   "position_interact_brings_text|position.cpp|COMPONENTS POSITION_INTERACT|POSITION_INTERACT OVERLAY TEXT"
-  "transform_interact_only|component_only.cpp|COMPONENTS TRANSFORM_INTERACT|TRANSFORM_INTERACT OVERLAY TEXT"
   "rectangle_interact_brings_text|rectangle_text.cpp|COMPONENTS RECTANGLE_INTERACT|RECTANGLE_INTERACT OVERLAY TEXT"
   "transform_interact_brings_text|transform_text.cpp|COMPONENTS TRANSFORM_INTERACT|TRANSFORM_INTERACT OVERLAY TEXT"
   "ramp_brings_overlay|component_only.cpp|COMPONENTS RAMP|RAMP OVERLAY TEXT"
@@ -90,7 +90,7 @@ foreach(_case IN LISTS _cases)
   sx_expect_components(functional_${_name} ${_expected})
 endforeach()
 if(NOT MSVC)
-  target_compile_options(functional_transform_interact_only PRIVATE -O3)
+  target_compile_options(functional_transform_interact_brings_text PRIVATE -O3)
 endif()
 
 # 4. A STATIC library with TEXT, linked into a MODULE: its links (OpenGL) must reach the
@@ -164,10 +164,10 @@ add_subdirectory(otherdir)
 #      Header-only, as prefilter_roi;
 #    - mock_host: the fake host's N setters give a property exactly the values given (a Choice's options
 #      shrink with resetOptions);
-#    - multiplane_clip_prefs: MultiPlaneEffect's getClipPreferences sets the Output clip from the output
-#      plane selector, in the general context only, and never remaps the selector's source clip (#246);
-#    - multiplane_disconnected: MultiPlaneEffect's getPlaneNeeded gives the constant 0 for every channel of a
-#      disconnected clip, whatever components the host reports for it (#326);
+#    - multiplane: MultiPlaneEffect's getClipPreferences sets the Output clip from the output plane selector,
+#      in the general context only, and never remaps the selector's source clip (#246); its getPlaneNeeded
+#      gives the constant 0 for every channel of a disconnected clip, whatever components the host reports
+#      for it (#326);
 #    - mask_fringe_premult_invert: the Fringe of the shared mask block and the Invert of the shared (un)premult
 #      block (ofxsMaskMix.h) give the weights and quotients of openfx-misc's reference cases, and their
 #      defaults the former results; the runtime channel selector helpers of ofxsRGBAProcessing.h
@@ -332,10 +332,8 @@ target_include_directories(functional_mask_fringe_premult_invert PRIVATE "${SX_S
 target_link_libraries(functional_mask_fringe_premult_invert PRIVATE openfx::Support)
 sx_test_program(functional_mock_host mock_host.cpp)
 target_link_libraries(functional_mock_host PRIVATE openfx::Support)
-sx_test_program(functional_multiplane_clip_prefs multiplane_clip_prefs.cpp)
-supportext_add_sources(functional_multiplane_clip_prefs COMPONENTS MULTIPLANE)
-sx_test_program(functional_multiplane_disconnected multiplane_disconnected.cpp)
-supportext_add_sources(functional_multiplane_disconnected COMPONENTS MULTIPLANE)
+sx_test_program(functional_multiplane multiplane.cpp)
+supportext_add_sources(functional_multiplane COMPONENTS MULTIPLANE)
 sx_test_program(functional_transform3x3_paths transform3x3_paths.cpp)
 supportext_add_sources(functional_transform3x3_paths COMPONENTS TRANSFORM3X3)
 sx_test_program(functional_unconnected_clips unconnected_clips.cpp)
@@ -351,6 +349,6 @@ target_link_libraries(functional_transform3x3_paths PRIVATE Threads::Threads)
 #    component, so a SupportExt source that brings back a thread_local (as ofxsOverlayDraw.h had,
 #    #263) fails. openmp, otherdir, uses_static and sibling_a are not plug-ins (OPENMP or TEXT
 #    alone, no OFX::ImageEffect code: no entry points), and are left out.
-sx_test_unload(functional_parent functional_position_interact_brings_text functional_transform_interact_only
+sx_test_unload(functional_parent functional_position_interact_brings_text functional_transform_interact_brings_text
                functional_all_with_opengl functional_options_inside_components
                functional_option_before_components_two_calls functional_sibling_b)

@@ -79,9 +79,10 @@ jobs:
         # options, sibling includes, a STATIC library linked into a module, calls from
         # another directory, modules linked without undefined symbols), one test per
         # module that builds it; the configure checks the recorded components; and the
-        # test programs that run SupportExt code on a fake host (overlay pen logic, Prefilter
-        # RoI), each built by a test, then run; and openfx's plugin-unload-test on the modules
-        # that are plug-ins (no thread-local storage, unloaded by dlclose; not on Windows)
+        # test programs that run SupportExt code on a fake host (listed in
+        # tests/cmake/functional/CMakeLists.txt, section 7), each built by a test, then run; and
+        # openfx's plugin-unload-test on the modules that are plug-ins (no thread-local storage,
+        # unloaded by dlclose; not on Windows)
         run: |
           set -eo pipefail
           # Linux: CMake 3.31 from PyPI for regression_oldpolicy (CMake 4 rejects its 3.1
@@ -113,7 +114,7 @@ jobs:
         # regression_*: past failures with consumer-created imported targets and old (3.1)
         # policies, separate projects that are configured and generated only (oldpolicy, which
         # needs a CMake 3, runs with the CMake 3.31 that the functional step installs on Linux;
-        # with CMake 4 and no CMake 3, as on macOS, it is disabled).
+        # with CMake 4 and no CMake 3, as on macOS and on the weekly MSYS2 job, it is disabled).
         # Also runs when the functional tests failed, so that a failure reports both kinds.
         if: ${{ !cancelled() && steps.functional.outcome != 'skipped' }}
         run: |
