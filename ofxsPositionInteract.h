@@ -236,16 +236,10 @@ public:
                 h.interactive = effect->fetchBooleanParam(it->interactiveName);
                 assert(h.interactive);
             }
-#ifdef OFXS_SUPPORT_HAS_PARAM_USE_HOST_OVERLAY_HANDLE
             // the host draws the handle if the plug-in asked for it at describe time: OFX 1.5.1
             // defines kOfxParamPropUseHostOverlayHandle on instances (read only), and
             // kOfxParamPropHasHostOverlayHandle on descriptors only
             h.hostHandle = h.param->getUseHostNativeOverlayHandle();
-#else
-            // older openfx Support has no instance getter for kOfxParamPropUseHostOverlayHandle;
-            // this reads kOfxParamPropHasHostOverlayHandle, which Natron also sets on instances
-            h.hostHandle = h.param->getHostHasNativeOverlayHandle();
-#endif
             _points.push_back(h);
         }
         if ( effect->paramExists(kParamHiDPI) ) {
@@ -326,14 +320,11 @@ protected:
     /// opened and closed here, and sets the bookkeeping params in it.
     /// Never open an edit block over the whole drag, which spans several actions: the spec would
     /// allow a block from penDown to penUp, but Natron closes a plug-in's open blocks when its
-    /// outermost action returns. The block's end must
-    /// not throw (destructors are noexcept):
-    /// - openfx from 45578b69 on, whose EditBlock destructor doesn't throw:
-    ///   OFX::ParamSet::EditBlock block(*effect, "Move point", true,
+    /// outermost action returns. The Support library's EditBlock never throws from its
+    /// destructor, and eHostErrorsIgnore keeps a host error from paramEditBegin from throwing
+    /// out of the drag (as in tests/cmake/functional/position.cpp):
+    ///   OFX::ParamSet::EditBlock block(*effect, "Move point",
     ///       OFX::ParamSet::EditBlock::eBeginNow, OFX::ParamSet::EditBlock::eHostErrorsIgnore);
-    /// - older openfx, whose EditBlock destructor throws if the host fails paramEditEnd: a
-    ///   wrapper that catches the errors of beginEditBlock and endEditBlock, such as
-    ///   NoThrowEditBlock in tests/cmake/functional/position.cpp.
     /// The default implementation only sets the value, without an edit block.
     virtual void setPointValue(int i,
                                double /*time*/,
