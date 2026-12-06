@@ -39,6 +39,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdarg>
+#include <cstdint>
 #include <cstdio>
 #include <cstring>
 #include <memory>
@@ -509,13 +510,15 @@ clearPersistentMessage(void*)
     return kOfxStatOK;
 }
 
-// the source RoD of the RoD check of an unknown filter
+// the source RoD of the RoD check of an unknown filter, and of the Extend Edges checks
+OfxRectD gSrcRoD = { 0., 0., 4., 4. };
+
 OfxStatus
 clipGetRegionOfDefinition(OfxImageClipHandle,
                           OfxTime,
                           OfxRectD* bounds)
 {
-    *bounds = { 0., 0., 4., 4. };
+    *bounds = gSrcRoD;
 
     return kOfxStatOK;
 }
@@ -594,7 +597,14 @@ struct RenderImageOf
 
     PIX at(const OfxRectI& b,
            int x,
-           int y) const { return data[( (size_t)(y - b.y1) * (b.x2 - b.x1) + (x - b.x1) ) * 4]; }
+           int y,
+           int c = 0) const { return data[( (size_t)(y - b.y1) * (b.x2 - b.x1) + (x - b.x1) ) * 4 + c]; }
+
+    void set(const OfxRectI& b,
+             int x,
+             int y,
+             int c,
+             PIX v) { data[( (size_t)(y - b.y1) * (b.x2 - b.x1) + (x - b.x1) ) * 4 + c] = v; }
 };
 
 typedef RenderImageOf<float> RenderImage;
@@ -796,17 +806,56 @@ rodOf(Instance& in,
     return rod;
 }
 
+// Extend Edges's span of output row y (the rule of Transform3x3ProcessorBase::setExtendEdges, measured on the reference
+// host), written out here by brute force: the output pixels x whose centre the inverse transform H (output to source
+// pixels, canonical here) maps into the source [0, w] x [0, h], or a corner of whose square into it widened by marginY in y,
+// in front of the camera; false if none
+bool
+extendSpanOf(const OFX::Matrix3x3& H,
+             int y,
+             double w,
+             double h,
+             double marginY,
+             int* x1,
+             int* x2)
+{
+    const auto inside = [&](double px, double py, double m) {
+        const OFX::Point3D t = H * OFX::Point3D(px, py, 1.);
+        if ( !(t.z > 0.) ) {
+            return false;
+        }
+        const double sx = t.x / t.z, sy = t.y / t.z;
+
+        return (0. <= sx) && (sx <= w) && (-m <= sy) && (sy <= h + m);
+    };
+    bool any = false;
+    for (int x = -400; x < 600; ++x) {
+        const bool in = inside(x + 0.5, y + 0.5, 0.) || inside(x, y, marginY) || inside(x + 1, y, marginY) ||
+                        inside(x, y + 1, marginY) || inside(x + 1, y + 1, marginY);
+        if (in) {
+            if (!any) {
+                *x1 = x;
+            }
+            *x2 = x;
+            any = true;
+        }
+    }
+
+    return any;
+}
+
 // The render of Extend Edges's RoD, on PIX (float or byte) RGBA images: the source (0, 0, 4, 4) has 16 different values
 // (1 to 16), rotated by 30 degrees about (2.3, 1.6) and translated by (1.7, -0.9), Black
 // Outside off, Extend Edges on, with filter (and Clamp), Downscale Filtering off. The
 // whole RoD (rounded out to pixels) is rendered. With Black Outside off, every tap outside the source is clamped to it,
-// so a pixel outside the source interpolates the source extended by repeating its edge pixels (it is the corner pixel
-// only where both coordinates are outside):
-// - Impulse: every pixel is the source pixel that contains the inverse transform of its centre, clamped to the
-//   source; the rotation leaves no centre within 1e-6 of a pixel edge (counted), where the nearest pixel would be a tie;
+// so within its row's span (extendSpanOf) a pixel interpolates the source extended by repeating its edge pixels, and
+// beyond the span it is rendered as the span's end:
+// - Impulse: every pixel is the source pixel that contains the inverse transform of its centre (beyond the span, of the
+//   span's end), clamped to the source; the rotation leaves no centre within 1e-6 of a pixel edge (counted), where the
+//   nearest pixel would be a tie;
 // - the other filters: every pixel is bit for bit the one of the same render from the source padded by edge
 //   replication (8 pixels on each side, beyond every filter's reach), which reads the same values with the same
-//   weights without clamping.
+//   weights without clamping, and has the same spans (the source RoD is the same).
 template <class PIX>
 void
 renderExtended(OFX::FilterEnum filter,
@@ -875,7 +924,15 @@ renderExtended(OFX::FilterEnum filter,
                     ++ties;
                     continue;
                 }
-                expected = (PIX)value( (int)std::floor(sx), (int)std::floor(sy) );
+                // beyond its row's span, a pixel is rendered as the span's end
+                int a, b;
+                double ex = sx, ey = sy;
+                if ( extendSpanOf(in.plugin->inverse, y, 4., 4., 0., &a, &b) && ( (x < a) || (x > b) ) ) {
+                    const double ox2 = std::clamp(x, a, b) + 0.5 - cx - tx;
+                    ex = c * ox2 + sn * oy + cx;
+                    ey = -sn * ox2 + c * oy + cy;
+                }
+                expected = (PIX)value( (int)std::floor(ex), (int)std::floor(ey) );
             } else {
                 expected = at(reference, x, y);
             }
@@ -931,6 +988,457 @@ timeLineGetTime(void*,
     *time = gTimeLineTime;
 
     return kOfxStatOK;
+}
+
+// The reference host's samples (openfx-supportext#347), its Transform and CornerPin2D with Black Outside off and Impulse, of
+// a 100 x 100 ramp source: red = source x + 0.5, green = source y + 0.5 (in source pixels): the output pixel (x, y), the
+// red and the green it measured there, outside the transformed image. kReferenceTransform: the wedges right of and above
+// the image, and five sample rows, of a rotation by 30 degrees with a scale of 0.8 about (50, 50); kReferenceCornerpin:
+// every 4th sampled row of a CornerPin2D from (0, 0), (100, 0), (100, 100), (0, 100) to (10, 5), (90, 20), (70, 80),
+// (25, 95).
+const float kReferenceTransform[][4] = {
+    { 86, 50, 89.5f, 27.5f }, { 88, 50, 91.5f, 26.5f }, { 90, 50, 94.5f, 25.5f }, { 92, 50, 96.5f, 23.5f },
+    { 94, 50, 98.5f, 22.5f }, { 96, 50, 99.5f, 22.5f }, { 98, 50, 99.5f, 22.5f }, { 100, 50, 99.5f, 22.5f },
+    { 102, 50, 99.5f, 22.5f }, { 104, 50, 99.5f, 22.5f }, { 86, 55, 92.5f, 33.5f }, { 88, 55, 95.5f, 31.5f },
+    { 90, 55, 97.5f, 30.5f }, { 92, 55, 99.5f, 29.5f }, { 94, 55, 99.5f, 29.5f }, { 96, 55, 99.5f, 29.5f },
+    { 98, 55, 99.5f, 29.5f }, { 100, 55, 99.5f, 29.5f }, { 102, 55, 99.5f, 29.5f }, { 104, 55, 99.5f, 29.5f },
+    { 86, 60, 96.5f, 38.5f }, { 88, 60, 98.5f, 37.5f }, { 90, 60, 99.5f, 36.5f }, { 92, 60, 99.5f, 36.5f },
+    { 94, 60, 99.5f, 36.5f }, { 96, 60, 99.5f, 36.5f }, { 98, 60, 99.5f, 36.5f }, { 100, 60, 99.5f, 36.5f },
+    { 102, 60, 99.5f, 36.5f }, { 104, 60, 99.5f, 36.5f }, { 86, 65, 99.5f, 43.5f }, { 88, 65, 99.5f, 43.5f },
+    { 90, 65, 99.5f, 43.5f }, { 92, 65, 99.5f, 43.5f }, { 94, 65, 99.5f, 43.5f }, { 96, 65, 99.5f, 43.5f },
+    { 98, 65, 99.5f, 43.5f }, { 100, 65, 99.5f, 43.5f }, { 102, 65, 99.5f, 43.5f }, { 104, 65, 99.5f, 43.5f },
+    { 86, 70, 99.5f, 51.5f }, { 88, 70, 99.5f, 51.5f }, { 90, 70, 99.5f, 51.5f }, { 92, 70, 99.5f, 51.5f },
+    { 94, 70, 99.5f, 51.5f }, { 96, 70, 99.5f, 51.5f }, { 98, 70, 99.5f, 51.5f }, { 100, 70, 99.5f, 51.5f },
+    { 102, 70, 99.5f, 51.5f }, { 104, 70, 99.5f, 51.5f }, { 86, 75, 99.5f, 58.5f }, { 88, 75, 99.5f, 58.5f },
+    { 90, 75, 99.5f, 58.5f }, { 92, 75, 99.5f, 58.5f }, { 94, 75, 99.5f, 58.5f }, { 96, 75, 99.5f, 58.5f },
+    { 98, 75, 99.5f, 58.5f }, { 100, 75, 99.5f, 58.5f }, { 102, 75, 99.5f, 58.5f }, { 104, 75, 99.5f, 58.5f },
+    { 86, 80, 99.5f, 65.5f }, { 88, 80, 99.5f, 65.5f }, { 90, 80, 99.5f, 65.5f }, { 92, 80, 99.5f, 65.5f },
+    { 94, 80, 99.5f, 65.5f }, { 96, 80, 99.5f, 65.5f }, { 98, 80, 99.5f, 65.5f }, { 100, 80, 99.5f, 65.5f },
+    { 102, 80, 99.5f, 65.5f }, { 104, 80, 99.5f, 65.5f }, { 86, 85, 99.5f, 72.5f }, { 88, 85, 99.5f, 72.5f },
+    { 90, 85, 99.5f, 72.5f }, { 92, 85, 99.5f, 72.5f }, { 94, 85, 99.5f, 72.5f }, { 96, 85, 99.5f, 72.5f },
+    { 98, 85, 99.5f, 72.5f }, { 100, 85, 99.5f, 72.5f }, { 102, 85, 99.5f, 72.5f }, { 104, 85, 99.5f, 72.5f },
+    { 86, 90, 99.5f, 79.5f }, { 88, 90, 99.5f, 79.5f }, { 90, 90, 99.5f, 79.5f }, { 92, 90, 99.5f, 79.5f },
+    { 94, 90, 99.5f, 79.5f }, { 96, 90, 99.5f, 79.5f }, { 98, 90, 99.5f, 79.5f }, { 100, 90, 99.5f, 79.5f },
+    { 102, 90, 99.5f, 79.5f }, { 104, 90, 99.5f, 79.5f }, { 86, 95, 99.5f, 87.5f }, { 88, 95, 99.5f, 87.5f },
+    { 90, 95, 99.5f, 87.5f }, { 92, 95, 99.5f, 87.5f }, { 94, 95, 99.5f, 87.5f }, { 96, 95, 99.5f, 87.5f },
+    { 98, 95, 99.5f, 87.5f }, { 100, 95, 99.5f, 87.5f }, { 102, 95, 99.5f, 87.5f }, { 104, 95, 99.5f, 87.5f },
+    { 5, 86, 52.5f, 99.5f }, { 10, 86, 52.5f, 99.5f }, { 15, 86, 52.5f, 99.5f }, { 20, 86, 52.5f, 99.5f },
+    { 25, 86, 52.5f, 99.5f }, { 30, 86, 52.5f, 99.5f }, { 35, 86, 57.5f, 98.5f }, { 40, 86, 62.5f, 95.5f },
+    { 45, 86, 67.5f, 92.5f }, { 50, 86, 73.5f, 89.5f }, { 5, 88, 57.5f, 99.5f }, { 10, 88, 57.5f, 99.5f },
+    { 15, 88, 57.5f, 99.5f }, { 20, 88, 57.5f, 99.5f }, { 25, 88, 57.5f, 99.5f }, { 30, 88, 57.5f, 99.5f },
+    { 35, 88, 58.5f, 99.5f }, { 40, 88, 63.5f, 97.5f }, { 45, 88, 69.5f, 94.5f }, { 50, 88, 74.5f, 91.5f },
+    { 5, 90, 62.5f, 99.5f }, { 10, 90, 62.5f, 99.5f }, { 15, 90, 62.5f, 99.5f }, { 20, 90, 62.5f, 99.5f },
+    { 25, 90, 62.5f, 99.5f }, { 30, 90, 62.5f, 99.5f }, { 35, 90, 62.5f, 99.5f }, { 40, 90, 65.5f, 99.5f },
+    { 45, 90, 70.5f, 96.5f }, { 50, 90, 75.5f, 93.5f }, { 5, 92, 67.5f, 99.5f }, { 10, 92, 67.5f, 99.5f },
+    { 15, 92, 67.5f, 99.5f }, { 20, 92, 67.5f, 99.5f }, { 25, 92, 67.5f, 99.5f }, { 30, 92, 67.5f, 99.5f },
+    { 35, 92, 67.5f, 99.5f }, { 40, 92, 67.5f, 99.5f }, { 45, 92, 71.5f, 98.5f }, { 50, 92, 77.5f, 95.5f },
+    { 5, 94, 73.5f, 99.5f }, { 10, 94, 73.5f, 99.5f }, { 15, 94, 73.5f, 99.5f }, { 20, 94, 73.5f, 99.5f },
+    { 25, 94, 73.5f, 99.5f }, { 30, 94, 73.5f, 99.5f }, { 35, 94, 73.5f, 99.5f }, { 40, 94, 73.5f, 99.5f },
+    { 45, 94, 73.5f, 99.5f }, { 50, 94, 78.5f, 97.5f }, { 5, 96, 77.5f, 99.5f }, { 10, 96, 77.5f, 99.5f },
+    { 15, 96, 77.5f, 99.5f }, { 20, 96, 77.5f, 99.5f }, { 25, 96, 77.5f, 99.5f }, { 30, 96, 77.5f, 99.5f },
+    { 35, 96, 77.5f, 99.5f }, { 40, 96, 77.5f, 99.5f }, { 45, 96, 77.5f, 99.5f }, { 50, 96, 79.5f, 99.5f },
+    { 5, 98, 83.5f, 99.5f }, { 10, 98, 83.5f, 99.5f }, { 15, 98, 83.5f, 99.5f }, { 20, 98, 83.5f, 99.5f },
+    { 25, 98, 83.5f, 99.5f }, { 30, 98, 83.5f, 99.5f }, { 35, 98, 83.5f, 99.5f }, { 40, 98, 83.5f, 99.5f },
+    { 45, 98, 83.5f, 99.5f }, { 50, 98, 83.5f, 99.5f }, { 5, 100, 87.5f, 99.5f }, { 10, 100, 87.5f, 99.5f },
+    { 15, 100, 87.5f, 99.5f }, { 20, 100, 87.5f, 99.5f }, { 25, 100, 87.5f, 99.5f }, { 30, 100, 87.5f, 99.5f },
+    { 35, 100, 87.5f, 99.5f }, { 40, 100, 87.5f, 99.5f }, { 45, 100, 87.5f, 99.5f }, { 50, 100, 87.5f, 99.5f },
+    { 5, 102, 93.5f, 99.5f }, { 10, 102, 93.5f, 99.5f }, { 15, 102, 93.5f, 99.5f }, { 20, 102, 93.5f, 99.5f },
+    { 25, 102, 93.5f, 99.5f }, { 30, 102, 93.5f, 99.5f }, { 35, 102, 93.5f, 99.5f }, { 40, 102, 93.5f, 99.5f },
+    { 45, 102, 93.5f, 99.5f }, { 50, 102, 93.5f, 99.5f }, { 5, 104, 97.5f, 99.5f }, { 10, 104, 97.5f, 99.5f },
+    { 15, 104, 97.5f, 99.5f }, { 20, 104, 97.5f, 99.5f }, { 25, 104, 97.5f, 99.5f }, { 30, 104, 97.5f, 99.5f },
+    { 35, 104, 97.5f, 99.5f }, { 40, 104, 97.5f, 99.5f }, { 45, 104, 97.5f, 99.5f }, { 50, 104, 97.5f, 99.5f },
+    { -6, 98, 83.5f, 99.5f }, { 10, 98, 83.5f, 99.5f }, { 26, 98, 83.5f, 99.5f }, { 42, 98, 83.5f, 99.5f },
+    { 58, 98, 89.5f, 97.5f }, { 74, 98, 99.5f, 91.5f }, { 90, 98, 99.5f, 91.5f }, { 106, 98, 99.5f, 91.5f },
+    { -6, 90, 62.5f, 99.5f }, { 10, 90, 62.5f, 99.5f }, { 26, 90, 62.5f, 99.5f }, { 42, 90, 67.5f, 98.5f },
+    { 58, 90, 84.5f, 88.5f }, { 74, 90, 99.5f, 79.5f }, { 90, 90, 99.5f, 79.5f }, { 106, 90, 99.5f, 79.5f },
+    { -6, 70, 12.5f, 99.5f }, { 10, 70, 20.5f, 96.5f }, { 26, 70, 37.5f, 86.5f }, { 42, 70, 54.5f, 76.5f },
+    { 58, 70, 72.5f, 66.5f }, { 74, 70, 89.5f, 56.5f }, { 90, 70, 99.5f, 51.5f }, { 106, 70, 99.5f, 51.5f },
+    { -6, 30, 0.5f, 50.5f }, { 10, 30, 0.5f, 50.5f }, { 26, 30, 12.5f, 43.5f }, { 42, 30, 29.5f, 33.5f },
+    { 58, 30, 47.5f, 23.5f }, { 74, 30, 64.5f, 13.5f }, { 90, 30, 81.5f, 3.5f }, { 106, 30, 90.5f, 0.5f },
+    { -6, 10, 0.5f, 21.5f }, { 10, 10, 0.5f, 21.5f }, { 26, 10, 0.5f, 21.5f }, { 42, 10, 17.5f, 11.5f },
+    { 58, 10, 34.5f, 1.5f }, { 74, 10, 39.5f, 0.5f }, { 90, 10, 39.5f, 0.5f }, { 106, 10, 39.5f, 0.5f },
+};
+const float kReferenceCornerpin[][4] = {
+    { 14, 5, 3.5f, 0.5f }, { 16, 5, 4.5f, 0.5f }, { 18, 5, 5.5f, 0.5f }, { 20, 5, 5.5f, 0.5f },
+    { 22, 5, 5.5f, 0.5f }, { 24, 5, 5.5f, 0.5f }, { 26, 5, 5.5f, 0.5f }, { 28, 5, 5.5f, 0.5f },
+    { 30, 5, 5.5f, 0.5f }, { 32, 5, 5.5f, 0.5f }, { 34, 5, 5.5f, 0.5f }, { 36, 5, 5.5f, 0.5f },
+    { 38, 5, 5.5f, 0.5f }, { 40, 5, 5.5f, 0.5f }, { 42, 5, 5.5f, 0.5f }, { 44, 5, 5.5f, 0.5f },
+    { 46, 5, 5.5f, 0.5f }, { 48, 5, 5.5f, 0.5f }, { 50, 5, 5.5f, 0.5f }, { 52, 5, 5.5f, 0.5f },
+    { 54, 5, 5.5f, 0.5f }, { 56, 5, 5.5f, 0.5f }, { 58, 5, 5.5f, 0.5f }, { 60, 5, 5.5f, 0.5f },
+    { 62, 5, 5.5f, 0.5f }, { 64, 5, 5.5f, 0.5f }, { 66, 5, 5.5f, 0.5f }, { 68, 5, 5.5f, 0.5f },
+    { 70, 5, 5.5f, 0.5f }, { 72, 5, 5.5f, 0.5f }, { 74, 5, 5.5f, 0.5f }, { 76, 5, 5.5f, 0.5f },
+    { 78, 5, 5.5f, 0.5f }, { 80, 5, 5.5f, 0.5f }, { 82, 5, 5.5f, 0.5f }, { 84, 5, 5.5f, 0.5f },
+    { 86, 5, 5.5f, 0.5f }, { 88, 5, 5.5f, 0.5f }, { 10, 13, 0.5f, 4.5f }, { 56, 13, 43.5f, 0.5f },
+    { 58, 13, 46.5f, 0.5f }, { 60, 13, 46.5f, 0.5f }, { 62, 13, 46.5f, 0.5f }, { 64, 13, 46.5f, 0.5f },
+    { 66, 13, 46.5f, 0.5f }, { 68, 13, 46.5f, 0.5f }, { 70, 13, 46.5f, 0.5f }, { 72, 13, 46.5f, 0.5f },
+    { 74, 13, 46.5f, 0.5f }, { 76, 13, 46.5f, 0.5f }, { 78, 13, 46.5f, 0.5f }, { 80, 13, 46.5f, 0.5f },
+    { 82, 13, 46.5f, 0.5f }, { 84, 13, 46.5f, 0.5f }, { 86, 13, 46.5f, 0.5f }, { 88, 13, 46.5f, 0.5f },
+    { 10, 21, 0.5f, 9.5f }, { 12, 21, 0.5f, 9.5f }, { 10, 29, 0.5f, 14.5f }, { 12, 29, 0.5f, 14.5f },
+    { 88, 29, 99.5f, 10.5f }, { 10, 37, 0.5f, 21.5f }, { 12, 37, 0.5f, 21.5f }, { 14, 37, 0.5f, 21.5f },
+    { 84, 37, 99.5f, 20.5f }, { 86, 37, 99.5f, 20.5f }, { 88, 37, 99.5f, 20.5f }, { 10, 45, 0.5f, 27.5f },
+    { 12, 45, 0.5f, 27.5f }, { 14, 45, 0.5f, 27.5f }, { 16, 45, 0.5f, 27.5f }, { 82, 45, 99.5f, 31.5f },
+    { 84, 45, 99.5f, 31.5f }, { 86, 45, 99.5f, 31.5f }, { 88, 45, 99.5f, 31.5f }, { 10, 53, 0.5f, 35.5f },
+    { 12, 53, 0.5f, 35.5f }, { 14, 53, 0.5f, 35.5f }, { 16, 53, 0.5f, 35.5f }, { 80, 53, 99.5f, 43.5f },
+    { 82, 53, 99.5f, 43.5f }, { 84, 53, 99.5f, 43.5f }, { 86, 53, 99.5f, 43.5f }, { 88, 53, 99.5f, 43.5f },
+    { 10, 61, 0.5f, 44.5f }, { 12, 61, 0.5f, 44.5f }, { 14, 61, 0.5f, 44.5f }, { 16, 61, 0.5f, 44.5f },
+    { 18, 61, 0.5f, 44.5f }, { 76, 61, 99.5f, 57.5f }, { 78, 61, 99.5f, 57.5f }, { 80, 61, 99.5f, 57.5f },
+    { 82, 61, 99.5f, 57.5f }, { 84, 61, 99.5f, 57.5f }, { 86, 61, 99.5f, 57.5f }, { 88, 61, 99.5f, 57.5f },
+    { 10, 69, 0.5f, 54.5f }, { 12, 69, 0.5f, 54.5f }, { 14, 69, 0.5f, 54.5f }, { 16, 69, 0.5f, 54.5f },
+    { 18, 69, 0.5f, 54.5f }, { 20, 69, 0.5f, 54.5f }, { 74, 69, 99.5f, 74.5f }, { 76, 69, 99.5f, 74.5f },
+    { 78, 69, 99.5f, 74.5f }, { 80, 69, 99.5f, 74.5f }, { 82, 69, 99.5f, 74.5f }, { 84, 69, 99.5f, 74.5f },
+    { 86, 69, 99.5f, 74.5f }, { 88, 69, 99.5f, 74.5f }, { 10, 77, 0.5f, 66.5f }, { 12, 77, 0.5f, 66.5f },
+    { 14, 77, 0.5f, 66.5f }, { 16, 77, 0.5f, 66.5f }, { 18, 77, 0.5f, 66.5f }, { 20, 77, 0.5f, 66.5f },
+    { 72, 77, 99.5f, 93.5f }, { 74, 77, 99.5f, 93.5f }, { 76, 77, 99.5f, 93.5f }, { 78, 77, 99.5f, 93.5f },
+    { 80, 77, 99.5f, 93.5f }, { 82, 77, 99.5f, 93.5f }, { 84, 77, 99.5f, 93.5f }, { 86, 77, 99.5f, 93.5f },
+    { 88, 77, 99.5f, 93.5f }, { 10, 85, 0.5f, 80.5f }, { 12, 85, 0.5f, 80.5f }, { 14, 85, 0.5f, 80.5f },
+    { 16, 85, 0.5f, 80.5f }, { 18, 85, 0.5f, 80.5f }, { 20, 85, 0.5f, 80.5f }, { 22, 85, 0.5f, 80.5f },
+    { 54, 85, 58.5f, 99.5f }, { 56, 85, 59.5f, 99.5f }, { 58, 85, 59.5f, 99.5f }, { 60, 85, 59.5f, 99.5f },
+    { 62, 85, 59.5f, 99.5f }, { 64, 85, 59.5f, 99.5f }, { 66, 85, 59.5f, 99.5f }, { 68, 85, 59.5f, 99.5f },
+    { 70, 85, 59.5f, 99.5f }, { 72, 85, 59.5f, 99.5f }, { 74, 85, 59.5f, 99.5f }, { 76, 85, 59.5f, 99.5f },
+    { 78, 85, 59.5f, 99.5f }, { 80, 85, 59.5f, 99.5f }, { 82, 85, 59.5f, 99.5f }, { 84, 85, 59.5f, 99.5f },
+    { 86, 85, 59.5f, 99.5f }, { 88, 85, 59.5f, 99.5f }, { 10, 93, 0.5f, 96.5f }, { 12, 93, 0.5f, 96.5f },
+    { 14, 93, 0.5f, 96.5f }, { 16, 93, 0.5f, 96.5f }, { 18, 93, 0.5f, 96.5f }, { 20, 93, 0.5f, 96.5f },
+    { 22, 93, 0.5f, 96.5f }, { 24, 93, 0.5f, 96.5f }, { 30, 93, 9.5f, 99.5f }, { 32, 93, 10.5f, 99.5f },
+    { 34, 93, 10.5f, 99.5f }, { 36, 93, 10.5f, 99.5f }, { 38, 93, 10.5f, 99.5f }, { 40, 93, 10.5f, 99.5f },
+    { 42, 93, 10.5f, 99.5f }, { 44, 93, 10.5f, 99.5f }, { 46, 93, 10.5f, 99.5f }, { 48, 93, 10.5f, 99.5f },
+    { 50, 93, 10.5f, 99.5f }, { 52, 93, 10.5f, 99.5f }, { 54, 93, 10.5f, 99.5f }, { 56, 93, 10.5f, 99.5f },
+    { 58, 93, 10.5f, 99.5f }, { 60, 93, 10.5f, 99.5f }, { 62, 93, 10.5f, 99.5f }, { 64, 93, 10.5f, 99.5f },
+    { 66, 93, 10.5f, 99.5f }, { 68, 93, 10.5f, 99.5f }, { 70, 93, 10.5f, 99.5f }, { 72, 93, 10.5f, 99.5f },
+    { 74, 93, 10.5f, 99.5f }, { 76, 93, 10.5f, 99.5f }, { 78, 93, 10.5f, 99.5f }, { 80, 93, 10.5f, 99.5f },
+    { 82, 93, 10.5f, 99.5f }, { 84, 93, 10.5f, 99.5f }, { 86, 93, 10.5f, 99.5f }, { 88, 93, 10.5f, 99.5f },
+};
+
+// a 100 x 100 scene of renderRows: its inverse transform (canonical = pixels here)
+struct RowsScene
+{
+    const char* id;
+    OFX::Matrix3x3 H;
+};
+
+RowsScene
+rowsTransform()
+{
+    // the inverse of the rotation by 30 degrees and the scale by 0.8 about (50, 50)
+    const double a = 30. * kPi / 180., k = 0.8;
+    const double c = std::cos(a) / k, sn = std::sin(a) / k;
+
+    return RowsScene{ "transform", OFX::Matrix3x3(c, sn, 50. - 50. * (c + sn), -sn, c, 50. - 50. * (c - sn), 0., 0., 1.) };
+}
+
+RowsScene
+rowsCornerPin()
+{
+    RowsScene s = { "cornerpin", OFX::Matrix3x3() };
+    s.H.setHomographyFromFourPoints( OFX::Point3D(10., 5., 1.), OFX::Point3D(90., 20., 1.), OFX::Point3D(70., 80., 1.), OFX::Point3D(25., 95., 1.),
+                                     OFX::Point3D(0., 0., 1.), OFX::Point3D(100., 0., 1.), OFX::Point3D(100., 100., 1.), OFX::Point3D(0., 100., 1.) );
+
+    return s;
+}
+
+// The render of a window win of a 100 x 100 source whose component c at pixel (x, y) is value(x, y, c), through the inverse
+// transform of scene, with Black Outside off, filter, Extend Edges extendEdges (-1: no param), and motion blur (a
+// transform moving by velocity per frame, Motion Blur 1, shutter 0.5) if velocity isn't 0
+template <class PIX, class V>
+std::vector<PIX>
+renderRows(const RowsScene& scene,
+           const OfxRectI& win,
+           V value,
+           OFX::FilterEnum filter,
+           int extendEdges,
+           double velocity = 0.,
+           const OfxRectI& srcB = OfxRectI{0, 0, 100, 100})
+{
+    Instance in(false, velocity != 0., 0, extendEdges);
+    for (const char* clip : { kOfxImageEffectOutputClipName, kOfxImageEffectSimpleSourceClipName }) {
+        in.mock.clips[clip]->s[kOfxImageEffectPropPixelDepth] = { std::is_same<PIX, float>::value ? kOfxBitDepthFloat : kOfxBitDepthByte };
+    }
+    in.setBool(kParamFilterBlackOutside, false);
+    in.mock.params.params[kParamFilterType]->value[0] = (double)filter;
+    in.setDownscale(OFX::eFilterDownscaleOff);
+    in.plugin->inverse = scene.H;
+    in.plugin->velocity = velocity;
+    // the source image: its pixels in srcB (the host's image of the source RoI), within the 100 x 100 source
+    RenderImageOf<PIX> src( srcB, [](int, int) { return 0; } );
+    for (int y = srcB.y1; y < srcB.y2; ++y) {
+        for (int x = srcB.x1; x < srcB.x2; ++x) {
+            for (int c = 0; c < 4; ++c) {
+                src.set( srcB, x, y, c, (PIX)value(x, y, c) );
+            }
+        }
+    }
+    RenderImageOf<PIX> dst( win, [](int, int) { return 0; } );
+    gImages[in.mock.clips[kOfxImageEffectOutputClipName].get()] = &dst.props;
+    gImages[in.mock.clips[kOfxImageEffectSimpleSourceClipName].get()] = &src.props;
+    OFX::RenderArguments args = OFX::RenderArguments();
+    args.time = 0.;
+    args.renderScale.x = args.renderScale.y = 1.;
+    args.renderWindow = win;
+    args.fieldToRender = OFX::eFieldNone;
+    args.renderQualityDraft = false;
+    OfxStatus status = kOfxStatOK;
+    try {
+        static_cast<OFX::ImageEffect&>(*in.plugin).render(args);
+    } catch (const OFX::Exception::Suite& e) {
+        status = e.status();
+    }
+    ++gChecks;
+    if (status != kOfxStatOK) {
+        ++gFailures;
+        std::printf("FAIL extend edges rows, %s: %s\n", scene.id, OFX::mapStatusToString(status));
+    }
+    gImages.clear();
+
+    return dst.data;
+}
+
+// the source RoI that the RoI action of the scene's instance (Black Outside off, filter, Extend Edges extendEdges) asks for
+// the output roi
+OfxRectD
+roiRows(const RowsScene& scene,
+        const OfxRectD& roi,
+        OFX::FilterEnum filter,
+        int extendEdges)
+{
+    Instance in(false, false, 0, extendEdges);
+    in.setBool(kParamFilterBlackOutside, false);
+    in.mock.params.params[kParamFilterType]->value[0] = (double)filter;
+    in.setDownscale(OFX::eFilterDownscaleOff);
+    in.plugin->inverse = scene.H;
+    OFX::RegionsOfInterestArguments rargs;
+    rargs.time = 0.;
+    rargs.renderScale.x = rargs.renderScale.y = 1.;
+    rargs.regionOfInterest = roi;
+#ifdef OFX_EXTENSIONS_NUKE
+    rargs.view = 0;
+#endif
+    rargs.isThumbnailRender = false;
+    RoISetter setter;
+    in.plugin->getRegionsOfInterest(rargs, setter);
+
+    return setter.roi;
+}
+
+// FNV-1a of the bytes of the pixels of win in data that keep(x, y) selects
+template <class PIX, class K>
+std::uint64_t
+hashOf(const std::vector<PIX>& data,
+       const OfxRectI& win,
+       K keep)
+{
+    std::uint64_t h = 1469598103934665603ULL;
+    for (int y = win.y1; y < win.y2; ++y) {
+        for (int x = win.x1; x < win.x2; ++x) {
+            if ( !keep(x, y) ) {
+                continue;
+            }
+            const unsigned char* b = (const unsigned char*)&data[( (size_t)(y - win.y1) * (win.x2 - win.x1) + (x - win.x1) ) * 4];
+            for (size_t i = 0; i < 4 * sizeof(PIX); ++i) {
+                h = (h ^ b[i]) * 1099511628211ULL;
+            }
+        }
+    }
+
+    return h;
+}
+
+// Extend Edges without motion blur, row by row (openfx-supportext#347), on 100 x 100 sources, for PIX (float, byte):
+// - the reference host's samples (kReferenceTransform, kReferenceCornerpin; Impulse, the ramp, as bytes the ramp less
+//   0.5): within 1 source pixel (its sampling of the pixel centres differs from ours by a pixel in places, inside the
+//   image too); without Extend Edges most of them are not (the checks bite);
+// - the rule, written out by brute force (extendSpanOf, margin 0 with Impulse and 2.5 with Cubic), with Impulse and Cubic,
+//   in both scenes: beyond its row's span, a pixel is bit for bit the span's end; within the span, and on the rows without
+//   a span, it is bit for bit the render without Extend Edges;
+// - the reviewer's band scene (a 0.1 source with 0.9 for y >= 85, Cubic, the transform scene): the wedge beyond the right
+//   edge below the band, rows 94 to 98 and x 72 to 98, is 0.9 within 0.05, where without Extend Edges it is 0.1;
+// - the RoI: tiles in the wedges, rendered from the source image of the RoI action's source RoI, are bit for bit those
+//   rendered from the whole source;
+// - with motion blur, Extend Edges changes no pixel;
+// - the hashes of the renders without Extend Edges, and of the pixels within the spans with it, are printed, to compare
+//   with the same program built on a SupportExt without this rule.
+template <class PIX>
+void
+testExtendEdgesRowsOf()
+{
+    const bool isFloat = std::is_same<PIX, float>::value;
+    const char* const depth = isFloat ? "float" : "byte";
+    const double half = isFloat ? 0.5 : 0.; // the ramp's offset
+    const auto ramp = [half](int x, int y, int c) { return (c == 0) ? x + half : (c == 1) ? y + half : 1.; };
+    const OfxRectI win = { -8, -8, 109, 109 };
+    const auto at = [&win](const std::vector<PIX>& d, int x, int y, int c) {
+        return d[( (size_t)(y - win.y1) * (win.x2 - win.x1) + (x - win.x1) ) * 4 + c];
+    };
+    // the reference host's samples
+    const struct
+    {
+        RowsScene scene;
+        const float (*samples)[4];
+        size_t n;
+    } references[] = {
+        { rowsTransform(), kReferenceTransform, sizeof(kReferenceTransform) / sizeof(kReferenceTransform[0]) },
+        { rowsCornerPin(), kReferenceCornerpin, sizeof(kReferenceCornerpin) / sizeof(kReferenceCornerpin[0]) },
+    };
+    for (const auto& r : references) {
+        for (int e = 0; e < 2; ++e) {
+            const std::vector<PIX> out = renderRows<PIX>(r.scene, win, ramp, OFX::eFilterImpulse, e);
+            int far = 0;
+            for (size_t i = 0; i < r.n; ++i) {
+                const int x = (int)r.samples[i][0], y = (int)r.samples[i][1];
+                const double dr = std::abs(at(out, x, y, 0) + (0.5 - half) - r.samples[i][2]);
+                const double dg = std::abs(at(out, x, y, 1) + (0.5 - half) - r.samples[i][3]);
+                if ( (dr > 1.) || (dg > 1.) ) {
+                    ++far;
+                    if (e && (far <= 4)) {
+                        std::printf("FAIL extend edges rows, %s %s: at (%d, %d) %g %g, the reference host %g %g\n", r.scene.id, depth, x, y,
+                                    (double)at(out, x, y, 0) + 0.5 - half, (double)at(out, x, y, 1) + 0.5 - half, r.samples[i][2], r.samples[i][3]);
+                    }
+                }
+            }
+            ++gChecks;
+            if ( e ? (far != 0) : ( far < (int)r.n / 2 ) ) {
+                ++gFailures;
+                std::printf("FAIL extend edges rows, %s %s, Extend Edges %d: %d of %d samples farther than a pixel\n", r.scene.id, depth, e, far,
+                            (int)r.n);
+            }
+            std::printf("extend edges rows, %s %s, Extend Edges %d: %d of %d reference samples farther than a pixel\n", r.scene.id, depth, e,
+                        far, (int)r.n);
+        }
+    }
+    // the rule, bit for bit, and the hashes
+    for (const RowsScene& scene : { rowsTransform(), rowsCornerPin() }) {
+        for (OFX::FilterEnum filter : { OFX::eFilterImpulse, OFX::eFilterCubic }) {
+            const double margin = (filter == OFX::eFilterImpulse) ? 0. : 2.5;
+            const std::vector<PIX> off = renderRows<PIX>(scene, win, ramp, filter, 0);
+            const std::vector<PIX> on = renderRows<PIX>(scene, win, ramp, filter, 1);
+            int wrong = 0, beyond = 0;
+            std::vector<int> spans; // x1, x2 of each row of win, x1 > x2 for none
+            for (int y = win.y1; y < win.y2; ++y) {
+                int a = 1, b = 0;
+                if ( !extendSpanOf(scene.H, y, 100., 100., margin, &a, &b) ) {
+                    a = 1;
+                    b = 0;
+                }
+                spans.push_back(a);
+                spans.push_back(b);
+                for (int x = win.x1; x < win.x2; ++x) {
+                    const bool out = (a <= b) && ( (x < a) || (x > b) );
+                    beyond += out ? 1 : 0;
+                    const int sxx = out ? std::clamp(x, a, b) : x;
+                    for (int c = 0; c < 4; ++c) {
+                        const PIX got = at(on, x, y, c);
+                        const PIX expected = out ? ( (win.x1 <= sxx && sxx < win.x2) ? at(off, sxx, y, c) : got ) : at(off, x, y, c);
+                        if ( std::memcmp( &got, &expected, sizeof(PIX) ) != 0 ) {
+                            if (++wrong <= 4) {
+                                std::printf("FAIL extend edges rows, %s %s, filter %d: pixel (%d, %d) channel %d is %.9g, not %.9g (span %d %d)\n",
+                                            scene.id, depth, (int)filter, x, y, c, (double)got, (double)expected, a, b);
+                            }
+                        }
+                    }
+                }
+            }
+            ++gChecks;
+            if ( (wrong != 0) || (beyond < 1000) ) {
+                ++gFailures;
+                std::printf("FAIL extend edges rows, %s %s, filter %d: %d wrong pixels, %d beyond the spans\n", scene.id, depth, (int)filter, wrong,
+                            beyond);
+            }
+            const auto within = [&](int x, int y) {
+                const int a = spans[2 * (y - win.y1)], b = spans[2 * (y - win.y1) + 1];
+
+                return (a > b) || ( (a <= x) && (x <= b) );
+            };
+            std::printf("extend edges rows, %s %s, filter %d: hash without Extend Edges %016llx, within the spans with it %016llx\n", scene.id,
+                        depth, (int)filter, (unsigned long long)hashOf( off, win, [](int, int) { return true; } ),
+                        (unsigned long long)hashOf(on, win, within) );
+        }
+    }
+    // the RoI: a tile rendered from the source image of the RoI action's source RoI (enclosed in pixels, within the
+    // source) is bit for bit the tile rendered from the whole source; without the Extend Edges rows of the RoI, some tiles
+    // are not
+    {
+        const struct
+        {
+            RowsScene scene;
+            OfxRectI tile;
+        } tiles[] = {
+            { rowsTransform(), { 86, 50, 106, 70 } }, // the wedge right of the image
+            { rowsTransform(), { 0, 90, 30, 106 } }, // the wedge above it
+            { rowsTransform(), { 96, 96, 106, 106 } }, // beyond its right corner
+            { rowsCornerPin(), { 80, 30, 90, 60 } }, // right of the perspective's image
+            { rowsCornerPin(), { 10, 60, 20, 90 } }, // left of it
+        };
+        for (const auto& t : tiles) {
+            for (OFX::FilterEnum filter : { OFX::eFilterImpulse, OFX::eFilterCubic }) {
+                const OfxRectD roi = { (double)t.tile.x1, (double)t.tile.y1, (double)t.tile.x2, (double)t.tile.y2 };
+                const OfxRectD srcRoI = roiRows(t.scene, roi, filter, 1);
+                const OfxRectI crop = {
+                    (std::max)(0, (int)std::floor(srcRoI.x1)), (std::max)(0, (int)std::floor(srcRoI.y1)),
+                    (std::min)(100, (int)std::ceil(srcRoI.x2)), (std::min)(100, (int)std::ceil(srcRoI.y2))
+                };
+                const std::vector<PIX> whole = renderRows<PIX>(t.scene, t.tile, ramp, filter, 1);
+                const std::vector<PIX> cropped = renderRows<PIX>(t.scene, t.tile, ramp, filter, 1, 0., crop);
+                ++gChecks;
+                if ( std::memcmp( whole.data(), cropped.data(), whole.size() * sizeof(PIX) ) != 0 ) {
+                    ++gFailures;
+                    std::printf("FAIL extend edges rows, RoI %s %s, filter %d, tile (%d %d %d %d): the source RoI (%g %g %g %g) misses source pixels "
+                                "that the render reads\n", t.scene.id, depth, (int)filter, t.tile.x1, t.tile.y1, t.tile.x2, t.tile.y2, srcRoI.x1,
+                                srcRoI.y1, srcRoI.x2, srcRoI.y2);
+                }
+            }
+        }
+    }
+    // the reviewer's band scene
+    {
+        const double low = isFloat ? 0.1 : 26., high = isFloat ? 0.9 : 230.; // as bytes, 0.1 and 0.9 of 255, rounded
+        const auto band = [=](int, int y, int c) { return (c == 3) ? (isFloat ? 1. : 255.) : (y >= 85) ? high : low; };
+        int bad = 0, dark = 0;
+        for (int e = 0; e < 2; ++e) {
+            const std::vector<PIX> out = renderRows<PIX>(rowsTransform(), win, band, OFX::eFilterCubic, e);
+            for (int y = 94; y <= 98; ++y) {
+                for (int x = 72; x <= 98; ++x) {
+                    const double v = at(out, x, y, 0);
+                    if (e) {
+                        bad += ( std::abs(v - high) > 0.05 * (isFloat ? 1. : 255.) ) ? 1 : 0;
+                    } else {
+                        dark += ( std::abs(v - low) <= 0.05 * (isFloat ? 1. : 255.) ) ? 1 : 0;
+                    }
+                }
+            }
+        }
+        ++gChecks;
+        if ( (bad != 0) || (dark == 0) ) {
+            ++gFailures;
+            std::printf("FAIL extend edges rows, band %s: %d wedge pixels not 0.9 with Extend Edges, %d at 0.1 without\n", depth, bad, dark);
+        }
+        std::printf("extend edges rows, band %s: the wedge is 0.9 (%d at 0.1 without Extend Edges)\n", depth, dark);
+    }
+    // motion blur: no change
+    {
+        const OfxRectI mwin = { 60, 40, 109, 109 };
+        const std::vector<PIX> off = renderRows<PIX>(rowsTransform(), mwin, ramp, OFX::eFilterImpulse, 0, 4.);
+        const std::vector<PIX> on = renderRows<PIX>(rowsTransform(), mwin, ramp, OFX::eFilterImpulse, 1, 4.);
+        ++gChecks;
+        if ( (off.size() != on.size()) || ( std::memcmp( off.data(), on.data(), off.size() * sizeof(PIX) ) != 0 ) ) {
+            ++gFailures;
+            std::printf("FAIL extend edges rows, motion blur %s: Extend Edges changes the render\n", depth);
+        }
+    }
+}
+
+void
+testExtendEdgesRows()
+{
+    static OfxImageEffectSuiteV1 es = *OFX::Private::gEffectSuite;
+    es.clipGetRegionOfDefinition = clipGetRegionOfDefinition;
+    es.clipGetImage = clipGetImage;
+    es.abort = neverAbort;
+    OfxImageEffectSuiteV1* const savedEffectSuite = OFX::Private::gEffectSuite;
+    OFX::Private::gEffectSuite = &es;
+    const OfxRectD savedSrcRoD = gSrcRoD;
+    gSrcRoD = { 0., 0., 100., 100. };
+    testExtendEdgesRowsOf<float>();
+    testExtendEdgesRowsOf<unsigned char>();
+    gSrcRoD = savedSrcRoD;
+    OFX::Private::gEffectSuite = savedEffectSuite;
 }
 
 // Extend Edges (openfx-misc#534), the opt-in checkbox of Transform3x3DescribeInContextEnd. Its source RoD is
@@ -1305,6 +1813,7 @@ main()
     testCases();
     testRenderUnknownFilter();
     testExtendEdges();
+    testExtendEdgesRows();
     std::printf("transform3x3 roi: %d checks, %d failed\n", gChecks, gFailures);
 
     return gFailures ? 1 : 0;
