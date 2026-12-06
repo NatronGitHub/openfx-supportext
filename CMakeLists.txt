@@ -32,13 +32,15 @@ if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
   endif()
   set(CMAKE_CXX_STANDARD_REQUIRED ON)
   # the defaults of the CI's compile check: standard C++, and with GCC and clang, these warnings
-  # as errors (CMake 3.24 or later). -D overrides the extensions and the warnings-as-errors, but
-  # the warning flags are always added. The MSVC CI job gives its own flags.
+  # as errors (CMake 3.24 or later), unused parameters included, which the consumers' -Wextra
+  # builds report (the test builds, tests/cmake, leave them out). -D overrides the extensions
+  # and the warnings-as-errors, but the warning flags are always added. The MSVC CI job gives
+  # its own flags.
   if(NOT DEFINED CMAKE_CXX_EXTENSIONS)
     set(CMAKE_CXX_EXTENSIONS OFF)
   endif()
   if(NOT MSVC)
-    add_compile_options(-Wall -Wextra -Wno-unused-parameter)
+    add_compile_options(-Wall -Wextra)
     if(NOT DEFINED CMAKE_COMPILE_WARNING_AS_ERROR)
       set(CMAKE_COMPILE_WARNING_AS_ERROR ON)
     endif()

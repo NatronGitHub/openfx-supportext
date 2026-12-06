@@ -4,6 +4,18 @@
 get_filename_component(SX_SUPPORTEXT_DIR "${CMAKE_CURRENT_LIST_DIR}/../../.." ABSOLUTE)
 set(SX_COMMON_DIR "${CMAKE_CURRENT_LIST_DIR}")
 
+# sx_test_warnings(<target>): the compile check's warnings (the top-level CMakeLists.txt), but for
+# unused parameters, on a test target, as errors (CMake 3.24 or later), with GCC and clang: ctest
+# shows a passing test's output (its build) only on failure, so a warning that isn't an error would
+# never be seen. With MSVC, nothing is added (CMake's defaults, as the plug-in builds): its compile
+# check (ci.yml) prints its warnings without failing.
+function(sx_test_warnings TARGET)
+  if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
+    target_compile_options(${TARGET} PRIVATE -Wall -Wextra -Wno-unused-parameter)
+    set_target_properties(${TARGET} PROPERTIES COMPILE_WARNING_AS_ERROR ON)
+  endif()
+endfunction()
+
 # forbid undefined symbols in the modules
 if(APPLE)
   set(SX_NO_UNDEFINED "") # undefined symbols are an error in macOS bundles
@@ -20,6 +32,7 @@ function(sx_test_module NAME)
   # Support/Plugins/include (ofxsProcessing.H...) is not in openfx::Support's usage requirements
   target_include_directories(${NAME} PRIVATE "${OPENFX_DIR}/Support/Plugins/include")
   target_link_options(${NAME} PRIVATE ${SX_NO_UNDEFINED})
+  sx_test_warnings(${NAME})
   add_test(NAME ${NAME} COMMAND "${CMAKE_COMMAND}" --build "${CMAKE_BINARY_DIR}" --target ${NAME})
   # (a fixture: sx_test_unload's test of the module runs after it)
   set_tests_properties(${NAME} PROPERTIES RESOURCE_LOCK sx_build_tree FIXTURES_SETUP ${NAME})
@@ -67,6 +80,7 @@ endfunction()
 function(sx_test_program NAME)
   add_executable(${NAME} ${ARGN})
   target_include_directories(${NAME} PRIVATE "${OPENFX_DIR}/Support/Library" "${SX_COMMON_DIR}")
+  sx_test_warnings(${NAME})
   add_test(NAME ${NAME}_build COMMAND "${CMAKE_COMMAND}" --build "${CMAKE_BINARY_DIR}" --target ${NAME})
   set_tests_properties(${NAME}_build PROPERTIES RESOURCE_LOCK sx_build_tree FIXTURES_SETUP ${NAME})
   add_test(NAME ${NAME} COMMAND ${NAME})

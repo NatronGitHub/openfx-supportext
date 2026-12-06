@@ -61,7 +61,7 @@ Checking a change
 
 The top-level `CMakeLists.txt`, configured on its own, compile-checks every
 source (with OpenGL and the OSMesa function table, without linking
-OSMesa), in C++17 with `-Wall -Wextra -Wno-unused-parameter` as errors (GCC
+OSMesa), in C++17 with `-Wall -Wextra` as errors (GCC
 and clang) by default. `tests/cmake` is a consumer project of the CMake helper
 (see its `CMakeLists.txt`): the `functional_*` tests build modules that check
 the helper's contracts (calls from another directory, sibling includes, a

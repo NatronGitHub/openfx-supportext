@@ -85,7 +85,7 @@ jobs:
         # the top-level CMakeLists.txt compile check, warnings as errors
         run: |
           std='${{ matrix.std }}'
-          # (its defaults: no extensions, -Wall -Wextra -Wno-unused-parameter as errors)
+          # (its defaults: no extensions, -Wall -Wextra as errors)
           cmake -S . -B "$RUNNER_TEMP/supportext-check" -DOPENFX_DIR="$PWD/openfx" -DCMAKE_CXX_STANDARD="${std#c++}"
           cmake --build "$RUNNER_TEMP/supportext-check" --parallel
 

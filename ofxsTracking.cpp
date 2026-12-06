@@ -141,7 +141,7 @@ GenericTrackerPlugin::changedParam(const InstanceChangedArgs &args,
 }
 
 bool
-GenericTrackerPlugin::getRegionOfDefinition(const RegionOfDefinitionArguments &args,
+GenericTrackerPlugin::getRegionOfDefinition(const RegionOfDefinitionArguments & /*args*/,
                                             OfxRectD & /*rod*/)
 {
     return false;
