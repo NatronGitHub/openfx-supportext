@@ -216,11 +216,13 @@ transform3x3InterpolateRow(const Transform3x3Sampling& s,
                            int x2,
                            float* pixels)
 {
+    // Rows keeps the derivatives outside the source too: its widened filters reach the image from there
+    static constexpr OfxRectI anywhere = {INT_MIN, INT_MIN, INT_MAX, INT_MAX};
+    const OfxRectI& jacobianBounds = s.rows ? anywhere : s.srcBounds;
+    const bool jacobianBlackOutside = !s.rows && s.blackOutside;
     for (int x = x1; x < x2; ++x, pixels += nComponents) {
         double fx, fy, J[4];
-        // Rows keeps the derivatives outside the source too: its widened filters reach the image from there
-        const OfxRectI anywhere = {INT_MIN, INT_MIN, INT_MAX, INT_MAX};
-        if ( !s.srcImg || !ofxsFilterTransformPixel(H, x, y, s.rows ? anywhere : s.srcBounds, s.rows ? false : s.blackOutside, &fx, &fy, J) ) {
+        if ( !s.srcImg || !ofxsFilterTransformPixel(H, x, y, jacobianBounds, jacobianBlackOutside, &fx, &fy, J) ) {
             // the back-transformed point is at infinity (==0) or behind the camera (<0)
             for (int c = 0; c < nComponents; ++c) {
                 pixels[c] = 0;
@@ -726,7 +728,8 @@ private:
     {
         const OFX::Matrix3x3& H = _invtransform[0];
 
-        return (_motionblur == 0.) &&
+        // Rows renders per pixel (or copies), whatever H: blocks
+        return (_motionblur == 0.) && (_downscale != eFilterDownscaleRows) &&
                ( ofxsFilterPrefilterIsSeparable(H) || ( _prefilter && (_downscale == eFilterDownscaleFeline) && ofxsFilterIsAffine(H) ) );
     }
 

@@ -2040,6 +2040,36 @@ ofxsFilterPrefilterTapIndex(int x,
     return ( (b1 <= xs) && (xs < b2) ) ? xs - b1 : -1;
 }
 
+// The end of ofxsFilterPrefilterTaps() and ofxsFilterRowsTaps(), once the n weights from the pixel i1 are in
+// taps->k and sum to sum: the pixel of each tap (clamped to the bounds [b1, b2) without Black Outside; with it,
+// black beyond the RoD [r1, r2), see ofxsFilterPrefilterTaps), and the weights normalised. False if there is no
+// tap or the weights sum to 0.
+inline bool
+ofxsFilterTapsNormalise(int i1,
+                        int n,
+                        double sum,
+                        bool blackOutside,
+                        int b1,
+                        int b2,
+                        int r1,
+                        int r2,
+                        OfxsFilterPrefilterTaps* taps)
+{
+    taps->first = i1;
+    taps->n = n;
+    taps->black = false;
+    if ( (n <= 0) || (sum == 0.) ) {
+        return false;
+    }
+    for (int i = 0; i < n; ++i) {
+        taps->index[i] = ofxsFilterPrefilterTapIndex(i1 + i, blackOutside, b1, b2, r1, r2);
+        taps->black |= (taps->index[i] < 0);
+        taps->k[i] /= sum;
+    }
+
+    return true;
+}
+
 // The taps of the kernel widened by w (clamped, see ofxsFilterPrefilterClampWidth) at the source
 // coordinate f along one axis: the pixels whose centre (i + 0.5) is within radius * w of f. The source
 // image has the bounds [b1, b2) and the RoD [r1, r2) along that axis. The taps are clamped to the bounds
@@ -2066,19 +2096,8 @@ ofxsFilterPrefilterTaps(double f,
         taps->k[i] = ofxsFilterKernel(filter, (i1 + i + 0.5 - f) / w);
         sum += taps->k[i];
     }
-    taps->first = i1;
-    taps->n = n;
-    taps->black = false;
-    if ( (n <= 0) || (sum == 0.) ) {
-        return false;
-    }
-    for (int i = 0; i < n; ++i) {
-        taps->index[i] = ofxsFilterPrefilterTapIndex(i1 + i, blackOutside, b1, b2, r1, r2);
-        taps->black |= (taps->index[i] < 0);
-        taps->k[i] /= sum;
-    }
 
-    return true;
+    return ofxsFilterTapsNormalise(i1, n, sum, blackOutside, b1, b2, r1, r2, taps);
 }
 
 // The same, for a filter known at run time (OfxsFilterPrefilterSeparable computes its taps once per line or
@@ -2289,22 +2308,50 @@ ofxsFilterInterpolate2DPrefilter(double fx,
 
 // The filters of ofxsFilterInterpolate2DRows() are read from a table of this many entries per pixel, as the
 // reference reads its own: the distance of a tap is rounded to an entry, and a filter widened by w goes through the
-// table by round(64 / w) entries per pixel.
+// table by round(64 / w) entries per pixel (ofxsFilterRowsEntries).
 constexpr int kOfxsFilterRowsTable = 64;
 
-// The table of a filter for ofxsFilterInterpolate2DRows(): its kernel at entry / 64 pixels from the sample.
+// The B = C of the Mitchell table of ofxsFilterInterpolate2DRows(): measured, the reference's kernel is 0.89 at 0
+// and 0.055 at one pixel, the cubic of B = C = 0.33, not 8 / 9 and 1 / 18 (B = C = 1 / 3, the other options).
+constexpr double kOfxsFilterRowsMitchellBC = 0.33;
+
+// The entries per pixel of the table for a filter widened by w (clamped by the caller, so w <= 16 and the result
+// is at least 4): round(64 / w).
+inline int
+ofxsFilterRowsEntries(double w)
+{
+    return (std::max)( 1, (std::min)( kOfxsFilterRowsTable, (int)std::floor(kOfxsFilterRowsTable / w + 0.5) ) );
+}
+
+// How far from the sample position the taps of a filter widened by w (clamped) have a non-zero weight in
+// ofxsFilterInterpolate2DRows(), in source pixels between the sample and a tap's centre: the radius R in entries
+// (R * 64), plus the half entry of the rounding of a tap's distance, over the entries per pixel. The table rounds
+// the width: this is up to 12.5 % more than R w (w just above 64 / 4.5), and it grows with w. The taps and the RoI
+// (Transform3x3Plugin::getPrefilterRoIExpansion) both use it.
+inline double
+ofxsFilterRowsReach(FilterEnum filter,
+                    double w)
+{
+    return (ofxsFilterRadius(filter) * kOfxsFilterRowsTable + 0.5) / ofxsFilterRowsEntries(w);
+}
+
+// The largest radius of the tables of ofxsFilterInterpolate2DRows() (Lanczos6's)
+constexpr int kOfxsFilterRowsTableRadius = 3;
+
+// The table of a filter for ofxsFilterInterpolate2DRows(): a pointer to its entry 0, valid from -3 * 64 to 3 * 64
+// (the largest radius, Lanczos6's), the kernel at entry / 64 pixels from the sample (0 beyond its radius).
 // The truncated kernels of the sinc-based filters do not sum to 1 over the taps of an image that is not
 // scaled (one pixel apart). The reference corrects its table for it, and so does this one: the entry within
 // half a pixel of the sample (-32 < entry <= 32) is 1 minus the other entries one pixel apart (measured with
 // Lanczos4, Lanczos6 and Sinc4: the weights are its, to 5 decimals). The other filters sum to 1 as they
-// are. Mitchell is read with B = C = 0.33, as the reference does (1 / 3 in the other options: measured, its
-// kernel is 0.89 at 0 and 0.055 at 1, not 8 / 9 and 1 / 18). The table is built at the first use.
+// are. Mitchell is read with B = C = kOfxsFilterRowsMitchellBC. The table is built at the first use
+// (thread-safe), and a caller reads the pointer once per axis.
 template <FilterEnum filter>
-double
-ofxsFilterRowsKernel(int entry)
+const double*
+ofxsFilterRowsTable()
 {
     constexpr int N = kOfxsFilterRowsTable;
-    constexpr int R = 3; // the largest radius (Lanczos6)
+    constexpr int R = kOfxsFilterRowsTableRadius;
     struct Table
     {
         double k[2 * R * N + 1];
@@ -2312,7 +2359,7 @@ ofxsFilterRowsKernel(int entry)
         Table()
         {
             for (int e = -R * N; e <= R * N; ++e) {
-                k[e + R * N] = (filter == eFilterMitchell) ? ofxsFilterBCKernel(0.33, 0.33, (double)e / N)
+                k[e + R * N] = (filter == eFilterMitchell) ? ofxsFilterBCKernel(kOfxsFilterRowsMitchellBC, kOfxsFilterRowsMitchellBC, (double)e / N)
                                : ofxsFilterKernel(filter, (double)e / N);
             }
             if ( (filter == eFilterLanczos4) || (filter == eFilterLanczos6) || (filter == eFilterSinc4) ) {
@@ -2330,12 +2377,22 @@ ofxsFilterRowsKernel(int entry)
     };
     static const Table table;
 
-    return (std::abs(entry) <= R * N) ? table.k[entry + R * N] : 0.;
+    return table.k + R * N;
+}
+
+// The entry of the table of ofxsFilterRowsTable() (0 beyond it), for the tests.
+template <FilterEnum filter>
+double
+ofxsFilterRowsKernel(int entry)
+{
+    constexpr int RN = kOfxsFilterRowsTableRadius * kOfxsFilterRowsTable;
+
+    return (std::abs(entry) <= RN) ? ofxsFilterRowsTable<filter>()[entry] : 0.;
 }
 
 // The taps of ofxsFilterInterpolate2DRows() along one axis, as ofxsFilterPrefilterTaps() but for the table:
 // the kernel widened by w (clamped by the caller, see ofxsFilterPrefilterClampWidth) at the source coordinate
-// f. Some of the weights may be 0.
+// f, on the pixels whose centre is within ofxsFilterRowsReach() of f. Some of the weights may be 0.
 template <FilterEnum filter>
 bool
 ofxsFilterRowsTaps(double f,
@@ -2347,33 +2404,21 @@ ofxsFilterRowsTaps(double f,
                    int r2,
                    OfxsFilterPrefilterTaps* taps)
 {
-    const int entries = (std::max)( 1, (std::min)( kOfxsFilterRowsTable, (int)std::floor(kOfxsFilterRowsTable / w + 0.5) ) );
-    const double reach = (double)ofxsFilterRadius(filter) * kOfxsFilterRowsTable / entries;
-    const int i1 = ofxsFloorToPixel(f - reach - 0.5);
-    const int n = (std::min)( ofxsFloorToPixel(f + reach - 0.5) + 1 - i1 + 1, kOfxsFilterPrefilterMaxTaps );
+    constexpr int RN = kOfxsFilterRowsTableRadius * kOfxsFilterRowsTable;
+    const int entries = ofxsFilterRowsEntries(w);
+    const double reach = ofxsFilterRowsReach(filter, w);
+    const int i1 = ofxsFloorToPixel(f - 0.5 - reach) + 1;
+    const int n = (std::min)( ofxsFloorToPixel(f - 0.5 + reach) - i1 + 1, kOfxsFilterPrefilterMaxTaps );
+    const double* table = ofxsFilterRowsTable<filter>();
     double sum = 0.;
     for (int i = 0; i < n; ++i) {
         // a tie (a tap half an entry away) goes to the lower entry, as measured
         const double entry = std::ceil( (i1 + i + 0.5 - f) * entries - 0.5 );
-        taps->k[i] = (std::abs(entry) <= 3. * kOfxsFilterRowsTable) ? ofxsFilterRowsKernel<filter>( (int)entry ) : 0.;
+        taps->k[i] = (std::abs(entry) <= RN) ? table[(int)entry] : 0.;
         sum += taps->k[i];
     }
-    taps->first = i1;
-    taps->n = n;
-    taps->black = false;
-    if ( (n <= 0) || (sum == 0.) ) {
-        return false;
-    }
-    for (int i = 0; i < n; ++i) {
-        const int x = i1 + i;
-        const int xs = ( !blackOutside || (r1 <= x && x < r2) ) ? (std::max)( b1, (std::min)(x, b2 - 1) ) : x;
-        const bool in = (b1 <= xs) && (xs < b2);
-        taps->index[i] = in ? xs - b1 : -1;
-        taps->black |= !in;
-        taps->k[i] /= sum;
-    }
 
-    return true;
+    return ofxsFilterTapsNormalise(i1, n, sum, blackOutside, b1, b2, r1, r2, taps);
 }
 
 // Interpolation along the rows of the output, as the reference's Transform and Card3D do it (measured with

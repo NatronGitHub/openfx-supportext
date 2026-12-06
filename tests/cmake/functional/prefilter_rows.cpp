@@ -10,7 +10,8 @@
 //   sum to 1, on the entry within half a pixel of the sample (-32 < entry <= 32) only;
 // - the taps (ofxsFilterRowsTaps): they sum to 1, a tap exactly half an entry away reads the lower entry (a
 //   filter widened by 1 / 0.7 at a source position between two pixels), and they stay within the reach that
-//   Transform3x3Plugin::getPrefilterRoIExpansion adds to the source RoI, for 2000 derivatives;
+//   Transform3x3Plugin::getPrefilterRoIExpansion adds to the source RoI (ofxsFilterRowsReach), for 6000 derivatives,
+//   among them the widths that the table rounds up the most and rows at nearly 45 degrees;
 // - the definition: ofxsFilterInterpolate2DRows is, within 1e-6, the definition evaluated naively here, for
 //   Cubic, Mitchell, Lanczos6 and Sinc4, without and with Clamp and Black Outside, for derivatives that follow
 //   the rows or the columns of the source (rotations, scales down to 1/20 (the cap), skews), inside the source
@@ -102,7 +103,7 @@ rawKernel(OFX::FilterEnum filter,
           int entry)
 {
     if (filter == OFX::eFilterMitchell) {
-        return OFX::ofxsFilterBCKernel(0.33, 0.33, (double)entry / kN);
+        return OFX::ofxsFilterBCKernel(OFX::kOfxsFilterRowsMitchellBC, OFX::kOfxsFilterRowsMitchellBC, (double)entry / kN);
     }
 
     return OFX::ofxsFilterKernel(filter, (double)entry / kN);
@@ -286,25 +287,41 @@ testNotKernel(const Source& src,
     }
 }
 
-// The taps of Rows stay within the reach of Transform3x3Plugin::getPrefilterRoIExpansion: R (wx + wy - 1) + 1
-// pixels beyond the filter's own R, on each axis, wx and wy the norms of the rows of J, clamped.
+// The taps of Rows stay within the reach of Transform3x3Plugin::getPrefilterRoIExpansion: on each axis, the tap
+// centres are within ofxsFilterRowsReach(wx) + ofxsFilterRowsReach(wy) of the sample, wx and wy the norms of the
+// rows of J, clamped (the filter along the row within the reach of its own width). The derivatives: random ones,
+// one axis scaled down by 14 to 16 (where the table rounds the width up the most) with the other at 1, and a row
+// at nearly 45 degrees scaled up (|Jxx| < 1, the slope near 1) with the other axis scaled down by 14 to 16.
 template <OFX::FilterEnum filter>
 void
 testReach(const char* what)
 {
-    const int R = OFX::ofxsFilterRadius(filter);
     unsigned int state = 4242u;
     double worst = 0.;
-    for (int n = 0; n < 2000; ++n) {
-        const double angle = 2. * OFXS_PI * rnd(&state);
-        const double sx = 0.3 + 14. * rnd(&state) * rnd(&state), sy = 0.3 + 14. * rnd(&state) * rnd(&state);
-        const double skew = 2. * rnd(&state) - 1.;
-        const double c = std::cos(angle), s = std::sin(angle);
-        const double J[4] = { sx * c, sx * (skew * c - s), sy * s, sy * (skew * s + c) };
+    double worstAlong = -HUGE_VAL;
+    for (int n = 0; n < 6000; ++n) {
+        double J[4];
+        if (n % 3 == 0) {
+            const double angle = 2. * OFXS_PI * rnd(&state);
+            const double sx = 0.3 + 14. * rnd(&state) * rnd(&state), sy = 0.3 + 14. * rnd(&state) * rnd(&state);
+            const double skew = 2. * rnd(&state) - 1.;
+            const double c = std::cos(angle), s = std::sin(angle);
+            const double Jr[4] = { sx * c, sx * (skew * c - s), sy * s, sy * (skew * s + c) };
+            std::copy(Jr, Jr + 4, J);
+        } else if (n % 3 == 1) {
+            const double w = 14. + 2. * rnd(&state);
+            const bool x = (n % 2) != 0;
+            const double Jw[4] = { x ? w : 1., 0., 0., x ? 1. : w };
+            std::copy(Jw, Jw + 4, J);
+        } else {
+            const double a = 0.3 + 0.69 * rnd(&state), w = 14. + 2. * rnd(&state);
+            const double Jd[4] = { a, w, -a * (1. + 0.01 * rnd(&state)), 0. };
+            std::copy(Jd, Jd + 4, J);
+        }
         const double fx = 100. + rnd(&state), fy = 100. + rnd(&state);
         const double wx = clampWidth( OFX::ofxsFilterPrefilterWidth(J[0], J[1]) );
         const double wy = clampWidth( OFX::ofxsFilterPrefilterWidth(J[2], J[3]) );
-        const double reach = R + R * (wx + wy - 1.) + 1.;
+        const double reach = OFX::ofxsFilterRowsReach(filter, wx) + OFX::ofxsFilterRowsReach(filter, wy);
         const bool rows = !(std::abs(J[0]) < std::abs(J[2]));
         const double along = rows ? J[0] : J[2];
         const double slope = (rows ? J[2] : J[0]) / along;
@@ -320,7 +337,8 @@ testReach(const char* what)
             if (ta.k[i] == 0.) {
                 continue;
             }
-            worst = (std::max)( worst, std::abs(ta.first + i + 0.5 - fa) - 0.5 - reach );
+            worst = (std::max)( worst, std::abs(ta.first + i + 0.5 - fa) - reach );
+            worstAlong = (std::max)( worstAlong, std::abs(ta.first + i + 0.5 - fa) - OFX::ofxsFilterRowsReach( filter, clampWidth( std::abs(along) ) ) );
             if ( !OFX::ofxsFilterRowsTaps<filter>(fc + slope * (ta.first + i + 0.5 - fa), clampWidth( std::abs(rows ? J[3] : J[1]) ), true, 0, 1000,
                                                   0, 1000, &tc) ) {
                 check(false, "the taps of the other axis", n);
@@ -328,13 +346,14 @@ testReach(const char* what)
             }
             for (int j = 0; j < tc.n; ++j) {
                 if (tc.k[j] != 0.) {
-                    worst = (std::max)( worst, std::abs(tc.first + j + 0.5 - fc) - 0.5 - reach );
+                    worst = (std::max)( worst, std::abs(tc.first + j + 0.5 - fc) - reach );
                 }
             }
         }
         check(std::abs(sum - 1.) <= 1e-12, "the taps sum to 1", sum);
     }
     check(worst <= 0., what, worst);
+    check(worstAlong <= 0., "the taps along the row are within the reach of their width", worstAlong);
     std::printf("  %s: the farthest tap is %.3g pixel inside the reach\n", what, -worst);
 }
 } // namespace
