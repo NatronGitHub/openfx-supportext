@@ -403,6 +403,30 @@ Transform3x3Plugin::setupAndProcess(Transform3x3ProcessorBase &processor,
         RenderInverseTransforms transforms = getRenderInverseTransforms(time, view, args.renderScale, fielded, src->getPixelAspectRatio(),
                                                                         _dstClip->getPixelAspectRatio());
         motionblur = transforms.motionblur;
+        if ( (motionblur == 0.) && extendsEdges( time, blackOutside, isIdentity(time) ) ) {
+            // Extend Edges, when the render has one transform (with motion blur over a moving transform, the pixels
+            // outside the source stay clamped in source space, as the reference host's): the source RoD in the source
+            // pixels that the inverse transform maps to (ofxsMatPixelToCanonical), which, when the host attached a
+            // transform to the source image (below), are those of the image itself
+            OfxRectD source = { 0., 0., 0., 0. };
+            const double sy = fielded ? args.renderScale.y * 0.5 : args.renderScale.y;
+#ifdef OFX_EXTENSIONS_NUKE
+            const bool imageTransform = !src->getTransformIsIdentity();
+#else
+            const bool imageTransform = false;
+#endif
+            if (imageTransform) {
+                const OfxRectI& r = src->getRegionOfDefinition();
+                source = { (double)r.x1, (double)r.y1, (double)r.x2, (double)r.y2 };
+            } else {
+                const OfxRectD srcRoD = _srcClip->getRegionOfDefinition(time);
+                if ( !Coords::rectIsInfinite(srcRoD) && !Coords::rectIsEmpty(srcRoD) ) {
+                    const double sx = args.renderScale.x / src->getPixelAspectRatio();
+                    source = { srcRoD.x1 * sx, srcRoD.y1 * sy, srcRoD.x2 * sx, srcRoD.y2 * sy };
+                }
+            }
+            processor.setExtendEdges(source, sy);
+        }
         invtransform.swap(transforms.invtransform);
         invtransformalpha.swap(transforms.invtransformalpha);
         invtransformsize = invtransform.size();
@@ -846,16 +870,23 @@ Transform3x3Plugin::getRegionOfDefinition(const RegionOfDefinitionArguments &arg
         // compute the union of both RODs
         Coords::rectBoundingBox(rod, srcRoD, &rod);
     }
-    if ( _extendEdges && !blackOutside && !identity && _extendEdges->getValueAtTime(time) ) {
-        // Extend Edges: the render repeats the edge pixels of the source outside it (and the RoI reaches the
-        // nearest edge, see getRegionsOfInterest), so the output also covers the source RoD (at the identity, the RoD
-        // is already the source RoD)
+    if ( extendsEdges(time, blackOutside, identity) ) {
+        // Extend Edges: the render extends the edges of the transformed source (Transform3x3ProcessorBase::setExtendEdges),
+        // so the output also covers the source RoD (at the identity, the RoD is already the source RoD)
         Coords::rectBoundingBox(rod, srcRoD, &rod);
     }
 
     // say we set it
     return true;
 } // getRegionOfDefinition
+
+bool
+Transform3x3Plugin::extendsEdges(double time,
+                                 bool blackOutside,
+                                 bool identity) const
+{
+    return _extendEdges && !blackOutside && !identity && _extendEdges->getValueAtTime(time);
+}
 
 FilterDownscaleEnum
 Transform3x3Plugin::getDownscale(double time,
@@ -991,6 +1022,69 @@ ofxsTransformRoIToNearestEdge(const OfxRectD& srcRoD,
     }
 }
 
+// Extend Edges: the source region (canonical) that the render of the ends of the spans of the output rows of roi reads
+// (Transform3x3ProcessorBase::setExtendEdges): the bounding box of the source RoD widened by the spans' margin
+// (transform3x3ExtendMarginY) clipped to those rows (transform3x3ExtendClipRows), expanded by an output pixel's source
+// footprint, the largest over the polygon. An end's square meets that polygon, so its centre's source point is within
+// the footprint of it (exactly for an affine transform; to first order for a perspective), and so is the clamped point
+// that the render reads (clamping to the source RoD moves points by no more than their distance). The render's inverse
+// transform has amount (the full directional-blur amount, else 1). False if none.
+// The margin is computed in canonical coordinates here and in render pixels by the render: they differ when the host
+// attached a transform to the source image (the render's then includes it) or when the source and output PARs differ;
+// the footprint expansion and the RoI's edge strip (ofxsTransformRoIToNearestEdge) cover the difference. The rows are
+// computed whatever the motion blur: when the transform moves over the shutter, the render doesn't extend the rows, and
+// this region is only larger than needed.
+bool
+Transform3x3Plugin::getExtendEdgesSourceRoI(double time,
+                                            int view,
+                                            const OfxPointD& renderScale,
+                                            const OfxRectD& roi,
+                                            FilterEnum filter,
+                                            double amount,
+                                            OfxRectD* rect) const
+{
+    const OfxRectD srcRoD = _srcClip->getRegionOfDefinition(time);
+    if ( Coords::rectIsInfinite(srcRoD) || Coords::rectIsEmpty(srcRoD) ) {
+        return false;
+    }
+    bool invert = false;
+    if (_invert) {
+        _invert->getValueAtTime(time, invert);
+    }
+    Matrix3x3 H; // canonical, output to source
+    Matrix3x3 F; // its inverse
+    if ( !getInverseTransformCanonicalSnapped(time, view, amount, invert, &H) || !H.inverse(&F) ) {
+        return false;
+    }
+    // canonical y is full-resolution pixels in y
+    const double marginY = transform3x3ExtendMarginY( filter, transform3x3ExtendScaleDown(H, F, srcRoD) );
+    Point3D poly[7];
+    const int n = transform3x3ExtendClipRows(F, srcRoD, marginY, roi.y1, roi.y2, poly);
+    if (n == 0) {
+        return false;
+    }
+    *rect = { poly[0].x, poly[0].y, poly[0].x, poly[0].y };
+    for (int i = 1; i < n; ++i) {
+        rect->x1 = (std::min)(rect->x1, poly[i].x);
+        rect->y1 = (std::min)(rect->y1, poly[i].y);
+        rect->x2 = (std::max)(rect->x2, poly[i].x);
+        rect->y2 = (std::max)(rect->y2, poly[i].y);
+    }
+    // the footprint, over the diagonal of an output pixel (a field line is 2 canonical rows): the source pixels per output
+    // pixel times its size. Their square is the Jacobian determinant of H, |det H| / w_H^3 at the output point of a
+    // source point v, where w_H = 1 / w_F(v) (H F = I), so |det H| w_F(v)^3; w_F is affine, so its largest is at a vertex
+    double scaleDown = 0.;
+    for (int i = 0; i < n; ++i) {
+        const double w = (F * poly[i]).z;
+        scaleDown = (std::max)( scaleDown, std::sqrt( std::abs( H.determinant() ) * std::abs(w * w * w) ) );
+    }
+    const double pixelX = _dstClip->getPixelAspectRatio() / renderScale.x, pixelY = 2. / renderScale.y;
+    const double footprint = scaleDown * std::sqrt(pixelX * pixelX + pixelY * pixelY);
+    ofxsFilterExpandRect(footprint, footprint, rect);
+
+    return true;
+}
+
 // override the roi call
 // Transform3x3-GENERIC
 // Required if the plugin requires a region from the inputs which is different from the rendered region of the output.
@@ -1032,6 +1126,20 @@ Transform3x3Plugin::getRegionsOfInterest(const RegionsOfInterestArguments &args,
     transformRegion(roi, time, view, blur, isIdentity(time), &srcRoI);
 
     const FilterEnum filter = getRegionFilter(time);
+
+    bool blackOutside = false;
+    if (_blackOutside) {
+        _blackOutside->getValueAtTime(time, blackOutside);
+    }
+    if ( extendsEdges( time, blackOutside, isIdentity(time) ) ) {
+        // Extend Edges: a pixel beyond its row's span is rendered as the span's end, whose source is near the edge of the
+        // source, in the rows of roi; add the source region of those rows (getExtendEdgesSourceRoI)
+        OfxRectD rows;
+        const double amount = blur.directionalBlur ? blur.amountTo : 1.;
+        if ( getExtendEdgesSourceRoI(time, view, args.renderScale, roi, filter, amount, &rows) ) {
+            Coords::rectBoundingBox(srcRoI, rows, &srcRoI);
+        }
+    }
 
     assert(srcRoI.x1 <= srcRoI.x2 && srcRoI.y1 <= srcRoI.y2);
 
@@ -1085,10 +1193,6 @@ Transform3x3Plugin::getRegionsOfInterest(const RegionsOfInterestArguments &args,
 
     // with Black Outside off, the RoI reaches the source edge (see ofxsTransformRoIToNearestEdge), before the
     // union with the masking RoI below, which could otherwise give an image whose bounds are not the edge
-    bool blackOutside = false;
-    if (_blackOutside) {
-        _blackOutside->getValueAtTime(time, blackOutside);
-    }
     if (!blackOutside) {
         const OfxRectD srcRoD = _srcClip->getRegionOfDefinition(time);
         if ( !Coords::rectIsEmpty(srcRoD) ) {
@@ -1342,7 +1446,7 @@ Transform3x3Plugin::getTransform(const TransformArguments &args,
 
     // Extend Edges: the RoD also covers the source RoD (getRegionOfDefinition), which a host that concatenates this
     // transform with others would not use, also in a draft render
-    if ( _extendEdges && _extendEdges->getValueAtTime(time) && !_blackOutside->getValueAtTime(time) && !isIdentity(time) ) {
+    if ( extendsEdges( time, _blackOutside && _blackOutside->getValueAtTime(time), isIdentity(time) ) ) {
         return false;
     }
 
