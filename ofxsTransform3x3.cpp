@@ -106,6 +106,14 @@ shutterOffsetOf(ChoiceParam* shutteroffset,
     return offset.value_or(eShutterOffsetStart);
 }
 
+// The margin of Extend Edges's spans in source y (Transform3x3ProcessorBase::setExtendEdges), in source pixels, fitted to
+// the reference host: 0 for the nearest-pixel filters (its Impulse), 2.5 for the others (its Cubic)
+static double
+ofxsTransform3x3ExtendMarginY(FilterEnum filter)
+{
+    return ( (filter == eFilterImpulse) || (filter == eFilterBox) ) ? 0. : 2.5;
+}
+
 Transform3x3Plugin::Transform3x3Plugin(OfxImageEffectHandle handle,
                                        bool masked,
                                        Transform3x3ParamsTypeEnum paramsType)
@@ -403,6 +411,21 @@ Transform3x3Plugin::setupAndProcess(Transform3x3ProcessorBase &processor,
         RenderInverseTransforms transforms = getRenderInverseTransforms(time, view, args.renderScale, fielded, src->getPixelAspectRatio(),
                                                                         _dstClip->getPixelAspectRatio());
         motionblur = transforms.motionblur;
+        if ( (motionblur == 0.) && extendsEdges( time, blackOutside, isIdentity(time) ) ) {
+            // Extend Edges, without motion blur (with it, the pixels outside the source stay clamped in source space): the
+            // source RoD in the source pixels of the inverse transforms (ofxsMatPixelToCanonical)
+            const OfxRectD srcRoD = _srcClip->getRegionOfDefinition(time);
+            if ( !Coords::rectIsInfinite(srcRoD) && !Coords::rectIsEmpty(srcRoD) ) {
+                const double sx = args.renderScale.x / src->getPixelAspectRatio();
+                const double sy = fielded ? args.renderScale.y * 0.5 : args.renderScale.y;
+                const OfxRectD source = { srcRoD.x1 * sx, srcRoD.y1 * sy, srcRoD.x2 * sx, srcRoD.y2 * sy };
+                FilterEnum filter = eFilterCubic; // (an unknown value fails the render)
+                if (_filter) {
+                    filter = ofxsChoiceToEnum(_filter->getValueAtTime(time), eFilterSinc4).value_or(filter);
+                }
+                processor.setExtendEdges( source, ofxsTransform3x3ExtendMarginY(filter) );
+            }
+        }
         invtransform.swap(transforms.invtransform);
         invtransformalpha.swap(transforms.invtransformalpha);
         invtransformsize = invtransform.size();
@@ -843,16 +866,23 @@ Transform3x3Plugin::getRegionOfDefinition(const RegionOfDefinitionArguments &arg
         // compute the union of both RODs
         Coords::rectBoundingBox(rod, srcRoD, &rod);
     }
-    if ( _extendEdges && !blackOutside && !identity && _extendEdges->getValueAtTime(time) ) {
-        // Extend Edges: the render repeats the edge pixels of the source outside it (and the RoI reaches the
-        // nearest edge, see getRegionsOfInterest), so the output also covers the source RoD (at the identity, the RoD
-        // is already the source RoD)
+    if ( extendsEdges(time, blackOutside, identity) ) {
+        // Extend Edges: the render extends the edges of the transformed source (Transform3x3ProcessorBase::setExtendEdges),
+        // so the output also covers the source RoD (at the identity, the RoD is already the source RoD)
         Coords::rectBoundingBox(rod, srcRoD, &rod);
     }
 
     // say we set it
     return true;
 } // getRegionOfDefinition
+
+bool
+Transform3x3Plugin::extendsEdges(double time,
+                                 bool blackOutside,
+                                 bool identity) const
+{
+    return _extendEdges && !blackOutside && !identity && _extendEdges->getValueAtTime(time);
+}
 
 FilterDownscaleEnum
 Transform3x3Plugin::getDownscale(double time,
@@ -973,6 +1003,75 @@ ofxsTransformRoIToNearestEdge(const OfxRectD& srcRoD,
 // (this is the case for transforms)
 // It may be difficult to implement for complicated transforms:
 // consequently, these transforms cannot support tiles.
+// Extend Edges: the source region (canonical) that the output rows of roi (one output pixel more above and below) see,
+// within the source RoD widened by marginY source pixels in y, which contains the sources of the ends of their spans
+// (Transform3x3ProcessorBase::setExtendEdges): the source RoD's polygon clipped by those rows. False if none.
+bool
+Transform3x3Plugin::getExtendEdgesSourceRoI(double time,
+                                            int view,
+                                            const OfxPointD& renderScale,
+                                            const OfxRectD& roi,
+                                            double marginY,
+                                            OfxRectD* rect)
+{
+    const OfxRectD srcRoD = _srcClip->getRegionOfDefinition(time);
+    if ( Coords::rectIsInfinite(srcRoD) || Coords::rectIsEmpty(srcRoD) ) {
+        return false;
+    }
+    bool invert = false;
+    if (_invert) {
+        _invert->getValueAtTime(time, invert);
+    }
+    Matrix3x3 H; // canonical, output to source
+    Matrix3x3 F; // its inverse
+    if ( !getInverseTransformCanonicalSnapped(time, view, 1., invert, &H) || !H.inverse(&F) ) {
+        return false;
+    }
+    // a field line is 2 canonical rows
+    const double m = marginY * 2. / renderScale.y;
+    const double row = 2. / renderScale.y;
+    const double y1 = roi.y1 - row, y2 = roi.y2 + row;
+    std::vector<Point3D> poly = {
+        Point3D(srcRoD.x1, srcRoD.y1 - m, 1.), Point3D(srcRoD.x2, srcRoD.y1 - m, 1.),
+        Point3D(srcRoD.x2, srcRoD.y2 + m, 1.), Point3D(srcRoD.x1, srcRoD.y2 + m, 1.)
+    };
+    // keep the source points p whose output (F p) is in front (w > 0) and in the rows [y1, y2]: c . p >= 0
+    const double conditions[3][3] = {
+        { F(2,0), F(2,1), F(2,2) },
+        { F(1,0) - y1 * F(2,0), F(1,1) - y1 * F(2,1), F(1,2) - y1 * F(2,2) },
+        { y2 * F(2,0) - F(1,0), y2 * F(2,1) - F(1,1), y2 * F(2,2) - F(1,2) },
+    };
+    for (const auto& c : conditions) {
+        std::vector<Point3D> clipped;
+        for (size_t i = 0; i < poly.size(); ++i) {
+            const Point3D& p = poly[i];
+            const Point3D& q = poly[(i + 1) % poly.size()];
+            const double dp = c[0] * p.x + c[1] * p.y + c[2];
+            const double dq = c[0] * q.x + c[1] * q.y + c[2];
+            if (dp >= 0.) {
+                clipped.push_back(p);
+            }
+            if ( (dp >= 0.) != (dq >= 0.) ) {
+                const double t = dp / (dp - dq);
+                clipped.push_back( Point3D(p.x + t * (q.x - p.x), p.y + t * (q.y - p.y), 1.) );
+            }
+        }
+        poly.swap(clipped);
+        if ( poly.empty() ) {
+            return false;
+        }
+    }
+    *rect = { poly[0].x, poly[0].y, poly[0].x, poly[0].y };
+    for (const Point3D& p : poly) {
+        rect->x1 = (std::min)(rect->x1, p.x);
+        rect->y1 = (std::min)(rect->y1, p.y);
+        rect->x2 = (std::max)(rect->x2, p.x);
+        rect->y2 = (std::max)(rect->y2, p.y);
+    }
+
+    return true;
+}
+
 void
 Transform3x3Plugin::getRegionsOfInterest(const RegionsOfInterestArguments &args,
                                          RegionOfInterestSetter &rois)
@@ -1010,6 +1109,20 @@ Transform3x3Plugin::getRegionsOfInterest(const RegionsOfInterestArguments &args,
     FilterEnum filter = eFilterCubic; // also for an unknown value: the render then fails (#306)
     if (_filter) {
         filter = ofxsChoiceToEnum(_filter->getValueAtTime(time), eFilterSinc4).value_or(filter);
+    }
+
+    bool blackOutside = false;
+    if (_blackOutside) {
+        _blackOutside->getValueAtTime(time, blackOutside);
+    }
+    const bool motionBlurred = ( (blur.shutter != 0.) || blur.directionalBlur ) && (blur.motionblur != 0.);
+    if ( !motionBlurred && extendsEdges( time, blackOutside, isIdentity(time) ) ) {
+        // Extend Edges: a pixel beyond its row's span is rendered as the span's end, whose source is near the edge of the
+        // source, in the rows of roi; add the source region of those rows (getExtendEdgesSourceRoI)
+        OfxRectD rows;
+        if ( getExtendEdgesSourceRoI(time, view, args.renderScale, roi, ofxsTransform3x3ExtendMarginY(filter), &rows) ) {
+            Coords::rectBoundingBox(srcRoI, rows, &srcRoI);
+        }
     }
 
     assert(srcRoI.x1 <= srcRoI.x2 && srcRoI.y1 <= srcRoI.y2);
@@ -1063,10 +1176,6 @@ Transform3x3Plugin::getRegionsOfInterest(const RegionsOfInterestArguments &args,
 
     // with Black Outside off, the RoI reaches the source edge (see ofxsTransformRoIToNearestEdge), before the
     // union with the masking RoI below, which could otherwise give an image whose bounds are not the edge
-    bool blackOutside = false;
-    if (_blackOutside) {
-        _blackOutside->getValueAtTime(time, blackOutside);
-    }
     if (!blackOutside) {
         const OfxRectD srcRoD = _srcClip->getRegionOfDefinition(time);
         if ( !Coords::rectIsEmpty(srcRoD) ) {
@@ -1320,7 +1429,7 @@ Transform3x3Plugin::getTransform(const TransformArguments &args,
 
     // Extend Edges: the RoD also covers the source RoD (getRegionOfDefinition), which a host that concatenates this
     // transform with others would not use, also in a draft render
-    if ( _extendEdges && _extendEdges->getValueAtTime(time) && !_blackOutside->getValueAtTime(time) && !isIdentity(time) ) {
+    if ( extendsEdges( time, _blackOutside && _blackOutside->getValueAtTime(time), isIdentity(time) ) ) {
         return false;
     }
 
