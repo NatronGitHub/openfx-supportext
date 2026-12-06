@@ -127,7 +127,7 @@ public:
     void setDownscale(FilterDownscaleEnum v)
     {
         _downscale = v;
-        _prefilter = (v != eFilterDownscaleOff);
+        _prefilter = (v != eFilterDownscaleOff) && (v != eFilterDownscaleRows);
     }
 
     void setValues(const OFX::Matrix3x3* invtransform, //!< non-generic - must be in PIXEL coords
@@ -177,6 +177,7 @@ struct Transform3x3Sampling
     bool clamp; // the plug-in's Clamp, used if the filter's kernel has negative weights (ofxsFilterUsesClamp)
     bool feline = false; // with prefilter: Feline (ofxsFilterInterpolate2DFeline) instead
     OfxsFilterFelineGaussCache* felineCache = NULL; // Feline's Gaussian, kept by the caller (one per thread), or NULL
+    bool rows = false; // along the rows of the output (ofxsFilterInterpolate2DRows) instead of all the above
 };
 
 // The interpolation of transform3x3InterpolateRow at the source position (fx, fy), with the derivatives J
@@ -190,6 +191,8 @@ transform3x3Interpolate(const Transform3x3Sampling& s,
 {
     if constexpr (filter == eFilterImpulse) {
         ofxsFilterInterpolate2D<PIX, nComponents, filter, clamp>(fx, fy, s.srcImg, s.blackOutside, pix);
+    } else if (s.rows) {
+        ofxsFilterInterpolate2DRows<PIX, nComponents, filter, clamp>(fx, fy, J[0], J[1], J[2], J[3], s.srcImg, s.blackOutside, pix);
     } else if (s.prefilter && s.feline) {
         ofxsFilterInterpolate2DFeline<PIX, nComponents, filter, clamp>(fx, fy, J[0], J[1], J[2], J[3], s.srcImg, s.blackOutside, pix, s.felineCache);
     } else if (s.prefilter) {
@@ -215,7 +218,9 @@ transform3x3InterpolateRow(const Transform3x3Sampling& s,
 {
     for (int x = x1; x < x2; ++x, pixels += nComponents) {
         double fx, fy, J[4];
-        if ( !s.srcImg || !ofxsFilterTransformPixel(H, x, y, s.srcBounds, s.blackOutside, &fx, &fy, J) ) {
+        // Rows keeps the derivatives outside the source too: its widened filters reach the image from there
+        const OfxRectI anywhere = {INT_MIN, INT_MIN, INT_MAX, INT_MAX};
+        if ( !s.srcImg || !ofxsFilterTransformPixel(H, x, y, s.rows ? anywhere : s.srcBounds, s.rows ? false : s.blackOutside, &fx, &fy, J) ) {
             // the back-transformed point is at infinity (==0) or behind the camera (<0)
             for (int c = 0; c < nComponents; ++c) {
                 pixels[c] = 0;
@@ -731,7 +736,12 @@ private:
         assert(_invtransform);
         // keep rendersInBands() in step with this dispatch
         if (_motionblur == 0.) { // no motion blur
-            if ( !renderPixelCopy(procWindow) && !renderTwoPass(procWindow) && !renderPrefiltered(procWindow) ) {
+            if (_downscale == eFilterDownscaleRows) {
+                // every pixel is ofxsFilterInterpolate2DRows(), which copies the pixels of a pixel map too
+                if ( !renderPixelCopy(procWindow) ) {
+                    renderRows(procWindow);
+                }
+            } else if ( !renderPixelCopy(procWindow) && !renderTwoPass(procWindow) && !renderPrefiltered(procWindow) ) {
                 renderRows(procWindow);
             }
         } else { // motion blur
@@ -786,8 +796,11 @@ private:
 
     Transform3x3Sampling sampling() const
     {
-        return Transform3x3Sampling{ _srcImg, _srcImg ? _srcImg->getBounds() : OfxRectI{0, 0, 0, 0}, _blackOutside, _prefilter, _clamp,
-                                     _downscale == eFilterDownscaleFeline };
+        Transform3x3Sampling s{ _srcImg, _srcImg ? _srcImg->getBounds() : OfxRectI{0, 0, 0, 0}, _blackOutside, _prefilter, _clamp,
+                                _downscale == eFilterDownscaleFeline };
+        s.rows = (_downscale == eFilterDownscaleRows);
+
+        return s;
     }
 
     // a row of float pixels as wide as procWindow

@@ -131,6 +131,9 @@ add_subdirectory(otherdir)
 #      rendered lazily for the affine transforms), is the chosen filter where nothing is scaled down, is
 #      continuous (its probe count, its aligned and unaligned computations), and is at most 1.15 times
 #      the best Exact's RMS from a brute-force EWA for unaligned footprints. Header-only, as prefilter_roi;
+#    - prefilter_rows: Downscale Filtering's Rows computes its definition (within 1e-6), its table (Mitchell
+#      with B = C = 0.33, the sinc-based filters corrected), sends a tie to the lower entry, and reads no pixel
+#      beyond the reach of the RoI action. Header-only, as prefilter_roi;
 #    - transform3x3_roi: the Downscale Filtering choice (#312), and the source RoI of Transform3x3Plugin's
 #      RoI action with it (render scale, PAR, fields, Feline's reach, the canTransform rule) (#288, #292), and the opt-in
 #      Extend Edges (the RoD with and without it, with Black Outside and at the identity, its render, enabled state and
@@ -268,6 +271,9 @@ endif()
 sx_test_program(functional_prefilter_feline prefilter_feline.cpp)
 target_include_directories(functional_prefilter_feline PRIVATE "${SX_SUPPORTEXT_DIR}")
 target_link_libraries(functional_prefilter_feline PRIVATE openfx::Support)
+sx_test_program(functional_prefilter_rows prefilter_rows.cpp)
+target_include_directories(functional_prefilter_rows PRIVATE "${SX_SUPPORTEXT_DIR}")
+target_link_libraries(functional_prefilter_rows PRIVATE openfx::Support)
 sx_test_program(functional_transform3x3_roi transform3x3_roi.cpp)
 supportext_add_sources(functional_transform3x3_roi COMPONENTS TRANSFORM3X3)
 # The *_sanitize programs: the same programs, built with -fsanitize=enum, which makes the load of an enum

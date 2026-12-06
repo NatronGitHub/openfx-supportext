@@ -632,7 +632,7 @@ testRenderUnknownFilter()
         { kParamFilterType, (int)OFX::eFilterSinc4 + 1, "Unknown filter" },
         { kParamFilterType, 1000, "Unknown filter" },
         { kParamFilterDownscale, -1, "Unknown downscale filtering" },
-        { kParamFilterDownscale, (int)OFX::eFilterDownscaleFeline + 1, "Unknown downscale filtering" },
+        { kParamFilterDownscale, (int)OFX::eFilterDownscaleRows + 1, "Unknown downscale filtering" },
         { kParamFilterDownscale, 1000, "Unknown downscale filtering" },
         { kParamShutterOffset, -1, "Unknown shutter offset" },
         { kParamShutterOffset, (int)eShutterOffsetCustom + 1, "Unknown shutter offset" },
@@ -1190,10 +1190,10 @@ paramDefine(OfxParamSetHandle paramSet,
     return kOfxStatOK;
 }
 
-// The Downscale Filtering choice (#292, #312): ofxsFilterDescribeParamDownscale describes Off, Exact and
-// Feline, or Off and Exact with eFilterDownscaleSetOffExact (Reformat), in the order of FilterDownscaleEnum
+// The Downscale Filtering choice (#292, #312): ofxsFilterDescribeParamDownscale describes Off, Exact, Feline
+// and Rows, or Off and Exact with eFilterDownscaleSetOffExact (Reformat), in the order of FilterDownscaleEnum
 // (their indices are what projects store), with the default given, Off without one. With Off and Exact, a
-// Feline default is Exact.
+// Feline or Rows default is Exact.
 void
 testDescribe()
 {
@@ -1206,7 +1206,7 @@ testDescribe()
         int defaultArgs; // 0: none, 1: the default only, 2: both
         OFX::FilterDownscaleEnum def;
         OFX::FilterDownscaleSetEnum set;
-        const char* last; // the label and enum of the third option, NULL for none
+        const char* last; // the label and enum of the third option, NULL for none (then Rows is the fourth)
         const char* lastEnum;
         int expectedDefault;
     } const cases[] = {
@@ -1214,9 +1214,11 @@ testDescribe()
         { "describe/Feline", 1, OFX::eFilterDownscaleFeline, OFX::eFilterDownscaleSetAll, "Feline", "feline", OFX::eFilterDownscaleFeline },
         { "describe/Off", 1, OFX::eFilterDownscaleOff, OFX::eFilterDownscaleSetAll, "Feline", "feline", OFX::eFilterDownscaleOff },
         { "describe/Exact", 1, OFX::eFilterDownscaleExact, OFX::eFilterDownscaleSetAll, "Feline", "feline", OFX::eFilterDownscaleExact },
+        { "describe/Rows", 1, OFX::eFilterDownscaleRows, OFX::eFilterDownscaleSetAll, "Feline", "feline", OFX::eFilterDownscaleRows },
         { "describe/Off-Exact Exact", 2, OFX::eFilterDownscaleExact, OFX::eFilterDownscaleSetOffExact, NULL, NULL, OFX::eFilterDownscaleExact },
         { "describe/Off-Exact Off", 2, OFX::eFilterDownscaleOff, OFX::eFilterDownscaleSetOffExact, NULL, NULL, OFX::eFilterDownscaleOff },
         { "describe/Off-Exact Feline", 2, OFX::eFilterDownscaleFeline, OFX::eFilterDownscaleSetOffExact, NULL, NULL, OFX::eFilterDownscaleExact },
+        { "describe/Off-Exact Rows", 2, OFX::eFilterDownscaleRows, OFX::eFilterDownscaleSetOffExact, NULL, NULL, OFX::eFilterDownscaleExact },
     };
     for (const auto& c : cases) {
         SxMock::Effect mock(NULL);
@@ -1237,9 +1239,9 @@ testDescribe()
         }
         SxMock::Props& props = it->second->props;
         const std::vector<std::string>& options = props.s[kOfxParamPropChoiceOption];
-        const char* const labels[] = { "Off", "Exact", c.last };
-        const char* const enums[] = { "off", "exact", c.lastEnum };
-        const size_t n = c.last ? 3 : 2;
+        const char* const labels[] = { "Off", "Exact", c.last, "Rows" };
+        const char* const enums[] = { "off", "exact", c.lastEnum, "rows" };
+        const size_t n = c.last ? 4 : 2;
         bool ok = (options.size() == n);
         for (size_t k = 0; ok && k < n; ++k) {
             ok = (options[k] == labels[k]);
@@ -1288,7 +1290,7 @@ testDescribe()
             std::printf("FAIL %s: Downscale Filtering's default is not %d\n", e.id, e.expectedDefault);
         }
     }
-    std::printf("describe: Downscale Filtering with Off, Exact and Feline, and with Off and Exact; Transform3x3 with the "
+    std::printf("describe: Downscale Filtering with Off, Exact, Feline and Rows, and with Off and Exact; Transform3x3 with the "
                 "sinc filters, with Feline and without a default\n");
 }
 
