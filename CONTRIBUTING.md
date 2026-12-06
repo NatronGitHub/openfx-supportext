@@ -60,9 +60,11 @@ Checking a change
 -----------------
 
 The top-level `CMakeLists.txt`, configured on its own, compile-checks every
-source (with OpenGL and the OSMesa function table, without linking
-OSMesa), in C++17 with `-Wall -Wextra` as errors (GCC
-and clang) by default. `tests/cmake` is a consumer project of the CMake helper
+source, and every public header on its own, with every OFX extension enabled
+(with OpenGL and the OSMesa function table, without linking OSMesa), in
+C++17 with `-Wall -Wextra` as errors (GCC and clang) by default; CI runs it
+in C++17 on each pull request, and in C++20 and C++23 too in the weekly
+`extended.yml` run. `tests/cmake` is a consumer project of the CMake helper
 (see its `CMakeLists.txt`): the `functional_*` tests build modules that check
 the helper's contracts (calls from another directory, sibling includes, a
 STATIC library linked into a module, modules linked without undefined
@@ -81,8 +83,9 @@ CMAKE_BUILD_PARALLEL_LEVEL=4 ctest --test-dir /tmp/sx-tests -R functional_ --out
 ctest --test-dir /tmp/sx-tests -R regression_ --output-on-failure  # oldpolicy is disabled with CMake 4
 ```
 
-- A changed header must compile on its own, with every extension enabled
-  (CI doesn't run this check):
+- A changed header must compile on its own, with every extension enabled.
+  The compile check does this for every header; a quicker check of one
+  header:
 
   ```sh
   c++ -std=c++17 -fsyntax-only -x c++ -DOFX_EXTENSIONS_VEGAS -DOFX_EXTENSIONS_NUKE \
