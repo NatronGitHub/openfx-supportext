@@ -4,8 +4,12 @@ name: Extended builds
 # macOS build and the Windows MSYS2 UCRT64 build (the per-PR Windows build is MSVC):
 # C++20 (RB-2.6 Qt6
 # builds and RB-2.7) and C++23. Weekly on Saturday at 03:17 UTC, or on demand.
-# Every job builds against a moving upstream (openfx master, and openfx-misc master
-# for the smoketest), so the weekly run is never skipped.
+# The build key (NatronGitHub/Natron#2156): weekly-inputs, then Natron's read-only
+# weekly_key.yml in weekly-key, which records it as the run's weekly-key artifact. SupportExt
+# publishes nothing, so no pattern is given and nothing reads the key's "unchanged".
+# Pinned jobs: none. Every job installs a rolling toolchain (apt on ubuntu-24.04, MSYS2, the
+# Xcode of the macOS runner image) and builds openfx master (and openfx-misc master for the
+# smoketest), so every weekly run builds; each job says why in its "Rolling:" comment.
 
 on:
   schedule:
@@ -24,6 +28,7 @@ jobs:
   # the Windows MSYS2 UCRT64 build (the toolchain of openfx-io and openfx-arena): the
   # compile checks and the CMake consumer tests of build-one.yml (the openfx-misc smoke
   # test is Linux and macOS only), weekly (the per-PR Windows build is MSVC)
+  # Rolling: MSYS2 (setup-msys2, updated), openfx master
   windows-ucrt64:
     uses: ./.github/workflows/build-one.yml
     with:
@@ -32,6 +37,7 @@ jobs:
       shell: 'msys2 {0}'
 
   # the per-PR macOS build (also run per PR, after Linux and Windows)
+  # Rolling: the runner's Xcode, openfx master and openfx-misc master
   macos:
     uses: ./.github/workflows/build-one.yml
     with:
@@ -39,6 +45,7 @@ jobs:
       os: macos-15
 
   # compile checks against openfx master in C++20 and C++23
+  # Rolling: the runner's Xcode, apt on ubuntu-24.04, openfx master
   compile:
     name: ${{ matrix.name }}
     runs-on: ${{ matrix.os }}
@@ -81,3 +88,44 @@ jobs:
           # (its defaults: no extensions, -Wall -Wextra -Wno-unused-parameter as errors)
           cmake -S . -B "$RUNNER_TEMP/supportext-check" -DOPENFX_DIR="$PWD/openfx" -DCMAKE_CXX_STANDARD="${std#c++}"
           cmake --build "$RUNNER_TEMP/supportext-check" --parallel
+
+  # The inputs of the build key (sdk_release.sh key: NAME=VALUE lines): this commit (its files,
+  # the workflows and the pin of weekly_key.yml included), and the openfx and openfx-misc master
+  # commits that the other jobs check out (read here at the start of the run).
+  # Rolling: no build
+  weekly-inputs:
+    name: Weekly build key inputs
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      inputs: ${{ steps.inputs.outputs.inputs }}
+    defaults:
+      run:
+        shell: bash -eo pipefail {0}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - id: inputs
+        run: |
+          openfx=$(git ls-remote https://github.com/NatronGitHub/openfx.git refs/heads/master | cut -f1)
+          misc=$(git ls-remote https://github.com/NatronGitHub/openfx-misc.git refs/heads/master | cut -f1)
+          [ -n "$openfx" ] && [ -n "$misc" ] || { echo "FAIL: can't read the openfx or openfx-misc master commit"; exit 1; }
+          inputs="self=$(git rev-parse HEAD)
+          upstream.openfx=$openfx
+          upstream.openfx-misc=$misc"
+          echo "$inputs"
+          { echo "inputs<<EOF_INPUTS"; echo "$inputs"; echo "EOF_INPUTS"; } >> "$GITHUB_OUTPUT"
+
+  # The build key, kept as the run's weekly-key artifact (a repository that publishes nothing
+  # records it). Natron's weekly_key.yml, pinned to a commit of NatronGitHub/Natron (RB-2.6), with
+  # script_ref on the same commit (bump both lines marked NATRON_CI together). No pattern:
+  # nothing is compared, and unchanged is always 'false'. Read-only (the workflow's contents: read).
+  # Rolling: no build
+  weekly-key:
+    name: Weekly build key
+    needs: weekly-inputs
+    uses: NatronGitHub/Natron/.github/workflows/weekly_key.yml@e9e396d0ae98ff004a79a24b670f8969895f37fd # NATRON_CI
+    with:
+      script_ref: e9e396d0ae98ff004a79a24b670f8969895f37fd # NATRON_CI
+      key_inputs: ${{ needs.weekly-inputs.outputs.inputs }}
