@@ -812,13 +812,19 @@ Transform3x3Plugin::getRegionOfDefinition(const RegionOfDefinitionArguments &arg
     // This is exact with Prefilter Downscaling and supersampling too, because it relies on a rule of the
     // render (ofxsTransform3x3Processor.h): with Black Outside, a sample more than half a source pixel
     // outside the source image has no Jacobian, so it gets the plain filter, whose reach is the support.
+    // Downscale Filtering Rows doesn't follow that rule (its widened filters reach the image from anywhere), but
+    // it renders black the output pixels beyond the image of the source grown by one source pixel
+    // (ofxsFilterRowsOutputBox): with Rows, the support is at least one source pixel.
     // It assumes that the bounds of the source image are the source RoD enclosed in pixels, as hosts
     // give it (the spec allows larger bounds, black beyond the RoD, where the prefilter reaches further).
     // The source RoD is finite here (an infinite one returned above).
     OfxRectD srcRoDFiltered = srcRoD;
     if (_exactRoDMargins && blackOutside && expandForBlackOutside) {
         const FilterEnum filter = getRegionFilter(time);
-        const double support = ofxsFilterSupport(filter);
+        double support = ofxsFilterSupport(filter);
+        if (getDownscale(time) == eFilterDownscaleRows) {
+            support = (std::max)(support, 1.);
+        }
         const double srcPar = _srcClip->getPixelAspectRatio();
         // in y, field lines of 2 canonical rows (ofxsMatPixelToCanonical), since the field is not known
         // here: their grid contains the unfielded one
@@ -862,7 +868,7 @@ Transform3x3Plugin::getDownscale(double time,
         return eFilterDownscaleOff;
     }
     const std::optional<FilterDownscaleEnum> downscale =
-        ofxsChoiceToEnum(_downscale->getValueAtTime(time), eFilterDownscaleFeline);
+        ofxsChoiceToEnum(_downscale->getValueAtTime(time), eFilterDownscaleRows);
     // an unknown value (a corrupt project, a buggy host, an option of a later version): the render fails (#306),
     // and the RoI is Exact's, the documented default
     if (known) {
@@ -930,6 +936,16 @@ Transform3x3Plugin::getPrefilterRoIExpansion(double time,
             const OfxPointD r = ofxsFilterPrefilterFelineReach(filter, wx, wy);
             px = r.x - prefilterRadius;
             py = r.y - prefilterRadius;
+        } else if ( (downscale == eFilterDownscaleRows) && (filter == eFilterImpulse) ) {
+            // Impulse: the nearest pixel along the row, then the nearest one on the line, whose shift from the
+            // sample is at most half a source pixel (the slope is at most 1)
+            px = py = 0.5;
+        } else if ( (downscale == eFilterDownscaleRows) && (prefilterRadius > 0) ) {
+            // on each axis, the taps of the filter along the row reach ofxsFilterRowsReach() of its width (at
+            // most wx or wy), and those of the other filter, centred on the line, reach that of its own width
+            // plus a shift of the line of at most the reach along the row (the slope is at most 1)
+            // (ofxsFilterInterpolate2DRows)
+            px = py = ofxsFilterRowsReach(filter, wx) + ofxsFilterRowsReach(filter, wy) - prefilterRadius;
         }
         if (hostTransform) {
             // the footprint of M H, bounded in upstream pixels, may fall short of that of H by about
@@ -1021,7 +1037,8 @@ Transform3x3Plugin::getRegionsOfInterest(const RegionsOfInterestArguments &args,
 
     // prefilter: widen srcRoI by the widened kernel (see getPrefilterRoIExpansion)
     const FilterDownscaleEnum downscale = getDownscale(time);
-    if ( (downscale != eFilterDownscaleOff) && (ofxsFilterRadius(filter) > 0) ) {
+    // (Rows' Impulse too: it reads the nearest pixel on the row's line, up to half a source pixel from the sample's)
+    if ( (downscale != eFilterDownscaleOff) && ( (ofxsFilterRadius(filter) > 0) || ( (downscale == eFilterDownscaleRows) && (filter == eFilterImpulse) ) ) ) {
         // a host that can attach a transform to the source image (kFnOfxImageEffectCanTransform, Natron's
         // concatenation of the upstream transforms; not with a mask, see Transform3x3Describe)
 #ifdef OFX_EXTENSIONS_NUKE

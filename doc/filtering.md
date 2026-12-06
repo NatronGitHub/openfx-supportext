@@ -73,6 +73,10 @@ Each gives the per-pixel interpolation's result.
    transform with motion blur (each sample is a transform; when the samples
    are all the same, the render is the single-transform one above).
 
+With Downscale Filtering Rows, the render is the pixel copy or per pixel
+(`ofxsFilterInterpolate2DRows`). It doesn't take the two passes or the lazy
+Feline.
+
 Downscale Filtering
 -------------------
 
@@ -102,6 +106,10 @@ with "Unknown downscale filtering", as an unknown Filter does.
   prefilter of the downscale. Where the image is not scaled down, the output is
   the chosen filter. It is closer to EWA than Exact where the footprint is not
   aligned with the source axes, and further where it is (see the measurements).
+- **Rows**: renders as the reference host's Transform does, filtering along
+  the rows of the output, then across them ("Rows" below). It is the only
+  option that changes the image where it is not scaled down: a rotated image
+  stays sharper. It is not a default of any plug-in.
 
 A plug-in whose transform is only a scale, a translation, flips and a
 quarter turn (Reformat), where
@@ -113,10 +121,168 @@ Draft renders use Off.
 `ofxsFilterDescribeParamDownscale(desc, page, default, set)`, or through
 `Transform3x3DescribeInContextEnd(…, eTransform3x3FilteringSincPrefilter, default)`,
 with Off as the default of the released versions. A plug-in that renders by
-itself calls `ofxsFilterInterpolate2DPrefilter` (Exact) or
+itself calls `ofxsFilterInterpolate2DPrefilter` (Exact),
 `ofxsFilterInterpolate2DFeline` (Feline, with one `OfxsFilterFelineGaussCache`
-per thread) with the derivatives J at each pixel, renders Off in draft renders,
-and widens its source RoI as in "The RoI rules" below.
+per thread) with the derivatives J at each pixel, renders Off in draft
+renders, and widens its source RoI as in "The RoI rules" below. Rows is only
+supported through `Transform3x3Plugin`: besides `ofxsFilterInterpolate2DRows`,
+its render keeps the derivatives outside the source and applies the black
+edge below, and its RoD and RoI follow its own rules.
+
+### Rows
+
+**Why it exists.** Rows renders as the reference host's Transform does. The
+reference host is the compositing application that the compatibility tests of
+openfx-misc compare its plug-ins with; this document does not name it. Choose
+Rows when the output must match renders made there, for example to compare them
+pixel by pixel, or to keep the look of a project made there. Otherwise prefer
+Exact or Feline. Where nothing is scaled down, Rows spreads a pixel only along
+the output rows, not across them: a rotated picture stays sharper than with
+Exact or Feline. Unlike them, Rows changes the image even there.
+
+**The idea.** The output is rendered row by row. One output row, mapped back
+to the source, is a straight line across the source image. Rows filters along
+that line first, then across it:
+
+1. Along the line, the filter is centred on the sample. It is widened to the
+   step between the samples of two neighbouring output pixels: a row scaled
+   down by 3 averages about 3 source pixels per output pixel.
+2. Across the line, in each source column that the first filter takes in, a
+   second filter is centred on the line itself, not on the sample. It is
+   widened to the step between two output rows.
+
+The second filter follows the line. So a rotated picture is not softened
+across its rows, as it is when both filters are centred on the sample.
+
+**The symbols.** The output pixel (x, y) samples the source at (fx, fy), in
+source pixels (pixel centres are at integer + 0.5). J is the derivative of that
+position: Jxx = ∂fx/∂x, Jxy = ∂fx/∂y, Jyx = ∂fy/∂x and Jyy = ∂fy/∂y. One step
+along an output row moves the sample by (Jxx, Jyx) source pixels, and one step
+to the next row by (Jxy, Jyy). A filter "widened by w" is its kernel stretched
+w times: its weight at a distance d is the kernel's at d / w. Widths below 1
+are 1 (the filter is never narrowed), and they stop at 16, as Exact's.
+
+**The table.** The reference does not evaluate its kernels at the exact
+distance of each tap. It reads them from a table of 64 entries per source
+pixel, and a filter widened by w steps through it by round(64 / w) entries per
+pixel. A tap exactly between two entries (a tie) reads the lower (more
+negative) one. These roundings move each tap's position in the kernel by up to
+half an entry: 1/128 pixel at the width 1, w/128 for a filter widened by w.
+That is visible: up to 0.016 on a hard-edged checker moved by a fraction of a
+pixel, and the tie alone changes whole columns where a scale puts the samples
+between two entries. So Rows reads the same table, the same way.
+
+**An example.** One white pixel on black, turned by 30° about its centre with
+Cubic, gives 0.054 to its two neighbours in its row and nothing to the pixels
+above and below it (measured on the reference host: 0.05376). With the other
+options, all eight neighbours get a part.
+
+**The rules** (`ofxsFilterInterpolate2DRows`):
+
+- The line follows the source axis it is closest to. If |Jxx| ≥ |Jyx|, it
+  follows the rows of the source:
+  - along x, the filter is centred on fx and widened by |Jxx|;
+  - in each source column i that it takes in, along y, the filter is centred
+    on the line, at fy + (Jyx / Jxx) (i + 0.5 − fx), and widened by |Jyy|.
+- Otherwise the same with x and y exchanged: along y, centred on fy and widened
+  by |Jyx|; in each source row, along x, centred on the line and widened by
+  |Jxy|.
+- The weights of each axis are divided by their sum.
+- The table (`ofxsFilterRowsTable`): a filter widened by w reads
+  E = round(64 / w) entries per pixel (`ofxsFilterRowsEntries`). The tap i,
+  at the signed distance d = i + 0.5 − c from its filter's centre c, reads the
+  entry ⌈d E − ½⌉, with d E rounded to single precision first: a tie, or a tap
+  within single precision of one, reads the lower entry, toward −∞ (−23 for
+  −22.5, 22 for 22.5).
+- The table of Mitchell is the cubic of B = C = 0.33 (0.89 at 0, 0.055 at one
+  pixel), not B = C = ⅓ as in the other options.
+- The truncated kernels of Lanczos4, Lanczos6 and Sinc4 do not sum to 1 over
+  taps one pixel apart. Their tables are corrected: the entry within half a
+  pixel of the sample (−32 < entry ≤ 32) is 1 minus the other entries one
+  pixel apart.
+- With Black Outside, an output pixel that does not overlap the image of the
+  source grown by one source pixel on each side is black
+  (`ofxsFilterRowsOutputBox`). Without that rule, the widened filters of a
+  picture scaled down would give its outermost output pixels a faint edge
+  where the reference is black.
+- Impulse is the nearest pixel along the row, then, in its column, the
+  nearest pixel on the line. Box is supersampled where the image is scaled
+  down, as with the other options (the reference has no Box).
+
+**What was measured.** Every rule comes from the reference host's renders,
+sampled at pixel centres to 5 to 7 digits: one white pixel through 70 affine
+transforms (translations, scales, rotations, skews and their products); every
+filter on a translated checker; Mitchell's kernel from translations by k / 64
+pixel; ties from scales by 0.7; and the black edge from scales by 0.3, 0.5 and
+0.8, with the edge moved by 1/20 pixel (an output pixel is black from 0.5 + s
+output pixels beyond the image of the source's edge, s the scale). The test
+`functional_rows_reference` compares Rows with 28 of these renders (ramps and
+a white pixel, every filter, the edges, and the pixel aspect ratio 16/15),
+within 1e-5.
+
+**What each rule explains.** Each rule is needed to match the reference host
+on the compatibility cases of openfx-misc. The table gives the largest
+difference with the reference over each case's compared pixels, with Rows and
+with Rows less one rule:
+
+| Case | Rows | the second filter on the sample | no 1/64 table | sinc tables not corrected | Mitchell B = C = ⅓ |
+|---|---|---|---|---|---|
+| rotate 30, ramp | 2e-7 | 1.1e-2 | 1.3e-3 | — | — |
+| translate, scale, skew, rotate, ramp | 2e-7 | 0.44 | 1.9e-2 | — | — |
+| Mitchell, translate 0.3, 0.6 | 2e-7 | — | 1.3e-2 | — | 1.3e-3 |
+| Lanczos4, translate 0.3, 0.6 | 1e-7 | — | 1.5e-2 | 1.4e-2 | — |
+| Lanczos6, translate 0.3, 0.6 | 2e-7 | — | 1.6e-2 | 4.2e-3 | — |
+| Sinc4, translate 0.3, 0.6 | 3e-7 | — | 1.7e-2 | 0.16 | — |
+| Lanczos4, scale 0.5, checker | 2e-7 | — | — | 2.0e-3 | — |
+
+(—: no difference.) The translations by 0.3125, 0.59375 are on the 1/64 grid:
+they differ in the last two columns only, by about the same amounts.
+
+**What still differs.**
+
+- **Perspective.** The positions and the filter along the row match the
+  reference. The filter across the row is centred on the line, but it does not
+  read the table with round(64 / |Jyy|) entries per pixel. Measured on single
+  white pixels in each source column: with perspective and a rotation, it reads
+  1 or 2 entries more where the image shrinks toward its far side (in 80 % of
+  the samples), and 1 or 2 fewer where it grows (in 70 %). That is a width 1 to
+  6 % below or above |Jyy|, which can change from one source column to the next
+  within an output pixel. A perspective along y only (a trapezoid) matches.
+  Every affine transform matches |Jyy|, rotations, skews and magnification
+  along the row included, so the rule involves the perspective terms. With a
+  dot in every source column, the width follows |Jyy| where the line crosses
+  each column, times a factor of the transform: 0.96 to 1.07 for four corner
+  pins, and up to 2 where a strong perspective magnifies the row. No rule tried
+  gives it: |Jyy| or det J / |Jxx| at the pixel, at a corner or edge of it, at
+  a neighbour, held over blocks of 2 to 64 pixels or at a fixed row or column,
+  or where the line crosses the column; the speed of the line across the
+  column; the distance to the lines of the next or the previous row;
+  differences of the positions over one pixel; the forward transform's
+  derivatives at the sample or at the source pixel; and |Jyy| times a power of
+  the homogeneous coordinate. Rows uses |Jyy| at the pixel. On a hard-edged
+  checker shrunk in perspective (openfx-misc's "CornerPin2D shrink, checker"),
+  the largest difference is 0.037 (0.059 with Exact); on a ramp with four
+  corner pins, 2.5e-3.
+- **Near a tie, with non-square pixels.** Rotated by 75° with the pixel aspect
+  ratio 16/15, the reference's sample along the source column is 1.5e-4 to
+  1.7e-4 pixel further than Rows' (the same offset at every pixel). A tap
+  within 0.01 entry of a tie then reads the other entry: 11 of 1024 pixels of a
+  ramp differ (by up to 6.7e-3), and 3 of a checker (3.6e-2). Moving the centre
+  or the ratio by small amounts does not explain it. With square pixels, and at
+  15°, 30°, 45° and 60° with 16/15, every pixel matches.
+- **An exact pixel edge.** Where the image of the grown source ends exactly on
+  a pixel edge, the reference's rounding decides whether that pixel is black:
+  measured once in x and once in y, with opposite results.
+- **Translations near the edges, with Black Outside.** Translated by a fraction
+  of a pixel (not scaled), the reference repeats the edge pixels into the taps
+  beyond them, within two pixels of the edges, where Rows (as every option)
+  reads black: up to 0.4 on the checker. The openfx-misc cases record this for
+  every option.
+
+The tests `functional_prefilter_rows` (the table, the ties, the output box,
+the definition and the reach), `functional_rows_reference` (the renders of
+the reference host) and `functional_transform3x3_paths` (Rows' render paths,
+its RoD, and tiles rendered from their RoI) check Rows.
 
 ### Feline as implemented
 
@@ -352,10 +518,20 @@ coordinates, by the larger of the unfielded and the fielded render's margin:
   them the Gaussian's ⌈4 c r⌉ taps around that, where r, the probes' radius,
   is at most max(√(min(wx, wy)² + ρ²), 2 (√(wx² + wy²) + ρ) / 17). The lazy render
   reads the same taps.
+- **Rows**: reach(wx) + reach(wy) − R, with the widths of Exact's bound, where
+  reach(w) = (64 R + ½) / round(64 / w) is how far the taps of a filter
+  widened by w reach in its table (`ofxsFilterRowsReach`, which the taps use
+  too). The table rounds the width up by as much as 12.5 %. On each axis, the
+  filter along the row reaches reach(w) of its width, and the filter across
+  it reaches that of its own width, plus the shift of the line, at most the
+  reach along the row (the line's slope is at most 1). With Impulse, half a
+  source pixel: it reads the nearest pixel on the line, which is at most half
+  a source pixel from the sample's.
 - **canTransform**: a host that concatenates the transform with upstream ones
   (Natron) renders a footprint up to half a source pixel larger than this
   effect's, so half a pixel is added on each side.
 
-The tests `functional_prefilter_roi` (the width bound, Feline's reach) and
+The tests `functional_prefilter_roi` (the width bound, Feline's reach),
+`functional_prefilter_rows` (Rows' reach) and
 `functional_transform3x3_roi` (the RoI action's conversion to canonical
 coordinates) check these rules.

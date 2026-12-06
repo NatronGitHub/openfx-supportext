@@ -61,6 +61,8 @@ namespace OFX {
     "elliptical Gaussian (EWA), approximated by Gaussian samples along its long axis (Feline, McCormack et al. 1999): " \
     "skews, rotations and perspectives are filtered along the directions they stretch and shrink the image. Where the " \
     "image is not scaled down, the filter interpolates it.", "feline"
+#define kParamFilterDownscaleOptionRows "Rows", "Filter along the rows of the output: a rotated or skewed image stays " \
+    "sharper than with Exact or Feline. Unlike them, this option changes the image even where it is not scaled down.", "rows"
 
 // The options of Downscale Filtering (kParamFilterDownscale), in their order in the Choice
 enum FilterDownscaleEnum
@@ -68,18 +70,19 @@ enum FilterDownscaleEnum
     eFilterDownscaleOff = 0, // supersampling (ofxsFilterInterpolate2DSuper)
     eFilterDownscaleExact, // the per-pixel prefilter of the filter (ofxsFilterInterpolate2DPrefilter)
     eFilterDownscaleFeline, // EWA by Feline (ofxsFilterInterpolate2DFeline)
+    eFilterDownscaleRows, // along the rows of the output, as the reference's Transform (ofxsFilterInterpolate2DRows)
 };
 
 // Whether a Downscale Filtering value (kParamFilterDownscale) is a FilterDownscaleEnum: check it before the
 // cast, as ofxsFilterIsValid (a corrupt project, a buggy host, an option of a later version).
-// ofxsChoiceToEnum(value, eFilterDownscaleFeline) checks and converts in one call.
+// ofxsChoiceToEnum(value, eFilterDownscaleRows) checks and converts in one call.
 constexpr bool
 ofxsFilterDownscaleIsValid(int value)
 {
-    return ofxsChoiceToEnum(value, eFilterDownscaleFeline).has_value();
+    return ofxsChoiceToEnum(value, eFilterDownscaleRows).has_value();
 }
 
-// The options a plug-in describes: Off, Exact and Feline, or only Off and Exact (Reformat, whose transform is
+// The options a plug-in describes: Off, Exact, Feline and Rows, or only Off and Exact (Reformat, whose transform is
 // a scale, a translation, flips and a quarter turn, where Exact is exact)
 enum FilterDownscaleSetEnum
 {
@@ -307,8 +310,8 @@ ofxsFilterDescribeParamsInterpolate2D(OFX::ImageEffectDescriptor &desc,
 // The Downscale Filtering choice (kParamFilterDownscale), for the plug-ins whose render uses
 // ofxsFilterInterpolate2DPrefilter(): define it right after ofxsFilterDescribeParamsInterpolate2D() (after
 // Black Outside), so that the parameters that Nuke also has keep its order (Nuke has no such knob).
-// options is eFilterDownscaleSetAll (Off, Exact, Feline) or eFilterDownscaleSetOffExact (Off and Exact: a
-// Feline default is Exact; a project that stored Feline still renders it). defaultValue is Off
+// options is eFilterDownscaleSetAll (Off, Exact, Feline, Rows) or eFilterDownscaleSetOffExact (Off and Exact: a
+// Feline or Rows default is Exact; a project that stored one of them still renders it). defaultValue is Off
 // unless given, the supersampling of the versions before this parameter, so that a plug-in that passes
 // nothing renders its projects as before; the new versions of a plug-in pass their default (Exact for the
 // plug-ins of openfx-misc), the released ones Off. The option indices are
@@ -329,12 +332,14 @@ ofxsFilterDescribeParamDownscale(OFX::ImageEffectDescriptor &desc,
     assert(param->getNOptions() == eFilterDownscaleExact);
     param->appendOption(kParamFilterDownscaleOptionExact);
     if (options == eFilterDownscaleSetOffExact) {
-        if (defaultValue == eFilterDownscaleFeline) {
+        if ( (defaultValue == eFilterDownscaleFeline) || (defaultValue == eFilterDownscaleRows) ) {
             defaultValue = eFilterDownscaleExact;
         }
     } else {
         assert(param->getNOptions() == eFilterDownscaleFeline);
         param->appendOption(kParamFilterDownscaleOptionFeline);
+        assert(param->getNOptions() == eFilterDownscaleRows);
+        param->appendOption(kParamFilterDownscaleOptionRows);
     }
     param->setDefault( (int)defaultValue );
     param->setAnimates(true);
@@ -2032,6 +2037,36 @@ ofxsFilterPrefilterTapIndex(int x,
     return ( (b1 <= xs) && (xs < b2) ) ? xs - b1 : -1;
 }
 
+// The end of ofxsFilterPrefilterTaps() and ofxsFilterRowsTaps(), once the n weights from the pixel i1 are in
+// taps->k and sum to sum: the pixel of each tap (clamped to the bounds [b1, b2) without Black Outside; with it,
+// black beyond the RoD [r1, r2), see ofxsFilterPrefilterTaps), and the weights normalised. False if there is no
+// tap or the weights sum to 0.
+inline bool
+ofxsFilterTapsNormalise(int i1,
+                        int n,
+                        double sum,
+                        bool blackOutside,
+                        int b1,
+                        int b2,
+                        int r1,
+                        int r2,
+                        OfxsFilterPrefilterTaps* taps)
+{
+    taps->first = i1;
+    taps->n = n;
+    taps->black = false;
+    if ( (n <= 0) || (sum == 0.) ) {
+        return false;
+    }
+    for (int i = 0; i < n; ++i) {
+        taps->index[i] = ofxsFilterPrefilterTapIndex(i1 + i, blackOutside, b1, b2, r1, r2);
+        taps->black |= (taps->index[i] < 0);
+        taps->k[i] /= sum;
+    }
+
+    return true;
+}
+
 // The taps of the kernel widened by w (clamped, see ofxsFilterPrefilterClampWidth) at the source
 // coordinate f along one axis: the pixels whose centre (i + 0.5) is within radius * w of f. The source
 // image has the bounds [b1, b2) and the RoD [r1, r2) along that axis. The taps are clamped to the bounds
@@ -2058,19 +2093,8 @@ ofxsFilterPrefilterTaps(double f,
         taps->k[i] = ofxsFilterKernel(filter, (i1 + i + 0.5 - f) / w);
         sum += taps->k[i];
     }
-    taps->first = i1;
-    taps->n = n;
-    taps->black = false;
-    if ( (n <= 0) || (sum == 0.) ) {
-        return false;
-    }
-    for (int i = 0; i < n; ++i) {
-        taps->index[i] = ofxsFilterPrefilterTapIndex(i1 + i, blackOutside, b1, b2, r1, r2);
-        taps->black |= (taps->index[i] < 0);
-        taps->k[i] /= sum;
-    }
 
-    return true;
+    return ofxsFilterTapsNormalise(i1, n, sum, blackOutside, b1, b2, r1, r2, taps);
 }
 
 // The same, for a filter known at run time (OfxsFilterPrefilterSeparable computes its taps once per line or
@@ -2278,6 +2302,293 @@ ofxsFilterInterpolate2DPrefilter(double fx,
     }
     ofxsFilterPrefilterSum<PIX, nComponents, clamp>(tx, ty, srcImg, tmpPix);
 } // ofxsFilterInterpolate2DPrefilter
+
+// The filters of ofxsFilterInterpolate2DRows() are read from a table of this many entries per pixel, as the
+// reference reads its own: the distance of a tap is rounded to an entry, and a filter widened by w goes through the
+// table by round(64 / w) entries per pixel (ofxsFilterRowsEntries).
+constexpr int kOfxsFilterRowsTable = 64;
+
+// The B = C of the Mitchell table of ofxsFilterInterpolate2DRows(): measured, the reference's kernel is 0.89 at 0
+// and 0.055 at one pixel, the cubic of B = C = 0.33, not 8 / 9 and 1 / 18 (B = C = 1 / 3, the other options).
+constexpr double kOfxsFilterRowsMitchellBC = 0.33;
+
+// The entries per pixel of the table for a filter widened by w (clamped by the caller, so w <= 16 and the result
+// is at least 4): round(64 / w).
+inline int
+ofxsFilterRowsEntries(double w)
+{
+    return (std::max)( 1, (std::min)( kOfxsFilterRowsTable, (int)std::floor(kOfxsFilterRowsTable / w + 0.5) ) );
+}
+
+// How far from the sample position the taps of a filter widened by w (clamped) have a non-zero weight in
+// ofxsFilterInterpolate2DRows(), in source pixels between the sample and a tap's centre: the radius R in entries
+// (R * 64), plus the half entry of the rounding of a tap's distance, over the entries per pixel. The table rounds
+// the width: this is up to 12.5 % more than R w (w just above 64 / 4.5), and it grows with w. The taps and the RoI
+// (Transform3x3Plugin::getPrefilterRoIExpansion) both use it.
+inline double
+ofxsFilterRowsReach(FilterEnum filter,
+                    double w)
+{
+    return (ofxsFilterRadius(filter) * kOfxsFilterRowsTable + 0.5) / ofxsFilterRowsEntries(w);
+}
+
+// The largest radius of the tables of ofxsFilterInterpolate2DRows() (Lanczos6's)
+constexpr int kOfxsFilterRowsTableRadius = 3;
+
+// The table of a filter for ofxsFilterInterpolate2DRows(): a pointer to its entry 0, valid from -3 * 64 to 3 * 64
+// (the largest radius, Lanczos6's), the kernel at entry / 64 pixels from the sample (0 beyond its radius).
+// The truncated kernels of the sinc-based filters do not sum to 1 over the taps of an image that is not
+// scaled (one pixel apart). The reference corrects its table for it, and so does this one: the entry within
+// half a pixel of the sample (-32 < entry <= 32) is 1 minus the other entries one pixel apart (measured with
+// Lanczos4, Lanczos6 and Sinc4: the weights are its, to 5 decimals). The other filters sum to 1 as they
+// are. Mitchell is read with B = C = kOfxsFilterRowsMitchellBC. The table is built at the first use
+// (thread-safe), and a caller reads the pointer once per axis.
+template <FilterEnum filter>
+const double*
+ofxsFilterRowsTable()
+{
+    constexpr int N = kOfxsFilterRowsTable;
+    constexpr int R = kOfxsFilterRowsTableRadius;
+    struct Table
+    {
+        double k[2 * R * N + 1];
+
+        Table()
+        {
+            for (int e = -R * N; e <= R * N; ++e) {
+                k[e + R * N] = (filter == eFilterMitchell) ? ofxsFilterBCKernel(kOfxsFilterRowsMitchellBC, kOfxsFilterRowsMitchellBC, (double)e / N)
+                               : ofxsFilterKernel(filter, (double)e / N);
+            }
+            if ( (filter == eFilterLanczos4) || (filter == eFilterLanczos6) || (filter == eFilterSinc4) ) {
+                for (int e = -N / 2 + 1; e <= N / 2; ++e) {
+                    double others = 0.;
+                    for (int j = -R; j <= R; ++j) {
+                        if ( (j != 0) && (std::abs(e + j * N) <= R * N) ) {
+                            others += k[e + j * N + R * N];
+                        }
+                    }
+                    k[e + R * N] = 1. - others;
+                }
+            }
+        }
+    };
+    static const Table table;
+
+    return table.k + R * N;
+}
+
+// The entry of the table of ofxsFilterRowsTable() (0 beyond it), for the tests.
+template <FilterEnum filter>
+double
+ofxsFilterRowsKernel(int entry)
+{
+    constexpr int RN = kOfxsFilterRowsTableRadius * kOfxsFilterRowsTable;
+
+    return (std::abs(entry) <= RN) ? ofxsFilterRowsTable<filter>()[entry] : 0.;
+}
+
+// The taps of ofxsFilterInterpolate2DRows() along one axis, as ofxsFilterPrefilterTaps() but for the table:
+// the kernel widened by w (clamped by the caller, see ofxsFilterPrefilterClampWidth) at the source coordinate
+// f, on the pixels whose centre is within ofxsFilterRowsReach() of f. Some of the weights may be 0.
+template <FilterEnum filter>
+bool
+ofxsFilterRowsTaps(double f,
+                   double w,
+                   bool blackOutside,
+                   int b1,
+                   int b2,
+                   int r1,
+                   int r2,
+                   OfxsFilterPrefilterTaps* taps)
+{
+    constexpr int RN = kOfxsFilterRowsTableRadius * kOfxsFilterRowsTable;
+    const int entries = ofxsFilterRowsEntries(w);
+    const double reach = ofxsFilterRowsReach(filter, w);
+    const int i1 = ofxsFloorToPixel(f - 0.5 - reach) + 1;
+    const int n = (std::min)( ofxsFloorToPixel(f - 0.5 + reach) - i1 + 1, kOfxsFilterPrefilterMaxTaps );
+    const double* table = ofxsFilterRowsTable<filter>();
+    double sum = 0.;
+    for (int i = 0; i < n; ++i) {
+        // a tie (a tap half an entry away) goes to the lower entry, as measured. The distance in entries is
+        // rounded to single precision first, as the reference computes it: a tap within about 1e-7 (relative) of
+        // a tie is then on it. Measured: a scale by 0.7 about x = 16.2 puts column 15 at 15.2 (in double, just
+        // below), whose taps are 13.5 entries away to 3e-14 in double; the reference reads the entry 13, not 14.
+        const double entry = std::ceil( (double)(float)( (i1 + i + 0.5 - f) * entries ) - 0.5 );
+        taps->k[i] = (std::abs(entry) <= RN) ? table[(int)entry] : 0.;
+        sum += taps->k[i];
+    }
+
+    return ofxsFilterTapsNormalise(i1, n, sum, blackOutside, b1, b2, r1, r2, taps);
+}
+
+// Interpolation along the rows of the output, as the reference's Transform and Card3D do it (measured with
+// the image of one white pixel through 70 affine transforms: the weights below are its, to 5 decimals; in
+// perspective the reference sizes the filter of the other axis in a way that was not found, see
+// doc/filtering.md).
+// A row of the output is a line across the source image: its direction is (Jxx, Jyx). If |Jxx| >= |Jyx| the
+// line follows the rows of the source: the filter along x is centred on fx and widened by |Jxx| (the step
+// along the row), and in each column i that it takes in, the filter along y is centred on the line, at
+// fy + (Jyx / Jxx) (i + 0.5 - fx), and widened by |Jyy|. Otherwise the same with x and y exchanged: along y
+// centred on fy and widened by |Jyx|, along x centred on the line and widened by |Jxy|. Widths under 1 are 1,
+// and the widened filters are normalised (ofxsFilterRowsTaps).
+// This is not ofxsFilterInterpolate2D() where the image is not scaled down: a rotation gives the neighbours
+// of a pixel in its row a part of it, and nothing to those above and below.
+// Impulse and Box are not kernel filters: Impulse is the nearest pixel along the row, then the nearest one on the
+// line, and Box is supersampled where it scales down (ofxsFilterInterpolate2DSuper), as with Exact and Feline.
+// With clamp, the result is clamped to the range of the source pixels under the kernel.
+// Rows is used through Transform3x3Plugin (transform3x3InterpolateRow), which also keeps the derivatives outside the
+// source and, with Black Outside, renders black outside ofxsFilterRowsOutputBox; its RoD and RoI follow (doc/filtering.md).
+// note that the center of pixel (0,0) has pixel coordinates (0.5,0.5)
+template <class PIX, int nComponents, FilterEnum filter, bool clamp>
+void
+ofxsFilterInterpolate2DRows(double fx,
+                            double fy,            //!< coordinates of the pixel to be interpolated in srcImg in pixel coordinates
+                            double Jxx, //!< derivative of fx over x
+                            double Jxy, //!< derivative of fx over y
+                            double Jyx, //!< derivative of fy over x
+                            double Jyy, //!< derivative of fy over y
+                            const OFX::Image *srcImg, //!< image to be transformed
+                            bool blackOutside,
+                            float *tmpPix) //!< destination pixel in float format
+{
+    if constexpr (filter == eFilterBox) {
+        // supersampled where it scales down, as with Exact and Feline (the reference has no Box filter)
+        ofxsFilterInterpolate2DSuper<PIX, nComponents, filter, clamp>(fx, fy, Jxx, Jxy, Jyx, Jyy, srcImg, blackOutside, tmpPix);
+
+        return;
+    }
+    // a: the axis of the source that the row follows; c: the other one
+    const bool rows = !(std::abs(Jxx) < std::abs(Jyx));
+    const double along = rows ? Jxx : Jyx;
+    double slope = (along != 0.) ? (rows ? Jyx : Jxx) / along : 0.;
+    if ( !std::isfinite(slope) ) {
+        slope = 0.;
+    }
+    if constexpr (filter == eFilterImpulse) {
+        // the nearest pixel along the row, then, in its column (or row), the nearest pixel on the line, as the
+        // reference does (measured: a rotation by 30 degrees, every pixel)
+        const double fa = rows ? fx : fy;
+        const int ia = ofxsNearestPixel(fa);
+        const int ic = ofxsNearestPixel( (rows ? fy : fx) + slope * (ia + 0.5 - fa) );
+        ofxsFilterInterpolate2D<PIX, nComponents, filter, clamp>( (rows ? ia : ic) + 0.5, (rows ? ic : ia) + 0.5, srcImg, blackOutside, tmpPix );
+
+        return;
+    }
+    if ( !srcImg || !srcImg->getPixelData() ) {
+        ofxsFilterInterpolate2D<PIX, nComponents, filter, clamp>(fx, fy, srcImg, blackOutside, tmpPix);
+
+        return;
+    }
+    const double wa = ofxsFilterPrefilterClampWidth( std::abs(along) );
+    const double wc = ofxsFilterPrefilterClampWidth( std::abs(rows ? Jyy : Jxy) );
+    const double fa = rows ? fx : fy;
+    const double fc = rows ? fy : fx;
+    const OfxRectI& bounds = srcImg->getBounds();
+    const OfxRectI& rod = srcImg->getRegionOfDefinition();
+    const int ab1 = rows ? bounds.x1 : bounds.y1, ab2 = rows ? bounds.x2 : bounds.y2;
+    const int ar1 = rows ? rod.x1 : rod.y1, ar2 = rows ? rod.x2 : rod.y2;
+    const int cb1 = rows ? bounds.y1 : bounds.x1, cb2 = rows ? bounds.y2 : bounds.x2;
+    const int cr1 = rows ? rod.y1 : rod.x1, cr2 = rows ? rod.y2 : rod.x2;
+    OfxsFilterPrefilterTaps ta;
+    OfxsFilterPrefilterTaps tc;
+    if ( !ofxsFilterRowsTaps<filter>(fa, wa, blackOutside, ab1, ab2, ar1, ar2, &ta) ) {
+        // no tap (e.g. near the int range limits)
+        ofxsFilterInterpolate2D<PIX, nComponents, filter, clamp>(fx, fy, srcImg, blackOutside, tmpPix);
+
+        return;
+    }
+    const char* data = (const char*)srcImg->getPixelData();
+    const std::ptrdiff_t rowBytes = srcImg->getRowBytes();
+    double acc[nComponents];
+    double vmin[nComponents];
+    double vmax[nComponents];
+    for (int c = 0; c < nComponents; ++c) {
+        acc[c] = 0.;
+        vmin[c] = HUGE_VAL;
+        vmax[c] = -HUGE_VAL;
+    }
+    bool any = false;
+    bool black = false;
+    for (int i = 0; i < ta.n; ++i) {
+        if (ta.k[i] == 0.) {
+            continue;
+        }
+        if ( !ofxsFilterRowsTaps<filter>(fc + slope * (ta.first + i + 0.5 - fa), wc, blackOutside, cb1, cb2, cr1, cr2, &tc) ) {
+            continue;
+        }
+        for (int j = 0; j < tc.n; ++j) {
+            const double w = ta.k[i] * tc.k[j];
+            if (w == 0.) {
+                continue;
+            }
+            const int xi = rows ? ta.index[i] : tc.index[j];
+            const int yi = rows ? tc.index[j] : ta.index[i];
+            if ( (xi < 0) || (yi < 0) ) {
+                black = true; // outside the bounds: a zero sample
+
+                continue;
+            }
+            any = true;
+            const PIX* p = (const PIX*)(data + yi * rowBytes) + xi * nComponents;
+            for (int c = 0; c < nComponents; ++c) {
+                acc[c] += w * p[c];
+                if (clamp) {
+                    vmin[c] = (std::min)(vmin[c], (double)p[c]);
+                    vmax[c] = (std::max)(vmax[c], (double)p[c]);
+                }
+            }
+        }
+    }
+    for (int c = 0; c < nComponents; ++c) {
+        double I = any ? acc[c] : 0.;
+        if (clamp && any) {
+            const double lo = black ? (std::min)(vmin[c], 0.) : vmin[c];
+            const double hi = black ? (std::max)(vmax[c], 0.) : vmax[c];
+            I = (std::max)( lo, (std::min)(I, hi) );
+        }
+        tmpPix[c] = (float)I;
+    }
+} // ofxsFilterInterpolate2DRows
+
+// The output pixels that ofxsFilterInterpolate2DRows() renders with Black Outside, as the reference does: those
+// that overlap the image of the source RoD grown by one source pixel on each side (in output pixel coordinates,
+// the bounding box of its corners mapped by the inverse of H), the others are black. Measured: with a scale
+// by s, an output pixel is black from 0.5 + s output pixels beyond the image of the edge (s = 0.3, 0.5 and 0.8,
+// the edge moved by 1/20 pixel; at an exact boundary, measured once each way, the last pixel is taken). Without
+// it, the widened filters of a picture scaled down reached one pixel further, where the reference is black (its
+// last column, row and their first ones). H is the inverse transform in pixel coordinates (output to source),
+// rod the source RoD in pixels. False if every pixel is rendered: H can't be inverted, or a corner maps to
+// infinity or behind the camera.
+inline bool
+ofxsFilterRowsOutputBox(const OFX::Matrix3x3& H,
+                        const OfxRectI& rod,
+                        OfxRectI* box)
+{
+    OFX::Matrix3x3 F;
+    if ( !H.inverse(&F) ) {
+        return false;
+    }
+    double x1 = HUGE_VAL, y1 = HUGE_VAL, x2 = -HUGE_VAL, y2 = -HUGE_VAL;
+    for (int c = 0; c < 4; ++c) {
+        const OFX::Point3D p( (c & 1) ? rod.x2 + 1. : rod.x1 - 1., (c & 2) ? rod.y2 + 1. : rod.y1 - 1., 1. );
+        const OFX::Point3D q = F * p;
+        if ( !(q.z > 0.) || !(q.z < HUGE_VAL) ) {
+            return false;
+        }
+        const double x = q.x / q.z, y = q.y / q.z;
+        if ( !std::isfinite(x) || !std::isfinite(y) ) {
+            return false;
+        }
+        x1 = (std::min)(x1, x); x2 = (std::max)(x2, x);
+        y1 = (std::min)(y1, y); y2 = (std::max)(y2, y);
+    }
+    box->x1 = ofxsFloorToPixel(x1);
+    box->y1 = ofxsFloorToPixel(y1);
+    box->x2 = ofxsFloorToPixel(x2) + 1;
+    box->y2 = ofxsFloorToPixel(y2) + 1;
+
+    return true;
+}
 
 // ofxsFilterInterpolate2DPrefilter() for a filter and Clamp known at run time: the per-pixel fallback of
 // OfxsFilterPrefilterSeparable, which is not templated on the filter. clamp applies only to the filters that

@@ -12,14 +12,16 @@
 //   fielded render's (counted: the fielded render decides some margins in x and y, the unfielded
 //   one some in y; in x the fielded widths are never smaller, a field line being twice as high);
 // - the exact prefilter: R (w - 1) source pixels beyond the filter's radius R, w the prefilter width;
+// - Rows: the reaches of the table on both axes (ofxsFilterRowsReach) less R, (64 R + 0.5) / round(64 / w) each;
 // - Feline (#292): its reach (ofxsFilterPrefilterFelineReach) less R, written out here from its spec:
 //   max(R w, w + rho + R + ceil(4 c r)) - R per axis, c = 0.39055, rho the filter's reconstruction (its
 //   sigma_recon / c), r = max(sqrt(min(wx, wy)^2 + rho^2), 2 (|w| + rho) / 17);
 // - the canTransform rule (#282): on a host that can attach a transform to the source image
 //   (kFnOfxImageEffectCanTransform) and with no mask, half a source pixel more on each side; masked
 //   effects, and hosts without canTransform, keep the rule above;
-// - Prefilter off, or a filter without a kernel (Impulse), adds nothing, whatever canTransform.
-// The cases vary the render scale, both PARs, canTransform, the mask, Exact and Feline, the filter (Cubic,
+// - Prefilter off, or a filter without a kernel (Impulse), adds nothing, whatever canTransform; but Rows' Impulse adds
+//   half a source pixel (it reads the nearest pixel on the row's line), plus canTransform's half pixel.
+// The cases vary the render scale, both PARs, canTransform, the mask, Exact, Feline and Rows, the filter (Cubic,
 // Keys, Lanczos6, Impulse), scale-only, 90-degree, rotated and projective transforms, scaled down or not;
 // a few cases have their margins written out by hand.
 //
@@ -185,6 +187,7 @@ struct Case
     OFX::FilterEnum filter;
     bool fast; // Feline (else Exact)
     bool canTransform;
+    bool rows = false; // Rows (instead of Exact or Feline)
     bool masked;
     OfxRectD roi; // the output RoI, canonical
 };
@@ -199,7 +202,8 @@ actionRoI(Instance& in,
     in.mock.clips[kOfxImageEffectSimpleSourceClipName]->d[kOfxImagePropPixelAspectRatio] = { c.srcPar };
     in.mock.clips[kOfxImageEffectOutputClipName]->d[kOfxImagePropPixelAspectRatio] = { c.dstPar };
     in.mock.params.params[kParamFilterType]->value[0] = (double)c.filter;
-    in.setDownscale(!prefilter ? OFX::eFilterDownscaleOff : c.fast ? OFX::eFilterDownscaleFeline : OFX::eFilterDownscaleExact);
+    in.setDownscale(!prefilter ? OFX::eFilterDownscaleOff : c.rows ? OFX::eFilterDownscaleRows : c.fast ? OFX::eFilterDownscaleFeline
+                    : OFX::eFilterDownscaleExact);
     in.plugin->inverse = c.H;
     OFX::RegionsOfInterestArguments args;
     args.time = 0.;
@@ -242,6 +246,15 @@ handFeline(OFX::FilterEnum f,
     return (std::max)(R * w, w + rho + R + std::ceil(4. * 0.39055 * r) ) - R;
 }
 
+// Rows' reach along an axis of width w (doc/filtering.md, "The RoI rules"): the radius in entries of the table, plus
+// half an entry, over round(64 / w) entries per pixel
+double
+rowsReach(int R,
+          double w)
+{
+    return (R * 64. + 0.5) / std::floor(64. / w + 0.5);
+}
+
 // The expected margin (canonical, each side), from the spec of getPrefilterRoIExpansion (see its
 // comment in ofxsTransform3x3.cpp). The pixel coordinates are written out here, not taken from
 // ofxsMatCanonicalToPixel: x_pixel = x * rs.x / PAR, y_pixel = y * rs.y, times 0.5 for a field. The
@@ -251,6 +264,15 @@ expectedMargin(const Case& c)
 {
     const OfxPointD none = { 0., 0. };
     const int R = OFX::ofxsFilterRadius(c.filter);
+    if ( c.rows && (c.filter == OFX::eFilterImpulse) ) {
+        // Rows' Impulse: half a source pixel, the largest shift of the line, and canTransform's half pixel
+        const double sp = (c.canTransform && !c.masked) ? 1. : 0.5;
+        const double fx = sp * c.srcPar / c.rs.x;
+        const double fy = sp * 2. / c.rs.y; // the fielded render's, which is larger
+        const OfxPointD e = { fx, fy };
+
+        return e;
+    }
     if (R == 0) {
         return none;
     }
@@ -271,7 +293,10 @@ expectedMargin(const Case& c)
         // source pixels beyond R: the exact prefilter's R (w - 1), or Feline's reach less R
         double ex = R * (w.x - 1.);
         double ey = R * (w.y - 1.);
-        if (c.fast) {
+        if (c.rows) {
+            // Rows: the reaches of both widths, less R
+            ex = ey = rowsReach(R, w.x) + rowsReach(R, w.y) - R;
+        } else if (c.fast) {
             const double rho = rhoOf(c.filter);
             const double mn = (std::min)(w.x, w.y);
             const double r = (std::max)( std::sqrt(mn * mn + rho * rho), 2. * (std::sqrt(w.x * w.x + w.y * w.y) + rho) / 17. );
@@ -316,6 +341,7 @@ runCase(Instance& in,
     Case plain = c;
     plain.canTransform = false;
     plain.fast = false;
+    plain.rows = false;
     const OfxRectD offPlain = actionRoI(in, plain, false);
     ++gChecks;
     if ( (off.x1 != offPlain.x1) || (off.y1 != offPlain.y1) || (off.x2 != offPlain.x2) || (off.y2 != offPlain.y2) ) {
@@ -376,24 +402,30 @@ testByHand()
         bool fast;
         bool canTransform;
         OfxPointD e;
+        bool rows;
     } const cases[] = {
         // Exact: R (w - 1)
-        { "hand/cubic", OFX::eFilterCubic, false, false, { 1. * 4, 3. * 4 } },
-        { "hand/keys", OFX::eFilterKeys, false, false, { 2. * 4, 6. * 4 } },
+        { "hand/cubic", OFX::eFilterCubic, false, false, { 1. * 4, 3. * 4 }, false },
+        { "hand/keys", OFX::eFilterKeys, false, false, { 2. * 4, 6. * 4 }, false },
         // canTransform: and half a source pixel
-        { "hand/cubic/canTransform", OFX::eFilterCubic, false, true, { 1.5 * 4, 3.5 * 4 } },
-        { "hand/keys/canTransform", OFX::eFilterKeys, false, true, { 2.5 * 4, 6.5 * 4 } },
+        { "hand/cubic/canTransform", OFX::eFilterCubic, false, true, { 1.5 * 4, 3.5 * 4 }, false },
+        { "hand/keys/canTransform", OFX::eFilterKeys, false, true, { 2.5 * 4, 6.5 * 4 }, false },
         // Feline: its reach (handFeline), more than R (w - 1)
-        { "hand/cubic/feline", OFX::eFilterCubic, true, false, { handFeline(OFX::eFilterCubic, 2.) * 4, handFeline(OFX::eFilterCubic, 4.) * 4 } },
-        { "hand/keys/feline", OFX::eFilterKeys, true, false, { handFeline(OFX::eFilterKeys, 2.) * 4, handFeline(OFX::eFilterKeys, 4.) * 4 } },
+        { "hand/cubic/feline", OFX::eFilterCubic, true, false, { handFeline(OFX::eFilterCubic, 2.) * 4, handFeline(OFX::eFilterCubic, 4.) * 4 }, false },
+        { "hand/keys/feline", OFX::eFilterKeys, true, false, { handFeline(OFX::eFilterKeys, 2.) * 4, handFeline(OFX::eFilterKeys, 4.) * 4 }, false },
         { "hand/keys/feline/canTransform", OFX::eFilterKeys, true, true, { (handFeline(OFX::eFilterKeys, 2.) + 0.5) * 4,
-                                                                            (handFeline(OFX::eFilterKeys, 4.) + 0.5) * 4 } },
+                                                                            (handFeline(OFX::eFilterKeys, 4.) + 0.5) * 4 }, false },
+        // Rows: the reaches of the table, (64 R + 0.5) / 32 at width 2 and (64 R + 0.5) / 16 at width 4, less R, on
+        // both axes
+        { "hand/cubic/rows", OFX::eFilterCubic, false, false, { (64.5 / 32. + 64.5 / 16. - 1.) * 4, (64.5 / 32. + 64.5 / 16. - 1.) * 4 }, true },
+        { "hand/keys/rows", OFX::eFilterKeys, false, false, { (128.5 / 32. + 128.5 / 16. - 2.) * 4, (128.5 / 32. + 128.5 / 16. - 2.) * 4 }, true },
     };
     for (const auto& h : cases) {
         c.id = h.id;
         c.filter = h.filter;
         c.fast = h.fast;
         c.canTransform = h.canTransform;
+        c.rows = h.rows;
         runCase(in, c, &h.e);
     }
 }
@@ -425,20 +457,22 @@ testCases()
         for (const OfxPointD& rs : scales) {
             for (const auto& par : pars) {
                 for (OFX::FilterEnum filter : filters) {
-                    for (int flags = 0; flags < 8; ++flags) {
+                    for (int flags = 0; flags < 12; ++flags) {
+                        // flags 8 to 11: Rows, with and without canTransform and the mask
                         Case c;
+                        c.rows = flags >= 8;
                         c.H = t.H;
                         c.rs = rs;
                         c.srcPar = par[0];
                         c.dstPar = par[1];
                         c.filter = filter;
-                        c.fast = (flags & 1) != 0;
-                        c.canTransform = (flags & 2) != 0;
-                        c.masked = (flags & 4) != 0;
+                        c.fast = !c.rows && (flags & 1) != 0;
+                        c.canTransform = (flags & (c.rows ? 1 : 2)) != 0;
+                        c.masked = (flags & (c.rows ? 2 : 4)) != 0;
                         c.roi = rois[n++ % 2];
                         char id[256];
-                        std::snprintf(id, sizeof(id), "%s/rs(%g,%g)/par(%g,%g)/filter %d/fast %d/canTransform %d/masked %d",
-                                      t.id, rs.x, rs.y, par[0], par[1], (int)filter, (int)c.fast, (int)c.canTransform, (int)c.masked);
+                        std::snprintf(id, sizeof(id), "%s/rs(%g,%g)/par(%g,%g)/filter %d/fast %d/rows %d/canTransform %d/masked %d",
+                                      t.id, rs.x, rs.y, par[0], par[1], (int)filter, (int)c.fast, (int)c.rows, (int)c.canTransform, (int)c.masked);
                         c.id = id;
                         runCase(*instances[c.masked ? 1 : 0], c);
                     }
@@ -632,7 +666,7 @@ testRenderUnknownFilter()
         { kParamFilterType, (int)OFX::eFilterSinc4 + 1, "Unknown filter" },
         { kParamFilterType, 1000, "Unknown filter" },
         { kParamFilterDownscale, -1, "Unknown downscale filtering" },
-        { kParamFilterDownscale, (int)OFX::eFilterDownscaleFeline + 1, "Unknown downscale filtering" },
+        { kParamFilterDownscale, (int)OFX::eFilterDownscaleRows + 1, "Unknown downscale filtering" },
         { kParamFilterDownscale, 1000, "Unknown downscale filtering" },
         { kParamShutterOffset, -1, "Unknown shutter offset" },
         { kParamShutterOffset, (int)eShutterOffsetCustom + 1, "Unknown shutter offset" },
@@ -1190,10 +1224,10 @@ paramDefine(OfxParamSetHandle paramSet,
     return kOfxStatOK;
 }
 
-// The Downscale Filtering choice (#292, #312): ofxsFilterDescribeParamDownscale describes Off, Exact and
-// Feline, or Off and Exact with eFilterDownscaleSetOffExact (Reformat), in the order of FilterDownscaleEnum
+// The Downscale Filtering choice (#292, #312): ofxsFilterDescribeParamDownscale describes Off, Exact, Feline
+// and Rows, or Off and Exact with eFilterDownscaleSetOffExact (Reformat), in the order of FilterDownscaleEnum
 // (their indices are what projects store), with the default given, Off without one. With Off and Exact, a
-// Feline default is Exact.
+// Feline or Rows default is Exact.
 void
 testDescribe()
 {
@@ -1206,7 +1240,7 @@ testDescribe()
         int defaultArgs; // 0: none, 1: the default only, 2: both
         OFX::FilterDownscaleEnum def;
         OFX::FilterDownscaleSetEnum set;
-        const char* last; // the label and enum of the third option, NULL for none
+        const char* last; // the label and enum of the third option, NULL for none (then Rows is the fourth)
         const char* lastEnum;
         int expectedDefault;
     } const cases[] = {
@@ -1214,9 +1248,11 @@ testDescribe()
         { "describe/Feline", 1, OFX::eFilterDownscaleFeline, OFX::eFilterDownscaleSetAll, "Feline", "feline", OFX::eFilterDownscaleFeline },
         { "describe/Off", 1, OFX::eFilterDownscaleOff, OFX::eFilterDownscaleSetAll, "Feline", "feline", OFX::eFilterDownscaleOff },
         { "describe/Exact", 1, OFX::eFilterDownscaleExact, OFX::eFilterDownscaleSetAll, "Feline", "feline", OFX::eFilterDownscaleExact },
+        { "describe/Rows", 1, OFX::eFilterDownscaleRows, OFX::eFilterDownscaleSetAll, "Feline", "feline", OFX::eFilterDownscaleRows },
         { "describe/Off-Exact Exact", 2, OFX::eFilterDownscaleExact, OFX::eFilterDownscaleSetOffExact, NULL, NULL, OFX::eFilterDownscaleExact },
         { "describe/Off-Exact Off", 2, OFX::eFilterDownscaleOff, OFX::eFilterDownscaleSetOffExact, NULL, NULL, OFX::eFilterDownscaleOff },
         { "describe/Off-Exact Feline", 2, OFX::eFilterDownscaleFeline, OFX::eFilterDownscaleSetOffExact, NULL, NULL, OFX::eFilterDownscaleExact },
+        { "describe/Off-Exact Rows", 2, OFX::eFilterDownscaleRows, OFX::eFilterDownscaleSetOffExact, NULL, NULL, OFX::eFilterDownscaleExact },
     };
     for (const auto& c : cases) {
         SxMock::Effect mock(NULL);
@@ -1237,9 +1273,9 @@ testDescribe()
         }
         SxMock::Props& props = it->second->props;
         const std::vector<std::string>& options = props.s[kOfxParamPropChoiceOption];
-        const char* const labels[] = { "Off", "Exact", c.last };
-        const char* const enums[] = { "off", "exact", c.lastEnum };
-        const size_t n = c.last ? 3 : 2;
+        const char* const labels[] = { "Off", "Exact", c.last, "Rows" };
+        const char* const enums[] = { "off", "exact", c.lastEnum, "rows" };
+        const size_t n = c.last ? 4 : 2;
         bool ok = (options.size() == n);
         for (size_t k = 0; ok && k < n; ++k) {
             ok = (options[k] == labels[k]);
@@ -1288,7 +1324,7 @@ testDescribe()
             std::printf("FAIL %s: Downscale Filtering's default is not %d\n", e.id, e.expectedDefault);
         }
     }
-    std::printf("describe: Downscale Filtering with Off, Exact and Feline, and with Off and Exact; Transform3x3 with the "
+    std::printf("describe: Downscale Filtering with Off, Exact, Feline and Rows, and with Off and Exact; Transform3x3 with the "
                 "sinc filters, with Feline and without a default\n");
 }
 
