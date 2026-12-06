@@ -11,11 +11,11 @@ What this repository is
 -----------------------
 
 Header-mostly helpers on the OpenFX C++ Support library, mostly in
-`namespace OFX`. openfx-misc, openfx-io and openfx-arena use it as their
-`SupportExt` submodule and compile the sources they need into each plug-in,
-through `cmake/SupportExt.cmake` (see [README.md](README.md)). Several plug-ins
-depend on the exact rendered output, so a change here can alter existing
-projects in all three repositories.
+`namespace OFX`. openfx-misc, openfx-io, openfx-arena and openfx-gmic use it
+as their `SupportExt` submodule and compile the sources they need into each
+plug-in, through `cmake/SupportExt.cmake` (see [README.md](README.md)). Several
+plug-ins depend on the exact rendered output, so a change here can alter
+existing projects in all four repositories.
 
 - **Transform3x3** (`ofxsTransform3x3*`): the base class of the 2D-matrix
   plug-ins (Transform, CornerPin, Reformat, Card3D, DirBlur…). Subclasses
@@ -66,9 +66,12 @@ and clang) by default. `tests/cmake` is a consumer project of the CMake helper
 (see its `CMakeLists.txt`): the `functional_*` tests build modules that check
 the helper's contracts (calls from another directory, sibling includes, a
 STATIC library linked into a module, modules linked without undefined
-symbols), and the `regression_*` tests configure separate projects for layouts
-that broke a past version of the helper. With an openfx checkout `$O` of the
-NatronGitHub fork (the ctest commands need CMake 3.20 or later):
+symbols), and test programs that run SupportExt code on a fake host (the
+filters, Transform3x3's render paths and RoI, the overlays, MultiPlane,
+MultiView, the generators); the `regression_*` tests configure separate
+projects for layouts that broke a past version of the helper. With an openfx
+checkout `$O` of the NatronGitHub fork (the ctest commands need CMake 3.20 or
+later):
 
 ```sh
 git clone https://github.com/NatronGitHub/openfx.git /tmp/openfx && O=/tmp/openfx
@@ -86,15 +89,15 @@ ctest --test-dir /tmp/sx-tests -R regression_ --output-on-failure  # oldpolicy i
     -DOFX_EXTENSIONS_NATRON -DOFX_EXTENSIONS_TUTTLE -DOFX_SUPPORTS_OPENGLRENDER \
     -I. -I$O/include -I$O/Support/include -I$O/Support/Plugins/include ofxsFoo.h
   ```
-- Search the consumers (openfx-misc, openfx-io and openfx-arena, at a fresh
-  `origin/master`) for every symbol you change.
+- Search the consumers (openfx-misc, openfx-io, openfx-arena and openfx-gmic,
+  at a fresh `origin/master`) for every symbol you change.
 - CI (`ci.yml`) runs Linux and MSVC on ready pull requests, then macOS once
   they pass; drafts run none. Maintainers can also start it on demand
   (`gh workflow run ci.yml --ref <branch>`), which runs Linux and MSVC only.
-  MSVC is a compile check; Linux and macOS also build openfx-misc with the
-  branch and render its plug-ins. `extended.yml` runs weekly. To
-  check rendered output and OFX 1.4 hosts locally, from an openfx-misc clone
-  with its submodules:
+  MSVC compile-checks and runs the functional and regression tests; Linux and
+  macOS also build openfx-misc with the branch and render its plug-ins.
+  `extended.yml` runs weekly. To check rendered output and OFX 1.4 hosts
+  locally, from an openfx-misc clone with its submodules:
 
   ```sh
   .github/tools/smoketest.sh --supportext <this checkout> --build <build dir> <install dir>
