@@ -17,8 +17,8 @@
 //   Cubic, Mitchell, Lanczos6 and Sinc4, without and with Clamp and Black Outside, for derivatives that follow
 //   the rows or the columns of the source (rotations, scales down to 1/20 (the cap), skews), inside the source
 //   and across its edges;
-// - Impulse and Box, which are not kernel filters, are ofxsFilterInterpolate2D and the supersampling
-//   ofxsFilterInterpolate2DSuper (as Exact and Feline do for Box) bit for bit;
+// - Impulse and Box, which are not kernel filters: Impulse is the nearest pixel along the row, then on the line,
+//   and Box the supersampling ofxsFilterInterpolate2DSuper (as Exact and Feline do), bit for bit;
 // - the output pixels that Rows renders with Black Outside (ofxsFilterRowsOutputBox), against the first and last
 //   ones the reference renders for scales by 0.3, 0.5 and 0.8 and fractional translations.
 //
@@ -277,8 +277,8 @@ testDefinition(const Source& src,
     std::printf("  %s: worst difference %.3g\n", what, worst);
 }
 
-// Impulse is ofxsFilterInterpolate2D, and Box the supersampling ofxsFilterInterpolate2DSuper (as with Exact and
-// Feline), bit for bit
+// Impulse is the nearest pixel along the row, then the nearest one on the line (ofxsFilterInterpolate2D at that
+// pixel), and Box the supersampling ofxsFilterInterpolate2DSuper (as with Exact and Feline), bit for bit
 template <OFX::FilterEnum filter>
 void
 testNotKernel(const Source& src,
@@ -292,7 +292,11 @@ testNotKernel(const Source& src,
         if (filter == OFX::eFilterBox) {
             OFX::ofxsFilterInterpolate2DSuper<float, 1, filter, false>(fx, fy, 0.3, 2., -1.7, 0.4, src.image.get(), true, &b);
         } else {
-            OFX::ofxsFilterInterpolate2D<float, 1, filter, false>(fx, fy, src.image.get(), true, &b);
+            // Impulse: |Jyx| > |Jxx|, the row follows the columns: the nearest row, then the nearest column on the
+            // line, whose slope is Jxx / Jyx
+            const int iy = OFX::ofxsNearestPixel(fy);
+            const int ix = OFX::ofxsNearestPixel( fx + 0.3 / -1.7 * (iy + 0.5 - fy) );
+            OFX::ofxsFilterInterpolate2D<float, 1, filter, false>(ix + 0.5, iy + 0.5, src.image.get(), true, &b);
         }
         check(a == b, what, i);
     }
@@ -470,7 +474,7 @@ main()
     testDefinition<OFX::eFilterLanczos6, false>(src, "Lanczos6 is its definition");
     testDefinition<OFX::eFilterLanczos6, true>(src, "Lanczos6 with Clamp is its definition");
     testDefinition<OFX::eFilterSinc4, false>(src, "Sinc4 is its definition");
-    testNotKernel<OFX::eFilterImpulse>(src, "Impulse is ofxsFilterInterpolate2D");
+    testNotKernel<OFX::eFilterImpulse>(src, "Impulse is the nearest pixel on the row's line");
     testNotKernel<OFX::eFilterBox>(src, "Box is ofxsFilterInterpolate2DSuper");
 
     std::printf("prefilter rows: %d checks, %d failed\n", gChecks, gFailures);

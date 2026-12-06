@@ -2436,9 +2436,11 @@ ofxsFilterRowsTaps(double f,
 // and the widened filters are normalised (ofxsFilterRowsTaps).
 // This is not ofxsFilterInterpolate2D() where the image is not scaled down: a rotation gives the neighbours
 // of a pixel in its row a part of it, and nothing to those above and below.
-// Impulse and Box are not kernel filters: Impulse uses ofxsFilterInterpolate2D(), and Box is supersampled where it
-// scales down (ofxsFilterInterpolate2DSuper), as with Exact and Feline.
+// Impulse and Box are not kernel filters: Impulse is the nearest pixel along the row, then the nearest one on the
+// line, and Box is supersampled where it scales down (ofxsFilterInterpolate2DSuper), as with Exact and Feline.
 // With clamp, the result is clamped to the range of the source pixels under the kernel.
+// Rows is used through Transform3x3Plugin (transform3x3InterpolateRow), which also keeps the derivatives outside the
+// source and, with Black Outside, renders black outside ofxsFilterRowsOutputBox; its RoD and RoI follow (doc/filtering.md).
 // note that the center of pixel (0,0) has pixel coordinates (0.5,0.5)
 template <class PIX, int nComponents, FilterEnum filter, bool clamp>
 void
@@ -2458,17 +2460,27 @@ ofxsFilterInterpolate2DRows(double fx,
 
         return;
     }
-    if ( (filter == eFilterImpulse) || !srcImg || !srcImg->getPixelData() ) {
-        ofxsFilterInterpolate2D<PIX, nComponents, filter, clamp>(fx, fy, srcImg, blackOutside, tmpPix);
-
-        return;
-    }
     // a: the axis of the source that the row follows; c: the other one
     const bool rows = !(std::abs(Jxx) < std::abs(Jyx));
     const double along = rows ? Jxx : Jyx;
     double slope = (along != 0.) ? (rows ? Jyx : Jxx) / along : 0.;
     if ( !std::isfinite(slope) ) {
         slope = 0.;
+    }
+    if constexpr (filter == eFilterImpulse) {
+        // the nearest pixel along the row, then, in its column (or row), the nearest pixel on the line, as the
+        // reference does (measured: a rotation by 30 degrees, every pixel)
+        const double fa = rows ? fx : fy;
+        const int ia = ofxsNearestPixel(fa);
+        const int ic = ofxsNearestPixel( (rows ? fy : fx) + slope * (ia + 0.5 - fa) );
+        ofxsFilterInterpolate2D<PIX, nComponents, filter, clamp>( (rows ? ia : ic) + 0.5, (rows ? ic : ia) + 0.5, srcImg, blackOutside, tmpPix );
+
+        return;
+    }
+    if ( !srcImg || !srcImg->getPixelData() ) {
+        ofxsFilterInterpolate2D<PIX, nComponents, filter, clamp>(fx, fy, srcImg, blackOutside, tmpPix);
+
+        return;
     }
     const double wa = ofxsFilterPrefilterClampWidth( std::abs(along) );
     const double wc = ofxsFilterPrefilterClampWidth( std::abs(rows ? Jyy : Jxy) );

@@ -936,6 +936,10 @@ Transform3x3Plugin::getPrefilterRoIExpansion(double time,
             const OfxPointD r = ofxsFilterPrefilterFelineReach(filter, wx, wy);
             px = r.x - prefilterRadius;
             py = r.y - prefilterRadius;
+        } else if ( (downscale == eFilterDownscaleRows) && (filter == eFilterImpulse) ) {
+            // Impulse: the nearest pixel along the row, then the nearest one on the line, whose shift from the
+            // sample is at most half a source pixel (the slope is at most 1)
+            px = py = 0.5;
         } else if ( (downscale == eFilterDownscaleRows) && (prefilterRadius > 0) ) {
             // on each axis, the taps of the filter along the row reach ofxsFilterRowsReach() of its width (at
             // most wx or wy), and those of the other filter, centred on the line, reach that of its own width
@@ -1033,7 +1037,8 @@ Transform3x3Plugin::getRegionsOfInterest(const RegionsOfInterestArguments &args,
 
     // prefilter: widen srcRoI by the widened kernel (see getPrefilterRoIExpansion)
     const FilterDownscaleEnum downscale = getDownscale(time);
-    if ( (downscale != eFilterDownscaleOff) && (ofxsFilterRadius(filter) > 0) ) {
+    // (Rows' Impulse too: it reads the nearest pixel on the row's line, up to half a source pixel from the sample's)
+    if ( (downscale != eFilterDownscaleOff) && ( (ofxsFilterRadius(filter) > 0) || ( (downscale == eFilterDownscaleRows) && (filter == eFilterImpulse) ) ) ) {
         // a host that can attach a transform to the source image (kFnOfxImageEffectCanTransform, Natron's
         // concatenation of the upstream transforms; not with a mask, see Transform3x3Describe)
 #ifdef OFX_EXTENSIONS_NUKE

@@ -28,7 +28,8 @@
 //   (G unchecked) in the render's rows, where G is the source's, also with Mix 1 and no mask, and in the RoD and
 //   the RoI, which then contain the source; and ImageBlenderMasked's copy of the channels that it doesn't blend;
 // - Rows with Black Outside: the RoD contains every output pixel that is not 0 (testRowsRoD), for pictures scaled
-//   down and a rotation; Rows also with motion blur and masked, in the row driver and the pixel copy.
+//   down and a rotation; a tile rendered from the source RoI that the plug-in asks for equals the tile rendered from
+//   the whole source (testRowsTiles); Rows also with motion blur and masked, in the row driver and the pixel copy.
 // - the host's threads: renders with 1, 2, 4 and 8 threads (SxMock::setThreads) give the same bytes as without
 //   threads, for the renders that take blocks of rows and for those that keep bands; and the motion blur's
 //   sample times (ofxsTransform3x3VanDerCorput2) against the per-digit van der Corput loop.
@@ -952,6 +953,97 @@ testRowsRoD(Instance& in)
     std::printf("Rows RoD: scales down and a rotation, with Black Outside\n");
 }
 
+// Rows renders a tile from the source RoI that the plug-in asks for (getRegionsOfInterest) as from the whole source:
+// the per-pixel interpolation of each 5 x 5 tile of the window, from a source image whose bounds are only that RoI
+// (enclosed in pixels, within the source), equals that of the whole source, bit for bit. Magnified and minified
+// rotations and a skew, with Impulse (which reads the nearest pixel on the row's line, up to half a source pixel
+// from the sample's), Cubic and Lanczos6, and 40 random magnified rotations with Impulse, with and without Black
+// Outside.
+void
+testRowsTiles(Instance& in)
+{
+    const double c = std::cos(0.3), s = std::sin(0.3);
+    const Transform transforms[] = {
+        { "rotation, upscale", affine(0.6 * c, 0.6 * s, 10., -0.6 * s, 0.6 * c, 8.), false },
+        { "rotation 45, upscale", affine(0.5, 0.5, 6., -0.5, 0.5, 18.), false },
+        { "rotation, downscale", affine(2.3 * c, -2.3 * s, 4., 2.3 * s, 2.3 * c, -3.), false },
+        { "skew", affine(0.8, 0.7, 3., 0.1, 0.9, 2.), false },
+    };
+    // and magnified rotations by random angles and offsets, with Impulse only: the line's shift crosses a tile's
+    // RoI only where the footprint ends less than half a pixel beyond the outer samples
+    std::vector<Transform> all(transforms, transforms + sizeof(transforms) / sizeof(transforms[0]));
+    unsigned h = 2024u;
+    const auto rnd = [&h]() { h = h * 1664525u + 1013904223u; return (h >> 8) / 16777216.; };
+    for (int k = 0; k < 40; ++k) {
+        const double a = 2. * OFXS_PI * rnd(), sc = 0.05 + 0.3 * rnd();
+        all.push_back( { "random magnified rotation, Impulse", affine(sc * std::cos(a), sc * std::sin(a), 30. * rnd(), -sc * std::sin(a), sc * std::cos(a),
+                                                                  20. * rnd() + 5.), false } );
+    }
+    TestImage<float> src(kSrcB, 4, eSamplesRandom);
+    int tiles = 0;
+    for (size_t ti = 0; ti < all.size(); ++ti) {
+        const Transform& t = all[ti];
+        for (OFX::FilterEnum filter : { OFX::eFilterImpulse, OFX::eFilterCubic, OFX::eFilterLanczos6 }) {
+            if ( (ti >= sizeof(transforms) / sizeof(transforms[0])) && (filter != OFX::eFilterImpulse) ) {
+                continue;
+            }
+            for (int blackOutside = 0; blackOutside < 2; ++blackOutside) {
+                Render r = { filter, false, blackOutside != 0, false, false, false, false };
+                r.rows = true;
+                in.plugin->inverse = t.H;
+                in.set(kParamFilterType, filter);
+                in.set(kParamFilterBlackOutside, blackOutside);
+                in.set(kParamFilterDownscale, OFX::eFilterDownscaleRows);
+                for (int ty = kWin.y1; ty < kWin.y2; ty += 5) {
+                    for (int tx = kWin.x1; tx < kWin.x2; tx += 5) {
+                        const OfxRectI tile = { tx, ty, (std::min)(tx + 5, kWin.x2), (std::min)(ty + 5, kWin.y2) };
+                        OFX::RegionsOfInterestArguments rargs;
+                        rargs.time = 0.;
+                        rargs.renderScale.x = rargs.renderScale.y = 1.;
+                        rargs.regionOfInterest = { (double)tile.x1, (double)tile.y1, (double)tile.x2, (double)tile.y2 };
+#ifdef OFX_EXTENSIONS_NUKE
+                        rargs.view = 0;
+#endif
+                        rargs.isThumbnailRender = false;
+                        RoISetter setter;
+                        in.plugin->getRegionsOfInterest(rargs, setter);
+                        // the RoI enclosed in pixels, within the source (a host gives no more)
+                        const OfxRectI b = { (std::max)( kSrcB.x1, (int)std::floor(setter.roi.x1) ), (std::max)( kSrcB.y1, (int)std::floor(setter.roi.y1) ),
+                                             (std::min)( kSrcB.x2, (int)std::ceil(setter.roi.x2) ), (std::min)( kSrcB.y2, (int)std::ceil(setter.roi.y2) ) };
+                        if ( (b.x1 >= b.x2) || (b.y1 >= b.y2) ) {
+                            continue;
+                        }
+                        TestImage<float> crop(b, 4, eSamplesZero);
+                        for (int y = b.y1; y < b.y2; ++y) {
+                            for (int x = b.x1; x < b.x2; ++x) {
+                                std::memcpy(&crop.data[( (size_t)(y - b.y1) * (b.x2 - b.x1) + (x - b.x1) ) * 4],
+                                            src.image->getPixelAddress(x, y), 4 * sizeof(float));
+                            }
+                        }
+                        // its RoD is the whole source's
+                        crop.props.i[kOfxImagePropRegionOfDefinition] = { kSrcB.x1, kSrcB.y1, kSrcB.x2, kSrcB.y2 };
+                        crop.image.reset( new OFX::Image( crop.props.handle() ) );
+                        std::vector<float> whole, part;
+                        reference<float>(src.image.get(), NULL, t.H, tile, r, &whole);
+                        reference<float>(crop.image.get(), NULL, t.H, tile, r, &part);
+                        ++gChecks;
+                        ++tiles;
+                        if ( std::memcmp( &whole[0], &part[0], whole.size() * sizeof(float) ) != 0 ) {
+                            ++gFailures;
+                            std::printf("FAIL Rows tiles, %s, filter %d, Black Outside %d, tile (%d, %d): the tile differs from its render "
+                                        "from the whole source\n", t.name, (int)filter, blackOutside, tx, ty);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    in.set(kParamFilterType, OFX::eFilterCubic);
+    in.set(kParamFilterBlackOutside, 1.);
+    in.set(kParamFilterDownscale, OFX::eFilterDownscaleOff);
+    std::printf("Rows tiles: %d tiles from their source RoI\n", tiles);
+}
+
 // ImageBlenderMasked with a channel selector (openfx-misc#271): the channels that are not blended (B and A) are
 // the given image's, or 0 without one; R and G are the blend
 void
@@ -1083,6 +1175,7 @@ main()
     testFringe(options);
     testChannels(options);
     testRowsRoD(unmasked);
+    testRowsTiles(unmasked);
     testBlenderChannels(options);
     testDescribeOptIn();
     testThreads(unmasked);

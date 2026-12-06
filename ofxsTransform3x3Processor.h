@@ -189,10 +189,10 @@ transform3x3Interpolate(const Transform3x3Sampling& s,
                         const double J[4],
                         float* pix)
 {
-    if constexpr (filter == eFilterImpulse) {
-        ofxsFilterInterpolate2D<PIX, nComponents, filter, clamp>(fx, fy, s.srcImg, s.blackOutside, pix);
-    } else if (s.rows) {
+    if (s.rows) {
         ofxsFilterInterpolate2DRows<PIX, nComponents, filter, clamp>(fx, fy, J[0], J[1], J[2], J[3], s.srcImg, s.blackOutside, pix);
+    } else if constexpr (filter == eFilterImpulse) {
+        ofxsFilterInterpolate2D<PIX, nComponents, filter, clamp>(fx, fy, s.srcImg, s.blackOutside, pix);
     } else if (s.prefilter && s.feline) {
         ofxsFilterInterpolate2DFeline<PIX, nComponents, filter, clamp>(fx, fy, J[0], J[1], J[2], J[3], s.srcImg, s.blackOutside, pix, s.felineCache);
     } else if (s.prefilter) {

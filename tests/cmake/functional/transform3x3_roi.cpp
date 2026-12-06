@@ -19,7 +19,8 @@
 // - the canTransform rule (#282): on a host that can attach a transform to the source image
 //   (kFnOfxImageEffectCanTransform) and with no mask, half a source pixel more on each side; masked
 //   effects, and hosts without canTransform, keep the rule above;
-// - Prefilter off, or a filter without a kernel (Impulse), adds nothing, whatever canTransform.
+// - Prefilter off, or a filter without a kernel (Impulse), adds nothing, whatever canTransform; but Rows' Impulse adds
+//   half a source pixel (it reads the nearest pixel on the row's line), plus canTransform's half pixel.
 // The cases vary the render scale, both PARs, canTransform, the mask, Exact, Feline and Rows, the filter (Cubic,
 // Keys, Lanczos6, Impulse), scale-only, 90-degree, rotated and projective transforms, scaled down or not;
 // a few cases have their margins written out by hand.
@@ -263,6 +264,15 @@ expectedMargin(const Case& c)
 {
     const OfxPointD none = { 0., 0. };
     const int R = OFX::ofxsFilterRadius(c.filter);
+    if ( c.rows && (c.filter == OFX::eFilterImpulse) ) {
+        // Rows' Impulse: half a source pixel, the largest shift of the line, and canTransform's half pixel
+        const double sp = (c.canTransform && !c.masked) ? 1. : 0.5;
+        const double fx = sp * c.srcPar / c.rs.x;
+        const double fy = sp * 2. / c.rs.y; // the fielded render's, which is larger
+        const OfxPointD e = { fx, fy };
+
+        return e;
+    }
     if (R == 0) {
         return none;
     }
