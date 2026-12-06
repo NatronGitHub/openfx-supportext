@@ -1258,11 +1258,9 @@ TransformInteractHelper::roundedDragParams(const OfxPointD& pscale) const
 
     // round to the closest int, 1/10 int, etc: this makes parameter editing easier
     if (_mouseState == eDraggingTranslation) {
-        tp.translate.x = Coords::fround(tp.translate.x, pscale.x);
-        tp.translate.y = Coords::fround(tp.translate.y, pscale.y);
+        tp.translate = Coords::fround(tp.translate, pscale);
     } else if (_mouseState == eDraggingCenter) {
-        tp.center.x = Coords::fround(tp.center.x, pscale.x);
-        tp.center.y = Coords::fround(tp.center.y, pscale.y);
+        tp.center = Coords::fround(tp.center, pscale);
         // the translate compensates the rounded center move, so that the image stays in place
         Matrix3x3 R, Rinv;
         if ( centerDragCompensation(tp, _translate != NULL, &R) && R.inverse(&Rinv) ) {
