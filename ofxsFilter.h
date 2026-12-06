@@ -2436,7 +2436,8 @@ ofxsFilterRowsTaps(double f,
 // and the widened filters are normalised (ofxsFilterRowsTaps).
 // This is not ofxsFilterInterpolate2D() where the image is not scaled down: a rotation gives the neighbours
 // of a pixel in its row a part of it, and nothing to those above and below.
-// Impulse and Box are not kernel filters: they use ofxsFilterInterpolate2D().
+// Impulse and Box are not kernel filters: Impulse uses ofxsFilterInterpolate2D(), and Box is supersampled where it
+// scales down (ofxsFilterInterpolate2DSuper), as with Exact and Feline.
 // With clamp, the result is clamped to the range of the source pixels under the kernel.
 // note that the center of pixel (0,0) has pixel coordinates (0.5,0.5)
 template <class PIX, int nComponents, FilterEnum filter, bool clamp>
@@ -2451,7 +2452,13 @@ ofxsFilterInterpolate2DRows(double fx,
                             bool blackOutside,
                             float *tmpPix) //!< destination pixel in float format
 {
-    if ( (filter == eFilterImpulse) || (filter == eFilterBox) || !srcImg || !srcImg->getPixelData() ) {
+    if constexpr (filter == eFilterBox) {
+        // supersampled where it scales down, as with Exact and Feline (the reference has no Box filter)
+        ofxsFilterInterpolate2DSuper<PIX, nComponents, filter, clamp>(fx, fy, Jxx, Jxy, Jyx, Jyy, srcImg, blackOutside, tmpPix);
+
+        return;
+    }
+    if ( (filter == eFilterImpulse) || !srcImg || !srcImg->getPixelData() ) {
         ofxsFilterInterpolate2D<PIX, nComponents, filter, clamp>(fx, fy, srcImg, blackOutside, tmpPix);
 
         return;
