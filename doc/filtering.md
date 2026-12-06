@@ -73,6 +73,10 @@ Each gives the per-pixel interpolation's result.
    transform with motion blur (each sample is a transform; when the samples
    are all the same, the render is the single-transform one above).
 
+With Downscale Filtering Rows, the render is the pixel copy or per pixel
+(`ofxsFilterInterpolate2DRows`): the two passes and the lazy Feline are not
+taken.
+
 Downscale Filtering
 -------------------
 
@@ -102,6 +106,10 @@ with "Unknown downscale filtering", as an unknown Filter does.
   prefilter of the downscale. Where the image is not scaled down, the output is
   the chosen filter. It is closer to EWA than Exact where the footprint is not
   aligned with the source axes, and further where it is (see the measurements).
+- **Rows**: the filtering of the reference host's Transform, along the rows of
+  the output (`ofxsFilterInterpolate2DRows`, "Rows as implemented" below). It
+  is the only option that changes the image where it is not scaled down: a
+  rotated image keeps harder pixels. It is not a default of any plug-in.
 
 A plug-in whose transform is only a scale, a translation, flips and a
 quarter turn (Reformat), where
@@ -113,10 +121,64 @@ Draft renders use Off.
 `ofxsFilterDescribeParamDownscale(desc, page, default, set)`, or through
 `Transform3x3DescribeInContextEnd(…, eTransform3x3FilteringSincPrefilter, default)`,
 with Off as the default of the released versions. A plug-in that renders by
-itself calls `ofxsFilterInterpolate2DPrefilter` (Exact) or
+itself calls `ofxsFilterInterpolate2DPrefilter` (Exact),
 `ofxsFilterInterpolate2DFeline` (Feline, with one `OfxsFilterFelineGaussCache`
-per thread) with the derivatives J at each pixel, renders Off in draft renders,
-and widens its source RoI as in "The RoI rules" below.
+per thread) or `ofxsFilterInterpolate2DRows` (Rows) with the derivatives J at
+each pixel, renders Off in draft renders, and widens its source RoI as in "The
+RoI rules" below.
+
+### Rows as implemented
+
+A row of the output is a line across the source, of direction (Jxx, Jyx).
+
+- If |Jxx| ≥ |Jyx|, the line follows the rows of the source. The filter along
+  x is centred on the sample (fx) and widened by |Jxx|, the step along the row.
+  In each source column i that it takes in, the filter along y is centred on
+  the line, at fy + (Jyx / Jxx) (i + 0.5 − fx), and widened by |Jyy|.
+- Otherwise the same with x and y exchanged: along y centred on fy and widened
+  by |Jyx|; in each source row, along x centred on the line and widened by
+  |Jxy|.
+- Widths under 1 are 1, and they stop at 16 as Exact's. The weights of each
+  axis are divided by their sum.
+- The kernels are read from a table of 64 entries per pixel
+  (`ofxsFilterRowsKernel`): a filter widened by w goes through it by
+  round(64 / w) entries per pixel, and a tap d entries from the sample reads
+  the entry ⌈d − 1/2⌉ (a tie reads the lower entry).
+- The table of Mitchell is the cubic of B = C = 0.33 (0.89 at 0, 0.055 at one
+  pixel), not 1/3. The tables of Lanczos4, Lanczos6 and Sinc4, whose truncated
+  kernels do not sum to 1 over taps one pixel apart, are corrected: the entry
+  within half a pixel of the sample (−32 < entry ≤ 32) is 1 minus the other
+  entries one pixel apart.
+- Impulse and Box are not kernel filters: they are `ofxsFilterInterpolate2D`.
+
+So one white pixel turned by 30° with Cubic gives 0.054 to its two neighbours
+in its row and nothing to the pixels above and below, where the other options
+give all eight neighbours a part.
+
+**Measured.** Every rule above was read from the reference's renders of one
+white pixel: 70 affine transforms (translations, scales, rotations, skews and
+their products) to 5 decimals, and every filter on a translated checker; the Mitchell kernel from
+translations by k / 64 pixel; the tie from a scale of 0.7 about a pixel corner
+with Lanczos4, where the samples of some rows fall between two source pixels.
+What does not match:
+
+- **Perspective.** The filter along the row matches (centre and width |Jxx|).
+  The filter of the other axis is centred on the line, but its width is not
+  |Jyy|: it is wider, by 3 to 8 % in a measured corner pin, it differs from
+  one source column to the next within one output pixel, and none of the
+  derivatives tried gives it (|Jyy| at the pixel or where the row crosses the
+  column, the norms of the rows or of the columns of J, det J / |Jxx|, finite
+  differences, the forward transform's). Rows uses |Jyy| at the pixel: on a
+  hard-edged checker shrunk in perspective, the difference is 0.037 (0.059
+  with Exact).
+- **Near a tie.** The reference computes positions in single precision: a tap
+  within about 0.01 entry of a tie may read the other entry, and at exactly 45 degrees it follows one axis or the other from a row to the next (isolated pixels,
+  4 in 484 for a rotation by 75° at a pixel aspect ratio of 16/15).
+- **The right edge** of a picture scaled down with Black Outside: the last
+  column differs.
+
+The test `functional_prefilter_rows` checks the table, the tie, the definition
+and the reach.
 
 ### Feline as implemented
 
@@ -352,10 +414,14 @@ coordinates, by the larger of the unfielded and the fielded render's margin:
   them the Gaussian's ⌈4 c r⌉ taps around that, where r, the probes' radius,
   is at most max(√(min(wx, wy)² + ρ²), 2 (√(wx² + wy²) + ρ) / 17). The lazy render
   reads the same taps.
+- **Rows**: R (wx + wy − 1) + 1, with the widths of Exact's bound. The filter
+  of the other axis is centred on the line, up to the reach of the filter
+  along the row away from the sample, and the table rounds the widths.
 - **canTransform**: a host that concatenates the transform with upstream ones
   (Natron) renders a footprint up to half a source pixel larger than this
   effect's, so half a pixel is added on each side.
 
-The tests `functional_prefilter_roi` (the width bound, Feline's reach) and
+The tests `functional_prefilter_roi` (the width bound, Feline's reach),
+`functional_prefilter_rows` (Rows' reach) and
 `functional_transform3x3_roi` (the RoI action's conversion to canonical
 coordinates) check these rules.
