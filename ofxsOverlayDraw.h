@@ -117,13 +117,14 @@
  * the spec discourages), or draw nothing on hosts that pass no draw context to
  * V1 overlays.
  *
- * Requirements: SupportExt needs NatronGitHub openfx 96a53ac4 (2026-11-26, openfx
- * #354) or later, without which Ramp, TransformInteract, Transform3x3 and Generator
- * are an error. This header itself needs the OFXS_SUPPORT_HAS_DRAWCONTEXT,
- * OFXS_SUPPORT_HAS_OVERLAY_INTERACT_V1_ENTRY, OFXS_SUPPORT_HAS_OVERLAY_HAS_OPENGL_DRAW
- * and OFXS_SUPPORT_HAS_OPENGL_CONTEXT_CHECK of the Support library from a61684fe
- * (2026-11-19) on (an older Support library is an error, with or without the
- * DrawSuite backend).
+ * Requirements: SupportExt needs NatronGitHub openfx 0b19e90e (2026-11-28) or
+ * later. This header checks the OFXS_SUPPORT_HAS_DRAWCONTEXT,
+ * OFXS_SUPPORT_HAS_OVERLAY_INTERACT_V1_ENTRY, OFXS_SUPPORT_HAS_OVERLAY_HAS_OPENGL_DRAW,
+ * OFXS_SUPPORT_HAS_OPENGL_CONTEXT_CHECK, OFXS_SUPPORT_HAS_PARAM_USE_HOST_OVERLAY_HANDLE
+ * (for ofxsPositionInteract.h) and OFXS_SUPPORT_HAS_THREAD_SCOPE of the Support
+ * library (an older Support library is an error, with or without the DrawSuite
+ * backend); Ramp, TransformInteract, Transform3x3 and Generator check
+ * OFXS_SUPPORT_HAS_SPEC_PARAM_DEFAULTS.
  *
  * Enabling the DrawSuite backend: it is enabled by default; -DOFXS_HAVE_DRAWSUITE=0 disables it, and an empty value
  * (-DOFXS_HAVE_DRAWSUITE=) is an error. Without it, everything draws with OpenGL and
@@ -205,8 +206,9 @@
 #define OFXS_OVERLAYDRAW_DS 1
 #endif
 #if !defined(OFXS_SUPPORT_HAS_DRAWCONTEXT) || !defined(OFXS_SUPPORT_HAS_OVERLAY_INTERACT_V1_ENTRY) || \
-    !defined(OFXS_SUPPORT_HAS_OVERLAY_HAS_OPENGL_DRAW) || !defined(OFXS_SUPPORT_HAS_OPENGL_CONTEXT_CHECK)
-#error "SupportExt needs the NatronGitHub openfx Support library from a61684fe (2026-11-19) on"
+    !defined(OFXS_SUPPORT_HAS_OVERLAY_HAS_OPENGL_DRAW) || !defined(OFXS_SUPPORT_HAS_OPENGL_CONTEXT_CHECK) || \
+    !defined(OFXS_SUPPORT_HAS_PARAM_USE_HOST_OVERLAY_HANDLE) || !defined(OFXS_SUPPORT_HAS_THREAD_SCOPE)
+#error "SupportExt needs NatronGitHub openfx 0b19e90e (2026-11-28) or later, whose Support library has OFX::MultiThread::ThreadScope"
 #endif
 
 namespace OFX {
@@ -280,7 +282,6 @@ enum OverlayDrawModeEnum
     eOverlayDrawSuite //< V2 descriptor registered as V2: DrawSuite only
 };
 
-#ifdef OFXS_SUPPORT_HAS_THREAD_SCOPE
 /// Sets the draw mode of the interacts created on this thread while it lives (in
 /// DefaultEffectOverlayDescriptorV2::createInstance); scopes nest.
 /// The mode is per thread without a thread-local variable (OFX::MultiThread::ThreadScope, a
@@ -316,45 +317,6 @@ ofxsOverlayDrawModeForNewInteract()
 {
     return OverlayDrawConstructionScope::current();
 }
-#else // older openfx Support: a thread-local variable
-/// The draw mode of the interact being created, on the creating thread (set by
-/// DefaultEffectOverlayDescriptorV2::createInstance).
-inline OverlayDrawModeEnum&
-ofxsOverlayDrawConstructionMode()
-{
-    static thread_local OverlayDrawModeEnum mode = eOverlayDrawOpenGL;
-
-    return mode;
-}
-
-/// Read it in the interact (or helper) constructor, and pass it to OverlayDraw.
-inline OverlayDrawModeEnum
-ofxsOverlayDrawModeForNewInteract()
-{
-    return ofxsOverlayDrawConstructionMode();
-}
-
-class OverlayDrawConstructionScope
-{
-public:
-    explicit OverlayDrawConstructionScope(OverlayDrawModeEnum mode)
-        : _previous( ofxsOverlayDrawConstructionMode() )
-    {
-        ofxsOverlayDrawConstructionMode() = mode;
-    }
-
-    ~OverlayDrawConstructionScope()
-    {
-        ofxsOverlayDrawConstructionMode() = _previous;
-    }
-
-    OverlayDrawConstructionScope(const OverlayDrawConstructionScope&) = delete;
-    OverlayDrawConstructionScope& operator=(const OverlayDrawConstructionScope&) = delete;
-
-private:
-    OverlayDrawModeEnum _previous;
-};
-#endif
 
 // Everything below depends on OFXS_OVERLAYDRAW_DS: put it in an inline namespace
 // named after the value, and let MSVC check that all the object files
