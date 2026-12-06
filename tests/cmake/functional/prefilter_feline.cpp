@@ -32,9 +32,11 @@
 //
 // Prints one line per failed check, and exits with 0 if all passed.
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <iterator>
 #include <map>
 #include <memory>
 #include <vector>
@@ -484,7 +486,18 @@ testDefinitionAndQuality(const Source& src)
             ++gFailures;
             std::printf("FAIL definition %s: Feline differs from its naive evaluation by %.3g\n", k.id, worst);
         }
-        // its quality against EWA of the same model, with Keys and Cubic, against the best of Exact
+        if (k.aligned) {
+            // an aligned footprint: its quality is not checked (doc/filtering.md: the Gaussian on the grid), so
+            // neither EWA nor Exact is rendered
+            std::printf("%-14s from its definition %.2g; quality not checked (aligned)\n", k.id, worst);
+            continue;
+        }
+        // its quality against EWA of the same model, with Keys and Cubic, against the best of Exact (the Exact
+        // renders depend on neither the chosen filter nor the channel: rendered once per case)
+        std::array<std::vector<float>, std::size(filters)> exact;
+        for (size_t j = 0; j < std::size(filters); ++j) {
+            render(src, k.H, filters[j], false, false, &exact[j]);
+        }
         for (OFX::FilterEnum chosen : { OFX::eFilterKeys, OFX::eFilterCubic }) {
             std::vector<float> ref, fe;
             renderEWA(src, k.H, chosen, &ref);
@@ -492,16 +505,11 @@ testDefinitionAndQuality(const Source& src)
             for (int ch = 0; ch < 2; ++ch) {
                 const double e = rms(fe, ref, ch);
                 double best = HUGE_VAL;
-                for (OFX::FilterEnum filter : filters) {
-                    std::vector<float> x;
-                    render(src, k.H, filter, false, false, &x);
+                for (const std::vector<float>& x : exact) {
                     best = (std::min)( best, rms(x, ref, ch) );
                 }
                 std::printf("%-14s filter %d %-10s: from its definition %.2g; RMS against EWA: Feline %.5f, Exact (best) %.5f, ratio %.2f\n",
                             k.id, (int)chosen, images[ch], worst, e, best, e / best);
-                if (k.aligned) {
-                    continue; // an aligned footprint: not checked (doc/filtering.md: the Gaussian on the grid)
-                }
                 ++gChecks;
                 gWorstRatio = (std::max)(gWorstRatio, e / best);
                 if ( !(e <= 1.15 * best) ) {

@@ -2,6 +2,9 @@
 # vector_identity.cpp and fails unless their outputs are the same, line by line. With REQUIRE_VECTOR (CI's GCC
 # and clang jobs, SX_REQUIRE_VECTOR_KERNEL), the vector build must have the vector type (its first line,
 # "vector 1"), so that a target where it is off can't pass by comparing the scalar path with itself.
+# The policies of CMake 3.16, the version that tests/cmake requires: without CMP0007 NEW (list() keeps empty
+# elements), each of the about 2500 list() calls below prints a warning with the whole list, hundreds of MB.
+cmake_policy(VERSION 3.16)
 execute_process(COMMAND "${VECTOR}" OUTPUT_VARIABLE _v RESULT_VARIABLE _rv)
 execute_process(COMMAND "${SCALAR}" OUTPUT_VARIABLE _s RESULT_VARIABLE _rs)
 if(NOT _rv EQUAL 0 OR NOT _rs EQUAL 0)
@@ -17,6 +20,9 @@ if(REQUIRE_VECTOR AND NOT _vk STREQUAL "vector 1")
 endif()
 string(REGEX REPLACE "^vector [01]\n" "" _v "${_v}")
 string(REGEX REPLACE "^vector [01]\n" "" _s "${_s}")
+# (without the last newline, which would be an empty last element)
+string(REGEX REPLACE "\n$" "" _v "${_v}")
+string(REGEX REPLACE "\n$" "" _s "${_s}")
 string(REPLACE "\n" ";" _vl "${_v}")
 string(REPLACE "\n" ";" _sl "${_s}")
 list(LENGTH _vl _n)
