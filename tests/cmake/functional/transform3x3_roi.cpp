@@ -1183,6 +1183,7 @@ timeLineGetTime(void*,
 }
 
 #include "transform3x3_extend_reference.h"
+#include "transform3x3_extend_parity.h"
 
 // The inverse transforms (canonical, output to source) of the reference host's 100 x 100 scenes: the Transform rotated
 // by 30 degrees with a scale of k about (50, 50), and the CornerPin2D from (0, 0), (100, 0), (100, 100), (0, 100) to the
@@ -1691,6 +1692,136 @@ rowsReferenceSpans(const char* id,
     std::printf("extend edges rows, reference spans %s: %d of %d row ends within a pixel\n", id, good, total);
 }
 
+// The parity scenes of the reference host (transform3x3_extend_parity.h): each rendered with Extend Edges over the
+// reference's bbox from the same source, the ramp or the step (and the same filter, pixel aspect ratio, Clamp, Black
+// Outside, Mix), and compared with the reference's:
+// - the ends of the listed rows (found as the reference's were): within a pixel, counted apart where the row crosses the
+//   edge beyond the end at a shallow angle (below 45 degrees: the row's step along that edge is the longer, by more than
+//   the render's tie kTransform3x3ExtendAxisTie, so that a row at 45 degrees is steep whatever the rounding of the
+//   transform's sine and cosine) and where it crosses it steeply, at least minShallow and minSteep; and the sum of their
+//   errors in pixels (each at most 8), at most maxError;
+// - or the pixel values: within a source pixel (red, green; 0.02 on the step, where Lanczos6 rings by about 0.1, so that
+//   the reference host's Clamp shows) and 0.1 (alpha), at least minValues. With Mix, where the pixel is outside the
+//   source, the reference host mixes with its source's edge repeated, where OFX's source is transparent black: there the
+//   reference value less (1 - Mix) times that edge (alpha 1) is the expected one.
+// A scene without thresholds (maxError -1 and minValues 0: nothing to compare) is recorded, not checked. Prints the
+// counts (the PR's parity table).
+void
+rowsParity()
+{
+    const auto ramp = [](int x, int y, int ch) { return (ch == 0) ? x + 0.5 : (ch == 1) ? y + 0.5 : (ch == 2) ? 0. : 1.; };
+    const OfxRectD savedSrcRoD = gSrcRoD;
+    for (const ParityScene& p : kParityScenes) {
+        // the step: red 1 right of the source's centre and green above it, else 0
+        const auto source = [&p, &ramp](int x, int y, int ch) {
+            if (!p.step) {
+                return ramp(x, y, ch);
+            }
+
+            return (ch == 0) ? (x >= p.w / 2 ? 1. : 0.) : (ch == 1) ? (y >= p.h / 2 ? 1. : 0.) : (ch == 2) ? 0. : 1.;
+        };
+        const double tolerance = p.step ? 0.02 : 1.;
+        gSrcRoD = { 0., 0., p.w * p.par, (double)p.h };
+        RowsCfg c;
+        c.id = p.id;
+        c.H = p.pins ? rowsCornerPin(p.pins) : rowsScaleRotation(p.deg, p.sx, p.sy, p.w * p.par / 2., p.h / 2.);
+        c.filter = p.filter;
+        c.par = p.par;
+        c.clamp = p.clamp;
+        c.blackOutside = p.blackOutside;
+        c.masked = (p.mix != 1.);
+        c.mix = p.mix;
+        const OfxRectI win = { p.box[0], p.box[1], p.box[2], p.box[3] };
+        const std::vector<float> out = rowsRender<float>(c, win, source, OfxRectI{0, 0, p.w, p.h});
+        const bool checked = (p.maxError >= 0) || (p.minValues > 0);
+        if (checked) {
+            ++gChecks;
+        }
+        if (p.values) {
+            int good = 0;
+            for (int i = 0; i < p.nValues; ++i) {
+                const int x = (int)p.values[i][0], y = (int)p.values[i][1];
+                float expected[3] = { p.values[i][2], p.values[i][3], p.values[i][4] };
+                if ( (p.mix != 1.) && ( (x < 0) || (x >= p.w) || (y < 0) || (y >= p.h) ) ) {
+                    // the OFX model: the source is transparent black there, where the reference host repeats its edge.
+                    // This assumes that the output pixel (x, y) is the source pixel (x, y): PAR 1 and the source at the
+                    // origin, as in the one Mix scene; a Mix scene at another PAR or offset needs the source pixel under it.
+                    const int ex = (std::max)( 0, (std::min)(x, p.w - 1) ), ey = (std::max)( 0, (std::min)(y, p.h - 1) );
+                    expected[0] -= (float)( (1. - p.mix) * source(ex, ey, 0) );
+                    expected[1] -= (float)( (1. - p.mix) * source(ex, ey, 1) );
+                    expected[2] -= (float)(1. - p.mix);
+                }
+                good += ( (std::abs(rowsAt(out, win, x, y, 0) - expected[0]) <= tolerance) &&
+                          (std::abs(rowsAt(out, win, x, y, 1) - expected[1]) <= tolerance) &&
+                          (std::abs(rowsAt(out, win, x, y, 3) - expected[2]) <= 0.1) ) ? 1 : 0;
+            }
+            if ( checked && (good < p.minValues) ) {
+                ++gFailures;
+                std::printf("FAIL extend edges parity, %s: %d of %d values within a source pixel (at least %d)\n", p.id, good, p.nValues, p.minValues);
+            }
+            std::printf("extend edges parity, %s: %d of %d values within a source pixel%s\n", p.id, good, p.nValues,
+                        checked ? "" : " (recorded, not checked)");
+            continue;
+        }
+        const OFX::Matrix3x3 H = rowsPixelH(c);
+        const int w = win.x2 - win.x1;
+        const auto same = [&](int x, int y, int xr) {
+            for (int ch = 0; ch < 4; ++ch) {
+                if ( rowsAt(out, win, x, y, ch) != rowsAt(out, win, xr, y, ch) ) {
+                    return false;
+                }
+            }
+
+            return true;
+        };
+        // whether the row crosses the edge beyond the end e (the next pixel out is n) at a shallow angle; false if behind
+        // the camera. Near ties (the row at 45 degrees, the end beyond a corner on its diagonal) are decided within 1e-9,
+        // not by the last bits of H, which differ between libms and with FMA contraction: steep, and the y edge.
+        const auto shallowAt = [&](int e, int n, int y, bool* shallow) {
+            const OFX::Point3D t = H * OFX::Point3D(e + 0.5, y + 0.5, 1.), u = H * OFX::Point3D(n + 0.5, y + 0.5, 1.);
+            if ( !(t.z > 0.) || !(u.z > 0.) ) {
+                return false;
+            }
+            const double fx = t.x / t.z, fy = t.y / t.z, dx = std::abs(u.x / u.z - fx), dy = std::abs(u.y / u.z - fy);
+            const double bx = (std::max)(-fx, fx - p.w), by = (std::max)(-fy, fy - p.h);
+            const double tie = 1. + OFX::kTransform3x3ExtendAxisTie;
+            *shallow = (by >= bx - 1e-9) ? (dy * tie < dx) : (dx * tie < dy);
+
+            return true;
+        };
+        int good[2] = { 0, 0 }, total[2] = { 0, 0 }, error = 0;
+        for (int i = 0; i < p.nSpans; ++i) {
+            const int y = p.spans[i][0];
+            int a = 0, b = w - 1;
+            while ( (a + 1 < w) && same(win.x1 + a + 1, y, win.x1) ) {
+                ++a;
+            }
+            while ( (b - 1 >= 0) && same(win.x1 + b - 1, y, win.x2 - 1) ) {
+                --b;
+            }
+            for (int e = 0; e < 2; ++e) {
+                const int ref = p.spans[i][1 + e];
+                bool shallow = false;
+                if ( (ref == -10000) || !shallowAt(ref, e ? ref + 1 : ref - 1, y, &shallow) ) {
+                    continue;
+                }
+                const int d = std::abs( (win.x1 + (e ? b : a) ) - ref );
+                ++total[shallow ? 1 : 0];
+                good[shallow ? 1 : 0] += (d <= 1) ? 1 : 0;
+                error += (std::min)(d, 8);
+            }
+        }
+        if ( checked && ( (good[1] < p.minShallow) || (good[0] < p.minSteep) || (error > p.maxError) ) ) {
+            ++gFailures;
+            std::printf("FAIL extend edges parity, %s: shallow ends %d of %d within a pixel (at least %d), steep %d of %d (at least %d), "
+                        "error %d (at most %d)\n", p.id, good[1], total[1], p.minShallow, good[0], total[0], p.minSteep, error, p.maxError);
+        }
+        std::printf("extend edges parity, %s: shallow ends %d of %d within a pixel, steep %d of %d, error %d%s\n", p.id, good[1], total[1],
+                    good[0], total[0], error, checked ? "" : " (recorded, not checked)");
+    }
+    gSrcRoD = savedSrcRoD;
+}
+
 // Extend Edges without motion blur, row by row (openfx-supportext#347), on 100 x 100 sources:
 // - the reference host's samples (transform3x3_extend_reference.h): the Impulse Transform and CornerPin2D within a
 //   source pixel; Cubic and Lanczos6 at the scales 0.8, 0.4 and 2 (which check the margin) within one output pixel
@@ -1802,6 +1933,9 @@ testExtendEdgesRows()
             }
         }
     }
+
+    // the parity scenes
+    rowsParity();
 
     // the rule, bit for bit
     const OfxRectI tiles[] = { { 86, 50, 106, 70 }, { 0, 90, 30, 106 }, { -8, 20, 8, 60 }, { 96, 96, 106, 106 } };
