@@ -460,7 +460,7 @@ Transform3x3Plugin::setupAndProcess(Transform3x3ProcessorBase &processor,
                     source = { srcRoD.x1 * sx, srcRoD.y1 * sy, srcRoD.x2 * sx, srcRoD.y2 * sy };
                 }
             }
-            processor.setExtendEdges(source, sy);
+            processor.setExtendEdges(source, args.renderScale.x, sy);
         }
         invtransform.swap(transforms.invtransform);
         invtransformalpha.swap(transforms.invtransformalpha);
@@ -1065,16 +1065,18 @@ ofxsTransformRoIToNearestEdge(const OfxRectD& srcRoD,
 
 // Extend Edges: the source region (canonical) that the render of the ends of the spans of the output rows of roi reads
 // (Transform3x3ProcessorBase::setExtendEdges): the bounding box of the source RoD widened by the spans' margin
-// (transform3x3ExtendMarginY) clipped to those rows (transform3x3ExtendClipRows), expanded by an output pixel's source
-// footprint, the largest over the polygon. An end's square meets that polygon, so its centre's source point is within
-// the footprint of it (exactly for an affine transform; to first order for a perspective), and so is the clamped point
-// that the render reads (clamping to the source RoD moves points by no more than their distance). The render's inverse
-// transform has amount (the full directional-blur amount, else 1). False if none.
-// The margin is computed in canonical coordinates here and in render pixels by the render: they differ when the host
-// attached a transform to the source image (the render's then includes it) or when the source and output PARs differ;
-// the footprint expansion and the RoI's edge strip (ofxsTransformRoIToNearestEdge) cover the difference. The rows are
-// computed whatever the motion blur: when the transform moves over the shutter, the render doesn't extend the rows, and
-// this region is only larger than needed.
+// (transform3x3ExtendMargin) in both x and y, clipped to those rows (transform3x3ExtendClipRows), expanded by an output
+// pixel's source footprint, the largest over the polygon. An end's square meets that polygon, so its centre's source
+// point is within the footprint of it (exactly for an affine transform; to first order for a perspective), and so is the
+// clamped point that the render reads (clamping to the source RoD moves points by no more than their distance). The
+// render's inverse transform has amount (the full directional-blur amount, else 1). False if none.
+// The render widens one axis only (transform3x3ExtendAcrossX), chosen in render pixels with the transform that the host
+// may have attached to the source image: this choice can differ from one made here, in canonical coordinates (near 45
+// degrees, or with an attached rotation), and the widened rectangle contains the one widened in either axis (the clip
+// keeps its containment). The margin's size is computed here in canonical coordinates too; where it differs from the
+// render's, the footprint expansion and the RoI's edge strip (ofxsTransformRoIToNearestEdge) cover the difference. The
+// rows are computed whatever the motion blur: when the transform moves over the shutter, the render doesn't extend the
+// rows, and this region is only larger than needed.
 bool
 Transform3x3Plugin::getExtendEdgesSourceRoI(double time,
                                             int view,
@@ -1097,10 +1099,12 @@ Transform3x3Plugin::getExtendEdgesSourceRoI(double time,
     if ( !getInverseTransformCanonicalSnapped(time, view, amount, invert, &H) || !H.inverse(&F) ) {
         return false;
     }
-    // canonical y is full-resolution pixels in y
-    const double marginY = transform3x3ExtendMarginY( filter, transform3x3ExtendScaleDown(H, F, srcRoD) );
+    // canonical y is full-resolution pixels in y, and a full-resolution source pixel is the source PAR wide
+    const std::optional<Transform3x3ExtendJacobian> J = transform3x3ExtendJacobian(H, F, srcRoD);
+    const double m = transform3x3ExtendMargin( filter, J ? transform3x3ExtendScaleDown(*J) : 1. );
+    const OfxPointD margin = { m * _srcClip->getPixelAspectRatio(), m };
     Point3D poly[7];
-    const int n = transform3x3ExtendClipRows(F, srcRoD, marginY, roi.y1, roi.y2, poly);
+    const int n = transform3x3ExtendClipRows(F, srcRoD, margin, roi.y1, roi.y2, poly);
     if (n == 0) {
         return false;
     }
