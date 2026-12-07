@@ -52,7 +52,8 @@ namespace OFX {
 #define kParamFilterDownscale "downscaleFiltering"
 #define kParamFilterDownscaleLabel "Downscale Filtering"
 #define kParamFilterDownscaleHint "How the image is filtered where the transform scales it down, so that the details too small " \
-    "for the output blur instead of aliasing. Impulse and Box are not affected. Off in draft renders."
+    "for the output blur instead of aliasing. Box is not affected, nor is Impulse, except with Rows, where it takes " \
+    "the nearest pixel along the row, then the nearest one in its column. Off in draft renders."
 #define kParamFilterDownscaleOptionOff "Off", "Supersample with the bilinear filter.", "off"
 #define kParamFilterDownscaleOptionExact "Exact", "Widen the filter by the inverse of the scale (up to 1/16) in each direction " \
     "of the source image. Slow when the scale is small, and with motion blur, whose cost is multiplied by the number of " \
