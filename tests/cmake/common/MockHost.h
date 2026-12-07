@@ -1,6 +1,6 @@
 // A minimal fake OFX host for the test programs that run SupportExt code (sx_test_program() in
 // SxTest.cmake): property sets, params that record their writes, image effects with
-// clips, and interacts. It installs its suites in the Support library's globals
+// clips, interacts, and the transforms a host attaches to images. It installs its suites in the Support library's globals
 // (OFX::Private::gPropSuite and the others, ofxsSupportPrivate.h), as openfx's own
 // Support/tests/SupportLibraryTest.cpp does, so that the real Support wrappers (OFX::ImageEffect,
 // OFX::Double2DParam, OFX::Image, the interact entry points) run on it. Only what these tests use
@@ -26,6 +26,7 @@
 #include "ofxParam.h"
 #include "ofxProperty.h"
 #include "ofxsSupportPrivate.h"
+#include "nuke/fnOfxExtensions.h" // kFnOfxPropMatrix2D
 
 // the Support library's host description (ofxsImageEffect.cpp), which a load action fills: the
 // fake host is described by the defaults (no host name, no extension), as openfx's
@@ -679,6 +680,38 @@ install()
     OFX::Private::gInteractSuite = &is;
     OFX::gHostDescriptionHasInit = true;
 }
+
+/// A transform attached to an image, as a host that folds transforms attaches it (kFnOfxPropMatrix2D: pixel
+/// coordinates, from the source to the output, row-major), with the folded edge handling edges
+/// (kNatronOfxImageEffectPropTransformEdges, ofxNatron.h: 0 none, 1 Black Outside, 2 Extend Edges; -1: no property,
+/// as a host without the extension; ignored with an openfx without it). The image's props are read when the plug-in
+/// fetches it.
+inline void
+setImageTransform(Props& image,
+                  const double m[9],
+                  int edges = -1)
+{
+    image.d[kFnOfxPropMatrix2D] = std::vector<double>(m, m + 9);
+#ifdef OFXS_SUPPORT_HAS_TRANSFORM_EDGES
+    image.i.erase(kNatronOfxImageEffectPropTransformEdges);
+    if (edges >= 0) {
+        image.i[kNatronOfxImageEffectPropTransformEdges] = { edges };
+    }
+#else
+    (void)edges; // an openfx without the extension
+#endif
+}
+
+#ifdef OFXS_SUPPORT_HAS_TRANSFORM_EDGES
+/// Whether the fake host advertises kNatronOfxImageEffectHostPropSupportsTransformEdges (it reads the edge handling
+/// that getTransform reports, and attaches the folded value to the images): the Support library's host description,
+/// which a load action would fill. Off by default, as on a host without the extension.
+inline void
+setSupportsTransformEdges(bool on)
+{
+    OFX::getImageEffectHostDescription()->supportsTransformEdges = on;
+}
+#endif
 
 /// An opt-in host thread suite: after setThreads(n) (n > 0), the Support library's multiThread() runs
 /// its function on n std::threads, as a host would, and getNumCPUs() is n; setThreads(0) removes it (the
