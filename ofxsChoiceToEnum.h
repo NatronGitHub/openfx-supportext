@@ -18,7 +18,8 @@
  * ***** END LICENSE BLOCK ***** */
 
 /*
- * The value of a Choice parameter as an enum, with a range check (#327).
+ * The value of a Choice parameter as an enum, with a range check (#327), and the render's failure on a value that
+ * is not an option (#348).
  */
 
 #ifndef openfx_supportext_ofxsChoiceToEnum_h
@@ -27,14 +28,14 @@
 #include <optional>
 #include <type_traits>
 
+#include "ofxsImageEffect.h"
+
 namespace OFX {
 
 // The Choice value as the enum E, whose options are 0 to last, or no value if it is not one of them (a corrupt
 // project, a buggy host or a script), since casting an int outside an enum's range is undefined. A render that
 // gets no value fails with a persistent error message rather than render another option or leave its output
-// unwritten (Transform3x3Plugin::render, #306); the other actions use a default.
-//     const std::optional<FilterEnum> filter = ofxsChoiceToEnum(_filter->getValueAtTime(time), eFilterSinc4);
-//     if (!filter) { ...the render fails }
+// unwritten (Transform3x3Plugin::render, #306; ofxsChoiceToEnumForRender below); the other actions use a default.
 //     const FilterEnum roiFilter = ofxsChoiceToEnum(value, eFilterSinc4).value_or(eFilterCubic);
 template <class E>
 [[nodiscard]] constexpr std::optional<E>
@@ -47,6 +48,46 @@ ofxsChoiceToEnum(int value,
     }
 
     return static_cast<E>(value);
+}
+
+// The render fails (kOfxStatFailed) with the persistent error message if known is false, rather than render
+// another option or leave its output unwritten; otherwise it clears the persistent message, which a previous
+// render may have set.
+// The convention for that message: the render that fails sets it, and the next render that has known values
+// clears it (this call does both). A plug-in also clears it in changedParam, since Nuke doesn't call render
+// again after an error, so that a render would never clear it there (Transform3x3Plugin::changedParam).
+// It clears any persistent message: one that the plug-in set outside render (in getClipPreferences, say) doesn't
+// last through a render. Concurrent renders at different times (an animated Choice) can clear each other's
+// error: the last call wins.
+// For a check that isn't a single Choice value (a filter dispatch, two Choice values):
+//     ofxsRenderFailsUnless(*this, rendered, "Unknown filter");
+inline void
+ofxsRenderFailsUnless(ImageEffect& effect,
+                      bool known,
+                      const char* message)
+{
+    if (!known) {
+        effect.setPersistentMessage(Message::eMessageError, "", message);
+        throwSuiteStatusException(kOfxStatFailed);
+    }
+    effect.clearPersistentMessage();
+}
+
+// The Choice value as the enum E, whose options are 0 to last, for the render: ofxsChoiceToEnum, and the render
+// fails with the persistent error message if the value is not an option (ofxsRenderFailsUnless).
+//     const MergingFunctionEnum operation =
+//         ofxsChoiceToEnumForRender(*this, _operation->getValueAtTime(time), eMergeXOR, "Unknown operation");
+template <class E>
+[[nodiscard]] E
+ofxsChoiceToEnumForRender(ImageEffect& effect,
+                          int value,
+                          E last,
+                          const char* message)
+{
+    const std::optional<E> e = ofxsChoiceToEnum(value, last);
+    ofxsRenderFailsUnless(effect, e.has_value(), message);
+
+    return *e;
 }
 } // namespace OFX
 

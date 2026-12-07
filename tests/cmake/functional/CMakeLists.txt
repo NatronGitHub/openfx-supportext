@@ -154,7 +154,8 @@ add_subdirectory(otherdir)
 #      switches, for both filter sets (#303), and ofxsFilterSincAxis() gives the closed-form sinc
 #      weights and the clamped taps. Header-only, as prefilter_roi;
 #    - choice_to_enum: ofxsChoiceToEnum() converts a Choice value to an enum only if it is one of its options,
-#      and returns no value otherwise (#327). Header-only, and without the Support library;
+#      and returns no value otherwise (#327); ofxsChoiceToEnumForRender() and ofxsRenderFailsUnless() fail the
+#      render with a persistent message on an unknown value, and clear it on a known one (#348). Header-only;
 #    - coords_par: Coords::parOrOne() and formatToCanonical() give what the plug-ins' copies compute, bit for
 #      bit, and 1 for a PAR that is not > 0. Header-only, as prefilter_roi;
 #    - lut_exact: ofxsLut.h's unclamped sRGB functions, hueOf and the exact BT.709 Y'PbPr matrix give the
@@ -319,6 +320,7 @@ target_include_directories(functional_filter_dispatch PRIVATE "${SX_SUPPORTEXT_D
 target_link_libraries(functional_filter_dispatch PRIVATE openfx::Support)
 sx_test_program(functional_choice_to_enum choice_to_enum.cpp)
 target_include_directories(functional_choice_to_enum PRIVATE "${SX_SUPPORTEXT_DIR}")
+target_link_libraries(functional_choice_to_enum PRIVATE openfx::Support)
 sx_test_program(functional_coords_par coords_par.cpp)
 target_include_directories(functional_coords_par PRIVATE "${SX_SUPPORTEXT_DIR}")
 target_link_libraries(functional_coords_par PRIVATE openfx::Support) # (for its include directories)

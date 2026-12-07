@@ -33,7 +33,8 @@ existing projects in all four repositories.
 - **Plug-in scaffolding**: `ofxsGenerator`, `ofxsMultiPlane`, `ofxsMultiView.h`,
   `ofxsCoords.h`, `ofxsFormatResolution.h`, `ofxsNormalisedDefaults.h`,
   `ofxsAnalysisScope.h`, `ofxsFileOpen`, `ofxsInteractCursor.h`, `ofxsMacros.h`,
-  `ofxsChoiceToEnum.h` (a Choice value as an enum, range-checked).
+  `ofxsChoiceToEnum.h` (a Choice value as an enum, range-checked, and the render that fails on a value that
+  is not an option).
 - **OpenGL**: `glad/` is generated; `ofxsOGLFunctions*` (see
   [ofxsOGLFunctions-README.md](ofxsOGLFunctions-README.md)),
   `ofxsOGLTextRenderer`, `ofxsOGLUtilities`.

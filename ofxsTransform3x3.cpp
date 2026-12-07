@@ -57,6 +57,7 @@
 
 #include "ofxsTransform3x3.h"
 #include "ofxsTransform3x3Processor.h"
+#include "ofxsChoiceToEnum.h"
 #include "ofxsCoords.h"
 #include "ofxsShutter.h"
 #include "ofxsRGBAProcessing.h" // ofxsMaskRoDExcludesRenderWindow
@@ -1244,25 +1245,15 @@ Transform3x3Plugin::renderInternalForBitDepth(const RenderArguments &args)
         interpolateRow = &transform3x3InterpolateRow<PIX, nComponents, F>;
         twoPassRows = transform3x3TwoPassRowsOf<PIX, nComponents, F>();
     });
-    if (!known) {
-        // a Filter value outside FilterEnum (a corrupt project, a buggy host): fail, rather than leave the
-        // output unwritten (#306)
-        setPersistentMessage(Message::eMessageError, "", "Unknown filter");
-        throwSuiteStatusException(kOfxStatFailed);
-
-        return;
-    }
+    // a Filter value outside FilterEnum (a corrupt project, a buggy host): fail, rather than leave the output
+    // unwritten (#306)
+    ofxsRenderFailsUnless(*this, known, "Unknown filter");
     bool knownDownscale = true;
     if (!args.renderQualityDraft) {
         getDownscale(time, &knownDownscale);
     }
-    if (!knownDownscale) {
-        // the same for a Downscale Filtering value outside FilterDownscaleEnum (draft renders are Off)
-        setPersistentMessage(Message::eMessageError, "", "Unknown downscale filtering");
-        throwSuiteStatusException(kOfxStatFailed);
-
-        return;
-    }
+    // the same for a Downscale Filtering value outside FilterDownscaleEnum (draft renders are Off)
+    ofxsRenderFailsUnless(*this, knownDownscale, "Unknown downscale filtering");
     // the Shutter Offset is read only with a shutter and motion blur, without directional blur (the condition of
     // getRenderInverseTransforms()): an unknown value fails the render only then, so that a value that isn't
     // used doesn't stop a render that was well defined (#327)
@@ -1281,13 +1272,8 @@ Transform3x3Plugin::renderInternalForBitDepth(const RenderArguments &args)
             shutterOffsetOf(_shutteroffset, time, &knownShutterOffset);
         }
     }
-    if (!knownShutterOffset) {
-        // a Shutter Offset value outside ShutterOffsetEnum: fail, as for the filter (#327)
-        setPersistentMessage(Message::eMessageError, "", "Unknown shutter offset");
-        throwSuiteStatusException(kOfxStatFailed);
-
-        return;
-    }
+    // a Shutter Offset value outside ShutterOffsetEnum: fail, as for the filter (#327)
+    ofxsRenderFailsUnless(*this, knownShutterOffset, "Unknown shutter offset");
     Processor fred(*this, filter, interpolateRow, twoPassRows, _masked, clamp);
     setupAndProcess(fred, args);
 } // renderInternalForBitDepth

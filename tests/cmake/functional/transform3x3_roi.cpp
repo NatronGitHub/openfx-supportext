@@ -778,7 +778,7 @@ testRenderUnknownFilter()
         }
     }
     // an unknown Shutter Offset that isn't used (Motion Blur 0, or directional blur) doesn't fail the render, which
-    // writes the whole window (#327)
+    // writes the whole window (#327), and clears the persistent message of a previous render (#348)
     for (int value : { -1, (int)eShutterOffsetCustom + 1, 1000 }) {
         for (int directional = 0; directional < 2; ++directional) {
             Instance in(false, true, value);
@@ -793,7 +793,8 @@ testRenderUnknownFilter()
             RenderImage dst( win, [](int, int) { return -1.f; } );
             gImages[in.mock.clips[kOfxImageEffectOutputClipName].get()] = &dst.props;
             gImages[in.mock.clips[kOfxImageEffectSimpleSourceClipName].get()] = &src.props;
-            gPersistentMessage.clear();
+            // a message of a previous render, which this successful render clears (#348)
+            gPersistentMessage = "previous";
             OFX::RenderArguments args = OFX::RenderArguments();
             args.time = 0.;
             args.renderScale.x = args.renderScale.y = 1.;
