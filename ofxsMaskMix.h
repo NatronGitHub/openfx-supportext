@@ -233,6 +233,21 @@ enum class MaskClampEnum
     eMaskClampWeight, // as the reference host: the weight of the effect is clamped to [0, 1] (ofxsMaskClampedWeight)
 };
 
+/// The mask clamp of a plug-in instance whose major version is major, for a plug-in whose first major version with the
+/// clamp is firstClampedMajor: eMaskClampWeight from that major version on, eMaskClampNone before it. A host loads a
+/// project's effect with the plug-in of the same major version and the greatest minor version (the OFX rule "when
+/// loading a setup"), so only a new major version can keep the output of the released one:
+/// - a plug-in whose major version was released (in Natron 2.5.0) takes the clamp in a new major version kNewMajor,
+///   and keeps the released one: in createInstance, ofxsMaskClampFromMajor(getMajorVersion(), kNewMajor);
+/// - a plug-in whose major version was not released passes eMaskClampWeight, whatever its version, and bumps its minor
+///   version.
+constexpr MaskClampEnum
+ofxsMaskClampFromMajor(unsigned int major,
+                       unsigned int firstClampedMajor)
+{
+    return (major >= firstClampedMajor) ? MaskClampEnum::eMaskClampWeight : MaskClampEnum::eMaskClampNone;
+}
+
 /// The weight of the effect with eMaskClampWeight, at a pixel where a mask is applied and whose mask value is m (0 where
 /// there is no mask pixel), as the reference host computes it: Invert Mask (1 - m) and Fringe (4 m (1 - m), and with
 /// Invert Mask 1 - 4 m (1 - m) below 1 and 0 from 1 on) apply to the raw mask value, then Mix multiplies it, then it is

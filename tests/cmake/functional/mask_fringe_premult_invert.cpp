@@ -23,7 +23,9 @@
 //   ofxsPremultMaskMixPix pass it on (and both default to eMaskClampNone); a NaN mask is 0 and +-inf is +-FLT_MAX, also
 //   with Invert Mask; 8-bit and 16-bit masks are normalised first; for a Mix in [0, 1], it gives the weights of eMaskClampNone clamped to [0, 1],
 //   bit for bit (so unchanged for a mask in [0, 1]), except with Fringe and Invert Mask below 0; and without it (the
-//   default) ofxsMaskMixPix gives the former raw weights, bit for bit, also outside [0, 1].
+//   default) ofxsMaskMixPix gives the former raw weights, bit for bit, also outside [0, 1];
+// - ofxsMaskClampFromMajor gives eMaskClampWeight from the first major version with the clamp on, and eMaskClampNone
+//   before it, also at compile time.
 // Why: the plug-ins pass these values at every pixel, and their defaults (Fringe, Invert and the mask clamp off, all
 // channels) must keep the output of the existing projects.
 //
@@ -418,6 +420,35 @@ checkMaskClamp()
     check(OFX::ofxsMaskClampedWeight(-FLT_MAX, true, true, 0.f) == 0.f, "ofxsMaskClampedWeight: NaN gives 0", 0.);
 }
 
+// ofxsMaskClampFromMajor at the boundaries of a first major version 3, also as a constant expression
+static_assert(OFX::ofxsMaskClampFromMajor(3, 3) == OFX::MaskClampEnum::eMaskClampWeight, "the first major version clamps");
+static_assert(OFX::ofxsMaskClampFromMajor(2, 3) == OFX::MaskClampEnum::eMaskClampNone, "the major version before doesn't");
+
+void
+checkMaskClampFromMajor()
+{
+    struct
+    {
+        unsigned int major;
+        unsigned int firstClampedMajor;
+        bool clamps;
+    } const cases[] = {
+        { 3, 3, true }, // the first major version with the clamp
+        { 4, 3, true }, // a later one
+        { 2, 3, false }, // the one before
+        { 0, 3, false },
+        { 1, 1, true },
+        { 0, 1, false },
+        { 0, 0, true }, // every version clamps
+    };
+    for (const auto& c : cases) {
+        const bool clamps = (OFX::ofxsMaskClampFromMajor(c.major, c.firstClampedMajor) == OFX::MaskClampEnum::eMaskClampWeight);
+        char what[96];
+        std::snprintf(what, sizeof(what), "ofxsMaskClampFromMajor(%u, %u) clamps %d", c.major, c.firstClampedMajor, (int)c.clamps);
+        check(clamps == c.clamps, what, (double)clamps);
+    }
+}
+
 } // namespace
 
 int
@@ -428,6 +459,7 @@ main()
     checkInfiniteAlpha();
     checkChannels();
     checkMaskClamp();
+    checkMaskClampFromMajor();
     std::printf("mask fringe, premult invert, channels, mask clamp: %d checks, %d failed\n", gChecks, gFailures);
 
     return gFailures ? 1 : 0;

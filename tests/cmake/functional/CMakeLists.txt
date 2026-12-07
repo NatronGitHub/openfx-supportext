@@ -185,7 +185,8 @@ add_subdirectory(otherdir)
 #      defaults the former results; the runtime channel selector helpers of ofxsRGBAProcessing.h
 #      (openfx-misc#271); the default (un)premult of an infinite alpha, which gives a finite colour; the mask
 #      clamp (eMaskClampWeight) gives the weights measured on the reference host, and its default the former
-#      ones (#358). Header-only, as prefilter_roi;
+#      ones (#358), and ofxsMaskClampFromMajor picks it from a first major version on. Header-only, as
+#      prefilter_roi;
 #    - transform3x3_paths: Transform3x3Plugin's render gives the per-pixel interpolation of its kernel,
 #      mixed and masked by ofxsMaskMix, bit for bit, on every depth, masked, with Mix and motion blur (the
 #      row driver, #303), and for the transforms that take the pixel copy (#313) or the two passes (#314);
