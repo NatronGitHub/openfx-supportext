@@ -402,15 +402,16 @@ hard-edged discs) and a zone plate. Exact is compared with the same reference.
 | aligned: rotation, uniform 1/4 | 3.0–3.8 | 2.3–12.9 |
 
 The test asserts at most 1.15 on the unaligned footprints; the worst measured
-is 1.11. On aligned footprints Feline is 2 to 113 times further from EWA than
-Exact, which is exact for them: Feline's Gaussian is discrete, on the source
-grid, before the interpolation, so the copies of the image's spectrum at the
-multiples of the sampling frequency are attenuated only by the interpolation
-kernel; Exact and EWA filter continuously. Without the probe line along the
-major axis (a separable Gaussian of each axis's own width) the gap was 2 to 24
-times, with a jump of up to 0.07 where the footprint stops being aligned; the
-probe line everywhere keeps Feline continuous. For aligned transforms, Exact is
-the better choice.
+is 1.11. It checks only the unaligned rows; the aligned ones were measured
+with the same renders and are not re-measured. On aligned footprints Feline is
+2 to 113 times further from EWA than Exact, which is exact for them: Feline's
+Gaussian is discrete, on the source grid, before the interpolation, so the
+copies of the image's spectrum at the multiples of the sampling frequency are
+attenuated only by the interpolation kernel; Exact and EWA filter
+continuously. Without the probe line along the major axis (a separable
+Gaussian of each axis's own width) the gap was 2 to 24 times, with a jump of
+up to 0.07 where the footprint stops being aligned; the probe line everywhere
+keeps Feline continuous. For aligned transforms, Exact is the better choice.
 
 **Speed** (64 × 64 windows of a 4096² source): the Feline render the processor
 takes (two passes, lazy or per pixel, by the cost rule), the per-pixel and the

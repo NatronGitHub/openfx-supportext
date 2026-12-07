@@ -5,7 +5,7 @@
 #   include(SupportExt/cmake/SupportExt.cmake)
 #   supportext_add_sources(MyPlugin COMPONENTS THREADS TRANSFORM3X3 TRANSFORM_INTERACT)
 #
-# Used as the top-level project, it builds a compile check of every source
+# Used as the top-level project, it builds a compile check of every source and every header
 # (requires -DOPENFX_DIR=<openfx checkout>; C++17, and warnings as errors with GCC and clang,
 # by default), which the CI's "Compile" steps run; the consumer tests are in tests/cmake.
 cmake_minimum_required(VERSION 3.16)
@@ -32,13 +32,15 @@ if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
   endif()
   set(CMAKE_CXX_STANDARD_REQUIRED ON)
   # the defaults of the CI's compile check: standard C++, and with GCC and clang, these warnings
-  # as errors (CMake 3.24 or later). -D overrides the extensions and the warnings-as-errors, but
-  # the warning flags are always added. The MSVC CI job gives its own flags.
+  # as errors (CMake 3.24 or later), unused parameters included, which the consumers' -Wextra
+  # builds report (the test builds, tests/cmake, leave them out). -D overrides the extensions
+  # and the warnings-as-errors, but the warning flags are always added. The MSVC CI job gives
+  # its own flags.
   if(NOT DEFINED CMAKE_CXX_EXTENSIONS)
     set(CMAKE_CXX_EXTENSIONS OFF)
   endif()
   if(NOT MSVC)
-    add_compile_options(-Wall -Wextra -Wno-unused-parameter)
+    add_compile_options(-Wall -Wextra)
     if(NOT DEFINED CMAKE_COMPILE_WARNING_AS_ERROR)
       set(CMAKE_COMPILE_WARNING_AS_ERROR ON)
     endif()
@@ -50,6 +52,20 @@ if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
     OFX_EXTENSIONS_VEGAS OFX_EXTENSIONS_NUKE OFX_EXTENSIONS_NATRON OFX_EXTENSIONS_TUTTLE
     OFX_SUPPORTS_OPENGLRENDER $<$<BOOL:${APPLE}>:GL_SILENCE_DEPRECATION>)
   supportext_add_sources(SupportExtCheck ALL)
+  # every public header on its own, in one generated source each, so that each is self-contained and
+  # compiled in the standard of this check, also the header-only ones that no SupportExt source
+  # includes (ofxsMerging.h, ofxsCopier.h...); ofxsOGLDebug.h after the OpenGL header it requires.
+  # file(GENERATE) (CMake 3.16) writes a source only when its content changes.
+  file(GLOB _sx_headers RELATIVE "${CMAKE_CURRENT_LIST_DIR}" CONFIGURE_DEPENDS "${CMAKE_CURRENT_LIST_DIR}/*.h")
+  foreach(_h IN LISTS _sx_headers)
+    get_filename_component(_n "${_h}" NAME_WE)
+    set(_content "#include \"${_h}\"\n")
+    if(_h STREQUAL "ofxsOGLDebug.h")
+      set(_content "#include \"ofxsOGLFunctions.h\"\n${_content}")
+    endif()
+    file(GENERATE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/headers/${_n}.cpp" CONTENT "${_content}")
+    target_sources(SupportExtCheck PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/headers/${_n}.cpp")
+  endforeach()
   # ofxsOGLFunctions_mesa.cpp (the OSMESA option) needs an OSMesa::OSMesa target:
   # compile it without HAVE_OSMESA, which at least checks it is a valid file
   target_sources(SupportExtCheck PRIVATE "${CMAKE_CURRENT_LIST_DIR}/ofxsOGLFunctions_mesa.cpp")

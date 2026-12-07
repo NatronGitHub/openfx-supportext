@@ -3760,10 +3760,18 @@ private:
             _h = (int)std::floor(fy2) + 1 + _my - _y1;
             newRegion();
         }
-        // the rows, with the filter and Clamp known at compile time (the interpolations unrolled)
+        // the rows, with the filter and Clamp known at compile time (the interpolations unrolled), for the kernel
+        // filters only: Impulse and Box never get here (see the constructor), and are not instantiated, since
+        // with their radius 0 the interpolation would read taps and weights that nothing writes, which GCC
+        // reports (maybe-uninitialized)
+        bool rendered = false;
         if ( !ofxsFilterDispatch<eFilterSetSinc>(_filter, _clamp, [&](auto f, auto c) {
-            renderRows<decltype(f)::value, decltype(c)::value>(x1, x2, y1, y2, region, out);
-        }) ) {
+            constexpr FilterEnum kFilter = decltype(f)::value;
+            if constexpr ( (kFilter != eFilterImpulse) && (kFilter != eFilterBox) ) {
+                renderRows<kFilter, decltype(c)::value>(x1, x2, y1, y2, region, out);
+                rendered = true;
+            }
+        }) || !rendered ) {
             renderRows<eFilterCubic, false>(x1, x2, y1, y2, false, out); // (a kernel filter, see the constructor)
         }
     }

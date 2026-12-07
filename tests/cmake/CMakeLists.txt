@@ -3,8 +3,9 @@
 #   cmake -S tests/cmake -B build -DOPENFX_DIR=<openfx checkout>
 #   ctest --test-dir build -R functional_ --output-on-failure
 #   ctest --test-dir build -R regression_ --output-on-failure
-# Each functional test target is a MODULE linked with undefined symbols forbidden, so that a
-# missing SupportExt component or library (OpenGL, dl, threads, TEXT...) fails its build.
+# The functional test targets are MODULEs linked with undefined symbols forbidden, so that a
+# missing SupportExt component or library (OpenGL, dl, threads, TEXT...) fails their build
+# (sx_test_module), and test programs that run SupportExt code on a fake host (sx_test_program).
 #
 #   common/      shared code: sx_test_module(), sx_test_program() and sx_expect_components()
 #                (SxTest.cmake), the fake host of the test programs (MockHost.h), and the
