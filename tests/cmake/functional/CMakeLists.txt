@@ -165,6 +165,8 @@ add_subdirectory(otherdir)
 #    - multiview_views: hostHasViews() and clampView() (ofxsMultiView.h) on a fake host with the multiview plane
 #      suite, the Vegas stereoscopic suite or neither; the view params' describe and fetch on a host with views
 #      or not, and view params or not (#348);
+#    - premult_changed: ofxsPremultDescribeParamChanged() describes the hidden param that records a user change of
+#      (Un)premult, which ofxsPremultUpdateFromSourceClip() follows (#348);
 #    - filter_ties: ofxsNearestPixel() takes a source position within 1e-9 pixel of an edge as on the edge, and
 #      Impulse and Box give the exact source pixel of a 90-degree rotation at PAR 16/15 (openfx-misc#492).
 #      Header-only, as prefilter_roi;
@@ -333,6 +335,8 @@ sx_test_program(functional_format_resolution format_resolution.cpp)
 supportext_add_sources(functional_format_resolution) # header-only: the include directories and openfx::Support
 sx_test_program(functional_multiview_views multiview_views.cpp)
 supportext_add_sources(functional_multiview_views) # header-only: the include directories and openfx::Support
+sx_test_program(functional_premult_changed premult_changed.cpp)
+supportext_add_sources(functional_premult_changed) # header-only: the include directories and openfx::Support
 sx_test_program(functional_filter_ties filter_ties.cpp)
 target_include_directories(functional_filter_ties PRIVATE "${SX_SUPPORTEXT_DIR}")
 target_link_libraries(functional_filter_ties PRIVATE openfx::Support)
