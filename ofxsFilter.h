@@ -4086,7 +4086,8 @@ ofxsFilterExpandRoI(const OfxRectD &roi,
         srcRoI->y1 = (std::min)(srcRoI->y1, roi.y1);
         srcRoI->y2 = (std::max)(srcRoI->y2, roi.y2);
     }
-    assert(srcRoI->x1 < srcRoI->x2 && srcRoI->y1 < srcRoI->y2);
+    // (empty for an output region that is all behind the camera of a perspective, e.g. with Impulse)
+    assert(srcRoI->x1 <= srcRoI->x2 && srcRoI->y1 <= srcRoI->y2);
 } // ofxsFilterExpandRoI
 } // OFX
 

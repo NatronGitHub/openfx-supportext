@@ -46,7 +46,7 @@
 // opt-in (extendEdges of Transform3x3DescribeInContextEnd): with Black Outside off, the RoD also contains the source's
 #define kParamTransform3x3ExtendEdges "extendEdges"
 #define kParamTransform3x3ExtendEdgesLabel "Extend Edges"
-#define kParamTransform3x3ExtendEdgesHint "When Black outside is unchecked, the output also covers the region of the source image, filled by extending the transformed image's edge pixels outward, so that a moved, rotated or shrunk image leaves no transparent area there (with a perspective, the area behind the camera stays black). Ignored when Black outside is checked."
+#define kParamTransform3x3ExtendEdgesHint "When Black outside is unchecked, the output also covers the region of the source image, filled by repeating the transformed image's edge pixels along each row (with motion blur over a moving transform, the source's edge pixels), so that a moved, rotated or shrunk image leaves no transparent area there. Ignored when Black outside is checked."
 
 // extra parameters for DirBlur:
 
@@ -245,6 +245,14 @@ private:
     // FilterEnum (the render then fails)
     FilterEnum getRegionFilter(double time) const;
 
+    // Extend Edges applies at time: the plug-in opted in and it is checked, Black Outside is off, and the transform is
+    // not the identity
+    bool extendsEdges(double time, bool blackOutside, bool identity) const;
+
+    // see its definition
+    bool getExtendEdgesSourceRoI(double time, int view, const OfxPointD& renderScale, const OfxRectD& roi, FilterEnum filter,
+                                 double amount, OfxRectD* rect) const;
+
     void transformRegion(const OfxRectD &rectFrom,
                          double time,
                          int view,
@@ -299,9 +307,12 @@ OFX::PageParamDescriptor * Transform3x3DescribeInContextBegin(OFX::ImageEffectDe
 // ones Off. maskFringe (masked only) opts in to the Fringe checkbox of the mask (ofxsMaskDescribeParams), which
 // Transform3x3Plugin then applies. extendEdges opts in to the Extend Edges checkbox (kParamTransform3x3ExtendEdges, off
 // by default): when it is checked, Black Outside is off and the transform is not the identity, the RoD is the union of
-// the transformed source RoD and the source RoD, which the render fills from the source extended by repeating its edge
-// pixels, and getTransform gives no transform (a host that concatenates it would lose that RoD). The next opt-in
-// should make these options a struct, rather than a tenth argument.
+// the transformed source RoD and the source RoD, and getTransform gives no transform (a host that concatenates it would
+// lose that RoD). When the render has one transform (no motion blur, or a transform that doesn't move over the shutter),
+// outside the transformed image each output row repeats an end of its span of the image, as the reference host does
+// (Transform3x3ProcessorBase::setExtendEdges); with motion blur over a moving transform, the source stays clamped in
+// source space. The image itself renders as without Extend Edges. The next opt-in should make these
+// options a struct, rather than a tenth argument.
 enum Transform3x3FilteringEnum
 {
     eTransform3x3FilteringCubic = 0, // Impulse to Notch, supersampling when scaling down
