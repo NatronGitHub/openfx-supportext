@@ -163,7 +163,8 @@ add_subdirectory(otherdir)
 #    - format_resolution: getFormatResolution() gives each format's label's size and PAR, and only for a Format
 #      value that is an option, and setFormatSizeAndPar() writes the PAR and the size of an option only (#348);
 #    - multiview_views: hostHasViews() and clampView() (ofxsMultiView.h) on a fake host with the multiview plane
-#      suite, the Vegas stereoscopic suite or neither;
+#      suite, the Vegas stereoscopic suite or neither; the view params' describe and fetch on a host with views
+#      or not, and view params or not (#348);
 #    - filter_ties: ofxsNearestPixel() takes a source position within 1e-9 pixel of an edge as on the edge, and
 #      Impulse and Box give the exact source pixel of a 90-degree rotation at PAR 16/15 (openfx-misc#492).
 #      Header-only, as prefilter_roi;
