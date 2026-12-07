@@ -1031,30 +1031,36 @@ Transform3x3Plugin::getPrefilterRoIExpansion(double time,
 // With Black Outside off, the filters clamp their taps to the bounds of the source image, which repeats
 // its edge pixels: a source RoI that misses the source RoD gets no pixels from the host ("clip those
 // regions of interest against the region of definition of each of those inputs", ofxRendering.rst),
-// and the tile rendered black. On each axis where srcRoI misses srcRoD (or only touches it, which also
-// gives an empty image once clipped), move it to the nearest strip of srcRoD, pixelSize thick
-// (in canonical coordinates, see the caller): the taps that fell beyond the edge, clamped to the full
-// image, read that edge strip, so the tile gets the pixels of the full frame. On an axis where it
-// overlaps srcRoD, srcRoI is unchanged. srcRoD is not empty.
+// and the tile rendered black. On each side of srcRoD, where srcRoI's near end is before that edge plus the
+// edge strip (pixelSize thick, in canonical coordinates, see the caller), srcRoI gets that strip added: its
+// far end reaches at least the end of the strip, and its near end at least the edge. An srcRoI that misses
+// srcRoD on that side, or only touches it (which also gives an empty image once clipped), starts at the edge:
+// it is the strip. The taps that fell beyond the edge, clamped to the full image, read that edge strip, so
+// the tile gets the pixels of the full frame. A larger srcRoI starts no later, so it gets the strip too:
+// it never gives fewer pixels once clipped to srcRoD. Elsewhere srcRoI is unchanged. srcRoD is not empty.
 static void
 ofxsTransformRoIToNearestEdge(const OfxRectD& srcRoD,
                               const OfxPointD& pixelSize,
                               OfxRectD* srcRoI)
 {
-    if (srcRoI->x2 <= srcRoD.x1) {
-        srcRoI->x1 = srcRoD.x1;
-        srcRoI->x2 = (std::min)(srcRoD.x1 + pixelSize.x, srcRoD.x2);
-    } else if (srcRoI->x1 >= srcRoD.x2) {
-        srcRoI->x1 = (std::max)(srcRoD.x2 - pixelSize.x, srcRoD.x1);
-        srcRoI->x2 = srcRoD.x2;
-    }
-    if (srcRoI->y2 <= srcRoD.y1) {
-        srcRoI->y1 = srcRoD.y1;
-        srcRoI->y2 = (std::min)(srcRoD.y1 + pixelSize.y, srcRoD.y2);
-    } else if (srcRoI->y1 >= srcRoD.y2) {
-        srcRoI->y1 = (std::max)(srcRoD.y2 - pixelSize.y, srcRoD.y1);
-        srcRoI->y2 = srcRoD.y2;
-    }
+    // the low side of an axis, [lo, hi] the RoI and [e1, e2] the RoD along it; the high side as the low side of -x
+    const auto low = [](double e1, double e2, double size, double* lo, double* hi) {
+        const double strip = (std::min)(e1 + size, e2);
+        if (*lo < strip) {
+            *lo = (*hi <= e1) ? e1 : (std::min)(*lo, e1);
+            *hi = (std::max)(*hi, strip);
+        }
+    };
+    const auto high = [&low](double e1, double e2, double size, double* lo, double* hi) {
+        double l = -*hi, h = -*lo;
+        low(-e2, -e1, size, &l, &h);
+        *lo = -h;
+        *hi = -l;
+    };
+    low(srcRoD.x1, srcRoD.x2, pixelSize.x, &srcRoI->x1, &srcRoI->x2);
+    high(srcRoD.x1, srcRoD.x2, pixelSize.x, &srcRoI->x1, &srcRoI->x2);
+    low(srcRoD.y1, srcRoD.y2, pixelSize.y, &srcRoI->y1, &srcRoI->y2);
+    high(srcRoD.y1, srcRoD.y2, pixelSize.y, &srcRoI->y1, &srcRoI->y2);
 }
 
 // Extend Edges: the source region (canonical) that the render of the ends of the spans of the output rows of roi reads
@@ -1204,7 +1210,10 @@ Transform3x3Plugin::getRegionsOfInterest(const RegionsOfInterestArguments &args,
     }
 
     const bool someChannelsOnly = _masked && processesSomeChannelsOnly(time);
-    ofxsFilterExpandRoI(roi, _srcClip->getPixelAspectRatio(), args.renderScale, filter, doMasking || someChannelsOnly, mix, &srcRoI);
+    // the filter's support, in source pixels: in y, in field lines (2 canonical rows, ofxsMatPixelToCanonical), since the
+    // field is not known here (a render scale of half the RoI's)
+    const OfxPointD supportScale = { args.renderScale.x, args.renderScale.y * 0.5 };
+    ofxsFilterExpandRoI(roi, _srcClip->getPixelAspectRatio(), supportScale, filter, doMasking || someChannelsOnly, mix, &srcRoI);
 
     if ( Coords::rectIsInfinite(srcRoI) ) {
         // RoI cannot be infinite.

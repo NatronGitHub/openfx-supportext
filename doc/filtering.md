@@ -504,9 +504,12 @@ against a brute-force EWA.
 The RoI rules
 -------------
 
-`Transform3x3Plugin::getPrefilterRoIExpansion` widens the source RoI beyond
-the filter's own support R (`ofxsFilterExpandRoI`), in canonical
-coordinates, by the larger of the unfielded and the fielded render's margin:
+`Transform3x3Plugin::getRegionsOfInterest` expands the source RoI by the
+filter's own support R (`ofxsFilterExpandRoI`), in source pixels, and in y in
+field lines (2 canonical rows), since the RoI action doesn't know the field.
+`Transform3x3Plugin::getPrefilterRoIExpansion` widens it beyond that, in
+canonical coordinates, by the larger of the unfielded and the fielded render's
+margin:
 
 - **Exact**: R (w − 1) source pixels per axis, where w is the bound of the
   prefilter widths over the output region (`ofxsFilterPrefilterWidthsBound`).
@@ -531,6 +534,12 @@ coordinates, by the larger of the unfielded and the fielded render's margin:
 - **canTransform**: a host that concatenates the transform with upstream ones
   (Natron) renders a footprint up to half a source pixel larger than this
   effect's, so half a pixel is added on each side.
+
+With Black Outside off, a source RoI whose near end is before an edge of the
+source RoD plus the edge strip gets that strip added
+(`ofxsTransformRoIToNearestEdge`): 2 pixels in x, a field line (2 rows) in y.
+The taps beyond the edge are clamped to it. A larger RoI starts no later, so
+it gets the strip too: it never gives fewer pixels once clipped to the RoD.
 
 The tests `functional_prefilter_roi` (the width bound, Feline's reach),
 `functional_prefilter_rows` (Rows' reach) and

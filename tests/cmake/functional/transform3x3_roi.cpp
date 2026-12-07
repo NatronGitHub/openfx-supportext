@@ -3080,6 +3080,126 @@ testDescribe()
                 "sinc filters, with Feline and without a default\n");
 }
 
+// The source RoI of fielded renders, with or without Extend Edges (openfx-supportext#363):
+// - the filter's support is in field lines: tiles of a fielded Lanczos6 render, Black Outside off and on, rendered from
+//   the source image of the RoI action's source RoI equal those rendered from the whole source (rowsTile);
+// - a larger support never gives fewer source pixels: for the filters in the order of their support (Impulse,
+//   Bilinear, Keys, Lanczos4, Lanczos6), the source RoI clipped to the source RoD and enclosed in pixels (unfielded and
+//   fielded) contains the previous filter's, for tiles all over the output, including those beyond the source's edges
+//   whose RoI is the edge strip (ofxsTransformRoIToNearestEdge), and, magnified 20 times, tiles whose RoI is thinner
+//   than the strip.
+void
+testFieldedSupportRoI()
+{
+    static OfxImageEffectSuiteV1 es = *OFX::Private::gEffectSuite;
+    es.clipGetRegionOfDefinition = clipGetRegionOfDefinition;
+    es.clipGetImage = clipGetImage;
+    es.abort = neverAbort;
+    OfxImageEffectSuiteV1* const savedEffectSuite = OFX::Private::gEffectSuite;
+    OFX::Private::gEffectSuite = &es;
+    const OfxRectD savedSrcRoD = gSrcRoD;
+    gSrcRoD = { 0., 0., 100., 100. };
+    // fielded Lanczos6 tiles, without Extend Edges
+    for (const OFX::Matrix3x3& H : { OFX::Matrix3x3(1, 0, 0.3, 0, 1, 0.25, 0, 0, 1), rowsRotation(30., 1.), rowsRotation(10., 1.6) }) {
+        for (int bo = 0; bo < 2; ++bo) {
+            for (const double rs : { 1., 0.5 }) {
+                char id[128];
+                std::snprintf(id, sizeof(id), "fielded Lanczos6, Black Outside %d, render scale %g, H(0,0) %.3f", bo, rs, H(0,0));
+                RowsCfg c;
+                c.id = id;
+                c.H = H;
+                c.filter = OFX::eFilterLanczos6;
+                c.extend = -1;
+                c.blackOutside = (bo != 0);
+                c.rs = { rs, rs };
+                c.fielded = true;
+                // all over the output (with Black Outside, those whose source RoI meets the source: the others are black)
+                const OfxRectI sp = rowsSrcPix(c);
+                for (int y = sp.y1 - 4; y < sp.y2 + 4; y += 3) {
+                    for (int x = sp.x1 - 4; x < sp.x2 + 4; x += 7) {
+                        const double fx = c.par / c.rs.x, fy = 1. / (c.rs.y * rowsFs(c) );
+                        const OfxRectD r = rowsRoI( c, OfxRectD{ x * fx, y * fy, (x + 4) * fx, (y + 1) * fy } );
+                        if ( c.blackOutside && !( (r.x1 < gSrcRoD.x2) && (r.x2 > gSrcRoD.x1) && (r.y1 < gSrcRoD.y2) && (r.y2 > gSrcRoD.y1) ) ) {
+                            continue;
+                        }
+                        rowsTile<float>(c, { x, y, x + 4, y + 1 });
+                    }
+                }
+            }
+        }
+    }
+    // a larger support never gives fewer source pixels
+    {
+        const OFX::FilterEnum filters[] = { OFX::eFilterImpulse, OFX::eFilterBilinear, OFX::eFilterKeys, OFX::eFilterLanczos4,
+                                            OFX::eFilterLanczos6 };
+        int shrinks = 0, n = 0;
+        // (the inverse transform, and the tile's size: magnified 20 times, about the source's corner (0, 100), tiles of 7 x 7
+        // output pixels have RoIs thinner than the edge strip, inside the source near its edges, or reaching past them)
+        const struct
+        {
+            OFX::Matrix3x3 H;
+            int tw, th;
+        } scenes[] = {
+            { rowsRotation(30., 1.), 17, 13 }, { rowsRotation(75., 1.), 17, 13 }, { rowsRotation(30., 2.), 17, 13 },
+            { rowsRotation(30., 0.5), 17, 13 }, { OFX::Matrix3x3(1, 0, 130., 0, 1, -0.4, 0, 0, 1), 17, 13 },
+            { OFX::Matrix3x3(0.05, 0, -2., 0, 0.05, 97., 0, 0, 1), 7, 7 },
+        };
+        for (const auto& sc : scenes) {
+            const OFX::Matrix3x3& H = sc.H;
+            for (const double rs : { 1., 0.5, 0.3 }) {
+                for (const double par : { 1., 2. }) {
+                    for (int ty = -60; ty < 170; ty += sc.th) {
+                        for (int tx = -60; tx < 170; tx += sc.tw) {
+                            OfxRectI previous[2] = { { 0, 0, 0, 0 }, { 0, 0, 0, 0 } };
+                            for (size_t i = 0; i < sizeof(filters) / sizeof(filters[0]); ++i) {
+                                RowsCfg c;
+                                c.H = H;
+                                c.filter = filters[i];
+                                c.extend = -1;
+                                c.rs = { rs, rs };
+                                c.par = par;
+                                gSrcRoD = { 0., 0., 100. * par, 100. };
+                                const OfxRectD roi = { tx * par / rs, ty / rs, (tx + sc.tw) * par / rs, (ty + sc.th) / rs };
+                                const OfxRectD a = rowsRoI(c, roi);
+                                const OfxRectD r = { (std::max)(a.x1, gSrcRoD.x1), (std::max)(a.y1, gSrcRoD.y1), (std::min)(a.x2, gSrcRoD.x2),
+                                                     (std::min)(a.y2, gSrcRoD.y2) };
+                                for (int f = 0; f < 2; ++f) {
+                                    // enclosed in the pixels of an unfielded (f = 0) and a fielded (f = 1) render
+                                    const double fx = par / rs, fy = (f ? 2. : 1.) / rs;
+                                    const bool empty = !(r.x1 < r.x2) || !(r.y1 < r.y2);
+                                    const OfxRectI p = empty ? OfxRectI{ 0, 0, 0, 0 } :
+                                                       OfxRectI{ (int)std::floor(r.x1 / fx), (int)std::floor(r.y1 / fy), (int)std::ceil(r.x2 / fx),
+                                                                 (int)std::ceil(r.y2 / fy) };
+                                    const OfxRectI& q = previous[f];
+                                    if ( (i > 0) && (q.x1 < q.x2) && (q.y1 < q.y2) &&
+                                         ( (p.x1 > q.x1) || (p.y1 > q.y1) || (p.x2 < q.x2) || (p.y2 < q.y2) ) ) {
+                                        if (++shrinks <= 3) {
+                                            std::printf("FAIL source RoI, tile (%d, %d), render scale %g, PAR %g, H(0,0) %.3f, %s: filter %d gives "
+                                                        "the pixels (%d %d %d %d), filter %d (%d %d %d %d)\n", tx, ty, rs, par, H(0,0),
+                                                        f ? "fielded" : "unfielded", (int)filters[i], p.x1, p.y1, p.x2, p.y2, (int)filters[i - 1],
+                                                        q.x1, q.y1, q.x2, q.y2);
+                                        }
+                                    }
+                                    previous[f] = p;
+                                }
+                                ++n;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        ++gChecks;
+        if (shrinks) {
+            ++gFailures;
+            std::printf("FAIL source RoI: %d of %d RoIs give fewer source pixels than with a smaller support\n", shrinks, n);
+        }
+        std::printf("source RoI: %d RoIs, %d give fewer source pixels than with a smaller support\n", n, shrinks);
+    }
+    gSrcRoD = savedSrcRoD;
+    OFX::Private::gEffectSuite = savedEffectSuite;
+}
+
 } // namespace
 
 int
@@ -3105,6 +3225,7 @@ main()
     testFoldDirBlur();
     testTransformEdges();
 #endif
+    testFieldedSupportRoI();
     std::printf("transform3x3 roi: %d checks, %d failed\n", gChecks, gFailures);
 
     return gFailures ? 1 : 0;
