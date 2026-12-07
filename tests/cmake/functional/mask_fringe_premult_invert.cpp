@@ -16,15 +16,26 @@
 // - without Invert, an infinite alpha (un)premultiplies as FLT_MAX, which gives back a finite colour;
 // - ofxsCopyBackUnprocessedChannels copies the channels that are not processed (A of an Alpha image, 0 without
 //   a source pixel), and leaves an XY image as the compile-time overload does; ofxsProcessChannelsNone and
-//   ofxsProcessChannelsAll tell when no channel and when every channel of an image is processed.
-// Why: the plug-ins pass these values at every pixel, and their defaults (Fringe and Invert off, all channels)
-// must keep the output of the existing projects.
+//   ofxsProcessChannelsAll tell when no channel and when every channel of an image is processed;
+// - the mask clamp (eMaskClampWeight, #358): ofxsMaskClampedWeight, and ofxsMaskMixPix on an Alpha mask image of
+//   the fake host, give the weights measured once on the reference host (Invert Mask and Fringe on the raw mask
+//   value, times Mix, clamped to [0, 1]: so with Mix 0.5 a mask of 4 applies the effect fully); ofxsMaskMix and
+//   ofxsPremultMaskMixPix pass it on (and both default to eMaskClampNone); a NaN mask is 0 and +-inf is +-FLT_MAX, also
+//   with Invert Mask; 8-bit and 16-bit masks are normalised first; for a Mix in [0, 1], it gives the weights of eMaskClampNone clamped to [0, 1],
+//   bit for bit (so unchanged for a mask in [0, 1]), except with Fringe and Invert Mask below 0; and without it (the
+//   default) ofxsMaskMixPix gives the former raw weights, bit for bit, also outside [0, 1].
+// Why: the plug-ins pass these values at every pixel, and their defaults (Fringe, Invert and the mask clamp off, all
+// channels) must keep the output of the existing projects.
 //
 // Prints one line per failed check, and exits with 0 if all passed.
 #include <cfloat>
 #include <cmath>
 #include <cstdio>
+#include <cstring>
+#include <memory>
+#include <vector>
 
+#include "MockHost.h"
 #include "ofxsMaskMix.h"
 #include "ofxsRGBAProcessing.h"
 
@@ -240,6 +251,173 @@ checkChannels()
           OFX::ofxsProcessChannelsAll(aOnly, 1) && OFX::ofxsProcessChannelsAll(none, 2),
           "ofxsProcessChannelsAll", 0.);
 }
+// The weights of the mask clamp, measured once on the reference host (Merge copy and Grade, the same weights) at
+// the mask values kClampMasks, with Mix 1 and 0.5, Invert Mask and Fringe (eMaskClampWeight, #358)
+const float kClampMasks[7] = { -1.f, -0.5f, 0.f, 0.5f, 1.f, 1.5f, 4.f };
+const struct { float mix; bool invert, fringe; float weight[7]; } kClampReference[] = {
+    { 1.f, false, false, { 0.f, 0.f, 0.f, 0.5f, 1.f, 1.f, 1.f } },
+    { 1.f, false, true, { 0.f, 0.f, 0.f, 1.f, 0.f, 0.f, 0.f } },
+    { 1.f, true, false, { 1.f, 1.f, 1.f, 0.5f, 0.f, 0.f, 0.f } },
+    { 1.f, true, true, { 1.f, 1.f, 1.f, 0.f, 0.f, 0.f, 0.f } },
+    { 0.5f, false, false, { 0.f, 0.f, 0.f, 0.25f, 0.5f, 0.75f, 1.f } },
+    { 0.5f, false, true, { 0.f, 0.f, 0.f, 0.5f, 0.f, 0.f, 0.f } },
+    { 0.5f, true, false, { 1.f, 0.75f, 0.5f, 0.25f, 0.f, 0.f, 0.f } },
+    { 0.5f, true, true, { 1.f, 1.f, 0.5f, 0.f, 0.f, 0.f, 0.f } },
+};
+
+// the weight of eMaskClampNone: the raw mask value, inverted or Fringe, times Mix
+float
+rawWeight(float m,
+          bool invert,
+          bool fringe,
+          float mix)
+{
+    return ( fringe ? OFX::ofxsMaskFringe(m, invert) : (invert ? 1.f - m : m) ) * mix;
+}
+
+bool
+sameBits(float a,
+         float b)
+{
+    return std::memcmp( &a, &b, sizeof(float) ) == 0;
+}
+
+// An Alpha mask image of the fake host: one row with the given samples
+template <class PIX>
+struct MaskRow
+{
+    std::vector<PIX> data;
+    SxMock::Props props;
+    std::unique_ptr<OFX::Image> image;
+
+    explicit MaskRow(const std::vector<PIX>& samples)
+        : data(samples)
+    {
+        const int w = (int)data.size();
+        props.p[kOfxImagePropData] = { (void*)&data[0] };
+        props.i[kOfxImagePropRowBytes] = { (int)(w * sizeof(PIX)) };
+        props.d[kOfxImagePropPixelAspectRatio] = { 1. };
+        props.s[kOfxImageEffectPropComponents] = { kOfxImageComponentAlpha };
+        props.s[kOfxImageEffectPropPixelDepth] = { (sizeof(PIX) == 4) ? kOfxBitDepthFloat : (sizeof(PIX) == 2) ? kOfxBitDepthShort
+                                                   : kOfxBitDepthByte };
+        props.s[kOfxImageEffectPropPreMultiplication] = { kOfxImageOpaque };
+        props.i[kOfxImagePropRegionOfDefinition] = { 0, 0, w, 1 };
+        props.i[kOfxImagePropBounds] = { 0, 0, w, 1 };
+        props.s[kOfxImagePropField] = { kOfxImageFieldNone };
+        props.s[kOfxImagePropUniqueIdentifier] = { "mask" };
+        props.d[kOfxImageEffectPropRenderScale] = { 1., 1. };
+        image.reset( new OFX::Image( props.handle() ) );
+    }
+};
+
+// An integer mask with the clamp (8 and 16 bits): the mask levels are normalised by maxValue before Invert, Fringe,
+// Mix and the clamp. The effect is maxValue and the source 0, so the output is the weight times maxValue, rounded.
+template <class PIX, int maxValue>
+void
+checkIntegerMaskClamp(const char* depth)
+{
+    const MaskRow<PIX> mask( { PIX(0), PIX(maxValue / 4 + 1), PIX(maxValue / 2 + 1), PIX(maxValue) } );
+    const float tmp[4] = { (float)maxValue, (float)maxValue, (float)maxValue, (float)maxValue };
+    const PIX src[4] = { 0, 0, 0, 0 };
+    int differ = 0;
+    for (int x = 0; x < 4; ++x) {
+        const float m = mask.data[x] / (float)maxValue;
+        for (const float mix : { 0.5f, 1.f }) {
+            for (const bool invert : { false, true }) {
+                for (const bool fringe : { false, true }) {
+                    PIX dst[4];
+                    OFX::ofxsMaskMixPix<PIX, 4, maxValue, true>(tmp, x, 0, src, true, mask.image.get(), mix, invert, dst, fringe,
+                                                                OFX::MaskClampEnum::eMaskClampWeight);
+                    const float w = OFX::ofxsMaskClampedWeight(m, invert, fringe, mix);
+                    const PIX expected = (w == 0.f) ? PIX(0) : (w == 1.f) ? PIX(maxValue)
+                                         : OFX::ofxsClampIfInt<PIX, maxValue>(OFX::ofxsMixValue(tmp[0], 0.f, w), 0, maxValue);
+                    differ += (dst[0] != expected);
+                }
+            }
+        }
+    }
+    check(differ == 0, depth, differ);
+}
+
+void
+checkMaskClamp()
+{
+    const OFX::MaskClampEnum kWeight = OFX::MaskClampEnum::eMaskClampWeight;
+    SxMock::install();
+    const MaskRow<float> maskRow( std::vector<float>(kClampMasks, kClampMasks + 7) );
+    const OFX::Image& mask = *maskRow.image;
+
+    // the effect is 1 and the source 0: the output is the weight
+    const float tmp[4] = { 1.f, 1.f, 1.f, 1.f };
+    const float src[4] = { 0.f, 0.f, 0.f, 0.f };
+    for (const auto& r : kClampReference) {
+        for (int x = 0; x < 7; ++x) {
+            const float m = kClampMasks[x];
+            check(closeTo(OFX::ofxsMaskClampedWeight(m, r.invert, r.fringe, r.mix), r.weight[x]),
+                  "ofxsMaskClampedWeight: the reference host's weight", m);
+            float dst[4];
+            OFX::ofxsMaskMixPix<float, 4, 1, true>(tmp, x, 0, src, true, &mask, r.mix, r.invert, dst, r.fringe, kWeight);
+            check(closeTo(dst[0], r.weight[x]), "ofxsMaskMixPix with eMaskClampWeight: the reference host's weight", m);
+            // the default: the raw weight, bit for bit (with Mix 0.5, a mask of 4 gives 2)
+            OFX::ofxsMaskMixPix<float, 4, 1, true>(tmp, x, 0, src, true, &mask, r.mix, r.invert, dst, r.fringe);
+            check(sameBits(dst[0], rawWeight(m, r.invert, r.fringe, r.mix)), "ofxsMaskMixPix by default: the raw weight", m);
+        }
+    }
+    // ofxsMaskMix and ofxsPremultMaskMixPix pass it on (no source image or pixel: the output is the weight), and
+    // there is no mask pixel outside the image (a mask of 0, inverted: Mix)
+    {
+        float dst[4];
+        OFX::ofxsMaskMix<float, 4, 1, true>(tmp, 6, 0, NULL, true, &mask, 0.5f, false, dst, false, kWeight);
+        check(dst[0] == 1.f, "ofxsMaskMix with eMaskClampWeight: a mask of 4 with Mix 0.5 gives 1", dst[0]);
+        OFX::ofxsPremultMaskMixPix<float, 4, 1, true>(tmp, false, 3, false, 6, 0, NULL, true, &mask, 0.5f, false, dst, false,
+                                                     kWeight);
+        check(dst[0] == 1.f, "ofxsPremultMaskMixPix with eMaskClampWeight: a mask of 4 with Mix 0.5 gives 1", dst[0]);
+        OFX::ofxsMaskMixPix<float, 4, 1, true>(tmp, 9, 0, src, true, &mask, 0.5f, true, dst, false, kWeight);
+        check(dst[0] == 0.5f, "ofxsMaskMixPix with eMaskClampWeight: no mask pixel is a mask of 0", dst[0]);
+        // the default of ofxsPremultMaskMixPix (with premultInvert and maskFringe) is eMaskClampNone: the raw weight
+        OFX::ofxsPremultMaskMixPix<float, 4, 1, true>(tmp, false, 3, false, 6, 0, NULL, true, &mask, 0.5f, false, dst, false);
+        check(sameBits(dst[0], 2.f), "ofxsPremultMaskMixPix by default: the raw weight (a mask of 4 with Mix 0.5 gives 2)", dst[0]);
+        // and that of ofxsMaskMix (released plug-ins call it without the flag)
+        OFX::ofxsMaskMix<float, 4, 1, true>(tmp, 6, 0, NULL, true, &mask, 0.5f, false, dst, false);
+        check(sameBits(dst[0], 2.f), "ofxsMaskMix by default: the raw weight (a mask of 4 with Mix 0.5 gives 2)", dst[0]);
+    }
+    // a non-finite float mask with the clamp, as without it: NaN is a mask of 0 (with Invert Mask, the effect fully),
+    // +-inf is +-FLT_MAX (with Invert Mask, 0 and 1)
+    {
+        const MaskRow<float> nonFinite( { NAN, INFINITY, -INFINITY } );
+        const float expected[3] = { 1.f, 0.f, 1.f };
+        for (int x = 0; x < 3; ++x) {
+            float dst[4];
+            OFX::ofxsMaskMixPix<float, 4, 1, true>(tmp, x, 0, src, true, nonFinite.image.get(), 1.f, true, dst, false, kWeight);
+            check(dst[0] == expected[x], "ofxsMaskMixPix with eMaskClampWeight and Invert Mask: a NaN mask is 0, +-inf is +-FLT_MAX",
+                  nonFinite.data[x]);
+        }
+    }
+    checkIntegerMaskClamp<unsigned short, 65535>("ofxsMaskMixPix with eMaskClampWeight: a 16-bit mask, normalised");
+    checkIntegerMaskClamp<unsigned char, 255>("ofxsMaskMixPix with eMaskClampWeight: an 8-bit mask, normalised");
+    // a mask in [-1, 2] and a Mix in [0, 1]: the weights of eMaskClampNone clamped to [0, 1], bit for bit (so
+    // unchanged for a mask in [0, 1]), except with Fringe and Invert Mask below 0 (where ofxsMaskFringe clamps the
+    // mask first); a NaN weight gives 0
+    int differ = 0;
+    for (int i = -64; i <= 128; ++i) {
+        const float m = i / 64.f;
+        for (const float mix : { 0.f, 0.25f, 0.6f, 1.f }) {
+            for (const bool invert : { false, true }) {
+                for (const bool fringe : { false, true }) {
+                    if ( (m < 0.f) && fringe && invert ) {
+                        continue;
+                    }
+                    const float raw = rawWeight(m, invert, fringe, mix);
+                    const float expected = (std::max)( 0.f, (std::min)(raw, 1.f) );
+                    differ += !sameBits(OFX::ofxsMaskClampedWeight(m, invert, fringe, mix), expected);
+                }
+            }
+        }
+    }
+    check(differ == 0, "ofxsMaskClampedWeight: the weight of eMaskClampNone, clamped to [0, 1]", differ);
+    check(OFX::ofxsMaskClampedWeight(-FLT_MAX, true, true, 0.f) == 0.f, "ofxsMaskClampedWeight: NaN gives 0", 0.);
+}
+
 } // namespace
 
 int
@@ -249,7 +427,8 @@ main()
     checkPremultInvert();
     checkInfiniteAlpha();
     checkChannels();
-    std::printf("mask fringe, premult invert, channels: %d checks, %d failed\n", gChecks, gFailures);
+    checkMaskClamp();
+    std::printf("mask fringe, premult invert, channels, mask clamp: %d checks, %d failed\n", gChecks, gFailures);
 
     return gFailures ? 1 : 0;
 }

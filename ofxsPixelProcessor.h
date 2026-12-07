@@ -33,6 +33,7 @@
 #include "ofxsImageEffect.h"
 #include "ofxsMultiThread.h"
 #include "ofxsThreadSuite.h"
+#include "ofxsMaskMix.h" // MaskClampEnum
 
 /** @file This file contains a useful base class that can be used to process images
 
@@ -355,6 +356,7 @@ protected:
     double _mix;
     bool _maskInvert;
     bool _maskFringe; // apply the effect only at the edge of the mask (ofxsMaskFringe)
+    MaskClampEnum _maskClamp; // clamp the weight of the mask (ofxsMaskClampedWeight)
 
 public:
     /** @brief no arg ctor */
@@ -377,6 +379,7 @@ public:
         , _mix(1.)
         , _maskInvert(false)
         , _maskFringe(false)
+        , _maskClamp(MaskClampEnum::eMaskClampNone)
     {
     }
 
@@ -433,11 +436,13 @@ public:
 
     void setMaskImg(const OFX::Image *v,
                     bool maskInvert,
-                    bool maskFringe = false)
+                    bool maskFringe = false,
+                    MaskClampEnum maskClamp = MaskClampEnum::eMaskClampNone)
     {
         _maskImg = v;
         _maskInvert = maskInvert;
         _maskFringe = maskFringe;
+        _maskClamp = maskClamp;
     }
 
     void doMasking(bool v)

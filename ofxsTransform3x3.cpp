@@ -136,6 +136,7 @@ Transform3x3Plugin::Transform3x3Plugin(OfxImageEffectHandle handle,
     , _maskFringe(NULL)
     , _process()
     , _exactRoDMargins(false)
+    , _maskClamp(MaskClampEnum::eMaskClampNone)
 {
     // an unconnected clip has the components kOfxImageComponentNone (ofxImageEffect.h), and at
     // createInstance even the mandatory clips are unconnected (and in Natron, an Output with no
@@ -469,7 +470,7 @@ Transform3x3Plugin::setupAndProcess(Transform3x3ProcessorBase &processor,
         processor.doMasking(true);
 
         // Set it in the processor
-        processor.setMaskImg( mask.get(), maskInvert, _maskFringe && _maskFringe->getValueAtTime(time) );
+        processor.setMaskImg( mask.get(), maskInvert, _maskFringe && _maskFringe->getValueAtTime(time), _maskClamp );
     }
     if (_masked) {
         processor.setProcessChannels( _process.atTime(time) );

@@ -401,7 +401,7 @@ public:
                     std::fill(tmpPix, tmpPix + nComponents, 0.f); // no src pixel here, be black and transparent
                 }
                 // dstx,dsty are the mask image coordinates (no boundary conditions)
-                ofxsMaskMixPix<PIX, nComponents, maxValue, masked>(tmpPix, dstx, dsty, origPix, _doMasking, _maskImg, (float)_mix, _maskInvert, dstPix, _maskFringe);
+                ofxsMaskMixPix<PIX, nComponents, maxValue, masked>(tmpPix, dstx, dsty, origPix, _doMasking, _maskImg, (float)_mix, _maskInvert, dstPix, _maskFringe, _maskClamp);
                 // increment the dst pixel
                 dstPix += nComponents;
             }
@@ -712,7 +712,7 @@ public:
                         unpPix[3] = (srcNComponents == 4) ? (srcPix[3] * (1.f / srcMaxValue)) : 1.0f;
                     }
                     // dstx,dsty are the mask image coordinates (no boundary conditions)
-                    ofxsPremultMaskMixPix<DSTPIX, dstNComponents, dstMaxValue, true>(unpPix, _premult, _premultChannel, _premultInvert, dstx, dsty, origPix, _doMasking, _maskImg, (float)_mix, _maskInvert, dstPix, _maskFringe);
+                    ofxsPremultMaskMixPix<DSTPIX, dstNComponents, dstMaxValue, true>(unpPix, _premult, _premultChannel, _premultInvert, dstx, dsty, origPix, _doMasking, _maskImg, (float)_mix, _maskInvert, dstPix, _maskFringe, _maskClamp);
                 }
                 // increment the dst pixel
                 dstPix += dstNComponents;

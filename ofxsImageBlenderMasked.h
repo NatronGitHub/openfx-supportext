@@ -37,6 +37,7 @@ protected:
     const OFX::Image *_maskImg;
     bool _maskInvert;
     bool _maskFringe; // apply the effect only at the edge of the mask (ofxsMaskFringe)
+    MaskClampEnum _maskClamp; // clamp the weight of the mask (ofxsMaskClampedWeight)
     OfxsProcessChannels _process; // the channels to blend
     const OFX::Image *_unprocessedImg; // the image of the channels that are not blended
 
@@ -48,6 +49,7 @@ public:
         , _maskImg(NULL)
         , _maskInvert(false)
         , _maskFringe(false)
+        , _maskClamp(MaskClampEnum::eMaskClampNone)
         , _process{true, true, true, true}
         , _unprocessedImg(NULL)
     {
@@ -55,9 +57,10 @@ public:
 
     void setMaskImg(const OFX::Image *v,
                     bool maskInvert,
-                    bool maskFringe = false)
+                    bool maskFringe = false,
+                    MaskClampEnum maskClamp = MaskClampEnum::eMaskClampNone)
     {
-        _maskImg = v; _maskInvert = maskInvert; _maskFringe = maskFringe;
+        _maskImg = v; _maskInvert = maskInvert; _maskFringe = maskFringe; _maskClamp = maskClamp;
     }
 
     void doMasking(bool v)
@@ -126,7 +129,7 @@ public:
                         // all images are supposed to be black and transparent outside their bounds
                         tmpPix[c] = toPix ? (float)toPix[c] : 0.f;
                     }
-                    ofxsMaskMixPix<PIX, nComponents, maxValue, masked>(tmpPix, x, y, fromPix, _doMasking, _maskImg, blend, _maskInvert, dstPix, _maskFringe);
+                    ofxsMaskMixPix<PIX, nComponents, maxValue, masked>(tmpPix, x, y, fromPix, _doMasking, _maskImg, blend, _maskInvert, dstPix, _maskFringe, _maskClamp);
                 } else if (fromPix && toPix) {
                     assert(!masked);
                     for (int c = 0; c < nComponents; ++c) {

@@ -64,6 +64,7 @@ protected:
     double _mix;
     bool _maskInvert;
     bool _maskFringe; // apply the effect only at the edge of the mask (ofxsMaskFringe)
+    MaskClampEnum _maskClamp; // clamp the weight of the mask (ofxsMaskClampedWeight)
     OfxsProcessChannels _process; // the channels to transform; the others are the source's (masked plug-ins)
     FilterDownscaleEnum _downscale; // Downscale Filtering
     bool _prefilter; // prefilter when scaling down, instead of supersampling (_downscale is not Off)
@@ -90,6 +91,7 @@ public:
         , _mix(1.0)
         , _maskInvert(false)
         , _maskFringe(false)
+        , _maskClamp(MaskClampEnum::eMaskClampNone)
         , _process{true, true, true, true}
         , _downscale(eFilterDownscaleOff)
         , _prefilter(false)
@@ -127,9 +129,10 @@ public:
     /** @brief set the optional mask image */
     void setMaskImg(const OFX::Image *v,
                     bool maskInvert,
-                    bool maskFringe = false)
+                    bool maskFringe = false,
+                    MaskClampEnum maskClamp = MaskClampEnum::eMaskClampNone)
     {
-        _maskImg = v; _maskInvert = maskInvert; _maskFringe = maskFringe;
+        _maskImg = v; _maskInvert = maskInvert; _maskFringe = maskFringe; _maskClamp = maskClamp;
     }
 
     // Are we masking. We can't derive this from the mask image being set as NULL is a valid value for an input image
@@ -1057,7 +1060,7 @@ private:
         }
         const bool all = !masked || ofxsProcessChannelsAll(_process, nComponents);
         for (int x = x1; x < x2; ++x, dstPix += nComponents, pixels += nComponents) {
-            ofxsMaskMix<PIX, nComponents, maxValue, masked>(pixels, x, y, _srcImg, _domask, _maskImg, (float)_mix, _maskInvert, dstPix, _maskFringe);
+            ofxsMaskMix<PIX, nComponents, maxValue, masked>(pixels, x, y, _srcImg, _domask, _maskImg, (float)_mix, _maskInvert, dstPix, _maskFringe, _maskClamp);
             if (!all) {
                 const PIX* srcPix = _srcImg ? (const PIX*)_srcImg->getPixelAddress(x, y) : NULL;
                 ofxsCopyBackUnprocessedChannels<PIX, nComponents>(srcPix, dstPix, _process);
