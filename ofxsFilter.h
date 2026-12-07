@@ -48,7 +48,9 @@ namespace OFX {
 #define kParamFilterClampHint "Clamp filter output within the original range - useful to avoid negative values in mattes"
 #define kParamFilterBlackOutside "black_outside"
 #define kParamFilterBlackOutsideLabel "Black outside"
-#define kParamFilterBlackOutsideHint "Fill the area outside the source image with black"
+#define kParamFilterBlackOutsideHint "Fill the area outside the source image with black, transparent (alpha 0) when " \
+    "the output has alpha. An RGB output has no alpha, so the black area is then opaque, with no transparency to " \
+    "composite over."
 #define kParamFilterDownscale "downscaleFiltering"
 #define kParamFilterDownscaleLabel "Downscale Filtering"
 #define kParamFilterDownscaleHint "How the image is filtered where the transform scales it down, so that the details too small " \
