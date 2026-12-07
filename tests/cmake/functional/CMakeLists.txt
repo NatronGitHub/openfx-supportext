@@ -143,7 +143,8 @@ add_subdirectory(otherdir)
 #      Extend Edges (the RoD with and without it, with Black Outside and at the identity, its render, enabled state and
 #      describe, openfx-misc#534), and its rows (the reference host's samples, the rule bit for bit, the RoI and tiles,
 #      #347, with the samples in transform3x3_extend_reference.h), and the edge handling of folded transforms (what
-#      getTransform reports, and the render of a folded edge value, #350); also built as functional_transform3x3_roi_sanitize,
+#      getTransform reports, and the render of a folded edge value, #350), and the draft getTransform of directional
+#      blur at its Amount, and its fold with a rotation (#364); also built as functional_transform3x3_roi_sanitize,
 #      see below;
 #    - generator_choices: GeneratorPlugin's RoD and clip preferences with Extent and Output Components values
 #      that are not options (#327); also built as functional_generator_choices_sanitize;
@@ -184,7 +185,8 @@ add_subdirectory(otherdir)
 #      defaults the former results; the runtime channel selector helpers of ofxsRGBAProcessing.h
 #      (openfx-misc#271); the default (un)premult of an infinite alpha, which gives a finite colour; the mask
 #      clamp (eMaskClampWeight) gives the weights measured on the reference host, and its default the former
-#      ones (#358). Header-only, as prefilter_roi;
+#      ones (#358), and ofxsMaskClampFromMajor picks it from a first major version on. Header-only, as
+#      prefilter_roi;
 #    - transform3x3_paths: Transform3x3Plugin's render gives the per-pixel interpolation of its kernel,
 #      mixed and masked by ofxsMaskMix, bit for bit, on every depth, masked, with Mix and motion blur (the
 #      row driver, #303), and for the transforms that take the pixel copy (#313) or the two passes (#314);

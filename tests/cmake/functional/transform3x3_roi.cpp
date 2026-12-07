@@ -41,6 +41,10 @@
 // getTransform gives and reports for each edge setting, and the render of a source image that carries a folded edge
 // value, on hosts with and without the flag, also against the chain rendered node by node.
 //
+// The draft getTransform of directional blur (openfx-supportext#364, testGetTransformDirBlur and testFoldDirBlur): the
+// matrix of the render at the Amount, and the identity at Amount 0, with the edge handling reported, and the fold of a
+// directional blur and a rotation against the chain rendered node by node.
+//
 // Prints one line per failed check, and exits with 0 if all passed.
 #include <algorithm>
 #include <array>
@@ -89,14 +93,39 @@ public:
     // setExactRoDMargins(true), for the RoD check of an unknown filter
     void exactRoDMargins() { setExactRoDMargins(true); }
 
+    // the DirBlur params, which the plug-in fetches (as DirBlur does), and the transform of the amount (scaledByAmount)
+    void fetchDirBlur()
+    {
+        _dirBlurAmount = fetchDoubleParam(kParamTransform3x3DirBlurAmount);
+        _dirBlurCentered = fetchBooleanParam(kParamTransform3x3DirBlurCentered);
+        _dirBlurFading = fetchDoubleParam(kParamTransform3x3DirBlurFading);
+        scaledByAmount = true;
+    }
+
+    // the render's inverse transforms (pixel coordinates), at render scale 1 and PAR 1
+    std::vector<OFX::Matrix3x3> renderInverseTransforms() const
+    {
+        const OfxPointD rs = { 1., 1. };
+
+        return getRenderInverseTransforms(0., 0, rs, false, 1., 1.).invtransform;
+    }
+
 private:
+    // the inverse transform's translation is multiplied by the amount, plus 1 in x that the amount doesn't scale, so
+    // that the transform is not the identity at amount 0 (fetchDirBlur)
+    bool scaledByAmount = false;
+
     bool getInverseTransformCanonical(double time,
                                       int /*view*/,
-                                      double /*amount*/,
+                                      double amount,
                                       bool invert,
                                       OFX::Matrix3x3* invtransform) const OVERRIDE
     {
         OFX::Matrix3x3 H = inverse;
+        if (scaledByAmount) {
+            H.m[2] = H.m[2] * amount + 1.;
+            H.m[5] *= amount;
+        }
         H.m[2] += velocity * time;
         if (invert) {
             // the forward transform, which the RoD action asks for
@@ -2369,6 +2398,247 @@ testTransformEdges()
 }
 #endif // OFXS_SUPPORT_HAS_TRANSFORM_EDGES
 
+// an instance of a directional-blur plug-in (eTransform3x3ParamsTypeDirBlur, as DirBlur) with the inverse transform H of
+// TestTransform::fetchDirBlur, the Amount, Centered and Motion Blur, and Fading 0
+void
+setDirBlur(Instance& in,
+           const OFX::Matrix3x3& H,
+           double amount,
+           bool centered,
+           double motionBlur)
+{
+    in.mock.addParam(kParamTransform3x3DirBlurAmount, kOfxParamTypeDouble, V{amount});
+    in.mock.addParam(kParamTransform3x3DirBlurCentered, kOfxParamTypeBoolean, V{centered ? 1. : 0.});
+    in.mock.addParam(kParamTransform3x3DirBlurFading, kOfxParamTypeDouble, V{0.});
+    in.mock.params.params[kParamTransform3x3MotionBlur]->value[0] = motionBlur;
+    in.plugin.reset( new TestTransform(in.mock.handle(), false, OFX::Transform3x3Plugin::eTransform3x3ParamsTypeDirBlur) );
+    in.plugin->fetchDirBlur();
+    in.plugin->inverse = H;
+}
+
+// the draft getTransform of an instance, with the edge handling it reports (with OFXS_SUPPORT_HAS_TRANSFORM_EDGES; else 0)
+bool
+draftTransform(Instance& in,
+               double m[9],
+               int* edges)
+{
+    OFX::TransformArguments targs;
+    targs.time = 0.;
+    targs.renderScale.x = targs.renderScale.y = 1.;
+    targs.fieldToRender = OFX::eFieldNone;
+    targs.renderQualityDraft = true;
+    targs.renderView = 0;
+    OFX::Clip* clip = NULL;
+    const bool gives = static_cast<OFX::ImageEffect&>(*in.plugin).getTransform(targs, clip, m);
+#ifdef OFXS_SUPPORT_HAS_TRANSFORM_EDGES
+    *edges = (int)targs.transformEdges;
+#else
+    *edges = 0;
+#endif
+
+    return gives;
+}
+
+// the DirBlur transform of the checks: a translation of (6, -4) times the amount, plus 1 in x (fetchDirBlur)
+const OFX::Matrix3x3 kDirBlurH(1., 0., 6., 0., 1., -4., 0., 0., 1.);
+
+// The getTransform action of a directional-blur plug-in (Motion Blur 1, as DirBlur's default) in a draft render, which
+// the host folds as if there were no blur (#364): the returned matrix is the one the render without blur (Motion Blur 0)
+// uses, and the closed form of the plug-in's transform, at the Amount (0.5, 1, also with Centered); and the identity at
+// Amount 0, where the effect is the identity (isIdentity). The plug-in's transform is not the identity at amount 0
+// (TestTransform::fetchDirBlur): the identity comes from the Amount. The edge handling reported is Black Outside (on in
+// Instance), and none at Amount 0. A non-draft render gives no transform (the blur is not one matrix).
+void
+testGetTransformDirBlur()
+{
+    const double amounts[] = { 0., 0.5, 1. };
+    for (double amount : amounts) {
+        for (int centered = 0; centered < 2; ++centered) {
+            Instance in(false);
+            setDirBlur(in, kDirBlurH, amount, centered != 0, 1.);
+            ++gChecks;
+            if ( givesTransform(in, kDirBlurH, false) ) {
+                ++gFailures;
+                std::printf("FAIL getTransform, directional blur, Amount %g, centered %d: a transform in a non-draft render\n",
+                            amount, centered);
+            }
+            double m[9];
+            int edges = -1;
+            const bool gives = draftTransform(in, m, &edges);
+            // the render: the source at Amount 0 (isIdentity), else its single inverse transform with Motion Blur 0
+            OFX::IsIdentityArguments iargs;
+            iargs.time = 0.;
+            iargs.renderScale.x = iargs.renderScale.y = 1.;
+            iargs.renderWindow = { 0, 0, 100, 100 };
+            iargs.fieldToRender = OFX::eFieldNone;
+#ifdef OFX_EXTENSIONS_NUKE
+            iargs.view = 0;
+#endif
+            iargs.isThumbnailRender = false;
+            OFX::Clip* identityClip = NULL;
+            double identityTime = 0.;
+#ifdef OFX_EXTENSIONS_NUKE
+            int identityView = 0;
+            std::string identityPlane;
+            const bool renderIdentity = static_cast<OFX::ImageEffect&>(*in.plugin).isIdentity(iargs, identityClip, identityTime,
+                                                                                            identityView, identityPlane);
+#else
+            const bool renderIdentity = static_cast<OFX::ImageEffect&>(*in.plugin).isIdentity(iargs, identityClip, identityTime);
+#endif
+            OFX::Matrix3x3 expected;
+            expected.setIdentity();
+            bool expectedValid = true;
+            if (!renderIdentity) {
+                in.mock.params.params[kParamTransform3x3MotionBlur]->value[0] = 0.;
+                const std::vector<OFX::Matrix3x3> r = in.plugin->renderInverseTransforms();
+                expectedValid = (r.size() == 1) && r[0].inverse(&expected);
+            }
+            // and the closed form of the mock, which shares no code with the render: the inverse of the translation of
+            // (6 a + 1, -4 a) at the Amount a, and the identity at 0
+            OFX::Matrix3x3 closed;
+            closed.setIdentity();
+            if (amount != 0.) {
+                closed.m[2] = -(6. * amount + 1.);
+                closed.m[5] = 4. * amount;
+            }
+            double err = 0.;
+            for (int i = 0; i < 9; ++i) {
+                err = (std::max)( err, (std::max)( std::abs(m[i] - expected.m[i]), std::abs(m[i] - closed.m[i]) ) );
+            }
+#ifdef OFXS_SUPPORT_HAS_TRANSFORM_EDGES
+            const int expectedEdges = (amount == 0.) ? (int)OFX::eTransformEdgesNone : (int)OFX::eTransformEdgesBlackOutside;
+#else
+            const int expectedEdges = 0;
+#endif
+            ++gChecks;
+            if ( (renderIdentity != (amount == 0.)) || !expectedValid || !gives || (err > 1e-12) || (edges != expectedEdges) ) {
+                ++gFailures;
+                std::printf("FAIL getTransform, directional blur, draft, Amount %g, centered %d: %s a transform, render "
+                            "identity %d, max difference %g from the render's or the closed form, edges %d (expected %d)\n", amount, centered,
+                            gives ? "gives" : "doesn't give", (int)renderIdentity, err, edges, expectedEdges);
+            }
+        }
+    }
+}
+
+#ifdef OFXS_SUPPORT_HAS_TRANSFORM_EDGES
+// The draft render of a directional blur, Impulse, Black Outside off, from a 100 x 100 source with the values value, into
+// win
+template <class Value>
+std::vector<float>
+renderDirBlur(double amount,
+              bool centered,
+              const OfxRectI& win,
+              Value value)
+{
+    Instance in(false);
+    setDirBlur(in, kDirBlurH, amount, centered, 0.);
+    in.mock.params.params[kParamFilterType]->value[0] = (double)OFX::eFilterImpulse;
+    in.setBool(kParamFilterBlackOutside, false);
+    in.setDownscale(OFX::eFilterDownscaleOff);
+    const OfxRectI srcB = { 0, 0, 100, 100 };
+    RenderImageOf<float> src( srcB, [](int, int) { return 0; } );
+    for (int y = srcB.y1; y < srcB.y2; ++y) {
+        for (int x = srcB.x1; x < srcB.x2; ++x) {
+            for (int ch = 0; ch < 4; ++ch) {
+                src.set( srcB, x, y, ch, (float)value(x, y, ch) );
+            }
+        }
+    }
+    RenderImageOf<float> dst( win, [](int, int) { return 0; } );
+    gImages[in.mock.clips[kOfxImageEffectOutputClipName].get()] = &dst.props;
+    gImages[in.mock.clips[kOfxImageEffectSimpleSourceClipName].get()] = &src.props;
+    OFX::RenderArguments args = OFX::RenderArguments();
+    args.time = 0.;
+    args.renderScale.x = args.renderScale.y = 1.;
+    args.renderWindow = win;
+    args.fieldToRender = OFX::eFieldNone;
+    args.renderQualityDraft = true;
+    OfxStatus status = kOfxStatOK;
+    try {
+        static_cast<OFX::ImageEffect&>(*in.plugin).render(args);
+    } catch (const OFX::Exception::Suite& e) {
+        status = e.status();
+    }
+    ++gChecks;
+    if (status != kOfxStatOK) {
+        ++gFailures;
+        std::printf("FAIL directional blur render, Amount %g: %s\n", amount, OFX::mapStatusToString(status) );
+    }
+    gImages.clear();
+
+    return dst.data;
+}
+
+// The draft fold of a directional blur (#364): a chain of a directional blur A (Motion Blur 0) then a rotation B, with
+// Amount 0, 0.5 and 1 and Centered off and on, rendered by B from the source with A's draft getTransform attached, as a
+// host that folds them does, equals B rendered on A's image (on the source at Amount 0, where the host skips A, which
+// is the identity), inside A's image (the fold doesn't crop at A's window)
+void
+testFoldDirBlur()
+{
+    static OfxImageEffectSuiteV1 es = *OFX::Private::gEffectSuite;
+    es.clipGetRegionOfDefinition = clipGetRegionOfDefinition;
+    es.clipGetImage = clipGetImage;
+    es.abort = neverAbort;
+    OfxImageEffectSuiteV1* const savedEffectSuite = OFX::Private::gEffectSuite;
+    OFX::Private::gEffectSuite = &es;
+    const OfxRectD savedSrcRoD = gSrcRoD;
+    const OfxRectI srcB = { 0, 0, 100, 100 };
+    const auto ramp = [](int x, int y, int ch) { return rowsRamp(x, y, ch); };
+    const OFX::Matrix3x3 rot = rowsRotation(30., 0.8, 63.3, 52.7);
+    for (double amount : { 0., 0.5, 1. }) {
+        for (int centered = 0; centered < 2; ++centered) {
+            char id[96];
+            std::snprintf(id, sizeof(id), "fold, directional blur Amount %g, centered %d, then rotated", amount, centered);
+            RowsCfg b;
+            b.id = id;
+            b.H = rot;
+            b.extend = 0;
+            b.blackOutside = false;
+            const OfxRectI win = { 0, 0, 100, 100 };
+            // node by node
+            std::vector<float> nodes;
+            if (amount == 0.) {
+                gSrcRoD = { 0., 0., 100., 100. };
+                nodes = rowsRender<float>(b, win, ramp, srcB);
+            } else {
+                const OfxRectI aWin = { -10, -10, 110, 110 };
+                gSrcRoD = { 0., 0., 100., 100. };
+                const std::vector<float> a = renderDirBlur(amount, centered != 0, aWin, ramp);
+                gSrcRoD = { (double)aWin.x1, (double)aWin.y1, (double)aWin.x2, (double)aWin.y2 };
+                nodes = rowsRender<float>(b, win, [&](int x, int y, int ch) { return rowsAt(a, aWin, x, y, ch); }, aWin);
+            }
+            // folded
+            Instance in(false);
+            setDirBlur(in, kDirBlurH, amount, centered != 0, 0.);
+            double m[9];
+            int edges = 0;
+            const bool gives = draftTransform(in, m, &edges);
+            RowsCfg f = b;
+            f.hasSrcMatrix = true;
+            std::copy(m, m + 9, f.srcMatrix);
+            gSrcRoD = { 0., 0., 100., 100. };
+            const std::vector<float> folded = rowsRender<float>(f, win, ramp, srcB);
+            const auto insideA = [&](int x, int y) {
+                const OFX::Point3D p = rot * OFX::Point3D(x + 0.5, y + 0.5, 1.);
+
+                return (10 <= p.x) && (p.x < 90) && (10 <= p.y) && (p.y < 90);
+            };
+            const int d = gives ? rowsDiff(nodes, folded, win, insideA) : -1;
+            ++gChecks;
+            if (d != 0) {
+                ++gFailures;
+                std::printf("FAIL %s: %s, %d values differ from the chain node by node\n", id,
+                            gives ? "gives a transform" : "no transform", d);
+            }
+        }
+    }
+    gSrcRoD = savedSrcRoD;
+    OFX::Private::gEffectSuite = savedEffectSuite;
+}
+#endif // OFXS_SUPPORT_HAS_TRANSFORM_EDGES
+
 // The getTransform action (the host's concatenation of the transforms) of an instance with the inverse transform H, for
 // every edge setting (Extend Edges without the param, unchecked or checked; Black Outside; at the identity), in draft and
 // non-draft renders, and with motion blur:
@@ -2830,7 +3100,9 @@ main()
     testRenderUnknownFilter();
     testExtendEdges();
     testExtendEdgesRows();
+    testGetTransformDirBlur();
 #ifdef OFXS_SUPPORT_HAS_TRANSFORM_EDGES
+    testFoldDirBlur();
     testTransformEdges();
 #endif
     std::printf("transform3x3 roi: %d checks, %d failed\n", gChecks, gFailures);
