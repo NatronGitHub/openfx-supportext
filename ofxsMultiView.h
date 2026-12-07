@@ -19,14 +19,16 @@
  * ***** END LICENSE BLOCK ***** */
 
 /*
- * The image fetch and the view indices of the multiview plug-ins (Anaglyph, JoinViews, MixViews, OneView,
- * SideBySide).
+ * The image fetch, the view indices and the view params of the multiview plug-ins (Anaglyph, JoinViews, MixViews,
+ * OneView, SideBySide).
  */
 
 #ifndef openfx_supportext_ofxsMultiView_h
 #define openfx_supportext_ofxsMultiView_h
 
 #include <algorithm>
+#include <climits> // INT_MAX
+#include <string>
 
 #include "ofxsImageEffect.h"
 
@@ -97,6 +99,113 @@ clampView(const ImageEffect& effect,
 #endif
 
     return (std::max)(0, view);
+}
+
+// The params that choose views: a view (OneView, SideBySide) or a pair of views, left and right (Anaglyph,
+// MixViews). They are the host's view menus where it has them (kFnOfxParamTypeViewChooser and
+// kFnOfxParamTypeViewPair, OFX_EXTENSIONS_NUKE), else view indices (Int and Int2D params, from 0); not animated,
+// and hidden on hosts that have a single view (hostHasViews()). The instance fetches them with fetchViewParam and
+// fetchViewsParam, which return the param that the describe defined.
+
+// A view param, with the view defaultView by default.
+inline IntParamDescriptor*
+defineViewParam(ImageEffectDescriptor& desc,
+                const std::string& name,
+                const std::string& label,
+                const std::string& hint,
+                int defaultView,
+                PageParamDescriptor* page)
+{
+    IntParamDescriptor* param = NULL;
+#ifdef OFX_EXTENSIONS_NUKE
+    param = desc.defineViewChooserParam(name); // NULL if the host has no view chooser params
+#endif
+    if (!param) {
+        param = desc.defineIntParam(name);
+        param->setRange(0, INT_MAX);
+        param->setDisplayRange(0, 1);
+    }
+    param->setLabel(label);
+    param->setHint(hint);
+    param->setDefault(defaultView);
+    param->setAnimates(false);
+    param->setIsSecretAndDisabled( !hostHasViews() );
+    if (page) {
+        page->addChild(*param);
+    }
+
+    return param;
+}
+
+// A pair of views, the left one and the right one, by default views 0 and 1.
+inline Int2DParamDescriptor*
+defineViewsParam(ImageEffectDescriptor& desc,
+                 const std::string& name,
+                 const std::string& label,
+                 const std::string& hint,
+                 PageParamDescriptor* page)
+{
+    Int2DParamDescriptor* param = NULL;
+#ifdef OFX_EXTENSIONS_NUKE
+    param = desc.defineViewPairParam(name); // NULL if the host has no view pair params
+#endif
+    if (!param) {
+        param = desc.defineInt2DParam(name);
+        param->setDimensionLabels("left", "right");
+        param->setRange(0, 0, INT_MAX, INT_MAX);
+        param->setDisplayRange(0, 0, 1, 1);
+    }
+    param->setLabel(label);
+    param->setHint(hint);
+    param->setDefault(0, 1);
+    param->setAnimates(false);
+    param->setIsSecretAndDisabled( !hostHasViews() );
+    if (page) {
+        page->addChild(*param);
+    }
+
+    return param;
+}
+
+// The view param of defineViewParam: the view chooser, or the Int param.
+inline IntParam*
+fetchViewParam(const ImageEffect& effect,
+               const std::string& name)
+{
+#ifdef OFX_EXTENSIONS_NUKE
+    if (effect.getParam(name)->getType() == eViewChooserParam) {
+        return effect.fetchViewChooserParam(name);
+    }
+#endif
+
+    return effect.fetchIntParam(name);
+}
+
+// The pair of views of defineViewsParam: the view pair, or the Int2D param.
+inline Int2DParam*
+fetchViewsParam(const ImageEffect& effect,
+                const std::string& name)
+{
+#ifdef OFX_EXTENSIONS_NUKE
+    if (effect.getParam(name)->getType() == eViewPairParam) {
+        return effect.fetchViewPairParam(name);
+    }
+#endif
+
+    return effect.fetchInt2DParam(name);
+}
+
+// The left and right views of a pair of views at time, clamped to the host's views (clampView).
+inline void
+getViewsAtTime(const ImageEffect& effect,
+               const Int2DParam& views,
+               double time,
+               int* left,
+               int* right)
+{
+    views.getValueAtTime(time, *left, *right);
+    *left = clampView(effect, *left);
+    *right = clampView(effect, *right);
 }
 } // namespace OFX
 

@@ -25,6 +25,12 @@
 #ifndef IO_ofxsResolution_h
 #define IO_ofxsResolution_h
 
+#include <cassert>
+#include <optional>
+
+#include "ofxsParam.h"
+#include "ofxsChoiceToEnum.h"
+
 #define kParamFormatPCVideo        "PC_Video"
 #define kParamFormatPCVideoLabel   "PC_Video 640x480"
 #define kParamFormatNTSC           "NTSC"
@@ -141,6 +147,42 @@ getFormatResolution(const EParamFormat format,
         *width = 2048; *height = 2048; *par = 1.; break;
     default:
         break;
+    }
+}
+
+// The size and PAR of the format of a Format Choice value, and true; false, leaving them as they are, if the value
+// is not an option (a corrupt project, a buggy host or a script), which can't be cast to EParamFormat.
+//     if ( !getFormatResolution(_format->getValue(), &w, &h, &par) ) { ...a default format }
+[[nodiscard]] inline bool
+getFormatResolution(int formatValue,
+                    int *width,
+                    int *height,
+                    double *par)
+{
+    const std::optional<EParamFormat> format =
+        ofxsChoiceToEnum( formatValue, static_cast<EParamFormat>(eParamFormatCount - 1) );
+    if (!format) {
+        return false;
+    }
+    getFormatResolution(*format, width, height, par);
+
+    return true;
+}
+
+// What changedParam does for the Format param, since the host doesn't handle it: sets the size and PAR params to
+// those of the format of formatValue (the PAR first), or leaves them as they are if the value is not an option.
+//     setFormatSizeAndPar(_format->getValue(), *_formatSize, *_formatPar);
+inline void
+setFormatSizeAndPar(int formatValue,
+                    Int2DParam& size,
+                    DoubleParam& par)
+{
+    int w = 0, h = 0;
+    double p = -1;
+    if ( getFormatResolution(formatValue, &w, &h, &p) ) {
+        assert(p != -1);
+        par.setValue(p);
+        size.setValue(w, h);
     }
 }
 } // namespace OFX

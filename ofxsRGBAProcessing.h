@@ -343,6 +343,32 @@ ofxsCopyBackUnprocessedChannels(const PIX *srcPix,
     }
 }
 
+// the name of the param of ofxsPremultDescribeParamChanged that most plug-ins use (openfx-misc's plug-ins define it
+// too, the same: an identical redefinition is valid)
+#define kParamPremultChanged "premultChanged"
+
+/** @brief The hidden Boolean param that records that the user changed (Un)premult (premultChanged), or
+   another param that a plug-in sets from the source clip (e.g. processChanged), so that
+   ofxsPremultUpdateFromSourceClip no longer sets it: false by default, not animated, and its changes don't
+   render again. The plug-in sets it to true in changedParam, on a user edit of that param.
+   To be called from describeInContext(). */
+inline BooleanParamDescriptor*
+ofxsPremultDescribeParamChanged(ImageEffectDescriptor &desc,
+                                const std::string &name,
+                                PageParamDescriptor *page)
+{
+    BooleanParamDescriptor* param = desc.defineBooleanParam(name);
+    param->setDefault(false);
+    param->setIsSecretAndDisabled(true);
+    param->setAnimates(false);
+    param->setEvaluateOnChange(false);
+    if (page) {
+        page->addChild(*param);
+    }
+
+    return param;
+}
+
 /** @brief When the user connects the source clip, and the premult parameter was never
    changed by the user, set premult according to the source premultiplication state.
    To be called from ImageEffect::changedClip(). */

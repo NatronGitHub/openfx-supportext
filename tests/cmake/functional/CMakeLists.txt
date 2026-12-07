@@ -154,13 +154,21 @@ add_subdirectory(otherdir)
 #      switches, for both filter sets (#303), and ofxsFilterSincAxis() gives the closed-form sinc
 #      weights and the clamped taps. Header-only, as prefilter_roi;
 #    - choice_to_enum: ofxsChoiceToEnum() converts a Choice value to an enum only if it is one of its options,
-#      and returns no value otherwise (#327). Header-only, and without the Support library;
+#      and returns no value otherwise (#327); ofxsChoiceToEnumForRender() and ofxsRenderFailsUnless() fail the
+#      render with a persistent message on an unknown value, and clear it on a known one (#348). Header-only;
 #    - coords_par: Coords::parOrOne() and formatToCanonical() give what the plug-ins' copies compute, bit for
 #      bit, and 1 for a PAR that is not > 0. Header-only, as prefilter_roi;
 #    - lut_exact: ofxsLut.h's unclamped sRGB functions, hueOf and the exact BT.709 Y'PbPr matrix give the
 #      standards' values, and the clamped sRGB functions are unchanged;
+#    - file_open: read_file_utf8() (FILEOPEN) reads a file with a UTF-8 name byte for byte, an empty file as empty,
+#      and a missing one as false, a read error as false, and closes its file (#348);
+#    - format_resolution: getFormatResolution() gives each format's label's size and PAR, and only for a Format
+#      value that is an option, and setFormatSizeAndPar() writes the PAR and the size of an option only (#348);
 #    - multiview_views: hostHasViews() and clampView() (ofxsMultiView.h) on a fake host with the multiview plane
-#      suite, the Vegas stereoscopic suite or neither;
+#      suite, the Vegas stereoscopic suite or neither; the view params' describe and fetch on a host with views
+#      or not, and view params or not (#348);
+#    - premult_changed: ofxsPremultDescribeParamChanged() describes the hidden param that records a user change of
+#      (Un)premult, which ofxsPremultUpdateFromSourceClip() follows (#348);
 #    - filter_ties: ofxsNearestPixel() takes a source position within 1e-9 pixel of an edge as on the edge, and
 #      Impulse and Box give the exact source pixel of a 90-degree rotation at PAR 16/15 (openfx-misc#492).
 #      Header-only, as prefilter_roi;
@@ -319,13 +327,20 @@ target_include_directories(functional_filter_dispatch PRIVATE "${SX_SUPPORTEXT_D
 target_link_libraries(functional_filter_dispatch PRIVATE openfx::Support)
 sx_test_program(functional_choice_to_enum choice_to_enum.cpp)
 target_include_directories(functional_choice_to_enum PRIVATE "${SX_SUPPORTEXT_DIR}")
+target_link_libraries(functional_choice_to_enum PRIVATE openfx::Support)
 sx_test_program(functional_coords_par coords_par.cpp)
 target_include_directories(functional_coords_par PRIVATE "${SX_SUPPORTEXT_DIR}")
 target_link_libraries(functional_coords_par PRIVATE openfx::Support) # (for its include directories)
 sx_test_program(functional_lut_exact lut_exact.cpp)
 supportext_add_sources(functional_lut_exact COMPONENTS LUT)
+sx_test_program(functional_file_open file_open.cpp)
+supportext_add_sources(functional_file_open COMPONENTS FILEOPEN)
+sx_test_program(functional_format_resolution format_resolution.cpp)
+supportext_add_sources(functional_format_resolution) # header-only: the include directories and openfx::Support
 sx_test_program(functional_multiview_views multiview_views.cpp)
 supportext_add_sources(functional_multiview_views) # header-only: the include directories and openfx::Support
+sx_test_program(functional_premult_changed premult_changed.cpp)
+supportext_add_sources(functional_premult_changed) # header-only: the include directories and openfx::Support
 sx_test_program(functional_filter_ties filter_ties.cpp)
 target_include_directories(functional_filter_ties PRIVATE "${SX_SUPPORTEXT_DIR}")
 target_link_libraries(functional_filter_ties PRIVATE openfx::Support)
