@@ -117,14 +117,14 @@
  * the spec discourages), or draw nothing on hosts that pass no draw context to
  * V1 overlays.
  *
- * Requirements: SupportExt needs NatronGitHub openfx 0b19e90e (2026-11-28) or
+ * Requirements: SupportExt needs NatronGitHub openfx 7ae8096d (2026-12-03) or
  * later. This header checks the OFXS_SUPPORT_HAS_DRAWCONTEXT,
  * OFXS_SUPPORT_HAS_OVERLAY_INTERACT_V1_ENTRY, OFXS_SUPPORT_HAS_OVERLAY_HAS_OPENGL_DRAW,
  * OFXS_SUPPORT_HAS_OPENGL_CONTEXT_CHECK, OFXS_SUPPORT_HAS_PARAM_USE_HOST_OVERLAY_HANDLE
  * (for ofxsPositionInteract.h) and OFXS_SUPPORT_HAS_THREAD_SCOPE of the Support
  * library (an older Support library is an error, with or without the DrawSuite
  * backend); Ramp, TransformInteract, Transform3x3 and Generator check
- * OFXS_SUPPORT_HAS_SPEC_PARAM_DEFAULTS.
+ * OFXS_SUPPORT_HAS_SPEC_PARAM_DEFAULTS; ofxsMultiView.h checks the view chooser params.
  *
  * Enabling the DrawSuite backend: it is enabled by default; -DOFXS_HAVE_DRAWSUITE=0 disables it, and an empty value
  * (-DOFXS_HAVE_DRAWSUITE=) is an error. Without it, everything draws with OpenGL and
@@ -208,7 +208,7 @@
 #if !defined(OFXS_SUPPORT_HAS_DRAWCONTEXT) || !defined(OFXS_SUPPORT_HAS_OVERLAY_INTERACT_V1_ENTRY) || \
     !defined(OFXS_SUPPORT_HAS_OVERLAY_HAS_OPENGL_DRAW) || !defined(OFXS_SUPPORT_HAS_OPENGL_CONTEXT_CHECK) || \
     !defined(OFXS_SUPPORT_HAS_PARAM_USE_HOST_OVERLAY_HANDLE) || !defined(OFXS_SUPPORT_HAS_THREAD_SCOPE)
-#error "SupportExt needs NatronGitHub openfx 0b19e90e (2026-11-28) or later, whose Support library has OFX::MultiThread::ThreadScope"
+#error "SupportExt needs NatronGitHub openfx 7ae8096d (2026-12-03) or later; this one predates 0b19e90e, whose Support library has OFX::MultiThread::ThreadScope"
 #endif
 
 namespace OFX {

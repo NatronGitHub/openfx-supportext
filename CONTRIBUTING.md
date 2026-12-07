@@ -48,11 +48,12 @@ Requirements
   "C++ standard" row of the guide's
   [Differences between the repositories](https://natron.readthedocs.io/en/rb-2.6/maintainers/guidelines.html#differences-between-the-repositories)).
 - The [NatronGitHub fork of openfx](https://github.com/NatronGitHub/openfx)
-  (the Natron extensions), at its `master` as CI uses (0b19e90e or later, whose
+  (the Natron extensions), at its `master` as CI uses (7ae8096d or later, whose
   Support library has `OFX::MultiThread::ThreadScope`, which ofxsOverlayDraw.h
-  needs, and sets the spec param defaults, which ofxsGenerator, ofxsRamp,
-  ofxsTransform3x3 and ofxsTransformInteract need; each is an `#error` without
-  its feature).
+  needs, sets the spec param defaults, which ofxsGenerator, ofxsRamp,
+  ofxsTransform3x3 and ofxsTransformInteract need, and has the view chooser and
+  view pair params, which ofxsMultiView.h needs; each is a compile error with a
+  message naming the commit, without its feature).
 - OFX 1.4 hosts must keep working (the guide's
   [OpenFX specification and ABI](https://natron.readthedocs.io/en/rb-2.6/maintainers/guidelines.html#openfx-specification-and-abi)):
   here, the overlays keep an OpenGL V1 path.
