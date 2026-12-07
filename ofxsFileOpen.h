@@ -39,6 +39,10 @@ std::string utf16_to_utf8 (const std::wstring& str);
 bool exists_utf8(const char* path_utf8);
 int remove_utf8(const char* path_utf8);
 std::FILE* fopen_utf8(const char* path, const char* mode);
+// The contents of the file at the UTF-8 path, opened with fopen_utf8 in mode: "rb", or "r" for a text file
+// (Windows then converts CRLF to LF); false if it can't be opened or read (contents is then unchanged if it
+// can't be opened, else what was read).
+[[nodiscard]] bool read_file_utf8(const char* path_utf8, const char* mode, std::string* contents);
 
 } // namespace OFX
 #endif /* defined(openfx_supportext_ofxsFileOpen_h) */

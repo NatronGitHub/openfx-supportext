@@ -160,6 +160,8 @@ add_subdirectory(otherdir)
 #      bit, and 1 for a PAR that is not > 0. Header-only, as prefilter_roi;
 #    - lut_exact: ofxsLut.h's unclamped sRGB functions, hueOf and the exact BT.709 Y'PbPr matrix give the
 #      standards' values, and the clamped sRGB functions are unchanged;
+#    - file_open: read_file_utf8() (FILEOPEN) reads a file with a UTF-8 name byte for byte, an empty file as empty,
+#      and a missing one as false, a read error as false, and closes its file (#348);
 #    - format_resolution: getFormatResolution() gives each format's label's size and PAR, and only for a Format
 #      value that is an option, and setFormatSizeAndPar() writes the PAR and the size of an option only (#348);
 #    - multiview_views: hostHasViews() and clampView() (ofxsMultiView.h) on a fake host with the multiview plane
@@ -331,6 +333,8 @@ target_include_directories(functional_coords_par PRIVATE "${SX_SUPPORTEXT_DIR}")
 target_link_libraries(functional_coords_par PRIVATE openfx::Support) # (for its include directories)
 sx_test_program(functional_lut_exact lut_exact.cpp)
 supportext_add_sources(functional_lut_exact COMPONENTS LUT)
+sx_test_program(functional_file_open file_open.cpp)
+supportext_add_sources(functional_file_open COMPONENTS FILEOPEN)
 sx_test_program(functional_format_resolution format_resolution.cpp)
 supportext_add_sources(functional_format_resolution) # header-only: the include directories and openfx::Support
 sx_test_program(functional_multiview_views multiview_views.cpp)

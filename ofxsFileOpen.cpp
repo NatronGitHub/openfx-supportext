@@ -24,6 +24,9 @@
 
 #include "ofxsFileOpen.h"
 
+#include <cstddef>
+#include <memory>
+
 #if defined(_WIN32)
 #include <windows.h>
 #include <fcntl.h>
@@ -114,5 +117,25 @@ fopen_utf8(const char* path_utf8,
     // on Unix platforms passing in UTF-8 works
     return std::fopen (path_utf8, mode);
 #endif
+}
+
+bool
+read_file_utf8(const char* path_utf8,
+               const char* mode,
+               std::string* contents)
+{
+    struct Closer { void operator()(std::FILE* f) const { std::fclose(f); } };
+    const std::unique_ptr<std::FILE, Closer> f( fopen_utf8(path_utf8, mode) );
+    if (!f) {
+        return false;
+    }
+    contents->clear();
+    char buf[16384];
+    std::size_t n;
+    while ( ( n = std::fread( buf, 1, sizeof(buf), f.get() ) ) > 0 ) {
+        contents->append(buf, n);
+    }
+
+    return !std::ferror( f.get() );
 }
 } // namespace OFX
