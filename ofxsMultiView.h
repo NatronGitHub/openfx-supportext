@@ -29,10 +29,35 @@
 #include <algorithm>
 #include <climits> // INT_MAX
 #include <string>
+#include <type_traits>
+#include <utility>
 
 #include "ofxsImageEffect.h"
 
 namespace OFX {
+#ifdef OFX_EXTENSIONS_NUKE
+// SupportExt needs NatronGitHub openfx 7ae8096d (2026-12-03) or later, whose Support library has the view chooser and view
+// pair params (defineViewChooserParam() and the others, used below). That commit defines no feature macro, and the
+// macros it uses (OFX_EXTENSIONS_NUKE, kFnOfxParamTypeViewChooser) predate it, so an #error can't tell: this
+// static_assert on the member is the check, and its message comes before the errors of the calls below.
+namespace ofxsMultiViewDetail {
+template <class D, class = void>
+struct HasViewChooserParam
+    : std::false_type
+{
+};
+
+template <class D>
+struct HasViewChooserParam<D, std::void_t<decltype( std::declval<D&>().defineViewChooserParam( std::string() ) )> >
+    : std::true_type
+{
+};
+} // namespace ofxsMultiViewDetail
+static_assert(ofxsMultiViewDetail::HasViewChooserParam<ImageEffectDescriptor>::value,
+              "SupportExt needs NatronGitHub openfx 7ae8096d (2026-12-03) or later, whose Support library has the view chooser "
+              "and view pair params (ParamSetDescriptor::defineViewChooserParam)");
+#endif
+
 // The image of a view of clip at time. OFX 1.4 hosts have neither the multiview plane suite
 // (kFnOfxImageEffectPlaneSuite v2, OFX_EXTENSIONS_NUKE) nor the Vegas stereoscopic suite
 // (OFX_EXTENSIONS_VEGAS): they have a single view, which is then every view (clip->fetchImage()).

@@ -315,9 +315,11 @@ OFX::PageParamDescriptor * Transform3x3DescribeInContextBegin(OFX::ImageEffectDe
 // ones Off. maskFringe (masked only) opts in to the Fringe checkbox of the mask (ofxsMaskDescribeParams), which
 // Transform3x3Plugin then applies. extendEdges opts in to the Extend Edges checkbox (kParamTransform3x3ExtendEdges, off
 // by default): when it is checked, Black Outside is off and the transform is not the identity, the RoD is the union of
-// the transformed source RoD and the source RoD, and getTransform gives no transform (a host that concatenates it would
-// lose that RoD). When the render has one transform (no motion blur, or a transform that doesn't move over the shutter),
-// outside the transformed image each output row repeats an end of its span of the image, as the reference host does
+// the transformed source RoD and the source RoD, and getTransform gives the transform and reports Extend Edges
+// (TransformArguments::transformEdges) to a host that folds the edge handling of transforms (built with an openfx
+// without OFXS_SUPPORT_HAS_TRANSFORM_EDGES, it gives no transform). When the render has one transform (no motion
+// blur, or a transform that doesn't move over the shutter), outside the transformed image each output row repeats an
+// end of its span of the image, as the reference host does
 // (Transform3x3ProcessorBase::setExtendEdges); with motion blur over a moving transform, the source stays clamped in
 // source space. The image itself renders as without Extend Edges. The next opt-in should make these
 // options a struct, rather than a tenth argument.

@@ -37,6 +37,10 @@
 // Extend Edges (openfx-misc#534, testExtendEdges): the opt-in checkbox of Transform3x3DescribeInContextEnd extends the
 // RoD to the source RoD with Black Outside off, and a plug-in without it keeps its RoD (see testExtendEdges).
 //
+// The edge handling of folded transforms (openfx-supportext#350, testGetTransformEdges and testTransformEdges): what
+// getTransform gives and reports for each edge setting, and the render of a source image that carries a folded edge
+// value, on hosts with and without the flag, also against the chain rendered node by node.
+//
 // Prints one line per failed check, and exits with 0 if all passed.
 #include <algorithm>
 #include <array>
@@ -1071,11 +1075,13 @@ renderExtended(OFX::FilterEnum filter,
 }
 
 // The getTransform action (kFnOfxImageEffectCanTransform, which Natron uses to concatenate transforms) of an instance
-// with the inverse transform H: whether it gives a transform
+// with the inverse transform H: whether it gives a transform, and (if edges) the edge handling it reports
+// (TransformArguments::transformEdges, with OFXS_SUPPORT_HAS_TRANSFORM_EDGES; else 0)
 bool
 givesTransform(Instance& in,
                const OFX::Matrix3x3& H,
-               bool draft)
+               bool draft,
+               int* edges = NULL)
 {
     in.plugin->inverse = H;
     OFX::TransformArguments targs;
@@ -1086,8 +1092,16 @@ givesTransform(Instance& in,
     targs.renderView = 0;
     OFX::Clip* clip = NULL;
     double m[9];
+    const bool gives = static_cast<OFX::ImageEffect&>(*in.plugin).getTransform(targs, clip, m);
+    if (edges) {
+#ifdef OFXS_SUPPORT_HAS_TRANSFORM_EDGES
+        *edges = (int)targs.transformEdges;
+#else
+        *edges = 0;
+#endif
+    }
 
-    return static_cast<OFX::ImageEffect&>(*in.plugin).getTransform(targs, clip, m);
+    return gives;
 }
 
 // the time of the fake host's timeline, for the constructor's enabled state
@@ -1159,6 +1173,10 @@ struct RowsCfg
     double mix = 1.;
     bool hasSrcMatrix = false; // a transform attached to the source image by the host (kFnOfxPropMatrix2D)
     double srcMatrix[9] = { 1, 0, 0, 0, 1, 0, 0, 0, 1 };
+    int folded = -1; // the folded edge handling attached with it (SxMock::setImageTransform; -1: none)
+    bool blackOutside = false;
+    bool hasImgRoD = false; // the source image's RoD is imgRoD, not its bounds (a host's crop of a larger image)
+    OfxRectI imgRoD = { 0, 0, 0, 0 };
 };
 
 template <class PIX>
@@ -1220,7 +1238,7 @@ rowsRender(const RowsCfg& c,
         in.mock.clips[clip]->s[kOfxImageEffectPropPixelDepth] = { rowsDepth<PIX>() };
         in.mock.clips[clip]->d[kOfxImagePropPixelAspectRatio] = { c.par };
     }
-    in.setBool(kParamFilterBlackOutside, false);
+    in.setBool(kParamFilterBlackOutside, c.blackOutside);
     in.setBool(kParamFilterClamp, c.clamp);
     in.mock.params.params[kParamFilterType]->value[0] = (double)c.filter;
     in.setDownscale(c.down);
@@ -1245,7 +1263,10 @@ rowsRender(const RowsCfg& c,
         p->s[kOfxImagePropField] = { c.fielded ? kOfxImageFieldLower : kOfxImageFieldNone };
     }
     if (c.hasSrcMatrix) {
-        src.props.d[kFnOfxPropMatrix2D] = std::vector<double>(c.srcMatrix, c.srcMatrix + 9);
+        SxMock::setImageTransform(src.props, c.srcMatrix, c.folded);
+    }
+    if (c.hasImgRoD) {
+        src.props.i[kOfxImagePropRegionOfDefinition] = { c.imgRoD.x1, c.imgRoD.y1, c.imgRoD.x2, c.imgRoD.y2 };
     }
     gImages[in.mock.clips[kOfxImageEffectOutputClipName].get()] = &dst.props;
     gImages[in.mock.clips[kOfxImageEffectSimpleSourceClipName].get()] = &src.props;
@@ -1289,7 +1310,7 @@ rowsRoI(const RowsCfg& c,
     Instance in(c.masked, c.motionBlur, 0, c.extend);
     in.mock.clips[kOfxImageEffectSimpleSourceClipName]->d[kOfxImagePropPixelAspectRatio] = { c.par };
     in.mock.clips[kOfxImageEffectOutputClipName]->d[kOfxImagePropPixelAspectRatio] = { c.par };
-    in.setBool(kParamFilterBlackOutside, false);
+    in.setBool(kParamFilterBlackOutside, c.blackOutside);
     in.mock.params.params[kParamFilterType]->value[0] = (double)c.filter;
     in.setDownscale(c.down);
     if (c.masked) {
@@ -1895,6 +1916,568 @@ testExtendEdgesRows()
     OFX::Private::gEffectSuite = savedEffectSuite;
 }
 
+#ifdef OFXS_SUPPORT_HAS_TRANSFORM_EDGES
+// the RoD action's RoD of the instance of a rows render (render scale 1, PAR 1), enclosed in pixels
+OfxRectI
+rowsRoD(const RowsCfg& c)
+{
+    Instance in(c.masked, c.motionBlur, 0, c.extend);
+    in.setBool(kParamFilterBlackOutside, c.blackOutside);
+    in.mock.params.params[kParamFilterType]->value[0] = (double)c.filter;
+    in.setDownscale(c.down);
+    in.plugin->inverse = c.H;
+    const OfxRectD r = rodOf(in);
+
+    return { (int)std::floor(r.x1), (int)std::floor(r.y1), (int)std::ceil(r.x2), (int)std::ceil(r.y2) };
+}
+
+// The number of float values of win that differ between a and b, at the pixels that keep(x, y) selects
+template <class K>
+int
+rowsDiff(const std::vector<float>& a,
+         const std::vector<float>& b,
+         const OfxRectI& win,
+         K keep)
+{
+    int diff = 0;
+    for (int y = win.y1; y < win.y2; ++y) {
+        for (int x = win.x1; x < win.x2; ++x) {
+            for (int ch = 0; keep(x, y) && ch < 4; ++ch) {
+                const float u = rowsAt(a, win, x, y, ch), v = rowsAt(b, win, x, y, ch);
+                diff += ( std::memcmp( &u, &v, sizeof(float) ) != 0 ) ? 1 : 0;
+            }
+        }
+    }
+
+    return diff;
+}
+
+// The host's RoD of an upstream node with Extend Edges whose forward pixel transform (render scale 1) is m, on the
+// 100 x 100 source: the bounding box of the source and of its image by m
+OfxRectD
+foldedUpstreamRoD(const double m[9])
+{
+    OfxRectD r = { 0., 0., 100., 100. };
+    for (int k = 0; k < 4; ++k) {
+        const double x = (k & 1) ? 100. : 0., y = (k & 2) ? 100. : 0., w = m[6] * x + m[7] * y + m[8];
+        const double px = (m[0] * x + m[1] * y + m[2]) / w, py = (m[3] * x + m[4] * y + m[5]) / w;
+        r.x1 = (std::min)(r.x1, px);
+        r.y1 = (std::min)(r.y1, py);
+        r.x2 = (std::max)(r.x2, px);
+        r.y2 = (std::max)(r.y2, py);
+    }
+
+    return r;
+}
+
+// The edge handling of folded transforms (openfx-supportext#350), on a 100 x 100 ramp in float, with the source image
+// carrying a transform (kFnOfxPropMatrix2D) and a folded edge value (kNatronOfxImageEffectPropTransformEdges) as a host
+// that folds them attaches them (SxMock::setImageTransform):
+// - on a host that advertises the flag, a folded value 1 or 2 replaces the receiver's own settings: the render equals,
+//   bit for bit, the render with the receiver's Black Outside (1) or Extend Edges (2) on and nothing folded, from settings
+//   that differ (and render otherwise, so the check bites), also for a plug-in without the Extend Edges param; a folded
+//   0 leaves the receiver's own settings. Rotations and a perspective, with Impulse and Cubic, on the host's translation
+//   and rotation of the source;
+// - on a host without the flag, the image's value is ignored: the render is that of the receiver's own settings;
+// - the chain rendered node by node (the upstream node A, an integer translation, rendered into its RoD, then the receiver
+//   B on A's image) equals the folded render (B on the source, with A's translation and A's edge value), where the
+//   folding is exact (Impulse): A with neither, and B with Black Outside or not, rotated; A with Black Outside, and B
+//   without, rotated; A with Extend Edges, and B scaled along the axes (where Extend Edges's rows repeat the edge pixels),
+//   without Black Outside (where the folded value changes nothing), and with it inside the image of A's RoD (A's
+//   extended region, which B's own Black Outside would leave black in the folded render);
+// - the source RoD of a folded Extend Edges is the image's, also with an identity matrix, where the host's RoD of the
+//   upstream node (the clip's, larger) differs;
+// - with the receiver's own motion blur over a moving transform, a folded Extend Edges extends nothing and a folded
+//   Black Outside renders as the receiver's own;
+// - tiles of a folded Extend Edges, the source fetched as Natron does (the receiver's RoI mapped by the inverse of the
+//   folded matrix), equal the whole render, also with the receiver's own Black Outside on: the RoI action covers what
+//   the folded Extend Edges reads. The tiles whose mapped RoI misses the source (the host gives no image) but that are
+//   not transparent are the same as with nothing folded (the host's part, with a rotated upstream node);
+// - without the host's flag, the RoI is the same on a host that can attach transforms as on one that can't.
+void
+testTransformEdges()
+{
+    static OfxImageEffectSuiteV1 es = *OFX::Private::gEffectSuite;
+    es.clipGetRegionOfDefinition = clipGetRegionOfDefinition;
+    es.clipGetImage = clipGetImage;
+    es.abort = neverAbort;
+    OfxImageEffectSuiteV1* const savedEffectSuite = OFX::Private::gEffectSuite;
+    OFX::Private::gEffectSuite = &es;
+    const OfxRectD savedSrcRoD = gSrcRoD;
+    const OfxRectI srcB = { 0, 0, 100, 100 };
+    const auto ramp = [](int x, int y, int ch) { return rowsRamp(x, y, ch); };
+    const auto all = [](int, int) { return true; };
+
+    // the folded value replaces the receiver's own settings, on a host with the flag; it is ignored on a host without it
+    {
+        const double translated[9] = { 1, 0, 20, 0, 1, 0, 0, 0, 1 };
+        const double c = std::cos(0.3), sn = std::sin(0.3);
+        const double rotated[9] = { c, -sn, 30, sn, c, -10, 0, 0, 1 };
+        struct
+        {
+            const char* id;
+            const double* m;
+            OFX::Matrix3x3 H;
+            OfxRectI win;
+        } const chains[] = {
+            { "translated, rotated", translated, rowsRotation(30., 0.8, 70., 50.), { -8, -8, 140, 109 } },
+            { "rotated, cornerpin", rotated, rowsCornerPin(kCornerPinTo), { -8, -8, 120, 120 } },
+        };
+        // the folded value and the receiver's settings (Extend Edges param, -1: none; Black Outside) with it, and the
+        // receiver's settings that render the same with nothing folded
+        struct
+        {
+            int folded;
+            int extend;
+            bool blackOutside;
+            int ownExtend;
+            bool ownBlackOutside;
+        } const cases[] = {
+            { 1, 1, false, 1, true },
+            { 1, -1, false, -1, true },
+            { 2, 0, true, 1, false },
+            { 2, -1, true, 1, false },
+            { 2, -1, false, 1, false },
+            { 0, 1, false, 1, false },
+            { 0, 0, true, 0, true },
+        };
+        for (const auto& ch : chains) {
+            // the host's RoD of the upstream node, larger than the image: with Extend Edges, the union of its
+            // transformed source and the source (the receiver's folded Extend Edges uses the image's RoD)
+            gSrcRoD = foldedUpstreamRoD(ch.m);
+            for (OFX::FilterEnum f : { OFX::eFilterImpulse, OFX::eFilterCubic }) {
+                for (const auto& t : cases) {
+                    char id[128];
+                    std::snprintf(id, sizeof(id), "transform edges, %s, filter %d, folded %d, Extend Edges %d, Black Outside %d",
+                                  ch.id, (int)f, t.folded, t.extend, (int)t.blackOutside);
+                    RowsCfg r;
+                    r.id = id;
+                    r.H = ch.H;
+                    r.filter = f;
+                    r.win = ch.win;
+                    r.hasSrcMatrix = true;
+                    std::copy(ch.m, ch.m + 9, r.srcMatrix);
+                    r.extend = t.ownExtend;
+                    r.blackOutside = t.ownBlackOutside;
+                    SxMock::setSupportsTransformEdges(true);
+                    const std::vector<float> own = rowsRender<float>(r, r.win, ramp, srcB);
+                    RowsCfg g = r;
+                    g.extend = t.extend;
+                    g.blackOutside = t.blackOutside;
+                    g.folded = t.folded;
+                    const std::vector<float> folded = rowsRender<float>(g, g.win, ramp, srcB);
+                    g.folded = -1;
+                    const std::vector<float> plain = rowsRender<float>(g, g.win, ramp, srcB);
+                    // a host without the flag: the receiver's own settings
+                    SxMock::setSupportsTransformEdges(false);
+                    g.folded = t.folded;
+                    const std::vector<float> noFlag = rowsRender<float>(g, g.win, ramp, srcB);
+                    const int d = rowsDiff(own, folded, r.win, all), bite = rowsDiff(own, plain, r.win, all);
+                    const int n = rowsDiff(plain, noFlag, r.win, all);
+                    ++gChecks;
+                    if ( (d != 0) || ( (t.folded != 0) && (bite == 0) ) || (n != 0) ) {
+                        ++gFailures;
+                        std::printf("FAIL %s: %d values differ from the render with the folded setting, %d from the render of the "
+                                    "receiver's settings (0: the check doesn't bite), %d differ from it without the host's flag\n", id,
+                                    d, bite, n);
+                    }
+                }
+            }
+        }
+    }
+
+    // an identity matrix with a folded Extend Edges (the upstream nodes cancel out): the receiver extends the image's RoD,
+    // not the host's RoD of the upstream node (here larger): the render of the receiver's own Extend Edges on the
+    // source, without a transform attached
+    {
+        const double identity[9] = { 1, 0, 0, 0, 1, 0, 0, 0, 1 };
+        RowsCfg r;
+        r.id = "transform edges, identity matrix, folded 2";
+        r.H = rowsRotation(30., 0.8);
+        r.filter = OFX::eFilterCubic;
+        r.extend = 1;
+        SxMock::setSupportsTransformEdges(true);
+        gSrcRoD = { 0., 0., 100., 100. };
+        const std::vector<float> own = rowsRender<float>(r, r.win, ramp, srcB);
+        RowsCfg g = r;
+        g.extend = 0;
+        g.hasSrcMatrix = true;
+        std::copy(identity, identity + 9, g.srcMatrix);
+        g.folded = 2;
+        gSrcRoD = { -30., -20., 130., 120. };
+        const std::vector<float> folded = rowsRender<float>(g, g.win, ramp, srcB);
+        // the bite: the receiver's own Extend Edges with the upstream RoD as its source RoD
+        r.extend = 1;
+        const std::vector<float> clipRoD = rowsRender<float>(r, r.win, ramp, srcB);
+        const int d = rowsDiff(own, folded, r.win, all), bite = rowsDiff(own, clipRoD, r.win, all);
+        ++gChecks;
+        if ( (d != 0) || (bite == 0) ) {
+            ++gFailures;
+            std::printf("FAIL %s: %d values differ from the receiver's own Extend Edges on the image's RoD, %d between that and "
+                        "the clip's RoD (0: the check doesn't bite)\n", r.id, d, bite);
+        }
+    }
+
+    // the receiver's own motion blur, over a moving transform: a folded Extend Edges extends nothing, as the receiver's
+    // own (the source stays clamped, testExtendEdgesRows), and a folded Black Outside renders as the receiver's own
+    {
+        const double translated[9] = { 1, 0, 20, 0, 1, 0, 0, 0, 1 };
+        gSrcRoD = foldedUpstreamRoD(translated);
+        for (int folded = 1; folded <= 2; ++folded) {
+            RowsCfg r;
+            char id[96];
+            std::snprintf(id, sizeof(id), "transform edges, motion blur, folded %d", folded);
+            r.id = id;
+            r.H = rowsRotation(30., 0.8, 70., 50.);
+            r.filter = OFX::eFilterCubic;
+            r.motionBlur = true;
+            r.velocity = 4.;
+            r.win = { 50, 30, 140, 109 };
+            r.hasSrcMatrix = true;
+            std::copy(translated, translated + 9, r.srcMatrix);
+            r.extend = 0;
+            r.blackOutside = (folded == 1);
+            SxMock::setSupportsTransformEdges(true);
+            const std::vector<float> own = rowsRender<float>(r, r.win, ramp, srcB);
+            RowsCfg g = r;
+            g.blackOutside = (folded == 2);
+            g.folded = folded;
+            const std::vector<float> got = rowsRender<float>(g, g.win, ramp, srcB);
+            g.folded = -1;
+            const std::vector<float> plain = rowsRender<float>(g, g.win, ramp, srcB);
+            const int d = rowsDiff(own, got, r.win, all), bite = rowsDiff(own, plain, r.win, all);
+            ++gChecks;
+            if ( (d != 0) || (bite == 0) ) {
+                ++gFailures;
+                std::printf("FAIL %s: %d values differ from the receiver's own setting with motion blur, %d without the folded value "
+                            "(0: the check doesn't bite)\n", id, d, bite);
+            }
+        }
+    }
+
+    // tiles of a folded Extend Edges, with the source image fetched as Natron fetches it for a folded transform (the
+    // receiver's RoI action, mapped to the source by the inverse of the folded matrix, enclosed in pixels and clipped to
+    // the source; the image's RoD is the source's, its bounds the crop): every 13 x 11 tile equals the whole render, the
+    // upstream node translated or rotated, with or without the receiver's own Black Outside. The RoI action can't see the
+    // folded value, and covers what Extend Edges reads on a host with the flag that can attach transforms
+    {
+        const bool savedCanTransform = OFX::getImageEffectHostDescription()->canTransform;
+        OFX::getImageEffectHostDescription()->canTransform = true;
+        SxMock::setSupportsTransformEdges(true);
+        const double ca = std::cos(0.4), sa = std::sin(0.4);
+        struct
+        {
+            const char* id;
+            double m[9];
+        } const ups[] = {
+            { "translated", { 1, 0, 13, 0, 1, 7, 0, 0, 1 } },
+            { "rotated", { ca, -sa, 40, sa, ca, -15, 0, 0, 1 } },
+        };
+        for (const auto& u : ups) {
+            const OFX::Matrix3x3 M(u.m[0], u.m[1], u.m[2], u.m[3], u.m[4], u.m[5], u.m[6], u.m[7], u.m[8]);
+            OFX::Matrix3x3 Minv;
+            M.inverse(&Minv);
+            // the folded value, and the receiver's own Black Outside; the last, nothing folded, is master's render rule,
+            // with this RoI action (widened: the block's host has the flag)
+            const struct
+            {
+                int folded;
+                bool blackOutside;
+            } cases[] = { { 2, false }, { 2, true }, { -1, false } };
+            // the tiles that get no source pixels and are not transparent, with nothing folded: a folded value adds none
+            std::vector<bool> gap;
+            for (int ci = 2; ci >= 0; --ci) {
+                const int ownBlackOutside = cases[ci].blackOutside ? 1 : 0;
+                char id[128];
+                std::snprintf(id, sizeof(id), "transform edges, tiles, upstream %s, folded %d, Black Outside %d", u.id, cases[ci].folded,
+                              ownBlackOutside);
+                RowsCfg c;
+                c.id = id;
+                c.H = rowsRotation(25., 0.9, 60., 50.);
+                c.filter = OFX::eFilterCubic;
+                c.extend = 0;
+                c.blackOutside = (ownBlackOutside != 0);
+                c.hasSrcMatrix = true;
+                std::copy(u.m, u.m + 9, c.srcMatrix);
+                c.folded = cases[ci].folded;
+                c.hasImgRoD = true;
+                c.imgRoD = srcB;
+                c.win = { -20, -20, 160, 140 };
+                gSrcRoD = foldedUpstreamRoD(u.m);
+                const std::vector<float> full = rowsRender<float>(c, c.win, ramp, srcB);
+                int diff = 0, tiles = 0, empty = 0, newEmpty = 0;
+                std::vector<bool> emptyTiles;
+                for (int ty = c.win.y1; ty < c.win.y2; ty += 11) {
+                    for (int tx = c.win.x1; tx < c.win.x2; tx += 13) {
+                        const OfxRectI t = { tx, ty, (std::min)(tx + 13, c.win.x2), (std::min)(ty + 11, c.win.y2) };
+                        const OfxRectD roi = rowsRoI(c, { (double)t.x1, (double)t.y1, (double)t.x2, (double)t.y2 });
+                        OfxRectD m = { 1e30, 1e30, -1e30, -1e30 };
+                        for (int corner = 0; corner < 4; ++corner) {
+                            const OFX::Point3D p = Minv * OFX::Point3D( (corner & 1) ? roi.x2 : roi.x1, (corner & 2) ? roi.y2 : roi.y1, 1. );
+                            m.x1 = (std::min)(m.x1, p.x / p.z);
+                            m.x2 = (std::max)(m.x2, p.x / p.z);
+                            m.y1 = (std::min)(m.y1, p.y / p.z);
+                            m.y2 = (std::max)(m.y2, p.y / p.z);
+                        }
+                        const OfxRectI crop = { (std::max)( srcB.x1, (int)std::floor(m.x1) ), (std::max)( srcB.y1, (int)std::floor(m.y1) ),
+                                                (std::min)( srcB.x2, (int)std::ceil(m.x2) ), (std::min)( srcB.y2, (int)std::ceil(m.y2) ) };
+                        const int tile = tiles++;
+                        emptyTiles.push_back(false);
+                        if ( (crop.x1 >= crop.x2) || (crop.y1 >= crop.y2) ) {
+                            // the host gives no image: the tile must be transparent in the whole render
+                            bool zero = true;
+                            for (int y = t.y1; y < t.y2; ++y) {
+                                for (int x = t.x1; x < t.x2; ++x) {
+                                    for (int ch = 0; ch < 4; ++ch) {
+                                        zero = zero && (rowsAt(full, c.win, x, y, ch) == 0.f);
+                                    }
+                                }
+                            }
+                            emptyTiles[tile] = !zero;
+                            empty += zero ? 0 : 1;
+                            newEmpty += ( !zero && ( (ci == 2) || !gap[tile] ) ) ? 1 : 0;
+                            continue;
+                        }
+                        const std::vector<float> part = rowsRender<float>(c, t, ramp, crop);
+                        for (int y = t.y1; y < t.y2; ++y) {
+                            for (int x = t.x1; x < t.x2; ++x) {
+                                for (int ch = 0; ch < 4; ++ch) {
+                                    const float a = rowsAt(full, c.win, x, y, ch), b = rowsAt(part, t, x, y, ch);
+                                    diff += ( std::memcmp( &a, &b, sizeof(float) ) != 0 ) ? 1 : 0;
+                                }
+                            }
+                        }
+                    }
+                }
+                if (ci == 2) {
+                    gap = emptyTiles;
+                }
+                ++gChecks;
+                if ( (ci < 2) && ( (diff != 0) || (newEmpty != 0) ) ) {
+                    ++gFailures;
+                    std::printf("FAIL %s: of %d tiles, %d get no source pixels and are not transparent (%d of them not with nothing "
+                                "folded), and %d values differ from the whole render\n", id, tiles, empty, newEmpty, diff);
+                }
+                std::printf("%s: of %d tiles, %d get no source pixels and are not transparent, %d values differ from the whole "
+                            "render\n", id, tiles, empty, diff);
+            }
+        }
+        OFX::getImageEffectHostDescription()->canTransform = savedCanTransform;
+    }
+
+    // without the host's flag, the RoI is unchanged: on a host that can attach transforms, it is the RoI of a host that
+    // can't; with the flag, it is widened (the check bites). A tile beyond the source, Black Outside on
+    {
+        const bool savedCanTransform = OFX::getImageEffectHostDescription()->canTransform;
+        RowsCfg c;
+        c.H = rowsRotation(25., 0.9, 60., 50.);
+        c.filter = OFX::eFilterCubic;
+        c.extend = 0;
+        c.blackOutside = true;
+        gSrcRoD = { 0., 0., 100., 100. };
+        const OfxRectD tile = { 120., 100., 140., 120. };
+        OfxRectD r[3]; // no canTransform; canTransform without the flag; canTransform with the flag
+        for (int i = 0; i < 3; ++i) {
+            OFX::getImageEffectHostDescription()->canTransform = (i > 0);
+            SxMock::setSupportsTransformEdges(i == 2);
+            r[i] = rowsRoI(c, tile);
+        }
+        ++gChecks;
+        if ( !sameRect(r[0], r[1]) || sameRect(r[1], r[2]) ) {
+            ++gFailures;
+            std::printf("FAIL transform edges, RoI without the flag: (%g %g %g %g) on a host that can transform, (%g %g %g %g) on one "
+                        "that can't, (%g %g %g %g) with the flag\n", r[1].x1, r[1].y1, r[1].x2, r[1].y2, r[0].x1, r[0].y1, r[0].x2,
+                        r[0].y2, r[2].x1, r[2].y1, r[2].x2, r[2].y2);
+        }
+        SxMock::setSupportsTransformEdges(false);
+        OFX::getImageEffectHostDescription()->canTransform = savedCanTransform;
+    }
+
+    // the chain rendered node by node, where the folding is exact
+    {
+        const OFX::Matrix3x3 A(1., 0., -13., 0., 1., -7., 0., 0., 1.); // A translates the source by (13, 7)
+        const double forwardA[9] = { 1, 0, 13, 0, 1, 7, 0, 0, 1 };
+        const OFX::Matrix3x3 rot = rowsRotation(30., 0.8, 63.3, 52.7);
+        const OFX::Matrix3x3 scale(1.25, 0., -3.37, 0., 1.25, -2.11, 0., 0., 1.); // B scales down by 0.8
+        struct
+        {
+            const char* id;
+            int edgesA; // 0 none, 1 Black Outside, 2 Extend Edges
+            OFX::Matrix3x3 B;
+            bool blackOutsideB;
+            bool insideOnly; // compare only where B's inverse maps the pixel centre into A's RoD
+            bool bites; // the render without the folded value differs (else, along the axes, Extend Edges repeats the
+                        // edge pixels as B without Black Outside does)
+        } const cases[] = {
+            { "A none, B rotated", 0, rot, false, false, false },
+            { "A none, B rotated with Black Outside", 0, rot, true, false, false },
+            { "A Black Outside, B rotated", 1, rot, false, false, true },
+            { "A Extend Edges, B scaled", 2, scale, false, false, false },
+            { "A Extend Edges, B scaled with Black Outside", 2, scale, true, true, true },
+        };
+        SxMock::setSupportsTransformEdges(true);
+        for (const auto& t : cases) {
+            RowsCfg a;
+            a.H = A;
+            a.extend = (t.edgesA == 2) ? 1 : 0;
+            a.blackOutside = (t.edgesA == 1);
+            gSrcRoD = { 0., 0., 100., 100. };
+            const OfxRectI aWin = rowsRoD(a);
+            const std::vector<float> aOut = rowsRender<float>(a, aWin, ramp, srcB);
+            RowsCfg b;
+            b.id = t.id;
+            b.H = t.B;
+            b.extend = 0;
+            b.blackOutside = t.blackOutsideB;
+            gSrcRoD = { (double)aWin.x1, (double)aWin.y1, (double)aWin.x2, (double)aWin.y2 }; // the host's RoD of A
+            const OfxRectI win = rowsRoD(b);
+            const std::vector<float> nodes = rowsRender<float>(b, win, [&](int x, int y, int ch) { return rowsAt(aOut, aWin, x, y, ch); }, aWin);
+            RowsCfg f = b;
+            f.hasSrcMatrix = true;
+            std::copy(forwardA, forwardA + 9, f.srcMatrix);
+            f.folded = t.edgesA;
+            const std::vector<float> folded = rowsRender<float>(f, win, ramp, srcB);
+            f.folded = 0;
+            const std::vector<float> plain = rowsRender<float>(f, win, ramp, srcB);
+            int kept = 0;
+            const auto keep = [&](int x, int y) {
+                const OFX::Point3D p = t.B * OFX::Point3D(x + 0.5, y + 0.5, 1.);
+
+                return !t.insideOnly || ( (aWin.x1 <= p.x) && (p.x < aWin.x2) && (aWin.y1 <= p.y) && (p.y < aWin.y2) );
+            };
+            for (int y = win.y1; y < win.y2; ++y) {
+                for (int x = win.x1; x < win.x2; ++x) {
+                    kept += keep(x, y) ? 1 : 0;
+                }
+            }
+            const int d = rowsDiff(nodes, folded, win, keep);
+            const int bite = rowsDiff(nodes, plain, win, keep);
+            ++gChecks;
+            if ( (d != 0) || (t.bites && (bite == 0) ) || (kept == 0) ) {
+                ++gFailures;
+                std::printf("FAIL transform edges, node by node, %s: %d values differ from the folded render (window %d %d %d %d, %d "
+                            "pixels compared), %d from the render without the folded value\n", t.id, d,
+                            win.x1, win.y1, win.x2, win.y2, kept, bite);
+            }
+            std::printf("transform edges, node by node, %s: window %d %d %d %d, %d pixels compared, %d values differ without the "
+                        "folded value\n", t.id, win.x1, win.y1, win.x2, win.y2, kept, bite);
+        }
+    }
+    SxMock::setSupportsTransformEdges(false);
+    gSrcRoD = savedSrcRoD;
+    OFX::Private::gEffectSuite = savedEffectSuite;
+}
+#endif // OFXS_SUPPORT_HAS_TRANSFORM_EDGES
+
+// The getTransform action (the host's concatenation of the transforms) of an instance with the inverse transform H, for
+// every edge setting (Extend Edges without the param, unchecked or checked; Black Outside; at the identity), in draft and
+// non-draft renders, and with motion blur:
+// - with OFXS_SUPPORT_HAS_TRANSFORM_EDGES (openfx-supportext#350), it gives the transform whatever the edge settings, and
+//   reports Black Outside (1), else Extend Edges (2), else none (0), and none at the identity; with motion blur, it gives
+//   none in a non-draft render, and the transform in a draft one, as before;
+// - without it, it gives no transform when the RoD is extended (Extend Edges checked, Black Outside off, not the
+//   identity), also in a draft render, since the host would then use the transformed RoD, and one otherwise;
+// - with it, the reported value is none whenever the returned matrix is the identity, also where isIdentity(time) doesn't
+//   see it (with the render scale and the PARs applied), with Black Outside or Extend Edges on.
+// The reported value doesn't depend on the host's flag (the Support library passes it only to a host that has it).
+void
+testGetTransformEdges(const OFX::Matrix3x3& H)
+{
+    struct
+    {
+        const char* id;
+        int extendEdges;
+        bool blackOutside;
+        bool identity;
+        bool motionBlur;
+        int edges; // the reported value, with OFXS_SUPPORT_HAS_TRANSFORM_EDGES
+    } const cases[] = {
+        { "no param", -1, false, false, false, 0 },
+        { "unchecked", 0, false, false, false, 0 },
+        { "checked", 1, false, false, false, 2 },
+        { "no param, Black Outside", -1, true, false, false, 1 },
+        { "checked, Black Outside", 1, true, false, false, 1 },
+        { "checked, identity", 1, false, true, false, 0 },
+        { "Black Outside, identity", 0, true, true, false, 0 },
+        { "checked, motion blur", 1, false, false, true, 2 },
+        { "Black Outside, motion blur", 0, true, false, true, 1 },
+    };
+    for (const auto& t : cases) {
+        for (int draft = 0; draft < 2; ++draft) {
+            Instance in(false, t.motionBlur, 0, t.extendEdges);
+            in.setBool(kParamFilterBlackOutside, t.blackOutside);
+            in.plugin->identity = t.identity;
+            int edges = -1;
+            const bool gives = givesTransform(in, H, draft != 0, &edges);
+#ifdef OFXS_SUPPORT_HAS_TRANSFORM_EDGES
+            const bool expected = !t.motionBlur || draft;
+            const int expectedEdges = t.edges;
+#else
+            const bool expected = (!t.motionBlur || draft) && (t.edges != 2);
+            const int expectedEdges = 0;
+#endif
+            ++gChecks;
+            if ( (gives != expected) || (gives && (edges != expectedEdges) ) ) {
+                ++gFailures;
+                std::printf("FAIL getTransform %s, draft %d: %s a transform, edges %d (expected %d)\n", t.id, draft,
+                            gives ? "gives" : "doesn't give", edges, expectedEdges);
+            }
+        }
+    }
+    // an identity matrix that isIdentity(time) doesn't see (it says false here): the reported value is none when the
+    // returned matrix is a multiple of the identity, whatever the render scale, and with the same PARs; with different
+    // PARs, the matrix scales x, and Black Outside is reported
+    struct
+    {
+        const char* id;
+        double srcPar;
+        double dstPar;
+        double renderScale;
+        int extendEdges;
+        bool identityMatrix; // the returned matrix is the identity
+    } const ids[] = {
+        { "identity matrix, Black Outside", 1., 1., 1., 0, true },
+        { "identity matrix, render scale 0.5, Black Outside", 1., 1., 0.5, 0, true },
+        { "identity matrix, PAR 2, Black Outside", 2., 2., 1., 0, true },
+        { "identity matrix, PARs 2 and 1, Black Outside", 2., 1., 1., 0, false },
+        { "identity matrix, Extend Edges", 1., 1., 1., 1, true },
+    };
+    for (const auto& t : ids) {
+        Instance in(false, false, 0, t.extendEdges);
+        in.setBool(kParamFilterBlackOutside, t.extendEdges == 0);
+        in.mock.clips[kOfxImageEffectSimpleSourceClipName]->d[kOfxImagePropPixelAspectRatio] = { t.srcPar };
+        in.mock.clips[kOfxImageEffectOutputClipName]->d[kOfxImagePropPixelAspectRatio] = { t.dstPar };
+        in.plugin->inverse = OFX::Matrix3x3(1., 0., 0., 0., 1., 0., 0., 0., 1.);
+        in.plugin->identity = false;
+        OFX::TransformArguments targs;
+        targs.time = 0.;
+        targs.renderScale.x = targs.renderScale.y = t.renderScale;
+        targs.fieldToRender = OFX::eFieldNone;
+        targs.renderQualityDraft = false;
+        targs.renderView = 0;
+        OFX::Clip* clip = NULL;
+        double m[9];
+        const bool gives = static_cast<OFX::ImageEffect&>(*in.plugin).getTransform(targs, clip, m);
+        const bool isId = gives && (m[1] == 0.) && (m[2] == 0.) && (m[3] == 0.) && (m[5] == 0.) && (m[6] == 0.) && (m[7] == 0.) &&
+                          (m[0] == m[4]) && (m[0] == m[8]);
+#ifdef OFXS_SUPPORT_HAS_TRANSFORM_EDGES
+        const int edges = (int)targs.transformEdges;
+        const bool expected = true;
+        const int expectedEdges = t.identityMatrix ? 0 : 1;
+#else
+        const int edges = 0;
+        const bool expected = (t.extendEdges == 0); // Extend Edges declines, isIdentity(time) being false
+        const int expectedEdges = 0;
+#endif
+        ++gChecks;
+        if ( (gives != expected) || (gives && ( (isId != t.identityMatrix) || (edges != expectedEdges) ) ) ) {
+            ++gFailures;
+            std::printf("FAIL getTransform %s: %s a transform, %san identity, edges %d (expected %d)\n", t.id,
+                        gives ? "gives" : "doesn't give", isId ? "" : "not ", edges, expectedEdges);
+        }
+    }
+}
+
 // Extend Edges (openfx-misc#534), the opt-in checkbox of Transform3x3DescribeInContextEnd. Its source RoD is
 // clipGetRegionOfDefinition's, (0, 0, 4, 4). What it checks:
 // - with Extend Edges checked, Black Outside off and a transform that is not the identity (a scale down by 2
@@ -1904,8 +2487,9 @@ testExtendEdgesRows()
 // - a plug-in that didn't opt in (no param) has the RoD of one with Extend Edges unchecked, in every case above:
 //   the default changes no RoD (and the render never reads the param);
 // - the param is read at the RoD's time (animated);
-// - getTransform gives no transform when the RoD is extended (a host that concatenates would lose it), and one
-//   otherwise;
+// - getTransform (testGetTransformEdges): with OFXS_SUPPORT_HAS_TRANSFORM_EDGES, it gives the transform for every
+//   setting, in draft and non-draft renders, and reports the effect's edge handling; without it, it gives no transform
+//   when the RoD is extended (a host that concatenates would lose it), and one otherwise;
 // - the render of the whole extended RoD, rotated, in float and in bytes, with Impulse, Cubic, Keys with Clamp, Lanczos4
 //   (no scale down, see below): outside the source, the interpolation of the edge-replicated source
 //   (renderExtended);
@@ -2014,37 +2598,7 @@ testExtendEdges()
             }
         }
     }
-    // getTransform (the host's concatenation of the transforms) gives no transform when the RoD is extended, also in a
-    // draft render, since the host would then use the transformed RoD; it gives one otherwise
-    {
-        struct
-        {
-            const char* id;
-            int extendEdges;
-            bool blackOutside;
-            bool identity;
-            bool draft;
-            bool expected;
-        } const cases[] = {
-            { "no param", -1, false, false, false, true },
-            { "unchecked", 0, false, false, false, true },
-            { "checked", 1, false, false, false, false },
-            { "checked, draft", 1, false, false, true, false },
-            { "checked, Black Outside", 1, true, false, false, true },
-            { "checked, identity", 1, false, true, false, true },
-        };
-        for (const auto& t : cases) {
-            Instance in(false, false, 0, t.extendEdges);
-            in.setBool(kParamFilterBlackOutside, t.blackOutside);
-            in.plugin->identity = t.identity;
-            const bool gives = givesTransform(in, transforms[1].H, t.draft);
-            ++gChecks;
-            if (gives != t.expected) {
-                ++gFailures;
-                std::printf("FAIL extend edges, getTransform %s: %s a transform\n", t.id, gives ? "gives" : "doesn't give");
-            }
-        }
-    }
+    testGetTransformEdges(transforms[1].H);
     // the render of the extended RoD (renderExtended), in float and in bytes: Impulse; Cubic, Natron's default; Keys with
     // Clamp; Lanczos4. Not a scale down: there, ofxsFilterTransformPixel gives no derivative along an axis where the
     // centre is outside the source, so the render doesn't supersample (or prefilter) across the edge, and differs from
@@ -2264,12 +2818,21 @@ main()
     SxMock::install();
     SxMock::Host host;
     SxMock::currentHost() = &host;
+    // the source RoD for every test (the RoI action reads it with Black Outside off, or on a host with the flag of the
+    // edge handling of folded transforms, testTransformEdges), so that a RoI that reads it unexpectedly fails a check
+    // rather than calling a null function
+    static OfxImageEffectSuiteV1 es = *OFX::Private::gEffectSuite;
+    es.clipGetRegionOfDefinition = clipGetRegionOfDefinition;
+    OFX::Private::gEffectSuite = &es;
     testDescribe();
     testByHand();
     testCases();
     testRenderUnknownFilter();
     testExtendEdges();
     testExtendEdgesRows();
+#ifdef OFXS_SUPPORT_HAS_TRANSFORM_EDGES
+    testTransformEdges();
+#endif
     std::printf("transform3x3 roi: %d checks, %d failed\n", gChecks, gFailures);
 
     return gFailures ? 1 : 0;

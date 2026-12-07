@@ -46,6 +46,11 @@
    which must be combined with the transformation applied by the effect (which
    may be any deformation function, not only a homography).
    @see ImageBase::getTransform() and ImageBase::getTransformIsIdentity
+
+   With the Natron extension of the edge handling of folded transforms (kNatronOfxImageEffectPropTransformEdges,
+   OFXS_SUPPORT_HAS_TRANSFORM_EDGES), getTransform() also reports the effect's Black Outside or Extend Edges, and
+   the host attaches the folded value to the image, next to kFnOfxPropMatrix2D, which the render applies.
+   @see TransformArguments::transformEdges and ImageBase::getTransformEdges()
  */
 // Uncomment the following to enable the experimental host transform code.
 #define ENABLE_HOST_TRANSFORM
@@ -64,7 +69,7 @@
 
 // the parameter ranges and default coordinate systems left to Support (DaVinci Resolve clamps params without a range)
 #ifndef OFXS_SUPPORT_HAS_SPEC_PARAM_DEFAULTS
-#error "SupportExt needs NatronGitHub openfx 0b19e90e (2026-11-28) or later; this one predates 96a53ac4, whose Support library sets the spec param defaults"
+#error "SupportExt needs NatronGitHub openfx 7ae8096d (2026-12-03) or later; this one predates 96a53ac4, whose Support library sets the spec param defaults"
 #endif
 
 
@@ -394,6 +399,24 @@ Transform3x3Plugin::setupAndProcess(Transform3x3ProcessorBase &processor,
         if (_blackOutside) {
             _blackOutside->getValueAtTime(time, blackOutside);
         }
+        bool extendEdges = extendsEdges( time, blackOutside, isIdentity(time) );
+#ifdef OFXS_SUPPORT_HAS_TRANSFORM_EDGES
+        // the edge handling of the transforms that the host folded into the source image's (kFnOfxPropMatrix2D), on a
+        // host that folds it (kNatronOfxImageEffectHostPropSupportsTransformEdges): the setting of the folded effect
+        // closest to the source that has Black Outside or Extend Edges on, which replaces this effect's own (the fold is
+        // not exact, see getTransform). None (nothing folded, or a host without the flag): this effect's own settings.
+        // The RoI action can't see it, and covers a folded Extend Edges on such a host (getRegionsOfInterest)
+        const TransformEdgesEnum folded =
+            getImageEffectHostDescription()->supportsTransformEdges ? src->getTransformEdges() : eTransformEdgesNone;
+        if (folded != eTransformEdgesNone) {
+            blackOutside = (folded == eTransformEdgesBlackOutside);
+            extendEdges = (folded == eTransformEdgesExtend);
+        }
+        // a folded Extend Edges extends the image the host attached the folded transform to, even an identity one
+        const bool foldedExtend = (folded == eTransformEdgesExtend);
+#else
+        const bool foldedExtend = false;
+#endif
         if (_masked && _mix) {
             _mix->getValueAtTime(time, mix);
         }
@@ -405,7 +428,7 @@ Transform3x3Plugin::setupAndProcess(Transform3x3ProcessorBase &processor,
         RenderInverseTransforms transforms = getRenderInverseTransforms(time, view, args.renderScale, fielded, src->getPixelAspectRatio(),
                                                                         _dstClip->getPixelAspectRatio());
         motionblur = transforms.motionblur;
-        if ( (motionblur == 0.) && extendsEdges( time, blackOutside, isIdentity(time) ) ) {
+        if ( (motionblur == 0.) && extendEdges ) {
             // Extend Edges, when the render has one transform (with motion blur over a moving transform, the pixels
             // outside the source stay clamped in source space, as the reference host's): the source RoD in the source
             // pixels that the inverse transform maps to (ofxsMatPixelToCanonical), which, when the host attached a
@@ -413,9 +436,9 @@ Transform3x3Plugin::setupAndProcess(Transform3x3ProcessorBase &processor,
             OfxRectD source = { 0., 0., 0., 0. };
             const double sy = fielded ? args.renderScale.y * 0.5 : args.renderScale.y;
 #ifdef OFX_EXTENSIONS_NUKE
-            const bool imageTransform = !src->getTransformIsIdentity();
+            const bool imageTransform = !src->getTransformIsIdentity() || foldedExtend;
 #else
-            const bool imageTransform = false;
+            const bool imageTransform = foldedExtend;
 #endif
             if (imageTransform) {
                 const OfxRectI& r = src->getRegionOfDefinition();
@@ -1133,7 +1156,17 @@ Transform3x3Plugin::getRegionsOfInterest(const RegionsOfInterestArguments &args,
     if (_blackOutside) {
         _blackOutside->getValueAtTime(time, blackOutside);
     }
-    if ( extendsEdges( time, blackOutside, isIdentity(time) ) ) {
+    // A host that folds the edge handling of transforms may attach a folded Extend Edges to the source image, which
+    // this action can't see (it is on the fetched image, setupAndProcess): on such a host, if it can attach a transform
+    // to the source image, the source RoI always covers what Extend Edges reads (its rows, and the edge strip below),
+    // so that a tile of a folded Extend Edges gets its pixels. It is larger than needed when nothing is folded.
+#ifdef OFXS_SUPPORT_HAS_TRANSFORM_EDGES
+    const bool mayFoldExtend = getImageEffectHostDescription()->supportsTransformEdges &&
+                               getImageEffectHostDescription()->canTransform;
+#else
+    const bool mayFoldExtend = false;
+#endif
+    if ( mayFoldExtend || extendsEdges( time, blackOutside, isIdentity(time) ) ) {
         // Extend Edges: a pixel beyond its row's span is rendered as the span's end, whose source is near the edge of the
         // source, in the rows of roi; add the source region of those rows (getExtendEdgesSourceRoI)
         OfxRectD rows;
@@ -1193,9 +1226,10 @@ Transform3x3Plugin::getRegionsOfInterest(const RegionsOfInterestArguments &args,
         }
     }
 
-    // with Black Outside off, the RoI reaches the source edge (see ofxsTransformRoIToNearestEdge), before the
-    // union with the masking RoI below, which could otherwise give an image whose bounds are not the edge
-    if (!blackOutside) {
+    // with Black Outside off (or a folded Extend Edges, which repeats the edge too), the RoI reaches the source edge
+    // (see ofxsTransformRoIToNearestEdge), before the union with the masking RoI below, which could otherwise give an
+    // image whose bounds are not the edge
+    if (!blackOutside || mayFoldExtend) {
         const OfxRectD srcRoD = _srcClip->getRegionOfDefinition(time);
         if ( !Coords::rectIsEmpty(srcRoD) ) {
             // 2 pixels thick: in y, a field line (2 canonical rows, ofxsMatPixelToCanonical), since the field is
@@ -1420,25 +1454,48 @@ Transform3x3Plugin::getTransform(const TransformArguments &args,
                                  Clip * &transformClip,
                                  double transformMatrix[9])
 {
-    //std::cout << "getTransform called!" << std::endl;
-
     // Even if the plugin advertizes it cannot transform, getTransform() may be called, e.g. to
-    // get a transform for the overlays. We thus always return a transform.
+    // get a transform for the overlays.
     //assert(!_masked); // this should never get called for masked plugins, since they don't advertise that they can transform
     //if (_masked) {
     //    return false;
     //}
 
     const double time = args.time;
+    const bool blackOutside = _blackOutside && _blackOutside->getValueAtTime(time);
+    const bool identity = isIdentity(time);
 
-    // Extend Edges: the RoD also covers the source RoD (getRegionOfDefinition), which a host that concatenates this
-    // transform with others would not use, also in a draft render
-    if ( extendsEdges( time, _blackOutside && _blackOutside->getValueAtTime(time), isIdentity(time) ) ) {
+#ifdef OFXS_SUPPORT_HAS_TRANSFORM_EDGES
+    // The edge handling is folded with the transform (openfx-misc#539): the transform is given whatever Black Outside
+    // and Extend Edges, in draft and non-draft renders alike, and this effect's edge handling is reported in
+    // args.transformEdges: Black Outside, else Extend Edges, else none; none at the identity, where neither changes the
+    // image, and when the returned matrix is the identity (below). A host that folds it
+    // (kNatronOfxImageEffectHostPropSupportsTransformEdges) attaches to the image it passes downstream the setting of
+    // the folded effect closest to the source that is not none, which the effect that renders the folded transform
+    // applies instead of its own (setupAndProcess). The fold is not exact: the settings of the folded effects downstream
+    // of that one are dropped. Another host ignores the value, and the effect that renders the folded transform applies
+    // its own settings, as the reference host does.
+    if (blackOutside && !identity) {
+        args.transformEdges = eTransformEdgesBlackOutside;
+    } else if ( extendsEdges(time, blackOutside, identity) ) {
+        args.transformEdges = eTransformEdgesExtend;
+    } else {
+        args.transformEdges = eTransformEdgesNone;
+    }
+#else
+    // Without the edge handling of folded transforms (an openfx before f9721cb3), Extend Edges gives no transform: its
+    // RoD also covers the source RoD (getRegionOfDefinition), which a host that folds this transform with others would
+    // not use, also in a draft render
+    if ( extendsEdges(time, blackOutside, identity) ) {
         return false;
     }
+#endif
 
+    // A blurred transform is not one matrix: with motion blur or directional blur, no transform, except in draft
+    // renders, which the host folds as if there were no blur (Natron also draws the overlays of the upstream effects
+    // through the transform of a draft render)
     if (!args.renderQualityDraft) {
-        // first, check if effect has blur, see Transform3x3Plugin::setupAndProcess()
+        // see Transform3x3Plugin::setupAndProcess()
         double motionblur = 0.;
         bool directionalBlur = (_paramsType != eTransform3x3ParamsTypeNone);
 
@@ -1495,6 +1552,16 @@ Transform3x3Plugin::getTransform(const TransformArguments &args,
     transformMatrix[6] = transformPixel(2,0);
     transformMatrix[7] = transformPixel(2,1);
     transformMatrix[8] = transformPixel(2,2);
+#ifdef OFXS_SUPPORT_HAS_TRANSFORM_EDGES
+    // The returned matrix is the identity (a multiple of it, as ImageBase::getTransformIsIdentity says) also where
+    // isIdentity(time) doesn't see it, e.g. once the render scale and the PARs are applied: folded, the effect is then a
+    // pass-through, which has no edge handling, whatever Black Outside and Extend Edges
+    const double* m = transformMatrix;
+    if ( (m[1] == 0.) && (m[2] == 0.) && (m[3] == 0.) && (m[5] == 0.) && (m[6] == 0.) && (m[7] == 0.) &&
+         (m[0] == m[4]) && (m[0] == m[8]) ) {
+        args.transformEdges = eTransformEdgesNone;
+    }
+#endif
 
     return true;
 } // Transform3x3Plugin::getTransform
