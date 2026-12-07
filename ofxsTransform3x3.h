@@ -207,6 +207,13 @@ protected:
         _exactRoDMargins = exact;
     }
 
+    // The clamp of the mask weight (MaskClampEnum, ofxsMaskMix.h), eMaskClampNone by default (the released plug-in
+    // versions). Call it only from the subclass's constructor, according to its plug-in version, as setExactRoDMargins().
+    void setMaskClamp(MaskClampEnum maskClamp)
+    {
+        _maskClamp = maskClamp;
+    }
+
 private:
     /* internal render function */
     template <class PIX, int nComponents, int maxValue>
@@ -290,6 +297,7 @@ protected:
 
 private:
     bool _exactRoDMargins; // see setExactRoDMargins()
+    MaskClampEnum _maskClamp; // see setMaskClamp()
 };
 
 // The describe helpers (ofxsTransform3x3Describe.cpp, in the TRANSFORM3X3 component).

@@ -27,6 +27,10 @@
 //   ofxsMaskDescribeParams define Fringe, and ofxsPremultDescribeParams Invert, only when asked; a channel selector
 //   (G unchecked) in the render's rows, where G is the source's, also with Mix 1 and no mask, and in the RoD and
 //   the RoI, which then contain the source; and ImageBlenderMasked's copy of the channels that it doesn't blend;
+// - the mask clamp (#358): with setMaskClamp(eMaskClampWeight), the render is the reference masked with the clamp
+//   (with Mix 0.6 and a mask in [-1, 3), the weight is clamped at 0 and at 1), and the setMaskImg of
+//   ImageBlenderMasked, PixelCopierMaskMix and PixelCopierPremultMaskMix pass it on, and default to eMaskClampNone
+//   (their blend is that of ofxsMaskMixPix, or ofxsPremultMaskMixPix, with the same flag);
 // - Rows with Black Outside: the RoD contains every output pixel that is not 0 (testRowsRoD), for pictures scaled
 //   down and a rotation; a tile rendered from the source RoI that the plug-in asks for equals the tile rendered from
 //   the whole source (testRowsTiles); Rows also with motion blur and masked, in the row driver and the pixel copy.
@@ -60,6 +64,7 @@
 #include "SxNaN.h"
 
 #include "ofxsFilter.h"
+#include "ofxsCopier.h"
 #include "ofxsImageBlenderMasked.h"
 #include "ofxsMaskMix.h"
 #include "ofxsRGBAProcessing.h"
@@ -93,6 +98,7 @@ public:
     }
 
     using OFX::Transform3x3Plugin::setExactRoDMargins;
+    using OFX::Transform3x3Plugin::setMaskClamp;
 
     OFX::Matrix3x3 inverse;
     OFX::Matrix3x3 forward; // the transform (source to output), for the RoD, if hasForward
@@ -281,6 +287,7 @@ struct Render
     bool masked; // the masked plug-in, with a mask and Mix 0.6 (false on a masked instance: Mix 1, no mask)
     bool blur; // motion blur, over a transform that doesn't move
     bool rows = false; // Downscale Filtering Rows (then prefilter and feline are false)
+    OFX::MaskClampEnum maskClamp = OFX::MaskClampEnum::eMaskClampNone; // the plug-in's mask clamp (setMaskClamp), when masked
 };
 
 // The reference of the window: the kernel's interpolation of each output pixel, then ofxsMaskMix
@@ -313,7 +320,8 @@ reference(const OFX::Image* src,
         for (int x = win.x1; x < win.x2; ++x) {
             PIX* d = &(*ref)[( (size_t)(y - win.y1) * w + (x - win.x1) ) * 4];
             if (r.masked) {
-                OFX::ofxsMaskMix<PIX, 4, maxOf<PIX>(), true>(&pixels[(size_t)(x - win.x1) * 4], x, y, src, true, mask, 0.6f, false, d);
+                OFX::ofxsMaskMix<PIX, 4, maxOf<PIX>(), true>(&pixels[(size_t)(x - win.x1) * 4], x, y, src, true, mask, 0.6f, false, d, false,
+                                                             r.maskClamp);
             } else {
                 OFX::ofxsMaskMix<PIX, 4, maxOf<PIX>(), false>(&pixels[(size_t)(x - win.x1) * 4], x, y, src, false, NULL, 1.f, false, d);
             }
@@ -787,6 +795,114 @@ testFringe(Instance& in)
     std::printf("Fringe: on a mask, with and without Invert Mask\n");
 }
 
+// The mask clamp (setMaskClamp, #358) on a mask image with values in [-1, 3) and Mix 0.6: the weight 0.6 m is
+// clamped to [0, 1] at both ends (below m = 0 and above m = 5/3), and the render is the reference masked with the clamp
+void
+testMaskClamp(Instance& in)
+{
+    const double c = std::cos(0.3), s = std::sin(0.3);
+    const Transform t = { "rotation, upscale, mask clamp", affine(0.6 * c, 0.6 * s, 10., -0.6 * s, 0.6 * c, 8.), false };
+    Render r = { OFX::eFilterCubic, false, true, false, false, true, false };
+    r.maskClamp = OFX::MaskClampEnum::eMaskClampWeight;
+    TestImage<float> src(kSrcB, 4, eSamplesRandom);
+    TestImage<float> mask(kSrcB, 1, eSamplesRandom, 777);
+    int below = 0, above = 0;
+    for (float& m : mask.data) {
+        m *= 2.f; // exact: [-1, 3)
+        below += m < 0.f;
+        above += 0.6f * m > 1.f;
+    }
+    ++gChecks;
+    if ( (below == 0) || (above == 0) ) {
+        ++gFailures;
+        std::printf("FAIL mask clamp: the mask doesn't reach both clamps (%d below, %d above)\n", below, above);
+    }
+    in.plugin->setMaskClamp(OFX::MaskClampEnum::eMaskClampWeight);
+    check<float>(in, t, r, src, mask, "random, clamped");
+    in.plugin->setMaskClamp(OFX::MaskClampEnum::eMaskClampNone);
+
+    // ImageBlenderMasked, PixelCopierMaskMix and PixelCopierPremultMaskMix (the CImg plug-ins' copiers), with Mix 0.8:
+    // with eMaskClampWeight, a mask above 1.25 applies the effect fully and a negative one not at all; their default
+    // (setMaskImg without the flag) is eMaskClampNone. Each is the blend of ofxsMaskMixPix (ofxsPremultMaskMixPix for
+    // the premult copier, without premult) with the same flag.
+    TestImage<float> from(kSrcB, 4, eSamplesRandom, 1), to(kSrcB, 4, eSamplesRandom, 2);
+    for (const bool clamp : { false, true }) {
+        const OFX::MaskClampEnum flag = clamp ? OFX::MaskClampEnum::eMaskClampWeight : OFX::MaskClampEnum::eMaskClampNone;
+        TestImage<float> blended(kSrcB, 4, eSamplesZero), copied(kSrcB, 4, eSamplesZero), premultCopied(kSrcB, 4, eSamplesZero);
+        {
+            OFX::ImageBlenderMasked<float, 4, 1, true> blender(*in.plugin);
+            blender.setDstImg( blended.image.get() );
+            blender.setFromImg( from.image.get() );
+            blender.setToImg( to.image.get() );
+            blender.setBlend(0.8f);
+            blender.doMasking(true);
+            if (clamp) {
+                blender.setMaskImg(mask.image.get(), false, false, flag);
+            } else {
+                blender.setMaskImg(mask.image.get(), false);
+            }
+            blender.setRenderWindow(kSrcB);
+            blender.process();
+        }
+        {
+            OFX::PixelCopierMaskMix<float, 4, 1, true> copier(*in.plugin);
+            copier.setDstImg( copied.image.get() );
+            copier.setSrcImg( to.image.get() );
+            copier.setOrigImg( from.image.get() );
+            copier.setPremultMaskMix(false, 3, 0.8);
+            copier.doMasking(true);
+            if (clamp) {
+                copier.setMaskImg(mask.image.get(), false, false, flag);
+            } else {
+                copier.setMaskImg(mask.image.get(), false);
+            }
+            copier.setRenderWindow(kSrcB, OfxPointD{1., 1.});
+            copier.process();
+        }
+        {
+            OFX::PixelCopierPremultMaskMix<float, 4, 1, float, 4, 1> copier(*in.plugin);
+            copier.setDstImg( premultCopied.image.get() );
+            copier.setSrcImg( to.image.get() );
+            copier.setOrigImg( from.image.get() );
+            copier.setPremultMaskMix(false, 3, 0.8);
+            copier.doMasking(true);
+            if (clamp) {
+                copier.setMaskImg(mask.image.get(), false, false, flag);
+            } else {
+                copier.setMaskImg(mask.image.get(), false);
+            }
+            copier.setRenderWindow(kSrcB, OfxPointD{1., 1.});
+            copier.process();
+        }
+        bool blenderSame = true, copierSame = true, premultSame = true;
+        for (int y = kSrcB.y1; y < kSrcB.y2; ++y) {
+            for (int x = kSrcB.x1; x < kSrcB.x2; ++x) {
+                const size_t i = ( (size_t)(y - kSrcB.y1) * (kSrcB.x2 - kSrcB.x1) + (x - kSrcB.x1) ) * 4;
+                float expected[4], expectedPremult[4];
+                OFX::ofxsMaskMixPix<float, 4, 1, true>(&to.data[i], x, y, &from.data[i], true, mask.image.get(), 0.8f, false, expected, false,
+                                                       flag);
+                OFX::ofxsPremultMaskMixPix<float, 4, 1, true>(&to.data[i], false, 3, false, x, y, &from.data[i], true, mask.image.get(), 0.8f,
+                                                              false, expectedPremult, false, flag);
+                blenderSame = blenderSame && (std::memcmp( &blended.data[i], expected, sizeof(expected) ) == 0);
+                copierSame = copierSame && (std::memcmp( &copied.data[i], expected, sizeof(expected) ) == 0);
+                premultSame = premultSame && (std::memcmp( &premultCopied.data[i], expectedPremult, sizeof(expectedPremult) ) == 0);
+            }
+        }
+        const struct { const char* name; bool same; } results[] = {
+            { "ImageBlenderMasked", blenderSame }, { "PixelCopierMaskMix", copierSame }, { "PixelCopierPremultMaskMix", premultSame },
+        };
+        for (const auto& r : results) {
+            ++gChecks;
+            if (!r.same) {
+                ++gFailures;
+                std::printf("FAIL %s, mask clamp %s: not the blend of ofxsMaskMixPix with the same flag\n", r.name,
+                            clamp ? "eMaskClampWeight" : "by default (eMaskClampNone)");
+            }
+        }
+    }
+    std::printf("mask clamp: Transform3x3Plugin, ImageBlenderMasked, PixelCopierMaskMix and PixelCopierPremultMaskMix\n");
+}
+
 // the source RoI that getRegionsOfInterest sets
 struct RoISetter
     : public OFX::RegionOfInterestSetter
@@ -1173,6 +1289,7 @@ main()
     testIsotropic(inst);
     testFelineAffine(inst);
     testFringe(options);
+    testMaskClamp(options);
     testChannels(options);
     testRowsRoD(unmasked);
     testRowsTiles(unmasked);
