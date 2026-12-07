@@ -112,6 +112,16 @@ shutterOffsetOf(ChoiceParam* shutteroffset,
     return offset.value_or(eShutterOffsetStart);
 }
 
+// The amount of the single transform, when the blur is not sampled (Motion Blur 0, or a draft render folded by the host):
+// with directional blur, the Amount (amountTo, not the 0.999 of it that sampling the blur would give), else 1. The
+// render, the RoI and getTransform use it.
+static double
+singleTransformAmount(bool directionalBlur,
+                      double amountTo)
+{
+    return directionalBlur ? amountTo : 1.;
+}
+
 Transform3x3Plugin::Transform3x3Plugin(OfxImageEffectHandle handle,
                                        bool masked,
                                        Transform3x3ParamsTypeEnum paramsType)
@@ -310,9 +320,9 @@ Transform3x3Plugin::getRenderInverseTransforms(double time,
         invtransformsizealloc = 1;
         invtransform.resize(invtransformsizealloc);
         invtransformsize = 1;
-        // with directional blur and no blur (Motion Blur = 0), the full directional-blur amount, as the RoD
-        // (sampling the blur would give 0.999 of it, and compute kTransform3x3MotionBlurCount transforms)
-        const double amount = directionalBlur ? amountTo : 1.;
+        // with directional blur and no blur (Motion Blur = 0), the Amount, as the RoD (sampling the blur would also
+        // compute kTransform3x3MotionBlurCount transforms)
+        const double amount = singleTransformAmount(directionalBlur, amountTo);
         bool success = getInverseTransformCanonicalSnapped(time, view, amount, invert, &invtransform[0]);
         if (!success) {
             invtransform[0].setNullTransform();
@@ -1170,7 +1180,7 @@ Transform3x3Plugin::getRegionsOfInterest(const RegionsOfInterestArguments &args,
         // Extend Edges: a pixel beyond its row's span is rendered as the span's end, whose source is near the edge of the
         // source, in the rows of roi; add the source region of those rows (getExtendEdgesSourceRoI)
         OfxRectD rows;
-        const double amount = blur.directionalBlur ? blur.amountTo : 1.;
+        const double amount = singleTransformAmount(blur.directionalBlur, blur.amountTo);
         if ( getExtendEdgesSourceRoI(time, view, args.renderScale, roi, filter, amount, &rows) ) {
             Coords::rectBoundingBox(srcRoI, rows, &srcRoI);
         }
@@ -1463,7 +1473,13 @@ Transform3x3Plugin::getTransform(const TransformArguments &args,
 
     const double time = args.time;
     const bool blackOutside = _blackOutside && _blackOutside->getValueAtTime(time);
-    const bool identity = isIdentity(time);
+    // the params of the transform and its blur, as the RoD and the RoI read them
+    const RegionBlurParams blur = getRegionBlurParams(time);
+    // A directional blur with an Amount of 0 is the identity (isIdentity(args)), whatever the plug-in's transform at
+    // amount 0: the returned matrix is then the identity (below), and the edge handling none, as at any identity;
+    // without the edge handling of folded transforms, Extend Edges then doesn't decline the transform
+    const bool dirBlurNone = _dirBlurAmount && (blur.amountTo == 0.);
+    const bool identity = dirBlurNone || isIdentity(time);
 
 #ifdef OFXS_SUPPORT_HAS_TRANSFORM_EDGES
     // The edge handling is folded with the transform (openfx-misc#539): the transform is given whatever Black Outside
@@ -1494,42 +1510,19 @@ Transform3x3Plugin::getTransform(const TransformArguments &args,
     // A blurred transform is not one matrix: with motion blur or directional blur, no transform, except in draft
     // renders, which the host folds as if there were no blur (Natron also draws the overlays of the upstream effects
     // through the transform of a draft render)
-    if (!args.renderQualityDraft) {
-        // see Transform3x3Plugin::setupAndProcess()
-        double motionblur = 0.;
-        bool directionalBlur = (_paramsType != eTransform3x3ParamsTypeNone);
-
-        if (_motionblur) {
-            _motionblur->getValueAtTime(time, motionblur);
-        }
-        if (_directionalBlur) {
-            _directionalBlur->getValueAtTime(time, directionalBlur);
-        }
-        double shutter = 0.;
-        if (!directionalBlur) {
-            if (_shutter) {
-                _shutter->getValueAtTime(time, shutter);
-            }
-        }
-        if ( ( (shutter != 0.) && (motionblur != 0.) ) || directionalBlur ) {
-            // effect has blur
-            return false;
-        }
-    }
-
-    bool invert = false;
-
-    // Transform3x3-GENERIC
-    if (_invert) {
-        _invert->getValueAtTime(time, invert);
-    }
-
-    Matrix3x3 invtransform;
-    bool success = getInverseTransformCanonicalSnapped(time, args.renderView, 1., invert, &invtransform);
-    if (!success) {
+    if ( !args.renderQualityDraft && ( blur.directionalBlur || blur.shutterBlurred() ) ) {
         return false;
     }
 
+    // the transform of the render without blur (getRenderInverseTransforms, Motion Blur 0): at the Amount with
+    // directional blur, else at 1; the identity at Amount 0
+    Matrix3x3 invtransform;
+    if (dirBlurNone) {
+        invtransform.setIdentity();
+    } else if ( !getInverseTransformCanonicalSnapped(time, args.renderView, singleTransformAmount(blur.directionalBlur, blur.amountTo),
+                                                     blur.invert, &invtransform) ) {
+        return false;
+    }
 
     // invert it
     Matrix3x3 transformCanonical;
