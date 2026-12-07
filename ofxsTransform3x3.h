@@ -27,6 +27,7 @@
 #define openfx_supportext_ofxsTransform3x3_h
 
 #include <memory>
+#include <optional>
 
 #include <vector>
 
@@ -235,6 +236,8 @@ private:
         bool directionalBlur = false;
         double amountFrom = 0.;
         double amountTo = 1.;
+        // DirBlur's Amount is 0: the transform is the identity (getTransform, getHostTransform)
+        bool amountNone = false;
         double shutter = 0.;
         ShutterOffsetEnum shutteroffset = eShutterOffsetCentered;
         double shuttercustomoffset = 0.;
@@ -247,6 +250,23 @@ private:
     };
 
     RegionBlurParams getRegionBlurParams(double time) const;
+
+#ifdef OFX_EXTENSIONS_NUKE
+    // the transform that getTransform gives the host, with the blur params blur at time (see its definition)
+    std::optional<OFX::Matrix3x3> getHostTransform(double time,
+                                                   int view,
+                                                   const OfxPointD& renderScale,
+                                                   bool fielded,
+                                                   bool draft,
+                                                   const RegionBlurParams& blur);
+#endif
+#ifdef OFXS_SUPPORT_HAS_TRANSFORM_EDGES
+    // the host clamps the source RoI to the source's edges (see its definition)
+    bool hostClampsRoIToEdges(double time,
+                              int view,
+                              const OfxPointD& renderScale,
+                              const RegionBlurParams& blur);
+#endif
 
     // the Filter at time that the RoD and the RoI read: Cubic without the param, and also for a value outside
     // FilterEnum (the render then fails)
