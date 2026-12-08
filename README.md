@@ -35,6 +35,27 @@ Filtering and transforms
 Transform3x3, Downscale Filtering (Exact, Feline and Rows: their definitions, and the
 measurements of Feline and Rows), and the RoI rules.
 
+Noise
+-----
+
+[ofxsNoise.h](ofxsNoise.h) (header only, namespace `OFX::Noise`) has Perlin's gradient noise, on a
+lattice hashed with lowbias32, so it repeats every 2^32 cells, not 256:
+
+- `hash32(v, seed)`: the lowbias32 hash of `v ^ seed`;
+- `noise<dIn, dOut>(in, out, seed)`: the gradient noise at a point of 1 to 4 dimensions, 0 at the
+  lattice points, within [-0.5, 0.5] in 1D and [-1, 1] in 2D; in 3D within [-1, 1] in practice (its
+  bound is about 1.045), and in 4D about [-1.5, 1.5] (beyond [-1, 1] at about 1 point in 18000); each
+  of the 1 to 3 output components is an independent noise;
+- `fbm<dIn, dOut>(in, out, octaves, lacunarity, gain, seed)`: the sum over the octaves i of gain^i
+  times the noise at in × lacunarity^i;
+- `turbulence<dIn, dOut>(...)`: the same sum, of the absolute values of the noises;
+- `nyquistOctaves(octaves, lacunarity, cellsPerPixel)`: how many octaves to compute: octave i > 0 is
+  computed while octave i - 1 has fewer than 0.5 lattice cells per pixel (along the pixel axis where
+  it has the fewest), so the sum stops after the first octave at or past the Nyquist limit.
+
+The values are frozen to about 1e-15, not bit for bit across platforms: a fused multiply-add,
+which some compilers and processors use, changes their last bits.
+
 Contributing
 ------------
 

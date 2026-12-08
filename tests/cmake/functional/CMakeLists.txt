@@ -160,6 +160,10 @@ add_subdirectory(otherdir)
 #      render with a persistent message on an unknown value, and clear it on a known one (#348). Header-only;
 #    - coords_par: Coords::parOrOne() and formatToCanonical() give what the plug-ins' copies compute, bit for
 #      bit, and 1 for a PAR that is not > 0. Header-only, as prefilter_roi;
+#    - noise: ofxsNoise.h's hash and gradient noise give their recorded values, the noise is within +-dIn/2,
+#      continuous, and 0 at the lattice points, fbm and turbulence with 1 octave are the noise and its
+#      absolute value, and nyquistOctaves stops after the first octave at or past the Nyquist limit.
+#      Header-only, as prefilter_roi;
 #    - lut_exact: ofxsLut.h's unclamped sRGB functions, hueOf and the exact BT.709 Y'PbPr matrix give the
 #      standards' values, and the clamped sRGB functions are unchanged;
 #    - file_open: read_file_utf8() (FILEOPEN) reads a file with a UTF-8 name byte for byte, an empty file as empty,
@@ -336,6 +340,8 @@ target_link_libraries(functional_choice_to_enum PRIVATE openfx::Support)
 sx_test_program(functional_coords_par coords_par.cpp)
 target_include_directories(functional_coords_par PRIVATE "${SX_SUPPORTEXT_DIR}")
 target_link_libraries(functional_coords_par PRIVATE openfx::Support) # (for its include directories)
+sx_test_program(functional_noise noise.cpp)
+target_include_directories(functional_noise PRIVATE "${SX_SUPPORTEXT_DIR}")
 sx_test_program(functional_lut_exact lut_exact.cpp)
 supportext_add_sources(functional_lut_exact COMPONENTS LUT)
 sx_test_program(functional_file_open file_open.cpp)

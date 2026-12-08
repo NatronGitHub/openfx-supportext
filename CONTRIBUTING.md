@@ -29,7 +29,8 @@ existing projects in all four repositories.
 - **Pixel processing**: `ofxsPixelProcessor.h`, `ofxsMaskMix.h`,
   `ofxsMerging.h`, `ofxsCopier.h`, `ofxsImageBlenderMasked.h`,
   `ofxsLut.{h,cpp}` (colour LUTs, luminance), `ofxsNonFinite.h`,
-  `ofxsRGBAProcessing.h`, `ofxsCurves.h`.
+  `ofxsRGBAProcessing.h`, `ofxsCurves.h`, `ofxsNoise.h` (gradient noise, fBm
+  and turbulence).
 - **Plug-in scaffolding**: `ofxsGenerator`, `ofxsMultiPlane`, `ofxsMultiView.h`,
   `ofxsCoords.h`, `ofxsFormatResolution.h`, `ofxsNormalisedDefaults.h`,
   `ofxsAnalysisScope.h`, `ofxsFileOpen`, `ofxsInteractCursor.h`, `ofxsMacros.h`,
