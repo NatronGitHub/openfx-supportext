@@ -31,6 +31,10 @@
 //   (with Mix 0.6 and a mask in [-1, 3), the weight is clamped at 0 and at 1), and the setMaskImg of
 //   ImageBlenderMasked, PixelCopierMaskMix and PixelCopierPremultMaskMix pass it on, and default to eMaskClampNone
 //   (their blend is that of ofxsMaskMixPix, or ofxsPremultMaskMixPix, with the same flag);
+// - the Mix clamp (setMixClamp): Mix 2 and -1 render as Mix 1 and 0 with eMixClamp (the default) and with
+//   eMixClampWeight without a mask (with one, Mix 2 times the mask is clamped to [0, 1]), and unclamped with
+//   eMixClampNone; and isIdentity, the RoD and the RoI decide on the clamped Mix; ofxsMaskMixDescribeParams gives Mix
+//   the hard range [-1, 2];
 // - Rows with Black Outside: the RoD contains every output pixel that is not 0 (testRowsRoD), for pictures scaled
 //   down and a rotation; a tile rendered from the source RoI that the plug-in asks for equals the tile rendered from
 //   the whole source (testRowsTiles); Rows also with motion blur and masked, in the row driver and the pixel copy.
@@ -56,6 +60,7 @@
 #include <cstring>
 #include <map>
 #include <memory>
+#include <optional>
 #include <string>
 #include <type_traits>
 #include <vector>
@@ -99,6 +104,7 @@ public:
 
     using OFX::Transform3x3Plugin::setExactRoDMargins;
     using OFX::Transform3x3Plugin::setMaskClamp;
+    using OFX::Transform3x3Plugin::setMixClamp;
 
     OFX::Matrix3x3 inverse;
     OFX::Matrix3x3 forward; // the transform (source to output), for the RoD, if hasForward
@@ -288,6 +294,8 @@ struct Render
     bool blur; // motion blur, over a transform that doesn't move
     bool rows = false; // Downscale Filtering Rows (then prefilter and feline are false)
     OFX::MaskClampEnum maskClamp = OFX::MaskClampEnum::eMaskClampNone; // the plug-in's mask clamp (setMaskClamp), when masked
+    std::optional<float> mix = std::nullopt; // the Mix of the reference, unclamped, of a masked plug-in (by default 0.6 when masked, else
+                                             // 1 for the unmasked plug-in or Mix 1)
 };
 
 // The reference of the window: the kernel's interpolation of each output pixel, then ofxsMaskMix
@@ -319,11 +327,15 @@ reference(const OFX::Image* src,
         interpolateRow(s, H, y, win.x1, win.x2, &pixels[0]);
         for (int x = win.x1; x < win.x2; ++x) {
             PIX* d = &(*ref)[( (size_t)(y - win.y1) * w + (x - win.x1) ) * 4];
-            if (r.masked) {
-                OFX::ofxsMaskMix<PIX, 4, maxOf<PIX>(), true>(&pixels[(size_t)(x - win.x1) * 4], x, y, src, true, mask, 0.6f, false, d, false,
-                                                             r.maskClamp);
+            // (a Mix in [0, 1] gives the same bits with every Mix clamp)
+            const float mix = r.mix.value_or(r.masked ? 0.6f : 1.f);
+            if ( r.masked || r.mix.has_value() ) {
+                // a given Mix is a masked plug-in's (the only ones with a Mix), which blends with the source also without a mask
+                OFX::ofxsMaskMix<PIX, 4, maxOf<PIX>(), true>(&pixels[(size_t)(x - win.x1) * 4], x, y, src, r.masked, mask, mix, false, d, false,
+                                                             r.maskClamp, OFX::MixClampEnum::eMixClampNone);
             } else {
-                OFX::ofxsMaskMix<PIX, 4, maxOf<PIX>(), false>(&pixels[(size_t)(x - win.x1) * 4], x, y, src, false, NULL, 1.f, false, d);
+                OFX::ofxsMaskMix<PIX, 4, maxOf<PIX>(), false>(&pixels[(size_t)(x - win.x1) * 4], x, y, src, false, NULL, mix, false, d, false,
+                                                              OFX::MaskClampEnum::eMaskClampNone, OFX::MixClampEnum::eMixClampNone);
             }
         }
     }
@@ -1007,6 +1019,122 @@ testChannels(Instance& in)
     std::printf("channels: G unchecked, its render, RoD and RoI\n");
 }
 
+// The Mix clamp (setMixClamp; ofxsMixClamped is checked by functional_mask_fringe_premult_invert): Mix 2 and -1 render
+// as the reference with Mix 1 and 0 with eMixClamp (the default), and unclamped with eMixClampNone, on a mask and
+// without one; with eMixClampWeight, they render as Mix 1 and 0 without a mask, and on a mask m Mix 2 renders as the
+// reference with Mix 1 on the mask clamp(2 m, 0, 1) (the reference host's masked Transform).
+// isIdentity, the RoD and the RoI decide on the same clamped Mix: with a translation by 100 and no mask, a clamped Mix
+// of 0 is an identity, whose RoD is the source's and whose RoI is the output's, and only a clamped Mix other than 1 adds
+// the source to the RoD and the output to the RoI.
+void
+testMixClamp(Instance& in)
+{
+    const double c = std::cos(0.3), s = std::sin(0.3);
+    const Transform t = { "rotation, upscale, Mix clamp", affine(0.6 * c, 0.6 * s, 10., -0.6 * s, 0.6 * c, 8.), false };
+    TestImage<float> src(kSrcB, 4, eSamplesRandom);
+    TestImage<float> mask(kSrcB, 1, eSamplesRandom, 777);
+    const struct { OFX::MixClampEnum clamp; const char* name; float above, below; } clamps[] = {
+        { OFX::MixClampEnum::eMixClamp, "eMixClamp", 1.f, 0.f }, // Mix 2 and -1 are clamped to 1 and 0
+        { OFX::MixClampEnum::eMixClampWeight, "eMixClampWeight", 1.f, 0.f }, // without a mask; with one, see below
+        { OFX::MixClampEnum::eMixClampNone, "eMixClampNone", 2.f, -1.f },
+    };
+    // eMixClampWeight on the mask m with Mix 2: the weight clamp(2 m, 0, 1), as a mask with Mix 1 (0 where there is no mask
+    // pixel)
+    TestImage<float> weights(kWin, 1, eSamplesZero);
+    for (int y = kWin.y1; y < kWin.y2; ++y) {
+        for (int x = kWin.x1; x < kWin.x2; ++x) {
+            const float* m = (const float*)mask.image->getPixelAddress(x, y);
+            weights.data[(size_t)(y - kWin.y1) * (kWin.x2 - kWin.x1) + (x - kWin.x1)] = (std::max)( 0.f, (std::min)(2.f * (m ? *m : 0.f), 1.f) );
+        }
+    }
+    for (const auto& k : clamps) {
+        in.plugin->setMixClamp(k.clamp);
+        for (const bool masked : { true, false }) {
+            for (const float mix : { 2.f, -1.f }) {
+                Render r = { OFX::eFilterCubic, false, true, false, false, masked, false };
+                r.mix = (mix > 1.f) ? k.above : k.below;
+                in.set(kParamMix, mix);
+                char name[64];
+                std::snprintf(name, sizeof(name), "random, Mix %g, %s", (double)mix, k.name);
+                const bool weight = masked && (mix > 1.f) && (k.clamp == OFX::MixClampEnum::eMixClampWeight);
+                check<float>(in, t, r, src, mask, name, weight ? &weights : NULL);
+            }
+        }
+    }
+
+    // isIdentity, the RoD and the RoI: a translation by 100, no mask
+    in.mock.clips["Mask"]->i[kOfxImageClipPropConnected] = { 0 };
+    in.plugin->inverse = affine(1., 0., -100., 0., 1., -100.);
+    in.plugin->forward = affine(1., 0., 100., 0., 1., 100.);
+    in.plugin->hasForward = true;
+    const OfxRectD srcRoD = { (double)kSrcB.x1, (double)kSrcB.y1, (double)kSrcB.x2, (double)kSrcB.y2 };
+    const OfxRectD outRoI = { 100., 100., 140., 130. };
+    const auto same = [](const OfxRectD& a, const OfxRectD& b) {
+        return (a.x1 == b.x1) && (a.y1 == b.y1) && (a.x2 == b.x2) && (a.y2 == b.y2);
+    };
+    for (const auto& k : clamps) {
+        in.plugin->setMixClamp(k.clamp);
+        for (const float mix : { 2.f, -1.f }) {
+            in.set(kParamMix, mix);
+            const float clamped = (mix > 1.f) ? k.above : k.below;
+            OFX::IsIdentityArguments iargs = OFX::IsIdentityArguments();
+            iargs.time = 0.;
+            iargs.renderScale.x = iargs.renderScale.y = 1.;
+            iargs.renderWindow = { 100, 100, 140, 130 };
+            iargs.fieldToRender = OFX::eFieldNone;
+            OFX::Clip* identityClip = NULL;
+            double identityTime = 0.;
+#ifdef OFX_EXTENSIONS_NUKE
+            int view = 0;
+            std::string plane;
+            const bool identity = in.plugin->isIdentity(iargs, identityClip, identityTime, view, plane);
+#else
+            const bool identity = in.plugin->isIdentity(iargs, identityClip, identityTime);
+#endif
+            OFX::RegionOfDefinitionArguments dargs;
+            dargs.time = 0.;
+            dargs.renderScale.x = dargs.renderScale.y = 1.;
+#ifdef OFX_EXTENSIONS_NUKE
+            dargs.view = 0;
+#endif
+            dargs.isThumbnailRender = false;
+            OfxRectD rod = { 0., 0., 0., 0. };
+            in.plugin->getRegionOfDefinition(dargs, rod);
+            OFX::RegionsOfInterestArguments rargs;
+            rargs.time = 0.;
+            rargs.renderScale.x = rargs.renderScale.y = 1.;
+            rargs.regionOfInterest = outRoI;
+#ifdef OFX_EXTENSIONS_NUKE
+            rargs.view = 0;
+#endif
+            rargs.isThumbnailRender = false;
+            RoISetter setter;
+            in.plugin->getRegionsOfInterest(rargs, setter);
+            const struct { const char* what; bool ok; } results[] = {
+                { "isIdentity is true only for a clamped Mix of 0", identity == (clamped == 0.f) },
+                { "the RoD is the source's only for a clamped Mix of 0", same(rod, srcRoD) == (clamped == 0.f) },
+                { "the RoD contains the source only for a clamped Mix other than 1", contains(rod, srcRoD) == (clamped != 1.f) },
+                { "the RoI is the output's only for a clamped Mix of 0", same(setter.roi, outRoI) == (clamped == 0.f) },
+                { "the RoI contains the output only for a clamped Mix other than 1", contains(setter.roi, outRoI) == (clamped != 1.f) },
+            };
+            for (const auto& res : results) {
+                ++gChecks;
+                if (!res.ok) {
+                    ++gFailures;
+                    std::printf("FAIL Mix clamp %s, Mix %g: %s (isIdentity %d, RoD %g %g %g %g, RoI %g %g %g %g)\n", k.name, (double)mix,
+                                res.what, (int)identity, rod.x1, rod.y1, rod.x2, rod.y2, setter.roi.x1, setter.roi.y1, setter.roi.x2,
+                                setter.roi.y2);
+                }
+            }
+        }
+    }
+    in.plugin->setMixClamp(OFX::MixClampEnum::eMixClamp);
+    in.set(kParamMix, 0.6);
+    in.mock.clips["Mask"]->i[kOfxImageClipPropConnected] = { 1 };
+    in.plugin->hasForward = false;
+    std::printf("Mix clamp: eMixClamp, eMixClampWeight and eMixClampNone, their render, isIdentity, RoD and RoI\n");
+}
+
 // Rows with Black Outside: every output pixel that is not 0 is in the RoD (getRegionOfDefinition), for pictures
 // scaled down (where Rows' widened filters reach further than the plain filter's support, which bounds the RoD of
 // the other options) and a rotation, with the filters of the largest radii. Rows renders black beyond the image of
@@ -1221,7 +1349,8 @@ paramDefine(OfxParamSetHandle paramSet,
 }
 
 // The opt-in params: Transform3x3DescribeInContextEnd, ofxsMaskMixDescribeParams and ofxsMaskDescribeParams define
-// Fringe, and ofxsPremultDescribeParams Invert, only when asked
+// Fringe, and ofxsPremultDescribeParams Invert, only when asked; and ofxsMaskMixDescribeParams's Mix has the hard
+// range [-1, 2]
 void
 testDescribeOptIn()
 {
@@ -1247,6 +1376,16 @@ testDescribeOptIn()
         if ( (mock.params.params.count(kParamMaskFringe) != 0) != (k == 2) ) {
             ++gFailures;
             std::printf("FAIL describe %d: Fringe is %s\n", k, k == 2 ? "missing" : "defined without being asked for");
+        }
+        if (k == 1) {
+            // Mix: the hard range [-1, 2], one step either way of the display range [0, 1]
+            const auto& d = mock.params.params[kParamMix]->props.d;
+            ++gChecks;
+            if ( (d.at(kOfxParamPropMin) != V{ -1. }) || (d.at(kOfxParamPropMax) != V{ 2. }) ||
+                 (d.at(kOfxParamPropDisplayMin) != V{ 0. }) || (d.at(kOfxParamPropDisplayMax) != V{ 1. }) ) {
+                ++gFailures;
+                std::printf("FAIL describe: Mix's range is not [-1, 2] with the display range [0, 1]\n");
+            }
         }
     }
     // ofxsPremultDescribeParams defines Invert only when asked
@@ -1291,6 +1430,7 @@ main()
     testFringe(options);
     testMaskClamp(options);
     testChannels(options);
+    testMixClamp(options);
     testRowsRoD(unmasked);
     testRowsTiles(unmasked);
     testBlenderChannels(options);

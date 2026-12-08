@@ -25,11 +25,19 @@
 //   bit for bit (so unchanged for a mask in [0, 1]), except with Fringe and Invert Mask below 0; and without it (the
 //   default) ofxsMaskMixPix gives the former raw weights, bit for bit, also outside [0, 1];
 // - ofxsMaskClampFromMajor gives eMaskClampWeight from the first major version with the clamp on, and eMaskClampNone
-//   before it, also at compile time.
+//   before it, also at compile time;
+// - the Mix clamp (MixClampEnum): Mix is clamped to [0, 1] by default (the Mix param's hard range is [-1, 2]); with
+//   eMixClampWeight and a mask, a Mix below 0 is 0 and a Mix above 1 multiplies the mask value, then the weight is
+//   clamped to [0, 1] (as the reference host's masked Transform renders it: with a mask of 0.25, a Mix of 2 gives
+//   0.5); Mix is extrapolated with eMixClampNone, in ofxsMixPix, ofxsMaskMixPix and ofxsMaskMix, and through
+//   ofxsPremultMixPix and ofxsPremultMaskMixPix; on a mask with eMaskClampWeight, eMixClamp clamps Mix before it
+//   multiplies the mask; a NaN Mix is 0, or black with eMixClampNone (the source on a mask with eMaskClampWeight); a
+//   Mix in [0, 1] is unchanged, bit for bit.
 // Why: the plug-ins pass these values at every pixel, and their defaults (Fringe, Invert and the mask clamp off, all
 // channels) must keep the output of the existing projects.
 //
 // Prints one line per failed check, and exits with 0 if all passed.
+#include <algorithm>
 #include <cfloat>
 #include <cmath>
 #include <cstdio>
@@ -449,6 +457,131 @@ checkMaskClampFromMajor()
     }
 }
 
+// The Mix clamp (MixClampEnum): ofxsMixClamped, and the mixing functions, which clamp Mix to [0, 1] by default and
+// take the other clamps; a Mix in [0, 1] gives the same result with every clamp, bit for bit.
+void
+checkMixClamp()
+{
+    using OFX::MixClampEnum;
+    const struct { float mix, clamped; } values[] = {
+        { -1.f, 0.f }, { -0.5f, 0.f }, { 0.f, 0.f }, { 0.25f, 0.25f }, { 1.f, 1.f }, { 1.5f, 1.f }, { 2.f, 1.f },
+    };
+    for (const auto& v : values) {
+        check(OFX::ofxsMixClamped(v.mix, MixClampEnum::eMixClamp) == v.clamped, "ofxsMixClamped: eMixClamp is [0, 1]", v.mix);
+        check(OFX::ofxsMixClamped(v.mix, MixClampEnum::eMixClampWeight) == v.clamped, "ofxsMixClamped: eMixClampWeight is [0, 1]", v.mix);
+        check(OFX::ofxsMixClamped(v.mix, MixClampEnum::eMixClampNone) == v.mix, "ofxsMixClamped: eMixClampNone is unchanged", v.mix);
+    }
+    check(OFX::ofxsMixClamped(NAN, MixClampEnum::eMixClamp) == 0.f, "ofxsMixClamped: NaN gives 0 with eMixClamp", 0.);
+    check(OFX::ofxsMixClamped(NAN, MixClampEnum::eMixClampWeight) == 0.f, "ofxsMixClamped: NaN gives 0 with eMixClampWeight", 0.);
+    check(std::isnan( OFX::ofxsMixClamped(NAN, MixClampEnum::eMixClampNone) ), "ofxsMixClamped: NaN stays NaN with eMixClampNone", 0.);
+
+    // the effect (tmp) is 1 and the source 0.5: the result is 0.5 + 0.5 mix with the clamped mix
+    const float tmp[4] = { 1.f, 1.f, 1.f, 1.f };
+    const float src[4] = { 0.5f, 0.5f, 0.5f, 0.5f };
+    for (const auto& v : values) {
+        float dst[4];
+        OFX::ofxsMixPix<float, 4, 1>(tmp, src, v.mix, dst);
+        check(closeTo(dst[0], 0.5 + 0.5 * v.clamped), "ofxsMixPix: Mix clamped to [0, 1] by default", v.mix);
+        OFX::ofxsMixPix<float, 4, 1>(tmp, src, v.mix, dst, MixClampEnum::eMixClampNone);
+        check(closeTo(dst[0], 0.5 + 0.5 * v.mix), "ofxsMixPix with eMixClampNone: extrapolated", v.mix);
+        // unmasked and masked without a mask image
+        OFX::ofxsMaskMixPix<float, 4, 1, false>(tmp, 0, 0, src, false, NULL, v.mix, false, dst);
+        check(closeTo(dst[0], 0.5 + 0.5 * v.clamped), "ofxsMaskMixPix unmasked: Mix clamped by default", v.mix);
+        OFX::ofxsMaskMixPix<float, 4, 1, true>(tmp, 0, 0, src, false, NULL, v.mix, false, dst, false,
+                                                 OFX::MaskClampEnum::eMaskClampNone, MixClampEnum::eMixClampWeight);
+        check(closeTo(dst[0], 0.5 + 0.5 * v.clamped), "ofxsMaskMixPix with eMixClampWeight and no mask applied: Mix clamped", v.mix);
+        OFX::ofxsMaskMix<float, 4, 1, true>(tmp, 0, 0, NULL, false, NULL, v.mix, false, dst, false,
+                                              OFX::MaskClampEnum::eMaskClampNone, MixClampEnum::eMixClampNone);
+        check(closeTo(dst[0], v.mix), "ofxsMaskMix with eMixClampNone and no source: tmp times Mix", v.mix);
+        if ( (v.mix >= 0.f) && (v.mix <= 1.f) ) {
+            float none[4];
+            OFX::ofxsMixPix<float, 4, 1>(tmp, src, v.mix, dst);
+            OFX::ofxsMixPix<float, 4, 1>(tmp, src, v.mix, none, MixClampEnum::eMixClampNone);
+            check(sameBits(dst[0], none[0]), "ofxsMixPix: a Mix in [0, 1] is unchanged by the clamp", v.mix);
+        }
+    }
+
+    // with a mask (the effect is 1 and the source 0: the output is the weight): eMixClamp clamps Mix, then multiplies
+    // the mask value; with eMixClampWeight, a Mix below 0 is 0, a Mix above 1 multiplies the mask value and the weight
+    // is clamped to [0, 1], with either mask clamp; a Mix in [0, 1] gives the weight of eMixClampNone, bit for bit, with
+    // both (also for a mask outside [0, 1], without the mask clamp). The suites are installed (checkMaskClamp runs
+    // first).
+    const MaskRow<float> maskRow( { 0.f, 0.0625f, 0.25f, 0.5f, 1.f, 2.f, -1.f } );
+    const float zero[4] = { 0.f, 0.f, 0.f, 0.f };
+    for (int x = 0; x < 7; ++x) {
+        const float m = maskRow.data[x];
+        for (const auto& v : values) {
+            float dst[4], weight[4], none[4];
+            OFX::ofxsMaskMixPix<float, 4, 1, true>(tmp, x, 0, zero, true, maskRow.image.get(), v.mix, false, dst);
+            OFX::ofxsMaskMixPix<float, 4, 1, true>(tmp, x, 0, zero, true, maskRow.image.get(), v.mix, false, weight, false,
+                                                     OFX::MaskClampEnum::eMaskClampNone, MixClampEnum::eMixClampWeight);
+            OFX::ofxsMaskMixPix<float, 4, 1, true>(tmp, x, 0, zero, true, maskRow.image.get(), v.mix, false, none, false,
+                                                     OFX::MaskClampEnum::eMaskClampNone, MixClampEnum::eMixClampNone);
+            check(closeTo(dst[0], m * v.clamped), "ofxsMaskMixPix with a mask: eMixClamp clamps Mix", m);
+            if (v.mix <= 1.f) {
+                const float expected = (v.mix < 0.f) ? 0.f : none[0];
+                check(sameBits(dst[0], expected), "ofxsMaskMixPix with a mask: eMixClamp, a Mix in [0, 1] is unchanged", m);
+                check(sameBits(weight[0], expected), "ofxsMaskMixPix with a mask: eMixClampWeight, a Mix in [0, 1] is unchanged", m);
+            } else {
+                const float w = (std::max)( 0.f, (std::min)(m * v.mix, 1.f) );
+                check(closeTo(weight[0], w), "ofxsMaskMixPix with a mask: eMixClampWeight above 1, Mix times the mask, clamped", m);
+                OFX::ofxsMaskMixPix<float, 4, 1, true>(tmp, x, 0, zero, true, maskRow.image.get(), v.mix, false, weight, false,
+                                                         OFX::MaskClampEnum::eMaskClampWeight, MixClampEnum::eMixClampWeight);
+                check(closeTo(weight[0], w), "ofxsMaskMixPix with a mask and eMaskClampWeight: eMixClampWeight above 1", m);
+            }
+        }
+    }
+
+    // with a mask and eMaskClampWeight, eMixClamp clamps Mix before it multiplies the mask, then the weight is clamped to
+    // [0, 1]: a mask of 0.75 and Mix 2 give the weight 0.75 with eMixClamp (Mix 1), and 1 with eMixClampWeight and
+    // eMixClampNone (1.5, clamped); the effect is 1 and the source 0, so the output is the weight
+    const MaskRow<float> mask( { 0.75f } );
+    const float black[4] = { 0.f, 0.f, 0.f, 0.f };
+    const struct { MixClampEnum clamp; float weight; } weights[] = {
+        { MixClampEnum::eMixClamp, 0.75f }, { MixClampEnum::eMixClampWeight, 1.f }, { MixClampEnum::eMixClampNone, 1.f },
+    };
+    for (const auto& w : weights) {
+        float dst[4];
+        OFX::ofxsMaskMixPix<float, 4, 1, true>(tmp, 0, 0, black, true, mask.image.get(), 2.f, false, dst, false,
+                                                 OFX::MaskClampEnum::eMaskClampWeight, w.clamp);
+        check(dst[0] == w.weight, "ofxsMaskMixPix with a mask and eMaskClampWeight: the clamped Mix times the mask, clamped",
+              (double)w.clamp);
+    }
+
+    // eMixClampWeight clamps the weight only where a mask may apply (masked): unmasked, Mix 2 is Mix 1, not extrapolated
+    {
+        float dst[4];
+        OFX::ofxsMaskMixPix<float, 4, 1, false>(tmp, 0, 0, src, false, NULL, 2.f, false, dst, false,
+                                                  OFX::MaskClampEnum::eMaskClampNone, MixClampEnum::eMixClampWeight);
+        check(dst[0] == 1.f, "ofxsMaskMixPix unmasked with eMixClampWeight: Mix 2 gives the effect", 2.);
+    }
+
+    // a NaN Mix with eMixClampNone gives black, except on a mask with eMaskClampWeight, whose weight is 0 (the source);
+    // with eMixClampWeight, it is 0 also on a mask (the source)
+    {
+        float dst[4];
+        OFX::ofxsMixPix<float, 4, 1>(tmp, src, NAN, dst, MixClampEnum::eMixClampNone);
+        check(dst[0] == 0.f, "ofxsMixPix with eMixClampNone: a NaN Mix gives black", 0.);
+        OFX::ofxsMaskMixPix<float, 4, 1, true>(tmp, 0, 0, src, true, mask.image.get(), NAN, false, dst, false,
+                                                 OFX::MaskClampEnum::eMaskClampWeight, MixClampEnum::eMixClampNone);
+        check(dst[0] == src[0], "ofxsMaskMixPix with eMaskClampWeight and eMixClampNone: a NaN Mix gives the source", 0.);
+        OFX::ofxsMaskMixPix<float, 4, 1, true>(tmp, 0, 0, src, true, mask.image.get(), NAN, false, dst, false,
+                                                 OFX::MaskClampEnum::eMaskClampNone, MixClampEnum::eMixClampWeight);
+        check(dst[0] == src[0], "ofxsMaskMixPix on a mask with eMixClampWeight: a NaN Mix gives the source", 0.);
+    }
+
+    // the premult wrappers pass the clamp on (without premult, the effect is unpPix): Mix 2 extrapolates with
+    // eMixClampNone, to 0.5 + 0.5 * 2
+    {
+        float dst[4];
+        OFX::ofxsPremultMixPix<float, 4, 1>(tmp, false, 3, src, 2.f, dst, false, MixClampEnum::eMixClampNone);
+        check(closeTo(dst[0], 1.5), "ofxsPremultMixPix with eMixClampNone: extrapolated", 2.);
+        OFX::ofxsPremultMaskMixPix<float, 4, 1, true>(tmp, false, 3, false, 0, 0, src, false, NULL, 2.f, false, dst, false,
+                                                        OFX::MaskClampEnum::eMaskClampNone, MixClampEnum::eMixClampNone);
+        check(closeTo(dst[0], 1.5), "ofxsPremultMaskMixPix with eMixClampNone: extrapolated", 2.);
+    }
+}
+
 } // namespace
 
 int
@@ -460,7 +593,8 @@ main()
     checkChannels();
     checkMaskClamp();
     checkMaskClampFromMajor();
-    std::printf("mask fringe, premult invert, channels, mask clamp: %d checks, %d failed\n", gChecks, gFailures);
+    checkMixClamp();
+    std::printf("mask fringe, premult invert, channels, mask clamp, mix clamp: %d checks, %d failed\n", gChecks, gFailures);
 
     return gFailures ? 1 : 0;
 }
