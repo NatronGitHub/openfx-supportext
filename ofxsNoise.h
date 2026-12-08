@@ -27,8 +27,12 @@
  * 8 gradients, which give the distributions of the reference's 1D and 2D noises (measured), and 4D
  * the 32 hypercube edge vectors. Along x, y and w the lattice repeats every 2^32 cells.
  * Along z the gradient index is the hash of the other coordinates plus z, with no hash after the
- * sum (Perlin's table permutes it again), so z has the period 16 in 3D, as the reference's noise
- * (measured), and 32 in 4D, and the corners next to each other along z take consecutive entries.
+ * sum (Perlin's table permutes it again), so the lattice is periodic along z with the period 16 in
+ * 3D, like the reference's noise (measured), and 32 in 4D, and the corners next to each other along
+ * z take consecutive entries. So an animated z loops every 16 cells only if the caller does not rotate
+ * the lattice: the reference's Noise node, without its 3D rotation, repeats at zoffset + 16 (within
+ * 5e-6, and not at + 8 or + 16.5), but with its default rotation (30, 30 degrees), which mixes z into
+ * x and y, it does not.
  * The API has the shape of SeExpr's noise functions (SeNoise): the input and output dimensions are
  * template parameters, and the vectors are arrays of double.
  *
