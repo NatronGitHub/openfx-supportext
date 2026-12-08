@@ -21,9 +21,11 @@
  * Lattice gradient noise and its fractal sums (header only).
  *
  * The noise is Ken Perlin's gradient noise: "An image synthesizer" (SIGGRAPH 1985) and
- * "Improving noise" (SIGGRAPH 2002), with the cubic fade 3t^2 - 2t^3 of the 1985 paper, the 12 cube
- * edge gradients of the 2002 paper (16 entries, 4 of them repeated), and a public integer hash
- * (lowbias32) instead of a permutation table. Along x, y and w the lattice repeats every 2^32 cells.
+ * "Improving noise" (SIGGRAPH 2002), with the cubic fade 3t^2 - 2t^3 of the 1985 paper, and a public
+ * integer hash (lowbias32) instead of a permutation table. In 3D the gradients are the 12 cube edge
+ * vectors of the 2002 paper (16 entries, 4 of them repeated); the 1D and 2D noises have their own
+ * 8 gradients, which give the distributions of the reference's 1D and 2D noises (measured), and 4D
+ * the 32 hypercube edge vectors. Along x, y and w the lattice repeats every 2^32 cells.
  * Along z the gradient index is the hash of the other coordinates plus z, with no hash after the
  * sum (Perlin's table permutes it again), so z has the period 16 in 3D, as the reference's noise
  * (measured), and 32 in 4D, and the corners next to each other along z take consecutive entries.
@@ -33,7 +35,8 @@
  *   uint32_t hash32(uint32_t v, uint32_t seed = 0)
  *       lowbias32(v ^ seed).
  *   void noise<dIn, dOut>(const double* in, double* out, uint32_t seed = 0)
- *       gradient noise at in (dIn = 1 to 4), within +-dIn/2 (see noise()), 0 at the lattice points;
+ *       gradient noise at in (dIn = 1 to 4), within +-1 (1D to 3D) or +-1.5 (4D) (see noise()),
+ *       0 at the lattice points;
  *       each of the dOut (1 to 3) components is an independent noise.
  *   void fbm<dIn, dOut>(const double* in, double* out, int octaves, double lacunarity, double gain,
  *                       uint32_t seed = 0)
@@ -77,8 +80,17 @@ hash32(uint32_t v,
 inline constexpr double kMaxCoord = 1e15;
 
 namespace detail {
-// The gradients of the 1D to 3D noise (their first dIn components): Perlin's 12 cube edge vectors,
-// with 4 of them repeated (Perlin 2002).
+// The gradients of the 1D noise: +-2 (3/8 each) and 0 (1/4), twice the x component of a uniform
+// choice of kGradients2, as the reference's 1D noise (measured).
+inline constexpr double kGradients1[8] = { 2, -2, 2, -2, 2, -2, 0, 0 };
+
+// The gradients of the 2D noise: the 8 vectors (+-1, +-1), (+-1, 0) and (0, +-1), equally often, as
+// the reference's 2D noise (measured).
+inline constexpr double kGradients2[8][2] = {
+    { 1, 1 }, { -1, 1 }, { 1, -1 }, { -1, -1 }, { 1, 0 }, { -1, 0 }, { 0, 1 }, { 0, -1 },
+};
+
+// The gradients of the 3D noise: Perlin's 12 cube edge vectors, with 4 of them repeated (Perlin 2002).
 inline constexpr double kGradients3[16][3] = {
     { 1, 1, 0 }, { -1, 1, 0 }, { 1, -1, 0 }, { -1, -1, 0 },
     { 1, 0, 1 }, { -1, 0, 1 }, { 0, 1, 1 }, { 0, -1, 1 },
@@ -115,6 +127,12 @@ gradient(const int64_t* p,
     }
     if (dIn >= 3) {
         h += static_cast<uint32_t>(p[2]);
+    }
+    if (dIn == 1) {
+        return &kGradients1[h & 7U];
+    }
+    if (dIn == 2) {
+        return kGradients2[h & 7U];
     }
     if (dIn == 4) {
         return kGradients4[h & 31U];
@@ -214,12 +232,18 @@ fractalSum(const double* in,
 // Gradient noise (Perlin 1985, 2002) at in, a point of the dIn-dimensional lattice (1 to 4): the
 // gradients of the corners of its lattice cell, dotted with the offsets from these corners, blended
 // with the cubic fade along each axis in turn. Each of the dOut components (1 to 3) is a noise with
-// its own seed. The values are within +-dIn/2 (the fade weights sum to 1, and a corner's dot product
-// is at most the sum of the absolute offsets): +-0.5 in 1D and +-1 in 2D, which they reach; the 3D
-// noise stays within +-1 in practice (its bound for any gradients is about 1.045), and the 4D noise
-// reaches +-1.5 (bound about 1.545), beyond +-1 at about 1 random point in 18000. They are 0 at the
-// lattice points and beyond kMaxCoord (or at NaN); the noise is continuous, with a continuous
-// derivative.
+// its own seed. The values are within +-(G_0 + ... + G_dIn-1)/2, where G_k is the largest |component
+// k| of the gradients: the noise is the sum over the axes k of the fade blends of g_k (t_k - c_k), and
+// with s = t - 1/2, (1 - f(t)) t + f(t) (1 - t) = 1/2 - 3 s^2 + 4 s^4 <= 1/2. That is +-1 in 1D
+// (gradients +-2) and in 2D, which they reach (at the cell centres whose corner gradients all point to
+// the centre, or all away from it). The 3D noise stays within +-1 in practice (its bound for any
+// gradients of the 2002 table's shape is about 1.045), and the 4D noise reaches +-1.5 (bound about
+// 1.545), beyond +-1 at about 1 random point in 18000. Measured: 1D and 2D reach exactly 1 on a dense
+// scan (2^20 cells at steps of 1/1024, 512 x 512 cells at steps of 1/64), and their rms over random
+// points is 0.425 and 0.259 (from the gradient tables, integrated; 0.426 and 0.259 at 10^6 random
+// points), against the reference's 0.433 and 0.2595 (rebuilt from its measured gradients at 601 and
+// 1170 lattice points). They are 0 at the lattice points and beyond kMaxCoord (or at NaN); the noise is
+// continuous, with a continuous derivative.
 template <int dIn, int dOut>
 inline void
 noise(const double* in,

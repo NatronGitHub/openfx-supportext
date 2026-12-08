@@ -44,9 +44,10 @@ lattice hashed with lowbias32. It repeats every 2^32 cells along x, y and w. Alo
 
 - `hash32(v, seed)`: the lowbias32 hash of `v ^ seed`;
 - `noise<dIn, dOut>(in, out, seed)`: the gradient noise at a point of 1 to 4 dimensions, 0 at the
-  lattice points, within [-0.5, 0.5] in 1D and [-1, 1] in 2D; in 3D within [-1, 1] in practice (its
-  bound is about 1.045), and in 4D about [-1.5, 1.5] (beyond [-1, 1] at about 1 point in 18000); each
-  of the 1 to 3 output components is an independent noise;
+  lattice points, within [-1, 1] in 1D and 2D (with gradients distributed as the reference's 1D and
+  2D noises, measured); in 3D within [-1, 1] in practice (its bound is about 1.045), and in 4D about
+  [-1.5, 1.5] (beyond [-1, 1] at about 1 point in 18000); each of the 1 to 3 output components is an
+  independent noise;
 - `fbm<dIn, dOut>(in, out, octaves, lacunarity, gain, seed)`: the sum over the octaves i of gain^i
   times the noise at in × lacunarity^i;
 - `turbulence<dIn, dOut>(...)`: the same sum, of the absolute values of the noises;
