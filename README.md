@@ -42,7 +42,8 @@ Noise
 lattice hashed with lowbias32. It repeats every 2^32 cells along x, y and w. Along z it repeats every
 16 cells in 3D, as the reference host's noise does (measured), and every 32 in 4D. So an animated z
 loops, unless the caller rotates the lattice so that z also moves x and y (the reference's Noise
-node does with its default 3D rotation):
+node does with its default 3D rotation); fbm and turbulence loop with it only with an integer
+lacunarity:
 
 - `hash32(v, seed)`: the lowbias32 hash of `v ^ seed`;
 - `noise<dIn, dOut>(in, out, seed)`: the gradient noise at a point of 1 to 4 dimensions, 0 at the

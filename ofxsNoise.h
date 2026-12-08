@@ -32,7 +32,8 @@
  * z take consecutive entries. So an animated z loops every 16 cells only if the caller does not rotate
  * the lattice: the reference's Noise node, without its 3D rotation, repeats at zoffset + 16 (within
  * 5e-6, and not at + 8 or + 16.5), but with its default rotation (30, 30 degrees), which mixes z into
- * x and y, it does not.
+ * x and y, it does not. fbm and turbulence loop with it only if the lacunarity is an integer: octave
+ * i samples z * lacunarity^i, which moves by 16 * lacunarity^i, a multiple of 16 only then.
  * The API has the shape of SeExpr's noise functions (SeNoise): the input and output dimensions are
  * template parameters, and the vectors are arrays of double.
  *
