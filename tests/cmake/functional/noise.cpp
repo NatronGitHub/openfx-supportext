@@ -14,6 +14,8 @@
 // - fbm and turbulence with 1 octave are the noise and its absolute value, bit for bit (also where
 //   the noise is negative), and 0 with 0 octaves; with 2 octaves, the sum of the two weighted noises
 //   (within 1e-12); turbulence is >= 0, and the sum of the weighted |noise| at random points;
+// - the periods, bit for bit at points of the 1/8 grid (where p - floor(p) is exact, so no rounding
+//   can differ): 16 along z in 3D, 32 along z in 4D (and not 16), 2^32 along x, y and w;
 // - output component 0 is the 1-component noise (and fbm's the 1-component fbm, bit for bit), and
 //   components 1 and 2 are other noises, with their recorded values;
 // - nyquistOctaves stops at the first octave whose previous octave has 0.5 lattice cells per pixel or
@@ -275,6 +277,36 @@ checkFractal()
 }
 
 void
+checkPeriods()
+{
+    const double a[4] = { 3.375, -7.625, 0.125, 1.5 };
+    const double shift = 4294967296.; // 2^32
+    double b[4];
+    for (int i = 0; i < 4; ++i) {
+        b[i] = a[i];
+    }
+    b[2] = a[2] + 16.;
+    check(noise1<3>(b) == noise1<3>(a), "3D: period 16 along z", noise1<3>(b), noise1<3>(a));
+    check(noise1<4>(b) != noise1<4>(a), "4D: no period 16 along z", noise1<4>(b), noise1<4>(a));
+    b[2] = a[2] + 32.;
+    check(noise1<4>(b) == noise1<4>(a), "4D: period 32 along z", noise1<4>(b), noise1<4>(a));
+    const int axes[3] = { 0, 1, 3 };
+    for (int k : axes) {
+        for (int i = 0; i < 4; ++i) {
+            b[i] = a[i];
+        }
+        b[k] = a[k] + shift;
+        if (k < 3) {
+            check(noise1<3>(b) == noise1<3>(a), "3D: period 2^32 along x and y", noise1<3>(b), noise1<3>(a));
+            check(noise1<2>(b) == noise1<2>(a), "2D: period 2^32 along x and y", noise1<2>(b), noise1<2>(a));
+        }
+        check(noise1<4>(b) == noise1<4>(a), "4D: period 2^32 along x, y and w", noise1<4>(b), noise1<4>(a));
+    }
+    b[0] = a[0] + shift;
+    check(noise1<1>(b) == noise1<1>(a), "1D: period 2^32", noise1<1>(b), noise1<1>(a));
+}
+
+void
 checkNyquist()
 {
     using OFX::Noise::nyquistOctaves;
@@ -300,6 +332,7 @@ main()
     checkRangeAndContinuity<3>(rng);
     checkRangeAndContinuity<4>(rng);
     checkFractal();
+    checkPeriods();
     checkNyquist();
     std::printf("functional_noise: %d checks, %d failed\n", gChecks, gFailures);
 

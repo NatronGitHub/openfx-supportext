@@ -23,7 +23,10 @@
  * The noise is Ken Perlin's gradient noise: "An image synthesizer" (SIGGRAPH 1985) and
  * "Improving noise" (SIGGRAPH 2002), with the cubic fade 3t^2 - 2t^3 of the 1985 paper, the 12 cube
  * edge gradients of the 2002 paper (16 entries, 4 of them repeated), and a public integer hash
- * (lowbias32) instead of a permutation table, so the lattice repeats every 2^32 cells, not 256.
+ * (lowbias32) instead of a permutation table. Along x, y and w the lattice repeats every 2^32 cells.
+ * Along z the gradient index is the hash of the other coordinates plus z, with no hash after the
+ * sum (Perlin's table permutes it again), so z has the period 16 in 3D, as the reference's noise
+ * (measured), and 32 in 4D, and the corners next to each other along z take consecutive entries.
  * The API has the shape of SeExpr's noise functions (SeNoise): the input and output dimensions are
  * template parameters, and the vectors are arrays of double.
  *
@@ -97,8 +100,8 @@ inline constexpr double kGradients4[32][4] = {
 };
 
 // The gradient of the lattice point p (32-bit two's complement coordinates): the chained hash of
-// its coordinates other than z (p[2]), from the last to the first, starting from seed, plus z. The
-// corners along z thus take consecutive gradients.
+// its coordinates other than z (p[2]), from the last to the first, starting from seed, plus z (not
+// hashed again: the period along z is that of the table, 16 or 32).
 template <int dIn>
 inline const double*
 gradient(const int64_t* p,

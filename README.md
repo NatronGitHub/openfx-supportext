@@ -39,7 +39,8 @@ Noise
 -----
 
 [ofxsNoise.h](ofxsNoise.h) (header only, namespace `OFX::Noise`) has Perlin's gradient noise, on a
-lattice hashed with lowbias32, so it repeats every 2^32 cells, not 256:
+lattice hashed with lowbias32. It repeats every 2^32 cells along x, y and w. Along z it repeats every
+16 cells in 3D, as the reference host's noise does (measured), and every 32 in 4D:
 
 - `hash32(v, seed)`: the lowbias32 hash of `v ^ seed`;
 - `noise<dIn, dOut>(in, out, seed)`: the gradient noise at a point of 1 to 4 dimensions, 0 at the
