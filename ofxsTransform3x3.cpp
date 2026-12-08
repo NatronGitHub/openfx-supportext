@@ -642,6 +642,7 @@ Transform3x3Plugin::getRegionBlurParams(double time) const
     blur.directionalBlur = (_paramsType != eTransform3x3ParamsTypeNone);
     if (_dirBlurAmount) {
         _dirBlurAmount->getValueAtTime(time, blur.amountTo);
+        blur.amountNone = (blur.amountTo == 0.);
     }
     if (_dirBlurCentered) {
         bool centered;
@@ -1251,8 +1252,17 @@ Transform3x3Plugin::getRegionsOfInterest(const RegionsOfInterestArguments &args,
 
     // with Black Outside off (or a folded Extend Edges, which repeats the edge too), the RoI reaches the source edge
     // (see ofxsTransformRoIToNearestEdge), before the union with the masking RoI below, which could otherwise give an
-    // image whose bounds are not the edge
-    if (!blackOutside || mayFoldExtend) {
+    // image whose bounds are not the edge. A host with the flag that clamps it itself (hostClampsRoIToEdges: when it
+    // can apply this effect's transform, masked or not) does so with the same rule, edge strip included, against the
+    // RoD of the source it actually fetches (with a folded transform, the source of the fold, which this action can't
+    // see: here _srcClip's RoD is that of the folded node); the clamp then has one owner, the host, and it is skipped
+    // here. Extend Edges's rows (above) are not part of the clamp: they are added whoever clamps.
+#ifdef OFXS_SUPPORT_HAS_TRANSFORM_EDGES
+    const bool clampsToEdge = (!blackOutside || mayFoldExtend) && !hostClampsRoIToEdges(time, view, args.renderScale, blur);
+#else
+    const bool clampsToEdge = !blackOutside || mayFoldExtend;
+#endif
+    if (clampsToEdge) {
         const OfxRectD srcRoD = _srcClip->getRegionOfDefinition(time);
         if ( !Coords::rectIsEmpty(srcRoD) ) {
             // 2 pixels thick: in y, a field line (2 canonical rows, ofxsMatPixelToCanonical), since the field is
@@ -1491,8 +1501,7 @@ Transform3x3Plugin::getTransform(const TransformArguments &args,
     // A directional blur with an Amount of 0 is the identity (isIdentity(args)), whatever the plug-in's transform at
     // amount 0: the returned matrix is then the identity (below), and the edge handling none, as at any identity;
     // without the edge handling of folded transforms, Extend Edges then doesn't decline the transform
-    const bool dirBlurNone = _dirBlurAmount && (blur.amountTo == 0.);
-    const bool identity = dirBlurNone || isIdentity(time);
+    const bool identity = blur.amountNone || isIdentity(time);
 
 #ifdef OFXS_SUPPORT_HAS_TRANSFORM_EDGES
     // The edge handling is folded with the transform (openfx-misc#539): the transform is given whatever Black Outside
@@ -1520,34 +1529,13 @@ Transform3x3Plugin::getTransform(const TransformArguments &args,
     }
 #endif
 
-    // A blurred transform is not one matrix: with motion blur or directional blur, no transform, except in draft
-    // renders, which the host folds as if there were no blur (Natron also draws the overlays of the upstream effects
-    // through the transform of a draft render)
-    if ( !args.renderQualityDraft && ( blur.directionalBlur || blur.shutterBlurred() ) ) {
-        return false;
-    }
-
-    // the transform of the render without blur (getRenderInverseTransforms, Motion Blur 0): at the Amount with
-    // directional blur, else at 1; the identity at Amount 0
-    Matrix3x3 invtransform;
-    if (dirBlurNone) {
-        invtransform.setIdentity();
-    } else if ( !getInverseTransformCanonicalSnapped(time, args.renderView, singleTransformAmount(blur.directionalBlur, blur.amountTo),
-                                                     blur.invert, &invtransform) ) {
-        return false;
-    }
-
-    // invert it
-    Matrix3x3 transformCanonical;
-    if ( !invtransform.inverse(&transformCanonical) ) {
+    const bool fielded = args.fieldToRender == eFieldLower || args.fieldToRender == eFieldUpper;
+    const std::optional<Matrix3x3> hostTransform = getHostTransform(time, args.renderView, args.renderScale, fielded,
+                                                                    args.renderQualityDraft, blur);
+    if (!hostTransform) {
         return false; // no transform available, render as usual
     }
-    double srcpixelaspectratio = ( _srcClip && _srcClip->isConnected() ) ? _srcClip->getPixelAspectRatio() : 1.;
-    double dstpixelaspectratio = _dstClip ? _dstClip->getPixelAspectRatio() : 1.;
-    bool fielded = args.fieldToRender == eFieldLower || args.fieldToRender == eFieldUpper;
-    Matrix3x3 transformPixel = ( ofxsMatCanonicalToPixel(dstpixelaspectratio, args.renderScale.x, args.renderScale.y, fielded) *
-                                 transformCanonical *
-                                 ofxsMatPixelToCanonical(srcpixelaspectratio, args.renderScale.x, args.renderScale.y, fielded) );
+    const Matrix3x3& transformPixel = *hostTransform;
     transformClip = _srcClip;
     transformMatrix[0] = transformPixel(0,0);
     transformMatrix[1] = transformPixel(0,1);
@@ -1571,6 +1559,84 @@ Transform3x3Plugin::getTransform(const TransformArguments &args,
 
     return true;
 } // Transform3x3Plugin::getTransform
+
+// The transform that getTransform gives the host, in the pixel coordinates of renderScale (and of a field if fielded),
+// with blur the params of the transform and its blur at time (getRegionBlurParams): none where it gives none, i.e. a
+// blurred transform in a non-draft render, or a transform that can't be inverted. getRegionsOfInterest asks it too, to
+// know whether the host clamps the RoI to the source's edges (hostClampsRoIToEdges).
+std::optional<Matrix3x3>
+Transform3x3Plugin::getHostTransform(double time,
+                                     int view,
+                                     const OfxPointD& renderScale,
+                                     bool fielded,
+                                     bool draft,
+                                     const RegionBlurParams& blur)
+{
+    // A blurred transform is not one matrix: with motion blur or directional blur, no transform, except in draft
+    // renders, which the host folds as if there were no blur (Natron also draws the overlays of the upstream effects
+    // through the transform of a draft render)
+    if ( !draft && ( blur.directionalBlur || blur.shutterBlurred() ) ) {
+        return std::nullopt;
+    }
+
+    // the transform of the render without blur (getRenderInverseTransforms, Motion Blur 0): at the Amount with
+    // directional blur, else at 1; the identity at Amount 0 (as getTransform's identity)
+    Matrix3x3 invtransform;
+    if (blur.amountNone) {
+        invtransform.setIdentity();
+    } else if ( !getInverseTransformCanonicalSnapped(time, view, singleTransformAmount(blur.directionalBlur, blur.amountTo),
+                                                     blur.invert, &invtransform) ) {
+        return std::nullopt;
+    }
+
+    // invert it
+    Matrix3x3 transformCanonical;
+    if ( !invtransform.inverse(&transformCanonical) ) {
+        return std::nullopt;
+    }
+    const double srcpixelaspectratio = ( _srcClip && _srcClip->isConnected() ) ? _srcClip->getPixelAspectRatio() : 1.;
+    const double dstpixelaspectratio = _dstClip ? _dstClip->getPixelAspectRatio() : 1.;
+
+    return ( ofxsMatCanonicalToPixel(dstpixelaspectratio, renderScale.x, renderScale.y, fielded) *
+             transformCanonical *
+             ofxsMatPixelToCanonical(srcpixelaspectratio, renderScale.x, renderScale.y, fielded) );
+}
+
+#ifdef OFXS_SUPPORT_HAS_TRANSFORM_EDGES
+// Whether the host clamps the source RoI to the source's edges, so that getRegionsOfInterest doesn't
+// (ofxsTransformRoIToNearestEdge), with blur the params at time (getRegionBlurParams). The contract is the
+// documentation of kNatronOfxImageEffectHostPropSupportsTransformEdges in ofxNatron.h
+// (https://github.com/NatronGitHub/openfx/pull/507): a host that sets it to 1 and can transform
+// (kFnOfxImageEffectCanTransform) clamps the region of interest of a transform effect's input, with the rule and the
+// strip of ofxsTransformRoIToNearestEdge, against the RoD of the source it actually fetches, wherever the edges may
+// repeat there:
+// - an effect that can transform (not masked, Transform3x3Describe), when the transform action gives a transform in a
+//   non-draft render, whatever the quality of the current render (getHostTransform: no motion blur or directional
+//   blur, an inverse); otherwise the host doesn't fold it nor into it, and this action clamps the RoI itself;
+// - a masked effect, which only applies transforms: the host folds the upstream transforms into its Source whether or
+//   not its transform action succeeds, so it always owns the clamp. If the action fails (a blur, no inverse), the edge
+//   value is unknown and counts as repeating.
+// In the remaining cases (Black Outside, nothing folded, or a folded value that doesn't repeat the edges) the edges are
+// black and no clamp is needed. In a draft render without a request pass, a host may fold into a blurred effect that
+// can transform and fetch the whole RoD of the source of the fold instead.
+// The host tells the two kinds apart by the instance's kFnOfxImageEffectCanTransform, and this function by _masked: an
+// unmasked effect that turns kFnOfxImageEffectCanTransform off at run time (Reformat without Preserve BBox) is one
+// that only applies transforms for the host. The two still agree while its transform action succeeds, which it does
+// unless a format is empty. Keep in step with ofxNatron.h and with the host (Natron's
+// EffectInstance::getOwnTransformRepeatedEdgesInput()).
+bool
+Transform3x3Plugin::hostClampsRoIToEdges(double time,
+                                         int view,
+                                         const OfxPointD& renderScale,
+                                         const RegionBlurParams& blur)
+{
+    if ( !getImageEffectHostDescription()->supportsTransformEdges || !getImageEffectHostDescription()->canTransform ) {
+        return false;
+    }
+
+    return _masked || getHostTransform(time, view, renderScale, /*fielded=*/false, /*draft=*/false, blur).has_value();
+}
+#endif // OFXS_SUPPORT_HAS_TRANSFORM_EDGES
 
 #endif // ifdef OFX_EXTENSIONS_NUKE
 

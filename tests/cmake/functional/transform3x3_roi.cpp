@@ -2333,12 +2333,49 @@ rowsDiff(const std::vector<float>& a,
     return diff;
 }
 
-// The host's RoD of an upstream node with Extend Edges whose forward pixel transform (render scale 1) is m, on the
-// 100 x 100 source: the bounding box of the source and of its image by m
-OfxRectD
-foldedUpstreamRoD(const double m[9])
+// The edge clamp of a source RoI (canonical) by a host with the flag that owns the clamp (the documentation of
+// kNatronOfxImageEffectHostPropSupportsTransformEdges in ofxNatron.h; Natron's EffectInstance::clampRoIToRoDEdges()):
+// the rule of ofxsTransformRoIToNearestEdge, written out. On each side of each axis of rod, where the RoI's near end is
+// before that edge plus the strip (stripX or stripY thick, clipped to rod), the RoI gets that strip added; one that
+// misses rod on that side, or only touches it, starts at the edge. Keep in step with ofxsTransformRoIToNearestEdge,
+// ofxNatron.h and Natron's clampRoIToRoDEdges(). The caller's guards (Natron's clampRoIToSourceEdges(): a null RoI, or
+// a null or failed RoD, is left alone) are not modelled: no RoI or RoD here is null.
+void
+hostClampRoI(const OfxRectD& rod,
+             double stripX,
+             double stripY,
+             OfxRectD* roi)
 {
-    OfxRectD r = { 0., 0., 100., 100. };
+    const auto low = [](double e1, double e2, double size, double* lo, double* hi) {
+        const double strip = (std::min)(e1 + size, e2);
+        if (*lo < strip) {
+            *lo = (*hi <= e1) ? e1 : (std::min)(*lo, e1);
+            *hi = (std::max)(*hi, strip);
+        }
+    };
+    const auto high = [&low](double e1, double e2, double size, double* lo, double* hi) {
+        double l = -*hi, h = -*lo;
+        low(-e2, -e1, size, &l, &h);
+        *lo = -h;
+        *hi = -l;
+    };
+    low(rod.x1, rod.x2, stripX, &roi->x1, &roi->x2);
+    high(rod.x1, rod.x2, stripX, &roi->x1, &roi->x2);
+    low(rod.y1, rod.y2, stripY, &roi->y1, &roi->y2);
+    high(rod.y1, rod.y2, stripY, &roi->y1, &roi->y2);
+}
+
+// The host's RoD of an upstream node whose forward pixel transform (render scale 1) is m, on the 100 x 100 source: with
+// Extend Edges (extend), the bounding box of the source and of its image by m; else (a node with no edge handling) the
+// bounding box of that image only
+OfxRectD
+foldedUpstreamRoD(const double m[9],
+                  bool extend = true)
+{
+    OfxRectD r = { 1e30, 1e30, -1e30, -1e30 };
+    if (extend) {
+        r = { 0., 0., 100., 100. };
+    }
     for (int k = 0; k < 4; ++k) {
         const double x = (k & 1) ? 100. : 0., y = (k & 2) ? 100. : 0., w = m[6] * x + m[7] * y + m[8];
         const double px = (m[0] * x + m[1] * y + m[2]) / w, py = (m[3] * x + m[4] * y + m[5]) / w;
@@ -2372,8 +2409,13 @@ foldedUpstreamRoD(const double m[9])
 //   Black Outside renders as the receiver's own;
 // - tiles of a folded Extend Edges, the source fetched as Natron does (the receiver's RoI mapped by the inverse of the
 //   folded matrix), equal the whole render, also with the receiver's own Black Outside on: the RoI action covers what
-//   the folded Extend Edges reads. The tiles whose mapped RoI misses the source (the host gives no image) but that are
-//   not transparent are the same as with nothing folded (the host's part, with a rotated upstream node);
+//   the folded Extend Edges reads. A host with the flag clamps the mapped RoI to the source's edges (hostClampRoI, which
+//   is why the RoI action no longer moves it to the nearest edge of the folded node's RoD): no tile that isn't
+//   transparent gets no source pixels, also with a rotated upstream node and with nothing folded; and with a folded
+//   none whose RoD is only the image of the source, where a clamp by the RoI action against that RoD would give the
+//   tiles the wrong edge pixels;
+// - where the host owns the clamp, the host's clamp of the RoI that the action leaves is the RoI that the action gives
+//   without the flag (its own clamp), Extend Edges's rows included;
 // - without the host's flag, the RoI is the same on a host that can attach transforms as on one that can't.
 void
 testTransformEdges()
@@ -2388,6 +2430,158 @@ testTransformEdges()
     const OfxRectI srcB = { 0, 0, 100, 100 };
     const auto ramp = [](int x, int y, int ch) { return rowsRamp(x, y, ch); };
     const auto all = [](int, int) { return true; };
+
+    // the edge clamp of the RoI action, with Black Outside off and an output RoI whose source RoI misses the source
+    // beyond its top right corner, on a host that can transform: without the flag, it is moved to that corner; with it
+    // (a host with the flag), it is the mapped RoI as it is when the host clamps it against the source it fetches (which may be that
+    // of a fold), i.e. when the host can apply this effect's transform or folds into it (hostClampsRoIToEdges): a
+    // masked effect always, blurred or not. Where it can't (a host that can't transform; for an effect that isn't
+    // masked, a motion blur or a directional blur in a non-draft render, a transform that can't be inverted), the RoI
+    // action still clamps it
+    {
+        const bool savedCanTransform = OFX::getImageEffectHostDescription()->canTransform;
+        gSrcRoD = { 0., 0., 100., 100. };
+        const struct
+        {
+            const char* id;
+            bool masked;
+            bool motionBlur; // a shutter of 0.5 and Motion Blur 1 (Instance)
+            bool directionalBlur;
+            bool singular;
+            bool hostCanTransform;
+            bool hostClamps; // with the flag
+        } cases[] = {
+            { "transform", false, false, false, false, true, true },
+            { "masked", true, false, false, false, true, true },
+            { "host can't transform", false, false, false, false, false, false },
+            { "masked, host can't transform", true, false, false, false, false, false },
+            { "motion blur", false, true, false, false, true, false },
+            { "masked, motion blur", true, true, false, false, true, true },
+            { "masked, directional blur", true, true, true, false, true, true },
+            { "masked, no inverse", true, false, false, true, true, true },
+            { "directional blur", false, true, true, false, true, false },
+            { "no inverse", false, false, false, true, true, false },
+        };
+        for (const auto& e : cases) {
+            Instance in(e.masked, e.motionBlur);
+            in.setBool(kParamFilterBlackOutside, false);
+            if (e.directionalBlur) {
+                in.setBool(kParamTransform3x3DirectionalBlur, true);
+            }
+            in.construct(e.masked, e.motionBlur);
+            Case c;
+            c.id = std::string("transform edges, RoI edge clamp, ") + e.id;
+            // the output at (x, y) maps to the source at (x + 200, y + 200), beyond its top right corner (with no
+            // inverse, x maps to 200), where Extend Edges's rows (added on a host that can fold Extend Edges) are empty
+            c.H = e.singular ? OFX::Matrix3x3(0, 0, 200, 0, 1, 200, 0, 0, 1) : OFX::Matrix3x3(1, 0, 200, 0, 1, 200, 0, 0, 1);
+            c.rs = { 1., 1. };
+            c.srcPar = c.dstPar = 1.;
+            c.filter = OFX::eFilterCubic;
+            c.fast = false;
+            c.canTransform = e.hostCanTransform;
+            c.masked = e.masked;
+            c.roi = { 10., 20., 30., 40. };
+            for (int flag = 0; flag < 2; ++flag) {
+                SxMock::setSupportsTransformEdges(flag != 0);
+                const OfxRectD r = actionRoI(in, c, false);
+                ++gChecks;
+                const bool atEdge = (r.x1 < gSrcRoD.x2) && (r.y1 < gSrcRoD.y2);
+                std::printf("%s, host %s the flag: source RoI %g %g %g %g\n", c.id.c_str(), flag ? "with" : "without", r.x1, r.y1, r.x2, r.y2);
+                const bool expected = !(flag && e.hostClamps);
+                if (atEdge != expected) {
+                    ++gFailures;
+                    std::printf("FAIL %s, host %s the flag: the source RoI (%g %g %g %g) %s the source's corner\n", c.id.c_str(),
+                                flag ? "with" : "without", r.x1, r.y1, r.x2, r.y2, atEdge ? "reaches" : "doesn't reach");
+                }
+            }
+        }
+        SxMock::setSupportsTransformEdges(false);
+        OFX::getImageEffectHostDescription()->canTransform = savedCanTransform;
+    }
+
+    // where the host owns the clamp, the host's clamp of the RoI that the action leaves (hostClampRoI, against
+    // the same source RoD) is the RoI that the action gives on a host without the flag, which clamps it itself: Black
+    // Outside off and Extend Edges on, so that Extend Edges's rows are in both, on a host that can transform; masked
+    // (no mask, Mix 1) or not, at render scales 1 and 1/2, source PARs 1 and 2, with and without the prefilter, for
+    // source RoIs inside the source, across an edge, beyond a side or a corner, and rotated across a corner. Where the
+    // mapped RoI misses the source beyond Extend Edges's rows (beyond the top right corner, beyond the bottom side), the
+    // RoI that the action leaves must also miss it, and differ from its own clamped RoI: a plug-in that still clamps on a
+    // host with the flag fails there, RoI by RoI (the clamp is idempotent, so the host's clamp alone can't show it)
+    {
+        const bool savedCanTransform = OFX::getImageEffectHostDescription()->canTransform;
+        gSrcRoD = { 0., 0., 100., 100. };
+        const struct
+        {
+            const char* id;
+            OFX::Matrix3x3 H;
+            bool misses; // the source RoI misses the source on an axis, also with Extend Edges's rows
+        } transforms[] = {
+            { "inside", OFX::Matrix3x3(1, 0, 5, 0, 1, 5, 0, 0, 1), false },
+            { "across the left edge", OFX::Matrix3x3(1, 0, -25, 0, 1, 30, 0, 0, 1), false },
+            { "beyond the right side", OFX::Matrix3x3(1, 0, 200, 0, 1, 30, 0, 0, 1), false }, // the rows reach the edge
+            { "beyond the top right corner", OFX::Matrix3x3(1, 0, 200, 0, 1, 200, 0, 0, 1), true },
+            { "beyond the bottom side", OFX::Matrix3x3(1, 0, 30, 0, 1, -150, 0, 0, 1), true },
+            { "rotated across a corner", rotation(1.2, 30.), false },
+        };
+        int checked = 0, moved = 0;
+        for (int masked = 0; masked < 2; ++masked) {
+            Instance in(masked != 0, false, 0, /*extendEdges=*/1);
+            in.setBool(kParamFilterBlackOutside, false);
+            in.construct(masked != 0);
+            for (const auto& t : transforms) {
+                for (int k = 0; k < 8; ++k) {
+                    Case c;
+                    c.H = t.H;
+                    c.rs = (k & 1) ? OfxPointD{ 0.5, 0.5 } : OfxPointD{ 1., 1. };
+                    c.srcPar = (k & 2) ? 2. : 1.;
+                    c.dstPar = 1.;
+                    c.filter = OFX::eFilterCubic;
+                    c.fast = true;
+                    c.canTransform = true;
+                    c.masked = (masked != 0);
+                    c.roi = { 10., 20., 30., 40. };
+                    const bool prefilter = (k & 4) != 0;
+                    c.id = std::string("transform edges, host clamp agrees, ") + (masked ? "masked, " : "") + t.id;
+                    SxMock::setSupportsTransformEdges(false);
+                    const OfxRectD own = actionRoI(in, c, prefilter);
+                    SxMock::setSupportsTransformEdges(true);
+                    const OfxRectD left = actionRoI(in, c, prefilter);
+                    OfxRectD host = left;
+                    hostClampRoI(gSrcRoD, 2. * c.srcPar / c.rs.x, 2. / c.rs.y, &host);
+                    ++gChecks;
+                    ++checked;
+                    moved += sameRect(left, host) ? 0 : 1;
+                    if (t.misses) {
+                        const bool leftMisses = (left.x1 >= gSrcRoD.x2) || (left.x2 <= gSrcRoD.x1) || (left.y1 >= gSrcRoD.y2) ||
+                                                (left.y2 <= gSrcRoD.y1);
+                        ++gChecks;
+                        if ( !leftMisses || sameRect(left, own) ) {
+                            ++gFailures;
+                            std::printf("FAIL %s, render scale %g, source PAR %g, prefilter %d: the action leaves %g %g %g %g, which "
+                                        "%s the source, its own clamp gives %g %g %g %g\n", c.id.c_str(), c.rs.x, c.srcPar,
+                                        prefilter ? 1 : 0, left.x1, left.y1, left.x2, left.y2, leftMisses ? "misses" : "reaches",
+                                        own.x1, own.y1, own.x2, own.y2);
+                        }
+                    }
+                    if ( !sameRect(host, own) ) {
+                        ++gFailures;
+                        std::printf("FAIL %s, render scale %g, source PAR %g, prefilter %d: the host's clamp gives %g %g %g %g, the "
+                                    "action's own %g %g %g %g\n", c.id.c_str(), c.rs.x, c.srcPar, prefilter ? 1 : 0, host.x1, host.y1,
+                                    host.x2, host.y2, own.x1, own.y1, own.x2, own.y2);
+                    }
+                }
+            }
+        }
+        // the check bites: the host's clamp moves some RoIs that the action left
+        ++gChecks;
+        if (moved == 0) {
+            ++gFailures;
+            std::printf("FAIL transform edges, host clamp agrees: the host's clamp moves none of the %d RoIs\n", checked);
+        }
+        std::printf("transform edges, host clamp agrees: %d RoIs, %d moved by the host's clamp\n", checked, moved);
+        SxMock::setSupportsTransformEdges(false);
+        OFX::getImageEffectHostDescription()->canTransform = savedCanTransform;
+    }
 
     // the folded value replaces the receiver's own settings, on a host with the flag; it is ignored on a host without it
     {
@@ -2537,10 +2731,13 @@ testTransformEdges()
     }
 
     // tiles of a folded Extend Edges, with the source image fetched as Natron fetches it for a folded transform (the
-    // receiver's RoI action, mapped to the source by the inverse of the folded matrix, enclosed in pixels and clipped to
-    // the source; the image's RoD is the source's, its bounds the crop): every 13 x 11 tile equals the whole render, the
-    // upstream node translated or rotated, with or without the receiver's own Black Outside. The RoI action can't see the
-    // folded value, and covers what Extend Edges reads on a host with the flag that can attach transforms
+    // receiver's RoI action, mapped to the source by the inverse of the folded matrix, extended to the 2-pixel strip at
+    // the source's edge on each axis where it misses the source or overlaps it by less, since the receiver repeats edges, and
+    // clipped to the source; the image's RoD is the source's, its bounds the crop): every 13 x 11 tile equals the whole
+    // render, the upstream node translated or rotated, with or without the receiver's own Black Outside, with nothing
+    // folded, and with a folded none (an upstream node without edge handling, whose RoD, which the RoI action sees, is
+    // only the image of the source; the receiver's own edges repeat). The RoI action can't see the folded value, and covers what Extend Edges reads on a host with the flag that
+    // can attach transforms; the host does the edge clamp
     {
         const bool savedCanTransform = OFX::getImageEffectHostDescription()->canTransform;
         OFX::getImageEffectHostDescription()->canTransform = true;
@@ -2558,19 +2755,17 @@ testTransformEdges()
             const OFX::Matrix3x3 M(u.m[0], u.m[1], u.m[2], u.m[3], u.m[4], u.m[5], u.m[6], u.m[7], u.m[8]);
             OFX::Matrix3x3 Minv;
             M.inverse(&Minv);
-            // the folded value, and the receiver's own Black Outside; the last, nothing folded, is master's render rule,
-            // with this RoI action (widened: the block's host has the flag)
+            // the folded value, and the receiver's own Black Outside; nothing folded is master's render rule, with this
+            // RoI action (widened: the block's host has the flag). All of them repeat the edges: the host clamps
             const struct
             {
                 int folded;
                 bool blackOutside;
-            } cases[] = { { 2, false }, { 2, true }, { -1, false } };
-            // the tiles that get no source pixels and are not transparent, with nothing folded: a folded value adds none
-            std::vector<bool> gap;
-            for (int ci = 2; ci >= 0; --ci) {
-                const int ownBlackOutside = cases[ci].blackOutside ? 1 : 0;
+            } cases[] = { { -1, false }, { 2, true }, { 2, false }, { 0, false } };
+            for (const auto& cs : cases) {
+                const int ownBlackOutside = cs.blackOutside ? 1 : 0;
                 char id[128];
-                std::snprintf(id, sizeof(id), "transform edges, tiles, upstream %s, folded %d, Black Outside %d", u.id, cases[ci].folded,
+                std::snprintf(id, sizeof(id), "transform edges, tiles, upstream %s, folded %d, Black Outside %d", u.id, cs.folded,
                               ownBlackOutside);
                 RowsCfg c;
                 c.id = id;
@@ -2580,14 +2775,18 @@ testTransformEdges()
                 c.blackOutside = (ownBlackOutside != 0);
                 c.hasSrcMatrix = true;
                 std::copy(u.m, u.m + 9, c.srcMatrix);
-                c.folded = cases[ci].folded;
+                c.folded = cs.folded;
                 c.hasImgRoD = true;
                 c.imgRoD = srcB;
                 c.win = { -20, -20, 160, 140 };
-                gSrcRoD = foldedUpstreamRoD(u.m);
+                if (cs.folded == 0) {
+                    // tiles far enough to miss the folded none's RoD (the bounding box of the rotated source): the RoI
+                    // action's own clamp would move their RoIs to its edges, the wrong ones, and their values would differ
+                    c.win = { -100, -100, 240, 220 };
+                }
+                gSrcRoD = foldedUpstreamRoD(u.m, cs.folded != 0);
                 const std::vector<float> full = rowsRender<float>(c, c.win, ramp, srcB);
-                int diff = 0, tiles = 0, empty = 0, newEmpty = 0;
-                std::vector<bool> emptyTiles;
+                int diff = 0, tiles = 0, empty = 0;
                 for (int ty = c.win.y1; ty < c.win.y2; ty += 11) {
                     for (int tx = c.win.x1; tx < c.win.x2; tx += 13) {
                         const OfxRectI t = { tx, ty, (std::min)(tx + 13, c.win.x2), (std::min)(ty + 11, c.win.y2) };
@@ -2600,10 +2799,12 @@ testTransformEdges()
                             m.y1 = (std::min)(m.y1, p.y / p.z);
                             m.y2 = (std::max)(m.y2, p.y / p.z);
                         }
+                        // the host's clamp (Natron's EffectInstance::clampRoIToSourceEdges()), at scale 1 and PAR 1: a
+                        // 2-pixel strip
+                        hostClampRoI({ (double)srcB.x1, (double)srcB.y1, (double)srcB.x2, (double)srcB.y2 }, 2., 2., &m);
                         const OfxRectI crop = { (std::max)( srcB.x1, (int)std::floor(m.x1) ), (std::max)( srcB.y1, (int)std::floor(m.y1) ),
                                                 (std::min)( srcB.x2, (int)std::ceil(m.x2) ), (std::min)( srcB.y2, (int)std::ceil(m.y2) ) };
-                        const int tile = tiles++;
-                        emptyTiles.push_back(false);
+                        ++tiles;
                         if ( (crop.x1 >= crop.x2) || (crop.y1 >= crop.y2) ) {
                             // the host gives no image: the tile must be transparent in the whole render
                             bool zero = true;
@@ -2614,9 +2815,7 @@ testTransformEdges()
                                     }
                                 }
                             }
-                            emptyTiles[tile] = !zero;
                             empty += zero ? 0 : 1;
-                            newEmpty += ( !zero && ( (ci == 2) || !gap[tile] ) ) ? 1 : 0;
                             continue;
                         }
                         const std::vector<float> part = rowsRender<float>(c, t, ramp, crop);
@@ -2630,14 +2829,11 @@ testTransformEdges()
                         }
                     }
                 }
-                if (ci == 2) {
-                    gap = emptyTiles;
-                }
                 ++gChecks;
-                if ( (ci < 2) && ( (diff != 0) || (newEmpty != 0) ) ) {
+                if ( (diff != 0) || (empty != 0) ) {
                     ++gFailures;
-                    std::printf("FAIL %s: of %d tiles, %d get no source pixels and are not transparent (%d of them not with nothing "
-                                "folded), and %d values differ from the whole render\n", id, tiles, empty, newEmpty, diff);
+                    std::printf("FAIL %s: of %d tiles, %d get no source pixels and are not transparent, and %d values differ from "
+                                "the whole render\n", id, tiles, empty, diff);
                 }
                 std::printf("%s: of %d tiles, %d get no source pixels and are not transparent, %d values differ from the whole "
                             "render\n", id, tiles, empty, diff);
