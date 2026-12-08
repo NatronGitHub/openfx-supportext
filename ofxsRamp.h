@@ -83,6 +83,20 @@ enum RampTypeEnum
     eRampTypeNone
 };
 
+/// The params of a RampInteractHelper: a plug-in whose ramp params have other names, or another Type param (e.g.
+/// with None as its first option), gives its own (see RampInteractHelper's constructors). The defaults are the
+/// params of ofxsRampDescribeParams().
+struct RampInteractParams
+{
+    const char* point0 = kParamRampPoint0;
+    const char* point1 = kParamRampPoint1;
+    const char* type = kParamRampType;
+    int typeNone = eRampTypeNone; // the Type option without a ramp: no overlay
+    int typeCount = eRampTypeNone + 1; // the number of Type options: a value outside [0, typeCount) shows no overlay
+    const char* interactOpen = kParamRampInteractOpen; // Show Interact, or NULL: the overlay is always shown
+    const char* interactive = kParamRampInteractive; // Interactive Update, or NULL: the points are set during the drag
+};
+
 class RampInteractHelper
     : private OFX::InteractAbstract
 {
@@ -96,8 +110,10 @@ class RampInteractHelper
     Double2DParam* _point0;
     Double2DParam* _point1;
     ChoiceParam* _type;
-    BooleanParam* _interactOpen;
-    BooleanParam* _interactive;
+    int _typeNone; // RampInteractParams::typeNone
+    int _typeCount; // RampInteractParams::typeCount
+    BooleanParam* _interactOpen; // NULL: always shown
+    BooleanParam* _interactive; // NULL: Interactive Update
     BooleanParam* _hiDPI;
     OfxPointD _point0DragPos, _point1DragPos;
     // the params' values: read at penDown, then the last values that this drag set, so that a
@@ -115,13 +131,37 @@ class RampInteractHelper
     Clip *_dstClip;
     OFX::OverlayDrawModeEnum _drawMode; // set by the descriptor that created the interact, see ofxsOverlayDraw.h
 
+    static RampInteractParams paramsOf(bool oldParams)
+    {
+        RampInteractParams params;
+        if (oldParams) {
+            params.point0 = kParamRampPoint0Old;
+            params.point1 = kParamRampPoint1Old;
+            params.type = kParamRampTypeOld;
+            params.interactive = kParamRampInteractiveOld;
+        }
+
+        return params;
+    }
+
 public:
+    /// The params of ofxsRampDescribeParams() (with its old names for the Ramp plug-in: oldParams).
     RampInteractHelper(OFX::ImageEffect* effect,
                        OFX::Interact* interact,
                        bool oldParams = false)
+        : RampInteractHelper( effect, interact, paramsOf(oldParams) )
+    {
+    }
+
+    /// The plug-in's own params.
+    RampInteractHelper(OFX::ImageEffect* effect,
+                       OFX::Interact* interact,
+                       const RampInteractParams& params)
         : _point0(NULL)
         , _point1(NULL)
         , _type(NULL)
+        , _typeNone(params.typeNone)
+        , _typeCount(params.typeCount)
         , _interactOpen(NULL)
         , _interactive(NULL)
         , _hiDPI(NULL)
@@ -138,24 +178,23 @@ public:
         , _dstClip(NULL)
         , _drawMode( OFX::ofxsOverlayDrawModeForNewInteract() )
     {
-        if (oldParams) {
-            _point0 = effect->fetchDouble2DParam(kParamRampPoint0Old);
-            _point1 = effect->fetchDouble2DParam(kParamRampPoint1Old);
-            _type = effect->fetchChoiceParam(kParamRampTypeOld);
-            _interactive = effect->fetchBooleanParam(kParamRampInteractiveOld);
-        } else {
-            _point0 = effect->fetchDouble2DParam(kParamRampPoint0);
-            _point1 = effect->fetchDouble2DParam(kParamRampPoint1);
-            _type = effect->fetchChoiceParam(kParamRampType);
-            _interactive = effect->fetchBooleanParam(kParamRampInteractive);
+        _point0 = effect->fetchDouble2DParam(params.point0);
+        _point1 = effect->fetchDouble2DParam(params.point1);
+        _type = effect->fetchChoiceParam(params.type);
+        if (params.interactive) {
+            _interactive = effect->fetchBooleanParam(params.interactive);
+            assert(_interactive);
         }
         if ( effect->paramExists(kParamHiDPI) ) {
             _hiDPI = effect->fetchBooleanParam(kParamHiDPI);
             assert(_hiDPI);
             // not slaved yet: the HiDPI rework is deferred (#100)
         }
-        _interactOpen = _effect->fetchBooleanParam(kParamRampInteractOpen);
-        assert(_point0 && _point1 && _type && _interactOpen && _interactive);
+        if (params.interactOpen) {
+            _interactOpen = _effect->fetchBooleanParam(params.interactOpen);
+            assert(_interactOpen);
+        }
+        assert(_point0 && _point1 && _type);
         assert(_effect && _interact);
         _dstClip = _effect->fetchClip(kOfxImageEffectOutputClipName);
         assert(_dstClip);
@@ -163,7 +202,9 @@ public:
         _interact->addParamToSlaveTo(_point0);
         _interact->addParamToSlaveTo(_point1);
         _interact->addParamToSlaveTo(_type);
-        _interact->addParamToSlaveTo(_interactOpen);
+        if (_interactOpen) {
+            _interact->addParamToSlaveTo(_interactOpen);
+        }
     }
 
     /** @brief virtual destructor */
@@ -224,6 +265,9 @@ public:
     virtual void loseFocus(const FocusArgs &args) OVERRIDE;
 
 private:
+    /// Show Interact is checked (if the plug-in has it) and Type is a ramp (see ofxsRamp.cpp).
+    bool isShown(double time) const;
+
     /// Set the param of the dragged point (state) to the rounded drag position, unless it already
     /// has it.
     void setDragValue(InteractState state, const OfxPointD& pscale);

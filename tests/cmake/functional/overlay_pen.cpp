@@ -26,6 +26,8 @@
 //   drawn, and drag along their own axes (#319).
 // The tracker doesn't round (its params are written unrounded), so it has no sub-pixel cases.
 // A Ramp Type value that is not an option disables the overlay, as None (#327; also built with -fsanitize=enum).
+// RampInteractHelper also works with a plug-in's own params (RampInteractParams: other names, another None option,
+// no Show Interact or Interactive Update param).
 // And a V1 draw action without a current OpenGL context (the host's error: the spec requires one)
 // returns kOfxStatReplyDefault and draws nothing, without any OpenGL call: legacy OpenGL calls
 // without a context crash (macOS) (#325).
@@ -636,6 +638,81 @@ testRampUnknownType(OfxPluginEntryPoint* entry)
     }
 }
 
+// RampInteractHelper with the plug-in's own params (RampInteractParams): other names, None as the first Type option,
+// and no Show Interact or Interactive Update param (the overlay is always shown, and the points are set during the drag),
+// as NoiseOFX's ramp (openfx-misc).
+class OwnParamsRampInteractHelper
+    : public OFX::RampInteractHelper
+{
+public:
+    static OFX::RampInteractParams ownParams()
+    {
+        OFX::RampInteractParams params;
+        params.point0 = "p0";
+        params.point1 = "p1";
+        params.type = "ramp";
+        params.typeNone = 0;
+        params.typeCount = 5;
+        params.interactOpen = NULL;
+        params.interactive = NULL;
+
+        return params;
+    }
+
+    OwnParamsRampInteractHelper(OFX::ImageEffect* effect,
+                                OFX::Interact* interact)
+        : RampInteractHelper( effect, interact, ownParams() )
+    {
+    }
+};
+
+typedef OFX::OverlayInteractFromHelper<OwnParamsRampInteractHelper> OwnParamsRampInteract;
+
+class OwnParamsRampOverlayDescriptor
+    : public OFX::DefaultEffectOverlayDescriptor<OwnParamsRampOverlayDescriptor, OwnParamsRampInteract>
+{
+};
+
+int gOwnRampType = 1;
+
+void
+ownParamsRampParams(SxMock::Effect& e,
+                    bool /*interactive*/,
+                    double /*dx*/)
+{
+    e.addParam("p0", kOfxParamTypeDouble2D, V{100., 100.});
+    e.addParam("p1", kOfxParamTypeDouble2D, V{300., 300.});
+    e.addParam("ramp", kOfxParamTypeChoice, V{(double)gOwnRampType});
+    e.addClip(kOfxImageEffectOutputClipName);
+}
+
+// With a ramp (Type 1 to 4), a drag of point 0 sets p0 during the drag; with None (0) or a value that is not an
+// option, a press on point 0 is not trapped and nothing is written.
+void
+testRampOwnParams(OfxPluginEntryPoint* entry)
+{
+    for (int type : { 1, 4 }) {
+        gOwnRampType = type;
+        const std::string id = "ramp_own_params/type_" + std::to_string(type);
+        Session t(id, entry, ownParamsRampParams, false, 0.);
+        check(t.down(101., 100.) == kOfxStatOK, id, "penDown on point 0 is trapped");
+        t.motion(131., 120.);
+        check(t.writes() == 1 && t.value("p0", 0) == 130. && t.value("p0", 1) == 120., id,
+              "the motion sets p0 (no Interactive Update param: the points are set during the drag)");
+        t.up(131., 120.);
+        check(t.writes() == 1, id, "penUp writes nothing more");
+    }
+    for (int type : { 0, -1, 5 }) {
+        gOwnRampType = type;
+        const std::string id = "ramp_own_params/no_ramp_" + std::to_string(type);
+        Session t(id, entry, ownParamsRampParams, false, 0.);
+        check(t.down(101., 100.) == kOfxStatReplyDefault, id, "penDown on point 0 is not trapped");
+        t.motion(130., 120.);
+        t.up(130., 120.);
+        check(t.writes() == 0, id, "nothing is written");
+    }
+}
+
 } // namespace
 
 int
@@ -669,6 +746,7 @@ main()
     testTransformCircleDrag( OFX::TransformOverlayDescriptor().getMainEntry() );
     testTransformRotatedScaledSkewed( OFX::TransformOverlayDescriptor().getMainEntry() );
     testRampUnknownType( OFX::RampOverlayDescriptor().getMainEntry() );
+    testRampOwnParams( OwnParamsRampOverlayDescriptor().getMainEntry() );
 
     std::printf("overlay pen: %d checks, %d failed\n", gChecks, gFailures);
 
