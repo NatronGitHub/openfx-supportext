@@ -35,6 +35,7 @@
 //   eMixClampWeight without a mask (with one, Mix 2 times the mask is clamped to [0, 1]), and unclamped with
 //   eMixClampNone; and isIdentity, the RoD and the RoI decide on the clamped Mix; ofxsMaskMixDescribeParams gives Mix
 //   the hard range [-1, 2];
+// - a transform whose corners overflow (a huge Skew): the RoD is the infinite region, the source RoI bounded;
 // - Rows with Black Outside: the RoD contains every output pixel that is not 0 (testRowsRoD), for pictures scaled
 //   down and a rotation; a tile rendered from the source RoI that the plug-in asks for equals the tile rendered from
 //   the whole source (testRowsTiles); Rows also with motion blur and masked, in the row driver and the pixel copy.
@@ -54,6 +55,7 @@
 //
 // Prints one line per failed check, and exits with 0 if all passed.
 #include <algorithm>
+#include <cfloat>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -1135,6 +1137,81 @@ testMixClamp(Instance& in)
     std::printf("Mix clamp: eMixClamp, eMixClampWeight and eMixClampNone, their render, isIdentity, RoD and RoI\n");
 }
 
+// A transform so large that the source's corners overflow (Skew has no hard range; Scale's, +-10000, keeps them
+// finite): Skew X DBL_MAX, then a rotation by 45 degrees, gives a corner of the 40 x 30 source at +-inf; a
+// perspective whose homogeneous coordinate overflows gives corners at +-inf and NaN; and diag(1e300, 1, 1e-300) gives
+// finite corners whose image position (x / z) overflows. The RoD is then the infinite region, and the source RoI
+// (the inverse transform) the bounded one that an infinite region gives, never NaN or inf.
+void
+testNonFiniteRegions(Instance& in)
+{
+    const double c = std::cos(OFXS_PI / 4), s = std::sin(OFXS_PI / 4);
+    // the project, which bounds an infinite source RoI (restored at the end, so that the other tests don't depend on
+    // the order)
+    const std::map<std::string, std::vector<double> > savedProps = in.mock.props.d;
+    in.mock.props.d[kOfxImageEffectPropProjectSize] = { 100., 100. };
+    in.mock.props.d[kOfxImageEffectPropProjectOffset] = { 0., 0. };
+    in.mock.props.d[kOfxImageEffectPropProjectExtent] = { 100., 100. };
+    // a perspective whose homogeneous coordinate overflows: the corners are (0, 0, 1), (0, 30, -inf), (40, 30, NaN)
+    // and (40, 0, inf), whose image positions (x / z) give the finite bounds of the first corner alone, so only the
+    // check of the corners themselves sees them (a NaN corner after the first is dropped by the bounds)
+    OFX::Matrix3x3 perspective = affine(1., 0., 0., 0., 1., 0.);
+    perspective(2,0) = 1e307;
+    perspective(2,1) = -1e307;
+    OFX::Matrix3x3 tiny = affine(1e300, 0., 0., 0., 1., 0.);
+    tiny(2,2) = 1e-300;
+    const struct { const char* name; OFX::Matrix3x3 H; } transforms[] = {
+        // the rotation times the skew [1 k; 0 1]: its coefficients are finite, the corner (0, 30) is not
+        { "Skew DBL_MAX", affine(c, c * DBL_MAX - s, 0., s, s * DBL_MAX + c, 0.) },
+        { "perspective, a NaN corner", perspective },
+        // finite corners, but the corner (40, 0, 1) maps to (4e301, 0, 1e-300), whose x / z is inf
+        { "finite corners, x / z overflows", tiny },
+    };
+    for (const auto& tr : transforms) {
+        const OFX::Matrix3x3& huge = tr.H;
+        in.plugin->inverse = huge;
+        in.plugin->forward = huge;
+        in.plugin->hasForward = true;
+        OFX::RegionOfDefinitionArguments dargs;
+        dargs.time = 0.;
+        dargs.renderScale.x = dargs.renderScale.y = 1.;
+#ifdef OFX_EXTENSIONS_NUKE
+        dargs.view = 0;
+#endif
+        dargs.isThumbnailRender = false;
+        OfxRectD rod = { 0., 0., 0., 0. };
+        in.plugin->getRegionOfDefinition(dargs, rod);
+        OFX::RegionsOfInterestArguments rargs;
+        rargs.time = 0.;
+        rargs.renderScale.x = rargs.renderScale.y = 1.;
+        rargs.regionOfInterest = { 0., 0., 40., 30. };
+#ifdef OFX_EXTENSIONS_NUKE
+        rargs.view = 0;
+#endif
+        rargs.isThumbnailRender = false;
+        RoISetter setter;
+        in.plugin->getRegionsOfInterest(rargs, setter);
+        const OfxRectD& roi = setter.roi;
+        gChecks += 2;
+        if ( !( (rod.x1 == kOfxFlagInfiniteMin) && (rod.y1 == kOfxFlagInfiniteMin) && (rod.x2 == kOfxFlagInfiniteMax) &&
+                (rod.y2 == kOfxFlagInfiniteMax) ) ) {
+            ++gFailures;
+            std::printf("FAIL non-finite corners, %s: the RoD (%g %g %g %g) is not the infinite region\n", tr.name, rod.x1, rod.y1,
+                        rod.x2, rod.y2);
+        }
+        if ( !(std::isfinite(roi.x1) && std::isfinite(roi.y1) && std::isfinite(roi.x2) && std::isfinite(roi.y2) && (roi.x1 <= roi.x2) &&
+               (roi.y1 <= roi.y2) && (roi.x1 > kOfxFlagInfiniteMin) && (roi.y1 > kOfxFlagInfiniteMin) && (roi.x2 < kOfxFlagInfiniteMax) &&
+               (roi.y2 < kOfxFlagInfiniteMax) ) ) {
+            ++gFailures;
+            std::printf("FAIL non-finite corners, %s: the source RoI (%g %g %g %g) is not finite and bounded\n", tr.name, roi.x1,
+                        roi.y1, roi.x2, roi.y2);
+        }
+    }
+    in.plugin->hasForward = false;
+    in.mock.props.d = savedProps;
+    std::printf("non-finite corners: the RoD is infinite, the source RoI bounded\n");
+}
+
 // Rows with Black Outside: every output pixel that is not 0 is in the RoD (getRegionOfDefinition), for pictures
 // scaled down (where Rows' widened filters reach further than the plain filter's support, which bounds the RoD of
 // the other options) and a rotation, with the filters of the largest radii. Rows renders black beyond the image of
@@ -1431,6 +1508,7 @@ main()
     testMaskClamp(options);
     testChannels(options);
     testMixClamp(options);
+    testNonFiniteRegions(unmasked);
     testRowsRoD(unmasked);
     testRowsTiles(unmasked);
     testBlenderChannels(options);

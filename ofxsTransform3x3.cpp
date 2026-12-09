@@ -56,6 +56,7 @@
 #define ENABLE_HOST_TRANSFORM
 
 #include <cfloat> // DBL_MAX
+#include <cmath> // isfinite
 #include <memory>
 #include <optional>
 #include <algorithm>
@@ -578,6 +579,19 @@ ofxsTransformRegionFromPoints(const Point3D p[4],
         rod.x2 = x2;
         rod.y1 = y1;
         rod.y2 = y2;
+    }
+    // a corner that is not finite, or whose position in the image overflows (a huge Skew, which has no hard range, or
+    // a subclass's matrix), gives the infinite region, as when the transform can't be computed (a NaN corner would
+    // otherwise be dropped or kept)
+    bool finite = std::isfinite(rod.x1) && std::isfinite(rod.x2) && std::isfinite(rod.y1) && std::isfinite(rod.y2);
+    for (int k = 0; k < 4; ++k) {
+        finite = finite && std::isfinite(p[k].x) && std::isfinite(p[k].y) && std::isfinite(p[k].z);
+    }
+    if (!finite) {
+        rod.x1 = kOfxFlagInfiniteMin;
+        rod.x2 = kOfxFlagInfiniteMax;
+        rod.y1 = kOfxFlagInfiniteMin;
+        rod.y2 = kOfxFlagInfiniteMax;
     }
     assert(rod.x1 <= rod.x2 && rod.y1 <= rod.y2);
 } // ofxsTransformRegionFromPoints
