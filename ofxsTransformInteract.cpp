@@ -29,6 +29,8 @@
 #include <cmath>
 #include <cfloat> // FLT_MIN
 #include <algorithm>
+#include <iterator> // std::back_inserter
+#include <vector>
 
 #ifdef __APPLE__
 #ifndef GL_SILENCE_DEPRECATION
@@ -888,11 +890,19 @@ TransformInteractHelper::drawOverlay(OverlayDraw &d,
     d.glLineWidth(static_cast<GLfloat>(1.5 * screenPixelRatio));
     d.glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
 
-    // The motion curve of the target center, from the keyframes of the translate parameter,
-    // read from the host before the first GL call
+    // The motion curve of the target center, from the keyframes of the translate parameter (and of the center
+    // when it is not a pivot, since a drag then animates the center), read from the host before the first GL call
     PointTrajectory trajectory;
     if (_translate) {
-        samplePointTrajectory(pointTrajectoryKeyTimes(*_translate), [this](double t) {
+        std::vector<double> keyTimes = pointTrajectoryKeyTimes(*_translate);
+        if (_centerMode) {
+            const std::vector<double> centerKeyTimes = pointTrajectoryKeyTimes(*_center);
+            std::vector<double> merged;
+            std::set_union( keyTimes.begin(), keyTimes.end(), centerKeyTimes.begin(), centerKeyTimes.end(),
+                            std::back_inserter(merged) );
+            keyTimes.swap(merged);
+        }
+        samplePointTrajectory(keyTimes, [this](double t) {
             OfxPointD center = { 0., 0. };
             OfxPointD translate = { 0., 0. };
             if (_center) {

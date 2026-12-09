@@ -522,6 +522,17 @@ oldTransformParams(SxMock::Effect& e,
     e.addParam(kParamTransformInteractOpen, kOfxParamTypeBoolean, V{1.});
 }
 
+// oldTransformParams with a Translate of (6, 4): the overlay's point is at Center + Translate (106, 104)
+void
+oldTransformParamsTranslated(SxMock::Effect& e,
+                             bool interactive,
+                             double d)
+{
+    oldTransformParams(e, interactive, d);
+    e.params.params[kParamTransformTranslateOld]->value[0] = 6.;
+    e.params.params[kParamTransformTranslateOld]->value[1] = 4.;
+}
+
 void
 testTransformCenterNotPivot()
 {
@@ -559,6 +570,26 @@ testTransformCenterNotPivot()
                 check(cx == 110. && cy == 100. && tx == 0. && ty == 0., id, "Center moved by the pen, Translate unchanged");
             }
         }
+    }
+    // with a Translate, the point is drawn at Center + Translate, and a drag of it moves Center by the pen's
+    // motion with Translate unchanged
+    for (int ctrl = 0; ctrl < 2; ++ctrl) {
+        const std::string id = std::string("transform/center_not_pivot/translated") + (ctrl ? "/ctrl" : "");
+        Session t(id, OFX::TransformOverlayDescriptorOldParamsCenterNotPivotV2().getMainEntry(),
+                  oldTransformParamsTranslated, false, 0.);
+        if (ctrl) {
+            t.key(kOfxInteractActionKeyDown, kOfxKey_Control_L);
+        }
+        check(t.down(107., 104.) == kOfxStatOK, id, "the first penDown is on the point at Center + Translate (trapped)");
+        t.motion(117., 109.);
+        t.up(117., 109.);
+        if (ctrl) {
+            t.key(kOfxInteractActionKeyUp, kOfxKey_Control_L);
+        }
+        const double cx = t.value(kParamTransformCenterOld, 0), cy = t.value(kParamTransformCenterOld, 1);
+        const double tx = t.value(kParamTransformTranslateOld, 0), ty = t.value(kParamTransformTranslateOld, 1);
+        // with Translate and the linear part L unchanged, GodRays' light, Center + (I - L)^-1 Translate, moves with Center
+        check(cx == 110. && cy == 105. && tx == 6. && ty == 4., id, "Center moved by the pen, Translate unchanged");
     }
 }
 
