@@ -30,8 +30,6 @@
 #include <climits>
 #include <cmath>
 #include <cstdint> // std::uint32_t
-#include <limits>
-#include <optional>
 #include <type_traits>
 #include <vector>
 
@@ -71,10 +69,6 @@ protected:
     bool _prefilter; // prefilter when scaling down, instead of supersampling (_downscale is not Off)
     const FilterEnum _filter; // the filter of the render
     const bool _clamp; // the plug-in's Clamp
-    bool _extendEdges; // Extend Edges: each output row repeats the ends of its span of the source (setExtendEdges)
-    OfxRectD _extendEdgesSource; // the source RoD, in source pixel coordinates
-    double _extendEdgesPixelsX; // source pixels per full-resolution source pixel in x (render scale)
-    double _extendEdgesPixelsY; // source pixels per full-resolution source pixel in y (render scale and field)
 
 public:
 
@@ -99,31 +93,7 @@ public:
         , _prefilter(false)
         , _filter(filter)
         , _clamp(clamp)
-        , _extendEdges(false)
-        , _extendEdgesSource{0., 0., 0., 0.}
-        , _extendEdgesPixelsX(1.)
-        , _extendEdgesPixelsY(1.)
     {
-    }
-
-    // Extend Edges (Transform3x3Plugin), when the render has one transform (no motion blur, or a transform that doesn't
-    // move over the shutter): on each output row, the span of the source is the output pixels whose square meets the
-    // source (the source RoD, in the source pixel coordinates of the inverse transform) widened by the margin of
-    // transform3x3ExtendMarginVector: transform3x3ExtendMargin, in full-resolution source pixels times pixelsX or
-    // pixelsY, across the source edges that the output rows cross at a shallow angle (transform3x3ExtendAcrossX). The
-    // pixels of the row beyond the span are rendered as one of its ends, then mixed and masked where they are: in front
-    // of the camera the end on their side, behind it the end on the other side (the reference host's; w is affine along
-    // a row, so the pixels behind the camera are all beyond one end, and their source points come from beyond the
-    // other). The span, the rows without one, and the points at infinity are unchanged. An empty source, or an inverse
-    // transform without an inverse (a degenerate CornerPin), changes nothing.
-    void setExtendEdges(const OfxRectD& source,
-                        double pixelsX,
-                        double pixelsY)
-    {
-        _extendEdges = (source.x1 < source.x2) && (source.y1 < source.y2);
-        _extendEdgesSource = source;
-        _extendEdgesPixelsX = pixelsX;
-        _extendEdgesPixelsY = pixelsY;
     }
 
     /** @brief set the src image */
@@ -677,213 +647,6 @@ transform3x3RenderTwoPass(const Transform3x3Sampling& s,
     }
 } // transform3x3RenderTwoPass
 
-// Extend Edges: the margin by which a row's span reaches beyond the source, in full-resolution source pixels (a choice:
-// a render at a lower render scale then approximates the full-resolution one), across the source edges that the output
-// rows cross at a shallow angle (transform3x3ExtendAcrossX): 0 for the nearest-pixel filters (Impulse, Box), else
-// max(R, a + b s), where s is the source pixels per output pixel (transform3x3ExtendScaleDown): R = 2.9, a = 0.8, b = 2
-// for Lanczos6, and R = 2.3, a = 1.25, b = 1 for the others.
-// Fitted to the reference host's Transform rotated by 30 degrees at the scales 0.4, 0.8 and 2 (s = 2.5, 1.25 and 0.5),
-// where its Impulse needs no margin, its Bilinear, Cubic, Keys and Sinc4 the same one, and its Lanczos6 a wider one: the
-// margins that fit its samples within an output pixel are 3.5 to 4.75, 2.25 to 2.85 and 2.2 to 2.45 source pixels for
-// Cubic, 5.65 to 6, 3.15 to 3.5 and 2.8 to 3 for Lanczos6. These values are fitted; at 10, 30 and 75 degrees the
-// reference host's Bilinear and Cubic widen the source by them across the edges that the rows cross at a shallow angle
-// (at 75 degrees, its left and right edges: the source's x).
-// Not measured: the margin and its axis under a strong perspective, where s and the axis are the ones at the source's
-// centre, chosen once for the whole render.
-inline double
-transform3x3ExtendMargin(FilterEnum filter,
-                         double scaleDown)
-{
-    if ( (filter == eFilterImpulse) || (filter == eFilterBox) ) {
-        return 0.;
-    }
-    const bool wide = (filter == eFilterLanczos6);
-    const double R = wide ? 2.9 : 2.3;
-    const double a = wide ? 0.8 : 1.25;
-    const double b = wide ? 2. : 1.;
-
-    return (std::max)(R, a + b * scaleDown);
-}
-
-// Extend Edges: the Jacobian of the inverse transform (output to source pixels) at an output point
-struct Transform3x3ExtendJacobian
-{
-    double dsxdx; // the source x step of an output pixel along the row
-    double dsxdy; // the source x step of an output pixel across the rows
-    double dsydx; // the source y step of an output pixel along the row
-    double dsydy; // the source y step of an output pixel across the rows
-};
-
-// Extend Edges: the Jacobian of the inverse transform H at the output point that its inverse F maps the centre of
-// source to; none if that point is at infinity or behind the camera
-inline std::optional<Transform3x3ExtendJacobian>
-transform3x3ExtendJacobian(const OFX::Matrix3x3& H,
-                           const OFX::Matrix3x3& F,
-                           const OfxRectD& source)
-{
-    const OFX::Point3D c = F * OFX::Point3D( (source.x1 + source.x2) * 0.5, (source.y1 + source.y2) * 0.5, 1. );
-    if ( !(c.z > 0.) ) {
-        return std::nullopt;
-    }
-    // the Jacobian of p -> (H0 . p / H2 . p, H1 . p / H2 . p) at p = (c.x / c.z, c.y / c.z, 1)
-    const OFX::Point3D t = H * OFX::Point3D(c.x / c.z, c.y / c.z, 1.);
-    if ( !(t.z > 0.) ) {
-        return std::nullopt;
-    }
-    const double u = t.x / t.z, v = t.y / t.z;
-
-    return Transform3x3ExtendJacobian{ ( H(0,0) - H(2,0) * u ) / t.z, ( H(0,1) - H(2,1) * u ) / t.z,
-                                       ( H(1,0) - H(2,0) * v ) / t.z, ( H(1,1) - H(2,1) * v ) / t.z };
-}
-
-// Extend Edges: the source pixels per output pixel of the Jacobian J, the square root of its determinant; 1 if
-// undefined
-inline double
-transform3x3ExtendScaleDown(const Transform3x3ExtendJacobian& J)
-{
-    const double s = std::sqrt( std::abs(J.dsxdx * J.dsydy - J.dsxdy * J.dsydx) );
-
-    return std::isfinite(s) ? s : 1.;
-}
-
-// Extend Edges: the relative difference below which the two steps of transform3x3ExtendAcrossX are a tie
-constexpr double kTransform3x3ExtendAxisTie = 1e-9;
-
-// Extend Edges: whether the margin widens the source's x: whether the output rows run more along the source's y than
-// along its x (they cross its left and right edges at a shallow angle), the step in source y of an output pixel along
-// the row being longer than its step in source x, in full-resolution source pixels (the source pixels of J divided by
-// pixelsY and pixelsX, as in setExtendEdges). The reference host widens the source across the edges that its rows cross
-// at a shallow angle. Measured with its Transform rotated by 35 to 55 degrees: the switch is at 45 degrees for square
-// pixels, and the pixel aspect ratio (0.5, 2) or an anisotropic scale (2, 1) moves it as this comparison of the row's
-// source steps in pixels does (and not as one of the steps across the rows, dsx/dy against dsy/dy, would). At exactly
-// 45 degrees its choice depends on the source (x on 100 x 100, y on 64 x 64 and 128 x 48), and here on the rounding of
-// the transform, so a near tie (within kTransform3x3ExtendAxisTie) widens y, the same at 45, -45 and 135 degrees.
-inline bool
-transform3x3ExtendAcrossX(const Transform3x3ExtendJacobian& J,
-                          double pixelsX,
-                          double pixelsY)
-{
-    return std::abs(J.dsydx) / pixelsY > std::abs(J.dsxdx) / pixelsX * (1. + kTransform3x3ExtendAxisTie);
-}
-
-// Extend Edges: the margin of the render's spans (in x and in y, in the source pixels of the inverse transform H, whose
-// inverse is F): transform3x3ExtendMargin, at the Jacobian at the source's centre, times pixelsX across the source's
-// left and right edges or times pixelsY across its top and bottom ones (transform3x3ExtendAcrossX); across its top and
-// bottom edges, with s = 1, where the centre is at infinity or behind the camera
-inline OfxPointD
-transform3x3ExtendMarginVector(FilterEnum filter,
-                               const OFX::Matrix3x3& H,
-                               const OFX::Matrix3x3& F,
-                               const OfxRectD& source,
-                               double pixelsX,
-                               double pixelsY)
-{
-    const std::optional<Transform3x3ExtendJacobian> J = transform3x3ExtendJacobian(H, F, source);
-    const double m = transform3x3ExtendMargin( filter, J ? transform3x3ExtendScaleDown(*J) : 1. );
-
-    if ( J && transform3x3ExtendAcrossX(*J, pixelsX, pixelsY) ) {
-        return OfxPointD{ m * pixelsX, 0. };
-    }
-
-    return OfxPointD{ 0., m * pixelsY };
-}
-
-// Extend Edges: the polygon of the source points (source pixel coordinates) in source widened by margin (in x and in
-// y) that the forward transform F (source to output) maps in front of the camera (w > 0) into the output rows [y1, y2]:
-// its vertices in poly (at most 7: a quadrilateral clipped 3 times), and their number (0: none)
-inline int
-transform3x3ExtendClipRows(const OFX::Matrix3x3& F,
-                           const OfxRectD& source,
-                           const OfxPointD& margin,
-                           double y1,
-                           double y2,
-                           OFX::Point3D poly[7])
-{
-    const OfxRectD w = { source.x1 - margin.x, source.y1 - margin.y, source.x2 + margin.x, source.y2 + margin.y };
-    OFX::Point3D a[7] = {
-        OFX::Point3D(w.x1, w.y1, 1.), OFX::Point3D(w.x2, w.y1, 1.),
-        OFX::Point3D(w.x2, w.y2, 1.), OFX::Point3D(w.x1, w.y2, 1.)
-    };
-    int n = 4;
-    // keep the points p with c . p >= 0 (Sutherland-Hodgman): w > 0, the output y >= y1, the output y <= y2. (The rows'
-    // conditions alone already exclude the points behind the camera: with w < 0 they mean Y / w <= y1 and Y / w >= y2,
-    // which can't both hold for y1 < y2; the first clip keeps the polygon's meaning explicit.)
-    const double conditions[3][3] = {
-        { F(2,0), F(2,1), F(2,2) },
-        { F(1,0) - y1 * F(2,0), F(1,1) - y1 * F(2,1), F(1,2) - y1 * F(2,2) },
-        { y2 * F(2,0) - F(1,0), y2 * F(2,1) - F(1,1), y2 * F(2,2) - F(1,2) },
-    };
-    for (const auto& c : conditions) {
-        OFX::Point3D b[7];
-        int m = 0;
-        for (int i = 0; i < n; ++i) {
-            const OFX::Point3D& p = a[i];
-            const OFX::Point3D& q = a[(i + 1) % n];
-            const double dp = c[0] * p.x + c[1] * p.y + c[2];
-            const double dq = c[0] * q.x + c[1] * q.y + c[2];
-            if ( (dp >= 0.) && (m < 7) ) {
-                b[m++] = p;
-            }
-            if ( ( (dp >= 0.) != (dq >= 0.) ) && (m < 7) ) {
-                const double t = dp / (dp - dq);
-                b[m++] = OFX::Point3D(p.x + t * (q.x - p.x), p.y + t * (q.y - p.y), 1.);
-            }
-        }
-        n = m;
-        std::copy(b, b + n, a);
-        if (n == 0) {
-            return 0;
-        }
-    }
-    std::copy(a, a + n, poly);
-
-    return n;
-}
-
-// Extend Edges: the span [*x1, *x2] of output row y, the output pixels whose square [x, x + 1] x [y, y + 1] meets source
-// widened by margin, in front of the camera, for the forward transform F (source to output pixels): those that
-// meet the x range of the output of transform3x3ExtendClipRows over the row. False if none. This is the rule measured on
-// the reference host (Transform and CornerPin2D with Black Outside off): beyond the span, each output row repeats an end
-// of its span.
-inline bool
-transform3x3ExtendSpan(const OFX::Matrix3x3& F,
-                       int y,
-                       const OfxRectD& source,
-                       const OfxPointD& margin,
-                       int* x1,
-                       int* x2)
-{
-    OFX::Point3D poly[7];
-    const int n = transform3x3ExtendClipRows(F, source, margin, y, y + 1., poly);
-    // the x and y ranges of the polygon in the output, clamped well inside the int range
-    const double kMax = 1e9;
-    double lo = kMax, hi = -kMax, ylo = kMax, yhi = -kMax;
-    for (int i = 0; i < n; ++i) {
-        const OFX::Point3D t = F * poly[i];
-        // w <= 0 (0 within the rounding of the clip, e.g. -1e-17): a point at infinity, whose x has the sign of t.x
-        const bool finite = (t.z > 0.);
-        const double x = finite ? t.x / t.z : (t.x >= 0.) ? kMax : -kMax;
-        lo = (std::min)(lo, x);
-        hi = (std::max)(hi, x);
-        ylo = (std::min)(ylo, finite ? t.y / t.z : -kMax);
-        yhi = (std::max)(yhi, finite ? t.y / t.z : kMax);
-    }
-    if (yhi - ylo <= 1e-9) {
-        return false; // the polygon only touches the row (e.g. a source corner on a row's line): no pixel meets it
-    }
-    // a pixel whose square only touches the range, within the rounding of the transform (1e-9 pixel: e.g. a CornerPin
-    // whose pins are on pixel corners), is not in it
-    lo = (std::max)( std::floor(lo + 1e-9), -kMax );
-    hi = (std::min)( std::ceil(hi - 1e-9) - 1., kMax );
-    if ( (n == 0) || !(lo <= hi) ) {
-        return false;
-    }
-    *x1 = (int)lo;
-    *x2 = (int)hi;
-
-    return true;
-}
-
 // The render of Transform3x3Plugin, one class per depth and component count. It renders row by row: the
 // kernel (transform3x3InterpolateRow, chosen per filter by Transform3x3Plugin's render) fills a row of float
 // pixels, and row() mixes it with the source and masks it into the destination image (ofxsMaskMix), masked
@@ -983,120 +746,20 @@ private:
     {
         unused(rs);
         assert(_invtransform);
-        render(procWindow, *this);
-        if ( !_extendEdges || (_motionblur != 0.) ) {
-            // with motion blur, the pixels outside the source stay clamped in source space (as the reference host's)
-            return;
-        }
-        // Extend Edges: overwrite the pixels of each row beyond its span with the render of one of its ends
-        const OFX::Matrix3x3& H = _invtransform[0];
-        OFX::Matrix3x3 F;
-        if ( !H.inverse(&F) ) {
-            return; // a degenerate transform (e.g. a null one): as without Extend Edges
-        }
-        const OfxPointD margin = transform3x3ExtendMarginVector(_filter, H, F, _extendEdgesSource, _extendEdgesPixelsX,
-                                                                _extendEdgesPixelsY);
-        std::vector<float> pixels = rowBuffer(procWindow);
-        for (int y = procWindow.y1; y < procWindow.y2; ++y) {
-            if ( _effect.abort() ) {
-                break;
-            }
-            int a, b;
-            if ( !transform3x3ExtendSpan(F, y, _extendEdgesSource, margin, &a, &b) ||
-                 ( (procWindow.x1 >= a) && (procWindow.x2 <= b + 1) ) ) {
-                continue; // the row misses the source (clamped in source space), or the window is within the span
-            }
-            // the ends' renders, each captured once, if needed
-            Capture captureA(OfxRectI{a, y, a + 1, y + 1}, *this), captureB(OfxRectI{b, y, b + 1, y + 1}, *this);
-            bool renderedA = false, renderedB = false;
-            for (const auto& run : { std::make_pair( procWindow.x1, (std::min)(procWindow.x2, a) ),
-                                     std::make_pair( (std::max)(procWindow.x1, b + 1), procWindow.x2 ) }) {
-                // the pixels of the run, written in segments that skip the points at infinity
-                int first = run.first;
-                for (int x = run.first; x <= run.second; ++x) {
-                    bool skip = (x == run.second);
-                    if (!skip) {
-                        // in front of the camera, the end on the pixel's side; behind it, the end on the other side (the
-                        // reference host's); at infinity (w = 0), as rendered
-                        const OFX::Point3D t = H * OFX::Point3D(x + 0.5, y + 0.5, 1.);
-                        const bool atA = ( (x < a) != (t.z < 0.) );
-                        skip = (t.z == 0.);
-                        if (!skip) {
-                            if (atA && !renderedA) {
-                                render(OfxRectI{a, y, a + 1, y + 1}, captureA);
-                                renderedA = true;
-                            } else if (!atA && !renderedB) {
-                                render(OfxRectI{b, y, b + 1, y + 1}, captureB);
-                                renderedB = true;
-                            }
-                            const float* p = atA ? captureA.at(a, y) : captureB.at(b, y);
-                            std::copy( p, p + nComponents, pixels.begin() + (size_t)(x - procWindow.x1) * nComponents );
-                        }
-                    }
-                    if (skip) {
-                        if (first < x) {
-                            row(y, first, x, pixels.data() + (size_t)(first - procWindow.x1) * nComponents);
-                        }
-                        first = x + 1;
-                    }
-                }
-            }
-        }
-    } // multiThreadProcessImages
-
-    // the rows of a window, before ofxsMaskMix (Extend Edges)
-    class Capture
-        : public OfxsFilterPrefilterOutput
-    {
-public:
-        Capture(const OfxRectI& window,
-                OfxsFilterPrefilterOutput& parent)
-            : _window(window)
-            , _pixels( (size_t)(window.x2 - window.x1) * (window.y2 - window.y1) * nComponents )
-            , _parent(parent)
-        {
-        }
-
-        const float* at(int x,
-                        int y) const
-        {
-            return &_pixels[( (size_t)(y - _window.y1) * (_window.x2 - _window.x1) + (x - _window.x1) ) * nComponents];
-        }
-
-        void row(int y,
-                 int x1,
-                 int x2,
-                 const float* pixels) OVERRIDE
-        {
-            std::copy( pixels, pixels + (size_t)(x2 - x1) * nComponents, _pixels.begin() + ( at(x1, y) - _pixels.data() ) );
-        }
-
-        bool abort() OVERRIDE { return _parent.abort(); }
-
-private:
-        const OfxRectI _window;
-        std::vector<float> _pixels;
-        OfxsFilterPrefilterOutput& _parent;
-    };
-
-    // the render of procWindow into out (this processor, or a Capture)
-    void render(const OfxRectI& procWindow,
-                OfxsFilterPrefilterOutput& out)
-    {
         // keep rendersInBands() in step with this dispatch
         if (_motionblur == 0.) { // no motion blur
             if (_downscale == eFilterDownscaleRows) {
                 // every pixel is ofxsFilterInterpolate2DRows(), which copies the pixels of a pixel map too
-                if ( !renderPixelCopy(procWindow, out) ) {
-                    renderRows(procWindow, out);
+                if ( !renderPixelCopy(procWindow) ) {
+                    renderRows(procWindow);
                 }
-            } else if ( !renderPixelCopy(procWindow, out) && !renderTwoPass(procWindow, out) && !renderPrefiltered(procWindow, out) ) {
-                renderRows(procWindow, out);
+            } else if ( !renderPixelCopy(procWindow) && !renderTwoPass(procWindow) && !renderPrefiltered(procWindow) ) {
+                renderRows(procWindow);
             }
         } else { // motion blur
-            renderRowsMotionBlur(procWindow, out);
+            renderRowsMotionBlur(procWindow);
         }
-    }
+    } // multiThreadProcessImages
 
     // the output rows: ofxsMaskMix() of the pixels [x1, x2) of row y into the destination image, masked if
     // the plug-in is (OfxsFilterPrefilterOutput)
@@ -1162,8 +825,7 @@ private:
     // with or without Prefilter Downscaling: every pixel is then ofxsFilterInterpolate2D, rendered in two
     // passes (transform3x3RenderTwoPass, #314). The transforms that scale down are rendered by
     // renderPrefiltered() (Prefilter Downscaling) or per pixel (supersampling). False if not rendered.
-    bool renderTwoPass(const OfxRectI& procWindow,
-                       OfxsFilterPrefilterOutput& out)
+    bool renderTwoPass(const OfxRectI& procWindow)
     {
         if ( (_twoPassRows.taps == 0) || !_srcImg || !_srcImg->getPixelData() ||
              (procWindow.x1 >= procWindow.x2) || (procWindow.y1 >= procWindow.y2) ) {
@@ -1190,7 +852,7 @@ private:
         if (down) {
             return false;
         }
-        transform3x3RenderTwoPass<PIX, nComponents>(sampling(), H, procWindow, _twoPassRows, out);
+        transform3x3RenderTwoPass<PIX, nComponents>(sampling(), H, procWindow, _twoPassRows, *this);
 
         return true;
     }
@@ -1199,8 +861,7 @@ private:
     // (transform3x3FilterCopiesPixels): the render copies the source pixels, the same output as
     // renderPrefiltered() and renderRows() bit for bit, at scale 1 (#313). Not where a float sample that the
     // interpolation reads is -0, NaN or +-inf (transform3x3HasSpecialSamples). False if not rendered.
-    bool renderPixelCopy(const OfxRectI& procWindow,
-                         OfxsFilterPrefilterOutput& out)
+    bool renderPixelCopy(const OfxRectI& procWindow)
     {
         Transform3x3PixelMap m;
         if ( !transform3x3FilterCopiesPixels(_filter) || !_srcImg || !_srcImg->getPixelData() ||
@@ -1251,7 +912,7 @@ private:
                     pix[c] = p ? (float)p[c] : 0.f;
                 }
             }
-            out.row(y, procWindow.x1, procWindow.x2, pixels.data());
+            row(y, procWindow.x1, procWindow.x2, pixels.data());
         }
 
         return true;
@@ -1265,8 +926,7 @@ private:
     // kernel filters, and are always rendered per pixel. Motion blur renders per pixel (renderRowsMotionBlur):
     // its pixels average several transforms.
     // rendersInBands() mirrors which of these renders keep one band per thread.
-    bool renderPrefiltered(const OfxRectI& procWindow,
-                           OfxsFilterPrefilterOutput& out)
+    bool renderPrefiltered(const OfxRectI& procWindow)
     {
         if ( !_prefilter || (_filter == eFilterImpulse) || (_filter == eFilterBox) || !_srcImg || !_srcImg->getPixelData() ) {
             return false;
@@ -1275,14 +935,14 @@ private:
         if ( ofxsFilterPrefilterIsSeparable(H) ) {
             OfxsFilterPrefilterSeparable<PIX, nComponents> s(H, _srcImg, _blackOutside, _filter, _clamp, procWindow,
                                                              _downscale == eFilterDownscaleFeline);
-            s.render(out);
+            s.render(*this);
 
             return true;
         }
         if ( (_downscale == eFilterDownscaleFeline) && ofxsFilterIsAffine(H) ) {
             OfxsFilterFelineLazy<PIX, nComponents> a(H, _srcImg, _blackOutside, _filter, _clamp, procWindow);
             if ( a.lazy() ) {
-                a.render(out);
+                a.render(*this);
 
                 return true;
             }
@@ -1292,8 +952,7 @@ private:
     }
 
     // the render without motion blur, row by row
-    void renderRows(const OfxRectI &procWindow,
-                    OfxsFilterPrefilterOutput& out)
+    void renderRows(const OfxRectI &procWindow)
     {
         const OFX::Matrix3x3 & H = _invtransform[0];
         OfxsFilterFelineGaussCache felineCache; // this thread's
@@ -1306,12 +965,11 @@ private:
                 break;
             }
             _interpolateRow(s, H, y, procWindow.x1, procWindow.x2, pixels.data());
-            out.row(y, procWindow.x1, procWindow.x2, pixels.data());
+            row(y, procWindow.x1, procWindow.x2, pixels.data());
         }
     } // renderRows
     // the render with motion blur, row by row: the kernel is called per sample, for one pixel
-    void renderRowsMotionBlur(const OfxRectI &procWindow,
-                              OfxsFilterPrefilterOutput& out)
+    void renderRowsMotionBlur(const OfxRectI &procWindow)
     {
         float tmpPix[nComponents];
         const double maxErr2 = kTransform3x3ProcessorMotionBlurMaxError * kTransform3x3ProcessorMotionBlurMaxError; // maximum expected squared error
@@ -1432,7 +1090,7 @@ private:
                     pix[c] = (float)mean[c];
                 }
             }
-            out.row(y, procWindow.x1, procWindow.x2, pixels.data());
+            row(y, procWindow.x1, procWindow.x2, pixels.data());
         }
     } // renderRowsMotionBlur
 

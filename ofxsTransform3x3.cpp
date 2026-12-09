@@ -409,23 +409,17 @@ Transform3x3Plugin::setupAndProcess(Transform3x3ProcessorBase &processor,
         if (_blackOutside) {
             _blackOutside->getValueAtTime(time, blackOutside);
         }
-        bool extendEdges = extendsEdges( time, blackOutside, isIdentity(time) );
 #ifdef OFXS_SUPPORT_HAS_TRANSFORM_EDGES
         // the edge handling of the transforms that the host folded into the source image's (kFnOfxPropMatrix2D), on a
         // host that folds it (kNatronOfxImageEffectHostPropSupportsTransformEdges): the setting of the folded effect
         // closest to the source that has Black Outside or Extend Edges on, which replaces this effect's own (the fold is
-        // not exact, see getTransform). None (nothing folded, or a host without the flag): this effect's own settings.
-        // The RoI action can't see it, and covers a folded Extend Edges on such a host (getRegionsOfInterest)
+        // not exact, see getTransform). Extend Edges renders as Black Outside off: the filters repeat the source's edge
+        // pixels. None (nothing folded, or a host without the flag): this effect's own settings.
         const TransformEdgesEnum folded =
             getImageEffectHostDescription()->supportsTransformEdges ? src->getTransformEdges() : eTransformEdgesNone;
         if (folded != eTransformEdgesNone) {
             blackOutside = (folded == eTransformEdgesBlackOutside);
-            extendEdges = (folded == eTransformEdgesExtend);
         }
-        // a folded Extend Edges extends the image the host attached the folded transform to, even an identity one
-        const bool foldedExtend = (folded == eTransformEdgesExtend);
-#else
-        const bool foldedExtend = false;
 #endif
         if (_masked && _mix) {
             _mix->getValueAtTime(time, mix);
@@ -438,30 +432,6 @@ Transform3x3Plugin::setupAndProcess(Transform3x3ProcessorBase &processor,
         RenderInverseTransforms transforms = getRenderInverseTransforms(time, view, args.renderScale, fielded, src->getPixelAspectRatio(),
                                                                         _dstClip->getPixelAspectRatio());
         motionblur = transforms.motionblur;
-        if ( (motionblur == 0.) && extendEdges ) {
-            // Extend Edges, when the render has one transform (with motion blur over a moving transform, the pixels
-            // outside the source stay clamped in source space, as the reference host's): the source RoD in the source
-            // pixels that the inverse transform maps to (ofxsMatPixelToCanonical), which, when the host attached a
-            // transform to the source image (below), are those of the image itself
-            OfxRectD source = { 0., 0., 0., 0. };
-            const double sy = fielded ? args.renderScale.y * 0.5 : args.renderScale.y;
-#ifdef OFX_EXTENSIONS_NUKE
-            const bool imageTransform = !src->getTransformIsIdentity() || foldedExtend;
-#else
-            const bool imageTransform = foldedExtend;
-#endif
-            if (imageTransform) {
-                const OfxRectI& r = src->getRegionOfDefinition();
-                source = { (double)r.x1, (double)r.y1, (double)r.x2, (double)r.y2 };
-            } else {
-                const OfxRectD srcRoD = _srcClip->getRegionOfDefinition(time);
-                if ( !Coords::rectIsInfinite(srcRoD) && !Coords::rectIsEmpty(srcRoD) ) {
-                    const double sx = args.renderScale.x / src->getPixelAspectRatio();
-                    source = { srcRoD.x1 * sx, srcRoD.y1 * sy, srcRoD.x2 * sx, srcRoD.y2 * sy };
-                }
-            }
-            processor.setExtendEdges(source, args.renderScale.x, sy);
-        }
         invtransform.swap(transforms.invtransform);
         invtransformalpha.swap(transforms.invtransformalpha);
         invtransformsize = invtransform.size();
@@ -907,8 +877,8 @@ Transform3x3Plugin::getRegionOfDefinition(const RegionOfDefinitionArguments &arg
         Coords::rectBoundingBox(rod, srcRoD, &rod);
     }
     if ( extendsEdges(time, blackOutside, identity) ) {
-        // Extend Edges: the render extends the edges of the transformed source (Transform3x3ProcessorBase::setExtendEdges),
-        // so the output also covers the source RoD (at the identity, the RoD is already the source RoD)
+        // Extend Edges: the output also covers the source RoD, where the filters repeat the source's edge pixels (at the
+        // identity, the RoD is already the source RoD)
         Coords::rectBoundingBox(rod, srcRoD, &rod);
     }
 
@@ -1066,81 +1036,15 @@ ofxsTransformRoIToNearestEdge(const OfxRectD& srcRoD,
     high(srcRoD.y1, srcRoD.y2, pixelSize.y, &srcRoI->y1, &srcRoI->y2);
 }
 
-// Extend Edges: the source region (canonical) that the render of the ends of the spans of the output rows of roi reads
-// (Transform3x3ProcessorBase::setExtendEdges): the bounding box of the source RoD widened by the spans' margin
-// (transform3x3ExtendMargin) in both x and y, clipped to those rows (transform3x3ExtendClipRows), expanded by an output
-// pixel's source footprint, the largest over the polygon. An end's square meets that polygon, so its centre's source
-// point is within the footprint of it (exactly for an affine transform; to first order for a perspective), and so is the
-// clamped point that the render reads (clamping to the source RoD moves points by no more than their distance). The
-// render's inverse transform has amount (the full directional-blur amount, else 1). False if none.
-// The render widens one axis only (transform3x3ExtendAcrossX), chosen in render pixels with the transform that the host
-// may have attached to the source image: this choice can differ from one made here, in canonical coordinates (near 45
-// degrees, or with an attached rotation), and the widened rectangle contains the one widened in either axis (the clip
-// keeps its containment). The margin's size is computed here in canonical coordinates too; where it differs from the
-// render's, the footprint expansion and the RoI's edge strip (ofxsTransformRoIToNearestEdge) cover the difference. The
-// rows are computed whatever the motion blur: when the transform moves over the shutter, the render doesn't extend the
-// rows, and this region is only larger than needed.
-bool
-Transform3x3Plugin::getExtendEdgesSourceRoI(double time,
-                                            int view,
-                                            const OfxPointD& renderScale,
-                                            const OfxRectD& roi,
-                                            FilterEnum filter,
-                                            double amount,
-                                            OfxRectD* rect) const
-{
-    const OfxRectD srcRoD = _srcClip->getRegionOfDefinition(time);
-    if ( Coords::rectIsInfinite(srcRoD) || Coords::rectIsEmpty(srcRoD) ) {
-        return false;
-    }
-    bool invert = false;
-    if (_invert) {
-        _invert->getValueAtTime(time, invert);
-    }
-    Matrix3x3 H; // canonical, output to source
-    Matrix3x3 F; // its inverse
-    if ( !getInverseTransformCanonicalSnapped(time, view, amount, invert, &H) || !H.inverse(&F) ) {
-        return false;
-    }
-    // canonical y is full-resolution pixels in y, and a full-resolution source pixel is the source PAR wide
-    const std::optional<Transform3x3ExtendJacobian> J = transform3x3ExtendJacobian(H, F, srcRoD);
-    const double m = transform3x3ExtendMargin( filter, J ? transform3x3ExtendScaleDown(*J) : 1. );
-    const OfxPointD margin = { m * _srcClip->getPixelAspectRatio(), m };
-    Point3D poly[7];
-    const int n = transform3x3ExtendClipRows(F, srcRoD, margin, roi.y1, roi.y2, poly);
-    if (n == 0) {
-        return false;
-    }
-    *rect = { poly[0].x, poly[0].y, poly[0].x, poly[0].y };
-    for (int i = 1; i < n; ++i) {
-        rect->x1 = (std::min)(rect->x1, poly[i].x);
-        rect->y1 = (std::min)(rect->y1, poly[i].y);
-        rect->x2 = (std::max)(rect->x2, poly[i].x);
-        rect->y2 = (std::max)(rect->y2, poly[i].y);
-    }
-    // the footprint, over the diagonal of an output pixel (a field line is 2 canonical rows): the source pixels per output
-    // pixel times its size. Their square is the Jacobian determinant of H, |det H| / w_H^3 at the output point of a
-    // source point v, where w_H = 1 / w_F(v) (H F = I), so |det H| w_F(v)^3; w_F is affine, so its largest is at a vertex
-    double scaleDown = 0.;
-    for (int i = 0; i < n; ++i) {
-        const double w = (F * poly[i]).z;
-        scaleDown = (std::max)( scaleDown, std::sqrt( std::abs( H.determinant() ) * std::abs(w * w * w) ) );
-    }
-    const double pixelX = _dstClip->getPixelAspectRatio() / renderScale.x, pixelY = 2. / renderScale.y;
-    const double footprint = scaleDown * std::sqrt(pixelX * pixelX + pixelY * pixelY);
-    ofxsFilterExpandRect(footprint, footprint, rect);
-
-    return true;
-}
-
 // override the roi call
 // Transform3x3-GENERIC
 // The source region under the transformed output region (the union of the motion blur and directional blur samples),
 // plus what the render also reads: only the output region itself at Mix 0; the source under the output with a mask, a
-// Mix or some channels only; the Extend Edges rows; the prefilter widening and the filter support; an infinite source
-// clamped to the project; and the clamp to the source edge, unless the host owns it (hostClampsRoIToEdges). The mask
-// clip's RoI is not set. A plug-in that overrides it without calling it covers those of these that its own render
-// reads: its render must read no more than it asks.
+// Mix or some channels only; the prefilter widening and the filter support; the clamp to the source edge with Black
+// Outside off or a folded Extend Edges, unless the host owns it (hostClampsRoIToEdges); and an infinite RoI bounded by
+// the project, which keeps the source RoD where the edges may repeat. The mask clip's RoI is not set. A plug-in that
+// overrides it without calling it covers those of these that its own render reads: its render must read no more than it
+// asks.
 void
 Transform3x3Plugin::getRegionsOfInterest(const RegionsOfInterestArguments &args,
                                          RegionOfInterestSetter &rois)
@@ -1183,23 +1087,14 @@ Transform3x3Plugin::getRegionsOfInterest(const RegionsOfInterestArguments &args,
     }
     // A host that folds the edge handling of transforms may attach a folded Extend Edges to the source image, which
     // this action can't see (it is on the fetched image, setupAndProcess): on such a host, if it can attach a transform
-    // to the source image, the source RoI always covers what Extend Edges reads (its rows, and the edge strip below),
-    // so that a tile of a folded Extend Edges gets its pixels. It is larger than needed when nothing is folded.
+    // to the source image, the edges may repeat, and the edge clamp below applies even with Black Outside on. It is
+    // larger than needed when nothing is folded.
 #ifdef OFXS_SUPPORT_HAS_TRANSFORM_EDGES
     const bool mayFoldExtend = getImageEffectHostDescription()->supportsTransformEdges &&
                                getImageEffectHostDescription()->canTransform;
 #else
     const bool mayFoldExtend = false;
 #endif
-    if ( mayFoldExtend || extendsEdges( time, blackOutside, isIdentity(time) ) ) {
-        // Extend Edges: a pixel beyond its row's span is rendered as the span's end, whose source is near the edge of the
-        // source, in the rows of roi; add the source region of those rows (getExtendEdgesSourceRoI)
-        OfxRectD rows;
-        const double amount = singleTransformAmount(blur.directionalBlur, blur.amountTo);
-        if ( getExtendEdgesSourceRoI(time, view, args.renderScale, roi, filter, amount, &rows) ) {
-            Coords::rectBoundingBox(srcRoI, rows, &srcRoI);
-        }
-    }
 
     assert(srcRoI.x1 <= srcRoI.x2 && srcRoI.y1 <= srcRoI.y2);
 
@@ -1224,12 +1119,47 @@ Transform3x3Plugin::getRegionsOfInterest(const RegionsOfInterestArguments &args,
     const OfxPointD supportScale = { args.renderScale.x, args.renderScale.y * 0.5 };
     ofxsFilterExpandRoI(roi, _srcClip->getPixelAspectRatio(), supportScale, filter, doMasking || someChannelsOnly, mix, &srcRoI);
 
+    // with Black Outside off (or a folded Extend Edges, which repeats the edge too), the RoI reaches the source edge
+    // (see ofxsTransformRoIToNearestEdge), before the union with the masking RoI below, which could otherwise give an
+    // image whose bounds are not the edge, and before an infinite RoI (an output region across the horizon of a
+    // perspective) falls back to the project: the clamp of its infinite sides keeps the edge strip that the pixels in
+    // front of the camera read, which the project may not contain. A host with the flag that clamps it itself
+    // (hostClampsRoIToEdges: when it can apply this effect's transform, masked or not) does so with the same rule, edge
+    // strip included, against the RoD of the source it actually fetches (with a folded transform, the source of the
+    // fold, which this action can't see: here _srcClip's RoD is that of the folded node); the clamp then has one owner,
+    // the host, and it is skipped here. Extend Edges needs nothing more: it renders as Black Outside off, over a larger
+    // RoD.
+#ifdef OFXS_SUPPORT_HAS_TRANSFORM_EDGES
+    const bool clampsToEdge = (!blackOutside || mayFoldExtend) && !hostClampsRoIToEdges(time, view, args.renderScale, blur);
+#else
+    const bool clampsToEdge = !blackOutside || mayFoldExtend;
+#endif
+    if (clampsToEdge) {
+        const OfxRectD srcRoD = _srcClip->getRegionOfDefinition(time);
+        if ( !Coords::rectIsEmpty(srcRoD) ) {
+            // 2 pixels thick: in y, a field line (2 canonical rows, ofxsMatPixelToCanonical), since the field is
+            // not known here, and in x 2 pixels, so that the strip holds a whole source pixel in either field
+            // and wherever the RoD's edge is, without relying on the host rounding the RoI outward (#285)
+            const OfxPointD pixelSize = { 2. * _srcClip->getPixelAspectRatio() / args.renderScale.x, 2. / args.renderScale.y };
+            ofxsTransformRoIToNearestEdge(srcRoD, pixelSize, &srcRoI);
+        }
+    }
+
     if ( Coords::rectIsInfinite(srcRoI) ) {
         // RoI cannot be infinite.
         // This is not a mathematically correct solution, but better than nothing: set to the
         // bounding box of the input RoD and the project size.
         const OfxRectD srcRoD = _srcClip->getRegionOfDefinition(args.time);
-        Coords::rectIntersection(srcRoI, srcRoD, &srcRoI);
+        if ( ( !Coords::rectIntersection(srcRoI, srcRoD, &srcRoI) || Coords::rectIsEmpty(srcRoI) ) &&
+             (!blackOutside || mayFoldExtend) ) {
+            // nothing of the source is left (the RoI misses it or only touches it), but the edges may repeat: keep the
+            // whole source, so that the edge that the pixels in front of the camera read is in the RoI. This is only
+            // reached when the host owns the edge clamp (above, the plug-in's own clamp leaves a RoI that meets the
+            // source). The host clamps after this, against the source it actually fetches: under a fold, srcRoD is the
+            // RoD of the folded node, which contains the image of the fold's source, and only the host knows that
+            // source's edges.
+            srcRoI = srcRoD;
+        }
         OfxPointD size = getProjectSize();
         OfxPointD offset = getProjectOffset();
         OfxRectD projectRoD;
@@ -1251,29 +1181,6 @@ Transform3x3Plugin::getRegionsOfInterest(const RegionsOfInterestArguments &args,
         }
         if (srcRoI.y2 >= kOfxFlagInfiniteMax) {
             srcRoI.y2 = projectRoD.y2;
-        }
-    }
-
-    // with Black Outside off (or a folded Extend Edges, which repeats the edge too), the RoI reaches the source edge
-    // (see ofxsTransformRoIToNearestEdge), before the union with the masking RoI below, which could otherwise give an
-    // image whose bounds are not the edge. A host with the flag that clamps it itself (hostClampsRoIToEdges: when it
-    // can apply this effect's transform, masked or not) does so with the same rule, edge strip included, against the
-    // RoD of the source it actually fetches (with a folded transform, the source of the fold, which this action can't
-    // see: here _srcClip's RoD is that of the folded node); the clamp then has one owner, the host, and it is skipped
-    // here. Extend Edges's rows (above) are not part of the clamp: they are added whoever clamps.
-#ifdef OFXS_SUPPORT_HAS_TRANSFORM_EDGES
-    const bool clampsToEdge = (!blackOutside || mayFoldExtend) && !hostClampsRoIToEdges(time, view, args.renderScale, blur);
-#else
-    const bool clampsToEdge = !blackOutside || mayFoldExtend;
-#endif
-    if (clampsToEdge) {
-        const OfxRectD srcRoD = _srcClip->getRegionOfDefinition(time);
-        if ( !Coords::rectIsEmpty(srcRoD) ) {
-            // 2 pixels thick: in y, a field line (2 canonical rows, ofxsMatPixelToCanonical), since the field is
-            // not known here, and in x 2 pixels, so that the strip holds a whole source pixel in either field
-            // and wherever the RoD's edge is, without relying on the host rounding the RoI outward (#285)
-            const OfxPointD pixelSize = { 2. * _srcClip->getPixelAspectRatio() / args.renderScale.x, 2. / args.renderScale.y };
-            ofxsTransformRoIToNearestEdge(srcRoD, pixelSize, &srcRoI);
         }
     }
 

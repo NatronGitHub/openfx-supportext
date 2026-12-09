@@ -571,6 +571,20 @@ source RoD plus the edge strip gets that strip added
 The taps beyond the edge are clamped to it. A larger RoI starts no later, so
 it gets the strip too: it never gives fewer pixels once clipped to the RoD.
 
+Extend Edges (an opt-in checkbox, with Black Outside off) only widens the
+RoD, to the bounding box of the transformed source RoD and the source RoD.
+Every output pixel renders as with Black Outside off, in every motion blur
+sample: outside the source, the filters clamp their taps to the source's
+edge. That holds exactly where nothing is scaled down; where the transform
+scales down, a pixel outside the source drops the downscale widening across
+the edge. Beyond each edge its edge pixels repeat in streaks, and beyond
+each corner a wedge takes the corner pixel's colour. Pixels whose source
+point is behind the camera or at infinity stay transparent, as with Black
+Outside off. The RoI needs nothing more than the edge strip above, which is
+added before an infinite RoI (an output region across the horizon of a
+perspective) falls back to the project; where the host clamps the RoI
+itself, the fallback keeps the source RoD instead of losing it.
+
 The tests `functional_prefilter_roi` (the width bound, Feline's reach),
 `functional_prefilter_rows` (Rows' reach) and
 `functional_transform3x3_roi` (the RoI action's conversion to canonical
