@@ -1133,10 +1133,12 @@ Transform3x3Plugin::getExtendEdgesSourceRoI(double time,
 
 // override the roi call
 // Transform3x3-GENERIC
-// Required if the plugin requires a region from the inputs which is different from the rendered region of the output.
-// (this is the case for transforms)
-// It may be difficult to implement for complicated transforms:
-// consequently, these transforms cannot support tiles.
+// The source region under the transformed output region (the union of the motion blur and directional blur samples),
+// plus what the render also reads: only the output region itself at Mix 0; the source under the output with a mask, a
+// Mix or some channels only; the Extend Edges rows; the prefilter widening and the filter support; an infinite source
+// clamped to the project; and the clamp to the source edge, unless the host owns it (hostClampsRoIToEdges). The mask
+// clip's RoI is not set. A plug-in that overrides it without calling it covers those of these that its own render
+// reads: its render must read no more than it asks.
 void
 Transform3x3Plugin::getRegionsOfInterest(const RegionsOfInterestArguments &args,
                                          RegionOfInterestSetter &rois)

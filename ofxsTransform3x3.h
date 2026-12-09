@@ -118,8 +118,9 @@ public:
     // override the rod call (not final, since overriden by Reformat)
     virtual bool getRegionOfDefinition(const OFX::RegionOfDefinitionArguments &args, OfxRectD &rod) OVERRIDE;
 
-    // override the roi call
-    virtual void getRegionsOfInterest(const OFX::RegionsOfInterestArguments &args, OFX::RegionOfInterestSetter &rois) OVERRIDE FINAL;
+    // override the roi call (not final: a plug-in whose render reads more of the source overrides it; a replacement
+    // covers what its render reads, including those of the base's additions that apply, see its definition)
+    virtual void getRegionsOfInterest(const OFX::RegionsOfInterestArguments &args, OFX::RegionOfInterestSetter &rois) OVERRIDE;
 
     /* Override the render */
     virtual void render(const OFX::RenderArguments &args) OVERRIDE;
