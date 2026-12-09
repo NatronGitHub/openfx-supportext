@@ -121,7 +121,7 @@ add_subdirectory(otherdir)
 #      built as functional_overlay_pen_sanitize;
 #    - points_draw: the OpenGL calls (a recorder: the program defines the gl* functions) and the
 #      DrawSuite calls (a fake DrawSuite) of PointsInteract's draws, against golden logs, and
-#      its styled points (pointStyle());
+#      its styled points (pointStyle()), and TransformInteract's motion path (DrawSuite only);
 #    - prefilter_roi: the Prefilter Downscaling RoI bound and the clamp of the taps the host
 #      didn't fetch (#281), the two-pass render of the scale-only and 90-degree transforms (bit
 #      for bit the per-pixel one, with the filter's taps and with Feline's), Feline's RoI reach, and the exact
@@ -210,7 +210,7 @@ sx_test_program(functional_overlay_pen overlay_pen.cpp)
 supportext_add_sources(functional_overlay_pen COMPONENTS POSITION_INTERACT TRANSFORM_INTERACT
                        RECTANGLE_INTERACT RAMP TRACKING)
 sx_test_program(functional_points_draw points_draw.cpp)
-supportext_add_sources(functional_points_draw COMPONENTS POSITION_INTERACT)
+supportext_add_sources(functional_points_draw COMPONENTS POSITION_INTERACT TRANSFORM_INTERACT)
 # its gl* functions and its current OpenGL context are found by the Support library's dlsym()
 set_target_properties(functional_points_draw PROPERTIES ENABLE_EXPORTS ON)
 sx_test_program(functional_prefilter_roi prefilter_roi.cpp)

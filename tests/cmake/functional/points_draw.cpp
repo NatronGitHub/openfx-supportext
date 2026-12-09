@@ -16,6 +16,8 @@
 // also while dragged; a styled point at a NaN position is neither drawn nor picked.
 // Unstyled points: the other fields of the style change nothing.
 // pointTime(): the time the points are read at, for the drawing, the pick and the drag.
+// TransformInteract's motion path (V2 only): the key times of Translate, and of Center too when the
+// center is not a pivot.
 // Why: the overlays had no test of their drawing, only of their pen logic (overlay_pen.cpp).
 //
 // The OpenGL recorder: this program defines the gl* functions that OverlayDraw calls, so that the
@@ -34,6 +36,7 @@
 #include <algorithm>
 #include <cstdarg>
 #include <cstdio>
+#include <cstring>
 #include <limits>
 #include <memory>
 #include <string>
@@ -42,6 +45,7 @@
 #include "MockHost.h"
 
 #include "ofxsPositionInteract.h"
+#include "ofxsTransformInteract.h"
 
 namespace {
 
@@ -1291,6 +1295,90 @@ testPointTime(OfxPluginEntryPoint* entry,
     }
     gPoint1TimeOffset = 0.;
 }
+
+// The log of a V2 draw of a TransformInteract (entry, registered as V2) with the old param names,
+// at time 0, where Center is keyed at 0 and 10 and moves by (1, 0) per unit of time, and Translate
+// is keyed at 5 and 10 and moves by (0, 1): the drawn point, Center + Translate, is at
+// (106 + t, 104 + t).
+std::string
+transformDraw(const char* id,
+              OfxPluginEntryPoint* entry)
+{
+    SxMock::Host host;
+    SxMock::currentHost() = &host;
+    SxMock::Effect mock(&host);
+    SxMock::Interact interact(mock);
+    SxMock::Param& translate = mock.addParam(kParamTransformTranslateOld, kOfxParamTypeDouble2D, V{6., 4.});
+    translate.keys = V{5., 10.};
+    translate.rate = V{0., 1.};
+    mock.addParam(kParamTransformRotateOld, kOfxParamTypeDouble, V{0.});
+    mock.addParam(kParamTransformScaleOld, kOfxParamTypeDouble2D, V{1., 1.});
+    mock.addParam(kParamTransformScaleUniformOld, kOfxParamTypeBoolean, V{0.});
+    mock.addParam(kParamTransformSkewXOld, kOfxParamTypeDouble, V{0.});
+    mock.addParam(kParamTransformSkewYOld, kOfxParamTypeDouble, V{0.});
+    mock.addParam(kParamTransformSkewOrderOld, kOfxParamTypeChoice, V{0.});
+    SxMock::Param& center = mock.addParam(kParamTransformCenterOld, kOfxParamTypeDouble2D, V{100., 100.});
+    center.keys = V{0., 10.};
+    center.rate = V{1., 0.};
+    mock.addParam(kParamTransformInteractiveOld, kOfxParamTypeBoolean, V{0.});
+    mock.addParam(kParamTransformInteractOpen, kOfxParamTypeBoolean, V{1.});
+    gLog.clear();
+    {
+        TestEffect effect( mock.handle() );
+        const bool created = ( entry(kOfxActionCreateInstance, interact.handle(), NULL, NULL) == kOfxStatOK );
+        check(created, id, "the interact is created");
+        if (created) {
+            SxMock::Props in;
+            in.d[kOfxPropTime] = { 0. };
+            in.d[kOfxImageEffectPropRenderScale] = { 1., 1. };
+            in.d[kOfxInteractPropPixelScale] = { 1., 1. };
+            in.d[kOfxInteractPropBackgroundColour] = { 0., 0., 0. };
+            in.p[kOfxInteractPropDrawContext] = { (void*)&gDrawContext };
+            check(entry(kOfxInteractActionDraw, interact.handle(), in.handle(), NULL) == kOfxStatOK, id, "the draw action is trapped (it drew)");
+            entry(kOfxActionDestroyInstance, interact.handle(), NULL, NULL);
+        }
+    }
+    SxMock::currentHost() = NULL;
+
+    return gLog;
+}
+
+// TransformInteract's motion path: the curve of its point (its first LineStrip, after the keys
+// drawn as Polygons), 8 steps between two key times. With a center that is not a pivot (GodRays,
+// where a drag animates Center), the key times are Translate's and Center's, each once: 0, 5 and 10.
+// With a pivot (Transform, where a drag animates Translate), Translate's only: 5 and 10.
+void
+testTransformPath()
+{
+    struct Case
+    {
+        const char* id;
+        OFX::EffectOverlayDescriptorV2* desc;
+        int keys;
+        const char* first;
+    };
+    OFX::TransformOverlayDescriptorOldParamsCenterNotPivotV2 centerNotPivot;
+    OFX::TransformOverlayDescriptorOldParamsV2 pivot;
+    const Case cases[] = {
+        { "transform/path/center_not_pivot", &centerNotPivot, 3, " (106,104) " },
+        { "transform/path/pivot", &pivot, 2, " (111,109) " },
+    };
+    for (const Case& c : cases) {
+        c.desc->setRegisteredAsV2(true);
+        OFX::Private::setOverlayInteractV2( c.desc->getMainEntry() );
+        const std::string log = transformDraw( c.id, c.desc->getMainEntry() );
+        const std::string path = lineStarting(log, "draw LineStrip");
+        const std::string keys = log.substr( 0, log.find("draw LineStrip") );
+        const int failures = gFailures;
+        check(count(keys, "draw Polygon") == c.keys, c.id, "a key point per key time");
+        check(vertexCount(path) == 1 + 8 * (c.keys - 1), c.id, "8 steps between two key times");
+        check(path.find(c.first) == std::strlen("draw LineStrip") && has(path + '\n', " (116,114)\n"), c.id,
+              "the path goes from the first key time to 10, at Center + Translate");
+        if (gFailures != failures) {
+            std::printf("%s", log.c_str());
+        }
+    }
+}
 } // namespace
 
 int
@@ -1330,6 +1418,7 @@ main()
         testUnstyled(desc.getMainEntry(), true);
         testPointTime(desc.getMainEntry(), true);
     }
+    testTransformPath();
 
     std::printf("points draw: %d checks, %d failed\n", gChecks, gFailures);
 

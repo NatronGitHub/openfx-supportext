@@ -206,7 +206,12 @@ protected:
     // orientation, and for the state without OFX_EXTENSIONS_NATRON (OFXS_HAVE_KEY_MODIFIERS)
     int _modifierStateCtrl;
     int _modifierStateShift;
-    // Control (center mode: always on without a translate param), Shift
+    // center mode: a plain drag of the center point moves the center, and nothing else (no
+    // translate param, or centerIsPivot false); otherwise it moves the translate, and a Control
+    // drag moves the center and compensates the translate, so that the image stays in place
+    bool _centerMode;
+    // Control (center mode: always on without a translate param, or when the center is not a
+    // pivot), Shift
     bool ctrlDown() const;
     bool shiftDown() const;
     OrientationEnum _orientation;
@@ -228,7 +233,11 @@ protected:
     double _rotationBarRotate;
 
 public:
-    TransformInteractHelper(OFX::ImageEffect* effect, OFX::Interact* interact, bool oldParams = false);
+    /// centerIsPivot: whether the center is the pivot of the transform (Transform, DirBlur). Pass
+    /// false for a plug-in whose center is a position of its own, such as the light of GodRays: a
+    /// drag of the center point then moves the center only, even with a translate param, as
+    /// without one.
+    TransformInteractHelper(OFX::ImageEffect* effect, OFX::Interact* interact, bool oldParams = false, bool centerIsPivot = true);
 
     /** @brief virtual destructor */
     virtual ~TransformInteractHelper()
@@ -336,6 +345,25 @@ public:
 };
 
 typedef OverlayInteractFromHelper<TransformInteractHelperOldParams> TransformInteractOldParams;
+
+/// The old parameter names, and a center that is not a pivot (GodRays: the center is the light)
+class TransformInteractHelperOldParamsCenterNotPivot
+    : public TransformInteractHelper
+{
+public:
+    TransformInteractHelperOldParamsCenterNotPivot(OFX::ImageEffect* effect,
+                                                   OFX::Interact* interact)
+        : TransformInteractHelper(effect, interact, /*oldParams=*/ true, /*centerIsPivot=*/ false) {}
+};
+
+typedef OverlayInteractFromHelper<TransformInteractHelperOldParamsCenterNotPivot> TransformInteractOldParamsCenterNotPivot;
+
+/// Draws with the DrawSuite when the host provides it; register with
+/// ofxsSetOverlayInteractDescriptorV2(desc, new TransformOverlayDescriptorOldParamsCenterNotPivotV2)
+class TransformOverlayDescriptorOldParamsCenterNotPivotV2
+    : public DefaultEffectOverlayDescriptorV2<TransformOverlayDescriptorOldParamsCenterNotPivotV2, TransformInteractOldParamsCenterNotPivot>
+{
+};
 
 class TransformOverlayDescriptorOldParams
     : public DefaultEffectOverlayDescriptor<TransformOverlayDescriptorOldParams, TransformInteractOldParams>
