@@ -307,11 +307,13 @@ ofxsTransformDescribeParams(ImageEffectDescriptor &desc,
 
 TransformInteractHelper::TransformInteractHelper(ImageEffect* effect,
                                                  Interact* interact,
-                                                 bool oldParams)
+                                                 bool oldParams,
+                                                 bool centerIsPivot)
     : _drawState(eInActive)
     , _mouseState(eReleased)
     , _modifierStateCtrl(0)
     , _modifierStateShift(0)
+    , _centerMode(true)
     , _orientation(eOrientationAllDirections)
     , _effect(effect)
     , _interact(interact)
@@ -400,7 +402,8 @@ TransformInteractHelper::TransformInteractHelper(ImageEffect* effect,
     if (_invert) {
         _interact->addParamToSlaveTo(_invert);
     }
-    if (!_translate) {
+    _centerMode = !_translate || !centerIsPivot;
+    if (_centerMode) {
         _modifierStateCtrl = 1;
     }
 }
@@ -449,7 +452,7 @@ TransformInteractHelper::setTransformParams(const TransformParams& tp)
     ofxsTransformGetScale(tp.scale, tp.scaleUniform, &scale);
     ImageEffect::EditBlock eb(*_effect, "Set Transform");
     _center->setValue(tp.center.x, tp.center.y);
-    if (_translate) { // optional: absent with noTranslate (e.g. GodRays, openfx-arena Text)
+    if (_translate) { // optional: absent with noTranslate (e.g. openfx-arena Text)
         _translate->setValue(tp.translate.x, tp.translate.y);
     }
     _scale->setValue(scale.x, scale.y);
@@ -1205,20 +1208,21 @@ TransformInteractHelper::updateCursor(const TransformParams& tp,
     _cursor.set(_interact, name);
 }
 
-// A center drag with a translate param (Transform, DirBlur; not GodRays) moves the translate
+// A center drag with a translate param, where the center is a pivot (Transform, DirBlur; not
+// GodRays, whose center is the light), moves the translate
 // too, so that the image stays in place: the overlay is drawn on the transformed image. R maps
 // a pen motion to the center motion. Not with a zero (or denormal) scale, which collapses the
 // transformed image (1/0, then inf*0 = NaN in R); FLT_MIN is the limit used by
 // ofxsMatInverseTransformCanonical.
 static bool
 centerDragCompensation(const TransformParams& tp,
-                       bool hasTranslate,
+                       bool centerIsPivot,
                        Matrix3x3* R)
 {
     OfxPointD scale;
 
     ofxsTransformGetScale(tp.scale, tp.scaleUniform, &scale);
-    if ( !hasTranslate || (std::fabs(scale.x) < FLT_MIN) || (std::fabs(scale.y) < FLT_MIN) ) {
+    if ( !centerIsPivot || (std::fabs(scale.x) < FLT_MIN) || (std::fabs(scale.y) < FLT_MIN) ) {
         return false;
     }
     *R = ofxsMatScale(1. / scale.x, 1. / scale.y) * ofxsMatSkewXY(-tp.skewX, -tp.skewY, !tp.skewOrder) * ofxsMatRotation( ofxsToRadians(tp.rotate) );
@@ -1263,7 +1267,7 @@ TransformInteractHelper::roundedDragParams(const OfxPointD& pscale) const
         tp.center = Coords::fround(tp.center, pscale);
         // the translate compensates the rounded center move, so that the image stays in place
         Matrix3x3 R, Rinv;
-        if ( centerDragCompensation(tp, _translate != NULL, &R) && R.inverse(&Rinv) ) {
+        if ( centerDragCompensation(tp, !_centerMode, &R) && R.inverse(&Rinv) ) {
             compensateCenterMove(Rinv, tp.center.x - _tpDrag.center.x, tp.center.y - _tpDrag.center.y, &tp.translate);
         }
     }
@@ -1434,7 +1438,7 @@ TransformInteractHelper::penMotion(const PenArgs &args)
         valuesChanged = true;
     } else if (_mouseState == eDraggingCenter) {
         Matrix3x3 R;
-        const bool compensate = centerDragCompensation(tp, _translate != NULL, &R);
+        const bool compensate = centerDragCompensation(tp, !_centerMode, &R);
         double dx = args.penPosition.x - _lastMousePos.x;
         double dy = args.penPosition.y - _lastMousePos.y;
 
@@ -1450,8 +1454,8 @@ TransformInteractHelper::penMotion(const PenArgs &args)
             dxrot = dx;
             dyrot = dy;
         } else {
-            // if there is a _translate param (i.e. this is Transform/DirBlur and not GodRays),
-            // compensate the rotation, because the
+            // the center is a pivot and there is a _translate param (Transform/DirBlur, not
+            // GodRays): compensate the rotation, because the
             // interact is visualized on the transformed image
             const Point3D dRot = transformPoint( R, Point3D(dx, dy, 1.) );
             dxrot = dRot.x;
@@ -1706,7 +1710,7 @@ TransformInteractHelper::keyDown(const KeyArgs &args)
     bool mustRedraw = false;
 
     // the two control keys may be pressed consecutively, be aware about this
-    if ( _translate && ( (args.keySymbol == kOfxKey_Control_L) || (args.keySymbol == kOfxKey_Control_R) ) ) {
+    if ( !_centerMode && ( (args.keySymbol == kOfxKey_Control_L) || (args.keySymbol == kOfxKey_Control_R) ) ) {
         mustRedraw = (_modifierStateCtrl == 0);
         ++_modifierStateCtrl;
     }
@@ -1720,7 +1724,7 @@ TransformInteractHelper::keyDown(const KeyArgs &args)
 #ifdef OFXS_HAVE_KEY_MODIFIERS
     // the drawn state comes from Support's modifiers, which the counters may not follow (a
     // modifier pressed before the overlay got the focus): redraw on every modifier event
-    if ( ( _translate && ( (args.keySymbol == kOfxKey_Control_L) || (args.keySymbol == kOfxKey_Control_R) ) ) ||
+    if ( ( !_centerMode && ( (args.keySymbol == kOfxKey_Control_L) || (args.keySymbol == kOfxKey_Control_R) ) ) ||
          (args.keySymbol == kOfxKey_Shift_L) || (args.keySymbol == kOfxKey_Shift_R) ) {
         mustRedraw = true;
     }
@@ -1737,7 +1741,7 @@ TransformInteractHelper::keyDown(const KeyArgs &args)
 bool
 TransformInteractHelper::ctrlDown() const
 {
-    if (!_translate) {
+    if (_centerMode) {
         return true;
     }
 #ifdef OFXS_HAVE_KEY_MODIFIERS
@@ -1768,7 +1772,7 @@ TransformInteractHelper::keyUp(const KeyArgs &args)
 
     bool mustRedraw = false;
 
-    if ( _translate && ( (args.keySymbol == kOfxKey_Control_L) || (args.keySymbol == kOfxKey_Control_R) ) ) {
+    if ( !_centerMode && ( (args.keySymbol == kOfxKey_Control_L) || (args.keySymbol == kOfxKey_Control_R) ) ) {
         // we may have missed a keypress
         if (_modifierStateCtrl > 0) {
             --_modifierStateCtrl;
@@ -1792,7 +1796,7 @@ TransformInteractHelper::keyUp(const KeyArgs &args)
 #ifdef OFXS_HAVE_KEY_MODIFIERS
     // the drawn state comes from Support's modifiers, which the counters may not follow (a
     // modifier pressed before the overlay got the focus): redraw on every modifier event
-    if ( ( _translate && ( (args.keySymbol == kOfxKey_Control_L) || (args.keySymbol == kOfxKey_Control_R) ) ) ||
+    if ( ( !_centerMode && ( (args.keySymbol == kOfxKey_Control_L) || (args.keySymbol == kOfxKey_Control_R) ) ) ||
          (args.keySymbol == kOfxKey_Shift_L) || (args.keySymbol == kOfxKey_Shift_R) ) {
         mustRedraw = true;
     }
@@ -1809,8 +1813,8 @@ TransformInteractHelper::keyUp(const KeyArgs &args)
 void
 TransformInteractHelper::loseFocus(const FocusArgs & /*args*/)
 {
-    // reset the modifiers state
-    if (_translate) {
+    // reset the modifiers state (center mode keeps Control on)
+    if (!_centerMode) {
         _modifierStateCtrl = 0;
     }
     _modifierStateShift = 0;

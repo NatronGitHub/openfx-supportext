@@ -500,6 +500,68 @@ testTransformPressureOnlyOffGrid(OfxPluginEntryPoint* entry)
     }
 }
 
+// TransformInteract with the old param names and a rotated, scaled transform: with the center as
+// a pivot (Transform, DirBlur), a plain drag of the center point moves Translate, and a Control
+// drag moves Center and compensates Translate, so that the image stays in place; with a center
+// that is not a pivot (GodRays: the light), the overlay is in center mode, where Control changes
+// nothing: a plain or a Control drag moves Center only.
+void
+oldTransformParams(SxMock::Effect& e,
+                   bool interactive,
+                   double)
+{
+    e.addParam(kParamTransformTranslateOld, kOfxParamTypeDouble2D, V{0., 0.});
+    e.addParam(kParamTransformRotateOld, kOfxParamTypeDouble, V{30.});
+    e.addParam(kParamTransformScaleOld, kOfxParamTypeDouble2D, V{2., 2.});
+    e.addParam(kParamTransformScaleUniformOld, kOfxParamTypeBoolean, V{0.});
+    e.addParam(kParamTransformSkewXOld, kOfxParamTypeDouble, V{0.});
+    e.addParam(kParamTransformSkewYOld, kOfxParamTypeDouble, V{0.});
+    e.addParam(kParamTransformSkewOrderOld, kOfxParamTypeChoice, V{0.});
+    e.addParam(kParamTransformCenterOld, kOfxParamTypeDouble2D, V{100., 100.});
+    e.addParam(kParamTransformInteractiveOld, kOfxParamTypeBoolean, V{interactive ? 1. : 0.});
+    e.addParam(kParamTransformInteractOpen, kOfxParamTypeBoolean, V{1.});
+}
+
+void
+testTransformCenterNotPivot()
+{
+    for (int pivot = 0; pivot < 2; ++pivot) {
+        for (int ctrl = 0; ctrl < 2; ++ctrl) {
+            const std::string id = std::string("transform/center_") + (pivot ? "pivot" : "not_pivot") + (ctrl ? "/ctrl" : "");
+            OfxPluginEntryPoint* entry = pivot ? OFX::TransformOverlayDescriptorOldParamsV2().getMainEntry() :
+                                         OFX::TransformOverlayDescriptorOldParamsCenterNotPivotV2().getMainEntry();
+            Session t(id, entry, oldTransformParams, false, 0.);
+            if (ctrl) {
+                t.key(kOfxInteractActionKeyDown, kOfxKey_Control_L);
+            }
+            check(t.down(101., 100.) == kOfxStatOK, id, "the first penDown is on the center point (trapped)");
+            t.motion(111., 100.);
+            t.up(111., 100.);
+            if (ctrl) {
+                t.key(kOfxInteractActionKeyUp, kOfxKey_Control_L);
+            }
+            const double cx = t.value(kParamTransformCenterOld, 0), cy = t.value(kParamTransformCenterOld, 1);
+            const double tx = t.value(kParamTransformTranslateOld, 0), ty = t.value(kParamTransformTranslateOld, 1);
+            if (pivot && !ctrl) {
+                check(tx == 10. && ty == 0. && cx == 100. && cy == 100., id, "Translate moved by the pen, Center unchanged");
+            } else if (pivot) {
+                // the pen moves (10, 0) on the transformed image: Center moves by R (10, 0), with R the
+                // inverse of the rotate 30 (counterclockwise), scale 2 transform's linear part, so about
+                // (4.33, -2.5), rounded to pixels; Translate compensates the rounded move d exactly, so
+                // that the image stays in place: Translate = M d - d, M the linear part
+                const double c = std::cos(OFXS_PI / 6.), s = std::sin(OFXS_PI / 6.);
+                const double dx = cx - 100., dy = cy - 100.;
+                check(std::fabs(dx - 5. * c) < 0.75 && std::fabs(dy + 5. * s) < 0.75 &&
+                      std::fabs(tx - (2. * (c * dx - s * dy) - dx)) < 1e-9 &&
+                      std::fabs(ty - (2. * (s * dx + c * dy) - dy)) < 1e-9, id,
+                      "Center moved by R (10, 0), Translate compensates it: the image stays in place");
+            } else {
+                check(cx == 110. && cy == 100. && tx == 0. && ty == 0., id, "Center moved by the pen, Translate unchanged");
+            }
+        }
+    }
+}
+
 // TransformInteract with Interactive Update, when the host refuses a write during a translate
 // drag (#310): the refused motion leaves the params as they were, and the next motion moves them
 // by its own pen motion only, not by the refused one again.
@@ -789,6 +851,7 @@ main()
     testRotationBar( OFX::TransformOverlayDescriptor().getMainEntry() );
     testTransformPressureOnlyOffGrid( OFX::TransformOverlayDescriptor().getMainEntry() );
     testTransformRefusedWrite( OFX::TransformOverlayDescriptor().getMainEntry() );
+    testTransformCenterNotPivot();
     testTransformCircleDrag( OFX::TransformOverlayDescriptor().getMainEntry() );
     testTransformRotatedScaledSkewed( OFX::TransformOverlayDescriptor().getMainEntry() );
     testRampUnknownType( OFX::RampOverlayDescriptor().getMainEntry() );
