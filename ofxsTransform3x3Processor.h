@@ -134,11 +134,12 @@ public:
 
     // Downscale Filtering (default Supersampling): Exact prefilters every transform per pixel
     // (ofxsFilterInterpolate2DPrefilter), Feline with EWA by Feline (ofxsFilterInterpolate2DFeline); both in
-    // two passes for the separable transforms (renderPrefiltered)
+    // two passes for the separable transforms (renderPrefiltered). None interpolates one sample per pixel at
+    // every scale (ofxsFilterInterpolate2D), in two passes for the separable transforms (renderTwoPass).
     void setDownscale(FilterDownscaleEnum v)
     {
         _downscale = v;
-        _prefilter = (v != eFilterDownscaleSupersampling) && (v != eFilterDownscaleRows);
+        _prefilter = (v == eFilterDownscaleExact) || (v == eFilterDownscaleFeline);
     }
 
     void setValues(const OFX::Matrix3x3* invtransform, //!< non-generic - must be in PIXEL coords
@@ -189,6 +190,7 @@ struct Transform3x3Sampling
     bool feline = false; // with prefilter: Feline (ofxsFilterInterpolate2DFeline) instead
     OfxsFilterFelineGaussCache* felineCache = NULL; // Feline's Gaussian, kept by the caller (one per thread), or NULL
     bool rows = false; // along the rows of the output (ofxsFilterInterpolate2DRows) instead of all the above
+    bool none = false; // without prefilter: ofxsFilterInterpolate2D at every scale (None), instead of supersampling
 };
 
 // The interpolation of transform3x3InterpolateRow at the source position (fx, fy), with the derivatives J
@@ -203,6 +205,8 @@ transform3x3Interpolate(const Transform3x3Sampling& s,
     if (s.rows) {
         ofxsFilterInterpolate2DRows<PIX, nComponents, filter, clamp>(fx, fy, J[0], J[1], J[2], J[3], s.srcImg, s.blackOutside, pix);
     } else if constexpr (filter == eFilterImpulse) {
+        ofxsFilterInterpolate2D<PIX, nComponents, filter, clamp>(fx, fy, s.srcImg, s.blackOutside, pix);
+    } else if (s.none) {
         ofxsFilterInterpolate2D<PIX, nComponents, filter, clamp>(fx, fy, s.srcImg, s.blackOutside, pix);
     } else if (s.prefilter && s.feline) {
         ofxsFilterInterpolate2DFeline<PIX, nComponents, filter, clamp>(fx, fy, J[0], J[1], J[2], J[3], s.srcImg, s.blackOutside, pix, s.felineCache);
@@ -560,12 +564,12 @@ transform3x3TwoPassRowsOf()
 }
 
 // The render of window for an inverse transform H that is axis-aligned or swaps the axes
-// (ofxsFilterPrefilterIsSeparable) and that scales no pixel down, in two passes (#314): each output pixel is
-// ofxsFilterInterpolate2D at its source position, which interpolates the source rows along x, then the
-// results along y. Here fx depends on one output coordinate and fy on the other, so the interpolations along x
-// are shared: per source row, by the output rows that read it (axis-aligned), or per output row, by its
-// pixels (axes swapped). The same operations on the same values, so the same result bit for bit. One render
-// per depth and component count: the filter's steps (k) are called once per line.
+// (ofxsFilterPrefilterIsSeparable) and that scales no pixel down (or, with None, see renderTwoPass), in two
+// passes (#314): each output pixel is ofxsFilterInterpolate2D at its source position, which interpolates the
+// source rows along x, then the results along y. Here fx depends on one output coordinate and fy on the other,
+// so the interpolations along x are shared: per source row, by the output rows that read it (axis-aligned), or
+// per output row, by its pixels (axes swapped). The same operations on the same values, so the same result bit
+// for bit. One render per depth and component count: the filter's steps (k) are called once per line.
 template <class PIX, int nComponents>
 void
 transform3x3RenderTwoPass(const Transform3x3Sampling& s,
@@ -820,6 +824,7 @@ private:
         Transform3x3Sampling s{ _srcImg, _srcImg ? _srcImg->getBounds() : OfxRectI{0, 0, 0, 0}, _blackOutside, _prefilter, _clamp,
                                 _downscale == eFilterDownscaleFeline };
         s.rows = (_downscale == eFilterDownscaleRows);
+        s.none = (_downscale == eFilterDownscaleNone);
 
         return s;
     }
@@ -831,9 +836,12 @@ private:
     }
 
     // An axis-aligned or axis-swapping transform (ofxsFilterPrefilterIsSeparable) that scales no pixel down,
-    // with or without Prefilter Downscaling: every pixel is then ofxsFilterInterpolate2D, rendered in two
-    // passes (transform3x3RenderTwoPass, #314). The transforms that scale down are rendered by
-    // renderPrefiltered() (Prefilter Downscaling) or per pixel (supersampling). False if not rendered.
+    // with or without Prefilter Downscaling, or with None an axis-aligned one at any scale, or an axis-swapping
+    // one whose output rows are scaled by 1/T or more (T taps per axis): every pixel is then
+    // ofxsFilterInterpolate2D, rendered in two passes (transform3x3RenderTwoPass, #314). The transforms that
+    // scale down are otherwise rendered by renderPrefiltered() (Prefilter Downscaling) or per pixel
+    // (supersampling, and None with the axes swapped and the output rows scaled by less than 1/T). False if
+    // not rendered.
     bool renderTwoPass(const OfxRectI& procWindow)
     {
         if ( (_twoPassRows.taps == 0) || !_srcImg || !_srcImg->getPixelData() ||
@@ -855,9 +863,20 @@ private:
         // ofxsFilterInterpolate2DPrefilter() and ofxsFilterInterpolate2DSuper() for scaling down (keep in step)
         double fx, fy, J[4];
         ofxsFilterTransformPixel(H, procWindow.x1, procWindow.y1, OfxRectI{INT_MIN, INT_MIN, INT_MAX, INT_MAX}, false, &fx, &fy, J);
-        const bool down = _prefilter ?
+        // None is one sample per pixel at every scale: in two passes when axis-aligned, which read T source rows per
+        // output row (T taps). With the axes swapped, the second pass reads every source row of the window's
+        // columns: about d W rows per output row, for W the window's width and d = |Jx| the source pixels per
+        // output pixel along the output rows, against T^2 W taps per output row rendered per pixel. So two passes up
+        // to d = T, per pixel beyond it (the same bytes). T is a conservative bound: per pixel also computes the T^2
+        // weights at every pixel, so the sinc filters stay faster in two passes up to about d = 2T. Measured with
+        // Cubic (T = 2) and Lanczos6 (T = 6): at 1/2, Lanczos6 in two passes is 7x faster than per pixel; at 1/32,
+        // per pixel is 6x (Lanczos6) to 21x (Cubic) faster than two passes.
+        const bool none = (_downscale == eFilterDownscaleNone) &&
+                          ( ofxsFilterIsAxisAligned(H) ||
+                            ( J[0] * J[0] + J[2] * J[2] <= (double)_twoPassRows.taps * _twoPassRows.taps ) );
+        const bool down = !none && ( _prefilter ?
                           ( (ofxsFilterPrefilterWidth(J[0], J[1]) > 1.) || (ofxsFilterPrefilterWidth(J[2], J[3]) > 1.) ) :
-                          ( (J[0] * J[0] + J[2] * J[2] > 1.) || (J[1] * J[1] + J[3] * J[3] > 1.) );
+                          ( (J[0] * J[0] + J[2] * J[2] > 1.) || (J[1] * J[1] + J[3] * J[3] > 1.) ) );
         if (down) {
             return false;
         }

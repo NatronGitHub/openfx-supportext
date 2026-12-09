@@ -924,7 +924,7 @@ Transform3x3Plugin::getDownscale(double time,
         return eFilterDownscaleSupersampling;
     }
     const std::optional<FilterDownscaleEnum> downscale =
-        ofxsChoiceToEnum(_downscale->getValueAtTime(time), eFilterDownscaleRows);
+        ofxsChoiceToEnum(_downscale->getValueAtTime(time), eFilterDownscaleNone);
     // an unknown value (a corrupt project, a buggy host, an option of a later version): the render fails (#306),
     // and the RoI is Exact's, the documented default
     if (known) {
@@ -1122,8 +1122,9 @@ Transform3x3Plugin::getRegionsOfInterest(const RegionsOfInterestArguments &args,
 
     // prefilter: widen srcRoI by the widened kernel (see getPrefilterRoIExpansion)
     const FilterDownscaleEnum downscale = getDownscale(time);
-    // (Rows' Impulse too: it reads the nearest pixel on the row's line, up to half a source pixel from the sample's)
-    if ( (downscale != eFilterDownscaleSupersampling) && ( (ofxsFilterRadius(filter) > 0) || ( (downscale == eFilterDownscaleRows) && (filter == eFilterImpulse) ) ) ) {
+    // (Rows' Impulse too: it reads the nearest pixel on the row's line, up to half a source pixel from the sample's);
+    // Supersampling and None don't widen the kernel
+    if ( (downscale != eFilterDownscaleSupersampling) && (downscale != eFilterDownscaleNone) && ( (ofxsFilterRadius(filter) > 0) || ( (downscale == eFilterDownscaleRows) && (filter == eFilterImpulse) ) ) ) {
         // a host that can attach a transform to the source image (kFnOfxImageEffectCanTransform, Natron's
         // concatenation of the upstream transforms; not with a mask, see Transform3x3Describe)
 #ifdef OFX_EXTENSIONS_NUKE
