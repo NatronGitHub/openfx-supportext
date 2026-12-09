@@ -150,7 +150,8 @@ rampParams(SxMock::Effect& e,
 {
     e.addParam(kParamRampPoint0, kOfxParamTypeDouble2D, V{100. + dx, 100.});
     e.addParam(kParamRampPoint1, kOfxParamTypeDouble2D, V{300., 300.});
-    e.addParam(kParamRampType, kOfxParamTypeChoice, V{(double)OFX::eRampTypeLinear});
+    e.addParam(kParamRampType, kOfxParamTypeChoice, V{(double)OFX::eRampTypeLinear}).props.s[kOfxParamPropChoiceOption] =
+        { "Linear", "PLinear", "Ease-in", "Ease-out", "Smooth", "None" }; // as ofxsRampDescribeParams()
     e.addParam(kParamRampInteractive, kOfxParamTypeBoolean, V{interactive ? 1. : 0.});
     e.addParam(kParamRampInteractOpen, kOfxParamTypeBoolean, V{1.});
     e.addClip(kOfxImageEffectOutputClipName);
@@ -652,7 +653,6 @@ public:
         params.point1 = "p1";
         params.type = "ramp";
         params.typeNone = 0;
-        params.typeCount = 5;
         params.interactOpen = NULL;
         params.interactive = NULL;
 
@@ -682,7 +682,8 @@ ownParamsRampParams(SxMock::Effect& e,
 {
     e.addParam("p0", kOfxParamTypeDouble2D, V{100., 100.});
     e.addParam("p1", kOfxParamTypeDouble2D, V{300., 300.});
-    e.addParam("ramp", kOfxParamTypeChoice, V{(double)gOwnRampType});
+    e.addParam("ramp", kOfxParamTypeChoice, V{(double)gOwnRampType}).props.s[kOfxParamPropChoiceOption] =
+        { "None", "Linear", "Smooth", "Ease-in", "Ease-out" }; // None first, five options
     e.addClip(kOfxImageEffectOutputClipName);
 }
 

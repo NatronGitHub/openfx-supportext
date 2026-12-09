@@ -85,14 +85,14 @@ enum RampTypeEnum
 
 /// The params of a RampInteractHelper: a plug-in whose ramp params have other names, or another Type param (e.g.
 /// with None as its first option), gives its own (see RampInteractHelper's constructors). The defaults are the
-/// params of ofxsRampDescribeParams().
+/// params of ofxsRampDescribeParams(). The overlay reads the number of Type options from the param when it is created:
+/// a Type value outside them shows no overlay.
 struct RampInteractParams
 {
     const char* point0 = kParamRampPoint0;
     const char* point1 = kParamRampPoint1;
     const char* type = kParamRampType;
     int typeNone = eRampTypeNone; // the Type option without a ramp: no overlay
-    int typeCount = eRampTypeNone + 1; // the number of Type options: a value outside [0, typeCount) shows no overlay
     const char* interactOpen = kParamRampInteractOpen; // Show Interact, or NULL: the overlay is always shown
     const char* interactive = kParamRampInteractive; // Interactive Update, or NULL: the points are set during the drag
 };
@@ -111,7 +111,7 @@ class RampInteractHelper
     Double2DParam* _point1;
     ChoiceParam* _type;
     int _typeNone; // RampInteractParams::typeNone
-    int _typeCount; // RampInteractParams::typeCount
+    int _typeCount; // the number of Type options, read at construction
     BooleanParam* _interactOpen; // NULL: always shown
     BooleanParam* _interactive; // NULL: Interactive Update
     BooleanParam* _hiDPI;
@@ -161,7 +161,7 @@ public:
         , _point1(NULL)
         , _type(NULL)
         , _typeNone(params.typeNone)
-        , _typeCount(params.typeCount)
+        , _typeCount(0)
         , _interactOpen(NULL)
         , _interactive(NULL)
         , _hiDPI(NULL)
@@ -181,6 +181,7 @@ public:
         _point0 = effect->fetchDouble2DParam(params.point0);
         _point1 = effect->fetchDouble2DParam(params.point1);
         _type = effect->fetchChoiceParam(params.type);
+        _typeCount = _type->getNOptions();
         if (params.interactive) {
             _interactive = effect->fetchBooleanParam(params.interactive);
             assert(_interactive);
