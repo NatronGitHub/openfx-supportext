@@ -25,7 +25,6 @@
 #include "ofxsRamp.h"
 
 #include <cmath>
-#include "ofxsChoiceToEnum.h"
 #include "ofxsCoords.h" // Coords::fround
 
 #ifdef __APPLE__
@@ -47,14 +46,19 @@
 #endif
 
 namespace OFX {
-// The value of the Type param at time, or eRampTypeNone (no overlay: nothing is drawn or dragged) if it is not one
-// of its options (a corrupt project, a buggy host or a script): casting an int outside RampTypeEnum is undefined
-// (#327). The overlay doesn't render, so it doesn't fail on it (the plug-in's render should).
-static RampTypeEnum
-rampTypeOf(ChoiceParam* type,
-           double time)
+// Whether the overlay is shown at time: Show Interact (if the plug-in has it) is checked, and Type is a ramp: not its
+// None option, nor a value that is not one of its options (a corrupt project, a buggy host or a script; casting an int
+// outside RampTypeEnum would be undefined, #327). The overlay doesn't render, so it doesn't fail on such a value (the
+// plug-in's render should).
+bool
+RampInteractHelper::isShown(double time) const
 {
-    return ofxsChoiceToEnum(type->getValueAtTime(time), eRampTypeNone).value_or(eRampTypeNone);
+    if ( _interactOpen && !_interactOpen->getValueAtTime(time) ) {
+        return false;
+    }
+    const int type = _type->getValueAtTime(time);
+
+    return (type >= 0) && (type < _typeCount) && (type != _typeNone);
 }
 
 static inline
@@ -73,12 +77,7 @@ RampInteractHelper::draw(const DrawArgs &args)
 {
     const double time = args.time;
 
-    if ( !_interactOpen->getValueAtTime(time) ) {
-        return false;
-    }
-    RampTypeEnum type = rampTypeOf(_type, time);
-    bool noramp = (type == eRampTypeNone);
-    if (noramp) {
+    if ( !isShown(time) ) {
         return false;
     }
 
@@ -302,15 +301,8 @@ RampInteractHelper::penMotion(const PenArgs &args)
 {
     const double time = args.time;
 
-    if ( !_interactOpen->getValueAtTime(time) ) {
-        // the overlay is hidden: give the cursor back if we had set it
-        _cursor.release(_interact);
-
-        return false;
-    }
-    RampTypeEnum type = rampTypeOf(_type, time);
-    bool noramp = (type == eRampTypeNone);
-    if (noramp) {
+    if ( !isShown(time) ) {
+        // the overlay is hidden, or there is no ramp: give the cursor back if we had set it
         _cursor.release(_interact);
 
         return false;
@@ -371,12 +363,7 @@ RampInteractHelper::penDown(const PenArgs &args)
 {
     const double time = args.time;
 
-    if ( !_interactOpen->getValueAtTime(time) ) {
-        return false;
-    }
-    RampTypeEnum type = rampTypeOf(_type, time);
-    bool noramp = (type == eRampTypeNone);
-    if (noramp) {
+    if ( !isShown(time) ) {
         return false;
     }
 
@@ -388,7 +375,7 @@ RampInteractHelper::penDown(const PenArgs &args)
     } else {
         _point0->getValueAtTime(time, p0.x, p0.y);
         _point1->getValueAtTime(time, p1.x, p1.y);
-        _interactive->getValueAtTime(time, _interactiveDrag);
+        _interactiveDrag = _interactive ? _interactive->getValueAtTime(time) : true;
         _point0Written = p0;
         _point1Written = p1;
         _dragMoved = false; // a new drag (otherwise, this continues the drag of _point0DragPos, _point1DragPos)
@@ -422,8 +409,7 @@ RampInteractHelper::penUp(const PenArgs &args)
 {
     const double time = args.time;
 
-    if ( !_interactOpen->getValueAtTime(time) ||
-         ( rampTypeOf(_type, time) == eRampTypeNone ) ) {
+    if ( !isShown(time) ) {
         // the overlay was hidden, or the type set to None, during the drag (if any): abandon it,
         // so that the next hover does not drag a point
         abandonDrag();
