@@ -67,7 +67,7 @@ protected:
     MixClampEnum _mixClamp; // what a Mix outside [0, 1] does (ofxsMixClamped)
     OfxsProcessChannels _process; // the channels to transform; the others are the source's (masked plug-ins)
     FilterDownscaleEnum _downscale; // Downscale Filtering
-    bool _prefilter; // prefilter when scaling down, instead of supersampling (_downscale is not Off)
+    bool _prefilter; // prefilter when scaling down, instead of supersampling (_downscale is not Supersampling)
     const FilterEnum _filter; // the filter of the render
     const bool _clamp; // the plug-in's Clamp
 
@@ -91,7 +91,7 @@ public:
         , _maskClamp(MaskClampEnum::eMaskClampNone)
         , _mixClamp(MixClampEnum::eMixClamp)
         , _process{true, true, true, true}
-        , _downscale(eFilterDownscaleOff)
+        , _downscale(eFilterDownscaleSupersampling)
         , _prefilter(false)
         , _filter(filter)
         , _clamp(clamp)
@@ -132,13 +132,13 @@ public:
         _mixClamp = mixClamp;
     }
 
-    // Downscale Filtering (default Off: supersampling): Exact prefilters every transform per pixel
+    // Downscale Filtering (default Supersampling): Exact prefilters every transform per pixel
     // (ofxsFilterInterpolate2DPrefilter), Feline with EWA by Feline (ofxsFilterInterpolate2DFeline); both in
     // two passes for the separable transforms (renderPrefiltered)
     void setDownscale(FilterDownscaleEnum v)
     {
         _downscale = v;
-        _prefilter = (v != eFilterDownscaleOff) && (v != eFilterDownscaleRows);
+        _prefilter = (v != eFilterDownscaleSupersampling) && (v != eFilterDownscaleRows);
     }
 
     void setValues(const OFX::Matrix3x3* invtransform, //!< non-generic - must be in PIXEL coords

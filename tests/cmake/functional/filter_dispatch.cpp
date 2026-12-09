@@ -9,7 +9,7 @@
 // - nothing for a value outside FilterEnum, and the dispatch reports it (it returns false, true otherwise):
 //   the plug-in then fails the render (#306, functional_transform3x3_roi). ofxsFilterIsValid, which the
 //   plug-in checks before casting its Filter param's int to FilterEnum, holds for Impulse to Sinc4 only, and
-//   ofxsFilterDownscaleIsValid (#312), for its Downscale Filtering param, for Off to Feline only.
+//   ofxsFilterDownscaleIsValid (#312), for its Downscale Filtering param, for Supersampling to Feline only.
 // Why: the renders that the dispatch selects are bit for bit those of the switches only if it selects the
 // same (filter, Clamp) for every value; a mismatch renders another filter, or with Clamp where the
 // released plug-ins render without it. ofxsFilter.h is header-only: no component, only the Support library.

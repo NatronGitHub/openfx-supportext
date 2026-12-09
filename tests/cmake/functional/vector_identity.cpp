@@ -7,7 +7,7 @@
 // Transform3x3Processor's per-pixel rows, for one case:
 // - every filter (Impulse to Sinc4), with and without Clamp and Black Outside;
 // - a rotation, a perspective, an upscale, a rotation scaled down by 2.5 and one scaled down by 24, rendered with
-//   Downscale Filtering Off (supersampling), Exact (the prefilter, and the plain interpolation where it doesn't scale
+//   Downscale Filtering Supersampling, Exact (the prefilter, and the plain interpolation where it doesn't scale
 //   down), Feline and Rows;
 // - a random source, and one with -0, NaN and +-inf samples.
 // The motion blur and the masked renders call the same kernel. The first line says whether the vector type is
@@ -132,7 +132,7 @@ main()
                 }
                 for (int k = 0; k < 16; ++k) {
                     const bool clamp = k & 1, blackOutside = k & 2;
-                    const int downscale = k / 4; // Off (supersampling), Exact, Feline, Rows
+                    const int downscale = k / 4; // Supersampling, Exact, Feline, Rows
                     OFX::Transform3x3Sampling smp = { src.image.get(), srcB, blackOutside, downscale != 0,
                                                       clamp && OFX::ofxsFilterUsesClamp( static_cast<OFX::FilterEnum>(filter) ), downscale == 2 };
                     smp.rows = (downscale == 3);

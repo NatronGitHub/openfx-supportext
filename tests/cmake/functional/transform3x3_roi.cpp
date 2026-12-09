@@ -243,7 +243,7 @@ actionRoI(Instance& in,
     in.mock.clips[kOfxImageEffectSimpleSourceClipName]->d[kOfxImagePropPixelAspectRatio] = { c.srcPar };
     in.mock.clips[kOfxImageEffectOutputClipName]->d[kOfxImagePropPixelAspectRatio] = { c.dstPar };
     in.mock.params.params[kParamFilterType]->value[0] = (double)c.filter;
-    in.setDownscale(!prefilter ? OFX::eFilterDownscaleOff : c.rows ? OFX::eFilterDownscaleRows : c.fast ? OFX::eFilterDownscaleFeline
+    in.setDownscale(!prefilter ? OFX::eFilterDownscaleSupersampling : c.rows ? OFX::eFilterDownscaleRows : c.fast ? OFX::eFilterDownscaleFeline
                     : OFX::eFilterDownscaleExact);
     in.plugin->inverse = c.H;
     OFX::RegionsOfInterestArguments args;
@@ -372,7 +372,7 @@ isNear(double a,
 }
 
 // run the case: the margin of Prefilter Downscaling on each side, against expected (if given, else
-// expectedMargin); the RoI with Downscale Filtering off doesn't depend on canTransform or Feline
+// expectedMargin); the RoI with Downscale Filtering Supersampling doesn't depend on canTransform or Feline
 void
 runCase(Instance& in,
         const Case& c,
@@ -388,7 +388,7 @@ runCase(Instance& in,
     ++gChecks;
     if ( (off.x1 != offPlain.x1) || (off.y1 != offPlain.y1) || (off.x2 != offPlain.x2) || (off.y2 != offPlain.y2) ) {
         ++gFailures;
-        std::printf("FAIL %s: with Downscale Filtering off, the RoI depends on canTransform or Feline\n", c.id.c_str());
+        std::printf("FAIL %s: with Downscale Filtering Supersampling, the RoI depends on canTransform or Feline\n", c.id.c_str());
     }
     const OfxPointD e = expected ? *expected : expectedMargin(c);
     const double got[4] = { off.x1 - on.x1, off.y1 - on.y1, on.x2 - off.x2, on.y2 - off.y2 };
@@ -753,7 +753,7 @@ testRenderUnknownFilter()
     };
     const Fallback fallbacks[] = {
         { kParamFilterType, (int)OFX::eFilterCubic, (int)OFX::eFilterImpulse, rotation(0.25, 0.) },
-        { kParamFilterDownscale, (int)OFX::eFilterDownscaleExact, (int)OFX::eFilterDownscaleOff, rotation(4., 0.) },
+        { kParamFilterDownscale, (int)OFX::eFilterDownscaleExact, (int)OFX::eFilterDownscaleSupersampling, rotation(4., 0.) },
         { kParamShutterOffset, (int)eShutterOffsetStart, (int)eShutterOffsetCentered, rotation(1., 0.) },
     };
     const auto regionsWith = [](const Fallback& f,
@@ -988,7 +988,7 @@ struct RowsCfg
     OfxPointD rs = { 1., 1. };
     double par = 1.;
     bool fielded = false;
-    OFX::FilterDownscaleEnum down = OFX::eFilterDownscaleOff;
+    OFX::FilterDownscaleEnum down = OFX::eFilterDownscaleSupersampling;
     bool masked = false;
     double mix = 1.;
     bool hasSrcMatrix = false; // a transform attached to the source image by the host (kFnOfxPropMatrix2D)
@@ -1273,19 +1273,19 @@ extendWindow(const RowsCfg& c,
 // The render of Extend Edges (openfx-misc#534), with Black Outside off, over its whole RoD (extendWindow), on the 8 x 6
 // ramp (rowsRamp). Outside the transformed image, the filters clamp their taps to the source's edge, as everywhere with
 // Black Outside off:
-// - along the axes, with Downscale Filtering Off, Exact and Rows, where the output pixels' centres map to source pixels'
-//   centres (an integer translation, at every filter that copies pixels; a scale down by 3, with Impulse), or with
-//   Impulse a magnification by 2: every pixel is the source pixel under its centre's source point, clamped to the
-//   source, bit for bit; outside the source, the edge pixels;
-// - rotated by 30 degrees, with Impulse and Bilinear (Off and Exact, which nothing scales down): every pixel is the
-//   filter at its source point clamped to the source's pixel centres, computed here (Impulse bit for bit, Bilinear
-//   within 1e-6);
-// - rotated, with Bilinear, Cubic, Keys with Clamp, Lanczos4 and Lanczos6, with Off, Exact, Feline and Rows (Rows' own
-//   filter), at render scale 1 and 0.5, in float and in bytes, and with motion blur over a moving transform (each
-//   sample clamps): every pixel is bit for bit the render of the source padded by edge replication (8 pixels on each
-//   side, beyond every filter's reach), which reads the same values without clamping. Box's area overlap at the edge
-//   differs from it by less than 0.005. Where the transform scales down, a pixel outside the source drops the downscale
-//   widening across the edge, so the padded source differs there: not checked;
+// - along the axes, with Downscale Filtering Supersampling, Exact and Rows, where the output pixels' centres map to
+//   source pixels' centres (an integer translation, at every filter that copies pixels; a scale down by 3, with
+//   Impulse), or with Impulse a magnification by 2: every pixel is the source pixel under its centre's source point,
+//   clamped to the source, bit for bit; outside the source, the edge pixels;
+// - rotated by 30 degrees, with Impulse and Bilinear (Supersampling and Exact, which nothing scales down): every pixel
+//   is the filter at its source point clamped to the source's pixel centres, computed here (Impulse bit for bit,
+//   Bilinear within 1e-6);
+// - rotated, with Bilinear, Cubic, Keys with Clamp, Lanczos4 and Lanczos6, with Supersampling, Exact, Feline and Rows
+//   (Rows' own filter), at render scale 1 and 0.5, in float and in bytes, and with motion blur over a moving transform
+//   (each sample clamps): every pixel is bit for bit the render of the source padded by edge replication (8 pixels on
+//   each side, beyond every filter's reach), which reads the same values without clamping. Box's area overlap at the
+//   edge differs from it by less than 0.005. Where the transform scales down, a pixel outside the source drops the
+//   downscale widening across the edge, so the padded source differs there: not checked;
 // - tiles rendered from the source image of the RoI action's source RoI equal those rendered from the whole source, and
 //   tiles rendered separately equal the whole render.
 // Each case has pixels outside the source (the checks bite). Returns their number.
@@ -1622,7 +1622,8 @@ testExtendEdgesRender()
     OFX::Private::gEffectSuite = &es;
     const OfxRectD savedSrcRoD = gSrcRoD;
     gSrcRoD = { 0., 0., 8., 6. };
-    const OFX::FilterDownscaleEnum downs[] = { OFX::eFilterDownscaleOff, OFX::eFilterDownscaleExact, OFX::eFilterDownscaleRows };
+    const OFX::FilterDownscaleEnum downs[] = { OFX::eFilterDownscaleSupersampling, OFX::eFilterDownscaleExact,
+                                               OFX::eFilterDownscaleRows };
     const OFX::Matrix3x3 rot = rowsRotation(30., 1., 3.3, 2.6);
     int cases = 0, outside = 0;
     char id[128];
@@ -1657,7 +1658,7 @@ testExtendEdgesRender()
         }
     }
     // rotated: the filter at the clamped point
-    for (OFX::FilterDownscaleEnum d : { OFX::eFilterDownscaleOff, OFX::eFilterDownscaleExact }) {
+    for (OFX::FilterDownscaleEnum d : { OFX::eFilterDownscaleSupersampling, OFX::eFilterDownscaleExact }) {
         for (OFX::FilterEnum f : { OFX::eFilterImpulse, OFX::eFilterBilinear }) {
             std::snprintf(id, sizeof(id), "rotated, clamped point, downscale %d, filter %d", (int)d, (int)f);
             RowsCfg c;
@@ -1670,8 +1671,8 @@ testExtendEdgesRender()
         }
     }
     // rotated: the padded source, at render scale 1 and 0.5, also in bytes and with motion blur over a moving transform
-    for (OFX::FilterDownscaleEnum d : { OFX::eFilterDownscaleOff, OFX::eFilterDownscaleExact, OFX::eFilterDownscaleFeline,
-                                        OFX::eFilterDownscaleRows }) {
+    for (OFX::FilterDownscaleEnum d : { OFX::eFilterDownscaleSupersampling, OFX::eFilterDownscaleExact,
+                                        OFX::eFilterDownscaleFeline, OFX::eFilterDownscaleRows }) {
         for (const auto& f : { std::make_pair(OFX::eFilterBilinear, false), std::make_pair(OFX::eFilterCubic, false),
                                std::make_pair(OFX::eFilterKeys, true), std::make_pair(OFX::eFilterLanczos4, false),
                                std::make_pair(OFX::eFilterLanczos6, false), std::make_pair(OFX::eFilterBox, false) }) {
@@ -2508,7 +2509,7 @@ renderDirBlur(double amount,
     setDirBlur(in, kDirBlurH, amount, centered, 0.);
     in.mock.params.params[kParamFilterType]->value[0] = (double)OFX::eFilterImpulse;
     in.setBool(kParamFilterBlackOutside, false);
-    in.setDownscale(OFX::eFilterDownscaleOff);
+    in.setDownscale(OFX::eFilterDownscaleSupersampling);
     const OfxRectI srcB = { 0, 0, 100, 100 };
     RenderImageOf<float> src( srcB, [](int, int) { return 0; } );
     for (int y = srcB.y1; y < srcB.y2; ++y) {
@@ -2935,10 +2936,10 @@ paramDefine(OfxParamSetHandle paramSet,
     return kOfxStatOK;
 }
 
-// The Downscale Filtering choice (#292, #312): ofxsFilterDescribeParamDownscale describes Off, Exact, Feline
-// and Rows, or Off and Exact with eFilterDownscaleSetOffExact (Reformat), in the order of FilterDownscaleEnum
-// (their indices are what projects store), with the default given, Off without one. With Off and Exact, a
-// Feline or Rows default is Exact.
+// The Downscale Filtering choice (#292, #312): ofxsFilterDescribeParamDownscale describes Supersampling, Exact,
+// Feline and Rows, or Supersampling and Exact with eFilterDownscaleSetSupersamplingExact (Reformat), in the order
+// of FilterDownscaleEnum (their indices are what projects store), with the default given, Supersampling without
+// one. With Supersampling and Exact, a Feline or Rows default is Exact.
 void
 testDescribe()
 {
@@ -2955,15 +2956,15 @@ testDescribe()
         const char* lastEnum;
         int expectedDefault;
     } const cases[] = {
-        { "describe/no default", 0, OFX::eFilterDownscaleOff, OFX::eFilterDownscaleSetAll, "Feline", "feline", OFX::eFilterDownscaleOff },
+        { "describe/no default", 0, OFX::eFilterDownscaleSupersampling, OFX::eFilterDownscaleSetAll, "Feline", "feline", OFX::eFilterDownscaleSupersampling },
         { "describe/Feline", 1, OFX::eFilterDownscaleFeline, OFX::eFilterDownscaleSetAll, "Feline", "feline", OFX::eFilterDownscaleFeline },
-        { "describe/Off", 1, OFX::eFilterDownscaleOff, OFX::eFilterDownscaleSetAll, "Feline", "feline", OFX::eFilterDownscaleOff },
+        { "describe/Supersampling", 1, OFX::eFilterDownscaleSupersampling, OFX::eFilterDownscaleSetAll, "Feline", "feline", OFX::eFilterDownscaleSupersampling },
         { "describe/Exact", 1, OFX::eFilterDownscaleExact, OFX::eFilterDownscaleSetAll, "Feline", "feline", OFX::eFilterDownscaleExact },
         { "describe/Rows", 1, OFX::eFilterDownscaleRows, OFX::eFilterDownscaleSetAll, "Feline", "feline", OFX::eFilterDownscaleRows },
-        { "describe/Off-Exact Exact", 2, OFX::eFilterDownscaleExact, OFX::eFilterDownscaleSetOffExact, NULL, NULL, OFX::eFilterDownscaleExact },
-        { "describe/Off-Exact Off", 2, OFX::eFilterDownscaleOff, OFX::eFilterDownscaleSetOffExact, NULL, NULL, OFX::eFilterDownscaleOff },
-        { "describe/Off-Exact Feline", 2, OFX::eFilterDownscaleFeline, OFX::eFilterDownscaleSetOffExact, NULL, NULL, OFX::eFilterDownscaleExact },
-        { "describe/Off-Exact Rows", 2, OFX::eFilterDownscaleRows, OFX::eFilterDownscaleSetOffExact, NULL, NULL, OFX::eFilterDownscaleExact },
+        { "describe/Supersampling-Exact Exact", 2, OFX::eFilterDownscaleExact, OFX::eFilterDownscaleSetSupersamplingExact, NULL, NULL, OFX::eFilterDownscaleExact },
+        { "describe/Supersampling-Exact Supersampling", 2, OFX::eFilterDownscaleSupersampling, OFX::eFilterDownscaleSetSupersamplingExact, NULL, NULL, OFX::eFilterDownscaleSupersampling },
+        { "describe/Supersampling-Exact Feline", 2, OFX::eFilterDownscaleFeline, OFX::eFilterDownscaleSetSupersamplingExact, NULL, NULL, OFX::eFilterDownscaleExact },
+        { "describe/Supersampling-Exact Rows", 2, OFX::eFilterDownscaleRows, OFX::eFilterDownscaleSetSupersamplingExact, NULL, NULL, OFX::eFilterDownscaleExact },
     };
     for (const auto& c : cases) {
         SxMock::Effect mock(NULL);
@@ -2984,8 +2985,8 @@ testDescribe()
         }
         SxMock::Props& props = it->second->props;
         const std::vector<std::string>& options = props.s[kOfxParamPropChoiceOption];
-        const char* const labels[] = { "Off", "Exact", c.last, "Rows" };
-        const char* const enums[] = { "off", "exact", c.lastEnum, "rows" };
+        const char* const labels[] = { "Supersampling", "Exact", c.last, "Rows" };
+        const char* const enums[] = { "supersampling", "exact", c.lastEnum, "rows" };
         const size_t n = c.last ? 4 : 2;
         bool ok = (options.size() == n);
         for (size_t k = 0; ok && k < n; ++k) {
@@ -3006,7 +3007,7 @@ testDescribe()
         }
     }
     // Transform3x3DescribeInContextEnd, with the sinc filters: its default reaches the choice (Feline), and without
-    // one the choice defaults to Off
+    // one the choice defaults to Supersampling
     struct
     {
         const char* id;
@@ -3014,7 +3015,7 @@ testDescribe()
         int expectedDefault;
     } const ends[] = {
         { "describe/Transform3x3 sinc Feline", true, OFX::eFilterDownscaleFeline },
-        { "describe/Transform3x3 no default", false, OFX::eFilterDownscaleOff },
+        { "describe/Transform3x3 no default", false, OFX::eFilterDownscaleSupersampling },
     };
     for (const auto& e : ends) {
         SxMock::Effect mock(NULL);
@@ -3035,7 +3036,8 @@ testDescribe()
             std::printf("FAIL %s: Downscale Filtering's default is not %d\n", e.id, e.expectedDefault);
         }
     }
-    std::printf("describe: Downscale Filtering with Off, Exact, Feline and Rows, and with Off and Exact; Transform3x3 with the "
+    std::printf("describe: Downscale Filtering with Supersampling, Exact, Feline and Rows, and with Supersampling and Exact; "
+                "Transform3x3 with the "
                 "sinc filters, with Feline and without a default\n");
 }
 

@@ -495,8 +495,8 @@ Transform3x3Plugin::setupAndProcess(Transform3x3ProcessorBase &processor,
                         motionblur,
                         mix);
     processor.setMixClamp(_mixClamp);
-    // Off in draft renders
-    processor.setDownscale(args.renderQualityDraft ? eFilterDownscaleOff : getDownscale(time));
+    // Supersampling in draft renders
+    processor.setDownscale(args.renderQualityDraft ? eFilterDownscaleSupersampling : getDownscale(time));
 
     // Call the base class process member, this will call the derived templated process code
     processor.process();
@@ -921,7 +921,7 @@ Transform3x3Plugin::getDownscale(double time,
         *known = true;
     }
     if (!_downscale) {
-        return eFilterDownscaleOff;
+        return eFilterDownscaleSupersampling;
     }
     const std::optional<FilterDownscaleEnum> downscale =
         ofxsChoiceToEnum(_downscale->getValueAtTime(time), eFilterDownscaleRows);
@@ -1123,7 +1123,7 @@ Transform3x3Plugin::getRegionsOfInterest(const RegionsOfInterestArguments &args,
     // prefilter: widen srcRoI by the widened kernel (see getPrefilterRoIExpansion)
     const FilterDownscaleEnum downscale = getDownscale(time);
     // (Rows' Impulse too: it reads the nearest pixel on the row's line, up to half a source pixel from the sample's)
-    if ( (downscale != eFilterDownscaleOff) && ( (ofxsFilterRadius(filter) > 0) || ( (downscale == eFilterDownscaleRows) && (filter == eFilterImpulse) ) ) ) {
+    if ( (downscale != eFilterDownscaleSupersampling) && ( (ofxsFilterRadius(filter) > 0) || ( (downscale == eFilterDownscaleRows) && (filter == eFilterImpulse) ) ) ) {
         // a host that can attach a transform to the source image (kFnOfxImageEffectCanTransform, Natron's
         // concatenation of the upstream transforms; not with a mask, see Transform3x3Describe)
 #ifdef OFX_EXTENSIONS_NUKE
@@ -1253,7 +1253,7 @@ Transform3x3Plugin::renderInternalForBitDepth(const RenderArguments &args)
     if (!args.renderQualityDraft) {
         getDownscale(time, &knownDownscale);
     }
-    // the same for a Downscale Filtering value outside FilterDownscaleEnum (draft renders are Off)
+    // the same for a Downscale Filtering value outside FilterDownscaleEnum (draft renders are Supersampling)
     ofxsRenderFailsUnless(*this, knownDownscale, "Unknown downscale filtering");
     // the Shutter Offset is read only with a shutter and motion blur, without directional blur (the condition of
     // getRenderInverseTransforms()): an unknown value fails the render only then, so that a value that isn't

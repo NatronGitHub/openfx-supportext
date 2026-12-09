@@ -6,7 +6,7 @@
 // and outside it. The reference interpolates each output pixel with the kernel, then mixes and masks it with
 // ofxsMaskMix, pixel by pixel, without the render's rows. The renders vary:
 // - the row driver (#303): rotations, an upscale and a perspective, with every filter, Clamp, Black Outside and
-//   Downscale Filtering (Off, Exact, Feline, Rows), on float RGBA (also with -0, NaN and +-inf samples); and, on
+//   Downscale Filtering (Supersampling, Exact, Feline, Rows), on float RGBA (also with -0, NaN and +-inf samples); and, on
 //   fewer cases, byte and short sources, a masked plug-in with a mask and Mix 0.6, and motion blur (a shutter
 //   over a transform that doesn't move: every sample is the pixel of the transform, so the mean is too);
 // - the pixel copy (#313): integer translations, quarter turns and flips at scale 1, where the interpolating
@@ -158,7 +158,7 @@ struct Instance
                 }
             }
         }
-        mock.addParam(kParamFilterDownscale, kOfxParamTypeChoice, V{(double)OFX::eFilterDownscaleOff});
+        mock.addParam(kParamFilterDownscale, kOfxParamTypeChoice, V{(double)OFX::eFilterDownscaleSupersampling});
         mock.addParam(kParamTransform3x3Invert, kOfxParamTypeBoolean, V{0.});
         mock.addParam(kParamTransform3x3MotionBlur, kOfxParamTypeDouble, V{0.});
         mock.addParam(kParamTransform3x3DirectionalBlur, kOfxParamTypeBoolean, V{0.});
@@ -290,7 +290,7 @@ struct Render
     OFX::FilterEnum filter;
     bool clamp;
     bool blackOutside;
-    bool prefilter; // Downscale Filtering: Exact, or Feline with feline (else Off)
+    bool prefilter; // Downscale Filtering: Exact, or Feline with feline (else Supersampling)
     bool feline;
     bool masked; // the masked plug-in, with a mask and Mix 0.6 (false on a masked instance: Mix 1, no mask)
     bool blur; // motion blur, over a transform that doesn't move
@@ -385,7 +385,7 @@ check(Instance& in,
     in.set(kParamFilterType, r.filter);
     in.set(kParamFilterClamp, r.clamp);
     in.set(kParamFilterBlackOutside, r.blackOutside);
-    in.set(kParamFilterDownscale, r.rows ? OFX::eFilterDownscaleRows : !r.prefilter ? OFX::eFilterDownscaleOff : r.feline ? OFX::eFilterDownscaleFeline
+    in.set(kParamFilterDownscale, r.rows ? OFX::eFilterDownscaleRows : !r.prefilter ? OFX::eFilterDownscaleSupersampling : r.feline ? OFX::eFilterDownscaleFeline
            : OFX::eFilterDownscaleExact);
     in.set(kParamTransform3x3MotionBlur, r.blur ? 1. : 0.);
     in.set(kParamShutter, r.blur ? 1. : 0.);
@@ -492,7 +492,7 @@ testDepth(Instance* inst[2],
                     Render r;
                     r.filter = (OFX::FilterEnum)filter;
                     if (all) {
-                        // every Clamp, Black Outside and Downscale Filtering (Off, Exact, Feline, Rows), unmasked, no blur
+                        // every Clamp, Black Outside and Downscale Filtering (Supersampling, Exact, Feline, Rows), unmasked, no blur
                         r.clamp = k & 1; r.blackOutside = k & 2; r.prefilter = (k >= 4) && (k < 12); r.feline = (k >= 8) && (k < 12);
                         r.rows = k >= 12; r.masked = false; r.blur = false;
                     } else if (k < 4) {
@@ -681,12 +681,12 @@ testThreadsOf(Instance& in)
     perspective(2,0) = 0.002;
     perspective(2,1) = 0.001;
     const Case cases[] = {
-        { "per pixel, rotation", affine(c, -s, 40., s, c, -30.), OFX::eFilterCubic, false, true, OFX::eFilterDownscaleOff, 0. },
+        { "per pixel, rotation", affine(c, -s, 40., s, c, -30.), OFX::eFilterCubic, false, true, OFX::eFilterDownscaleSupersampling, 0. },
         { "per pixel, rotation, Keys, Clamp, edges", affine(1.1 * c, -1.1 * s, 60., 1.1 * s, 1.1 * c, -40.), OFX::eFilterKeys, true, false,
-          OFX::eFilterDownscaleOff, 0. },
-        { "per pixel, perspective, Lanczos4", perspective, OFX::eFilterLanczos4, false, true, OFX::eFilterDownscaleOff, 0. },
-        { "motion blur, moving rotation", affine(c, -s, 40., s, c, -30.), OFX::eFilterCubic, false, true, OFX::eFilterDownscaleOff, 1. },
-        { "two passes, fractional translation", affine(1., 0., 3.25, 0., 1., -2.5), OFX::eFilterKeys, false, true, OFX::eFilterDownscaleOff, 0. },
+          OFX::eFilterDownscaleSupersampling, 0. },
+        { "per pixel, perspective, Lanczos4", perspective, OFX::eFilterLanczos4, false, true, OFX::eFilterDownscaleSupersampling, 0. },
+        { "motion blur, moving rotation", affine(c, -s, 40., s, c, -30.), OFX::eFilterCubic, false, true, OFX::eFilterDownscaleSupersampling, 1. },
+        { "two passes, fractional translation", affine(1., 0., 3.25, 0., 1., -2.5), OFX::eFilterKeys, false, true, OFX::eFilterDownscaleSupersampling, 0. },
         { "separable prefilter, scale 1/2", affine(2., 0., 1.5, 0., 2., -3.), OFX::eFilterCubic, false, true, OFX::eFilterDownscaleExact, 0. },
         { "Exact, rotation scaled down", affine(1.8 * c, -1.8 * s, 50., 1.8 * s, 1.8 * c, -20.), OFX::eFilterCubic, true, true,
           OFX::eFilterDownscaleExact, 0. },
@@ -1361,7 +1361,7 @@ testRowsTiles(Instance& in)
     }
     in.set(kParamFilterType, OFX::eFilterCubic);
     in.set(kParamFilterBlackOutside, 1.);
-    in.set(kParamFilterDownscale, OFX::eFilterDownscaleOff);
+    in.set(kParamFilterDownscale, OFX::eFilterDownscaleSupersampling);
     std::printf("Rows tiles: %d tiles from their source RoI\n", tiles);
 }
 
@@ -1447,7 +1447,7 @@ testDescribeOptIn()
             OFX::ofxsMaskDescribeParams(desc, NULL);
         } else {
             OFX::Transform3x3DescribeInContextEnd(desc, OFX::eContextFilter, NULL, true, params, OFX::eTransform3x3FilteringCubic,
-                                                  OFX::eFilterDownscaleOff, /*maskFringe=*/ true);
+                                                  OFX::eFilterDownscaleSupersampling, /*maskFringe=*/ true);
         }
         ++gChecks;
         if ( (mock.params.params.count(kParamMaskFringe) != 0) != (k == 2) ) {

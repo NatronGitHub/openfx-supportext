@@ -182,7 +182,7 @@ protected:
     RenderInverseTransforms getRenderInverseTransforms(double time, int view, const OfxPointD& renderScale, bool fielded,
                                                        double srcpixelAspectRatio, double dstpixelAspectRatio) const;
 
-    // Downscale Filtering at time (kParamFilterDownscale; Off without the param). A value outside
+    // Downscale Filtering at time (kParamFilterDownscale; Supersampling without the param). A value outside
     // FilterDownscaleEnum gives Exact, and *known false if known is given: the render then fails (#306).
     FilterDownscaleEnum getDownscale(double time, bool* known = NULL) const;
 
@@ -300,7 +300,7 @@ protected:
     OFX::BooleanParam* _clamp;
     OFX::BooleanParam* _blackOutside;
     OFX::BooleanParam* _extendEdges; // NULL if the plug-in has no Extend Edges param (Transform3x3DescribeInContextEnd)
-    OFX::ChoiceParam* _downscale; // may be NULL (kParamFilterDownscale, optional: Off)
+    OFX::ChoiceParam* _downscale; // may be NULL (kParamFilterDownscale, optional: Supersampling)
     OFX::DoubleParam* _motionblur;
     OFX::DoubleParam* _dirBlurAmount; // DirBlur only
     OFX::BooleanParam* _dirBlurCentered; // DirBlur only
@@ -335,9 +335,9 @@ OFX::PageParamDescriptor * Transform3x3DescribeInContextBegin(OFX::ImageEffectDe
 // appended to Filter) and the Downscale Filtering choice (all its options), right after Black Outside, so
 // that the parameters that Nuke also has keep its order. OFX hosts identify parameters by name, so a
 // parameter added in the middle doesn't affect saved projects. downscaleDefault is the choice's default
-// (with eTransform3x3FilteringSincPrefilter only), Off unless given, so that a plug-in that passes nothing
+// (with eTransform3x3FilteringSincPrefilter only), Supersampling unless given, so that a plug-in that passes nothing
 // renders its projects as before: the new versions of a plug-in pass their default (Exact), the released
-// ones Off. maskFringe (masked only) opts in to the Fringe checkbox of the mask (ofxsMaskDescribeParams), which
+// ones Supersampling. maskFringe (masked only) opts in to the Fringe checkbox of the mask (ofxsMaskDescribeParams), which
 // Transform3x3Plugin then applies. extendEdges opts in to the Extend Edges checkbox (kParamTransform3x3ExtendEdges, off
 // by default): when it is checked, Black Outside is off and the transform is not the identity, the RoD is the union of
 // the transformed source RoD and the source RoD, and getTransform gives the transform and reports Extend Edges
@@ -354,7 +354,7 @@ enum Transform3x3FilteringEnum
 
 void Transform3x3DescribeInContextEnd(OFX::ImageEffectDescriptor &desc, OFX::ContextEnum context, OFX::PageParamDescriptor* page, bool masked, OFX::Transform3x3Plugin::Transform3x3ParamsTypeEnum paramsType,
                                       Transform3x3FilteringEnum filtering = eTransform3x3FilteringCubic,
-                                      FilterDownscaleEnum downscaleDefault = eFilterDownscaleOff,
+                                      FilterDownscaleEnum downscaleDefault = eFilterDownscaleSupersampling,
                                       bool maskFringe = false,
                                       bool extendEdges = false);
 } // namespace OFX

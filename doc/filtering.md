@@ -81,15 +81,15 @@ Downscale Filtering
 -------------------
 
 The choice `kParamFilterDownscale` (`ofxsFilterDescribeParamDownscale`). The
-indices are `FilterDownscaleEnum`. The C++ default argument is Off, so that a
+indices are `FilterDownscaleEnum`. The C++ default argument is Supersampling, so that a
 plug-in that passes nothing renders its projects as before; the plug-ins of
 openfx-misc pass Exact in their new versions (Transform, TransformMasked,
-Card3D, and CornerPin, CornerPinMasked and Reformat from version 2) and Off in
-their released ones; DirBlur passes nothing (Off). A value outside the options
+Card3D, and CornerPin, CornerPinMasked and Reformat from version 2) and
+Supersampling in their released ones; DirBlur passes nothing (Supersampling). A value outside the options
 fails the render
 with "Unknown downscale filtering", as an unknown Filter does.
 
-- **Off**: the image is supersampled with the bilinear filter where it is
+- **Supersampling**: the image is supersampled with the bilinear filter where it is
   scaled down. This is the filtering of the versions before this parameter,
   and the default that released plug-in versions pass.
 - **Exact**: the chosen filter's kernel is widened by the norm of each row of J
@@ -113,18 +113,19 @@ with "Unknown downscale filtering", as an unknown Filter does.
 
 A plug-in whose transform is only a scale, a translation, flips and a
 quarter turn (Reformat), where
-Exact is exact, offers Off and Exact only (`eFilterDownscaleSetOffExact`).
+Exact is exact, offers Supersampling and Exact only
+(`eFilterDownscaleSetSupersamplingExact`).
 
-Draft renders use Off.
+Draft renders use Supersampling.
 
 **In a plug-in.** Describe the choice with
 `ofxsFilterDescribeParamDownscale(desc, page, default, set)`, or through
 `Transform3x3DescribeInContextEnd(…, eTransform3x3FilteringSincPrefilter, default)`,
-with Off as the default of the released versions. A plug-in that renders by
+with Supersampling as the default of the released versions. A plug-in that renders by
 itself calls `ofxsFilterInterpolate2DPrefilter` (Exact),
 `ofxsFilterInterpolate2DFeline` (Feline, with one `OfxsFilterFelineGaussCache`
-per thread) with the derivatives J at each pixel, renders Off in draft
-renders, and widens its source RoI as in "The RoI rules" below. Rows is only
+per thread) with the derivatives J at each pixel, renders Supersampling in
+draft renders, and widens its source RoI as in "The RoI rules" below. Rows is only
 supported through `Transform3x3Plugin`: besides `ofxsFilterInterpolate2DRows`,
 its render keeps the derivatives outside the source and applies the black
 edge below, and its RoD and RoI follow its own rules.
