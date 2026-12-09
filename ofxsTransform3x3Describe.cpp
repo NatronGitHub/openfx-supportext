@@ -170,6 +170,26 @@ Transform3x3DescribeInContextEnd(ImageEffectDescriptor &desc,
                                  bool maskFringe,
                                  bool extendEdges)
 {
+    Transform3x3DescribeOptions options;
+    options.filtering = filtering;
+    options.downscaleDefault = downscaleDefault;
+    options.maskFringe = maskFringe;
+    options.extendEdges = extendEdges;
+    Transform3x3DescribeInContextEnd(desc, context, page, masked, paramsType, options);
+}
+
+void
+Transform3x3DescribeInContextEnd(ImageEffectDescriptor &desc,
+                                 ContextEnum context,
+                                 PageParamDescriptor* page,
+                                 bool masked,
+                                 Transform3x3Plugin::Transform3x3ParamsTypeEnum paramsType,
+                                 const Transform3x3DescribeOptions& options)
+{
+    const Transform3x3FilteringEnum filtering = options.filtering;
+    const FilterDownscaleEnum downscaleDefault = options.downscaleDefault;
+    const bool maskFringe = options.maskFringe;
+    const bool extendEdges = options.extendEdges;
     // invert
     {
         BooleanParamDescriptor* param = desc.defineBooleanParam(kParamTransform3x3Invert);
@@ -185,7 +205,8 @@ Transform3x3DescribeInContextEnd(ImageEffectDescriptor &desc,
     //
 
     ofxsFilterDescribeParamsInterpolate2D(desc, page, paramsType == Transform3x3Plugin::eTransform3x3ParamsTypeMotionBlur,
-                                          (filtering == eTransform3x3FilteringSincPrefilter) ? eFilterSetSinc : eFilterSetCubic);
+                                          (filtering == eTransform3x3FilteringSincPrefilter) ? eFilterSetSinc : eFilterSetCubic,
+                                          options.filterClamp);
     if (filtering == eTransform3x3FilteringSincPrefilter) {
         // with the filtering parameters, after Black Outside: the other parameters keep Nuke's order
         // (Nuke has no such knob)

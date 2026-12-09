@@ -31,10 +31,70 @@ Transform3x3 list the last three only with `eFilterSetSinc`.
 
 - **Interpolating:** the kernel is 1 at 0 and 0 at the other integers, so the
   filter returns a pixel's value at its centre.
-- **Clamp** (`ofxsFilterUsesClamp`): a stage whose weights can be negative
-  clamps its result to the range of its inputs when Clamp is checked. A stage
-  with nonnegative weights cannot overshoot and is not clamped. The column
-  shows the filters whose own kernel has negative weights.
+- **Clamp** (`ofxsFilterUsesClamp`): in the released plug-in versions
+  (`eFilterClampSourceRange`), a stage whose weights can be negative clamps
+  its result to the range of its nearby inputs when Clamp is checked, not to
+  the range of the whole source. Per pixel, and in each pass of the unscaled
+  two-pass render, each 1D interpolation is clamped to the two pixels that
+  bracket the sample, so the result stays within the 2×2 nearest pixels. Exact
+  where the transform scales down, and Rows at every scale, clamp to every
+  source pixel the kernel reads. Feline clamps each probe, on the
+  Gaussian-filtered values (see Feline). Supersampling, where the transform
+  scales down, clamps only its centre sample. With Black outside, a black
+  pixel counts as 0: per pixel and in the unscaled two-pass render, any pixel
+  outside the source's bounds; in the stages that read taps (Exact, Rows,
+  Feline), a pixel beyond the RoD. A stage with nonnegative weights cannot
+  overshoot and is not clamped. The column shows the filters whose own kernel
+  has negative weights.
+
+- **Clamp and Deringing in the new plug-in versions**
+  (`eFilterClampNegative`): two independent checkboxes, both off by default.
+  - **Clamp** clamps as the reference host does, with every filter: the output
+    is set to 0 where it is negative, before the mask and Mix, and values
+    above 0 are kept. Rows also sets to 0, in each source column under the
+    line, the result of its filter across the line, before it filters along
+    the line. The source is not clipped.
+  - **Deringing** is the range clamp above, per pass: in a stage whose weights
+    can be negative, each 1D pass is clamped to the minimum and maximum of the
+    values it read, tracked in its tap loop. Each row result lies in its row's
+    range, so the second pass's range lies within the released 2D range:
+    Deringing lets less ringing through. Each path clamps in the order it
+    filters. Per pixel (None too, at every scale), in the unscaled two-pass
+    render (axis-aligned transforms that scale nothing down), Supersampling
+    where the transform scales down (its centre sample) and in Feline's
+    probes, the released clamp is already separable and is kept: along the
+    source rows (x), each interpolation to the two values that bracket the
+    sample, then along the columns (y), to the two row results that bracket
+    it. Exact, where the transform scales down, clamps each row's sum to the
+    range of its taps in that row, then the sum of those row results to their
+    range; Exact's axis-aligned two-pass render does the same, rows first, bit
+    for bit (each source row's results are computed once and kept for the next
+    output lines). Rows, at every scale, clamps each column's sum (across the
+    line) to the range of the pixels it read, then the sum along the line to
+    the range of those column results, where Clamp clips its first pass. A
+    black tap counts as 0 in its pass's range, and a row (Rows: a column) with
+    no tap in the bounds as a first-pass result of 0. A NaN result stays NaN
+    on every path: in Exact and Rows a pass that read only NaNs has an empty
+    range and is not clamped; per pixel, Supersampling and Feline, the clamp
+    keeps a NaN (the released versions' Feline gives it the smaller bracketing
+    value). Clamping the rows first or the columns first gives different
+    results at a corner or a diagonal edge; the clamp test measures the
+    difference. Deringing alone renders as the released Clamp, except in Exact
+    where the transform scales down, in Rows, and where the released Feline
+    turns a NaN into a number.
+  - **Both:** each pass is clamped to its range, then (Rows' first pass)
+    clipped, and the output is clipped last.
+  - **At the identity** (where the plug-in sees one: no transform, or a
+    directional blur of Amount 0; without motion blur, between a source and an
+    output of the same pixel aspect ratio, at every render scale), the source
+    passes through, whatever the filter, Clamp and Deringing, as in the
+    reference host: Clamp only sets its negative values to 0, before the mask
+    and Mix. Deringing alone is then a plain identity, and so is Clamp where
+    the mask and Mix keep the source (Mix 0, outside the mask, no channel).
+    The released versions' Clamp filters at the identity.
+  - **Concatenation:** when a host folds a chain of transforms into one, the
+    effect that renders the folded transform applies its own filter settings,
+    Clamp and Deringing included, as it does for Filter.
 - **Exact zeros:** the weights at nonzero integer offsets are exactly 0.0 and
   the centre's exactly 1.0. The sinc-based weights are set exactly there,
   rather than taken from sin(πk)/(πk) in double (`ofxsFilterSinc`). This is what lets the
@@ -538,12 +598,14 @@ reconstruction included: T = √(R² + ρ²), with ρ = σ_recon / c from the ta
   per-pixel evaluation (no difference measured; the tests allow 2 units in the
   last place). The aligned and unaligned computations agree
   where they meet (a rotation by 10⁻⁹ degrees, within 10⁻⁴).
-- **Clamp**: the Gaussian and the line have nonnegative weights and
-  don't clamp. The interpolation clamps as the chosen filter does: each row to
-  its two nearest values, then the column to its two nearest rows, on the
-  Gaussian-filtered values. A probe that clamps can't be merged, so with Clamp
-  and a filter whose kernel has negative weights, aligned footprints are
-  rendered per pixel.
+- **Clamp** (`eFilterClampSourceRange`) and **Deringing**
+  (`eFilterClampNegative`), which clamp Feline the same way (except that
+  Deringing keeps a NaN probe NaN): the Gaussian and the line have nonnegative
+  weights and don't clamp. The interpolation clamps as the chosen filter does:
+  each row to its two nearest values, then the column to its two nearest rows,
+  on the Gaussian-filtered values. A probe that clamps can't be merged, so
+  with Clamp and a filter whose kernel has negative weights, aligned
+  footprints are rendered per pixel.
 
 **The lazy render and its cost rule.** For an affine transform, the lazy path
 computes each value of the filtered source F and of its first pass H once per

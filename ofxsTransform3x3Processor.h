@@ -69,7 +69,10 @@ protected:
     FilterDownscaleEnum _downscale; // Downscale Filtering
     bool _prefilter; // prefilter when scaling down, instead of supersampling (_downscale is not Supersampling)
     const FilterEnum _filter; // the filter of the render
-    const bool _clamp; // the plug-in's Clamp
+    const bool _clamp; // the range clamp: Clamp, or Deringing with eFilterClampNegative (ofxsFilterClampsRange)
+    FilterClampEnum _clampMode; // the range clamp's neighbourhood (setFilterClamp)
+    bool _clipNegative; // eFilterClampNegative's Clamp: the output is set to 0 where negative (setFilterClamp)
+    bool _passThrough; // eFilterClampNegative at the identity: the source passes through (setPassThrough)
 
 public:
 
@@ -95,7 +98,28 @@ public:
         , _prefilter(false)
         , _filter(filter)
         , _clamp(clamp)
+        , _clampMode(FilterClampEnum::eFilterClampSourceRange)
+        , _clipNegative(false)
+        , _passThrough(false)
     {
+    }
+
+    // The plug-in's mode (FilterClampEnum, ofxsFilter.h): eFilterClampSourceRange by default (the released plug-in
+    // versions). With eFilterClampNegative, the constructor's clamp is Deringing, and clipNegative Clamp.
+    void setFilterClamp(FilterClampEnum mode,
+                        bool clipNegative)
+    {
+        assert( !clipNegative || (mode == FilterClampEnum::eFilterClampNegative) );
+        _clampMode = mode;
+        _clipNegative = clipNegative;
+    }
+
+    // eFilterClampNegative at the identity, as the plug-in's isIdentity sees it (Transform3x3Plugin::setupAndProcess):
+    // the source passes through, whatever the filter, Clamp and Deringing (passesThrough)
+    void setPassThrough(bool passThrough)
+    {
+        assert( !passThrough || (_clampMode == FilterClampEnum::eFilterClampNegative) );
+        _passThrough = passThrough;
     }
 
     /** @brief set the src image */
@@ -191,6 +215,10 @@ struct Transform3x3Sampling
     OfxsFilterFelineGaussCache* felineCache = NULL; // Feline's Gaussian, kept by the caller (one per thread), or NULL
     bool rows = false; // along the rows of the output (ofxsFilterInterpolate2DRows) instead of all the above
     bool none = false; // without prefilter: ofxsFilterInterpolate2D at every scale (None), instead of supersampling
+    // clamp's neighbourhood (FilterClampEnum): eFilterClampNegative's Deringing is separable in Exact and Rows
+    FilterClampEnum clampMode = FilterClampEnum::eFilterClampSourceRange;
+    // eFilterClampNegative's Clamp: Rows sets its first pass to 0 where negative (the caller clips the output)
+    bool clipNegative = false;
 };
 
 // The interpolation of transform3x3InterpolateRow at the source position (fx, fy), with the derivatives J
@@ -203,15 +231,17 @@ transform3x3Interpolate(const Transform3x3Sampling& s,
                         float* pix)
 {
     if (s.rows) {
-        ofxsFilterInterpolate2DRows<PIX, nComponents, filter, clamp>(fx, fy, J[0], J[1], J[2], J[3], s.srcImg, s.blackOutside, pix);
+        ofxsFilterInterpolate2DRows<PIX, nComponents, filter, clamp>(fx, fy, J[0], J[1], J[2], J[3], s.srcImg, s.blackOutside, pix, s.clampMode,
+                                                                     s.clipNegative);
     } else if constexpr (filter == eFilterImpulse) {
         ofxsFilterInterpolate2D<PIX, nComponents, filter, clamp>(fx, fy, s.srcImg, s.blackOutside, pix);
     } else if (s.none) {
         ofxsFilterInterpolate2D<PIX, nComponents, filter, clamp>(fx, fy, s.srcImg, s.blackOutside, pix);
     } else if (s.prefilter && s.feline) {
-        ofxsFilterInterpolate2DFeline<PIX, nComponents, filter, clamp>(fx, fy, J[0], J[1], J[2], J[3], s.srcImg, s.blackOutside, pix, s.felineCache);
+        ofxsFilterInterpolate2DFeline<PIX, nComponents, filter, clamp>(fx, fy, J[0], J[1], J[2], J[3], s.srcImg, s.blackOutside, pix, s.felineCache,
+                                                                       s.clampMode);
     } else if (s.prefilter) {
-        ofxsFilterInterpolate2DPrefilter<PIX, nComponents, filter, clamp>(fx, fy, J[0], J[1], J[2], J[3], s.srcImg, s.blackOutside, pix);
+        ofxsFilterInterpolate2DPrefilter<PIX, nComponents, filter, clamp>(fx, fy, J[0], J[1], J[2], J[3], s.srcImg, s.blackOutside, pix, s.clampMode);
     } else {
         ofxsFilterInterpolate2DSuper<PIX, nComponents, filter, clamp>(fx, fy, J[0], J[1], J[2], J[3], s.srcImg, s.blackOutside, pix);
     }
@@ -221,7 +251,9 @@ transform3x3Interpolate(const Transform3x3Sampling& s,
 // inverse transform H (in pixel coordinates), nComponents floats each in pixels. Templated on the filter, so
 // that the compiler optimizes the interpolation of each filter; Clamp is chosen per pixel (it doesn't change
 // the loops, only which interpolation is called), and the Clamp variant is only instantiated for the filters
-// whose kernel has negative weights.
+// whose kernel has negative weights. With eFilterClampNegative's Clamp (s.clipNegative), the pixels are not
+// clipped (Rows clips its first pass): the caller clips them (Transform3x3Processor clips the output rows of every
+// path).
 template <class PIX, int nComponents, FilterEnum filter>
 void
 transform3x3InterpolateRow(const Transform3x3Sampling& s,
@@ -661,9 +693,9 @@ transform3x3RenderTwoPass(const Transform3x3Sampling& s,
 
 // The render of Transform3x3Plugin, one class per depth and component count. It renders row by row: the
 // kernel (transform3x3InterpolateRow, chosen per filter by Transform3x3Plugin's render) fills a row of float
-// pixels, and row() mixes it with the source and masks it into the destination image (ofxsMaskMix), masked
-// if the plug-in is. The two-pass prefilter (OfxsFilterPrefilterSeparable) writes its rows through the same
-// row().
+// pixels, and row() sets its negative values to 0 if eFilterClampNegative's Clamp is on, then mixes it with the
+// source and masks it into the destination image (ofxsMaskMix), masked if the plug-in is. The two-pass
+// prefilter (OfxsFilterPrefilterSeparable) writes its rows through the same row().
 template <class PIX, int nComponents, int maxValue>
 class Transform3x3Processor
     : public Transform3x3ProcessorBase
@@ -745,12 +777,20 @@ private:
     //   (functional_prefilter_feline, "lazy split"), but its rows cost about the same, and blocks would cut its
     //   16-row tiles and repeat their set-up.
     // Keep this in step with multiThreadProcessImages and renderPrefiltered.
+    // eFilterClampNegative at the identity (setPassThrough): the source passes through, whatever the filter, Clamp
+    // and Deringing, as the reference host's Transform does; Clamp then only sets its negative values to 0 (row()),
+    // before the mask and Mix (renderPixelCopy with anyFilter)
+    bool passesThrough() const
+    {
+        return _passThrough;
+    }
+
     bool rendersInBands() const
     {
         const OFX::Matrix3x3& H = _invtransform[0];
 
-        // Rows renders per pixel (or copies), whatever H: blocks
-        return (_motionblur == 0.) && (_downscale != eFilterDownscaleRows) &&
+        // Rows renders per pixel (or copies), whatever H, and so does the pass-through: blocks
+        return (_motionblur == 0.) && (_downscale != eFilterDownscaleRows) && !passesThrough() &&
                ( ofxsFilterPrefilterIsSeparable(H) || ( _prefilter && (_downscale == eFilterDownscaleFeline) && ofxsFilterIsAffine(H) ) );
     }
 
@@ -759,6 +799,9 @@ private:
         unused(rs);
         assert(_invtransform);
         // keep rendersInBands() in step with this dispatch
+        if ( passesThrough() && renderPixelCopy(procWindow, true) ) {
+            return;
+        }
         if (_motionblur == 0.) { // no motion blur
             if (_downscale == eFilterDownscaleRows) {
                 // every pixel is ofxsFilterInterpolate2DRows(), which copies the pixels of a pixel map too
@@ -774,11 +817,36 @@ private:
     } // multiThreadProcessImages
 
     // the output rows: ofxsMaskMix() of the pixels [x1, x2) of row y into the destination image, masked if
-    // the plug-in is (OfxsFilterPrefilterOutput)
+    // the plug-in is (OfxsFilterPrefilterOutput), after eFilterClampNegative's clip (Clamp)
     void row(int y,
              int x1,
              int x2,
              const float* pixels) OVERRIDE
+    {
+        if (_clipNegative) {
+            // eFilterClampNegative's Clamp: every render path writes its rows here, so this is the one place where that
+            // mode's output is set to 0 where negative, before the mask and Mix; in chunks on the stack, since every
+            // thread writes its rows through the same processor
+            constexpr int chunk = 256;
+            float clipped[chunk * nComponents];
+            for (int a = x1; a < x2; a += chunk) {
+                const int b = (std::min)(x2, a + chunk);
+                const float* p = pixels + (size_t)(a - x1) * nComponents;
+                std::copy(p, p + (size_t)(b - a) * nComponents, clipped);
+                ofxsFilterClipNegative( clipped, (b - a) * nComponents );
+                maskMixRows(y, a, b, clipped);
+            }
+
+            return;
+        }
+        maskMixRows(y, x1, x2, pixels);
+    }
+
+    // the mask and Mix of the row's pixels from x1 to x2, written to the destination
+    void maskMixRows(int y,
+                     int x1,
+                     int x2,
+                     const float* pixels) const
     {
         PIX* dstPix = (PIX*)_dstImg->getPixelAddress(x1, y);
         if (_masked) {
@@ -825,6 +893,8 @@ private:
                                 _downscale == eFilterDownscaleFeline };
         s.rows = (_downscale == eFilterDownscaleRows);
         s.none = (_downscale == eFilterDownscaleNone);
+        s.clampMode = _clampMode;
+        s.clipNegative = _clipNegative;
 
         return s;
     }
@@ -889,15 +959,18 @@ private:
     // (transform3x3FilterCopiesPixels): the render copies the source pixels, the same output as
     // renderPrefiltered() and renderRows() bit for bit, at scale 1 (#313). Not where a float sample that the
     // interpolation reads is -0, NaN or +-inf (transform3x3HasSpecialSamples). False if not rendered.
-    bool renderPixelCopy(const OfxRectI& procWindow)
+    // anyFilter (passesThrough): the identity map, whatever the filter, and its special samples (the inverse
+    // transform may then differ from the identity by rounding, e.g. once the PAR is applied).
+    bool renderPixelCopy(const OfxRectI& procWindow,
+                         bool anyFilter = false)
     {
-        Transform3x3PixelMap m;
-        if ( !transform3x3FilterCopiesPixels(_filter) || !_srcImg || !_srcImg->getPixelData() ||
+        Transform3x3PixelMap m = { 1, 0, 0, 1, 0, 0 }; // xx, xy, yx, yy, x0, y0: the identity
+        if ( ( !anyFilter && !transform3x3FilterCopiesPixels(_filter) ) || !_srcImg || !_srcImg->getPixelData() ||
              (procWindow.x1 >= procWindow.x2) || (procWindow.y1 >= procWindow.y2) ||
-             !transform3x3PixelMapOf(_invtransform[0], &m) ) {
+             ( !anyFilter && !transform3x3PixelMapOf(_invtransform[0], &m) ) ) {
             return false;
         }
-        if (_filter != eFilterImpulse) {
+        if ( !anyFilter && (_filter != eFilterImpulse) ) {
             // the source pixels of the corners of procWindow, and the taps of the interpolation around them
             long long sx1 = LLONG_MAX, sx2 = LLONG_MIN, sy1 = LLONG_MAX, sy2 = LLONG_MIN;
             for (int y : { procWindow.y1, procWindow.y2 - 1 }) {
@@ -962,13 +1035,13 @@ private:
         const OFX::Matrix3x3& H = _invtransform[0];
         if ( ofxsFilterPrefilterIsSeparable(H) ) {
             OfxsFilterPrefilterSeparable<PIX, nComponents> s(H, _srcImg, _blackOutside, _filter, _clamp, procWindow,
-                                                             _downscale == eFilterDownscaleFeline);
+                                                             _downscale == eFilterDownscaleFeline, _clampMode);
             s.render(*this);
 
             return true;
         }
         if ( (_downscale == eFilterDownscaleFeline) && ofxsFilterIsAffine(H) ) {
-            OfxsFilterFelineLazy<PIX, nComponents> a(H, _srcImg, _blackOutside, _filter, _clamp, procWindow);
+            OfxsFilterFelineLazy<PIX, nComponents> a(H, _srcImg, _blackOutside, _filter, _clamp, procWindow, _clampMode);
             if ( a.lazy() ) {
                 a.render(*this);
 

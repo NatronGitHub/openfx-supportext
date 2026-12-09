@@ -27,9 +27,18 @@
 //   reference is, one level with integer depths;
 // - the opt-in params of a masked plug-in (openfx-misc#271): Fringe on a mask, with and without Invert Mask, against
 //   the reference masked by the Fringe weights; and Transform3x3DescribeInContextEnd, ofxsMaskMixDescribeParams and
-//   ofxsMaskDescribeParams define Fringe, and ofxsPremultDescribeParams Invert, only when asked; a channel selector
+//   ofxsMaskDescribeParams define Fringe, ofxsPremultDescribeParams Invert, and Transform3x3DescribeInContextEnd and
+//   ofxsFilterDescribeParamsInterpolate2D Deringing (with Clamp's hint of the mode and of the Downscale Filtering
+//   param's presence), only when asked; the new versions' isIdentity, the source with Deringing, not with Clamp; a channel selector
 //   (G unchecked) in the render's rows, where G is the source's, also with Mix 1 and no mask, and in the RoD and
 //   the RoI, which then contain the source; and ImageBlenderMasked's copy of the channels that it doesn't blend;
+// - the new versions' Clamp and Deringing (#367), on an instance with the Deringing param (eFilterClampNegative):
+//   Clamp, Deringing and both, every path above with every filter (float RGBA, with or without Black Outside; also
+//   byte, short, masked and motion blur), whose reference is the per-pixel interpolation in that mode (Deringing:
+//   per pass in Exact and Rows; Clamp: Rows' first pass clipped at 0, and the output, the pixel copy's too, clipped
+//   at 0). This checks that each path runs Deringing's code as the per-pixel definition does; on these random
+//   sources the range clamp seldom binds, so whether it clamps as it should (and the axis-aligned two-pass render of
+//   Exact with a step) is checked by functional_transform3x3_clamp;
 // - the mask clamp (#358): with setMaskClamp(eMaskClampWeight), the render is the reference masked with the clamp
 //   (with Mix 0.6 and a mask in [-1, 3), the weight is clamped at 0 and at 1), and the setMaskImg of
 //   ImageBlenderMasked, PixelCopierMaskMix and PixelCopierPremultMaskMix pass it on, and default to eMaskClampNone
@@ -61,6 +70,7 @@
 //
 // Prints one line per failed check, and exits with 0 if all passed.
 #include <algorithm>
+#include <cassert>
 #include <cfloat>
 #include <cmath>
 #include <cstdint>
@@ -114,6 +124,9 @@ public:
     using OFX::Transform3x3Plugin::setMaskClamp;
     using OFX::Transform3x3Plugin::setMixClamp;
 
+    bool identity = false; // what isIdentity(time) says
+    bool isIdentity(double /*time*/) OVERRIDE { return identity; }
+
     OFX::Matrix3x3 inverse;
     OFX::Matrix3x3 forward; // the transform (source to output), for the RoD, if hasForward
     bool hasForward = false;
@@ -145,9 +158,11 @@ struct Instance
     std::unique_ptr<TestTransform> plugin;
     bool masked;
 
-    // options: also the opt-in params of the mask (Fringe, off) and the channel selector (all checked)
+    // options: also the opt-in params of the mask (Fringe, off) and the channel selector (all checked); deringing:
+    // the Deringing param, which gives the plug-in eFilterClampNegative
     explicit Instance(bool m,
-                      bool options = false)
+                      bool options = false,
+                      bool deringing = false)
         : mock(NULL)
         , masked(m)
     {
@@ -173,6 +188,9 @@ struct Instance
         mock.addParam(kParamShutterCustomOffset, kOfxParamTypeDouble, V{0.});
         mock.addParam(kParamFilterType, kOfxParamTypeChoice, V{(double)OFX::eFilterCubic});
         mock.addParam(kParamFilterClamp, kOfxParamTypeBoolean, V{0.});
+        if (deringing) {
+            mock.addParam(kParamFilterDeringing, kOfxParamTypeBoolean, V{0.});
+        }
         mock.addParam(kParamFilterBlackOutside, kOfxParamTypeBoolean, V{1.});
         plugin.reset( new TestTransform(mock.handle(), masked) );
     }
@@ -305,6 +323,10 @@ struct Render
     OFX::MaskClampEnum maskClamp = OFX::MaskClampEnum::eMaskClampNone; // the plug-in's mask clamp (setMaskClamp), when masked
     std::optional<float> mix = std::nullopt; // the Mix of the reference, unclamped, of a masked plug-in (by default 0.6 when masked, else
                                              // 1 for the unmasked plug-in or Mix 1)
+    // the plug-in's mode: eFilterClampNegative renders on an instance with Deringing (gNegative)
+    OFX::FilterClampEnum clampMode = OFX::FilterClampEnum::eFilterClampSourceRange;
+    bool deringing = false; // Deringing (eFilterClampNegative only)
+    bool nonFinite = false; // the source has non-finite samples (eSamplesSpecial, eSamplesNaNColumn)
 };
 
 // The reference of the window: the kernel's interpolation of each output pixel, then ofxsMaskMix
@@ -326,15 +348,23 @@ reference(const OFX::Image* src,
 
         return;
     }
-    OFX::Transform3x3Sampling s = { src, src->getBounds(), r.blackOutside, r.prefilter, r.clamp && OFX::ofxsFilterUsesClamp(r.filter),
+    OFX::Transform3x3Sampling s = { src, src->getBounds(), r.blackOutside, r.prefilter,
+                                    OFX::ofxsFilterClampsRange(r.clamp, r.deringing, r.clampMode) && OFX::ofxsFilterUsesClamp(r.filter),
                                     r.prefilter && r.feline };
     s.rows = r.rows;
     s.none = r.none;
+    s.clampMode = r.clampMode;
+    const bool clip = OFX::ofxsFilterClipsNegative(r.clamp, r.clampMode);
+    s.clipNegative = clip;
     const int w = win.x2 - win.x1;
     std::vector<float> pixels( (size_t)w * 4 );
     ref->assign( (size_t)w * (win.y2 - win.y1) * 4, PIX() );
     for (int y = win.y1; y < win.y2; ++y) {
         interpolateRow(s, H, y, win.x1, win.x2, &pixels[0]);
+        if (clip) {
+            // eFilterClampNegative: the output clipped before the mask and Mix
+            OFX::ofxsFilterClipNegative( pixels.data(), static_cast<int>( pixels.size() ) );
+        }
         for (int x = win.x1; x < win.x2; ++x) {
             PIX* d = &(*ref)[( (size_t)(y - win.y1) * w + (x - win.x1) ) * 4];
             // (a Mix in [0, 1] gives the same bits with every Mix clamp)
@@ -358,24 +388,31 @@ const OfxRectI kSrcB = { 0, 0, 40, 30 };
 constexpr double kLazyUlps = 2.;
 double gLazyMax = 0.; // the largest difference measured (relative beyond 1), in float
 long gLazyDiffer = 0; // the float values that differ
+long gLazyClippedNaN = 0; // with eFilterClampNegative, the values 0 in one and NaN in the other (non-finite sources)
+Instance* gNegative[2] = { NULL, NULL }; // the instances with Deringing (eFilterClampNegative), unmasked and masked
 double gLazyMaxLevels = 0.; // the largest difference in 8 and 16 bits, in levels
 const OfxRectI kWin = { -5, -5, 45, 35 };
 
 // One render of transform t against the reference, on the source src (masked by referenceMask in the reference, if
-// given, else by mask; with the source in the channels that process leaves unprocessed, if given). Returns the
-// reference, for the pixel copy checks.
+// given, else by mask; with the source in the channels that process leaves unprocessed, if given), of the window win;
+// the reference renders refRender, if given, else r. Returns the reference, for the pixel copy checks.
 template <class PIX>
 std::vector<PIX>
-check(Instance& in,
+check(Instance& instance,
       const Transform& t,
       const Render& r,
       TestImage<PIX>& src,
       TestImage<PIX>& mask,
       const char* sourceName,
       const TestImage<PIX>* referenceMask = NULL,
-      const OFX::OfxsProcessChannels* process = NULL)
+      const OFX::OfxsProcessChannels* process = NULL,
+      const OfxRectI& win = kWin,
+      const Render* refRender = NULL)
 {
-    TestImage<PIX> dst(kWin, 4, eSamplesZero);
+    // eFilterClampNegative: the instance of the same masking with Deringing
+    Instance& in = (r.clampMode == OFX::FilterClampEnum::eFilterClampNegative) ? *gNegative[instance.masked] : instance;
+    assert( !r.deringing || (&in != &instance) );
+    TestImage<PIX> dst(win, 4, eSamplesZero);
     for (const char* c : { kOfxImageEffectOutputClipName, kOfxImageEffectSimpleSourceClipName }) {
         in.mock.clips[c]->s[kOfxImageEffectPropComponents] = { kOfxImageComponentRGBA };
         in.mock.clips[c]->s[kOfxImageEffectPropPixelDepth] = { depthOf<PIX>() };
@@ -392,6 +429,9 @@ check(Instance& in,
     in.plugin->inverse = t.H;
     in.set(kParamFilterType, r.filter);
     in.set(kParamFilterClamp, r.clamp);
+    if (&in != &instance) {
+        in.set(kParamFilterDeringing, r.deringing);
+    }
     in.set(kParamFilterBlackOutside, r.blackOutside);
     in.set(kParamFilterDownscale, r.none ? OFX::eFilterDownscaleNone : r.rows ? OFX::eFilterDownscaleRows : !r.prefilter
            ? OFX::eFilterDownscaleSupersampling : r.feline ? OFX::eFilterDownscaleFeline : OFX::eFilterDownscaleExact);
@@ -400,21 +440,21 @@ check(Instance& in,
     OFX::RenderArguments args = OFX::RenderArguments();
     args.time = 0.;
     args.renderScale.x = args.renderScale.y = 1.;
-    args.renderWindow = kWin;
+    args.renderWindow = win;
     args.fieldToRender = OFX::eFieldNone;
     args.renderQualityDraft = false;
     static_cast<OFX::ImageEffect&>(*in.plugin).render(args);
     std::vector<PIX> ref;
-    reference<PIX>(src.image.get(), (referenceMask ? referenceMask : &mask)->image.get(), t.H, kWin, r, &ref);
+    reference<PIX>(src.image.get(), (referenceMask ? referenceMask : &mask)->image.get(), t.H, win, refRender ? *refRender : r, &ref);
     if (process) {
         // the channels that are not processed: the source pixel under the output pixel, 0 outside the source
         const bool p[4] = { process->r, process->g, process->b, process->a };
-        for (int y = kWin.y1; y < kWin.y2; ++y) {
-            for (int x = kWin.x1; x < kWin.x2; ++x) {
+        for (int y = win.y1; y < win.y2; ++y) {
+            for (int x = win.x1; x < win.x2; ++x) {
                 const PIX* sp = (const PIX*)src.image->getPixelAddress(x, y);
                 for (int c = 0; c < 4; ++c) {
                     if (!p[c]) {
-                        ref[( (size_t)(y - kWin.y1) * (kWin.x2 - kWin.x1) + (x - kWin.x1) ) * 4 + c] = sp ? sp[c] : PIX();
+                        ref[( (size_t)(y - win.y1) * (win.x2 - win.x1) + (x - win.x1) ) * 4 + c] = sp ? sp[c] : PIX();
                     }
                 }
             }
@@ -441,10 +481,18 @@ check(Instance& in,
         // depths, within one level. Motion blur over a transform that doesn't move renders the same way:
         // getInverseTransforms keeps a single transform when the samples are all equal, and the render is then
         // the one without motion blur.
+        // With eFilterClampNegative, the output is clipped after that: where the source has non-finite samples (not
+        // the random source), a -infinity of one (0 once clipped) may be a NaN of the other (counted).
+        const bool clipped = OFX::ofxsFilterClipsNegative(r.clamp, r.clampMode) && r.nonFinite;
         same = true;
         for (size_t i = 0; i < ref.size(); ++i) {
             const double a = (double)ref[i], b = (double)dst.data[i];
             if (std::is_floating_point<PIX>::value) {
+                if ( clipped && ( ( (a == 0.) && std::isnan(b) ) || ( std::isnan(a) && (b == 0.) ) ) ) {
+                    ++gLazyClippedNaN;
+
+                    continue;
+                }
                 if ( std::isfinite(a) && std::isfinite(b) ) {
                     const double d = std::abs(a - b) / (std::max)( 1., std::abs(a) );
                     gLazyMax = (std::max)(gLazyMax, d);
@@ -461,10 +509,10 @@ check(Instance& in,
     }
     if (!same) {
         ++gFailures;
-        std::printf("FAIL %s, %s source, depth %d: filter %d, Clamp %d, Black Outside %d, Prefilter %d, Feline %d, Rows %d, None %d, "
-                    "masked %d, blur %d: the render differs from the per-pixel reference\n", t.name, sourceName, (int)sizeof(PIX),
-                    (int)r.filter, (int)r.clamp, (int)r.blackOutside, (int)r.prefilter, (int)r.feline, (int)r.rows, (int)r.none,
-                    (int)r.masked, (int)r.blur);
+        std::printf("FAIL %s, %s source, depth %d: filter %d, Clamp %d (mode %d, Deringing %d), Black Outside %d, Prefilter %d, Feline %d, "
+                    "Rows %d, None %d, masked %d, blur %d: the render differs from the per-pixel reference\n", t.name, sourceName,
+                    (int)sizeof(PIX), (int)r.filter, (int)r.clamp, static_cast<int>(r.clampMode), (int)r.deringing, (int)r.blackOutside,
+                    (int)r.prefilter, (int)r.feline, (int)r.rows, (int)r.none, (int)r.masked, (int)r.blur);
         if constexpr (std::is_same<PIX, float>::value) {
             std::printf("  first differing value %zu: reference 0x%08x, render 0x%08x\n", gFirstDifference.index,
                         (unsigned)gFirstDifference.reference, (unsigned)gFirstDifference.render);
@@ -497,10 +545,19 @@ testDepth(Instance* inst[2],
         const char* sourceName = samples == eSamplesRandom ? "random" : samples == eSamplesSpecial ? "special" : "NaN column";
         for (size_t t = 0; t < n; ++t) {
             for (int filter = OFX::eFilterImpulse; filter <= OFX::eFilterSinc4; ++filter) {
-                for (int k = 0; k < (all ? 20 : 8); ++k) {
+                for (int k = 0; k < (all ? 50 : 8); ++k) {
                     Render r;
                     r.filter = (OFX::FilterEnum)filter;
-                    if (all) {
+                    r.nonFinite = (samples != eSamplesRandom);
+                    if (all && (k >= 20)) {
+                        // eFilterClampNegative: Clamp (20 to 29), Deringing (30 to 39) and both (40 to 49), with or
+                        // without Black Outside, and every Downscale Filtering (Supersampling, Exact, Feline, Rows, None)
+                        const int d = ( (k - 20) / 2 ) % 5;
+                        r.clampMode = OFX::FilterClampEnum::eFilterClampNegative; r.clamp = (k < 30) || (k >= 40); r.deringing = k >= 30;
+                        r.blackOutside = k & 1;
+                        r.prefilter = (d == 1) || (d == 2); r.feline = d == 2; r.rows = d == 3; r.none = d == 4; r.masked = false;
+                        r.blur = false;
+                    } else if (all) {
                         // every Clamp, Black Outside and Downscale Filtering (Supersampling, Exact, Feline, Rows, None), unmasked,
                         // no blur
                         r.clamp = k & 1; r.blackOutside = k & 2; r.prefilter = (k >= 4) && (k < 12); r.feline = (k >= 8) && (k < 12);
@@ -522,10 +579,21 @@ testDepth(Instance* inst[2],
                     if (r.prefilter && transforms[t].prefilterOff) {
                         continue;
                     }
+                    if ( !all && r.clamp && ( (k & 1) || (k == 4) || (k == 6) ) ) {
+                        // also eFilterClampNegative on byte, short and float, masked (Rows and None too) or with motion blur:
+                        // Clamp, then Clamp and Deringing
+                        Render n = r;
+                        n.clampMode = OFX::FilterClampEnum::eFilterClampNegative;
+                        check<PIX>(*inst[n.masked], transforms[t], n, src, mask, sourceName);
+                        n.deringing = true;
+                        check<PIX>(*inst[n.masked], transforms[t], n, src, mask, sourceName);
+                    }
                     const std::vector<PIX> ref = check<PIX>(*inst[r.masked], transforms[t], r, src, mask, sourceName);
                     // the pixel maps: is the (unmasked) reference the source pixel (no special sample)?
                     OFX::Transform3x3PixelMap m;
-                    if ( copyDiffers && (samples == eSamplesRandom) && !r.masked && OFX::transform3x3PixelMapOf(transforms[t].H, &m) ) {
+                    // (not with eFilterClampNegative, which clips the negative source pixels)
+                    if ( copyDiffers && (samples == eSamplesRandom) && !r.masked && !OFX::ofxsFilterClipsNegative(r.clamp, r.clampMode) &&
+                         OFX::transform3x3PixelMapOf(transforms[t].H, &m) ) {
                         bool differs = false;
                         for (int y = kWin.y1; y < kWin.y2; ++y) {
                             for (int x = kWin.x1; x < kWin.x2; ++x) {
@@ -649,6 +717,25 @@ testIsotropic(Instance* inst[2])
     std::printf("isotropic: rotations with a uniform scale down\n");
 }
 
+// eFilterClampNegative's Clamp sets the rows to 0 where negative in Transform3x3Processor::row(), in chunks of 256
+// pixels: a masked render (Mix 0.6) of rows of 600 pixels, two full chunks and a partial one, float RGBA, with
+// Cubic upscaling the source 15 times along x (so every pixel samples it, and the mask is under every pixel), against
+// the per-pixel reference, which clips the whole row before the mask and Mix.
+void
+testWideClip(Instance* inst[2])
+{
+    const OfxRectI win = { 0, 0, 600, 3 };
+    TestImage<float> src(kSrcB, 4, eSamplesRandom);
+    TestImage<float> mask(win, 1, eSamplesRandom, 777);
+    const Transform t = { "rows of 600 pixels, 15:1", affine(1. / 15., 0., 0., 0., 1., 4.), false };
+    Render r = { OFX::eFilterCubic, true, false, false, false, true, false };
+    r.clampMode = OFX::FilterClampEnum::eFilterClampNegative;
+    const int failures = gFailures;
+    check<float>(*inst[1], t, r, src, mask, "random", NULL, NULL, win);
+    std::printf("wide rows: Clamp (eFilterClampNegative), masked with Mix 0.6, rows of %d pixels: %s\n", win.x2 - win.x1,
+                (gFailures == failures) ? "as the reference" : "FAILED");
+}
+
 // #292: the affine transforms that Feline renders lazily (OfxsFilterFelineLazy, where it is cheaper), about
 // and across the source's edges and corners
 void
@@ -663,8 +750,8 @@ testFelineAffine(Instance* inst[2])
     };
     testTransforms(inst, transforms, sizeof(transforms) / sizeof(transforms[0]), NULL);
     std::printf("Feline affine: rotations, a skew and a rotated output, scaled down; Feline lazy: %ld float values differ, at most %.3g "
-                "(%.2g ulps of 1, tolerance %g), at most %g levels in 8 and 16 bits\n", gLazyDiffer, gLazyMax, gLazyMax / 0x1p-23,
-                kLazyUlps, gLazyMaxLevels);
+                "(%.2g ulps of 1, tolerance %g), at most %g levels in 8 and 16 bits; %ld clipped -infinities against a NaN\n",
+                gLazyDiffer, gLazyMax, gLazyMax / 0x1p-23, kLazyUlps, gLazyMaxLevels, gLazyClippedNaN);
 }
 // The host's threads (SxMock::setThreads): Transform3x3Processor gives the free threads blocks of rows, except for
 // the renders that keep one band per thread (rendersInBands). The output must not depend on the number of threads:
@@ -1108,9 +1195,9 @@ testMixClamp(Instance& in)
 #ifdef OFX_EXTENSIONS_NUKE
             int view = 0;
             std::string plane;
-            const bool identity = in.plugin->isIdentity(iargs, identityClip, identityTime, view, plane);
+            const bool identity = static_cast<OFX::ImageEffect&>(*in.plugin).isIdentity(iargs, identityClip, identityTime, view, plane);
 #else
-            const bool identity = in.plugin->isIdentity(iargs, identityClip, identityTime);
+            const bool identity = static_cast<OFX::ImageEffect&>(*in.plugin).isIdentity(iargs, identityClip, identityTime);
 #endif
             OFX::RegionOfDefinitionArguments dargs;
             dargs.time = 0.;
@@ -1444,6 +1531,281 @@ paramDefine(OfxParamSetHandle paramSet,
     return kOfxStatOK;
 }
 
+// The render at the identity (isIdentity(time) says so), float RGBA, masked with Mix 0.6, with Parzen (which blurs the
+// image) and Lanczos6. In the new versions (an instance with Deringing), whatever Clamp and Deringing, the source passes
+// through (the reference interpolates with Impulse), with Clamp set to 0 where negative, before the mask and Mix; also
+// with both clips at PAR 0.91 (NTSC), where the inverse transform in pixels is the identity only up to rounding
+// ((1/0.91) * 0.91 is 0.9999999999999999); and the RoD is the source's, and the source RoI contains the output's. The
+// released versions' Clamp filters (the reference interpolates with the filter; Parzen's differs from the source, so
+// that the check isn't empty, while Lanczos6 interpolates the pixels).
+void
+testIdentityPassThrough(Instance* inst[2])
+{
+    TestImage<float> src(kSrcB, 4, eSamplesRandom);
+    TestImage<float> mask(kSrcB, 1, eSamplesRandom, 777);
+    const Transform t = { "identity", affine(1., 0., 0., 0., 1., 0.), false };
+    const int failures = gFailures;
+    // the PAR of the source image and of both clips of the two masked instances
+    auto setPAR = [&](double par) {
+        src.props.d[kOfxImagePropPixelAspectRatio] = { par };
+        for (Instance* in : { inst[1], gNegative[1] }) {
+            for (const char* c : { kOfxImageEffectOutputClipName, kOfxImageEffectSimpleSourceClipName }) {
+                in->mock.clips[c]->d[kOfxImagePropPixelAspectRatio] = { par };
+            }
+        }
+    };
+    inst[1]->plugin->identity = gNegative[1]->plugin->identity = true;
+    for (const double par : { 1., 0.91 }) {
+        setPAR(par);
+        for (const OFX::FilterEnum filter : { OFX::eFilterParzen, OFX::eFilterLanczos6 }) {
+            for (int k = 0; k < 3; ++k) {
+                // k: Clamp; Deringing; both
+                Render r = { filter, k != 1, false, false, false, true, false };
+                r.clampMode = OFX::FilterClampEnum::eFilterClampNegative;
+                r.deringing = (k != 0);
+                Render passThrough = r;
+                passThrough.filter = OFX::eFilterImpulse;
+                const int f0 = gFailures;
+                check<float>(*inst[1], t, r, src, mask, "random", NULL, NULL, kWin, &passThrough);
+                if (gFailures != f0) {
+                    std::printf("FAIL identity, PAR %g, filter %d, Clamp %d, Deringing %d: not the source\n", par, (int)filter,
+                                (int)r.clamp, (int)r.deringing);
+                }
+            }
+        }
+    }
+    setPAR(1.);
+    for (const OFX::FilterEnum filter : { OFX::eFilterParzen, OFX::eFilterLanczos6 }) {
+        // the released Clamp filters at the identity
+        const Render released = { filter, true, false, false, false, true, false };
+        const std::vector<float> filtered = check<float>(*inst[1], t, released, src, mask, "random");
+        Render copy = released;
+        copy.filter = OFX::eFilterImpulse;
+        std::vector<float> source;
+        reference<float>(src.image.get(), mask.image.get(), t.H, kWin, copy, &source);
+        ++gChecks;
+        if ( (filter == OFX::eFilterParzen) && (filtered == source) ) {
+            ++gFailures;
+            std::printf("FAIL identity, filter %d: the released Clamp's render is the source\n", (int)filter);
+        }
+    }
+    inst[1]->plugin->identity = false;
+    // the RoD and the RoI of the new versions with Clamp at the identity
+    Instance& in = *gNegative[1];
+    in.plugin->identity = true;
+    in.plugin->inverse = t.H;
+    in.set(kParamFilterClamp, 1.);
+    in.set(kParamFilterDeringing, 0.);
+    for (const bool blackOutside : { false, true }) {
+        in.set(kParamFilterBlackOutside, blackOutside);
+        OFX::RegionOfDefinitionArguments dargs;
+        dargs.time = 0.;
+        dargs.renderScale.x = dargs.renderScale.y = 1.;
+#ifdef OFX_EXTENSIONS_NUKE
+        dargs.view = 0;
+#endif
+        dargs.isThumbnailRender = false;
+        OfxRectD rod = { 0., 0., 0., 0. };
+        in.plugin->getRegionOfDefinition(dargs, rod);
+        const OfxRectD srcRoD = { (double)kSrcB.x1, (double)kSrcB.y1, (double)kSrcB.x2, (double)kSrcB.y2 };
+        const OfxRectD outRoI = { 3., 4., 33., 24. };
+        OFX::RegionsOfInterestArguments rargs;
+        rargs.time = 0.;
+        rargs.renderScale.x = rargs.renderScale.y = 1.;
+        rargs.regionOfInterest = outRoI;
+#ifdef OFX_EXTENSIONS_NUKE
+        rargs.view = 0;
+#endif
+        rargs.isThumbnailRender = false;
+        RoISetter setter;
+        in.plugin->getRegionsOfInterest(rargs, setter);
+        gChecks += 2;
+        if ( !contains(rod, srcRoD) || !contains(srcRoD, rod) ) {
+            ++gFailures;
+            std::printf("FAIL identity, Clamp, Black Outside %d: the RoD (%g %g %g %g) is not the source's\n", (int)blackOutside,
+                        rod.x1, rod.y1, rod.x2, rod.y2);
+        }
+        if ( !contains(setter.roi, outRoI) ) {
+            ++gFailures;
+            std::printf("FAIL identity, Clamp, Black Outside %d: the source RoI (%g %g %g %g) does not contain the output RoI\n",
+                        (int)blackOutside, setter.roi.x1, setter.roi.y1, setter.roi.x2, setter.roi.y2);
+        }
+    }
+    in.plugin->identity = false;
+    in.set(kParamFilterClamp, 0.);
+    in.set(kParamFilterBlackOutside, 1.);
+    std::printf("identity: the new versions pass the source through (Clamp set to 0 where negative), the released Clamp filters: %s\n",
+                (gFailures == failures) ? "as expected" : "FAILED");
+}
+
+// The render of the unmasked new-version instance (gNegative[0]) of the source src into kSrcB, float RGBA, Clamp on,
+// Black Outside off, Supersampling, with the source clip and image at PAR srcPar and the output clip at PAR dstPar,
+// with motion blur (Motion Blur 1, Shutter 1) if blur
+std::vector<float>
+renderNegative(TestImage<float>& src,
+               double srcPar,
+               double dstPar,
+               OFX::FilterEnum filter,
+               bool blur)
+{
+    Instance& in = *gNegative[0];
+    TestImage<float> dst(kSrcB, 4, eSamplesZero);
+    for (const char* c : { kOfxImageEffectOutputClipName, kOfxImageEffectSimpleSourceClipName }) {
+        in.mock.clips[c]->s[kOfxImageEffectPropComponents] = { kOfxImageComponentRGBA };
+        in.mock.clips[c]->s[kOfxImageEffectPropPixelDepth] = { kOfxBitDepthFloat };
+    }
+    in.mock.clips[kOfxImageEffectSimpleSourceClipName]->d[kOfxImagePropPixelAspectRatio] = { srcPar };
+    in.mock.clips[kOfxImageEffectOutputClipName]->d[kOfxImagePropPixelAspectRatio] = { dstPar };
+    src.props.d[kOfxImagePropPixelAspectRatio] = { srcPar };
+    dst.props.d[kOfxImagePropPixelAspectRatio] = { dstPar };
+    gImages.clear();
+    gImages[in.mock.clips[kOfxImageEffectOutputClipName].get()] = &dst.props;
+    gImages[in.mock.clips[kOfxImageEffectSimpleSourceClipName].get()] = &src.props;
+    in.set(kParamFilterType, filter);
+    in.set(kParamFilterClamp, 1.);
+    in.set(kParamFilterDeringing, 0.);
+    in.set(kParamFilterBlackOutside, 0.);
+    in.set(kParamFilterDownscale, OFX::eFilterDownscaleSupersampling);
+    in.set(kParamTransform3x3MotionBlur, blur ? 1. : 0.);
+    in.set(kParamShutter, blur ? 1. : 0.);
+    OFX::RenderArguments args = OFX::RenderArguments();
+    args.time = 0.;
+    args.renderScale.x = args.renderScale.y = 1.;
+    args.renderWindow = kSrcB;
+    args.fieldToRender = OFX::eFieldNone;
+    args.renderQualityDraft = false;
+    static_cast<OFX::ImageEffect&>(*in.plugin).render(args);
+    gImages.clear();
+    for (const char* c : { kOfxImageEffectOutputClipName, kOfxImageEffectSimpleSourceClipName }) {
+        in.mock.clips[c]->d[kOfxImagePropPixelAspectRatio] = { 1. };
+    }
+    src.props.d[kOfxImagePropPixelAspectRatio] = { 1. };
+    in.set(kParamFilterClamp, 0.);
+    in.set(kParamFilterBlackOutside, 1.);
+    in.set(kParamTransform3x3MotionBlur, 0.);
+    in.set(kParamShutter, 0.);
+
+    return dst.data;
+}
+
+// The terms of the pass-through (Transform3x3Plugin::setupAndProcess) besides isIdentity(time): where one fails, the
+// new versions' render with Clamp at a transform that isIdentity(time) calls the identity is the render with
+// isIdentity(time) false (the flag is all it changes), not the source clipped at 0:
+// - a source of PAR 2 and an output of PAR 1 (the render resamples along x);
+// - a transform that moves 6 pixels per unit of time, the identity at the render time, with motion blur;
+// - (with OFX_EXTENSIONS_NUKE) a source carrying a folded translation of 3 pixels (kFnOfxPropMatrix2D).
+void
+testPassThroughTerms()
+{
+    TestImage<float> src(kSrcB, 4, eSamplesRandom);
+    Instance& in = *gNegative[0];
+    in.plugin->inverse = affine(1., 0., 0., 0., 1., 0.);
+    const auto clipped = [&](const std::vector<float>& out) {
+        for (size_t i = 0; i < out.size(); ++i) {
+            if ( out[i] != (std::max)(src.data[i], 0.f) ) {
+                return false;
+            }
+        }
+
+        return true;
+    };
+    const auto both = [&](const char* name, double srcPar, OFX::FilterEnum filter, bool blur) {
+        in.plugin->identity = true;
+        const std::vector<float> identity = renderNegative(src, srcPar, 1., filter, blur);
+        in.plugin->identity = false;
+        const std::vector<float> rendered = renderNegative(src, srcPar, 1., filter, blur);
+        gChecks += 2;
+        if (identity != rendered) {
+            ++gFailures;
+            std::printf("FAIL pass-through, %s: isIdentity(time) changes the render (the source clipped at 0: %d)\n", name,
+                        (int)clipped(identity));
+        }
+        if ( clipped(rendered) ) {
+            ++gFailures;
+            std::printf("FAIL pass-through, %s: the render is the source clipped at 0 (the check is empty)\n", name);
+        }
+    };
+    both("source PAR 2, output PAR 1", 2., OFX::eFilterParzen, false);
+    in.plugin->moveX = 6.;
+    both("moving transform, motion blur", 1., OFX::eFilterCubic, true);
+    in.plugin->moveX = 0.;
+#ifdef OFX_EXTENSIONS_NUKE
+    const double m[9] = { 1., 0., 3., 0., 1., 0., 0., 0., 1. };
+    SxMock::setImageTransform(src.props, m);
+    both("folded translation", 1., OFX::eFilterCubic, false);
+    src.props.d.erase(kFnOfxPropMatrix2D);
+#endif
+}
+
+// The identity (the isIdentity action) of the new versions (an instance with Deringing) whose transform is the identity:
+// the source with Deringing alone, which can't change it, and not with Clamp, which clips the negative source values.
+// On a masked instance, also with Clamp where Mix 0 keeps the source (the clip comes before the mask and Mix), whatever
+// the transform, and not with Mix 0.6.
+void
+testIdentityDeringing(Instance& in,
+                      bool masked = false)
+{
+    const auto isIdentity = [&]() {
+        OFX::IsIdentityArguments args;
+        args.time = 0.;
+        args.renderScale.x = args.renderScale.y = 1.;
+        args.renderWindow = kWin;
+        args.fieldToRender = OFX::eFieldNone;
+#ifdef OFX_EXTENSIONS_NUKE
+        args.view = 0;
+#endif
+        args.isThumbnailRender = false;
+        OFX::Clip* identityClip = NULL;
+        double identityTime = 0.;
+#ifdef OFX_EXTENSIONS_NUKE
+        int identityView = 0;
+        std::string identityPlane;
+
+        return static_cast<OFX::ImageEffect&>(*in.plugin).isIdentity(args, identityClip, identityTime, identityView, identityPlane);
+#else
+
+        return static_cast<OFX::ImageEffect&>(*in.plugin).isIdentity(args, identityClip, identityTime);
+#endif
+    };
+    in.plugin->identity = true;
+    in.set(kParamTransform3x3MotionBlur, 0.);
+    in.set(kParamShutter, 0.);
+    if (masked) {
+        in.set(kParamMix, 1.);
+    }
+    for (int k = 0; k < 4; ++k) {
+        const bool clamp = k & 1, deringing = k & 2;
+        in.set(kParamFilterClamp, clamp);
+        in.set(kParamFilterDeringing, deringing);
+        const bool identity = isIdentity();
+        ++gChecks;
+        if (identity == clamp) {
+            ++gFailures;
+            std::printf("FAIL identity, Clamp %d, Deringing %d: isIdentity is %d\n", (int)clamp, (int)deringing, (int)identity);
+        }
+    }
+    if (masked) {
+        in.set(kParamFilterClamp, 1.);
+        for (const bool transformIdentity : { true, false }) {
+            in.plugin->identity = transformIdentity;
+            for (const double mix : { 0., 0.6 }) {
+                in.set(kParamMix, mix);
+                const bool identity = isIdentity();
+                ++gChecks;
+                if ( identity != (mix == 0.) ) {
+                    ++gFailures;
+                    std::printf("FAIL identity, Clamp, transform identity %d, Mix %g: isIdentity is %d\n", (int)transformIdentity,
+                                mix, (int)identity);
+                }
+            }
+        }
+        in.set(kParamMix, 0.6);
+    }
+    in.plugin->identity = false;
+    in.set(kParamFilterClamp, 0.);
+    in.set(kParamFilterDeringing, 0.);
+}
+
 // The opt-in params: Transform3x3DescribeInContextEnd, ofxsMaskMixDescribeParams and ofxsMaskDescribeParams define
 // Fringe, and ofxsPremultDescribeParams Invert, only when asked; and ofxsMaskMixDescribeParams's Mix has the hard
 // range [-1, 2]
@@ -1481,6 +1843,50 @@ testDescribeOptIn()
                  (d.at(kOfxParamPropDisplayMin) != V{ 0. }) || (d.at(kOfxParamPropDisplayMax) != V{ 1. }) ) {
                 ++gFailures;
                 std::printf("FAIL describe: Mix's range is not [-1, 2] with the display range [0, 1]\n");
+            }
+        }
+    }
+    // Deringing only with eFilterClampNegative (Transform3x3DescribeOptions, ofxsFilterDescribeParamsInterpolate2D),
+    // and Clamp's and Deringing's hints by the mode and Downscale Filtering
+    for (int k = 0; k < 4; ++k) {
+        SxMock::Effect mock(NULL);
+        OFX::ImageEffectDescriptor desc( mock.handle() );
+        const bool negative = k & 1;
+        const OFX::FilterClampEnum mode = negative ? OFX::FilterClampEnum::eFilterClampNegative : OFX::FilterClampEnum::eFilterClampSourceRange;
+        // with Downscale Filtering (the sinc-based filters) through Transform3x3DescribeOptions, without it directly
+        const bool downscale = (k < 2);
+        if (downscale) {
+            OFX::Transform3x3DescribeOptions o;
+            o.filtering = OFX::eTransform3x3FilteringSincPrefilter;
+            o.filterClamp = mode;
+            OFX::Transform3x3DescribeInContextEnd(desc, OFX::eContextFilter, NULL, false,
+                                                  OFX::Transform3x3Plugin::eTransform3x3ParamsTypeMotionBlur, o);
+        } else {
+            OFX::ofxsFilterDescribeParamsInterpolate2D(desc, NULL, true, OFX::eFilterSetCubic, mode);
+        }
+        ++gChecks;
+        const auto& params = mock.params.params;
+        if ( (params.count(kParamFilterClamp) == 0) || ( (params.count(kParamFilterDeringing) != 0) != negative ) ) {
+            ++gFailures;
+            std::printf("FAIL describe %d: Clamp is missing, or Deringing is %s\n", k,
+                        negative ? "missing" : "defined in the released mode");
+            continue;
+        }
+        const std::vector<std::string>& hint = params.at(kParamFilterClamp)->props.s[kOfxParamPropHint];
+        const char* expected = negative ? (downscale ? kParamFilterClampHint : kParamFilterClampHintBase)
+                                        : (downscale ? kParamFilterClampSourceRangeHint : kParamFilterClampSourceRangeHintBase);
+        if ( hint.empty() || (hint[0] != expected) ) {
+            ++gFailures;
+            std::printf("FAIL describe %d: Clamp's hint is not the one of its mode %s Downscale Filtering\n", k,
+                        downscale ? "with" : "without");
+        }
+        if (negative) {
+            ++gChecks;
+            const std::vector<std::string>& dHint = params.at(kParamFilterDeringing)->props.s[kOfxParamPropHint];
+            if ( dHint.empty() || ( dHint[0] != (downscale ? kParamFilterDeringingHint : kParamFilterDeringingHintBase) ) ) {
+                ++gFailures;
+                std::printf("FAIL describe %d: Deringing's hint is not the one %s Downscale Filtering\n", k,
+                            downscale ? "with" : "without");
             }
         }
     }
@@ -1666,12 +2072,16 @@ main()
     OFX::Private::gEffectSuite = &es;
     Instance unmasked(false), masked(true);
     Instance* inst[2] = { &unmasked, &masked };
+    Instance unmaskedNegative(false, false, true), maskedNegative(true, false, true);
+    gNegative[0] = &unmaskedNegative;
+    gNegative[1] = &maskedNegative;
     Instance options(true, true);
     testRowDriver(inst);
     testPixelCopy(inst);
     testTwoPass(inst);
     testIsotropic(inst);
     testFelineAffine(inst);
+    testWideClip(inst);
     testFringe(options);
     testMaskClamp(options);
     testChannels(options);
@@ -1681,6 +2091,10 @@ main()
     testRowsTiles(unmasked);
     testBlenderChannels(options);
     testDescribeOptIn();
+    testIdentityDeringing(unmaskedNegative);
+    testIdentityDeringing(*gNegative[1], true);
+    testIdentityPassThrough(inst);
+    testPassThroughTerms();
     testThreads(unmasked);
     testVanDerCorput();
     testNone(unmasked);

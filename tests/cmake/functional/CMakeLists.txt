@@ -140,6 +140,14 @@ add_subdirectory(otherdir)
 #      (rows_reference.inc: translations, scales, skews, rotations, every filter, the edges of pictures scaled down,
 #      and the pixel aspect ratio 16/15), through transform3x3InterpolateRow, within 1e-5, but within 1.5e-2 in the
 #      column of the scale scenes whose taps are on a tie in exact arithmetic and a few ulps off it in double;
+#    - transform3x3_clamp: Clamp's eFilterClampNegative renders as the reference host's Transform's Clamp (#367), on
+#      its renders of steps with negative values and values above 1 (transform3x3_clamp_parity.h, written by
+#      tests/cmake/tools/clamp_parity_header.py), with Rows within 1e-6 at every pixel, and the other options as
+#      their render without Clamp set to 0 where negative, through transform3x3InterpolateRow; and Deringing, the
+#      range clamp per pass, against a reference that clamps each pass to the range of what it read (Exact and Rows,
+#      with and without Clamp), Exact's axis-aligned two-pass render bit for bit, NaN kept, as the released Clamp
+#      where that is already separable, and the difference between its two orders of passes on a diagonal edge
+#      (printed);
 #    - transform3x3_roi: the Downscale Filtering choice (#312), and the source RoI of Transform3x3Plugin's
 #      RoI action with it (render scale, PAR, fields, Feline's reach, the canTransform rule) (#288, #292), and the opt-in
 #      Extend Edges (the RoD with and without it, with Black Outside and at the identity, its enabled state and
@@ -304,6 +312,9 @@ target_link_libraries(functional_prefilter_rows PRIVATE openfx::Support)
 sx_test_program(functional_rows_reference rows_reference.cpp)
 target_include_directories(functional_rows_reference PRIVATE "${SX_SUPPORTEXT_DIR}")
 target_link_libraries(functional_rows_reference PRIVATE openfx::Support)
+sx_test_program(functional_transform3x3_clamp transform3x3_clamp.cpp)
+target_include_directories(functional_transform3x3_clamp PRIVATE "${SX_SUPPORTEXT_DIR}")
+target_link_libraries(functional_transform3x3_clamp PRIVATE openfx::Support)
 sx_test_program(functional_transform3x3_roi transform3x3_roi.cpp)
 supportext_add_sources(functional_transform3x3_roi COMPONENTS TRANSFORM3X3)
 # The *_sanitize programs: the same programs, built with -fsanitize=enum, which makes the load of an enum
