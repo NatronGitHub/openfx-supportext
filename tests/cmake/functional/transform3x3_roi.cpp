@@ -12,7 +12,8 @@
 //   fielded render's (counted: the fielded render decides some margins in x and y, the unfielded
 //   one some in y; in x the fielded widths are never smaller, a field line being twice as high);
 // - the exact prefilter: R (w - 1) source pixels beyond the filter's radius R, w the prefilter width;
-// - Rows: the reaches of the table on both axes (ofxsFilterRowsReach) less R, (64 R + 0.5) / round(64 / w) each;
+// - Rows: the reaches of the table on both axes (ofxsFilterRowsReach) less R, (64 R + 0.5) / round(64 / w) each,
+//   with the widths capped at 64 (Exact's and Feline's at 16);
 // - Feline (#292): its reach (ofxsFilterPrefilterFelineReach) less R, written out here from its spec:
 //   max(R w, w + rho + R + ceil(4 c r)) - R per axis, c = 0.39055, rho the filter's reconstruction (its
 //   sigma_recon / c), r = max(sqrt(min(wx, wy)^2 + rho^2), 2 (|w| + rho) / 17);
@@ -326,7 +327,8 @@ expectedMargin(const Case& c)
                                 H(2, 0) / kxd, H(2, 1) / ky, H(2, 2));
         // the output pixels whose centres are in the RoI
         const OfxRectD px = { std::floor(c.roi.x1 * kxd), std::floor(c.roi.y1 * ky), std::ceil(c.roi.x2 * kxd), std::ceil(c.roi.y2 * ky) };
-        const OfxPointD w = OFX::ofxsFilterPrefilterWidthsBound(Hp, px);
+        // the widths of Rows stop at 64, the others at 16
+        const OfxPointD w = OFX::ofxsFilterPrefilterWidthsBound(Hp, px, c.rows ? 64. : 16.);
         // source pixels beyond R: the exact prefilter's R (w - 1), or Feline's reach less R
         double ex = R * (w.x - 1.);
         double ey = R * (w.y - 1.);
@@ -465,6 +467,20 @@ testByHand()
         c.rows = h.rows;
         runCase(in, c, &h.e);
     }
+    // beyond Exact's cap: a scale by 100 gives the widths 50 and 100. Exact stops at 16: R (16 - 1) on both axes. Rows
+    // stops at 64, and both widths read one entry per pixel: 64 R + 0.5 each, less R
+    c.H = OFX::Matrix3x3(100., 0., 10., 0., 100., -6., 0., 0., 1.);
+    c.filter = OFX::eFilterCubic;
+    c.fast = false;
+    c.canTransform = false;
+    c.id = "hand/cubic/scale100";
+    c.rows = false;
+    const OfxPointD exact = { 15. * 4, 15. * 4 };
+    runCase(in, c, &exact);
+    c.id = "hand/cubic/scale100/rows";
+    c.rows = true;
+    const OfxPointD rows = { (64.5 + 64.5 - 1.) * 4, (64.5 + 64.5 - 1.) * 4 };
+    runCase(in, c, &rows);
 }
 
 void
@@ -483,6 +499,7 @@ testCases()
         { "rot20-scale2.5", rotation(2.5, 20.) }, // area 6.25: above the sinc gate 4 only
         { "rot70-scale1.3", rotation(1.3, 70.) }, // below both gates
         { "rot10-scale0.5", rotation(0.5, 10.) }, // scaled up: widths 1
+        { "rot25-scale40", rotation(40., 25.) }, // beyond Exact's cap (16), within Rows' (64)
         { "projective", rotation(3., 40., 4e-4, -3e-4) },
     };
     const OfxPointD scales[] = { { 1., 1. }, { 0.5, 0.5 }, { 0.3, 0.6 } };

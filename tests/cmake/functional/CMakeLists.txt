@@ -133,8 +133,9 @@ add_subdirectory(otherdir)
 #      continuous (its probe count, its aligned and unaligned computations), and is at most 1.15 times
 #      the best Exact's RMS from a brute-force EWA for unaligned footprints. Header-only, as prefilter_roi;
 #    - prefilter_rows: Downscale Filtering's Rows computes its definition (within 1e-6), its table (Mitchell
-#      with B = C = 0.33, the sinc-based filters corrected), sends a tie to the lower entry, and reads no pixel
-#      beyond the reach of the RoI action. Header-only, as prefilter_roi;
+#      with B = C = 0.33, the sinc-based filters corrected), sends a tie to the lower entry, reads no pixel
+#      beyond the reach of the RoI action, and widens its filters beyond Exact's 16 as the reference does. Header-only,
+#      as prefilter_roi;
 #    - rows_reference: Rows renders as the reference host's Transform, within 1e-5, on its renders of ramps and one
 #      white pixel (rows_reference.inc: translations, scales, skews, rotations, every filter, the edges of pictures
 #      scaled down, and the pixel aspect ratio 16/15), through transform3x3InterpolateRow;

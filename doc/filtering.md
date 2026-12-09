@@ -160,7 +160,9 @@ position: Jxx = ∂fx/∂x, Jxy = ∂fx/∂y, Jyx = ∂fy/∂x and Jyy = ∂fy/�
 along an output row moves the sample by (Jxx, Jyx) source pixels, and one step
 to the next row by (Jxy, Jyy). A filter "widened by w" is its kernel stretched
 w times: its weight at a distance d is the kernel's at d / w. Widths below 1
-are 1 (the filter is never narrowed), and they stop at 16, as Exact's.
+are 1 (the filter is never narrowed). From 64 / 1.5 the table below reads one
+entry per pixel, so wider filters are the same (Rows clamps the widths to 64;
+Exact's stop at 16).
 
 **The table.** The reference does not evaluate its kernels at the exact
 distance of each tap. It reads them from a table of 64 entries per source
@@ -189,7 +191,19 @@ options, all eight neighbours get a part.
   |Jxy|.
 - The weights of each axis are divided by their sum.
 - The table (`ofxsFilterRowsTable`): a filter widened by w reads
-  E = round(64 / w) entries per pixel (`ofxsFilterRowsEntries`). The tap i,
+  E = round(64 / w) entries per pixel (`ofxsFilterRowsEntries`), at least 1:
+  the reference keeps widening its filters until E is 1 (from w = 64 / 1.5),
+  and so does Rows (its widths are clamped to 64, `kOfxsFilterRowsMaxWidth`,
+  which renders as any clamp from 64 / 1.5): one kernel widened by w, not a
+  pyramid of downscaled images. Measured with line and point impulses for
+  every filter at downscales of 8 to 48, sweeps of the shift and the scale,
+  and Card3D's Lens-In (downscales of 4 to 48), Rows gives the reference's
+  values to about 2e-6 (2e-7 on Card3D). For example, the two centre pixels
+  of a 32 × 32 opaque card scaled down by 20 are 0.5906 and 0.5714.
+  The remaining differences are ties of the table: at exact ties at
+  downscales of 64, 96 and 128 the reference rounds half up, where Rows
+  rounds half down (no single rule fits every tie), and near ties at a few
+  scales differ by up to 1.2e-2 on a high-contrast step. The tap i,
   at the signed distance d = i + 0.5 − c from its filter's centre c, reads the
   entry ⌈d E − ½⌉, with d E rounded to single precision first: a tie, or a tap
   within single precision of one, reads the lower entry, toward −∞ (−23 for
@@ -279,8 +293,20 @@ they differ in the last two columns only, by about the same amounts.
   reads black: up to 0.4 on the checker. The openfx-misc cases record this for
   every option.
 
+**The cost.** Rows reads (2 reach(wa) + 1) × (2 reach(wc) + 1) taps per
+output pixel (reach below), up to 129 × 129 with Cubic and 385 × 385 with
+Lanczos6, against 33 × 33 and 97 × 97 at 16: the cost grows with the square
+of the widths, up to a downscale of about 43 (64 / 1.5, one table entry per
+pixel), and stays there beyond. It matters where many output pixels are
+scaled down that much: the band near the horizon of a perspective transform
+(CornerPin, Card3D), where every pixel is at the largest reach, and where
+the source RoI grows from 93 to 382 source pixels on each side with Lanczos6
+(the host clips it to the source's RoD). The tap arrays, on the stack, are sized
+per filter (`ofxsFilterRowsMaxTaps`, 387 for Lanczos6), and the taps are
+bounded by their size.
+
 The tests `functional_prefilter_rows` (the table, the ties, the output box,
-the definition and the reach), `functional_rows_reference` (the renders of
+the definition, the reach and the cap), `functional_rows_reference` (the renders of
 the reference host) and `functional_transform3x3_paths` (Rows' render paths,
 its RoD, and tiles rendered from their RoI) check Rows.
 
@@ -449,7 +475,8 @@ column of first-pass values per tap, more than the merged taps of the
 per-pixel render, and the cost rule then takes the per-pixel render.
 
 **The 16× cap.** σ_F, Exact's widths and the RoI reach all stop at a downscale
-of 16 (`kOfxsFilterPrefilterMaxWidth`); beyond it the output aliases.
+of 16 (`kOfxsFilterPrefilterMaxWidth`); beyond it the output aliases. Rows'
+widths go on to one table entry per pixel (see "Rows").
 
 ### σ_interp, the reconstruction of each filter
 
@@ -522,10 +549,12 @@ margin:
   them the Gaussian's ⌈4 c r⌉ taps around that, where r, the probes' radius,
   is at most max(√(min(wx, wy)² + ρ²), 2 (√(wx² + wy²) + ρ) / 17). The lazy render
   reads the same taps.
-- **Rows**: reach(wx) + reach(wy) − R, with the widths of Exact's bound, where
+- **Rows**: reach(wx) + reach(wy) − R, with the widths of Exact's bound but
+  clamped to 64, where
   reach(w) = (64 R + ½) / round(64 / w) is how far the taps of a filter
   widened by w reach in its table (`ofxsFilterRowsReach`, which the taps use
-  too). The table rounds the width up by as much as 12.5 %. On each axis, the
+  too), at most 64 R + ½. The table rounds the width up by as much as 50 %
+  (one entry per pixel from w = 64 / 1.5). On each axis, the
   filter along the row reaches reach(w) of its width, and the filter across
   it reaches that of its own width, plus the shift of the line, at most the
   reach along the row (the line's slope is at most 1). With Impulse, half a

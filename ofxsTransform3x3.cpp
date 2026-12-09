@@ -959,7 +959,8 @@ Transform3x3Plugin::getRegionFilter(double time) const
 // Downscale Filtering: the kernel of radius R (prefilterRadius) is widened by the derivative of the
 // transform, up to kOfxsFilterPrefilterMaxWidth (ofxsFilterInterpolate2DPrefilter): the source RoI must
 // be expanded by R * (width - 1) source pixels more, returned here in canonical coordinates (x, y); with
-// Feline, its reach (ofxsFilterPrefilterFelineReach) less R. The
+// Feline, its reach (ofxsFilterPrefilterFelineReach) less R; with Rows, whose widths go up to
+// kOfxsFilterRowsMaxWidth, the reaches of its table (ofxsFilterRowsReach) less R. The
 // widths are bounded at the pixels of roi, over the inverse transforms of the render, in the same pixel
 // coordinates (PAR, render scale), for both an unfielded and a fielded render (the field is not known in
 // getRegionsOfInterest): exact for an affine transform (see ofxsFilterPrefilterWidthsBound). They are
@@ -977,6 +978,7 @@ Transform3x3Plugin::getPrefilterRoIExpansion(double time,
                                              bool hostTransform) const
 {
     const int prefilterRadius = ofxsFilterRadius(filter);
+    const double cap = (downscale == eFilterDownscaleRows) ? kOfxsFilterRowsMaxWidth : kOfxsFilterPrefilterMaxWidth;
     const double srcPar = _srcClip->getPixelAspectRatio();
     const double dstPar = _dstClip->getPixelAspectRatio();
     double ex = 0.;
@@ -992,7 +994,7 @@ Transform3x3Plugin::getPrefilterRoIExpansion(double time,
         double wx = 1.;
         double wy = 1.;
         for (size_t t = 0; t < transforms.invtransform.size(); ++t) {
-            const OfxPointD w = ofxsFilterPrefilterWidthsBound(transforms.invtransform[t], dstPixels);
+            const OfxPointD w = ofxsFilterPrefilterWidthsBound(transforms.invtransform[t], dstPixels, cap);
             wx = (std::max)(wx, w.x);
             wy = (std::max)(wy, w.y);
         }

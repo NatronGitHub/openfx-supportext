@@ -1,7 +1,7 @@
 // functional_prefilter_rows: Downscale Filtering's Rows (ofxsFilterInterpolate2DRows), on a float Alpha source
 // with the real ofxsFilter.h. Rows is defined in doc/filtering.md: a row of the output is a line across the
 // source; along the source axis that the line follows most, the filter is centred on the sample and widened
-// by the step along the row; in each source column (or row) it takes in, the filter of the other axis is
+// by the step along the row, up to 64; in each source column (or row) it takes in, the filter of the other axis is
 // centred on the line. The filters are read from a table of 64 entries per pixel.
 //
 // What it checks:
@@ -11,19 +11,26 @@
 // - the taps (ofxsFilterRowsTaps): they sum to 1, a tap exactly half an entry away reads the lower entry (a
 //   filter widened by 1 / 0.7 at a source position between two pixels), and so does a tap within single
 //   precision of a tie (the reference's weights of a scale by 0.7, measured), and they stay within the reach that
-//   Transform3x3Plugin::getPrefilterRoIExpansion adds to the source RoI (ofxsFilterRowsReach), for 6000 derivatives,
-//   among them the widths that the table rounds up the most and rows at nearly 45 degrees;
+//   Transform3x3Plugin::getPrefilterRoIExpansion adds to the source RoI (ofxsFilterRowsReach), for 8000 derivatives,
+//   among them the widths that the table rounds up the most (by 14 to 16, and by 42 to 46, one entry per pixel),
+//   widths beyond the cap, and rows at nearly 45 degrees;
 // - the definition: ofxsFilterInterpolate2DRows is, within 1e-6, the definition evaluated naively here, for
 //   Cubic, Mitchell, Lanczos6 and Sinc4, without and with Clamp and Black Outside, for derivatives that follow
-//   the rows or the columns of the source (rotations, scales down to 1/20 (the cap), skews), inside the source
-//   and across its edges;
+//   the rows or the columns of the source (rotations, scales down to 1/100, beyond the cap of 64, skews), inside the
+//   source and across its edges;
+// - the wide filters: Rows widens its filters beyond Exact's cap of 16 (from 64 / 1.5 the table reads one entry per
+//   pixel, so a wider filter is the same; the widths are clamped to 64): the reference's alphas of a 32 x 32 opaque
+//   card scaled down by 20 and by 22 (Card3D with a Lens-In Focal of 10 and 11, measured), within 1e-6, where a cap
+//   at 16 gives 0.69 and 0.62; a filter widened by 64 or more has its 385 taps (Lanczos6), the largest reach;
 // - Impulse and Box, which are not kernel filters: Impulse is the nearest pixel along the row, then on the line,
 //   and Box the supersampling ofxsFilterInterpolate2DSuper (as Exact and Feline do), bit for bit;
 // - the output pixels that Rows renders with Black Outside (ofxsFilterRowsOutputBox), against the first and last
 //   ones the reference renders for scales by 0.3, 0.5 and 0.8 and fractional translations.
 //
 // Why: Rows must compute its definition, which is what the reference host's Transform computes (measured: see
-// doc/filtering.md), and the host must be asked for every pixel it reads.
+// doc/filtering.md), and the host must be asked for every pixel it reads. Its tap arrays are sized per filter for
+// the widest filter (ofxsFilterRowsMaxTaps), and the taps are bounded by the arrays' own size, so a render
+// cannot write beyond them; a size too short would drop taps, which the 385 taps of the cap check catch.
 //
 // Prints one line per failed check, and exits with 0 if all passed.
 #include <algorithm>
@@ -66,28 +73,30 @@ rnd(unsigned int* state)
     return (*state >> 8) / 16777216.;
 }
 
-// a float Alpha source of the fake host, with values in [-0.5, 1.5)
+// a float Alpha source of the fake host, kW x kH with values in [-0.5, 1.5), or w x h of 1 (opaque)
 struct Source
 {
     std::vector<float> data;
     SxMock::Props props;
     std::unique_ptr<OFX::Image> image;
 
-    Source()
-        : data( (size_t)kW * kH )
+    Source(int w = kW,
+           int h = kH,
+           bool opaque = false)
+        : data( (size_t)w * h, 1.f )
     {
         unsigned int state = 12345u;
-        for (int i = 0; i < kW * kH; ++i) {
+        for (int i = 0; i < w * h && !opaque; ++i) {
             data[i] = (float)(2. * rnd(&state) - 0.5);
         }
         props.p[kOfxImagePropData] = { (void*)&data[0] };
-        props.i[kOfxImagePropRowBytes] = { (int)(kW * sizeof(float)) };
+        props.i[kOfxImagePropRowBytes] = { (int)(w * sizeof(float)) };
         props.d[kOfxImagePropPixelAspectRatio] = { 1. };
         props.s[kOfxImageEffectPropComponents] = { kOfxImageComponentAlpha };
         props.s[kOfxImageEffectPropPixelDepth] = { kOfxBitDepthFloat };
         props.s[kOfxImageEffectPropPreMultiplication] = { kOfxImagePreMultiplied };
-        props.i[kOfxImagePropRegionOfDefinition] = { 0, 0, kW, kH };
-        props.i[kOfxImagePropBounds] = { 0, 0, kW, kH };
+        props.i[kOfxImagePropRegionOfDefinition] = { 0, 0, w, h };
+        props.i[kOfxImagePropBounds] = { 0, 0, w, h };
         props.s[kOfxImagePropField] = { kOfxImageFieldNone };
         props.s[kOfxImagePropUniqueIdentifier] = { "source" };
         props.d[kOfxImageEffectPropRenderScale] = { 1., 1. };
@@ -132,13 +141,19 @@ tableKernel(OFX::FilterEnum filter,
     return rawKernel(filter, entry);
 }
 
+// the widths of Rows are clamped to 64 (from 64 / 1.5 the table reads one entry per pixel: wider is the same)
 double
 clampWidth(double w)
 {
-    return (w > 1.) ? (std::min)(w, OFX::kOfxsFilterPrefilterMaxWidth) : 1.;
+    return (w > 1.) ? (std::min)(w, 64.) : 1.;
 }
 
-// the taps of one axis, by their definition: the weight of each pixel from f - 60 to f + 60
+// the pixels from f - kNaiveReach to f + kNaiveReach that naiveTaps() weighs: beyond the reach of Lanczos6 widened
+// by 64, 3 * 64 + 0.5
+const int kNaiveReach = 200;
+const int kNaiveTaps = 2 * kNaiveReach + 1;
+
+// the taps of one axis, by their definition: the weight of each pixel from f - kNaiveReach to f + kNaiveReach
 void
 naiveTaps(OFX::FilterEnum filter,
           double f,
@@ -147,10 +162,10 @@ naiveTaps(OFX::FilterEnum filter,
           std::vector<double>* k)
 {
     const int entries = (std::max)( 1, (std::min)( kN, (int)std::floor(kN / w + 0.5) ) );
-    *first = (int)std::floor(f) - 60;
-    k->assign(121, 0.);
+    *first = (int)std::floor(f) - kNaiveReach;
+    k->assign(kNaiveTaps, 0.);
     double sum = 0.;
-    for (int i = 0; i < 121; ++i) {
+    for (int i = 0; i < kNaiveTaps; ++i) {
         // the distance in entries in single precision, then a tie to the lower entry
         const double entry = std::ceil( (double)(float)( (*first + i + 0.5 - f) * entries ) - 0.5 );
         if (std::abs(entry) <= 4. * kN) {
@@ -158,7 +173,7 @@ naiveTaps(OFX::FilterEnum filter,
             sum += (*k)[i];
         }
     }
-    for (int i = 0; i < 121; ++i) {
+    for (int i = 0; i < kNaiveTaps; ++i) {
         (*k)[i] /= sum;
     }
 }
@@ -186,12 +201,12 @@ naiveRows(OFX::FilterEnum filter,
     double acc = 0.;
     double vmin = HUGE_VAL, vmax = -HUGE_VAL;
     bool any = false;
-    for (int i = 0; i < 121; ++i) {
+    for (int i = 0; i < kNaiveTaps; ++i) {
         if (ka[i] == 0.) {
             continue;
         }
         naiveTaps(filter, fc + slope * (a1 + i + 0.5 - fa), wc, &c1, &kc);
-        for (int j = 0; j < 121; ++j) {
+        for (int j = 0; j < kNaiveTaps; ++j) {
             const double w = ka[i] * kc[j];
             if (w == 0.) {
                 continue;
@@ -248,14 +263,17 @@ void
 testDefinition(const Source& src,
                const char* what)
 {
-    // the derivatives (Jxx, Jxy, Jyx, Jyy): rotations that follow the rows and the columns, scales, the cap,
-    // skews, and a row at 45 degrees (the rows of the source are followed)
+    // the derivatives (Jxx, Jxy, Jyx, Jyy): rotations that follow the rows and the columns, scales, Exact's cap (16)
+    // and beyond it, one entry per pixel (Lanczos6's 385 taps), beyond Rows' cap (64), skews, and a row at 45 degrees
+    // (the rows of the source are followed)
     const double c30 = std::cos(OFXS_PI / 6.), s30 = std::sin(OFXS_PI / 6.);
     const double c75 = std::cos(5. * OFXS_PI / 12.), s75 = std::sin(5. * OFXS_PI / 12.);
     const double Js[][4] = {
         {1., 0., 0., 1.}, {c30, -s30, s30, c30}, {c75, s75, -s75, c75}, {2.5, 0., 0., 1. / 0.7},
         {1. / 0.6 * c30, -s30 / 0.45, s30 / 0.6, c30 / 0.45}, {1., 1., 0., 1.}, {1., 0., 0.3, 1.}, {20., 0., 0., 3.},
         {0.5, 0., 0., 0.25}, {-1.3, 0.2, 0.4, -2.1}, {0.7, 0.7, -0.7, 0.7}, {0.1, 3., -2., 0.2},
+        {20., 0., 0., 20.}, {30. * c30, -22. * s30, 30. * s30, 22. * c30}, {50., 0., 0., 0.5}, {100., 3., -1., 70.},
+        {0.4, 45., -64., 0.2},
     };
     // sample positions: inside, between two pixels (ties), across the edges and outside
     const double ps[][2] = {
@@ -304,9 +322,10 @@ testNotKernel(const Source& src,
 
 // The taps of Rows stay within the reach of Transform3x3Plugin::getPrefilterRoIExpansion: on each axis, the tap
 // centres are within ofxsFilterRowsReach(wx) + ofxsFilterRowsReach(wy) of the sample, wx and wy the norms of the
-// rows of J, clamped (the filter along the row within the reach of its own width). The derivatives: random ones,
-// one axis scaled down by 14 to 16 (where the table rounds the width up the most) with the other at 1, and a row
-// at nearly 45 degrees scaled up (|Jxx| < 1, the slope near 1) with the other axis scaled down by 14 to 16.
+// rows of J, clamped (the filter along the row within the reach of its own width). The derivatives: random ones
+// (scales down by up to 70, beyond the cap), one axis scaled down by 14 to 16 or by 42 to 46 (where the table rounds
+// the width up the most: 4 entries per pixel, then 1) with the other at 1, and a row at nearly 45 degrees scaled up
+// (|Jxx| < 1, the slope near 1) with the other axis scaled down by as much.
 template <OFX::FilterEnum filter>
 void
 testReach(const char* what)
@@ -314,22 +333,24 @@ testReach(const char* what)
     unsigned int state = 4242u;
     double worst = 0.;
     double worstAlong = -HUGE_VAL;
-    for (int n = 0; n < 6000; ++n) {
+    for (int n = 0; n < 8000; ++n) {
         double J[4];
+        // the widths that the table rounds up the most: 4 entries per pixel, then 1
+        const double wide = ( (n / 3) % 2 == 0 ) ? 14. + 2. * rnd(&state) : 42. + 4. * rnd(&state);
         if (n % 3 == 0) {
             const double angle = 2. * OFXS_PI * rnd(&state);
-            const double sx = 0.3 + 14. * rnd(&state) * rnd(&state), sy = 0.3 + 14. * rnd(&state) * rnd(&state);
+            const double sx = 0.3 + 70. * rnd(&state) * rnd(&state), sy = 0.3 + 70. * rnd(&state) * rnd(&state);
             const double skew = 2. * rnd(&state) - 1.;
             const double c = std::cos(angle), s = std::sin(angle);
             const double Jr[4] = { sx * c, sx * (skew * c - s), sy * s, sy * (skew * s + c) };
             std::copy(Jr, Jr + 4, J);
         } else if (n % 3 == 1) {
-            const double w = 14. + 2. * rnd(&state);
+            const double w = wide;
             const bool x = (n % 2) != 0;
             const double Jw[4] = { x ? w : 1., 0., 0., x ? 1. : w };
             std::copy(Jw, Jw + 4, J);
         } else {
-            const double a = 0.3 + 0.69 * rnd(&state), w = 14. + 2. * rnd(&state);
+            const double a = 0.3 + 0.69 * rnd(&state), w = wide;
             const double Jd[4] = { a, w, -a * (1. + 0.01 * rnd(&state)), 0. };
             std::copy(Jd, Jd + 4, J);
         }
@@ -341,7 +362,7 @@ testReach(const char* what)
         const double along = rows ? J[0] : J[2];
         const double slope = (rows ? J[2] : J[0]) / along;
         const double fa = rows ? fx : fy, fc = rows ? fy : fx;
-        OFX::OfxsFilterPrefilterTaps ta, tc;
+        OFX::OfxsFilterRowsTaps<filter> ta, tc;
         if ( !OFX::ofxsFilterRowsTaps<filter>(fa, clampWidth( std::abs(along) ), true, 0, 1000, 0, 1000, &ta) ) {
             check(false, "the taps along the row", n);
             continue;
@@ -371,6 +392,42 @@ testReach(const char* what)
     check(worstAlong <= 0., "the taps along the row are within the reach of their width", worstAlong);
     std::printf("  %s: the farthest tap is %.3g pixel inside the reach\n", what, -worst);
 }
+// Rows widens its filters beyond Exact's cap of 16. Measured on the reference with Card3D, a 32 x 32 opaque card (alpha 1)
+// scaled down by 20 and by 22 (a Lens-In Focal of 10 and 11; a negative Focal mirrors the pixels) about its centre,
+// Cubic with Black Outside: the alphas of its two centre pixels, sampled at (f, f) with f = 16 -+ scale / 2, are
+// 0.5906079 (f = 6) and 0.5713825 (f = 26) at 20, and 0.5326084 (f = 5) and 0.5131541 (f = 27) at 22 (the table's
+// ties make them differ; a cap at 16 gives 0.69 and 0.62). Then the taps of a filter widened by 64 or more: Lanczos6 has 385 (the pixels within
+// 3 * 64 + 0.5 of the sample), within ofxsFilterRowsMaxTaps.
+void
+testCap()
+{
+    const Source card(32, 32, true);
+    const struct
+    {
+        double scale; // the scale down
+        double alpha[2]; // the reference's alphas at f = 16 - scale / 2 and 16 + scale / 2
+    } cases[] = { { 20., { 0.5906079, 0.5713825 } }, { 22., { 0.5326084, 0.5131541 } } };
+    for (const auto& c : cases) {
+        for (int i = 0; i < 2; ++i) {
+            // the output pixels 15 and 16 sample the source at 16 -+ scale / 2
+            const double f = 16. + c.scale * (i + 0.5 - 1.);
+            float a = -1.f;
+            OFX::ofxsFilterInterpolate2DRows<float, 1, OFX::eFilterCubic, false>(f, f, c.scale, 0., 0., c.scale, card.image.get(), true, &a);
+            check(std::abs(a - c.alpha[i]) <= 1e-6, "the centre alphas of a card scaled down by 20 or 22 are the reference's", a);
+        }
+    }
+    for (const double w : { 64., 1000. }) {
+        OFX::OfxsFilterRowsTaps<OFX::eFilterLanczos6> t;
+        const bool ok = OFX::ofxsFilterRowsTaps<OFX::eFilterLanczos6>(500.3, w, true, 0, 1000, 0, 1000, &t);
+        check(ok && (t.n == 385) && (t.n <= OFX::ofxsFilterRowsMaxTaps(OFX::eFilterLanczos6)), "a filter widened by 64 or more has 385 taps", t.n);
+        double sum = 0.;
+        for (int i = 0; i < t.n; ++i) {
+            sum += t.k[i];
+        }
+        check(std::abs(sum - 1.) <= 1e-12, "the 385 taps sum to 1", sum);
+    }
+}
+
 } // namespace
 
 int
@@ -398,7 +455,7 @@ main()
     // a tie: a filter widened by 1 / 0.7 (45 entries per pixel) at 37, between the pixels 36 and 37, whose
     // centres are 22.5 entries away: the pixel 36 reads the entry -23 and the pixel 37 the entry 22
     {
-        OFX::OfxsFilterPrefilterTaps t;
+        OFX::OfxsFilterRowsTaps<OFX::eFilterLanczos4> t;
         const bool ok = OFX::ofxsFilterRowsTaps<OFX::eFilterLanczos4>(37., 1. / 0.7, true, 0, kW, 0, kW, &t);
         check(ok, "the taps of the tie", 0);
         if (ok) {
@@ -416,7 +473,7 @@ main()
     // reference's 0.473899 times 32), not 15.143128 (the entries -31, 14 and 59)
     {
         const double f = 15.2;
-        OFX::OfxsFilterPrefilterTaps t;
+        OFX::OfxsFilterRowsTaps<OFX::eFilterCubic> t;
         const bool ok = OFX::ofxsFilterRowsTaps<OFX::eFilterCubic>(f, 1. / 0.7, true, 0, kW, 0, kW, &t);
         check(ok, "the taps of the single-precision tie", 0);
         if (ok) {
@@ -467,6 +524,7 @@ main()
     testReach<OFX::eFilterLanczos6>("the reach of Lanczos6");
 
     const Source src;
+    testCap();
     testDefinition<OFX::eFilterCubic, false>(src, "Cubic is its definition");
     testDefinition<OFX::eFilterCubic, true>(src, "Cubic with Clamp is its definition");
     testDefinition<OFX::eFilterMitchell, false>(src, "Mitchell is its definition");
