@@ -25,7 +25,6 @@
 #include "ofxsRamp.h"
 
 #include <cmath>
-#include "ofxsChoiceToEnum.h"
 #include "ofxsCoords.h" // Coords::fround
 
 #ifdef __APPLE__

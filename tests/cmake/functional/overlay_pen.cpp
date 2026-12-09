@@ -640,7 +640,7 @@ testRampUnknownType(OfxPluginEntryPoint* entry)
 
 // RampInteractHelper with the plug-in's own params (RampInteractParams): other names, None as the first Type option,
 // and no Show Interact or Interactive Update param (the overlay is always shown, and the points are set during the drag),
-// as NoiseOFX's ramp (openfx-misc).
+// e.g. the Noise generator (openfx-misc#566).
 class OwnParamsRampInteractHelper
     : public OFX::RampInteractHelper
 {
