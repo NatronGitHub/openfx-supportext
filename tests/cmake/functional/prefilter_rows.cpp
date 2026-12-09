@@ -17,7 +17,7 @@
 // - the definition: ofxsFilterInterpolate2DRows is, within 1e-6, the definition evaluated naively here, for
 //   Cubic, Mitchell, Lanczos6 and Sinc4, without and with Clamp and Black Outside, for derivatives that follow
 //   the rows or the columns of the source (rotations, scales down to 1/100, beyond the cap of 64, skews), inside the
-//   source and across its edges;
+//   source and across its edges, and at the centre of a 400 x 400 source scaled down by 40 and 64;
 // - the wide filters: Rows widens its filters beyond Exact's cap of 16 (from 64 / 1.5 the table reads one entry per
 //   pixel, so a wider filter is the same; the widths are clamped to 64): the reference's alphas of a 32 x 32 opaque
 //   card scaled down by 20 and by 22 (Card3D with a Lens-In Focal of 10 and 11, measured), within 1e-6, where a cap
@@ -73,17 +73,21 @@ rnd(unsigned int* state)
     return (*state >> 8) / 16777216.;
 }
 
-// a float Alpha source of the fake host, kW x kH with values in [-0.5, 1.5), or w x h of 1 (opaque)
+// a float Alpha source of the fake host, w x h (kW x kH) with values in [-0.5, 1.5), or of 1 (opaque)
 struct Source
 {
+    int w;
+    int h;
     std::vector<float> data;
     SxMock::Props props;
     std::unique_ptr<OFX::Image> image;
 
-    Source(int w = kW,
-           int h = kH,
+    Source(int w_ = kW,
+           int h_ = kH,
            bool opaque = false)
-        : data( (size_t)w * h, 1.f )
+        : w(w_)
+        , h(h_)
+        , data( (size_t)w_ * h_, 1.f )
     {
         unsigned int state = 12345u;
         for (int i = 0; i < w * h && !opaque; ++i) {
@@ -215,11 +219,11 @@ naiveRows(OFX::FilterEnum filter,
             int y = rows ? c1 + j : a1 + i;
             double v = 0.;
             if ( !blackOutside ) {
-                x = (std::max)( 0, (std::min)(x, kW - 1) );
-                y = (std::max)( 0, (std::min)(y, kH - 1) );
+                x = (std::max)( 0, (std::min)(x, src.w - 1) );
+                y = (std::max)( 0, (std::min)(y, src.h - 1) );
             }
-            if ( (0 <= x) && (x < kW) && (0 <= y) && (y < kH) ) {
-                v = src.data[(size_t)y * kW + x];
+            if ( (0 <= x) && (x < src.w) && (0 <= y) && (y < src.h) ) {
+                v = src.data[(size_t)y * src.w + x];
                 any = true;
                 acc += w * v;
                 vmin = (std::min)(vmin, v);
@@ -287,6 +291,31 @@ testDefinition(const Source& src,
                 OFX::ofxsFilterInterpolate2DRows<float, 1, filter, clamp>(p[0], p[1], J[0], J[1], J[2], J[3], src.image.get(), black != 0, &pix);
                 const double expected = naiveRows(filter, clamp, p[0], p[1], J, src, black != 0);
                 const double e = std::abs(pix - expected);
+                worst = (std::max)(worst, e);
+                check(e <= 1e-6, what, e);
+            }
+        }
+    }
+    std::printf("  %s: worst difference %.3g\n", what, worst);
+}
+
+// The definition on a source larger than the widest reach (400 x 400), at its centre: wide filters on both axes
+// whose taps are all inside the source, for plain scales (every column has the same taps) and a row at nearly 90
+// degrees (the columns of the source are followed)
+template <OFX::FilterEnum filter, bool clamp>
+void
+testDefinitionLarge(const Source& src,
+                    const char* what)
+{
+    const double Js[][4] = { {40., 0., 0., 40.}, {64., 0., 0., 64.}, {30., 0., 0., 50.}, {0.02, 64., 40., 0.01} };
+    const double ps[][2] = { {200.3, 199.7}, {200., 200.5} };
+    double worst = 0.;
+    for (const double* J : Js) {
+        for (const double* p : ps) {
+            for (int black = 0; black < 2; ++black) {
+                float pix = -1.f;
+                OFX::ofxsFilterInterpolate2DRows<float, 1, filter, clamp>(p[0], p[1], J[0], J[1], J[2], J[3], src.image.get(), black != 0, &pix);
+                const double e = std::abs( pix - naiveRows(filter, clamp, p[0], p[1], J, src, black != 0) );
                 worst = (std::max)(worst, e);
                 check(e <= 1e-6, what, e);
             }
@@ -532,6 +561,11 @@ main()
     testDefinition<OFX::eFilterLanczos6, false>(src, "Lanczos6 is its definition");
     testDefinition<OFX::eFilterLanczos6, true>(src, "Lanczos6 with Clamp is its definition");
     testDefinition<OFX::eFilterSinc4, false>(src, "Sinc4 is its definition");
+    {
+        const Source large(400, 400);
+        testDefinitionLarge<OFX::eFilterCubic, false>(large, "Cubic is its definition on a large source");
+        testDefinitionLarge<OFX::eFilterLanczos6, true>(large, "Lanczos6 with Clamp is its definition on a large source");
+    }
     testNotKernel<OFX::eFilterImpulse>(src, "Impulse is the nearest pixel on the row's line");
     testNotKernel<OFX::eFilterBox>(src, "Box is ofxsFilterInterpolate2DSuper");
 

@@ -303,7 +303,8 @@ scaled down that much: the band near the horizon of a perspective transform
 the source RoI grows from 93 to 382 source pixels on each side with Lanczos6
 (the host clips it to the source's RoD). The tap arrays, on the stack, are sized
 per filter (`ofxsFilterRowsMaxTaps`, 387 for Lanczos6), and the taps are
-bounded by their size.
+bounded by their size. Without a slope (a scale), every source column (or row) has
+the same taps, so Rows computes them once per output pixel.
 
 The tests `functional_prefilter_rows` (the table, the ties, the output box,
 the definition, the reach and the cap), `functional_rows_reference` (the renders of

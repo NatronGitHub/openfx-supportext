@@ -2541,11 +2541,20 @@ ofxsFilterInterpolate2DRows(double fx,
     }
     bool any = false;
     bool black = false;
+    // The taps of a column (or row) depend only on where the line crosses it: without a slope (a scale), every
+    // column has the same taps, computed once. The same values in the same order, so the same result.
+    double fPrev = 0.;
+    int have = 0; // 0: none yet; 1: tc holds the taps at fPrev; -1: there are none at fPrev
     for (int i = 0; i < ta.n; ++i) {
         if (ta.k[i] == 0.) {
             continue;
         }
-        if ( !ofxsFilterRowsTaps<filter>(fc + slope * (ta.first + i + 0.5 - fa), wc, blackOutside, cb1, cb2, cr1, cr2, &tc) ) {
+        const double f = fc + slope * (ta.first + i + 0.5 - fa);
+        if ( (have == 0) || (f != fPrev) ) {
+            fPrev = f;
+            have = ofxsFilterRowsTaps<filter>(f, wc, blackOutside, cb1, cb2, cr1, cr2, &tc) ? 1 : -1;
+        }
+        if (have < 0) {
             continue;
         }
         for (int j = 0; j < tc.n; ++j) {
