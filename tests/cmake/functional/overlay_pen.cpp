@@ -28,6 +28,7 @@
 // A Ramp Type value that is not an option disables the overlay, as None (#327; also built with -fsanitize=enum).
 // RampInteractHelper also works with a plug-in's own params (RampInteractParams: other names, another None option,
 // no Show Interact or Interactive Update param).
+// RampInteractHelperOldParams (openfx-misc's Ramp) drives the old param names.
 // And a V1 draw action without a current OpenGL context (the host's error: the spec requires one)
 // returns kOfxStatReplyDefault and draws nothing, without any OpenGL call: legacy OpenGL calls
 // without a context crash (macOS) (#325).
@@ -639,6 +640,50 @@ testRampUnknownType(OfxPluginEntryPoint* entry)
     }
 }
 
+// RampInteractHelperOldParams (openfx-misc's Ramp): the old names of the point, Type and Interactive Update params, and
+// the current Show Interact. A drag of point 0 sets point0, during the drag with Interactive Update, at penUp without;
+// with None, a press on point 0 is not trapped.
+int gOldRampType = 0;
+
+void
+oldParamsRampParams(SxMock::Effect& e,
+                    bool interactive,
+                    double /*dx*/)
+{
+    e.addParam(kParamRampPoint0Old, kOfxParamTypeDouble2D, V{100., 100.});
+    e.addParam(kParamRampPoint1Old, kOfxParamTypeDouble2D, V{300., 300.});
+    e.addParam(kParamRampTypeOld, kOfxParamTypeChoice, V{(double)gOldRampType}).props.s[kOfxParamPropChoiceOption] =
+        { "Linear", "PLinear", "Ease-in", "Ease-out", "Smooth", "None" };
+    e.addParam(kParamRampInteractiveOld, kOfxParamTypeBoolean, V{interactive ? 1. : 0.});
+    e.addParam(kParamRampInteractOpen, kOfxParamTypeBoolean, V{1.});
+    e.addClip(kOfxImageEffectOutputClipName);
+}
+
+void
+testRampOldParams(OfxPluginEntryPoint* entry)
+{
+    gOldRampType = OFX::eRampTypeLinear;
+    for (bool interactive : { false, true }) {
+        const std::string id = std::string("ramp_old_params/linear") + (interactive ? "/interactive" : "");
+        Session t(id, entry, oldParamsRampParams, interactive, 0.);
+        check(t.down(101., 100.) == kOfxStatOK, id, "penDown on point 0 is trapped");
+        t.motion(131., 120.);
+        check(t.writes() == (interactive ? 1 : 0), id, "the motion sets point0 only with Interactive Update");
+        t.up(131., 120.);
+        check(t.writes() == 1 && t.writes(kParamRampPoint0Old) == 1 && t.value(kParamRampPoint0Old, 0) == 130. &&
+              t.value(kParamRampPoint0Old, 1) == 120., id, "point0 is set once, to the drag end");
+    }
+    {
+        gOldRampType = OFX::eRampTypeNone;
+        const std::string id = "ramp_old_params/none";
+        Session t(id, entry, oldParamsRampParams, false, 0.);
+        check(t.down(101., 100.) == kOfxStatReplyDefault, id, "penDown on point 0 is not trapped");
+        t.motion(130., 120.);
+        t.up(130., 120.);
+        check(t.writes() == 0, id, "nothing is written");
+    }
+}
+
 // RampInteractHelper with the plug-in's own params (RampInteractParams): other names, None as the first Type option,
 // and no Show Interact or Interactive Update param (the overlay is always shown, and the points are set during the drag),
 // e.g. the Noise generator (openfx-misc#566).
@@ -747,6 +792,7 @@ main()
     testTransformCircleDrag( OFX::TransformOverlayDescriptor().getMainEntry() );
     testTransformRotatedScaledSkewed( OFX::TransformOverlayDescriptor().getMainEntry() );
     testRampUnknownType( OFX::RampOverlayDescriptor().getMainEntry() );
+    testRampOldParams( OFX::RampOverlayDescriptorOldParams().getMainEntry() );
     testRampOwnParams( OwnParamsRampOverlayDescriptor().getMainEntry() );
 
     std::printf("overlay pen: %d checks, %d failed\n", gChecks, gFailures);
