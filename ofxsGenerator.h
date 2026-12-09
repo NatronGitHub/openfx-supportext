@@ -180,13 +180,15 @@ public:
                       OFX::ImageEffect* effect,
                       const char* angleParamName = NULL);
 
-    virtual bool draw(const OFX::DrawArgs &args) OVERRIDE FINAL;
-    virtual bool penMotion(const OFX::PenArgs &args) OVERRIDE FINAL;
-    virtual bool penDown(const OFX::PenArgs &args) OVERRIDE FINAL;
-    virtual bool penUp(const OFX::PenArgs &args) OVERRIDE FINAL;
-    virtual bool keyDown(const OFX::KeyArgs &args) OVERRIDE FINAL;
-    virtual bool keyUp(const OFX::KeyArgs & args) OVERRIDE FINAL;
-    virtual void loseFocus(const OFX::FocusArgs &args) OVERRIDE FINAL;
+    // Not final: a plug-in's interact can derive from this one, handle its own handles, and call these for the
+    // generator's rectangle.
+    virtual bool draw(const OFX::DrawArgs &args) OVERRIDE;
+    virtual bool penMotion(const OFX::PenArgs &args) OVERRIDE;
+    virtual bool penDown(const OFX::PenArgs &args) OVERRIDE;
+    virtual bool penUp(const OFX::PenArgs &args) OVERRIDE;
+    virtual bool keyDown(const OFX::KeyArgs &args) OVERRIDE;
+    virtual bool keyUp(const OFX::KeyArgs & args) OVERRIDE;
+    virtual void loseFocus(const OFX::FocusArgs &args) OVERRIDE;
 
 private:
 
