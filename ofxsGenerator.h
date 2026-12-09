@@ -180,7 +180,7 @@ public:
                       OFX::ImageEffect* effect,
                       const char* angleParamName = NULL);
 
-    // Not final: a plug-in's interact can derive from this one, handle its own handles, and call these for the
+    // Not final: a plug-in's interact can derive from this one, add its own handles, and call these for the
     // generator's rectangle.
     virtual bool draw(const OFX::DrawArgs &args) OVERRIDE;
     virtual bool penMotion(const OFX::PenArgs &args) OVERRIDE;

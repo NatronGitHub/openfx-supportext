@@ -92,7 +92,7 @@ struct RampInteractParams
     const char* point0 = kParamRampPoint0;
     const char* point1 = kParamRampPoint1;
     const char* type = kParamRampType;
-    int typeNone = eRampTypeNone; // the Type option without a ramp: no overlay
+    int typeNone = eRampTypeNone; // the Type option without a ramp: no overlay; -1 if the menu has none
     const char* interactOpen = kParamRampInteractOpen; // Show Interact, or NULL: the overlay is always shown
     const char* interactive = kParamRampInteractive; // Interactive Update, or NULL: the points are set during the drag
 };
