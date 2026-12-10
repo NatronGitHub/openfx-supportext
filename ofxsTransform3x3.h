@@ -216,6 +216,13 @@ protected:
         _maskClamp = maskClamp;
     }
 
+    // What a Mix outside [0, 1] does (MixClampEnum, ofxsMaskMix.h), eMixClamp by default (as most of the reference
+    // host's nodes). Call it only from the subclass's constructor, as setMaskClamp().
+    void setMixClamp(MixClampEnum mixClamp)
+    {
+        _mixClamp = mixClamp;
+    }
+
 private:
     /* internal render function */
     template <class PIX, int nComponents, int maxValue>
@@ -315,6 +322,7 @@ protected:
 private:
     bool _exactRoDMargins; // see setExactRoDMargins()
     MaskClampEnum _maskClamp; // see setMaskClamp()
+    MixClampEnum _mixClamp; // see setMixClamp()
 };
 
 // The describe helpers (ofxsTransform3x3Describe.cpp, in the TRANSFORM3X3 component).

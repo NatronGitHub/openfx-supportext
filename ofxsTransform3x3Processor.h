@@ -64,6 +64,7 @@ protected:
     bool _maskInvert;
     bool _maskFringe; // apply the effect only at the edge of the mask (ofxsMaskFringe)
     MaskClampEnum _maskClamp; // clamp the weight of the mask (ofxsMaskClampedWeight)
+    MixClampEnum _mixClamp; // what a Mix outside [0, 1] does (ofxsMixClamped)
     OfxsProcessChannels _process; // the channels to transform; the others are the source's (masked plug-ins)
     FilterDownscaleEnum _downscale; // Downscale Filtering
     bool _prefilter; // prefilter when scaling down, instead of supersampling (_downscale is not Off)
@@ -88,6 +89,7 @@ public:
         , _maskInvert(false)
         , _maskFringe(false)
         , _maskClamp(MaskClampEnum::eMaskClampNone)
+        , _mixClamp(MixClampEnum::eMixClamp)
         , _process{true, true, true, true}
         , _downscale(eFilterDownscaleOff)
         , _prefilter(false)
@@ -122,6 +124,12 @@ public:
     void setProcessChannels(const OfxsProcessChannels& v)
     {
         _process = v;
+    }
+
+    // what a Mix outside [0, 1] does (ofxsMixClamped), eMixClamp by default
+    void setMixClamp(MixClampEnum mixClamp)
+    {
+        _mixClamp = mixClamp;
     }
 
     // Downscale Filtering (default Off: supersampling): Exact prefilters every transform per pixel
@@ -793,7 +801,8 @@ private:
         }
         const bool all = !masked || ofxsProcessChannelsAll(_process, nComponents);
         for (int x = x1; x < x2; ++x, dstPix += nComponents, pixels += nComponents) {
-            ofxsMaskMix<PIX, nComponents, maxValue, masked>(pixels, x, y, _srcImg, _domask, _maskImg, (float)_mix, _maskInvert, dstPix, _maskFringe, _maskClamp);
+            ofxsMaskMix<PIX, nComponents, maxValue, masked>(pixels, x, y, _srcImg, _domask, _maskImg, (float)_mix, _maskInvert, dstPix, _maskFringe, _maskClamp,
+                                                           _mixClamp);
             if (!all) {
                 const PIX* srcPix = _srcImg ? (const PIX*)_srcImg->getPixelAddress(x, y) : NULL;
                 ofxsCopyBackUnprocessedChannels<PIX, nComponents>(srcPix, dstPix, _process);

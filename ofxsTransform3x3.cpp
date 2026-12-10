@@ -56,6 +56,7 @@
 #define ENABLE_HOST_TRANSFORM
 
 #include <cfloat> // DBL_MAX
+#include <cmath> // isfinite
 #include <memory>
 #include <optional>
 #include <algorithm>
@@ -152,6 +153,7 @@ Transform3x3Plugin::Transform3x3Plugin(OfxImageEffectHandle handle,
     , _process()
     , _exactRoDMargins(false)
     , _maskClamp(MaskClampEnum::eMaskClampNone)
+    , _mixClamp(MixClampEnum::eMixClamp)
 {
     // an unconnected clip has the components kOfxImageComponentNone (ofxImageEffect.h), and at
     // createInstance even the mandatory clips are unconnected (and in Natron, an Output with no
@@ -492,6 +494,7 @@ Transform3x3Plugin::setupAndProcess(Transform3x3ProcessorBase &processor,
                         blackOutside,
                         motionblur,
                         mix);
+    processor.setMixClamp(_mixClamp);
     // Off in draft renders
     processor.setDownscale(args.renderQualityDraft ? eFilterDownscaleOff : getDownscale(time));
 
@@ -576,6 +579,19 @@ ofxsTransformRegionFromPoints(const Point3D p[4],
         rod.x2 = x2;
         rod.y1 = y1;
         rod.y2 = y2;
+    }
+    // a corner that is not finite, or whose position in the image overflows (a huge Skew, which has no hard range, or
+    // a subclass's matrix), gives the infinite region, as when the transform can't be computed (a NaN corner would
+    // otherwise be dropped or kept)
+    bool finite = std::isfinite(rod.x1) && std::isfinite(rod.x2) && std::isfinite(rod.y1) && std::isfinite(rod.y2);
+    for (int k = 0; k < 4; ++k) {
+        finite = finite && std::isfinite(p[k].x) && std::isfinite(p[k].y) && std::isfinite(p[k].z);
+    }
+    if (!finite) {
+        rod.x1 = kOfxFlagInfiniteMin;
+        rod.x2 = kOfxFlagInfiniteMax;
+        rod.y1 = kOfxFlagInfiniteMin;
+        rod.y2 = kOfxFlagInfiniteMax;
     }
     assert(rod.x1 <= rod.x2 && rod.y1 <= rod.y2);
 } // ofxsTransformRegionFromPoints
@@ -805,6 +821,9 @@ Transform3x3Plugin::getRegionOfDefinition(const RegionOfDefinitionArguments &arg
     bool doMasking = ( ( !_maskApply || _maskApply->getValueAtTime(args.time) ) && _maskClip && _maskClip->isConnected() );
     if (_masked && _mix) {
         _mix->getValueAtTime(time, mix);
+        // as the render where no mask is applied (a Mix in [0, 1] is unchanged); with a mask, eMixClampWeight clamps the
+        // weight instead, but then 0 is 0 too, and doMasking reads the source anyway
+        mix = ofxsMixClamped(mix, _mixClamp);
         if (mix == 0.) {
             // identity transform
             rod = srcRoD;
@@ -1060,6 +1079,9 @@ Transform3x3Plugin::getRegionsOfInterest(const RegionsOfInterestArguments &args,
     bool doMasking = ( ( !_maskApply || _maskApply->getValueAtTime(args.time) ) && _maskClip && _maskClip->isConnected() );
     if (_masked && _mix) {
         _mix->getValueAtTime(time, mix);
+        // as the render where no mask is applied (a Mix in [0, 1] is unchanged); with a mask, eMixClampWeight clamps the
+        // weight instead, but then 0 is 0 too, and doMasking reads the source anyway
+        mix = ofxsMixClamped(mix, _mixClamp);
         if (mix == 0.) {
             // identity transform
             srcRoI = roi;
@@ -1361,7 +1383,7 @@ Transform3x3Plugin::isIdentity(const IsIdentityArguments &args,
         if (_mix) {
             _mix->getValueAtTime(time, mix);
         }
-        if (mix == 0.) {
+        if (ofxsMixClamped(mix, _mixClamp) == 0.) { // as the render
             identityClip = _srcClip;
 
             return true;

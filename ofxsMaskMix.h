@@ -25,6 +25,7 @@
 #ifndef Misc_ofxsMaskMix_h
 #define Misc_ofxsMaskMix_h
 
+#include <algorithm> // max, min
 #include <cfloat> // FLT_EPSILON, FLT_MAX
 #include <cmath> // copysign
 
@@ -248,6 +249,51 @@ ofxsMaskClampFromMajor(unsigned int major,
     return (major >= firstClampedMajor) ? MaskClampEnum::eMaskClampWeight : MaskClampEnum::eMaskClampNone;
 }
 
+/// What the mixing functions (ofxsMixPix, ofxsMaskMixPix and the functions that call them) do with a Mix outside
+/// [0, 1]. The Mix param's hard range is [-1, 2] (ofxsMixDescribeParams): the reference host has none and clamps Mix in
+/// the render, most of its nodes to [0, 1], but beyond one step either way a Mix means nothing. Its hard range was
+/// [0, 1], so a saved project has a Mix outside it only from a host that didn't enforce that range; eMixClamp (the
+/// default) renders every Mix in [0, 1] as before, bit for bit. A host that doesn't enforce [-1, 2] may still pass a
+/// Mix beyond it, which each clamp treats as any other Mix.
+/// Where a mask is applied with eMaskClampWeight, the weight (the mask times Mix, Mix first clamped as mixClamp says)
+/// is still clamped to [0, 1] (ofxsMaskClampedWeight), so eMixClampNone doesn't extrapolate there. A NaN Mix is 0 with
+/// eMixClamp and eMixClampWeight (the output is the source); with eMixClampNone the output is 0 (black), except where a
+/// mask is applied with eMaskClampWeight, whose weight is then 0 (the source). A class enum for the same reason as
+/// MaskClampEnum.
+enum class MixClampEnum
+{
+    eMixClamp = 0, // Mix is clamped to [0, 1] (most of the reference host's nodes, its KeyMix among them)
+    // a Mix below 0 is 0; above 1, Mix multiplies the mask value and the weight of the effect is clamped to [0, 1]
+    // (with a mask of 0.25, a Mix of 2 gives 0.5), so that where no mask is applied Mix is clamped to [0, 1]. The
+    // reference host's masked Transform clamps the weight mask x Mix to [0, 1] at every Mix: that is eMixClampWeight
+    // with eMaskClampWeight. With eMaskClampNone, a mask outside [0, 1] still extrapolates the effect for a Mix up to 1
+    // (the raw weight, as before), and is clamped above 1
+    eMixClampWeight,
+    eMixClampNone, // Mix extrapolates the effect on both sides of [0, 1], up to the hard range [-1, 2] (the reference
+                   // host's CopyRectangle); NaN gives black
+};
+
+/// mix clamped as mixClamp says, where no mask is applied: [0, 1] with eMixClamp and eMixClampWeight, where NaN gives 0;
+/// unchanged with eMixClampNone, NaN included.
+/// In float for the render, in double for the actions that decide on the param's value (Transform3x3's isIdentity, RoD
+/// and RoI): a Mix in [0, 1] is returned unchanged, so they decide as before on it.
+template <class T>
+inline
+T
+ofxsMixClamped(T mix,
+               MixClampEnum mixClamp)
+{
+    switch (mixClamp) {
+    case MixClampEnum::eMixClamp:
+    case MixClampEnum::eMixClampWeight:
+        return (std::max)( T(0), (std::min)( mix, T(1) ) ); // NaN gives 0
+    case MixClampEnum::eMixClampNone:
+        break;
+    }
+
+    return mix;
+}
+
 /// The weight of the effect with eMaskClampWeight, at a pixel where a mask is applied and whose mask value is m (0 where
 /// there is no mask pixel), as the reference host computes it: Invert Mask (1 - m) and Fringe (4 m (1 - m), and with
 /// Invert Mask 1 - 4 m (1 - m) below 1 and 0 from 1 on) apply to the raw mask value, then Mix multiplies it, then it is
@@ -287,7 +333,7 @@ ofxsMixDescribeParams(OFX::ImageEffectDescriptor &desc,
         param->setHint(kParamMixHint);
         param->setDefault(1.);
         param->setIncrement(0.01);
-        param->setRange(0., 1.);
+        param->setRange(-1., 2.); // one step either way; the render clamps it (MixClampEnum)
         param->setDisplayRange(0., 1.);
         if (page) {
             page->addChild(*param);
@@ -600,8 +646,10 @@ void
 ofxsMixPix(const float *tmpPix, //!< interpolated pixel
            const PIX *srcPix, //!< the background image (the output is srcImg where maskImg=0, else it is tmpPix)
            float mix, //!< mix factor between the output and bkImg
-           PIX *dstPix) //!< destination pixel
+           PIX *dstPix, //!< destination pixel
+           MixClampEnum mixClamp = MixClampEnum::eMixClamp) //!< what a Mix outside [0, 1] does
 {
+    mix = ofxsMixClamped(mix, mixClamp);
     if (mix == 1.) {
         ofxsPix<PIX, nComponents, maxValue>(tmpPix, dstPix);
     } else {
@@ -650,16 +698,20 @@ ofxsMaskMixPix(const float *tmpPix, //!< interpolated pixel
                bool maskInvert, //!< invert mask behavior
                PIX *dstPix, //!< destination pixel
                bool maskFringe = false, //!< apply the effect only at the edge of the mask (ofxsMaskFringe)
-               MaskClampEnum maskClamp = MaskClampEnum::eMaskClampNone) //!< clamp the weight of the mask (ofxsMaskClampedWeight)
+               MaskClampEnum maskClamp = MaskClampEnum::eMaskClampNone, //!< clamp the weight of the mask (ofxsMaskClampedWeight)
+               MixClampEnum mixClamp = MixClampEnum::eMixClamp) //!< what a Mix outside [0, 1] does
 {
     // For a multi-planar effect, the mask image may have any components
     assert(!domask || !maskImg || maskImg->getPixelComponentCount() > 0);
+    // eMixClampWeight: a Mix above 1 multiplies the mask value, and the weight is clamped to [0, 1]
+    const bool clampWeight = masked && (mixClamp == MixClampEnum::eMixClampWeight) && (mix > 1.f);
+    mix = clampWeight ? mix : ofxsMixClamped(mix, mixClamp);
     const PIX *maskPix = NULL;
     float maskScale = 1.f;
 
     // are we doing masking
     if (!masked) {
-        ofxsMixPix<PIX, nComponents, maxValue>(tmpPix, srcPix, mix, dstPix);
+        ofxsMixPix<PIX, nComponents, maxValue>(tmpPix, srcPix, mix, dstPix, MixClampEnum::eMixClampNone); // clamped above
     } else {
         float alpha;
         if ( domask && (maskClamp == MaskClampEnum::eMaskClampWeight) ) {
@@ -685,6 +737,9 @@ ofxsMaskMixPix(const float *tmpPix, //!< interpolated pixel
                 }
             }
             alpha = maskScale * mix;
+        }
+        if (clampWeight) {
+            alpha = (std::max)( 0.f, (std::min)(alpha, 1.f) ); // NaN (an infinite Mix where the mask is 0) gives 0
         }
         if (alpha == 0.) {
             if (srcPix) {
@@ -734,7 +789,8 @@ ofxsPremultMaskMixPix(const float unpPix[4], //!< interpolated unpremultiplied p
                       bool maskInvert, //!< invert mask behavior
                       PIX *dstPix, //!< destination pixel
                       bool maskFringe, //!< apply the effect only at the edge of the mask (ofxsMaskFringe)
-                      MaskClampEnum maskClamp = MaskClampEnum::eMaskClampNone) //!< clamp the weight of the mask (ofxsMaskClampedWeight)
+                      MaskClampEnum maskClamp = MaskClampEnum::eMaskClampNone, //!< clamp the weight of the mask (ofxsMaskClampedWeight)
+                      MixClampEnum mixClamp = MixClampEnum::eMixClamp) //!< what a Mix outside [0, 1] does
 {
     assert(!domask || !maskImg || maskImg->getPixelComponents() == ePixelComponentAlpha);
     float tmpPix[nComponents];
@@ -742,7 +798,8 @@ ofxsPremultMaskMixPix(const float unpPix[4], //!< interpolated unpremultiplied p
     // unpPix is in [0..1]
     ofxsPremult<PIX, nComponents, maxValue>(unpPix, tmpPix, premult, premultChannel, premultInvert);
     // tmpPix is in [0..maxValue]
-    ofxsMaskMixPix<PIX, nComponents, maxValue, masked>(tmpPix, x, y, srcPix, domask, maskImg, mix, maskInvert, dstPix, maskFringe, maskClamp);
+    ofxsMaskMixPix<PIX, nComponents, maxValue, masked>(tmpPix, x, y, srcPix, domask, maskImg, mix, maskInvert, dstPix, maskFringe, maskClamp,
+                                                       mixClamp);
 }
 
 // unpPix is normalized between [0,1]: (un)premult by alpha, without Fringe
@@ -773,14 +830,15 @@ ofxsPremultMixPix(const float unpPix[4], //!< interpolated unpremultiplied pixel
                   const PIX *srcPix, //!< the background image (the output is srcImg where maskImg=0, else it is tmpPix)
                   float mix, //!< mix factor between the output and bkImg
                   PIX *dstPix, //!< destination pixel
-                  bool premultInvert = false) //!< (un)premult by 1 - alpha (ofxsPremult)
+                  bool premultInvert = false, //!< (un)premult by 1 - alpha (ofxsPremult)
+                  MixClampEnum mixClamp = MixClampEnum::eMixClamp) //!< what a Mix outside [0, 1] does
 {
     float tmpPix[nComponents];
 
     // unpPix is in [0..1]
     ofxsPremult<PIX, nComponents, maxValue>(unpPix, tmpPix, premult, premultChannel, premultInvert);
     // tmpPix is in [0..maxValue]
-    ofxsMixPix<PIX, nComponents, maxValue>(tmpPix, srcPix, mix, dstPix);
+    ofxsMixPix<PIX, nComponents, maxValue>(tmpPix, srcPix, mix, dstPix, mixClamp);
 }
 
 // tmpPix is not normalized, it is within [0,maxValue] (but is allowed to be outside of this range)
@@ -796,7 +854,8 @@ ofxsMaskMix(const float *tmpPix, //!< interpolated pixel
             bool maskInvert, //!< invert mask behavior
             PIX *dstPix, //!< destination pixel
             bool maskFringe = false, //!< apply the effect only at the edge of the mask (ofxsMaskFringe)
-            MaskClampEnum maskClamp = MaskClampEnum::eMaskClampNone) //!< clamp the weight of the mask (ofxsMaskClampedWeight)
+            MaskClampEnum maskClamp = MaskClampEnum::eMaskClampNone, //!< clamp the weight of the mask (ofxsMaskClampedWeight)
+            MixClampEnum mixClamp = MixClampEnum::eMixClamp) //!< what a Mix outside [0, 1] does
 {
     assert(!domask || !maskImg || maskImg->getPixelComponents() == ePixelComponentAlpha);
     const PIX *srcPix = NULL;
@@ -808,7 +867,8 @@ ofxsMaskMix(const float *tmpPix, //!< interpolated pixel
         }
     }
 
-    return ofxsMaskMixPix<PIX, nComponents, maxValue, masked>(tmpPix, x, y, srcPix, domask, maskImg, mix, maskInvert, dstPix, maskFringe, maskClamp);
+    return ofxsMaskMixPix<PIX, nComponents, maxValue, masked>(tmpPix, x, y, srcPix, domask, maskImg, mix, maskInvert, dstPix, maskFringe, maskClamp,
+                                                              mixClamp);
 }
 } // OFX
 
