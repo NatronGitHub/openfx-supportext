@@ -138,8 +138,9 @@ add_subdirectory(otherdir)
 #      as prefilter_roi;
 #    - rows_reference: Rows renders as the reference host's Transform on its renders of ramps and one white pixel
 #      (rows_reference.inc: translations, scales, skews, rotations, every filter, the edges of pictures scaled down,
-#      and the pixel aspect ratio 16/15), through transform3x3InterpolateRow, within 1e-5, but within 1.5e-2 in the
-#      column of the scale scenes whose taps are on a tie in exact arithmetic and a few ulps off it in double;
+#      also rotated, and the pixel aspect ratio 16/15), through transform3x3InterpolateRow, within 1e-5, but within
+#      1.5e-2 in the column of the scale scenes whose taps are on a tie in exact arithmetic and a few ulps off it in
+#      double;
 #    - transform3x3_clamp: Clamp's eFilterClampNegative renders as the reference host's Transform's Clamp (#367), on
 #      its renders of steps with negative values and values above 1 (transform3x3_clamp_parity.h, written by
 #      tests/cmake/tools/clamp_parity_header.py), with Rows within 1e-6 at every pixel, and the other options as
@@ -194,7 +195,8 @@ add_subdirectory(otherdir)
 #    - multiplane: MultiPlaneEffect's getClipPreferences sets the Output clip from the output plane selector,
 #      in the general context only, and never remaps the selector's source clip (#246); its getPlaneNeeded
 #      gives the constant 0 for every channel of a disconnected clip, whatever components the host reports
-#      for it (#326);
+#      for it (#326); a channel menu lists the planes created on the effect only if it asks for them, and can
+#      have a None option (#372);
 #    - mask_fringe_premult_invert: the Fringe of the shared mask block and the Invert of the shared (un)premult
 #      block (ofxsMaskMix.h) give the weights and quotients of openfx-misc's reference cases, and their
 #      defaults the former results; the runtime channel selector helpers of ofxsRGBAProcessing.h

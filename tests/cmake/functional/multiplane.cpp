@@ -1,4 +1,4 @@
-// functional_multiplane: MultiPlaneEffect (ofxsMultiPlane.h) on the fake host of common/MockHost.h, in two
+// functional_multiplane: MultiPlaneEffect (ofxsMultiPlane.h) on the fake host of common/MockHost.h, in three
 // sections, each with its own minimal subclass (one program, so that ofxsMultiPlane.cpp is compiled once).
 //
 // 1. The clip components that MultiPlaneEffect's getClipPreferences sets from the output plane selector
@@ -47,8 +47,33 @@
 // opaque output for a disconnected input, which the spec says is "black and transparent"
 // (clipGetImage).
 //
+// 3. The planes that the user created on the effect, in the input channel menus that ask for them
+// (FetchChoiceParamOptions::addCreatedPlanes), and the "None" option of a channel menu, run through the real
+// describeInContextAddPlaneChannelChoice, getClipPreferences (which builds the menus) and getPlaneNeeded, on a host
+// with dynamic choices and the multi-plane suite, as Natron.
+//
+// What it checks:
+// - a channel menu of B with addCreatedPlanes lists B's planes and the created ones, and getPlaneNeeded returns a
+//   created plane's channel on B;
+// - another channel menu of B, built after it, lists only B's planes, and a created plane selected in it is not
+//   found: the created planes are not added to the planes kept for B, which every menu of B shares;
+// - a channel menu described and fetched with the None option has None first (the described menu too), and
+//   getPlaneNeeded returns None as the None plane, with no clip;
+// - a channel menu of A and B with addCreatedPlanes lists the created planes for each clip, and "B.depth.Z" is the
+//   created plane's channel on B;
+// - getClipComponents asks B for the planes selected in its menus, but not for a created plane that B lacks: the
+//   effect writes that one;
+// - on a host without option IDs on Choice params and without dynamic choices (an OFX 1.4 host with the multi-plane
+//   suite v1, as the reference host), where getPlaneNeeded compares labels, "None" is the None plane in a channel menu
+//   and in a plane menu.
+//
+// Why: a menu whose channels are written, as the To menus of a copy, must be able to name a plane that the input
+// lacks, as the output plane selector can; the None option lets a channel menu read nothing.
+//
 // Prints one line per failed check and one summary line per section, and exits with 0 if all passed.
+#include <algorithm>
 #include <cstdio>
+#include <cstring>
 #include <map>
 #include <memory>
 #include <string>
@@ -264,6 +289,282 @@ run()
     }
 }
 } // namespace disconnected
+
+// 3. The created planes and the None option of a channel menu (#372)
+namespace created {
+
+typedef OFX::MultiPlane::MultiPlaneEffect MPE;
+typedef OFX::MultiPlane::ImagePlaneDesc Plane;
+
+// the menus, in the order MultiPlaneEffect builds them (by name): the one with the created planes first, so that
+// what it adds to B's planes would show in the next one
+const char* const kCreated = "a_created";
+const char* const kOther = "b_other";
+const char* const kNone = "c_none";
+const char* const kTwo = "d_two";
+const char* const kNonePlane = "e_none_plane";
+
+FnOfxImageEffectPlaneSuiteV2 gPlaneSuite; // only fetched (refreshHostFlags), never called
+
+const void*
+fetchSuite(OfxPropertySetHandle,
+           const char* name,
+           int version)
+{
+    return ( (std::strcmp(name, kFnOfxImageEffectPlaneSuite) == 0) && (version == 1 || version == 2) ) ? &gPlaneSuite : NULL;
+}
+
+OfxHost gHost = { NULL, fetchSuite };
+
+bool gChoiceEnums = true; // whether paramDefine gives Choice params option IDs (kOfxParamPropChoiceEnum)
+
+// paramDefine of the fake host (which has none): the param, in the effect's param set, with option enums if
+// gChoiceEnums
+OfxStatus
+paramDefine(OfxParamSetHandle paramSet,
+            const char* paramType,
+            const char* name,
+            OfxPropertySetHandle* propertySet)
+{
+    SxMock::ParamSet* ps = reinterpret_cast<SxMock::ParamSet*>(paramSet);
+    std::unique_ptr<SxMock::Param>& p = ps->params[name];
+    p.reset(new SxMock::Param);
+    p->name = name;
+    p->type = paramType;
+    p->props.s[kOfxParamPropChoiceOption]; // no option yet (dimension 0)
+    if (gChoiceEnums) {
+        p->props.s[kOfxParamPropChoiceEnum];
+    }
+    *propertySet = p->props.handle();
+
+    return kOfxStatOK;
+}
+
+class TestEffect
+    : public MPE
+{
+public:
+    explicit TestEffect(OfxImageEffectHandle handle)
+        : MPE(handle)
+    {
+        OFX::Clip* b = fetchClip("B");
+        FetchChoiceParamOptions created = FetchChoiceParamOptions::createFetchChoiceParamOptionsForInputChannel();
+        created.dependsClips.push_back(b);
+        created.addCreatedPlanes = true;
+        fetchDynamicMultiplaneChoiceParameter(kCreated, created);
+        FetchChoiceParamOptions other = FetchChoiceParamOptions::createFetchChoiceParamOptionsForInputChannel();
+        other.dependsClips.push_back(b);
+        fetchDynamicMultiplaneChoiceParameter(kOther, other);
+        FetchChoiceParamOptions none = FetchChoiceParamOptions::createFetchChoiceParamOptionsForInputChannel();
+        none.dependsClips.push_back(b);
+        none.addConstantOptions = false;
+        none.addNoneOption = true;
+        fetchDynamicMultiplaneChoiceParameter(kNone, none);
+        if ( paramExists(kTwo) ) {
+            FetchChoiceParamOptions two = FetchChoiceParamOptions::createFetchChoiceParamOptionsForInputChannel();
+            two.dependsClips.push_back( fetchClip("A") );
+            two.dependsClips.push_back(b);
+            two.addCreatedPlanes = true;
+            fetchDynamicMultiplaneChoiceParameter(kTwo, two);
+        }
+        if ( paramExists(kNonePlane) ) {
+            FetchChoiceParamOptions nonePlane = FetchChoiceParamOptions::createFetchChoiceParamOptionsForInputChannel();
+            nonePlane.dependsClips.push_back(b);
+            nonePlane.splitPlanesIntoChannelOptions = false;
+            nonePlane.addConstantOptions = false;
+            nonePlane.addNoneOption = true;
+            fetchDynamicMultiplaneChoiceParameter(kNonePlane, nonePlane);
+        }
+        onAllParametersFetched();
+    }
+
+private:
+    void render(const OFX::RenderArguments& /*args*/) OVERRIDE {}
+};
+
+void
+check(bool ok,
+      const std::string& what)
+{
+    ++gChecks;
+    if (!ok) {
+        ++gFailures;
+        std::printf("FAIL %s\n", what.c_str());
+    }
+}
+
+bool
+has(const std::vector<std::string>& v,
+    const std::string& s)
+{
+    return std::find(v.begin(), v.end(), s) != v.end();
+}
+
+// the index of the option s in the menu, or -1
+int
+indexOf(const std::vector<std::string>& v,
+        const std::string& s)
+{
+    const std::vector<std::string>::const_iterator it = std::find(v.begin(), v.end(), s);
+
+    return (it == v.end() ) ? -1 : (int)(it - v.begin());
+}
+
+void
+run()
+{
+    OFX::ImageEffectHostDescription* hd = OFX::getImageEffectHostDescription();
+    const OFX::ImageEffectHostDescription saved = *hd;
+    hd->isMultiPlanar = true;
+    hd->supportsDynamicChoices = true;
+    std::memset( &gPlaneSuite, 0, sizeof(gPlaneSuite) );
+    OfxHost* const savedHost = OFX::Private::gHost;
+    OFX::Private::gHost = &gHost;
+    static OfxParameterSuiteV1 prs = *OFX::Private::gParamSuite;
+    prs.paramDefine = paramDefine;
+    OfxParameterSuiteV1* const savedParamSuite = OFX::Private::gParamSuite;
+    OFX::Private::gParamSuite = &prs;
+
+    // the described menu with None (this also reads the host's flags: dynamic choices, multi-plane suite v2)
+    {
+        SxMock::Effect mock(NULL);
+        OFX::ImageEffectDescriptor desc( mock.handle() );
+        OFX::MultiPlane::Factory::describeInContextAddPlaneChannelChoice(desc, NULL, std::vector<std::string>{"B"}, kNone, "None", "",
+                                                                         false /*addConstants*/, true /*addNoneOption*/);
+        const SxMock::Param& p = *mock.params.params[kNone];
+        const std::vector<std::string>& labels = p.props.s.at(kOfxParamPropChoiceOption);
+        const std::vector<std::string>& enums = p.props.s.at(kOfxParamPropChoiceEnum);
+        std::string colorR, colorRLabel;
+        Plane::getRGBAComponents().getChannelOption(0, &colorR, &colorRLabel);
+        check(labels.size() == 5 && labels[0] == kMultiPlanePlaneParamOptionNoneLabel && enums.size() == 5 &&
+              enums[0] == kMultiPlanePlaneParamOptionNone && enums[1] == colorR,
+              "described with None: None, then the color channels");
+    }
+
+    SxMock::Effect mock(NULL);
+    mock.props.s[kOfxImageEffectPropContext] = { kOfxImageEffectContextGeneral };
+    const std::string uv = Plane::mapPlaneToOFXPlaneString( Plane("uv", "uv", "", std::vector<std::string>{"U", "V"}) );
+    const std::string depth = Plane::mapPlaneToOFXPlaneString( Plane("depth", "depth", "", std::vector<std::string>{"Z"}) );
+    mock.props.s[kNatronOfxExtraCreatedPlanes] = { depth };
+    mock.addClip(kOfxImageEffectOutputClipName);
+    mock.addClip("A").s[kFnOfxImageEffectPropComponentsPresent] = { kOfxMultiplaneColorPlaneID };
+    SxMock::Props& b = mock.addClip("B");
+    b.s[kFnOfxImageEffectPropComponentsPresent] = { kOfxMultiplaneColorPlaneID, uv };
+    for (const char* name : { kCreated, kOther, kNone, kTwo }) {
+        mock.addParam(name, kOfxParamTypeChoice, V{0.}).props.s[kOfxParamPropChoiceEnum];
+    }
+    TestEffect effect( mock.handle() );
+    SxMock::Props out;
+    OFX::ClipPreferencesSetter setter(OFX::PropertySet( out.handle() ), {}, {}, {});
+    effect.getClipPreferences(setter); // builds the menus (a host other than Natron 3)
+
+    SxMock::Param& pc = *mock.params.params[kCreated];
+    SxMock::Param& po = *mock.params.params[kOther];
+    SxMock::Param& pn = *mock.params.params[kNone];
+    SxMock::Param& pt = *mock.params.params[kTwo];
+    std::string colorA, colorALabel;
+    Plane::getRGBAComponents().getChannelOption(3, &colorA, &colorALabel);
+    const std::vector<std::string> ec = pc.props.s[kOfxParamPropChoiceEnum];
+    const std::vector<std::string> eo = po.props.s[kOfxParamPropChoiceEnum];
+    const std::vector<std::string> en = pn.props.s[kOfxParamPropChoiceEnum];
+    const std::vector<std::string> et = pt.props.s[kOfxParamPropChoiceEnum];
+    check(has(ec, colorA) && has(ec, "uv.U") && has(ec, "depth.Z") && has(ec, kMultiPlaneChannelParamOption1),
+          "with addCreatedPlanes: B's channels, the created plane's and the constants");
+    check(has(eo, colorA) && has(eo, "uv.U") && !has(eo, "depth.Z"), "without addCreatedPlanes: only B's channels");
+    check(!en.empty() && en[0] == kMultiPlanePlaneParamOptionNone && has(en, "uv.V") && !has(en, kMultiPlaneChannelParamOption0),
+          "with None and without constants: None first, then B's channels");
+    check(has(et, "A.depth.Z") && has(et, "B.depth.Z") && has(et, "B.uv.U") && !has(et, "A.uv.U"),
+          "two clips with addCreatedPlanes: each clip's channels, and the created plane's for each");
+
+    OFX::Clip* clip = NULL;
+    Plane plane;
+    int channel = -1;
+    pc.value = V{ (double)indexOf(ec, "depth.Z") };
+    MPE::GetPlaneNeededRetCodeEnum got = effect.getPlaneNeeded(kCreated, &clip, &plane, &channel);
+    check(got == MPE::eGetPlaneNeededRetCodeReturnedChannelInPlane && plane.getPlaneID() == "depth" && channel == 0 &&
+          clip && clip->name() == "B", "with addCreatedPlanes: the created plane's channel, on B");
+    pc.value = V{ (double)indexOf(ec, "uv.V") };
+    got = effect.getPlaneNeeded(kCreated, &clip, &plane, &channel);
+    check(got == MPE::eGetPlaneNeededRetCodeReturnedChannelInPlane && plane.getPlaneID() == "uv" && channel == 1,
+          "with addCreatedPlanes: B's planes are still found");
+    pt.value = V{ (double)indexOf(et, "B.depth.Z") };
+    clip = NULL;
+    got = effect.getPlaneNeeded(kTwo, &clip, &plane, &channel);
+    check(got == MPE::eGetPlaneNeededRetCodeReturnedChannelInPlane && plane.getPlaneID() == "depth" && channel == 0 &&
+          clip && clip->name() == "B", "two clips with addCreatedPlanes: B.depth.Z is the created plane's channel, on B");
+
+    // the planes asked from the clips: B's uv (selected in the other menu), not the created depth (selected in the
+    // menus with addCreatedPlanes)
+    {
+        pc.value = V{ (double)indexOf(ec, "depth.Z") };
+        po.value = V{ (double)indexOf(eo, "uv.U") };
+        pn.value = V{0.};
+        SxMock::Props compsOut;
+        std::map<std::string, std::string> propNames;
+        for (const char* name : { "A", "B", kOfxImageEffectOutputClipName }) {
+            propNames[name] = std::string(kFnOfxImageEffectActionGetClipComponentsPropString) + name;
+        }
+        OFX::ClipComponentsSetter comps(OFX::PropertySet( compsOut.handle() ), propNames);
+        const OFX::ClipComponentsArguments compsArgs = { 0., 0 };
+        const OfxStatus st = effect.getClipComponents(compsArgs, comps);
+        comps.setOutProperties();
+        const std::vector<std::string>& bPlanes = compsOut.s[propNames["B"]];
+        check(st == kOfxStatOK && has(bPlanes, uv) && !has(bPlanes, depth),
+              "getClipComponents: B is asked for uv, not for the created depth");
+    }
+    // a created plane selected in the other menu (as a host that kept an older menu) is not one of B's
+    po.props.s[kOfxParamPropChoiceOption] = { "depth.Z" };
+    po.props.s[kOfxParamPropChoiceEnum] = { "depth.Z" };
+    po.value = V{0.};
+    clip = NULL;
+    got = effect.getPlaneNeeded(kOther, &clip, &plane, &channel);
+    check(got == MPE::eGetPlaneNeededRetCodeFailed, "without addCreatedPlanes: a created plane is not found");
+    pn.value = V{0.};
+    clip = NULL;
+    got = effect.getPlaneNeeded(kNone, &clip, &plane, &channel);
+    check(got == MPE::eGetPlaneNeededRetCodeReturnedPlane && plane.getNumComponents() == 0 && !clip,
+          "None: the None plane, no clip");
+
+    // an OFX 1.4 host with the multi-plane suite v1 (no dynamic choices) and no option IDs on Choice params: the
+    // described menus have labels only, and getPlaneNeeded compares the selected option's label
+    {
+        hd->supportsDynamicChoices = false;
+        gChoiceEnums = false;
+        SxMock::Effect dmock(NULL);
+        OFX::ImageEffectDescriptor desc( dmock.handle() );
+        OFX::MultiPlane::Factory::describeInContextAddPlaneChannelChoice(desc, NULL, std::vector<std::string>{"B"}, kNone, "None", "",
+                                                                         false /*addConstants*/, true /*addNoneOption*/);
+        const SxMock::Param& dp = *dmock.params.params[kNone];
+        const std::vector<std::string>& labels = dp.props.s.at(kOfxParamPropChoiceOption);
+        check(!labels.empty() && labels[0] == kMultiPlanePlaneParamOptionNoneLabel &&
+              dp.props.s.find(kOfxParamPropChoiceEnum) == dp.props.s.end(),
+              "no option IDs: described with None, labels only");
+
+        SxMock::Effect lmock(NULL);
+        lmock.props.s[kOfxImageEffectPropContext] = { kOfxImageEffectContextGeneral };
+        lmock.addClip(kOfxImageEffectOutputClipName);
+        lmock.addClip("B");
+        for (const char* name : { kCreated, kOther, kNone, kNonePlane }) {
+            SxMock::Param& lp = lmock.addParam(name, kOfxParamTypeChoice, V{0.});
+            lp.props.s[kOfxParamPropChoiceOption] = labels;
+        }
+        TestEffect leffect( lmock.handle() );
+        clip = NULL;
+        got = leffect.getPlaneNeeded(kNone, &clip, &plane, &channel);
+        check(got == MPE::eGetPlaneNeededRetCodeReturnedPlane && plane.getNumComponents() == 0 && !clip,
+              "no option IDs: None in a channel menu is the None plane, no clip");
+        clip = NULL;
+        got = leffect.getPlaneNeeded(kNonePlane, &clip, &plane, &channel);
+        check(got == MPE::eGetPlaneNeededRetCodeReturnedPlane && plane.getNumComponents() == 0 && !clip,
+              "no option IDs: None in a plane menu is the None plane, no clip");
+        gChoiceEnums = true;
+    }
+
+    OFX::Private::gParamSuite = savedParamSuite;
+    OFX::Private::gHost = savedHost;
+    *hd = saved;
+}
+} // namespace created
 } // namespace
 
 int
@@ -277,6 +578,9 @@ main()
     const int checks = gChecks, failures = gFailures;
     disconnected::run();
     std::printf("multiplane disconnected clip: %d checks, %d failed\n", gChecks - checks, gFailures - failures);
+    const int checks2 = gChecks, failures2 = gFailures;
+    created::run();
+    std::printf("multiplane created planes and None: %d checks, %d failed\n", gChecks - checks2, gFailures - failures2);
 
     return gFailures ? 1 : 0;
 }
