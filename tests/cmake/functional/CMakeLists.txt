@@ -136,9 +136,10 @@ add_subdirectory(otherdir)
 #      with B = C = 0.33, the sinc-based filters corrected), sends a tie to the lower entry, reads no pixel
 #      beyond the reach of the RoI action, and widens its filters beyond Exact's 16 as the reference does. Header-only,
 #      as prefilter_roi;
-#    - rows_reference: Rows renders as the reference host's Transform, within 1e-5, on its renders of ramps and one
-#      white pixel (rows_reference.inc: translations, scales, skews, rotations, every filter, the edges of pictures
-#      scaled down, and the pixel aspect ratio 16/15), through transform3x3InterpolateRow;
+#    - rows_reference: Rows renders as the reference host's Transform on its renders of ramps and one white pixel
+#      (rows_reference.inc: translations, scales, skews, rotations, every filter, the edges of pictures scaled down,
+#      and the pixel aspect ratio 16/15), through transform3x3InterpolateRow, within 1e-5, but within 1.5e-2 in the
+#      column of the scale scenes whose taps are on a tie in exact arithmetic and a few ulps off it in double;
 #    - transform3x3_roi: the Downscale Filtering choice (#312), and the source RoI of Transform3x3Plugin's
 #      RoI action with it (render scale, PAR, fields, Feline's reach, the canTransform rule) (#288, #292), and the opt-in
 #      Extend Edges (the RoD with and without it, with Black Outside and at the identity, its enabled state and

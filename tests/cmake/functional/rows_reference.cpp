@@ -1,9 +1,10 @@
 // functional_rows_reference: Downscale Filtering's Rows against the renders of the reference host's Transform, which
-// Rows follows (doc/filtering.md, "Rows"), within 1e-5.
+// Rows follows (doc/filtering.md, "Rows").
 //
 // What it checks: the per-pixel render of Transform3x3 with Rows (transform3x3InterpolateRow, Black Outside, no
 // Clamp) of a 32 x 32 float RGBA source, R and G ramps and one white pixel in B, against the reference's values in
-// rows_reference.inc, written once from the reference host:
+// rows_reference.inc, written once from the reference host, within 1e-5 (but the white pixel's column of the scale
+// scenes whose taps are on ties in exact arithmetic, see kTieColumn):
 // - a translation, a scale by 0.7 and 0.55 off the pixel grid, a skew, and rotations by 30 and 75 degrees (the rows of
 //   the output follow the rows, then the columns of the source), with Cubic;
 // - the rotation by 30 degrees with every filter of the reference (Impulse, Bilinear, Cubic, Keys, Simon, Rifman,
@@ -54,6 +55,19 @@ struct RowsReferenceSample
 const int kW = 32;
 const int kH = 32;
 constexpr double kTolerance = 1e-5;
+// The scale scenes (a scale by 0.7 and 0.55 about (16.2, 15.9), the inverse transform x' = (10 / 7) x - 6.942857,
+// y' = (20 / 11) y - 13.009091) put some taps on a tie of the table in exact arithmetic, half an entry from two
+// entries, but a few ulps off it in double. The reference rounds each tap's distance to single precision, which
+// lands it on the tie, and reads the lower entry; Rows computes the distance in double and reads the nearest entry
+// (doc/filtering.md, "What still differs"). Along x (45 entries per pixel), the taps of the output column X are on
+// ties only where X = 1 (mod 7): in the windows, the column 15 (source x 15.2, taps 13.5, 31.5 and 58.5 entries
+// away). Along y (35 entries per pixel), no tap is on a tie. So only the samples of that column (the white pixel's:
+// the ramps are sampled at the columns 11, 16 and 21) are compared within kTieTolerance: measured up to 2.4e-3
+// with Cubic and 1.02e-2 with Sinc4, and 1.5e-2 leaves a margin. Every other sample is within kTolerance.
+constexpr double kTieInverseScaleX = 1.4285714285714286; // the scale scenes' H[0], 1 / 0.7
+constexpr double kTieInverseOffsetX = -6.9428571428571431; // their H[2], which puts the column 15 on the ties
+constexpr int kTieColumn = 15;
+constexpr double kTieTolerance = 1.5e-2;
 
 struct Source
 {
@@ -123,25 +137,32 @@ main()
         }
         // the listed samples, and B = 0 at the other pixels
         std::vector<bool> listedB( (size_t)w * (y2 - y1), false );
+        const bool ties = sc.H[0] == kTieInverseScaleX && sc.H[1] == 0. && sc.H[2] == kTieInverseOffsetX;
         double sceneWorst = 0.;
+        double tieWorst = 0.; // the samples of kTieColumn in the scale scenes
         for (int i = sc.first; i < sc.first + sc.n; ++i) {
             const RowsReferenceSample& r = kRowsReferenceSamples[i];
             const size_t p = (size_t)(r.y - y1) * w + (r.x - x1);
             if (r.c == 2) {
                 listedB[p] = true;
             }
-            sceneWorst = (std::max)( sceneWorst, std::abs(out[p * 4 + r.c] - r.v) );
+            const double d = std::abs(out[p * 4 + r.c] - r.v);
+            if (ties && r.x == kTieColumn) {
+                tieWorst = (std::max)(tieWorst, d);
+            } else {
+                sceneWorst = (std::max)(sceneWorst, d);
+            }
         }
         for (size_t p = 0; p < listedB.size(); ++p) {
             if (!listedB[p]) {
                 sceneWorst = (std::max)( sceneWorst, (double)std::abs(out[p * 4 + 2]) );
             }
         }
-        worst = (std::max)(worst, sceneWorst);
+        worst = (std::max)( worst, (std::max)(sceneWorst, tieWorst) );
         ++checks;
-        if ( !(sceneWorst <= kTolerance) ) {
+        if ( !(sceneWorst <= kTolerance) || !(tieWorst <= kTieTolerance) ) {
             ++failures;
-            std::printf("FAIL %s: %.3g from the reference\n", sc.name, sceneWorst);
+            std::printf("FAIL %s: %.3g from the reference (%.3g in the tie column)\n", sc.name, sceneWorst, tieWorst);
         }
     }
     std::printf("rows reference: %zu scenes, %zu samples, largest difference %.3g\n",

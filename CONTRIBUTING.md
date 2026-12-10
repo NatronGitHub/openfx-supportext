@@ -75,13 +75,13 @@ symbols), and test programs that run SupportExt code on a fake host (the
 filters, Transform3x3's render paths and RoI, the overlays, MultiPlane,
 MultiView, the generators); the `regression_*` tests configure separate
 projects for layouts that broke a past version of the helper. With an openfx
-checkout `$O` of the NatronGitHub fork (the ctest commands need CMake 3.20 or
-later):
+checkout `$O` of the NatronGitHub fork, CMake 3.20 or later (for the ctest
+commands) and Ninja:
 
 ```sh
 git clone https://github.com/NatronGitHub/openfx.git /tmp/openfx && O=/tmp/openfx
-cmake -S . -B /tmp/sx-check -DOPENFX_DIR=$O && cmake --build /tmp/sx-check -j4
-cmake -S tests/cmake -B /tmp/sx-tests -DOPENFX_DIR=$O
+cmake -S . -B /tmp/sx-check -G Ninja -DOPENFX_DIR=$O && cmake --build /tmp/sx-check -j4
+cmake -S tests/cmake -B /tmp/sx-tests -G Ninja -DOPENFX_DIR=$O
 CMAKE_BUILD_PARALLEL_LEVEL=4 ctest --test-dir /tmp/sx-tests -R functional_ --output-on-failure
 ctest --test-dir /tmp/sx-tests -R regression_ --output-on-failure  # oldpolicy is disabled with CMake 4
 ```
