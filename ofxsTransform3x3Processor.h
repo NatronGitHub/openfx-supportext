@@ -203,6 +203,8 @@ ofxsTransform3x3VanDerCorput2(std::uint32_t seed)
     return seed * (1. / 4294967296.);
 }
 
+struct Transform3x3RowsCut;
+
 // What the interpolation of a render reads, the same for all its rows (transform3x3InterpolateRow)
 struct Transform3x3Sampling
 {
@@ -219,7 +221,32 @@ struct Transform3x3Sampling
     FilterClampEnum clampMode = FilterClampEnum::eFilterClampSourceRange;
     // eFilterClampNegative's Clamp: Rows sets its first pass to 0 where negative (the caller clips the output)
     bool clipNegative = false;
+    // Rows with Black Outside: the cut of the inverse transform that transform3x3InterpolateRow is called with
+    // (transform3x3RowsCutOf), computed once by the caller, or NULL: computed by each call
+    const Transform3x3RowsCut* rowsCut = NULL;
 };
+
+// The output pixels that Rows with Black Outside renders for the inverse transform H (in pixel coordinates): the
+// pixels of box that overlap quad (ofxsFilterRowsOutputBox, ofxsFilterRowsOutputMeets); without cut, every pixel
+struct Transform3x3RowsCut
+{
+    bool cut = false;
+    OfxRectI box = {0, 0, 0, 0};
+    OfxsFilterRowsOutputQuad quad = {};
+};
+
+inline Transform3x3RowsCut
+transform3x3RowsCutOf(const Transform3x3Sampling& s,
+                      const OFX::Matrix3x3& H)
+{
+    Transform3x3RowsCut c;
+    c.cut = s.rows && s.blackOutside && s.srcImg && ofxsFilterRowsOutputQuadOf(H, s.srcImg->getRegionOfDefinition(), &c.quad);
+    if (c.cut) {
+        ofxsFilterRowsOutputBox(c.quad, &c.box);
+    }
+
+    return c;
+}
 
 // The interpolation of transform3x3InterpolateRow at the source position (fx, fy), with the derivatives J
 template <class PIX, int nComponents, FilterEnum filter, bool clamp>
@@ -268,13 +295,16 @@ transform3x3InterpolateRow(const Transform3x3Sampling& s,
     const OfxRectI& jacobianBounds = s.rows ? anywhere : s.srcBounds;
     const bool jacobianBlackOutside = !s.rows && s.blackOutside;
     // Rows with Black Outside: black beyond the output pixels that overlap the image of the source grown by one
-    // source pixel (ofxsFilterRowsOutputBox)
-    OfxRectI box;
-    const bool cut = s.rows && s.blackOutside && s.srcImg && ofxsFilterRowsOutputBox(H, s.srcImg->getRegionOfDefinition(), &box);
+    // source pixel (ofxsFilterRowsOutputBox, ofxsFilterRowsOutputMeets)
+    const Transform3x3RowsCut ownCut = s.rowsCut ? Transform3x3RowsCut() : transform3x3RowsCutOf(s, H);
+    const Transform3x3RowsCut& rowsCut = s.rowsCut ? *s.rowsCut : ownCut;
+    const bool cut = rowsCut.cut;
+    const OfxRectI& box = rowsCut.box;
+    const OfxsFilterRowsOutputQuad& quad = rowsCut.quad;
     const bool rowOutside = cut && ( (y < box.y1) || (y >= box.y2) );
     for (int x = x1; x < x2; ++x, pixels += nComponents) {
         double fx, fy, J[4];
-        if ( !s.srcImg || rowOutside || ( cut && ( (x < box.x1) || (x >= box.x2) ) ) ||
+        if ( !s.srcImg || rowOutside || ( cut && ( (x < box.x1) || (x >= box.x2) || !ofxsFilterRowsOutputMeets(quad, x, y) ) ) ||
              !ofxsFilterTransformPixel(H, x, y, jacobianBounds, jacobianBlackOutside, &fx, &fy, J) ) {
             // the back-transformed point is at infinity (==0) or behind the camera (<0), or Rows' black
             for (int c = 0; c < nComponents; ++c) {
@@ -1059,6 +1089,8 @@ private:
         OfxsFilterFelineGaussCache felineCache; // this thread's
         Transform3x3Sampling s = sampling();
         s.felineCache = &felineCache;
+        const Transform3x3RowsCut rowsCut = transform3x3RowsCutOf(s, H); // once, not per row
+        s.rowsCut = &rowsCut;
         std::vector<float> pixels = rowBuffer(procWindow);
 
         for (int y = procWindow.y1; y < procWindow.y2; ++y) {
@@ -1078,6 +1110,14 @@ private:
         OfxsFilterFelineGaussCache felineCache; // this thread's
         Transform3x3Sampling s = sampling();
         s.felineCache = &felineCache;
+        // the cut of each sample's transform, once, not per pixel and sample
+        std::vector<Transform3x3RowsCut> rowsCuts;
+        if (s.rows && s.blackOutside) {
+            rowsCuts.reserve(_invtransformsize);
+            for (std::size_t t = 0; t < _invtransformsize; ++t) {
+                rowsCuts.push_back( transform3x3RowsCutOf(s, _invtransform[t]) );
+            }
+        }
         std::vector<float> pixels = rowBuffer(procWindow);
 
         // Monte Carlo integration, starting with at least 13 regularly spaced samples, and then low discrepancy
@@ -1115,6 +1155,7 @@ private:
                             t = (int)(ofxsTransform3x3VanDerCorput2(seed) * _invtransformsize);
                         }
                         // NON-GENERIC TRANSFORM
+                        s.rowsCut = rowsCuts.empty() ? NULL : &rowsCuts[t];
                         _interpolateRow(s, _invtransform[t], y, x, x + 1, tmpPix);
                         if (!_invtransformalpha) {
                             for (int c = 0; c < nComponents; ++c) {

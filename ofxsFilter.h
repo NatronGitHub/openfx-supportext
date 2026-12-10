@@ -2769,7 +2769,8 @@ ofxsFilterRowsTaps(double f,
 // the sum along the row to those column results. With clipNegative (Clamp), each column's result is then set to 0
 // where negative (the source is not clipped; the caller clips the output, as every output of that mode).
 // Rows is used through Transform3x3Plugin (transform3x3InterpolateRow), which also keeps the derivatives outside the
-// source and, with Black Outside, renders black outside ofxsFilterRowsOutputBox; its RoD and RoI follow (doc/filtering.md).
+// source and, with Black Outside, renders black beyond the output pixels of ofxsFilterRowsOutputBox; its RoD and RoI follow
+// (doc/filtering.md).
 // note that the center of pixel (0,0) has pixel coordinates (0.5,0.5)
 template <class PIX, int nComponents, FilterEnum filter, bool clamp>
 void
@@ -2982,42 +2983,112 @@ ofxsFilterInterpolate2DRows(double fx,
     }
 } // ofxsFilterInterpolate2DRows
 
-// The output pixels that ofxsFilterInterpolate2DRows() renders with Black Outside, as the reference does: those
-// that overlap the image of the source RoD grown by one source pixel on each side (in output pixel coordinates,
-// the bounding box of its corners mapped by the inverse of H), the others are black. Measured: with a scale
-// by s, an output pixel is black from 0.5 + s output pixels beyond the image of the edge (s = 0.3, 0.5 and 0.8,
-// the edge moved by 1/20 pixel; at an exact boundary, measured once each way, the last pixel is taken). Without
-// it, the widened filters of a picture scaled down reached one pixel further, where the reference is black (its
-// last column, row and their first ones). H is the inverse transform in pixel coordinates (output to source),
-// rod the source RoD in pixels. False if every pixel is rendered: H can't be inverted, or a corner maps to
-// infinity or behind the camera.
+// The image of the source RoD grown by one source pixel on each side, in output pixel coordinates: its corners, in
+// order around it (ofxsFilterRowsOutputQuadOf)
+struct OfxsFilterRowsOutputQuad
+{
+    double x[4];
+    double y[4];
+};
+
+// The corners of the source RoD grown by one source pixel on each side, mapped by the inverse of H. H is the inverse
+// transform in pixel coordinates (output to source), rod the source RoD in pixels. False if H can't be inverted, or a
+// corner maps to infinity or behind the camera.
 inline bool
-ofxsFilterRowsOutputBox(const OFX::Matrix3x3& H,
-                        const OfxRectI& rod,
-                        OfxRectI* box)
+ofxsFilterRowsOutputQuadOf(const OFX::Matrix3x3& H,
+                           const OfxRectI& rod,
+                           OfxsFilterRowsOutputQuad* quad)
 {
     OFX::Matrix3x3 F;
     if ( !H.inverse(&F) ) {
         return false;
     }
-    double x1 = HUGE_VAL, y1 = HUGE_VAL, x2 = -HUGE_VAL, y2 = -HUGE_VAL;
     for (int c = 0; c < 4; ++c) {
-        const OFX::Point3D p( (c & 1) ? rod.x2 + 1. : rod.x1 - 1., (c & 2) ? rod.y2 + 1. : rod.y1 - 1., 1. );
+        // (x1, y1), (x2, y1), (x2, y2), (x1, y2): around the RoD, and around its image (a projective map with z > 0
+        // keeps a convex quadrilateral convex, its corners in order)
+        const bool right = (c == 1) || (c == 2);
+        const OFX::Point3D p( right ? rod.x2 + 1. : rod.x1 - 1., (c >= 2) ? rod.y2 + 1. : rod.y1 - 1., 1. );
         const OFX::Point3D q = F * p;
         if ( !(q.z > 0.) || !(q.z < HUGE_VAL) ) {
             return false;
         }
-        const double x = q.x / q.z, y = q.y / q.z;
-        if ( !std::isfinite(x) || !std::isfinite(y) ) {
+        quad->x[c] = q.x / q.z;
+        quad->y[c] = q.y / q.z;
+        if ( !std::isfinite(quad->x[c]) || !std::isfinite(quad->y[c]) ) {
             return false;
         }
-        x1 = (std::min)(x1, x); x2 = (std::max)(x2, x);
-        y1 = (std::min)(y1, y); y2 = (std::max)(y2, y);
+    }
+
+    return true;
+}
+
+// The box of ofxsFilterRowsOutputBox from the image quad (ofxsFilterRowsOutputQuadOf): its bounding box, rounded
+// outward (a pixel that touches it is taken)
+inline void
+ofxsFilterRowsOutputBox(const OfxsFilterRowsOutputQuad& quad,
+                        OfxRectI* box)
+{
+    double x1 = HUGE_VAL, y1 = HUGE_VAL, x2 = -HUGE_VAL, y2 = -HUGE_VAL;
+    for (int c = 0; c < 4; ++c) {
+        x1 = (std::min)(x1, quad.x[c]); x2 = (std::max)(x2, quad.x[c]);
+        y1 = (std::min)(y1, quad.y[c]); y2 = (std::max)(y2, quad.y[c]);
     }
     box->x1 = ofxsFloorToPixel(x1);
     box->y1 = ofxsFloorToPixel(y1);
     box->x2 = ofxsFloorToPixel(x2) + 1;
     box->y2 = ofxsFloorToPixel(y2) + 1;
+}
+
+// The output pixels that ofxsFilterInterpolate2DRows() renders with Black Outside, as the reference does: those
+// that overlap the image of the source RoD grown by one source pixel on each side (ofxsFilterRowsOutputQuadOf; a
+// pixel that touches it is taken), the others are black. This is the bounding box of those pixels (the bounding box
+// of the image, rounded outward); in the box, ofxsFilterRowsOutputMeets() tells them apart, where the image is not
+// an axis-aligned rectangle. Measured: with a scale by s, an output pixel is black from 0.5 + s output pixels beyond
+// the image of the edge (s = 0.3, 0.5 and 0.8, the edge moved by 1/20 pixel; at an exact boundary, measured once each
+// way, the last pixel is taken); with rotations by 15, 30 and 45 degrees and scales by 0.5, 0.25 and 0.1, so are the
+// pixels near the corners of the image that its bounding box also holds (but for two that the reference leaves black
+// at 30 degrees and 0.1, see doc/filtering.md). Without it, the widened filters of a picture scaled down reached one
+// pixel further, where the reference is black (its last column, row and their first ones). H, rod as for
+// ofxsFilterRowsOutputQuadOf; false if every pixel is rendered (where ofxsFilterRowsOutputQuadOf is false).
+inline bool
+ofxsFilterRowsOutputBox(const OFX::Matrix3x3& H,
+                        const OfxRectI& rod,
+                        OfxRectI* box)
+{
+    OfxsFilterRowsOutputQuad quad;
+    if ( !ofxsFilterRowsOutputQuadOf(H, rod, &quad) ) {
+        return false;
+    }
+    ofxsFilterRowsOutputBox(quad, box);
+
+    return true;
+}
+
+// Whether the output pixel (x, y), in the box of ofxsFilterRowsOutputBox, overlaps (or touches) the image quad: no
+// edge of the quad separates them (the separating axes of two convex polygons; those of the pixel are the box's)
+inline bool
+ofxsFilterRowsOutputMeets(const OfxsFilterRowsOutputQuad& quad,
+                          int x,
+                          int y)
+{
+    const double cx = x + 0.5, cy = y + 0.5;
+    for (int i = 0; i < 4; ++i) {
+        const int j = (i + 1) & 3;
+        // the normal of the edge from corner i to corner j, and the quad and the pixel projected on it, from the pixel's
+        // centre
+        const double nx = quad.y[i] - quad.y[j];
+        const double ny = quad.x[j] - quad.x[i];
+        const double r = 0.5 * ( std::abs(nx) + std::abs(ny) );
+        double lo = HUGE_VAL, hi = -HUGE_VAL;
+        for (int c = 0; c < 4; ++c) {
+            const double d = nx * (quad.x[c] - cx) + ny * (quad.y[c] - cy);
+            lo = (std::min)(lo, d);
+            hi = (std::max)(hi, d);
+        }
+        if ( (lo > r) || (hi < -r) ) {
+            return false;
+        }
+    }
 
     return true;
 }

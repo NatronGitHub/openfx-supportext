@@ -138,8 +138,9 @@ add_subdirectory(otherdir)
 #      as prefilter_roi;
 #    - rows_reference: Rows renders as the reference host's Transform on its renders of ramps and one white pixel
 #      (rows_reference.inc: translations, scales, skews, rotations, every filter, the edges of pictures scaled down,
-#      and the pixel aspect ratio 16/15), through transform3x3InterpolateRow, within 1e-5, but within 1.5e-2 in the
-#      column of the scale scenes whose taps are on a tie in exact arithmetic and a few ulps off it in double;
+#      also rotated, and the pixel aspect ratio 16/15), through transform3x3InterpolateRow, within 1e-5, but within
+#      1.5e-2 in the column of the scale scenes whose taps are on a tie in exact arithmetic and a few ulps off it in
+#      double;
 #    - transform3x3_clamp: Clamp's eFilterClampNegative renders as the reference host's Transform's Clamp (#367), on
 #      its renders of steps with negative values and values above 1 (transform3x3_clamp_parity.h, written by
 #      tests/cmake/tools/clamp_parity_header.py), with Rows within 1e-6 at every pixel, and the other options as

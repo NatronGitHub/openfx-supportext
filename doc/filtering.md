@@ -416,9 +416,11 @@ options, all eight neighbours get a part.
   pixel apart.
 - With Black Outside, an output pixel that does not overlap the image of the
   source grown by one source pixel on each side is black
-  (`ofxsFilterRowsOutputBox`). Without that rule, the widened filters of a
-  picture scaled down would give its outermost output pixels a faint edge
-  where the reference is black.
+  (`ofxsFilterRowsOutputBox` bounds the others, `ofxsFilterRowsOutputMeets`
+  tells them apart where the image is rotated). Without that rule, the widened
+  filters of a picture scaled down would give its outermost output pixels a
+  faint edge where the reference is black, also near the corners of a rotated
+  picture, which the bounding box of its image holds.
 - Impulse is the nearest pixel along the row, then, in its column, the
   nearest pixel on the line. Box is supersampled where the image is scaled
   down, as with Supersampling, Exact and Feline (the reference has no Box).
@@ -429,13 +431,15 @@ transforms (translations, scales, rotations, skews and their products); every
 filter on a translated checker; Mitchell's kernel from translations by k / 64
 pixel; ties from openfx-misc's scale by 0.4 of a checker, about pixel x = 16
 (exact ties, 6.5 and 19.5 entries away: half up instead of half down changes
-that render by 1.3e-2); and the black edge from scales by 0.3, 0.5 and 0.8,
-with the edge moved by 1/20 pixel (an output pixel is black from 0.5 + s
-output pixels beyond the image of the source's edge, s the scale). The test
-`functional_rows_reference` compares Rows with 28 of these renders (ramps and
-a white pixel, every filter, the edges, and the pixel aspect ratio 16/15),
-within 1e-5, but within 1.5e-2 for the samples of the one column of its scales
-by 0.7 and 0.55 whose taps are on ties in exact arithmetic (below).
+that render by 1.3e-2); the black edge from scales by 0.3, 0.5 and 0.8, with
+the edge moved by 1/20 pixel (an output pixel is black from 0.5 + s output
+pixels beyond the image of the source's edge, s the scale); and the black
+corners from an opaque card rotated by 15°, 30° and 45° and scaled by 0.5,
+0.25 and 0.1 (every output pixel). The test `functional_rows_reference`
+compares Rows with 30 of these renders (ramps and a white pixel, every filter,
+the edges and corners, and the pixel aspect ratio 16/15), within 1e-5, but
+within 1.5e-2 for the samples of the one column of its scales by 0.7 and 0.55
+whose taps are on ties in exact arithmetic (below).
 
 **What each rule explains.** Each rule is needed to match the reference host
 on the compatibility cases of openfx-misc. The table gives the largest
@@ -485,8 +489,9 @@ they differ in the last two columns only, by about the same amounts.
   1.7e-4 pixel further than Rows' (the same offset at every pixel). A tap
   within 0.01 entry of a tie then reads the other entry: 11 of 1024 pixels of a
   ramp differ (by up to 6.7e-3), and 3 of a checker (3.6e-2). Moving the centre
-  or the ratio by small amounts does not explain it. With square pixels, and at
-  15°, 30°, 45° and 60° with 16/15, every pixel matches.
+  or the ratio by small amounts does not explain it. Without scaling, with
+  square pixels, and at 15°, 30°, 45° and 60° with 16/15, every pixel
+  matches.
 - **Taps on a tie, in single precision.** The reference rounds each tap's
   distance in entries to single precision before it rounds it to an entry, so
   a tap within about 1e-7 (relative) of a tie is on it and reads the lower
@@ -506,6 +511,29 @@ they differ in the last two columns only, by about the same amounts.
   0.5 and 0.25, and the scales whose taps are not on ties, do not change;
   those rotations by 15° differ from the reference by up to 1.0e-2 with either
   rule.
+- **Two corner pixels of a picture rotated by 30° and scaled by 0.1.** The
+  reference leaves black two output pixels of a square card that overlap the
+  card by 4 % of their area, and from which its filter reaches the card (Rows
+  gives them an alpha of 0.13). It renders the two pixels that a quarter turn
+  of the card maps them to, which overlap the card as much. No overlap rule
+  tells these pixels from their twins: not the quad, not the band of the
+  row, not the span of the row's centre line, with or without half a pixel
+  of margin. Rows renders all four. The same two pixels are black with the
+  pixel aspect ratio 16/15 (2 % of their area). At 15° and 45°, and at the
+  scales 0.5 and 0.25, the pixels that Rows leaves black are the
+  reference's.
+- **Rotated and scaled down, near a tie.** A tap within about 0.01 entry of
+  a tie can read the other entry than the reference's, as near a tie with
+  non-square pixels (above). On the reference's renders of the opaque card,
+  with Rows' distances in double: rotated by 15° and scaled by 0.5, 20
+  pixels differ, by up to 1.0e-2; at 15° and 0.25, 10 pixels (4.0e-3); at
+  15° and 0.1, 2 pixels (1.1e-3); at 30° and 0.5, 14 pixels (4.6e-4); at 45°
+  and 0.5, 10 pixels (8.0e-3), and at 45° and 0.25, 7 pixels (5.8e-3), the
+  taps that single precision puts on a tie (taps on a tie, above). At 30°
+  and 0.25 and at 45° and 0.1 every pixel matches, and at 30° and 0.1 every
+  pixel but the two corner pixels above. A constant bias of 0.01 entry on
+  both axes fits all of these renders, but not the unscaled rotations, so
+  Rows keeps its rule.
 - **An exact pixel edge.** Where the image of the grown source ends exactly on
   a pixel edge, the reference's rounding decides whether that pixel is black:
   measured once in x and once in y, with opposite results.

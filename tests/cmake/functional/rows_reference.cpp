@@ -10,8 +10,9 @@
 // - the rotation by 30 degrees with every filter of the reference (Impulse, Bilinear, Cubic, Keys, Simon, Rifman,
 //   Mitchell, Parzen, Notch, Lanczos4, Lanczos6, Sinc4), and the translation and the scale with Mitchell and the
 //   sinc-based filters;
-// - the edges of pictures scaled down (black beyond the source grown by one pixel), and rotations with the
-//   pixel aspect ratio 16/15;
+// - the edges of pictures scaled down (black beyond the source grown by one pixel), also rotated by 30 and 45 degrees
+//   (black near the corners of the image, which its bounding box holds), and rotations with the pixel aspect ratio
+//   16/15;
 // R and G every 5 pixels (every pixel at the edges and with Impulse), and B (the white pixel's response) at every pixel of each window: where the reference's
 // B is not listed, it is 0.
 //
