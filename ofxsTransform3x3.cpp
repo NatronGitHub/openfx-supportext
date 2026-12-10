@@ -134,6 +134,7 @@ Transform3x3Plugin::Transform3x3Plugin(OfxImageEffectHandle handle,
     , _invert(NULL)
     , _filter(NULL)
     , _clamp(NULL)
+    , _deringing(NULL)
     , _blackOutside(NULL)
     , _extendEdges(NULL)
     , _downscale(NULL)
@@ -168,9 +169,13 @@ Transform3x3Plugin::Transform3x3Plugin(OfxImageEffectHandle handle,
         assert(!_maskClip || !_maskClip->isConnected() || _maskClip->getPixelComponents() == ePixelComponentAlpha);
     }
 
-    // Downscale Filtering: also in Reformat, which describes its own filter parameters
+    // Downscale Filtering and Deringing: also in Reformat, which describes its own filter parameters
     if ( paramExists(kParamFilterDownscale) ) {
         _downscale = fetchChoiceParam(kParamFilterDownscale);
+    }
+    if ( paramExists(kParamFilterDeringing) ) {
+        // the new versions (eFilterClampNegative, FilterClampEnum)
+        _deringing = fetchBooleanParam(kParamFilterDeringing);
     }
     if ( paramExists(kParamTransform3x3Invert) ) {
         // Transform3x3-GENERIC
@@ -392,6 +397,7 @@ Transform3x3Plugin::setupAndProcess(Transform3x3ProcessorBase &processor,
     double motionblur = 0.;
     bool blackOutside = false;
     double mix = 1.;
+    bool passThrough = false;
 
     if ( !src.get() ) {
         // no source image, use a dummy transform
@@ -437,9 +443,16 @@ Transform3x3Plugin::setupAndProcess(Transform3x3ProcessorBase &processor,
         invtransform.swap(transforms.invtransform);
         invtransformalpha.swap(transforms.invtransformalpha);
         invtransformsize = invtransform.size();
+        // eFilterClampNegative (the Deringing param's presence) at the identity, as isIdentity and getTransform see it
+        // (a directional blur of Amount 0, or isIdentity(time)), without blur and between clips of the same PAR: the
+        // source passes through, whatever the filter, Clamp and Deringing (Transform3x3Processor::passesThrough), also
+        // where the inverse transform in pixels differs from the identity by rounding (e.g. at PAR 0.91)
+        passThrough = _deringing && (motionblur == 0.) && ( getRegionBlurParams(time).amountNone || isIdentity(time) ) &&
+                      ( src->getPixelAspectRatio() == _dstClip->getPixelAspectRatio() );
 #ifdef OFX_EXTENSIONS_NUKE
         // compose with the input transform
         if ( !src->getTransformIsIdentity() ) {
+            passThrough = false; // the folded transform is rendered
             double srcTransform[9]; // transform to apply to the source image, in pixel coordinates, from source to destination
             src->getTransform(srcTransform);
             Matrix3x3 srcTransformMat;
@@ -495,6 +508,7 @@ Transform3x3Plugin::setupAndProcess(Transform3x3ProcessorBase &processor,
                         motionblur,
                         mix);
     processor.setMixClamp(_mixClamp);
+    processor.setPassThrough(passThrough);
     // Supersampling in draft renders
     processor.setDownscale(args.renderQualityDraft ? eFilterDownscaleSupersampling : getDownscale(time));
 
@@ -1233,6 +1247,9 @@ Transform3x3Plugin::renderInternalForBitDepth(const RenderArguments &args)
     if (_clamp) {
         clamp = _clamp->getValueAtTime(time);
     }
+    // the Deringing param's presence gives the mode (FilterClampEnum)
+    const FilterClampEnum clampMode = _deringing ? FilterClampEnum::eFilterClampNegative : FilterClampEnum::eFilterClampSourceRange;
+    const bool deringing = _deringing && _deringing->getValueAtTime(time);
 
     // the kernel of the filter, among every filter: the plug-ins built on Transform3x3 list the sinc-based
     // ones or not (Transform3x3FilteringEnum), and this render serves both. Only the filter is dispatched
@@ -1276,7 +1293,8 @@ Transform3x3Plugin::renderInternalForBitDepth(const RenderArguments &args)
     }
     // a Shutter Offset value outside ShutterOffsetEnum: fail, as for the filter (#327)
     ofxsRenderFailsUnless(*this, knownShutterOffset, "Unknown shutter offset");
-    Processor fred(*this, filter, interpolateRow, twoPassRows, _masked, clamp);
+    Processor fred(*this, filter, interpolateRow, twoPassRows, _masked, ofxsFilterClampsRange(clamp, deringing, clampMode));
+    fred.setFilterClamp( clampMode, ofxsFilterClipsNegative(clamp, clampMode) );
     setupAndProcess(fred, args);
 } // renderInternalForBitDepth
 
@@ -1338,14 +1356,25 @@ Transform3x3Plugin::isIdentity(const IsIdentityArguments &args,
                                )
 {
     const double time = args.time;
+    // In the new versions (eFilterClampNegative), Clamp at the identity sets the negative values to 0: the render
+    // passes the source through and clips it (Transform3x3Processor::passesThrough), so it is no identity, unless the
+    // mask and Mix keep the source (the clip comes before them). Deringing doesn't change the identity: it only pulls
+    // a render toward its source values, and the identity's output is the source. The released versions' Clamp
+    // (eFilterClampSourceRange) filters at the identity.
+    const bool clamp = _clamp && _clamp->getValueAtTime(time);
+    const bool clipNegative = clamp && _deringing;
 
     if (_dirBlurAmount) {
         double amount = 1.;
         _dirBlurAmount->getValueAtTime(time, amount);
         if (amount == 0.) {
-            identityClip = _srcClip;
+            if ( !clipNegative || keepsSource(args) ) {
+                identityClip = _srcClip;
 
-            return true;
+                return true;
+            }
+
+            return false;
         }
     }
 
@@ -1363,50 +1392,44 @@ Transform3x3Plugin::isIdentity(const IsIdentityArguments &args,
         return false;
     }
 
-    if (_clamp) {
-        // if image has values above 1., they will be clamped.
-        bool clamp;
-        _clamp->getValueAtTime(time, clamp);
-        if (clamp) {
-            return false;
-        }
+    if (clamp && !_deringing) {
+        return false;
     }
 
-    if ( isIdentity(time) ) { // let's call the Transform-specific one first
+    if ( !clipNegative && isIdentity(time) ) { // let's call the Transform-specific one first
         identityClip = _srcClip;
 
         return true;
     }
 
     // GENERIC
-    if (_masked) {
-        double mix = 1.;
-        if (_mix) {
-            _mix->getValueAtTime(time, mix);
-        }
-        if (ofxsMixClamped(mix, _mixClamp) == 0.) { // as the render
-            identityClip = _srcClip;
+    if ( keepsSource(args) ) {
+        identityClip = _srcClip;
 
-            return true;
-        }
-
-        // effect is identity if the render window doesn't intersect the (non-inverted) mask RoD
-        if ( ofxsMaskRoDExcludesRenderWindow(args, _maskClip, _maskApply, _maskInvert) ) {
-            identityClip = _srcClip;
-
-            return true;
-        }
-
-        // or if the channel selector transforms no channel of the output
-        if ( ofxsProcessChannelsNone( _process.atTime(time), _dstClip->getPixelComponentCount() ) ) {
-            identityClip = _srcClip;
-
-            return true;
-        }
+        return true;
     }
 
     return false;
 } // Transform3x3Plugin::isIdentity
+
+// The mask and Mix of a masked plug-in keep the source in the render window: Mix 0, a render window outside the
+// (non-inverted) mask RoD, or a channel selector that transforms no channel of the output
+bool
+Transform3x3Plugin::keepsSource(const IsIdentityArguments &args) const
+{
+    if (!_masked) {
+        return false;
+    }
+    const double time = args.time;
+    double mix = 1.;
+    if (_mix) {
+        _mix->getValueAtTime(time, mix);
+    }
+
+    return (ofxsMixClamped(mix, _mixClamp) == 0.) || // as the render
+           ofxsMaskRoDExcludesRenderWindow(args, _maskClip, _maskApply, _maskInvert) ||
+           ofxsProcessChannelsNone( _process.atTime(time), _dstClip->getPixelComponentCount() );
+}
 
 bool
 Transform3x3Plugin::processesSomeChannelsOnly(double time) const
@@ -1423,6 +1446,8 @@ Transform3x3Plugin::getTransform(const TransformArguments &args,
 {
     // Even if the plugin advertizes it cannot transform, getTransform() may be called, e.g. to
     // get a transform for the overlays.
+    // The filter settings (Filter, Clamp and Deringing) are not part of the transform: the effect that renders the
+    // folded transform applies its own.
     //assert(!_masked); // this should never get called for masked plugins, since they don't advertise that they can transform
     //if (_masked) {
     //    return false;

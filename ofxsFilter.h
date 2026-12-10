@@ -45,7 +45,33 @@ namespace OFX {
 #define kParamFilterTypeHint "Filtering algorithm - some filters may produce values outside of the initial range (*) or modify the values even if there is no movement (+)."
 #define kParamFilterClamp "clamp"
 #define kParamFilterClampLabel "Clamp"
-#define kParamFilterClampHint "Clamp filter output within the original range - useful to avoid negative values in mattes"
+// The hints of Clamp and Deringing, by FilterClampEnum (ofxsFilterDescribeParamsInterpolate2D). Clamp in the
+// released versions (eFilterClampSourceRange) is the 2D range clamp; in the new ones (eFilterClampNegative) it sets
+// negative values to 0, and Deringing is the range clamp per pass. Each hint is its ...Base, the whole text for a
+// plug-in without Downscale Filtering (eFilterSetCubic), followed by its ...Downscale part with eFilterSetSinc.
+#define kParamFilterClampHintBase "Set negative output values to 0 - useful to avoid negative values in mattes. " \
+    "Values above 0 are kept, including the ringing above 0 of the sharp filters (see Deringing)."
+#define kParamFilterClampHintDownscale " With Downscale Filtering Rows, the result of the first filtering pass is " \
+    "also set to 0 where negative."
+#define kParamFilterClampHint kParamFilterClampHintBase kParamFilterClampHintDownscale
+#define kParamFilterClampSourceRangeHintBase "Clamp the output of the filters marked (*) to the range of the nearby " \
+    "source values - useful to avoid negative values in mattes. The range is that of the 2x2 source pixels nearest " \
+    "the sample."
+#define kParamFilterClampSourceRangeHintDownscale " Where the image is scaled down, with Downscale Filtering Exact or " \
+    "Rows, it is the range of all the source pixels under the filter (Rows also where the image is not scaled " \
+    "down); with Feline, each probe's 2x2 nearest values of the prefiltered source."
+#define kParamFilterClampSourceRangeHint kParamFilterClampSourceRangeHintBase kParamFilterClampSourceRangeHintDownscale
+#define kParamFilterDeringing "deringing"
+#define kParamFilterDeringingLabel "Deringing"
+#define kParamFilterDeringingHintBase "Limit the ringing of the filters marked (*) (the halos that sharp filters " \
+    "such as Lanczos add at edges) to the range of the nearby source values, one filtering pass at a time: the " \
+    "filter along the rows of the source is limited to the range of the 2 values nearest the sample in its row, " \
+    "then the filter along the columns to the range of the 2 row results nearest it. Source values outside 0-1 are " \
+    "kept (see Clamp)."
+#define kParamFilterDeringingHintDownscale " Where the image is scaled down, with Downscale Filtering Exact, each pass " \
+    "is limited to all the values it read instead; with Feline, each probe as above, on the prefiltered source. " \
+    "Rows filters across the output row, then along it, each pass limited to all the values it read."
+#define kParamFilterDeringingHint kParamFilterDeringingHintBase kParamFilterDeringingHintDownscale
 #define kParamFilterBlackOutside "black_outside"
 #define kParamFilterBlackOutsideLabel "Black outside"
 #define kParamFilterBlackOutsideHint "Fill the area outside the source image with black, transparent (alpha 0) when " \
@@ -144,11 +170,128 @@ enum FilterSetEnum
     eFilterSetSinc, // Impulse to Notch, then Lanczos4, Lanczos6 and Sinc4
 };
 
-// Clamp (kParamFilterClamp): with Clamp, every stage of a render whose kernel has negative weights clamps its
-// result, and a stage whose kernel is nonnegative, which cannot overshoot, is not clamped (#304). Each stage
-// clamps to the range of the samples it documents (the two nearest ones per pixel, the taps when prefiltered).
+// Clamp (kParamFilterClamp) and Deringing (kParamFilterDeringing). They change the rendered output, so a plug-in
+// chooses them by its version, as the mask clamp (MaskClampEnum, ofxsMaskMix.h): its released versions describe
+// eFilterClampSourceRange (the default everywhere), its new versions eFilterClampNegative (ofxsFilterClampFromMajor),
+// with which ofxsFilterDescribeParamsInterpolate2D also describes Deringing. An instance knows its mode from the
+// presence of the Deringing param (Transform3x3Plugin), so that its describe is the plug-in's only switch.
+// - eFilterClampSourceRange, the released versions: Clamp is the range clamp, and there is no Deringing. Every stage
+//   of a render whose kernel has negative weights clamps its result, and a stage whose kernel is nonnegative, which
+//   cannot overshoot, is not clamped (#304). The range is local, per component: the source values near the sample
+//   point, never the whole source's range. With Black Outside, a black pixel counts as 0: per pixel and in the
+//   unscaled two-pass render, any pixel outside the bounds; in the tap-based stages (Exact, Rows, Feline), a pixel
+//   beyond the RoD (between the bounds and the RoD the edge pixel is repeated).
+//   - Per pixel (ofxsFilterInterpolate2D, and each pass of the unscaled two-pass render): separably. Each 1D
+//     interpolation along x is clamped to the two values whose pixel centres bracket the sample, then the one along
+//     y, of those row results, to the two rows that bracket it. So the result lies in the range of the 2x2 pixels
+//     nearest the sample, although the kernel reads 2R x 2R of them.
+//   - Exact, where the transform scales down: to the range of every source pixel under the widened kernel (all its
+//     taps along x times all its taps along y).
+//   - Rows, at every scale: to the range of every source pixel it reads with a nonzero weight (its taps along the
+//     row, and for each the taps across it, which follow the row's slope).
+//   - Feline: each probe as per pixel, on the Gaussian-filtered source (its 2x2 nearest filtered values); the
+//     probes are then averaged along the line, so the result is not bounded by the 2x2 nearest source pixels.
+//   - Supersampling, where the transform scales down (ofxsFilterInterpolate2DSuper): only the centre sample is clamped,
+//     as per pixel; the bilinear supersamples, which cannot overshoot, are not.
+//   It removes the undershoot and the overshoot of any step, and keeps negative source values.
+// - eFilterClampNegative, the new versions: Clamp and Deringing are independent, both off by default.
+//   - Clamp, as the reference host's Transform "clamp", with every filter: the output is the render without Clamp,
+//     set to 0 where it is negative (ofxsFilterClipNegative), by the render (Transform3x3Processor clips its output
+//     rows), before the mask and Mix. Rows (ofxsFilterInterpolate2DRows with that mode) also sets to 0 the result of
+//     its first pass (across the row of the output), as the reference host does; the source is not clipped. With
+//     motion blur, the average of the samples is clipped. Nothing above 0 is clamped: the overshoot above 1, and the
+//     ringing of a step from 2 to 3, stay. Alpha is clamped as the other components; Mix is not.
+//   - Deringing, the range clamp per pass: in a stage whose kernel has negative weights, each 1D pass is clamped to
+//     the minimum and maximum of the values that the pass read, tracked in its tap loop. Each row result lies in its
+//     row's range, so the range of the second pass lies within the 2D range of eFilterClampSourceRange: Deringing
+//     lets less ringing through. Each path clamps in the order it filters, where Clamp clips Rows' first pass:
+//     - per pixel, the unscaled two-pass render (transform3x3RenderTwoPass, axis-aligned, scaling nothing down),
+//       Supersampling where the transform scales down (its centre sample) and Feline (each probe): as
+//       eFilterClampSourceRange, which is already separable there, along the source rows (x) first, then the
+//       columns (y), each 1D interpolation to the two values that bracket the sample;
+//     - Exact, where the transform scales down: along the source rows first, each row's sum to the range of the taps
+//       it read in that row, then along the columns, the sum of those row results to the range of the row results
+//       (ofxsFilterPrefilterSum). Exact's axis-aligned two-pass render (OfxsFilterPrefilterSeparable) does the
+//       same, in that order;
+//     - Rows, at every scale: across the output row first, each column's (or row's) sum to the range of the source
+//       pixels it read with a nonzero weight, then along the row, to the range of those first-pass results.
+//     A black tap (Black Outside) is a zero sample of its pass's range, and a row (Rows: a column) with no tap in the
+//     bounds a zero result of the first pass. The two orders give different results at a corner or a diagonal edge:
+//     functional_transform3x3_clamp measures the difference. Deringing alone renders as eFilterClampSourceRange's
+//     Clamp, on every value that is not NaN, except in Exact where the transform scales down and in Rows.
+//     A NaN result stays NaN on every path: in Exact and Rows, the range is empty (no clamp) where the pass read only
+//     NaNs (ofxsFilterClampToPass); per pixel (None too), in the unscaled two-pass render and in Supersampling, the
+//     bracketing clamp (ofxsFilterClampVal) keeps a NaN; Feline's probes keep it (ofxsFilterFelineInterpolate with
+//     keepNaN), where eFilterClampSourceRange gives it the smaller of the two values.
+//   - Both: each pass clamps its range, then (Rows' first pass) clips; the output is clipped last.
+//   - At the identity, where the plug-in sees one (isIdentity's criterion, without motion blur, between clips of the
+//     same PAR, at every render scale), the source passes through, whatever the filter, Clamp and Deringing, as the
+//     reference host's Transform does: Clamp only sets its negative values to 0 (Transform3x3Processor::passesThrough).
+//     eFilterClampSourceRange's Clamp filters there.
+//   - A host that folds a chain of transforms: the effect that renders the folded transform applies its own Clamp and
+//     Deringing, as its own Filter.
+// A class enum, as MaskClampEnum (Enum.3), so that it doesn't convert to the bools Clamp and Deringing beside it.
+enum class FilterClampEnum
+{
+    eFilterClampSourceRange = 0, // the released versions: Clamp is the 2D range clamp, no Deringing
+    eFilterClampNegative, // the new versions: Clamp sets negative values to 0, Deringing is the range clamp per pass
+};
+
+// The mode of a plug-in instance whose major version is major, for a plug-in whose first major version with
+// eFilterClampNegative is firstMajor, as ofxsMaskClampFromMajor (whose comment gives the rule): a plug-in whose
+// major version was released (in Natron 2.5.0) takes it in a new major version, and keeps the released one, with
+// ofxsFilterClampFromMajor(majorVersion, kNewMajor) in its describe. A plug-in whose current major is unreleased
+// bumps its minor, and still calls ofxsFilterClampFromMajor if its binary also registers released majors
+// (LensDistortion, whose binary registers majors 2 to 4: ofxsFilterClampFromMajor(majorVersion, 5)); only a binary
+// that registers no released major passes eFilterClampNegative.
+constexpr FilterClampEnum
+ofxsFilterClampFromMajor(unsigned int major,
+                         unsigned int firstMajor)
+{
+    return (major >= firstMajor) ? FilterClampEnum::eFilterClampNegative : FilterClampEnum::eFilterClampSourceRange;
+}
+
+// Whether a render sets its negative values to 0: Clamp with eFilterClampNegative
+constexpr bool
+ofxsFilterClipsNegative(bool clamp,
+                        FilterClampEnum clampMode)
+{
+    return clamp && (clampMode == FilterClampEnum::eFilterClampNegative);
+}
+
+// Whether a render clamps to the range of its sources (the interpolations' template argument clamp, or
+// OfxsFilterPrefilterSeparable's and OfxsFilterFelineLazy's): Clamp with eFilterClampSourceRange, Deringing with
+// eFilterClampNegative (per pass in Exact and Rows: their clampMode argument)
+constexpr bool
+ofxsFilterClampsRange(bool clamp,
+                      bool deringing,
+                      FilterClampEnum clampMode)
+{
+    return (clampMode == FilterClampEnum::eFilterClampSourceRange) ? clamp : deringing;
+}
+
+// eFilterClampNegative's clip of a value: 0 where v is negative, else v (NaN and -0 unchanged)
+inline double
+ofxsFilterClipNegative(double v)
+{
+    return (v < 0.) ? 0. : v;
+}
+
+// ofxsFilterClipNegative of the n values of pix: the output of a render with eFilterClampNegative's Clamp
+inline void
+ofxsFilterClipNegative(float* pix,
+                       int n)
+{
+    for (int c = 0; c < n; ++c) {
+        if (pix[c] < 0.f) {
+            pix[c] = 0.f;
+        }
+    }
+}
+
 // ofxsFilterUsesClamp: whether the filter's kernel has negative weights, so that the stages that use it (per
-// pixel, prefiltered) clamp; the filters marked (*) in the Filter list.
+// pixel, prefiltered) clamp to their range (eFilterClampSourceRange's Clamp, eFilterClampNegative's Deringing); the
+// filters marked (*) in the Filter list. eFilterClampNegative's Clamp clips with every filter.
 constexpr bool
 ofxsFilterUsesClamp(FilterEnum filter)
 {
@@ -247,12 +390,15 @@ ofxsFilterDispatch(FilterEnum filter,
 #define kFilterLanczos6 "Lanczos6", "(Lanczos, 6 taps) More sharpening than Lanczos4, useful when scaling down (*).", "lanczos6"
 #define kFilterSinc4 "Sinc4", "(sinc, 4 taps) Greatest sharpening of all filters, useful when scaling down (*).", "sinc4"
 
+// The Filter, Clamp and Black Outside params, and with filterClamp eFilterClampNegative (the plug-in's new versions:
+// ofxsFilterClampFromMajor) also Deringing, right after Clamp; Clamp's hint is that of the mode (FilterClampEnum)
 inline
 void
 ofxsFilterDescribeParamsInterpolate2D(OFX::ImageEffectDescriptor &desc,
                                       OFX::PageParamDescriptor *page,
                                       bool blackOutsideDefault = true,
-                                      FilterSetEnum filterSet = eFilterSetCubic)
+                                      FilterSetEnum filterSet = eFilterSetCubic,
+                                      FilterClampEnum filterClamp = FilterClampEnum::eFilterClampSourceRange)
 {
     // GENERIC PARAMETERS
     //
@@ -299,11 +445,13 @@ ofxsFilterDescribeParamsInterpolate2D(OFX::ImageEffectDescriptor &desc,
         }
     }
 
-    // clamp
-    {
-        OFX::BooleanParamDescriptor* param = desc.defineBooleanParam(kParamFilterClamp);
-        param->setLabel(kParamFilterClampLabel);
-        param->setHint(kParamFilterClampHint);
+    // clamp, and deringing (eFilterClampNegative only: the released versions have none, see FilterClampEnum)
+    const bool negative = (filterClamp == FilterClampEnum::eFilterClampNegative);
+    const bool downscale = (filterSet == eFilterSetSinc); // the plug-in has Downscale Filtering
+    auto defineCheckbox = [&](const char* name, const char* label, const char* hint) {
+        OFX::BooleanParamDescriptor* param = desc.defineBooleanParam(name);
+        param->setLabel(label);
+        param->setHint(hint);
         param->setDefault(false);
         param->setAnimates(true);
 #ifdef OFX_EXTENSIONS_NUKE
@@ -312,6 +460,13 @@ ofxsFilterDescribeParamsInterpolate2D(OFX::ImageEffectDescriptor &desc,
         if (page) {
             page->addChild(*param);
         }
+    };
+    if (negative) {
+        defineCheckbox(kParamFilterClamp, kParamFilterClampLabel, downscale ? kParamFilterClampHint : kParamFilterClampHintBase);
+        defineCheckbox(kParamFilterDeringing, kParamFilterDeringingLabel, downscale ? kParamFilterDeringingHint : kParamFilterDeringingHintBase);
+    } else {
+        defineCheckbox(kParamFilterClamp, kParamFilterClampLabel,
+                       downscale ? kParamFilterClampSourceRangeHint : kParamFilterClampSourceRangeHintBase);
     }
 
     // blackOutside
@@ -2158,16 +2313,104 @@ ofxsFilterPrefilterTaps(FilterEnum filter,
     return false;
 }
 
+// Deringing's clamp of v to the range [lo, hi] of the values a pass read: none if the range is empty (no value read,
+// or only NaNs, which the comparisons skip), and a NaN stays NaN, as without Deringing (FilterClampEnum)
+inline double
+ofxsFilterClampToPass(double v,
+                      double lo,
+                      double hi)
+{
+    return ( (lo <= hi) && !std::isnan(v) ) ? (std::max)( lo, (std::min)(v, hi) ) : v;
+}
+
+// Deringing's first pass of Exact (ofxsFilterPrefilterSum, OfxsFilterPrefilterSeparable): into r, the sum of the
+// source row row (the pixels of the bounds' row, from its start) under the n taps k, index (see
+// OfxsFilterPrefilterTaps; black, some tap is black: a zero sample), clamped to the range of the taps it read
+// (ofxsFilterClampToPass). Returns whether a tap is inside the bounds. It depends only on the taps and the row, so
+// that the per-pixel render and Exact's two-pass render give the same row results, bit for bit.
+template <class PIX, int nComponents>
+bool
+ofxsFilterPrefilterRowPass(const PIX* row,
+                           const double* k,
+                           const int* index,
+                           int n,
+                           bool black,
+                           double* r)
+{
+    double lo[nComponents];
+    double hi[nComponents];
+    for (int c = 0; c < nComponents; ++c) {
+        r[c] = 0.;
+        lo[c] = black ? 0. : HUGE_VAL; // a black tap is a zero sample of the range
+        hi[c] = black ? 0. : -HUGE_VAL;
+    }
+    bool any = false;
+    if ( (n > 0) && (index[0] >= 0) && (index[n - 1] - index[0] == n - 1) ) {
+        // consecutive pixels (the indices don't decrease): two partial sums (even and odd taps), to break the
+        // dependency chain of the additions, as ofxsFilterPrefilterSum
+        any = true;
+        const PIX* p = row + index[0] * nComponents;
+        double r1[nComponents];
+        for (int c = 0; c < nComponents; ++c) {
+            r1[c] = 0.;
+        }
+        int i = 0;
+        for (; i + 1 < n; i += 2) {
+            for (int c = 0; c < nComponents; ++c) {
+                const double a = p[i * nComponents + c];
+                const double b = p[(i + 1) * nComponents + c];
+                r[c] += k[i] * a;
+                r1[c] += k[i + 1] * b;
+                lo[c] = (std::min)( lo[c], (std::min)(a, b) );
+                hi[c] = (std::max)( hi[c], (std::max)(a, b) );
+            }
+        }
+        if (i < n) {
+            for (int c = 0; c < nComponents; ++c) {
+                const double a = p[i * nComponents + c];
+                r[c] += k[i] * a;
+                lo[c] = (std::min)(lo[c], a);
+                hi[c] = (std::max)(hi[c], a);
+            }
+        }
+        for (int c = 0; c < nComponents; ++c) {
+            r[c] += r1[c];
+        }
+    } else {
+        for (int i = 0; i < n; ++i) {
+            if (index[i] < 0) {
+                continue;
+            }
+            any = true;
+            const PIX* p = row + index[i] * nComponents;
+            for (int c = 0; c < nComponents; ++c) {
+                const double a = p[c];
+                r[c] += k[i] * a;
+                lo[c] = (std::min)(lo[c], a);
+                hi[c] = (std::max)(hi[c], a);
+            }
+        }
+    }
+    for (int c = 0; c < nComponents; ++c) {
+        r[c] = ofxsFilterClampToPass(r[c], lo[c], hi[c]);
+    }
+
+    return any;
+}
+
 // The sum of the source pixels of srcImg (which has pixel data) under the separable taps tx along x and ty
 // along y (see ofxsFilterPrefilterTaps), into tmpPix: sum_j ty.k[j] (sum_i tx.k[i] p(i, j)), row by row, the
-// black taps (outside the bounds) zero samples. With clamp, the result is clamped to the range of the taps.
+// black taps (outside the bounds) zero samples. With clamp, the result is clamped to the range of the taps; with
+// clamp and clampMode eFilterClampNegative (Deringing), per pass instead: each row's sum to the range of its taps
+// (ofxsFilterPrefilterRowPass), then the sum of those row results to their range (FilterClampEnum).
 // ofxsFilterInterpolate2DPrefilter() and Feline (ofxsFilterInterpolate2DFeline) share it.
 template <class PIX, int nComponents, bool clamp>
 void
 ofxsFilterPrefilterSum(const OfxsFilterPrefilterTaps& tx,
                        const OfxsFilterPrefilterTaps& ty,
                        const OFX::Image *srcImg,
-                       float *tmpPix)
+                       float *tmpPix,
+                       FilterClampEnum clampMode = FilterClampEnum::eFilterClampSourceRange)
 {
     const OfxRectI& bounds = srcImg->getBounds();
     const int nx = tx.n;
@@ -2181,6 +2424,36 @@ ofxsFilterPrefilterSum(const OfxsFilterPrefilterTaps& tx,
     const std::ptrdiff_t rowBytes = srcImg->getRowBytes();
     const PIX* rows[kOfxsFilterPrefilterMaxTaps];
     int offsets[kOfxsFilterPrefilterMaxTaps];
+    if ( clamp && (clampMode == FilterClampEnum::eFilterClampNegative) ) {
+        // Deringing: the rows, each clamped to its taps, then the column of row results, clamped to their range (a
+        // black row is a zero result)
+        double acc[nComponents];
+        double vmin[nComponents];
+        double vmax[nComponents];
+        for (int c = 0; c < nComponents; ++c) {
+            acc[c] = 0.;
+            vmin[c] = ty.black ? 0. : HUGE_VAL;
+            vmax[c] = ty.black ? 0. : -HUGE_VAL;
+        }
+        bool any = false;
+        for (int j = 0; j < ny; ++j) {
+            if (ty.index[j] < 0) {
+                continue;
+            }
+            double r[nComponents];
+            any = ofxsFilterPrefilterRowPass<PIX, nComponents>( (const PIX*)(data + ty.index[j] * rowBytes), kx, tx.index, nx, tx.black, r ) || any;
+            for (int c = 0; c < nComponents; ++c) {
+                acc[c] += ky[j] * r[c];
+                vmin[c] = (std::min)(vmin[c], r[c]);
+                vmax[c] = (std::max)(vmax[c], r[c]);
+            }
+        }
+        for (int c = 0; c < nComponents; ++c) {
+            tmpPix[c] = (float)( any ? ofxsFilterClampToPass(acc[c], vmin[c], vmax[c]) : 0. );
+        }
+
+        return;
+    }
     const bool black = tx.black || ty.black;
     for (int j = 0; j < ny; ++j) {
         rows[j] = (ty.index[j] >= 0) ? (const PIX*)(data + ty.index[j] * rowBytes) : NULL;
@@ -2279,7 +2552,9 @@ ofxsFilterPrefilterSum(const OfxsFilterPrefilterTaps& tx,
 // (the norm of (Jxx, Jxy)), in y the one of fy, clamped to [1, kOfxsFilterPrefilterMaxWidth]; where the
 // transform does not scale down (both widths are 1), this is ofxsFilterInterpolate2D().
 // Impulse and Box are not kernel filters: they use ofxsFilterInterpolate2DSuper().
-// With clamp, the result is clamped to the range of the source pixels under the kernel.
+// With clamp, the result is clamped to the range of the source pixels under the kernel; with clampMode
+// eFilterClampNegative (Deringing), separably: each row's sum to its taps' range, then the column of row results to
+// theirs (ofxsFilterPrefilterSum). Where it does not scale down, both clamp as ofxsFilterInterpolate2D().
 // Cost: (2 R wx) (2 R wy) taps per output pixel, R the filter radius (ofxsFilterRadius: 1 for Bilinear and
 // Cubic, 2 for the bicubic filters, Lanczos4 and Sinc4, 3 for Lanczos6): about a pass of that filter over
 // the source at full resolution. That is cheap for Cubic and heavy for Lanczos6 at a big downscale: for
@@ -2302,7 +2577,8 @@ ofxsFilterInterpolate2DPrefilter(double fx,
                                  double Jyy, //!< derivative of fy over y
                                  const OFX::Image *srcImg, //!< image to be transformed
                                  bool blackOutside,
-                                 float *tmpPix) //!< destination pixel in float format
+                                 float *tmpPix, //!< destination pixel in float format
+                                 FilterClampEnum clampMode = FilterClampEnum::eFilterClampSourceRange) //!< clamp's neighbourhood
 {
     if ( (filter == eFilterImpulse) || (filter == eFilterBox) || !srcImg || !srcImg->getPixelData() ) {
         ofxsFilterInterpolate2DSuper<PIX, nComponents, filter, clamp>(fx, fy, Jxx, Jxy, Jyx, Jyy, srcImg, blackOutside, tmpPix);
@@ -2332,7 +2608,7 @@ ofxsFilterInterpolate2DPrefilter(double fx,
 
         return;
     }
-    ofxsFilterPrefilterSum<PIX, nComponents, clamp>(tx, ty, srcImg, tmpPix);
+    ofxsFilterPrefilterSum<PIX, nComponents, clamp>(tx, ty, srcImg, tmpPix, clampMode);
 } // ofxsFilterInterpolate2DPrefilter
 
 // The filters of ofxsFilterInterpolate2DRows() are read from a table of this many entries per pixel, as the
@@ -2485,7 +2761,13 @@ ofxsFilterRowsTaps(double f,
 // of a pixel in its row a part of it, and nothing to those above and below.
 // Impulse and Box are not kernel filters: Impulse is the nearest pixel along the row, then the nearest one on the
 // line, and Box is supersampled where it scales down (ofxsFilterInterpolate2DSuper), as with Exact and Feline.
-// With clamp, the result is clamped to the range of the source pixels under the kernel.
+// With clamp, the result is clamped to the range of the source pixels under the kernel. With clampMode
+// eFilterClampNegative (the new versions, FilterClampEnum) and clamp or clipNegative, in the reference host's two
+// passes: in each column (or row) under the row of the output, the filter across the row, then along the row (with
+// neither, the render is the one without clamp). With clamp (Deringing), each pass
+// is clamped to the range of the values it read with a nonzero weight: each column's sum to its source pixels, then
+// the sum along the row to those column results. With clipNegative (Clamp), each column's result is then set to 0
+// where negative (the source is not clipped; the caller clips the output, as every output of that mode).
 // Rows is used through Transform3x3Plugin (transform3x3InterpolateRow), which also keeps the derivatives outside the
 // source and, with Black Outside, renders black outside ofxsFilterRowsOutputBox; its RoD and RoI follow (doc/filtering.md).
 // note that the center of pixel (0,0) has pixel coordinates (0.5,0.5)
@@ -2499,8 +2781,11 @@ ofxsFilterInterpolate2DRows(double fx,
                             double Jyy, //!< derivative of fy over y
                             const OFX::Image *srcImg, //!< image to be transformed
                             bool blackOutside,
-                            float *tmpPix) //!< destination pixel in float format
+                            float *tmpPix, //!< destination pixel in float format
+                            FilterClampEnum clampMode = FilterClampEnum::eFilterClampSourceRange, //!< clamp's passes
+                            bool clipNegative = false) //!< eFilterClampNegative's Clamp: clip the first pass
 {
+    assert( !clipNegative || (clampMode == FilterClampEnum::eFilterClampNegative) );
     if constexpr (filter == eFilterBox) {
         // supersampled where it scales down, as with Exact and Feline (the reference has no Box filter)
         ofxsFilterInterpolate2DSuper<PIX, nComponents, filter, clamp>(fx, fy, Jxx, Jxy, Jyx, Jyy, srcImg, blackOutside, tmpPix);
@@ -2549,6 +2834,94 @@ ofxsFilterInterpolate2DRows(double fx,
     }
     const char* data = (const char*)srcImg->getPixelData();
     const std::ptrdiff_t rowBytes = srcImg->getRowBytes();
+    // Deringing: the range clamp of each pass
+    const bool perPass = clamp && (clampMode == FilterClampEnum::eFilterClampNegative);
+    if (perPass || clipNegative) {
+        // the reference host's passes: in each column (or row) i along the row of the output, the filter across it,
+        // clamped to the range of the pixels it read (Deringing), then set to 0 where negative (Clamp); then along
+        // the row, clamped to the range of those column results (Deringing)
+        double acc[nComponents];
+        double vmin[nComponents];
+        double vmax[nComponents];
+        for (int c = 0; c < nComponents; ++c) {
+            acc[c] = 0.;
+            vmin[c] = HUGE_VAL;
+            vmax[c] = -HUGE_VAL;
+        }
+        bool any = false;
+        double fPrev = 0.;
+        int have = 0; // the taps of a column, computed once where they don't change (as below)
+        for (int i = 0; i < ta.n; ++i) {
+            if (ta.k[i] == 0.) {
+                continue;
+            }
+            const double f = fc + slope * (ta.first + i + 0.5 - fa);
+            if ( (have == 0) || (f != fPrev) ) {
+                fPrev = f;
+                have = ofxsFilterRowsTaps<filter>(f, wc, blackOutside, cb1, cb2, cr1, cr2, &tc) ? 1 : -1;
+            }
+            if (have < 0) {
+                continue;
+            }
+            double r[nComponents];
+            double lo[nComponents];
+            double hi[nComponents];
+            for (int c = 0; c < nComponents; ++c) {
+                r[c] = 0.;
+                lo[c] = HUGE_VAL;
+                hi[c] = -HUGE_VAL;
+            }
+            bool read = false; // a pixel of the column has a nonzero weight
+            for (int j = 0; j < tc.n; ++j) {
+                if (tc.k[j] == 0.) {
+                    continue;
+                }
+                read = true;
+                const int xi = rows ? ta.index[i] : tc.index[j];
+                const int yi = rows ? tc.index[j] : ta.index[i];
+                if ( (xi < 0) || (yi < 0) ) {
+                    // outside the bounds: a zero sample
+                    for (int c = 0; c < nComponents; ++c) {
+                        lo[c] = (std::min)(lo[c], 0.);
+                        hi[c] = (std::max)(hi[c], 0.);
+                    }
+                    continue;
+                }
+                any = true;
+                const PIX* p = reinterpret_cast<const PIX*>(data + yi * rowBytes) + xi * nComponents;
+                for (int c = 0; c < nComponents; ++c) {
+                    r[c] += tc.k[j] * p[c];
+                    if (perPass) {
+                        lo[c] = (std::min)( lo[c], static_cast<double>(p[c]) );
+                        hi[c] = (std::max)( hi[c], static_cast<double>(p[c]) );
+                    }
+                }
+            }
+            for (int c = 0; c < nComponents; ++c) {
+                double v = r[c];
+                if (perPass) {
+                    v = ofxsFilterClampToPass(v, lo[c], hi[c]);
+                }
+                if (clipNegative) {
+                    v = ofxsFilterClipNegative(v);
+                }
+                acc[c] += ta.k[i] * v;
+                if (perPass && read) {
+                    vmin[c] = (std::min)(vmin[c], v);
+                    vmax[c] = (std::max)(vmax[c], v);
+                }
+            }
+        }
+        for (int c = 0; c < nComponents; ++c) {
+            double I = any ? acc[c] : 0.;
+            if (perPass && any) {
+                I = ofxsFilterClampToPass(I, vmin[c], vmax[c]);
+            }
+            tmpPix[c] = static_cast<float>(I);
+        }
+
+        return;
+    }
     double acc[nComponents];
     double vmin[nComponents];
     double vmax[nComponents];
@@ -2666,10 +3039,12 @@ ofxsFilterInterpolate2DPrefilterOf(FilterEnum filter,
                                    double Jyy,
                                    const OFX::Image *srcImg,
                                    bool blackOutside,
-                                   float *tmpPix)
+                                   float *tmpPix,
+                                   FilterClampEnum clampMode = FilterClampEnum::eFilterClampSourceRange)
 {
     if ( !ofxsFilterDispatch<eFilterSetSinc>(filter, clamp, [&](auto f, auto c) {
-        ofxsFilterInterpolate2DPrefilter<PIX, nComponents, decltype(f)::value, decltype(c)::value>(fx, fy, Jxx, Jxy, Jyx, Jyy, srcImg, blackOutside, tmpPix);
+        ofxsFilterInterpolate2DPrefilter<PIX, nComponents, decltype(f)::value, decltype(c)::value>(fx, fy, Jxx, Jxy, Jyx, Jyy, srcImg, blackOutside, tmpPix,
+                                                                                                   clampMode);
     }) ) {
         std::fill(tmpPix, tmpPix + nComponents, 0.f);
     }
@@ -3106,7 +3481,9 @@ ofxsFilterFelineFootprint(FilterEnum filter,
 
 // The chosen filter's interpolation, of radius R and weights wx, wy (ofxsFilterFelineInterpTaps), of its taps
 // in F, whose tap (i, j) is F[(j * stride + i) * nComponents], into v; with clamp, as ofxsFilterInterpolate2D
-// clamps (each row of its taps to its two nearest values, then the column to its two nearest rows)
+// clamps (each row of its taps to its two nearest values, then the column to its two nearest rows). With keepNaN
+// (eFilterClampNegative's Deringing), a NaN result is not clamped and stays NaN, as ofxsFilterClampVal keeps it;
+// without (eFilterClampSourceRange), the clamp gives a NaN the smaller of the two values.
 template <class T, int nComponents>
 void
 ofxsFilterFelineInterpolate(int R,
@@ -3115,7 +3492,8 @@ ofxsFilterFelineInterpolate(int R,
                             bool clamp,
                             const T* F,
                             int stride,
-                            double* v)
+                            double* v,
+                            bool keepNaN = false)
 {
     for (int ch = 0; ch < nComponents; ++ch) {
         double rows[2 * 3];
@@ -3125,7 +3503,7 @@ ofxsFilterFelineInterpolate(int R,
             for (int i = 0; i < 2 * R; ++i) {
                 I += wx[i] * fr[i * nComponents];
             }
-            if (clamp) {
+            if ( clamp && !( keepNaN && std::isnan(I) ) ) {
                 const double f0 = fr[(R - 1) * nComponents], f1 = fr[R * nComponents];
                 I = (std::max)( (std::min)(f0, f1), (std::min)( I, (std::max)(f0, f1) ) );
             }
@@ -3135,7 +3513,7 @@ ofxsFilterFelineInterpolate(int R,
         for (int j = 0; j < 2 * R; ++j) {
             I += wy[j] * rows[j];
         }
-        if (clamp) {
+        if ( clamp && !( keepNaN && std::isnan(I) ) ) {
             I = (std::max)( (std::min)(rows[R - 1], rows[R]), (std::min)( I, (std::max)(rows[R - 1], rows[R]) ) );
         }
         v[ch] = I;
@@ -3145,7 +3523,7 @@ ofxsFilterFelineInterpolate(int R,
 // Feline's probe at (px, py) with Clamp: the chosen filter's interpolation, clamped, of the source filtered by
 // the Gaussian g, into v. The filtered source F is computed on the 2R x 2R taps of the interpolation, in two
 // passes (rows, then columns), the source pixels as Feline's taps read them (ofxsFilterPrefilterTapIndex). False if no
-// source row is read.
+// source row is read. keepNaN: see ofxsFilterFelineInterpolate.
 template <class PIX, int nComponents>
 bool
 ofxsFilterFelineProbeClamped(FilterEnum filter,
@@ -3154,7 +3532,8 @@ ofxsFilterFelineProbeClamped(FilterEnum filter,
                              const OfxsFilterFelineGauss& g,
                              const OFX::Image* srcImg,
                              bool blackOutside,
-                             double* v)
+                             double* v,
+                             bool keepNaN = false)
 {
     const OfxRectI& b = srcImg->getBounds();
     const OfxRectI& rod = srcImg->getRegionOfDefinition();
@@ -3214,7 +3593,7 @@ ofxsFilterFelineProbeClamped(FilterEnum filter,
             F[(size_t)j * n * nComponents + i] = s;
         }
     }
-    ofxsFilterFelineInterpolate<double, nComponents>(R, wx, wy, true, F, n, v);
+    ofxsFilterFelineInterpolate<double, nComponents>(R, wx, wy, true, F, n, v, keepNaN);
 
     return true;
 }
@@ -3230,6 +3609,7 @@ ofxsFilterFelineProbeClamped(FilterEnum filter,
 //   (ofxsFilterFelineTaps). With Clamp and a kernel with negative weights, each probe's interpolation clamps,
 //   on the filtered source (ofxsFilterFelineProbeClamped). The Gaussian stages have nonnegative weights: they
 //   need no Clamp (#304).
+// With clampMode eFilterClampNegative (clamp is then Deringing), a probe whose interpolation is NaN stays NaN.
 template <class PIX, int nComponents, FilterEnum filter, bool clamp>
 void
 ofxsFilterInterpolate2DFeline(double fx,
@@ -3241,7 +3621,8 @@ ofxsFilterInterpolate2DFeline(double fx,
                               const OFX::Image *srcImg,
                               bool blackOutside,
                               float *tmpPix,
-                              OfxsFilterFelineGaussCache* cache = NULL)
+                              OfxsFilterFelineGaussCache* cache = NULL,
+                              FilterClampEnum clampMode = FilterClampEnum::eFilterClampSourceRange)
 {
     OfxsFilterFelineFootprint fp;
     if ( (filter == eFilterImpulse) || (filter == eFilterBox) || !srcImg || !srcImg->getPixelData() ||
@@ -3283,7 +3664,8 @@ ofxsFilterInterpolate2DFeline(double fx,
         const double py = fy + fp.line.t[p] * fp.uy;
         double v[nComponents];
         if (clampProbes) {
-            if ( !ofxsFilterFelineProbeClamped<PIX, nComponents>(filter, px, py, g, srcImg, blackOutside, v) ) {
+            if ( !ofxsFilterFelineProbeClamped<PIX, nComponents>( filter, px, py, g, srcImg, blackOutside, v,
+                                                                   clampMode == FilterClampEnum::eFilterClampNegative ) ) {
                 continue;
             }
         } else {
@@ -3321,10 +3703,12 @@ ofxsFilterInterpolate2DFelineOf(FilterEnum filter,
                                 const OFX::Image *srcImg,
                                 bool blackOutside,
                                 float *tmpPix,
-                                OfxsFilterFelineGaussCache* cache = NULL)
+                                OfxsFilterFelineGaussCache* cache = NULL,
+                                FilterClampEnum clampMode = FilterClampEnum::eFilterClampSourceRange)
 {
     if ( !ofxsFilterDispatch<eFilterSetSinc>(filter, clamp, [&](auto f, auto c) {
-        ofxsFilterInterpolate2DFeline<PIX, nComponents, decltype(f)::value, decltype(c)::value>(fx, fy, Jxx, Jxy, Jyx, Jyy, srcImg, blackOutside, tmpPix, cache);
+        ofxsFilterInterpolate2DFeline<PIX, nComponents, decltype(f)::value, decltype(c)::value>(fx, fy, Jxx, Jxy, Jyx, Jyy, srcImg, blackOutside, tmpPix, cache,
+                                                                                               clampMode);
     }) ) {
         std::fill(tmpPix, tmpPix + nComponents, 0.f);
     }
@@ -3383,22 +3767,28 @@ public:
 // case where it was found, and allows 2). The pixels where the derivatives are 0 or that are not scaled down are
 // rendered by ofxsFilterInterpolate2DPrefilter() itself. With feline, the same for Feline
 // (ofxsFilterInterpolate2DFeline), whose footprints are then aligned: the taps are Feline's
-// (ofxsFilterFelineAxisTaps), unclamped (nonnegative), and the pixels not scaled down are the filter's.
+// (ofxsFilterFelineAxisTaps), unclamped (nonnegative), and the pixels not scaled down are the filter's. With
+// Deringing (clampMode eFilterClampNegative) and a kernel with negative weights, which clamps the rows before the
+// columns, the passes are the other way round: the source rows under each line are summed at every position, each
+// clamped to its taps, once per source row (rowsPass, a ring of about 2 R wy + 17 rows of the window's positions),
+// then each position sums them with the line's taps, as ofxsFilterPrefilterSum does per pixel, bit for bit.
 // Its memory, about (2 R w + 1) doubles per position on a line plus one line of the source in doubles
-// (three with clamp), is per object: use one per thread.
+// (three with clamp; with Deringing, the ring of about 2 R wy + 17 rows of nComponents doubles per position
+// instead of the line), is per object: use one per thread.
 template <class PIX, int nComponents>
 class OfxsFilterPrefilterSeparable
 {
 public:
     // srcImg has pixel data, ofxsFilterPrefilterIsSeparable(H), filter is a kernel filter (not Impulse
-    // or Box); clamp is the plug-in's Clamp
+    // or Box); clamp is the range clamp (ofxsFilterClampsRange), with its neighbourhood clampMode
     OfxsFilterPrefilterSeparable(const OFX::Matrix3x3& H,
                                  const OFX::Image* srcImg,
                                  bool blackOutside,
                                  FilterEnum filter,
                                  bool clamp,
                                  const OfxRectI& window,
-                                 bool feline = false)
+                                 bool feline = false,
+                                 FilterClampEnum clampMode = FilterClampEnum::eFilterClampSourceRange)
         : _H(H)
         , _swapped( !ofxsFilterIsAxisAligned(H) )
         , _srcImg(srcImg)
@@ -3406,7 +3796,10 @@ public:
         , _filter(filter)
         , _feline(feline)
         , _clampFilter( clamp && ofxsFilterUsesClamp(filter) )
-        , _clamp( !feline && clamp && ofxsFilterUsesClamp(filter) )
+        , _clampMode(clampMode)
+        , _perPixel(_clampFilter && feline)
+        , _perPass( _clampFilter && !feline && (clampMode == FilterClampEnum::eFilterClampNegative) )
+        , _clamp(_clampFilter && !feline && !_perPass)
         , _window(window)
         , _bounds( srcImg->getBounds() )
         , _rod( srcImg->getRegionOfDefinition() )
@@ -3432,10 +3825,12 @@ public:
                 tp.start = (int)_k.size();
                 tp.n = t.n;
                 tp.black = t.black;
+                tp.any = false;
                 for (int i = 0; i < t.n; ++i) {
                     _k.push_back(t.k[i]);
                     _index.push_back(t.index[i]);
                     if (t.index[i] >= 0) {
+                        tp.any = true;
                         l1 = (std::min)(l1, t.index[i]);
                         l2 = (std::max)(l2, t.index[i] + 1);
                     }
@@ -3448,7 +3843,9 @@ public:
             _line2 = l2;
         }
         const size_t n = (size_t)(_line2 - _line1) * nComponents;
-        _v.resize(n);
+        if (!_perPass) {
+            _v.resize(n);
+        }
         if (_clamp) {
             _vmin.resize(n);
             _vmax.resize(n);
@@ -3537,11 +3934,46 @@ private:
             // the pixels not scaled down, and with Feline, Clamp and a kernel with negative weights every pixel
             // (its probes clamp, so their taps can't be merged per axis)
             const bool down = ( ofxsFilterPrefilterWidth(J[0], J[1]) > 1. ) || ( ofxsFilterPrefilterWidth(J[2], J[3]) > 1. );
-            if ( !lineOk || (tp.start < 0) || zeroed || !down || (_feline && _clampFilter) ) {
+            if ( !lineOk || (tp.start < 0) || zeroed || !down || _perPixel ) {
                 if (_feline) {
-                    ofxsFilterInterpolate2DFelineOf<PIX, nComponents>(_filter, _clampFilter, fx, fy, J[0], J[1], J[2], J[3], _srcImg, _blackOutside, tmpPix, &_gauss);
+                    ofxsFilterInterpolate2DFelineOf<PIX, nComponents>(_filter, _clampFilter, fx, fy, J[0], J[1], J[2], J[3], _srcImg, _blackOutside, tmpPix, &_gauss,
+                                                                      _clampMode);
                 } else {
-                    ofxsFilterInterpolate2DPrefilterOf<PIX, nComponents>(_filter, _clampFilter, fx, fy, J[0], J[1], J[2], J[3], _srcImg, _blackOutside, tmpPix);
+                    ofxsFilterInterpolate2DPrefilterOf<PIX, nComponents>(_filter, _clampFilter, fx, fy, J[0], J[1], J[2], J[3], _srcImg, _blackOutside, tmpPix,
+                                                                         _clampMode);
+                }
+                continue;
+            }
+            if (_perPass) {
+                // Deringing: the row results of the line's tap rows (rowsPass), each clamped to its taps, summed
+                // and clamped to their range, as ofxsFilterPrefilterSum, bit for bit
+                if (!line) {
+                    anyRow = rowsPass(ty);
+                    line = true;
+                }
+                const size_t o = (size_t)(p - p1) * nComponents;
+                double acc[nComponents];
+                double vmin[nComponents];
+                double vmax[nComponents];
+                for (int c = 0; c < nComponents; ++c) {
+                    acc[c] = 0.;
+                    vmin[c] = ty.black ? 0. : HUGE_VAL; // a black row is a zero result
+                    vmax[c] = ty.black ? 0. : -HUGE_VAL;
+                }
+                for (int j = 0; j < ty.n; ++j) {
+                    if (ty.index[j] < 0) {
+                        continue;
+                    }
+                    const double* r = &_rows[(size_t)(ty.index[j] % _rowSlots) * _taps.size() * nComponents + o];
+                    for (int c = 0; c < nComponents; ++c) {
+                        acc[c] += ty.k[j] * r[c];
+                        vmin[c] = (std::min)(vmin[c], r[c]);
+                        vmax[c] = (std::max)(vmax[c], r[c]);
+                    }
+                }
+                const bool any = anyRow && tp.any;
+                for (int c = 0; c < nComponents; ++c) {
+                    tmpPix[c] = (float)( any ? ofxsFilterClampToPass(acc[c], vmin[c], vmax[c]) : 0. );
                 }
                 continue;
             }
@@ -3656,11 +4088,56 @@ private:
         return any;
     }
 
+    // Deringing's first pass: the row results (ofxsFilterPrefilterRowPass) of the source rows under the taps ty of a
+    // line, at every position, into _rows, a ring of _rowSlots rows indexed by the source row (_rowTag), so that the
+    // next lines reuse the rows they share; false if no tap row is inside the bounds
+    bool rowsPass(const OfxsFilterPrefilterTaps& ty)
+    {
+        int r1 = INT_MAX;
+        int r2 = INT_MIN;
+        for (int j = 0; j < ty.n; ++j) {
+            if (ty.index[j] >= 0) {
+                r1 = (std::min)(r1, ty.index[j]);
+                r2 = (std::max)(r2, ty.index[j]);
+            }
+        }
+        if (r1 > r2) {
+            return false;
+        }
+        const size_t w = _taps.size();
+        if (r2 - r1 + 1 > _rowSlots) {
+            // the line's rows, and those that the next line adds (a step of at most the prefilter width)
+            _rowSlots = r2 - r1 + 1 + (int)kOfxsFilterPrefilterMaxWidth + 1;
+            _rows.assign( (size_t)_rowSlots * w * nComponents, 0. );
+            _rowTag.assign(_rowSlots, -1);
+        }
+        const char* data = (const char*)_srcImg->getPixelData();
+        const std::ptrdiff_t rowBytes = _srcImg->getRowBytes();
+        for (int j = 0; j < ty.n; ++j) {
+            const int y = ty.index[j];
+            if ( (y < 0) || (_rowTag[y % _rowSlots] == y) ) {
+                continue;
+            }
+            _rowTag[y % _rowSlots] = y;
+            const PIX* row = (const PIX*)(data + y * rowBytes);
+            double* out = &_rows[(size_t)(y % _rowSlots) * w * nComponents];
+            for (size_t p = 0; p < w; ++p) {
+                const Taps& tp = _taps[p];
+                if (tp.start >= 0) {
+                    ofxsFilterPrefilterRowPass<PIX, nComponents>(row, &_k[tp.start], &_index[tp.start], tp.n, tp.black, out + p * nComponents);
+                }
+            }
+        }
+
+        return true;
+    }
+
     struct Taps
     {
         int start; // the first tap in _k and _index, or -1 if no tap
         int n;
         bool black;
+        bool any; // a tap is inside the bounds
     };
 
     const OFX::Matrix3x3 _H;
@@ -3669,8 +4146,11 @@ private:
     const bool _blackOutside;
     const FilterEnum _filter; // a kernel filter (not Impulse or Box)
     const bool _feline; // Feline's taps (else the filter's)
-    const bool _clampFilter; // Clamp, and the filter's kernel has negative weights (the per-pixel renders)
-    const bool _clamp; // clamp to the range of the taps (_clampFilter, and not Feline)
+    const bool _clampFilter; // the range clamp, and the filter's kernel has negative weights (the per-pixel renders)
+    const FilterClampEnum _clampMode; // the range clamp's neighbourhood (FilterClampEnum)
+    const bool _perPixel; // _clampFilter with Feline: every pixel is rendered per pixel
+    const bool _perPass; // _clampFilter with Deringing (not Feline): the rows first (rowsPass), then the columns
+    const bool _clamp; // clamp to the range of the taps in the two passes (_clampFilter, and not Feline or Deringing)
     const OfxRectI _window;
     const OfxRectI _bounds;
     const OfxRectI _rod;
@@ -3683,6 +4163,9 @@ private:
     std::vector<double> _vmin; // its range (clamp)
     std::vector<double> _vmax;
     std::vector<float> _out; // the output of a line, or of a block of columns when swapped
+    std::vector<double> _rows; // Deringing: the row results of _rowSlots source rows, at each position (rowsPass)
+    std::vector<int> _rowTag; // the source row in each slot of _rows, or -1
+    int _rowSlots = 0;
     mutable OfxsFilterFelineGaussCache _gauss; // Feline's Gaussian
 };
 
@@ -3702,19 +4185,21 @@ class OfxsFilterFelineLazy
 {
 public:
     // srcImg has pixel data, H is affine, filter is a kernel filter (not Impulse or Box); clamp is the
-    // plug-in's Clamp
+    // range clamp (ofxsFilterClampsRange), with clampMode its mode (with eFilterClampNegative, a NaN probe stays NaN)
     OfxsFilterFelineLazy(const OFX::Matrix3x3& H,
                          const OFX::Image* srcImg,
                          bool blackOutside,
                          FilterEnum filter,
                          bool clamp,
-                         const OfxRectI& window)
+                         const OfxRectI& window,
+                         FilterClampEnum clampMode = FilterClampEnum::eFilterClampSourceRange)
         : _H(H)
         , _srcImg(srcImg)
         , _blackOutside(blackOutside)
         , _filter(filter)
         , _R( ofxsFilterRadius(filter) )
         , _clamp( clamp && ofxsFilterUsesClamp(filter) )
+        , _clampMode(clampMode)
         , _window(window)
         , _bounds( srcImg->getBounds() )
         , _rod( srcImg->getRegionOfDefinition() )
@@ -3857,7 +4342,8 @@ private:
                      pixel<filter, clamp>(fx, fy, tmpPix) ) {
                     continue;
                 }
-                ofxsFilterInterpolate2DFeline<PIX, nComponents, filter, clamp>(fx, fy, J[0], J[1], J[2], J[3], _srcImg, _blackOutside, tmpPix, &_gauss);
+                ofxsFilterInterpolate2DFeline<PIX, nComponents, filter, clamp>(fx, fy, J[0], J[1], J[2], J[3], _srcImg, _blackOutside, tmpPix, &_gauss,
+                                                                               _clampMode);
             }
             out.row(y, x1, x2, _out.data());
         }
@@ -3986,7 +4472,8 @@ private:
                 }
             }
             double v[nComponents];
-            ofxsFilterFelineInterpolate<float, nComponents>(R, wx, wy, clamp, taps, 2 * R, v);
+            ofxsFilterFelineInterpolate<float, nComponents>( R, wx, wy, clamp, taps, 2 * R, v,
+                                                            _clampMode == FilterClampEnum::eFilterClampNegative );
             for (int c = 0; c < nComponents; ++c) {
                 acc[c] += _fp.line.w[p] * v[c];
             }
@@ -4004,6 +4491,7 @@ private:
     const FilterEnum _filter; // a kernel filter (not Impulse or Box)
     const int _R; // its radius
     const bool _clamp; // Clamp, and the filter's kernel has negative weights
+    const FilterClampEnum _clampMode; // the mode of the range clamp: with eFilterClampNegative, a NaN probe stays NaN
     const OfxRectI _window;
     const OfxRectI _bounds;
     const OfxRectI _rod;

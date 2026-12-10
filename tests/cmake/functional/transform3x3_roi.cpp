@@ -2381,14 +2381,19 @@ testTransformEdges()
 #endif // OFXS_SUPPORT_HAS_TRANSFORM_EDGES
 
 // an instance of a directional-blur plug-in (eTransform3x3ParamsTypeDirBlur, as DirBlur) with the inverse transform H of
-// TestTransform::fetchDirBlur, the Amount, Centered and Motion Blur, and Fading 0
+// TestTransform::fetchDirBlur, the Amount, Centered and Motion Blur, and Fading 0; with deringing, the Deringing param
+// (unchecked), which makes it a new version (eFilterClampNegative)
 void
 setDirBlur(Instance& in,
            const OFX::Matrix3x3& H,
            double amount,
            bool centered,
-           double motionBlur)
+           double motionBlur,
+           bool deringing = false)
 {
+    if (deringing) {
+        in.mock.addParam(kParamFilterDeringing, kOfxParamTypeBoolean, V{0.});
+    }
     in.mock.addParam(kParamTransform3x3DirBlurAmount, kOfxParamTypeDouble, V{amount});
     in.mock.addParam(kParamTransform3x3DirBlurCentered, kOfxParamTypeBoolean, V{centered ? 1. : 0.});
     in.mock.addParam(kParamTransform3x3DirBlurFading, kOfxParamTypeDouble, V{0.});
@@ -2506,15 +2511,18 @@ testGetTransformDirBlur()
 #ifdef OFXS_SUPPORT_HAS_TRANSFORM_EDGES
 // The draft render of a directional blur, Impulse, Black Outside off, from a 100 x 100 source with the values value, into
 // win
+// (with clampNegative, by a new version with Clamp)
 template <class Value>
 std::vector<float>
 renderDirBlur(double amount,
               bool centered,
               const OfxRectI& win,
-              Value value)
+              Value value,
+              bool clampNegative = false)
 {
     Instance in(false);
-    setDirBlur(in, kDirBlurH, amount, centered, 0.);
+    setDirBlur(in, kDirBlurH, amount, centered, 0., clampNegative);
+    in.setBool(kParamFilterClamp, clampNegative);
     in.mock.params.params[kParamFilterType]->value[0] = (double)OFX::eFilterImpulse;
     in.setBool(kParamFilterBlackOutside, false);
     in.setDownscale(OFX::eFilterDownscaleSupersampling);
@@ -2620,6 +2628,79 @@ testFoldDirBlur()
     OFX::Private::gEffectSuite = savedEffectSuite;
 }
 #endif // OFXS_SUPPORT_HAS_TRANSFORM_EDGES
+
+// The isIdentity action of a directional blur at Amount 0 with Clamp (#367): an identity without Clamp, in the released
+// and the new versions (an instance with Deringing), and with the released Clamp; not with the new versions' Clamp,
+// which sets the negative values to 0. Its render is then the source clipped at 0 (with OFXS_SUPPORT_HAS_TRANSFORM_EDGES,
+// renderDirBlur), although the plug-in's transform at amount 0 is not the identity (TestTransform::fetchDirBlur): the
+// identity comes from the Amount, as in isIdentity.
+void
+testDirBlurClampIdentity()
+{
+    for (const bool newVersion : { false, true }) {
+        for (const bool clamp : { false, true }) {
+            Instance in(false);
+            setDirBlur(in, kDirBlurH, 0., false, 1., newVersion);
+            in.setBool(kParamFilterClamp, clamp);
+            OFX::IsIdentityArguments iargs;
+            iargs.time = 0.;
+            iargs.renderScale.x = iargs.renderScale.y = 1.;
+            iargs.renderWindow = { 0, 0, 100, 100 };
+            iargs.fieldToRender = OFX::eFieldNone;
+#ifdef OFX_EXTENSIONS_NUKE
+            iargs.view = 0;
+#endif
+            iargs.isThumbnailRender = false;
+            OFX::Clip* identityClip = NULL;
+            double identityTime = 0.;
+#ifdef OFX_EXTENSIONS_NUKE
+            int identityView = 0;
+            std::string identityPlane;
+            const bool identity = static_cast<OFX::ImageEffect&>(*in.plugin).isIdentity(iargs, identityClip, identityTime,
+                                                                                      identityView, identityPlane);
+#else
+            const bool identity = static_cast<OFX::ImageEffect&>(*in.plugin).isIdentity(iargs, identityClip, identityTime);
+#endif
+            ++gChecks;
+            if ( identity != !(newVersion && clamp) ) {
+                ++gFailures;
+                std::printf("FAIL directional blur, Amount 0, %s versions, Clamp %d: isIdentity says %d\n",
+                            newVersion ? "new" : "released", (int)clamp, (int)identity);
+            }
+        }
+    }
+#ifdef OFXS_SUPPORT_HAS_TRANSFORM_EDGES
+    // the new versions' render with Clamp at Amount 0: the source, its negative values set to 0
+    static OfxImageEffectSuiteV1 es = *OFX::Private::gEffectSuite;
+    es.clipGetRegionOfDefinition = clipGetRegionOfDefinition;
+    es.clipGetImage = clipGetImage;
+    es.abort = neverAbort;
+    OfxImageEffectSuiteV1* const savedEffectSuite = OFX::Private::gEffectSuite;
+    OFX::Private::gEffectSuite = &es;
+    const OfxRectD savedSrcRoD = gSrcRoD;
+    gSrcRoD = { 0., 0., 100., 100. };
+    const auto value = [](int x, int y, int ch) { return 0.1 * (x - 50) - 0.05 * (y - 40) + 0.5 * ch; };
+    const OfxRectI win = { 10, 10, 90, 90 };
+    const std::vector<float> out = renderDirBlur(0., false, win, value, true);
+    int differ = 0;
+    for (int y = win.y1; y < win.y2; ++y) {
+        for (int x = win.x1; x < win.x2; ++x) {
+            for (int ch = 0; ch < 4; ++ch) {
+                const float expected = (std::max)( (float)value(x, y, ch), 0.f );
+                differ += ( out[( (size_t)(y - win.y1) * (win.x2 - win.x1) + (x - win.x1) ) * 4 + ch] != expected );
+            }
+        }
+    }
+    ++gChecks;
+    if (differ) {
+        ++gFailures;
+        std::printf("FAIL directional blur, Amount 0, new versions, Clamp: %d values differ from the source clipped at 0\n",
+                    differ);
+    }
+    gSrcRoD = savedSrcRoD;
+    OFX::Private::gEffectSuite = savedEffectSuite;
+#endif
+}
 
 // The getTransform action (the host's concatenation of the transforms) of an instance with the inverse transform H, for
 // every edge setting (Extend Edges without the param, unchecked or checked; Black Outside; at the identity), in draft and
@@ -3191,6 +3272,7 @@ main()
     testExtendEdges();
     testExtendEdgesRender();
     testGetTransformDirBlur();
+    testDirBlurClampIdentity();
 #ifdef OFXS_SUPPORT_HAS_TRANSFORM_EDGES
     testFoldDirBlur();
     testTransformEdges();

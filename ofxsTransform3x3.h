@@ -298,6 +298,9 @@ protected:
     // GENERIC
     OFX::ChoiceParam* _filter;
     OFX::BooleanParam* _clamp;
+    // NULL in the released versions (eFilterClampSourceRange); its presence selects eFilterClampNegative
+    // (FilterClampEnum, filterClamp of Transform3x3DescribeOptions)
+    OFX::BooleanParam* _deringing;
     OFX::BooleanParam* _blackOutside;
     OFX::BooleanParam* _extendEdges; // NULL if the plug-in has no Extend Edges param (Transform3x3DescribeInContextEnd)
     OFX::ChoiceParam* _downscale; // may be NULL (kParamFilterDownscale, optional: Supersampling)
@@ -320,6 +323,9 @@ protected:
     bool processesSomeChannelsOnly(double time) const;
 
 private:
+    // whether the mask and Mix keep the source in the render window (isIdentity)
+    bool keepsSource(const OFX::IsIdentityArguments &args) const;
+
     bool _exactRoDMargins; // see setExactRoDMargins()
     MaskClampEnum _maskClamp; // see setMaskClamp()
     MixClampEnum _mixClamp; // see setMixClamp()
@@ -344,14 +350,32 @@ OFX::PageParamDescriptor * Transform3x3DescribeInContextBegin(OFX::ImageEffectDe
 // (TransformArguments::transformEdges) to a host that folds the edge handling of transforms (built with an openfx
 // without OFXS_SUPPORT_HAS_TRANSFORM_EDGES, it gives no transform). The image renders as with Black Outside off: outside
 // the transformed image, the filters repeat the source's edge pixels (in every motion blur sample; behind the camera of
-// a perspective, the pixels stay transparent). The next opt-in should make these options a struct, rather than a tenth
-// argument.
+// a perspective, the pixels stay transparent). filterClamp (Transform3x3DescribeOptions only) is the mode of Clamp,
+// which also describes Deringing with eFilterClampNegative (FilterClampEnum, ofxsFilter.h): the plug-in's new versions
+// pass ofxsFilterClampFromMajor(majorVersion, kNewMajor), and Transform3x3Plugin renders with the mode that the
+// Deringing param's presence gives.
 enum Transform3x3FilteringEnum
 {
     eTransform3x3FilteringCubic = 0, // Impulse to Notch, supersampling when scaling down
     eTransform3x3FilteringSincPrefilter, // also Lanczos4, Lanczos6, Sinc4 and Downscale Filtering
 };
 
+// The options of Transform3x3DescribeInContextEnd (see above); the defaults keep the previous versions' params, e.g.
+// Transform3x3DescribeOptions o; o.filtering = eTransform3x3FilteringSincPrefilter; o.downscaleDefault =
+// eFilterDownscaleExact; o.filterClamp = ofxsFilterClampFromMajor(majorVersion, 2);
+struct Transform3x3DescribeOptions
+{
+    Transform3x3FilteringEnum filtering = eTransform3x3FilteringCubic;
+    FilterDownscaleEnum downscaleDefault = eFilterDownscaleSupersampling;
+    bool maskFringe = false;
+    bool extendEdges = false;
+    FilterClampEnum filterClamp = FilterClampEnum::eFilterClampSourceRange;
+};
+
+void Transform3x3DescribeInContextEnd(OFX::ImageEffectDescriptor &desc, OFX::ContextEnum context, OFX::PageParamDescriptor* page, bool masked, OFX::Transform3x3Plugin::Transform3x3ParamsTypeEnum paramsType,
+                                      const Transform3x3DescribeOptions& options);
+
+// The same, with the options before filterClamp as arguments
 void Transform3x3DescribeInContextEnd(OFX::ImageEffectDescriptor &desc, OFX::ContextEnum context, OFX::PageParamDescriptor* page, bool masked, OFX::Transform3x3Plugin::Transform3x3ParamsTypeEnum paramsType,
                                       Transform3x3FilteringEnum filtering = eTransform3x3FilteringCubic,
                                       FilterDownscaleEnum downscaleDefault = eFilterDownscaleSupersampling,
