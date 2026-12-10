@@ -6,9 +6,9 @@
 // FNV-1a hash (every NaN as one value, see fnv) of a 48 x 40 float RGBA window rendered by transform3x3InterpolateRow, the kernel of
 // Transform3x3Processor's per-pixel rows, for one case:
 // - every filter (Impulse to Sinc4), with and without Clamp and Black Outside;
-// - a rotation, a perspective, an upscale, and a rotation scaled down by 2.5, rendered with Downscale Filtering
-//   Off (supersampling), Exact (the prefilter, and the plain interpolation where it doesn't scale down) and
-//   Feline;
+// - a rotation, a perspective, an upscale, a rotation scaled down by 2.5 and one scaled down by 24, rendered with
+//   Downscale Filtering Off (supersampling), Exact (the prefilter, and the plain interpolation where it doesn't scale
+//   down), Feline and Rows;
 // - a random source, and one with -0, NaN and +-inf samples.
 // The motion blur and the masked renders call the same kernel. The first line says whether the vector type is
 // enabled ("vector 1"), so that a CI job can require it (SX_REQUIRE_VECTOR_KERNEL).
@@ -118,6 +118,7 @@ main()
         inverse(0.9 * c, -0.9 * s, 8., 0.9 * s, 0.9 * c, -6., 0.004, 0.002),
         inverse(0.6, 0., 3.3, 0., 0.7, 2.6),
         inverse(2.5 * c, -2.5 * s, 4., 2.5 * s, 2.5 * c, -30.),
+        inverse(24. * c, -24. * s, 4., 24. * s, 24. * c, -30.),
     };
     for (bool special : { false, true }) {
         Image src(srcB, special);
@@ -129,11 +130,12 @@ main()
                 }) ) {
                     return 1; // (every filter is known)
                 }
-                for (int k = 0; k < 12; ++k) {
+                for (int k = 0; k < 16; ++k) {
                     const bool clamp = k & 1, blackOutside = k & 2;
-                    const int downscale = k / 4; // Off (supersampling), Exact, Feline
-                    const OFX::Transform3x3Sampling smp = { src.image.get(), srcB, blackOutside, downscale != 0,
-                                                            clamp && OFX::ofxsFilterUsesClamp( static_cast<OFX::FilterEnum>(filter) ), downscale == 2 };
+                    const int downscale = k / 4; // Off (supersampling), Exact, Feline, Rows
+                    OFX::Transform3x3Sampling smp = { src.image.get(), srcB, blackOutside, downscale != 0,
+                                                      clamp && OFX::ofxsFilterUsesClamp( static_cast<OFX::FilterEnum>(filter) ), downscale == 2 };
+                    smp.rows = (downscale == 3);
                     std::vector<float> out( static_cast<size_t>(win.x2 - win.x1) * (win.y2 - win.y1) * 4 );
                     for (int y = win.y1; y < win.y2; ++y) {
                         row(smp, transforms[t], y, win.x1, win.x2, &out[static_cast<size_t>(y - win.y1) * (win.x2 - win.x1) * 4]);
