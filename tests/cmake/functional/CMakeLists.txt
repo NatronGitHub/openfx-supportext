@@ -141,9 +141,9 @@ add_subdirectory(otherdir)
 #      scaled down, and the pixel aspect ratio 16/15), through transform3x3InterpolateRow;
 #    - transform3x3_roi: the Downscale Filtering choice (#312), and the source RoI of Transform3x3Plugin's
 #      RoI action with it (render scale, PAR, fields, Feline's reach, the canTransform rule) (#288, #292), and the opt-in
-#      Extend Edges (the RoD with and without it, with Black Outside and at the identity, its render, enabled state and
-#      describe, openfx-misc#534), and its rows (the reference host's samples, the rule bit for bit, the RoI and tiles,
-#      #347, with the samples in transform3x3_extend_reference.h), and the edge handling of folded transforms (what
+#      Extend Edges (the RoD with and without it, with Black Outside and at the identity, its enabled state and
+#      describe, openfx-misc#534, and its render: the source's edge pixels repeat, also in tiles from the RoI and with
+#      motion blur), and the edge handling of folded transforms (what
 #      getTransform reports, and the render of a folded edge value, #350), and the draft getTransform of directional
 #      blur at its Amount, and its fold with a rotation (#364); also built as functional_transform3x3_roi_sanitize,
 #      see below;

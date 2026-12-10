@@ -35,8 +35,11 @@
 // a Downscale Filtering value outside its options (#312) and, with motion blur, a Shutter Offset value outside its
 // options (#327); a Shutter Offset that isn't used doesn't.
 //
-// Extend Edges (openfx-misc#534, testExtendEdges): the opt-in checkbox of Transform3x3DescribeInContextEnd extends the
-// RoD to the source RoD with Black Outside off, and a plug-in without it keeps its RoD (see testExtendEdges).
+// Extend Edges (openfx-misc#534, testExtendEdges and testExtendEdgesRender): the opt-in checkbox of
+// Transform3x3DescribeInContextEnd extends the RoD to the source RoD with Black Outside off, and a plug-in without it keeps
+// its RoD; over the extended RoD, the filters repeat the source's edge pixels, as everywhere with Black Outside off; and
+// the RoI of every tile is valid and enough (testExtendEdgesTiles), under perspectives across the horizon, at render
+// scale, PAR and fields, masked, and without an inverse.
 //
 // The edge handling of folded transforms (openfx-supportext#350, testGetTransformEdges and testTransformEdges): what
 // getTransform gives and reports for each edge setting, and the render of a source image that carries a folded edge
@@ -894,269 +897,6 @@ rodOf(Instance& in,
     return rod;
 }
 
-// The rule of Extend Edges's rows (Transform3x3ProcessorBase::setExtendEdges, measured on the reference host), written out
-// here a second way, to check the library's against.
-//
-// extendMarginOf: the span's margin, in full-resolution source pixels, for the source pixels per output pixel s: 0 for
-// Impulse and Box, max(2.9, 0.8 + 2 s) for Lanczos6, max(2.3, 1.25 + s) for the other filters; along the source axis that
-// the output rows cross (rowsAcrossX).
-double
-extendMarginOf(OFX::FilterEnum filter,
-               double s)
-{
-    if ( (filter == OFX::eFilterImpulse) || (filter == OFX::eFilterBox) ) {
-        return 0.;
-    }
-
-    return (filter == OFX::eFilterLanczos6) ? (std::max)(2.9, 0.8 + 2. * s) : (std::max)(2.3, 1.25 + s);
-}
-
-// the Jacobian of the inverse transform H (output to source pixels), by central differences of half a pixel at the output
-// point that the centre of source maps to; the identity where that point is behind the camera (or at infinity), or the
-// transform has no inverse (the library's fallback: s = 1, the margin across the top and bottom edges). Exact to the
-// rounding for an affine transform; under a perspective, to about 1e-5 relative (the differences' error), so that a
-// perspective whose two steps are within that of a tie could choose another axis than the library (no check has one)
-struct JacobianOf
-{
-    double dsxdx, dsxdy, dsydx, dsydy;
-};
-
-JacobianOf
-jacobianOf(const OFX::Matrix3x3& H,
-           const OfxRectD& source)
-{
-    OFX::Matrix3x3 F;
-    if ( !H.inverse(&F) ) {
-        return { 1., 0., 0., 1. };
-    }
-    const OFX::Point3D c = F * OFX::Point3D( (source.x1 + source.x2) / 2., (source.y1 + source.y2) / 2., 1. );
-    if ( !(c.z > 0.) ) {
-        return { 1., 0., 0., 1. };
-    }
-    const double px = c.x / c.z, py = c.y / c.z;
-    const auto at = [&H](double x, double y) {
-        const OFX::Point3D t = H * OFX::Point3D(x, y, 1.);
-
-        return std::make_pair(t.x / t.z, t.y / t.z);
-    };
-    const double h = 0.5;
-    const auto xp = at(px + h, py), xm = at(px - h, py), yp = at(px, py + h), ym = at(px, py - h);
-
-    return { (xp.first - xm.first) / (2. * h), (yp.first - ym.first) / (2. * h), (xp.second - xm.second) / (2. * h),
-             (yp.second - ym.second) / (2. * h) };
-}
-
-// the source pixels per output pixel: the square root of the area of a pixel's image
-double
-scaleDownOf(const OFX::Matrix3x3& H,
-            const OfxRectD& source)
-{
-    const JacobianOf j = jacobianOf(H, source);
-
-    return std::sqrt( std::abs(j.dsxdx * j.dsydy - j.dsydx * j.dsxdy) );
-}
-
-// whether the margin widens the source's x: the output rows run more along source y than along source x (their steps in
-// full-resolution source pixels, the source pixels divided by pixelsX and pixelsY), by more than a relative 1e-9 (a
-// near tie, e.g. at 45 degrees, widens y)
-bool
-rowsAcrossX(const OFX::Matrix3x3& H,
-            const OfxRectD& source,
-            double pixelsX,
-            double pixelsY)
-{
-    const JacobianOf j = jacobianOf(H, source);
-
-    return std::abs(j.dsydx) / pixelsY > std::abs(j.dsxdx) / pixelsX * (1. + 1e-9);
-}
-
-// extendSpanOf: the span of output row y, the output pixels x whose square [x, x + 1] x [y, y + 1] meets source (source
-// pixels of the inverse transform H, output to source) widened by margin (in x and in y), in front of the camera; false if
-// none.
-// The output region of the widened source is convex where it is in front, so the extremes in x of its part within the row
-// are on the row's two lines (the intervals of t where (t, y) and (t, y + 1) map into it) or are vertices of it (the
-// widened source's corners), and so are its extremes in y. A part of zero height (within 1e-9: a corner on a row's line)
-// only touches the row: no span.
-bool
-extendSpanOf(const OFX::Matrix3x3& H,
-             int y,
-             const OfxRectD& source,
-             const OfxPointD& margin,
-             int* x1,
-             int* x2)
-{
-    OFX::Matrix3x3 F;
-    if ( !H.inverse(&F) ) {
-        return false;
-    }
-    const OfxRectD r = { source.x1 - margin.x, source.y1 - margin.y, source.x2 + margin.x, source.y2 + margin.y };
-    double lo = HUGE_VAL, hi = -HUGE_VAL, ylo = HUGE_VAL, yhi = -HUGE_VAL;
-    for (int dy = 0; dy < 2; ++dy) {
-        // the conditions a t + b >= 0 on the line (t, y + dy): w >= 0, then the four bounds
-        const double Y = y + dy;
-        const double h[3][2] = { { H(0,0), H(0,1) * Y + H(0,2) }, { H(1,0), H(1,1) * Y + H(1,2) }, { H(2,0), H(2,1) * Y + H(2,2) } };
-        const double cond[5][2] = {
-            { h[2][0], h[2][1] },
-            { h[0][0] - r.x1 * h[2][0], h[0][1] - r.x1 * h[2][1] }, { r.x2 * h[2][0] - h[0][0], r.x2 * h[2][1] - h[0][1] },
-            { h[1][0] - r.y1 * h[2][0], h[1][1] - r.y1 * h[2][1] }, { r.y2 * h[2][0] - h[1][0], r.y2 * h[2][1] - h[1][1] },
-        };
-        double l = -HUGE_VAL, u = HUGE_VAL;
-        bool empty = false;
-        for (const auto& c : cond) {
-            if (c[0] > 0.) {
-                l = (std::max)(l, -c[1] / c[0]);
-            } else if (c[0] < 0.) {
-                u = (std::min)(u, -c[1] / c[0]);
-            } else if (c[1] < 0.) {
-                empty = true;
-            }
-        }
-        if (!empty && (l <= u)) {
-            lo = (std::min)(lo, l);
-            hi = (std::max)(hi, u);
-            ylo = (std::min)(ylo, Y);
-            yhi = (std::max)(yhi, Y);
-        }
-    }
-    for (const OFX::Point3D& p : { OFX::Point3D(r.x1, r.y1, 1.), OFX::Point3D(r.x2, r.y1, 1.), OFX::Point3D(r.x2, r.y2, 1.),
-                                   OFX::Point3D(r.x1, r.y2, 1.) }) {
-        const OFX::Point3D q = F * p;
-        if ( (q.z > 0.) && (y <= q.y / q.z) && (q.y / q.z <= y + 1.) ) {
-            lo = (std::min)(lo, q.x / q.z);
-            hi = (std::max)(hi, q.x / q.z);
-            ylo = (std::min)(ylo, q.y / q.z);
-            yhi = (std::max)(yhi, q.y / q.z);
-        }
-    }
-    if (yhi - ylo <= 1e-9) {
-        return false;
-    }
-    // (a square that only touches the range within 1e-9 pixel is not in it)
-    lo = (std::max)( std::floor(lo + 1e-9), -1e9 );
-    hi = (std::min)( std::ceil(hi - 1e-9) - 1., 1e9 );
-    if ( !(lo <= hi) ) {
-        return false;
-    }
-    *x1 = (int)lo;
-    *x2 = (int)hi;
-
-    return true;
-}
-
-// The render of Extend Edges's RoD, on PIX (float or byte) RGBA images: the source (0, 0, 4, 4) has 16 different values
-// (1 to 16), rotated by 30 degrees about (2.3, 1.6) and translated by (1.7, -0.9), Black
-// Outside off, Extend Edges on, with filter (and Clamp), Downscale Filtering off. The
-// whole RoD (rounded out to pixels) is rendered. With Black Outside off, every tap outside the source is clamped to it,
-// so within its row's span (extendSpanOf) a pixel interpolates the source extended by repeating its edge pixels, and
-// beyond the span it is rendered as the span's end:
-// - Impulse: every pixel is the source pixel that contains the inverse transform of its centre (beyond the span, of the
-//   span's end), clamped to the source; the rotation leaves no centre within 1e-6 of a pixel edge (counted), where the
-//   nearest pixel would be a tie;
-// - the other filters: every pixel is bit for bit the one of the same render from the source padded by edge
-//   replication (8 pixels on each side, beyond every filter's reach), which reads the same values with the same
-//   weights without clamping, and has the same spans (the source RoD is the same).
-template <class PIX>
-void
-renderExtended(OFX::FilterEnum filter,
-               bool clamp)
-{
-    const char* const depth = std::is_same<PIX, float>::value ? "float" : "byte";
-    Instance in(false, false, 0, 1);
-    for (const char* clip : { kOfxImageEffectOutputClipName, kOfxImageEffectSimpleSourceClipName }) {
-        in.mock.clips[clip]->s[kOfxImageEffectPropPixelDepth] = { std::is_same<PIX, float>::value ? kOfxBitDepthFloat : kOfxBitDepthByte };
-    }
-    in.setBool(kParamFilterBlackOutside, false);
-    in.setBool(kParamFilterClamp, clamp);
-    in.mock.params.params[kParamFilterType]->value[0] = (double)filter;
-    in.setDownscale(OFX::eFilterDownscaleOff);
-    const double a = 30. * kPi / 180.;
-    const double cx = 2.3, cy = 1.6, tx = 1.7, ty = -0.9;
-    // source = R(-a) (output - c - t) + c
-    const double c = std::cos(a), sn = std::sin(a);
-    in.plugin->inverse = OFX::Matrix3x3(c, sn, cx - c * (cx + tx) - sn * (cy + ty),
-                                        -sn, c, cy + sn * (cx + tx) - c * (cy + ty),
-                                        0., 0., 1.);
-    const OfxRectD rod = rodOf(in);
-    const OfxRectI win = { (int)std::floor(rod.x1), (int)std::floor(rod.y1), (int)std::ceil(rod.x2), (int)std::ceil(rod.y2) };
-    const OfxRectI srcB = { 0, 0, 4, 4 };
-    const auto value = [](int x, int y) { return 1 + (std::max)( 0, (std::min)(3, x) ) + 4 * (std::max)( 0, (std::min)(3, y) ); };
-    // the render of the window from a source with bounds b (its pixels value(x, y))
-    const auto render = [&](const OfxRectI& b) {
-        RenderImageOf<PIX> src(b, value);
-        RenderImageOf<PIX> dst( win, [](int, int) { return 0; } );
-        gImages[in.mock.clips[kOfxImageEffectOutputClipName].get()] = &dst.props;
-        gImages[in.mock.clips[kOfxImageEffectSimpleSourceClipName].get()] = &src.props;
-        OFX::RenderArguments args = OFX::RenderArguments();
-        args.time = 0.;
-        args.renderScale.x = args.renderScale.y = 1.;
-        args.renderWindow = win;
-        args.fieldToRender = OFX::eFieldNone;
-        args.renderQualityDraft = false;
-        OfxStatus status = kOfxStatOK;
-        try {
-            static_cast<OFX::ImageEffect&>(*in.plugin).render(args);
-        } catch (const OFX::Exception::Suite& e) {
-            status = e.status();
-        }
-        ++gChecks;
-        if (status != kOfxStatOK) {
-            ++gFailures;
-            std::printf("FAIL extend edges, render %s, filter %d: %s\n", depth, (int)filter, OFX::mapStatusToString(status));
-        }
-        gImages.clear();
-
-        return dst.data;
-    };
-    const std::vector<PIX> out = render(srcB);
-    const OfxRectI paddedB = { -8, -8, 12, 12 };
-    const std::vector<PIX> reference = (filter == OFX::eFilterImpulse) ? std::vector<PIX>() : render(paddedB);
-    const auto at = [&win](const std::vector<PIX>& d, int x, int y) { return d[( (size_t)(y - win.y1) * (win.x2 - win.x1) + (x - win.x1) ) * 4]; };
-    int wrong = 0, outside = 0, ties = 0;
-    for (int y = win.y1; y < win.y2; ++y) {
-        for (int x = win.x1; x < win.x2; ++x) {
-            const double ox = x + 0.5 - cx - tx, oy = y + 0.5 - cy - ty;
-            const double sx = c * ox + sn * oy + cx, sy = -sn * ox + c * oy + cy;
-            outside += (sx < 0. || sx >= 4. || sy < 0. || sy >= 4.) ? 1 : 0;
-            PIX expected;
-            if (filter == OFX::eFilterImpulse) {
-                if ( (std::abs( sx - std::round(sx) ) < 1e-6) || (std::abs( sy - std::round(sy) ) < 1e-6) ) {
-                    ++ties;
-                    continue;
-                }
-                // beyond its row's span, a pixel is rendered as the span's end
-                int a, b;
-                double ex = sx, ey = sy;
-                if ( extendSpanOf(in.plugin->inverse, y, OfxRectD{0., 0., 4., 4.}, OfxPointD{0., 0.}, &a, &b) && ( (x < a) || (x > b) ) ) {
-                    const double ox2 = std::clamp(x, a, b) + 0.5 - cx - tx;
-                    ex = c * ox2 + sn * oy + cx;
-                    ey = -sn * ox2 + c * oy + cy;
-                }
-                expected = (PIX)value( (int)std::floor(ex), (int)std::floor(ey) );
-            } else {
-                expected = at(reference, x, y);
-            }
-            ++gChecks;
-            const PIX got = at(out, x, y);
-            if ( std::memcmp( &got, &expected, sizeof(PIX) ) != 0 ) {
-                ++gFailures;
-                if (++wrong <= 4) {
-                    std::printf("FAIL extend edges, render %s, filter %d, clamp %d: pixel (%d, %d) is %.9g, not %.9g\n", depth,
-                                (int)filter, (int)clamp, x, y, (double)got, (double)expected);
-                }
-            }
-        }
-    }
-    // the cases bite: the RoD reaches beyond the transformed source on every side of the source, with no tie
-    ++gChecks;
-    if ( (ties != 0) || (outside < 20) || !(rod.x1 <= 0. && rod.y1 <= 0. && rod.x2 >= 4. && rod.y2 >= 4.) ) {
-        ++gFailures;
-        std::printf("FAIL extend edges, render %s, filter %d: %d ties, %d pixels outside the source, RoD (%g %g %g %g)\n", depth,
-                    (int)filter, ties, outside, rod.x1, rod.y1, rod.x2, rod.y2);
-    }
-    std::printf("extend edges, render %s, filter %d, clamp %d: window (%d %d %d %d), %d pixels outside the source\n",
-                depth, (int)filter, (int)clamp, win.x1, win.y1, win.x2, win.y2, outside);
-}
-
 // The getTransform action (kFnOfxImageEffectCanTransform, which Natron uses to concatenate transforms) of an instance
 // with the inverse transform H: whether it gives a transform, and (if edges) the edge handling it reports
 // (TransformArguments::transformEdges, with OFXS_SUPPORT_HAS_TRANSFORM_EDGES; else 0)
@@ -1199,12 +939,8 @@ timeLineGetTime(void*,
     return kOfxStatOK;
 }
 
-#include "transform3x3_extend_reference.h"
-#include "transform3x3_extend_parity.h"
-
-// The inverse transforms (canonical, output to source) of the reference host's 100 x 100 scenes: the Transform rotated
-// by 30 degrees with a scale of k about (50, 50), and the CornerPin2D from (0, 0), (100, 0), (100, 100), (0, 100) to the
-// points to
+// Inverse transforms (canonical, output to source) on a 100 x 100 source: a rotation by degrees with a scale of k about
+// (cx, cy), and the CornerPin from (0, 0), (100, 0), (100, 100), (0, 100) to the points to
 OFX::Matrix3x3
 rowsRotation(double degrees,
              double k,
@@ -1215,21 +951,6 @@ rowsRotation(double degrees,
     const double c = std::cos(a) / k, sn = std::sin(a) / k;
 
     return OFX::Matrix3x3(c, sn, cx - cx * c - cy * sn, -sn, c, cy + cx * sn - cy * c, 0., 0., 1.);
-}
-
-// the inverse transform (canonical) of the reference host's Transform scaled by (sx, sy), then rotated by degrees, about
-// (cx, cy)
-OFX::Matrix3x3
-rowsScaleRotation(double degrees,
-                  double sx,
-                  double sy,
-                  double cx,
-                  double cy)
-{
-    const double a = degrees * kPi / 180.;
-    const double m00 = std::cos(a) / sx, m01 = std::sin(a) / sx, m10 = -std::sin(a) / sy, m11 = std::cos(a) / sy;
-
-    return OFX::Matrix3x3(m00, m01, cx - cx * m00 - cy * m01, m10, m11, cy - cx * m10 - cy * m11, 0., 0., 1.);
 }
 
 OFX::Matrix3x3
@@ -1251,9 +972,9 @@ rowsCornerPin(const double to[4][2])
 }
 
 const double kCornerPinTo[4][2] = { { 10., 5. }, { 90., 20. }, { 70., 80. }, { 25., 95. } };
-const double kHorizonTo[4][2] = { { 23., 98. }, { 65., 57. }, { 88., 23. }, { 33., 25. } };
 
-// a render of the Extend Edges rows checks: the plug-in's settings, and the host's render
+// a render of the Extend Edges and folded edges checks (the rows* helpers are named after a former per-row rule): the
+// plug-in's settings, and the host's render
 struct RowsCfg
 {
     const char* id = "";
@@ -1301,18 +1022,6 @@ rowsSrcPix(const RowsCfg& c)
 {
     return { (int)std::floor(gSrcRoD.x1 * c.rs.x / c.par), (int)std::floor(gSrcRoD.y1 * c.rs.y * rowsFs(c) ),
              (int)std::ceil(gSrcRoD.x2 * c.rs.x / c.par), (int)std::ceil(gSrcRoD.y2 * c.rs.y * rowsFs(c) ) };
-}
-
-OfxRectD
-rowsSrcRect(const RowsCfg& c)
-{
-    return { gSrcRoD.x1 * c.rs.x / c.par, gSrcRoD.y1 * c.rs.y * rowsFs(c), gSrcRoD.x2 * c.rs.x / c.par, gSrcRoD.y2 * c.rs.y * rowsFs(c) };
-}
-
-OFX::Matrix3x3
-rowsPixelH(const RowsCfg& c)
-{
-    return OFX::ofxsMatCanonicalToPixel(c.par, c.rs.x, c.rs.y, c.fielded) * c.H * OFX::ofxsMatPixelToCanonical(c.par, c.rs.x, c.rs.y, c.fielded);
 }
 
 // the RGBA ramp of the rule checks, in [0, 1) (times the depth's maximum)
@@ -1384,7 +1093,7 @@ rowsRender(const RowsCfg& c,
     ++gChecks;
     if (status != kOfxStatOK) {
         ++gFailures;
-        std::printf("FAIL extend edges rows, %s: %s\n", c.id, OFX::mapStatusToString(status));
+        std::printf("FAIL render, %s: %s\n", c.id, OFX::mapStatusToString(status));
     }
     gImages.clear();
 
@@ -1446,111 +1155,24 @@ rowsAt(const std::vector<PIX>& d,
     return d[( (size_t)(y - w.y1) * (w.x2 - w.x1) + (x - w.x1) ) * 4 + ch];
 }
 
-// FNV-1a of the bytes of the pixels of win in data that keep(x, y) selects
-template <class PIX, class K>
-std::uint64_t
-hashOf(const std::vector<PIX>& data,
-       const OfxRectI& win,
-       K keep)
-{
-    std::uint64_t h = 1469598103934665603ULL;
-    for (int y = win.y1; y < win.y2; ++y) {
-        for (int x = win.x1; x < win.x2; ++x) {
-            if ( !keep(x, y) ) {
-                continue;
-            }
-            const unsigned char* b = (const unsigned char*)&data[( (size_t)(y - win.y1) * (win.x2 - win.x1) + (x - win.x1) ) * 4];
-            for (size_t i = 0; i < 4 * sizeof(PIX); ++i) {
-                h = (h ^ b[i]) * 1099511628211ULL;
-            }
-        }
-    }
-
-    return h;
-}
-
-// The rule, bit for bit: with Extend Edges, the render of win equals the render without it, except beyond a row's span
-// (extendSpanOf, margin extendMarginOf) where it is the render without it at an end of the span: in front of the camera
-// the end on the pixel's side, behind it the end on the other side, at infinity the pixel itself. With Mix below 1 the pixels beyond the spans are mixed with the source where they are (not checked here). A
-// transform without an inverse changes nothing. Prints the hashes of the render without Extend Edges and of the pixels
-// within the spans with it (to compare with SupportExt before the rule); returns the number of pixels beyond the spans.
-template <class PIX>
-int
-rowsRule(RowsCfg c)
-{
-    c.extend = 0;
-    const std::vector<PIX> off = rowsRender<PIX>(c, c.win);
-    c.extend = 1;
-    const std::vector<PIX> on = rowsRender<PIX>(c, c.win);
-    const OFX::Matrix3x3 H = rowsPixelH(c);
-    const OfxRectD s = rowsSrcRect(c);
-    const double m = extendMarginOf( c.filter, scaleDownOf(H, s) );
-    const double pixelsX = c.rs.x, pixelsY = c.rs.y * rowsFs(c);
-    const OfxPointD margin = rowsAcrossX(H, s, pixelsX, pixelsY) ? OfxPointD{ m * pixelsX, 0. } : OfxPointD{ 0., m * pixelsY };
-    int wrong = 0, beyond = 0, unchecked = 0;
-    std::vector<int> spans;
-    for (int y = c.win.y1; y < c.win.y2; ++y) {
-        int a = 1, b = 0;
-        const bool has = extendSpanOf(H, y, s, margin, &a, &b);
-        spans.push_back(has ? a : 1);
-        spans.push_back(has ? b : 0);
-        for (int x = c.win.x1; x < c.win.x2; ++x) {
-            const bool out = has && ( (x < a) || (x > b) );
-            int end = x;
-            if (out) {
-                const OFX::Point3D t = H * OFX::Point3D(x + 0.5, y + 0.5, 1.);
-                if (t.z > 0.) {
-                    end = (x < a) ? a : b;
-                } else if (t.z < 0.) {
-                    end = (x < a) ? b : a;
-                }
-            }
-            beyond += (end != x) ? 1 : 0;
-            if ( !(c.win.x1 <= end && end < c.win.x2) || ( (end != x) && c.masked && (c.mix != 1.) ) ) {
-                ++unchecked;
-                continue;
-            }
-            for (int ch = 0; ch < 4; ++ch) {
-                const PIX got = rowsAt(on, c.win, x, y, ch);
-                const PIX expected = rowsAt(off, c.win, end, y, ch);
-                if ( std::memcmp( &got, &expected, sizeof(PIX) ) != 0 ) {
-                    if (++wrong <= 3) {
-                        std::printf("FAIL extend edges rows, %s %s: (%d, %d) channel %d is %.9g, not %.9g (span %d %d)\n", c.id,
-                                    rowsDepth<PIX>(), x, y, ch, (double)got, (double)expected, has ? a : 1, has ? b : 0);
-                    }
-                }
-            }
-        }
-    }
-    ++gChecks;
-    if (wrong) {
-        ++gFailures;
-        std::printf("FAIL extend edges rows, %s %s: %d wrong values\n", c.id, rowsDepth<PIX>(), wrong);
-    }
-    const OfxRectI& w = c.win;
-    const auto within = [&](int x, int y) {
-        const int a = spans[2 * (y - w.y1)], b = spans[2 * (y - w.y1) + 1];
-
-        return (a > b) || ( (a <= x) && (x <= b) );
-    };
-    std::printf("extend edges rows, %s %s: %d pixels beyond the spans (%d not checked); hash without Extend Edges %016llx, within the "
-                "spans with it %016llx\n", c.id, rowsDepth<PIX>(), beyond, unchecked,
-                (unsigned long long)hashOf( off, w, [](int, int) { return true; } ), (unsigned long long)hashOf(on, w, within) );
-
-    return beyond;
-}
+void hostClampRoI(const OfxRectD& rod, double stripX, double stripY, OfxRectD* roi);
 
 // A tile rendered from the source image of the RoI action's source RoI (enclosed in pixels, within the source) equals
-// the tile rendered from the whole source
+// the tile rendered from the whole source; with hostClamp, the RoI is first clamped as a host with the flag does
+// (hostClampRoI)
 template <class PIX>
 void
 rowsTile(const RowsCfg& c,
-         const OfxRectI& tile)
+         const OfxRectI& tile,
+         bool hostClamp = false)
 {
     const OfxRectI sp = rowsSrcPix(c);
     const double fx = c.par / c.rs.x, fy = 1. / (c.rs.y * rowsFs(c) );
     const OfxRectD roi = { tile.x1 * fx, tile.y1 * fy, tile.x2 * fx, tile.y2 * fy };
-    const OfxRectD r = rowsRoI(c, roi);
+    OfxRectD r = rowsRoI(c, roi);
+    if (hostClamp) {
+        hostClampRoI(gSrcRoD, 2. * c.par / c.rs.x, 2. / c.rs.y, &r);
+    }
     const OfxRectI crop = {
         (std::max)( sp.x1, (int)std::floor(r.x1 / fx) ), (std::max)( sp.y1, (int)std::floor(r.y1 / fy) ),
         (std::min)( sp.x2, (int)std::ceil(r.x2 / fx) ), (std::min)( sp.y2, (int)std::ceil(r.y2 / fy) )
@@ -1558,7 +1180,7 @@ rowsTile(const RowsCfg& c,
     ++gChecks;
     if ( (crop.x1 >= crop.x2) || (crop.y1 >= crop.y2) ) {
         ++gFailures;
-        std::printf("FAIL extend edges rows, tile %s (%d %d %d %d): the source RoI (%g %g %g %g) misses the source\n", c.id, tile.x1, tile.y1,
+        std::printf("FAIL tile %s (%d %d %d %d): the source RoI (%g %g %g %g) misses the source\n", c.id, tile.x1, tile.y1,
                     tile.x2, tile.y2, r.x1, r.y1, r.x2, r.y2);
 
         return;
@@ -1569,7 +1191,7 @@ rowsTile(const RowsCfg& c,
     const std::vector<PIX> part = rowsRender<PIX>(c, tile, v, crop);
     if ( std::memcmp( whole.data(), part.data(), whole.size() * sizeof(PIX) ) != 0 ) {
         ++gFailures;
-        std::printf("FAIL extend edges rows, tile %s %s (%d %d %d %d): rendered from the source RoI (%d %d %d %d), it differs\n", c.id,
+        std::printf("FAIL tile %s %s (%d %d %d %d): rendered from the source RoI (%d %d %d %d), it differs\n", c.id,
                     rowsDepth<PIX>(), tile.x1, tile.y1, tile.x2, tile.y2, crop.x1, crop.y1, crop.x2, crop.y2);
     }
 }
@@ -1598,724 +1220,11 @@ rowsTiled(const RowsCfg& c)
     ++gChecks;
     if (diff) {
         ++gFailures;
-        std::printf("FAIL extend edges rows, tiled %s: %d values differ from the whole render\n", c.id, diff);
+        std::printf("FAIL tiled %s: %d values differ from the whole render\n", c.id, diff);
     }
 }
 
-// The reference host's samples n of a ramp scene with the inverse transform H, the filter, rendered at render scale 1:
-// with Extend Edges, at least minGood of them within tol source pixels (red, green) and 0.5 (alpha); without it, at most
-// maxGoodOff (the check bites)
-void
-rowsReference(const char* id,
-              const float (*samples)[5],
-              size_t n,
-              const OFX::Matrix3x3& H,
-              OFX::FilterEnum filter,
-              double tol,
-              double minGood,
-              double maxGoodOff)
-{
-    OfxRectI win = { INT_MAX, INT_MAX, INT_MIN, INT_MIN };
-    for (size_t i = 0; i < n; ++i) {
-        win.x1 = (std::min)(win.x1, (int)samples[i][0]);
-        win.y1 = (std::min)(win.y1, (int)samples[i][1]);
-        win.x2 = (std::max)(win.x2, (int)samples[i][0] + 1);
-        win.y2 = (std::max)(win.y2, (int)samples[i][1] + 1);
-    }
-    const auto ramp = [](int x, int y, int ch) { return (ch == 0) ? x + 0.5 : (ch == 1) ? y + 0.5 : (ch == 2) ? 0. : 1.; };
-    int good[2] = { 0, 0 };
-    for (int e = 0; e < 2; ++e) {
-        RowsCfg c;
-        c.id = id;
-        c.H = H;
-        c.filter = filter;
-        c.extend = e;
-        const std::vector<float> out = rowsRender<float>(c, win, ramp, OfxRectI{0, 0, 100, 100});
-        for (size_t i = 0; i < n; ++i) {
-            const int x = (int)samples[i][0], y = (int)samples[i][1];
-            good[e] += ( (std::abs(rowsAt(out, win, x, y, 0) - samples[i][2]) <= tol) && (std::abs(rowsAt(out, win, x, y, 1) - samples[i][3]) <= tol) &&
-                         (std::abs(rowsAt(out, win, x, y, 3) - samples[i][4]) <= 0.5) ) ? 1 : 0;
-        }
-    }
-    ++gChecks;
-    if ( (good[1] < minGood * n) || (good[0] > maxGoodOff * n) ) {
-        ++gFailures;
-        std::printf("FAIL extend edges rows, reference %s: %d of %d samples within %g source pixels (at least %g), %d without Extend Edges "
-                    "(at most %g)\n", id, good[1], (int)n, tol, minGood * n, good[0], maxGoodOff * n);
-    }
-    std::printf("extend edges rows, reference %s: %d of %d samples within %g source pixels, %d without Extend Edges\n", id, good[1], (int)n,
-                tol, good[0]);
-}
-
-// The reference host's row spans (kReferenceSpans*): the ramp scene of the inverse transform H (canonical), filter, on a
-// 100 x 100 pixel source of pixel aspect ratio par (the output's too), rendered with Extend Edges over the reference's
-// bbox box; each row's span is found as the reference's were (the ends of the runs of the row's first and last pixels'
-// values), and its extended ends compared: at least minGood of them within a pixel of the reference's
-void
-rowsReferenceSpans(const char* id,
-                   const int box[4],
-                   const int (*spans)[3],
-                   size_t n,
-                   const OFX::Matrix3x3& H,
-                   OFX::FilterEnum filter,
-                   double par,
-                   double minGood)
-{
-    const OfxRectI win = { box[0], box[1], box[2], box[3] };
-    const OfxRectD savedSrcRoD = gSrcRoD;
-    gSrcRoD = { 0., 0., 100. * par, 100. };
-    RowsCfg c;
-    c.id = id;
-    c.H = H;
-    c.filter = filter;
-    c.par = par;
-    const auto ramp = [](int x, int y, int ch) { return (ch == 0) ? x + 0.5 : (ch == 1) ? y + 0.5 : (ch == 2) ? 0. : 1.; };
-    const std::vector<float> out = rowsRender<float>(c, win, ramp, OfxRectI{0, 0, 100, 100});
-    gSrcRoD = savedSrcRoD;
-    const int w = win.x2 - win.x1;
-    const auto same = [&](int x, int y, int xr) {
-        for (int ch = 0; ch < 4; ++ch) {
-            if ( rowsAt(out, win, x, y, ch) != rowsAt(out, win, xr, y, ch) ) {
-                return false;
-            }
-        }
-
-        return true;
-    };
-    int good = 0, total = 0;
-    for (size_t i = 0; i < n; ++i) {
-        const int y = spans[i][0];
-        int a = 0, b = w - 1;
-        while ( (a + 1 < w) && same(win.x1 + a + 1, y, win.x1) ) {
-            ++a;
-        }
-        while ( (b - 1 >= 0) && same(win.x1 + b - 1, y, win.x2 - 1) ) {
-            --b;
-        }
-        for (int e = 0; e < 2; ++e) {
-            if (spans[i][1 + e] == -10000) {
-                continue;
-            }
-            ++total;
-            good += ( std::abs( (win.x1 + (e ? b : a) ) - spans[i][1 + e] ) <= 1 ) ? 1 : 0;
-        }
-    }
-    ++gChecks;
-    if (good < minGood * total) {
-        ++gFailures;
-        std::printf("FAIL extend edges rows, reference spans %s: %d of %d row ends within a pixel (at least %g)\n", id, good, total,
-                    minGood * total);
-    }
-    std::printf("extend edges rows, reference spans %s: %d of %d row ends within a pixel\n", id, good, total);
-}
-
-// The parity scenes of the reference host (transform3x3_extend_parity.h): each rendered with Extend Edges over the
-// reference's bbox from the same source, the ramp or the step (and the same filter, pixel aspect ratio, Clamp, Black
-// Outside, Mix), and compared with the reference's:
-// - the ends of the listed rows (found as the reference's were): within a pixel, counted apart where the row crosses the
-//   edge beyond the end at a shallow angle (below 45 degrees: the row's step along that edge is the longer, by more than
-//   the render's tie kTransform3x3ExtendAxisTie, so that a row at 45 degrees is steep whatever the rounding of the
-//   transform's sine and cosine) and where it crosses it steeply, at least minShallow and minSteep; and the sum of their
-//   errors in pixels (each at most 8), at most maxError;
-// - or the pixel values: within a source pixel (red, green; 0.02 on the step, where Lanczos6 rings by about 0.1, so that
-//   the reference host's Clamp shows) and 0.1 (alpha), at least minValues. With Mix, where the pixel is outside the
-//   source, the reference host mixes with its source's edge repeated, where OFX's source is transparent black: there the
-//   reference value less (1 - Mix) times that edge (alpha 1) is the expected one.
-// A scene without thresholds (maxError -1 and minValues 0: nothing to compare) is recorded, not checked. Prints the
-// counts (the PR's parity table).
-void
-rowsParity()
-{
-    const auto ramp = [](int x, int y, int ch) { return (ch == 0) ? x + 0.5 : (ch == 1) ? y + 0.5 : (ch == 2) ? 0. : 1.; };
-    const OfxRectD savedSrcRoD = gSrcRoD;
-    for (const ParityScene& p : kParityScenes) {
-        // the step: red 1 right of the source's centre and green above it, else 0
-        const auto source = [&p, &ramp](int x, int y, int ch) {
-            if (!p.step) {
-                return ramp(x, y, ch);
-            }
-
-            return (ch == 0) ? (x >= p.w / 2 ? 1. : 0.) : (ch == 1) ? (y >= p.h / 2 ? 1. : 0.) : (ch == 2) ? 0. : 1.;
-        };
-        const double tolerance = p.step ? 0.02 : 1.;
-        gSrcRoD = { 0., 0., p.w * p.par, (double)p.h };
-        RowsCfg c;
-        c.id = p.id;
-        c.H = p.pins ? rowsCornerPin(p.pins) : rowsScaleRotation(p.deg, p.sx, p.sy, p.w * p.par / 2., p.h / 2.);
-        c.filter = p.filter;
-        c.par = p.par;
-        c.clamp = p.clamp;
-        c.blackOutside = p.blackOutside;
-        c.masked = (p.mix != 1.);
-        c.mix = p.mix;
-        const OfxRectI win = { p.box[0], p.box[1], p.box[2], p.box[3] };
-        const std::vector<float> out = rowsRender<float>(c, win, source, OfxRectI{0, 0, p.w, p.h});
-        const bool checked = (p.maxError >= 0) || (p.minValues > 0);
-        if (checked) {
-            ++gChecks;
-        }
-        if (p.values) {
-            int good = 0;
-            for (int i = 0; i < p.nValues; ++i) {
-                const int x = (int)p.values[i][0], y = (int)p.values[i][1];
-                float expected[3] = { p.values[i][2], p.values[i][3], p.values[i][4] };
-                if ( (p.mix != 1.) && ( (x < 0) || (x >= p.w) || (y < 0) || (y >= p.h) ) ) {
-                    // the OFX model: the source is transparent black there, where the reference host repeats its edge.
-                    // This assumes that the output pixel (x, y) is the source pixel (x, y): PAR 1 and the source at the
-                    // origin, as in the one Mix scene; a Mix scene at another PAR or offset needs the source pixel under it.
-                    const int ex = (std::max)( 0, (std::min)(x, p.w - 1) ), ey = (std::max)( 0, (std::min)(y, p.h - 1) );
-                    expected[0] -= (float)( (1. - p.mix) * source(ex, ey, 0) );
-                    expected[1] -= (float)( (1. - p.mix) * source(ex, ey, 1) );
-                    expected[2] -= (float)(1. - p.mix);
-                }
-                good += ( (std::abs(rowsAt(out, win, x, y, 0) - expected[0]) <= tolerance) &&
-                          (std::abs(rowsAt(out, win, x, y, 1) - expected[1]) <= tolerance) &&
-                          (std::abs(rowsAt(out, win, x, y, 3) - expected[2]) <= 0.1) ) ? 1 : 0;
-            }
-            if ( checked && (good < p.minValues) ) {
-                ++gFailures;
-                std::printf("FAIL extend edges parity, %s: %d of %d values within a source pixel (at least %d)\n", p.id, good, p.nValues, p.minValues);
-            }
-            std::printf("extend edges parity, %s: %d of %d values within a source pixel%s\n", p.id, good, p.nValues,
-                        checked ? "" : " (recorded, not checked)");
-            continue;
-        }
-        const OFX::Matrix3x3 H = rowsPixelH(c);
-        const int w = win.x2 - win.x1;
-        const auto same = [&](int x, int y, int xr) {
-            for (int ch = 0; ch < 4; ++ch) {
-                if ( rowsAt(out, win, x, y, ch) != rowsAt(out, win, xr, y, ch) ) {
-                    return false;
-                }
-            }
-
-            return true;
-        };
-        // whether the row crosses the edge beyond the end e (the next pixel out is n) at a shallow angle; false if behind
-        // the camera. Near ties (the row at 45 degrees, the end beyond a corner on its diagonal) are decided within 1e-9,
-        // not by the last bits of H, which differ between libms and with FMA contraction: steep, and the y edge.
-        const auto shallowAt = [&](int e, int n, int y, bool* shallow) {
-            const OFX::Point3D t = H * OFX::Point3D(e + 0.5, y + 0.5, 1.), u = H * OFX::Point3D(n + 0.5, y + 0.5, 1.);
-            if ( !(t.z > 0.) || !(u.z > 0.) ) {
-                return false;
-            }
-            const double fx = t.x / t.z, fy = t.y / t.z, dx = std::abs(u.x / u.z - fx), dy = std::abs(u.y / u.z - fy);
-            const double bx = (std::max)(-fx, fx - p.w), by = (std::max)(-fy, fy - p.h);
-            const double tie = 1. + OFX::kTransform3x3ExtendAxisTie;
-            *shallow = (by >= bx - 1e-9) ? (dy * tie < dx) : (dx * tie < dy);
-
-            return true;
-        };
-        int good[2] = { 0, 0 }, total[2] = { 0, 0 }, error = 0;
-        for (int i = 0; i < p.nSpans; ++i) {
-            const int y = p.spans[i][0];
-            int a = 0, b = w - 1;
-            while ( (a + 1 < w) && same(win.x1 + a + 1, y, win.x1) ) {
-                ++a;
-            }
-            while ( (b - 1 >= 0) && same(win.x1 + b - 1, y, win.x2 - 1) ) {
-                --b;
-            }
-            for (int e = 0; e < 2; ++e) {
-                const int ref = p.spans[i][1 + e];
-                bool shallow = false;
-                if ( (ref == -10000) || !shallowAt(ref, e ? ref + 1 : ref - 1, y, &shallow) ) {
-                    continue;
-                }
-                const int d = std::abs( (win.x1 + (e ? b : a) ) - ref );
-                ++total[shallow ? 1 : 0];
-                good[shallow ? 1 : 0] += (d <= 1) ? 1 : 0;
-                error += (std::min)(d, 8);
-            }
-        }
-        if ( checked && ( (good[1] < p.minShallow) || (good[0] < p.minSteep) || (error > p.maxError) ) ) {
-            ++gFailures;
-            std::printf("FAIL extend edges parity, %s: shallow ends %d of %d within a pixel (at least %d), steep %d of %d (at least %d), "
-                        "error %d (at most %d)\n", p.id, good[1], total[1], p.minShallow, good[0], total[0], p.minSteep, error, p.maxError);
-        }
-        std::printf("extend edges parity, %s: shallow ends %d of %d within a pixel, steep %d of %d, error %d%s\n", p.id, good[1], total[1],
-                    good[0], total[0], error, checked ? "" : " (recorded, not checked)");
-    }
-    gSrcRoD = savedSrcRoD;
-}
-
-// Extend Edges without motion blur, row by row (openfx-supportext#347), on 100 x 100 sources:
-// - the reference host's samples (transform3x3_extend_reference.h): the Impulse Transform and CornerPin2D within a
-//   source pixel; Cubic and Lanczos6 at the scales 0.8, 0.4 and 2 (which check the margin) within one output pixel
-//   (1.25, 2.5 and 0.5 source pixels), and the CornerPin2D whose output crosses the horizon within 3.5 source pixels (an
-//   output pixel at its centre): all of them where the reference host gives the plain filtered value (Cubic at the scales
-//   0.8 and 0.4), and 85% to 90% where its filters' shapes (Cubic at scale 2, where an output pixel is half a source
-//   pixel), its sinc ringing or the horizon differ (with the Cubic group's margin at scale 2 of 2 instead of 2.3, 67%);
-//   and at scale 2 all of them within 1 source pixel;
-//   without Extend Edges, far fewer (the checks bite);
-// - the reference host's row spans at 10, 30, 45 and 75 degrees, with a PAR of 2 and 0.5, and scaled by (2, 1): the
-//   axis that the margin widens;
-// - the rule, bit for bit (rowsRule), in float, byte and short: Impulse, Box, Cubic and Lanczos4, with Downscale Filtering
-//   Off, Exact, Feline and Rows (the plug-ins' default is Exact), also rendered in tiles; at render scale 0.5 and 0.25,
-//   PAR 2 and 0.9 and on fielded renders, with margins that widen the source's x (75 and 50 degrees) and its y (30
-//   degrees, a CornerPin2D); at 45, -45 and 135 degrees (a tie) and 75 degrees, also fielded, at render scale 0.7,
-//   0.3 fielded and PAR 2, with Lanczos6;
-//   for flips and quarter turns, a 1-pixel source, masked plug-ins with Mix 1, a static transform with motion blur on, a
-//   perspective whose rows cross the horizon, a vanishing point on the source's edge, a CornerPin2D whose source's centre
-//   is behind the camera, and transforms without an inverse
-//   (a null one, and a degenerate CornerPin), which change nothing (and finish);
-// - with Mix 0.5, the pixels beyond the spans are Mix times the extension plus the rest of the source where they are;
-// - the RoI: tiles in the wedges rendered from the source image of the RoI action's source RoI equal those rendered from
-//   the whole source (rowsTile), also with motion blur on and a static transform; tiles rendered separately equal the
-//   whole render (rowsTiled);
-// - a source image with a transform attached by the host (kFnOfxPropMatrix2D, the host's concatenation) renders as the
-//   same chain without it;
-// - the band scene of https://github.com/NatronGitHub/Natron/issues/2417 (a 0.1 source with 0.9 for y >= 85, Cubic): the
-//   wedge beyond the right edge below the band is 0.9, where without Extend Edges it is 0.1;
-// - with motion blur over a moving transform, Extend Edges changes no pixel.
-void
-testExtendEdgesRows()
-{
-    static OfxImageEffectSuiteV1 es = *OFX::Private::gEffectSuite;
-    es.clipGetRegionOfDefinition = clipGetRegionOfDefinition;
-    es.clipGetImage = clipGetImage;
-    es.abort = neverAbort;
-    OfxImageEffectSuiteV1* const savedEffectSuite = OFX::Private::gEffectSuite;
-    OFX::Private::gEffectSuite = &es;
-    const OfxRectD savedSrcRoD = gSrcRoD;
-    gSrcRoD = { 0., 0., 100., 100. };
-    const OFX::Matrix3x3 rot = rowsRotation(30., 0.8), cp = rowsCornerPin(kCornerPinTo), horizon = rowsCornerPin(kHorizonTo);
-
-    // the reference host's samples
-    {
-        // the Impulse sets, as x, y, red, green (alpha 1)
-        std::vector<std::array<float, 5> > t, c;
-        for (const auto& r : kReferenceTransform) {
-            t.push_back({ r[0], r[1], r[2], r[3], 1.f });
-        }
-        for (const auto& r : kReferenceCornerpin) {
-            c.push_back({ r[0], r[1], r[2], r[3], 1.f });
-        }
-        const auto as5 = [](const std::vector<std::array<float, 5> >& v) { return reinterpret_cast<const float (*)[5]>( v.data() ); };
-        rowsReference("Impulse transform", as5(t), t.size(), rot, OFX::eFilterImpulse, 1., 1., 0.25);
-        rowsReference("Impulse cornerpin", as5(c), c.size(), cp, OFX::eFilterImpulse, 1., 1., 0.3);
-#define SX_REFERENCE(name, H, filter, tol, minGood, maxGoodOff) \
-    rowsReference(#name, kReference ## name, sizeof(kReference ## name) / sizeof(kReference ## name[0]), H, filter, tol, minGood, maxGoodOff)
-        SX_REFERENCE(TransformCubic08, rot, OFX::eFilterCubic, 1.25, 1., 0.7);
-        SX_REFERENCE(TransformCubic04, rowsRotation(30., 0.4), OFX::eFilterCubic, 2.5, 0.9, 0.7);
-        SX_REFERENCE(TransformCubic2, rowsRotation(30., 2.), OFX::eFilterCubic, 0.5, 0.85, 0.7);
-        SX_REFERENCE(TransformCubic2, rowsRotation(30., 2.), OFX::eFilterCubic, 1., 1., 1.);
-        SX_REFERENCE(TransformLanczos608, rot, OFX::eFilterLanczos6, 1.25, 0.9, 0.7);
-        SX_REFERENCE(TransformLanczos604, rowsRotation(30., 0.4), OFX::eFilterLanczos6, 2.5, 0.9, 0.7);
-        SX_REFERENCE(TransformLanczos62, rowsRotation(30., 2.), OFX::eFilterLanczos6, 0.5, 0.9, 0.7);
-        SX_REFERENCE(TransformLanczos62, rowsRotation(30., 2.), OFX::eFilterLanczos6, 1., 1., 1.);
-        SX_REFERENCE(Horizon, horizon, OFX::eFilterImpulse, 3.5, 0.85, 0.5);
-#undef SX_REFERENCE
-        // the row spans (the reference host's Bilinear and Cubic give the same ones at 10, 30, 45 and 75 degrees): at 75
-        // degrees the margin widens the source's x (with the margin of the source's y, 1% of the ends match). The fitted
-        // margin reaches about a pixel further than the reference host's at 10 and 75 degrees: 86% and 82% of the ends
-        // there, 99% at 30 degrees. With a pixel aspect ratio of 2 at 40 degrees, and scaled by (2, 1) at 35 degrees, the
-        // margin widens x (comparing the steps in canonical units would widen y), with 0.5 at 50 degrees it widens y. At
-        // exactly 45 degrees the margin widens y and the reference host's x on this source (y on others): the check only
-        // records how far apart they are.
-        const struct
-        {
-            const char* id;
-            const int* box;
-            const int (*spans)[3];
-            size_t n;
-            OFX::Matrix3x3 H;
-            double par;
-            bool bilinear; // Bilinear too (else only Cubic)
-            double minGood;
-        } spanScenes[] = {
-            { "10 degrees", kReferenceSpansBoxRot10, kReferenceSpansRot10, std::size(kReferenceSpansRot10), rowsRotation(10., 1.), 1.,
-              true, 0.8 },
-            { "30 degrees", kReferenceSpansBoxRot30, kReferenceSpansRot30, std::size(kReferenceSpansRot30), rowsRotation(30., 1.), 1.,
-              true, 0.95 },
-            { "45 degrees", kReferenceSpansBoxRot45, kReferenceSpansRot45, std::size(kReferenceSpansRot45), rowsRotation(45., 1.), 1.,
-              true, 0.15 },
-            { "75 degrees", kReferenceSpansBoxRot75, kReferenceSpansRot75, std::size(kReferenceSpansRot75), rowsRotation(75., 1.), 1.,
-              true, 0.75 },
-            { "PAR 2, 40 degrees", kReferenceSpansBoxPar2Rot40, kReferenceSpansPar2Rot40, std::size(kReferenceSpansPar2Rot40),
-              rowsScaleRotation(40., 1., 1., 100., 50.), 2., false, 0.85 },
-            { "PAR 0.5, 50 degrees", kReferenceSpansBoxPar05Rot50, kReferenceSpansPar05Rot50, std::size(kReferenceSpansPar05Rot50),
-              rowsScaleRotation(50., 1., 1., 25., 50.), 0.5, false, 0.6 },
-            { "scaled by (2, 1), 35 degrees", kReferenceSpansBoxAnisoRot35, kReferenceSpansAnisoRot35, std::size(kReferenceSpansAnisoRot35),
-              rowsScaleRotation(35., 2., 1., 50., 50.), 1., false, 0.6 },
-        };
-        for (const auto& r : spanScenes) {
-            for (OFX::FilterEnum f : { OFX::eFilterBilinear, OFX::eFilterCubic }) {
-                if ( (f == OFX::eFilterBilinear) && !r.bilinear ) {
-                    continue;
-                }
-                char id[128];
-                std::snprintf(id, sizeof(id), "%s, filter %d", r.id, (int)f);
-                rowsReferenceSpans(id, r.box, r.spans, r.n, r.H, f, r.par, r.minGood);
-            }
-        }
-    }
-
-    // the parity scenes
-    rowsParity();
-
-    // the rule, bit for bit
-    const OfxRectI tiles[] = { { 86, 50, 106, 70 }, { 0, 90, 30, 106 }, { -8, 20, 8, 60 }, { 96, 96, 106, 106 } };
-    for (OFX::FilterDownscaleEnum d : { OFX::eFilterDownscaleOff, OFX::eFilterDownscaleExact, OFX::eFilterDownscaleFeline,
-                                        OFX::eFilterDownscaleRows }) {
-        for (OFX::FilterEnum f : { OFX::eFilterImpulse, OFX::eFilterBox, OFX::eFilterCubic, OFX::eFilterLanczos4 }) {
-            for (const OFX::Matrix3x3& H : { rot, cp, rowsRotation(20., 0.3) }) {
-                char id[128];
-                std::snprintf(id, sizeof(id), "downscale %d, filter %d, H(0,0) %.3f", (int)d, (int)f, H(0,0));
-                RowsCfg c;
-                c.id = id;
-                c.H = H;
-                c.filter = f;
-                c.down = d;
-                rowsRule<float>(c);
-                for (const OfxRectI& t : tiles) {
-                    rowsTile<float>(c, t);
-                }
-            }
-        }
-    }
-    // render scale, PAR, fields
-    {
-        const struct
-        {
-            const char* id;
-            OfxPointD rs;
-            double par;
-            bool fielded;
-        } geometries[] = {
-            { "render scale 0.5", { 0.5, 0.5 }, 1., false }, { "PAR 2", { 1., 1. }, 2., false }, { "fielded", { 1., 1. }, 1., true },
-            { "render scale 0.25, PAR 0.9, fielded", { 0.25, 0.25 }, 0.9, true },
-        };
-        for (const auto& g : geometries) {
-            for (OFX::FilterEnum f : { OFX::eFilterImpulse, OFX::eFilterCubic }) {
-                // at 75 and 50 degrees the margin widens the source's x (in render pixels, at every render scale, PAR and
-                // field), at 30 degrees and with the CornerPin2D its y
-                for (const OFX::Matrix3x3& H : { rot, cp, rowsRotation(75., 0.8), rowsRotation(50., 0.8) }) {
-                    char id[128];
-                    std::snprintf(id, sizeof(id), "%s, filter %d, H(0,0) %.3f", g.id, (int)f, H(0,0));
-                    RowsCfg c;
-                    c.id = id;
-                    c.H = H;
-                    c.filter = f;
-                    c.rs = g.rs;
-                    c.par = g.par;
-                    c.fielded = g.fielded;
-                    const OfxRectI sp = rowsSrcPix(c);
-                    c.win = { sp.x1 - 8, sp.y1 - 8, sp.x2 + 9, sp.y2 + 9 };
-                    rowsRule<float>(c);
-                    const int w = sp.x2 - sp.x1, h = sp.y2 - sp.y1;
-                    rowsTile<float>(c, { sp.x1 + w * 86 / 100, sp.y1 + h / 2, sp.x2 + 6, sp.y1 + h * 70 / 100 });
-                    rowsTile<float>(c, { sp.x1, sp.y1 + h * 90 / 100, sp.x1 + w * 3 / 10, sp.y2 + 6 });
-                }
-            }
-        }
-    }
-    // at 45, -45 and 135 degrees (a tie, to the rounding of the transform), the margin widens y at every render scale,
-    // field and PAR, at 75 degrees x, and the RoI holds the spans' ends: the rule, tiles at the source's edges, and
-    // one-row tiles at the window's ends (at 75 degrees on a fielded render, some miss the source's x margin if the RoI
-    // widens only y; with PAR 2, if the RoI's x margin leaves out the PAR)
-    for (double degrees : { 45., -45., 135., 75. }) {
-        const struct
-        {
-            double rs;
-            bool fielded;
-            double par;
-        } geometries[] = { { 1., false, 1. }, { 1., true, 1. }, { 0.7, false, 1. }, { 0.3, true, 1. }, { 1., false, 2. } };
-        for (const auto& g : geometries) {
-            for (OFX::FilterEnum f : { OFX::eFilterCubic, OFX::eFilterLanczos6 }) {
-                char id[128];
-                std::snprintf(id, sizeof(id), "%g degrees, render scale %g%s, PAR %g, filter %d", degrees, g.rs, g.fielded ? ", fielded" : "",
-                              g.par, (int)f);
-                RowsCfg c;
-                c.id = id;
-                c.H = rowsRotation(degrees, 0.8);
-                c.filter = f;
-                c.rs = { g.rs, g.rs };
-                c.fielded = g.fielded;
-                c.par = g.par;
-                const OfxRectI sp = rowsSrcPix(c);
-                const int w = sp.x2 - sp.x1, h = sp.y2 - sp.y1;
-                const int pad = (int)std::ceil( 100. * (std::max)( c.rs.x, c.rs.y ) ) + 8;
-                c.win = { sp.x1 - pad, sp.y1 - pad, sp.x2 + pad, sp.y2 + pad };
-                rowsRule<float>(c);
-                rowsTile<float>(c, { sp.x1 + w * 86 / 100, sp.y1 + h / 2, sp.x2 + 6, sp.y1 + h * 70 / 100 });
-                rowsTile<float>(c, { sp.x1, sp.y1 + h * 90 / 100, sp.x1 + w * 3 / 10, sp.y2 + 6 });
-                for (int y = c.win.y1; y < c.win.y2; y += 2) {
-                    rowsTile<float>(c, { c.win.x1, y, c.win.x1 + 4, y + 1 });
-                    rowsTile<float>(c, { c.win.x2 - 4, y, c.win.x2, y + 1 });
-                }
-            }
-        }
-    }
-    // flips and quarter turns
-    for (const OFX::Matrix3x3& H : { OFX::Matrix3x3(-1, 0, 100, 0, 1, 0, 0, 0, 1), OFX::Matrix3x3(0, 1, 10, -1, 0, 100, 0, 0, 1),
-                                     OFX::Matrix3x3(-1, 0, 103.3, 0, 1, -5.7, 0, 0, 1), rowsRotation(180., 1.25) }) {
-        for (OFX::FilterEnum f : { OFX::eFilterImpulse, OFX::eFilterCubic }) {
-            RowsCfg c;
-            c.id = "flip or turn";
-            c.H = H;
-            c.filter = f;
-            rowsRule<float>(c);
-            rowsTile<float>(c, { 86, 50, 106, 70 });
-        }
-    }
-    // a 1-pixel source, at scale 0.8 and magnified 10 times
-    {
-        gSrcRoD = { 0., 0., 1., 1. };
-        for (OFX::FilterEnum f : { OFX::eFilterImpulse, OFX::eFilterCubic }) {
-            RowsCfg c;
-            c.id = "1-pixel source";
-            c.H = rowsRotation(30., 0.8, 0.5, 0.5);
-            c.filter = f;
-            c.win = { -6, -6, 7, 7 };
-            rowsRule<float>(c);
-            c.H = rowsRotation(30., 0.1, 0.5, 0.5);
-            c.win = { -12, -12, 13, 13 };
-            rowsRule<float>(c);
-        }
-        gSrcRoD = { 0., 0., 100., 100. };
-    }
-    // depths
-    for (OFX::FilterEnum f : { OFX::eFilterImpulse, OFX::eFilterCubic }) {
-        RowsCfg c;
-        c.id = "depths";
-        c.H = cp;
-        c.filter = f;
-        rowsRule<unsigned char>(c);
-        rowsRule<unsigned short>(c);
-        rowsTile<unsigned short>(c, { 80, 30, 90, 60 });
-    }
-    // masked, Mix 1 and 0.5
-    {
-        RowsCfg c;
-        c.id = "masked, Mix 1";
-        c.filter = OFX::eFilterCubic;
-        c.masked = true;
-        rowsRule<float>(c);
-        c.id = "masked, Mix 0.5";
-        c.mix = 0.5;
-        rowsRule<float>(c);
-        // beyond the spans: Mix times the extension (the render with Mix 1) plus (1 - Mix) times the source where they are
-        RowsCfg u = c;
-        u.mix = 1.;
-        const std::vector<float> one = rowsRender<float>(u, c.win), half = rowsRender<float>(c, c.win);
-        const OfxRectI sp = rowsSrcPix(c);
-        double worst = 0.;
-        for (int y = c.win.y1; y < c.win.y2; ++y) {
-            for (int x = c.win.x1; x < c.win.x2; ++x) {
-                for (int ch = 0; ch < 4; ++ch) {
-                    const bool inSource = (sp.x1 <= x) && (x < sp.x2) && (sp.y1 <= y) && (y < sp.y2);
-                    const double expected = 0.5 * rowsAt(one, c.win, x, y, ch) + 0.5 * (inSource ? rowsRamp(x, y, ch) : 0.);
-                    worst = (std::max)( worst, std::abs( expected - rowsAt(half, c.win, x, y, ch) ) );
-                }
-            }
-        }
-        ++gChecks;
-        if (worst > 1e-5) {
-            ++gFailures;
-            std::printf("FAIL extend edges rows, Mix 0.5: %g from Mix times the extension plus the rest of the source\n", worst);
-        }
-    }
-    // one-row tiles, at the window's ends, over every row of the window: the RoI holds the source of the spans' ends where a
-    // row's square only touches the source or its margin (rows near the image's vertices)
-    for (const OFX::Matrix3x3& H : { rot, cp, rowsRotation(20., 0.3), rowsRotation(30., 0.1) }) {
-        for (OFX::FilterEnum f : { OFX::eFilterImpulse, OFX::eFilterCubic }) {
-            RowsCfg c;
-            c.id = "one-row tiles";
-            c.H = H;
-            c.filter = f;
-            for (int y = c.win.y1; y < c.win.y2; ++y) {
-                rowsTile<float>(c, { c.win.x1, y, c.win.x1 + 6, y + 1 });
-                rowsTile<float>(c, { c.win.x2 - 6, y, c.win.x2, y + 1 });
-            }
-        }
-    }
-    // a static transform with motion blur on: the render has one transform, so the rows extend, and the RoI has them
-    for (OFX::FilterEnum f : { OFX::eFilterImpulse, OFX::eFilterCubic }) {
-        RowsCfg c;
-        c.id = "motion blur on, static";
-        c.filter = f;
-        c.motionBlur = true;
-        ++gChecks;
-        if (rowsRule<float>(c) < 1000) {
-            ++gFailures;
-            std::printf("FAIL extend edges rows, motion blur on, static: the rows don't extend\n");
-        }
-        for (const OfxRectI& t : tiles) {
-            rowsTile<float>(c, t);
-        }
-    }
-    // perspectives: the rows cross the horizon (left of x = -50 is behind the camera), the vanishing point is on the
-    // source's edge, and the CornerPin2D whose output crosses the horizon
-    {
-        RowsCfg c;
-        c.id = "behind the camera";
-        c.H = OFX::Matrix3x3(1, 0, 0, 0, 1, 0, 0.02, 0, 1);
-        c.win = { -120, 0, 60, 40 };
-        rowsRule<float>(c);
-        rowsTile<float>(c, { -120, 0, -60, 20 });
-        // without Extend Edges, the RoI of a tile that is all behind the camera is empty (it asserted in debug builds)
-        c.extend = 0;
-        const OfxRectD behind = rowsRoI(c, OfxRectD{ -120., 0., -60., 20. });
-        ++gChecks;
-        if ( !(behind.x1 <= behind.x2) || !(behind.y1 <= behind.y2) ) {
-            ++gFailures;
-            std::printf("FAIL extend edges rows, behind the camera without Extend Edges: the source RoI (%g %g %g %g)\n", behind.x1, behind.y1,
-                        behind.x2, behind.y2);
-        }
-        c.extend = 1;
-        c.id = "a vanishing point on the edge";
-        c.H = OFX::Matrix3x3(0, 1, 0, 1, 0, 0, -0.02, 0, 1);
-        c.win = { -20, 0, 120, 30 };
-        rowsRule<float>(c);
-        // a source whose part beyond its w = 0 line maps behind the camera: on row -60 the span is unbounded on the left,
-        // and its right end is that of the source's front part
-        OFX::Matrix3x3 F(0.46067, -1.4372, 0.51783, 1.56513, -0.49661, -0.27326, -0.01642, -0.01251, 1.);
-        c.id = "a source partly behind the camera";
-        if ( F.inverse(&c.H) ) {
-            c.win = { -320, -62, 0, -57 };
-            ++gChecks;
-            if (rowsRule<float>(c) == 0) {
-                ++gFailures;
-                std::printf("FAIL extend edges rows, a source partly behind the camera: no pixel beyond the spans\n");
-            }
-        }
-        c.id = "the horizon's CornerPin2D";
-        c.H = horizon;
-        c.win = { 0, 0, 110, 110 };
-        rowsRule<float>(c);
-        rowsTile<float>(c, { 70, 40, 90, 60 });
-        // a CornerPin2D whose source's centre is behind the camera (the margin's fallback: s = 1, across the top and
-        // bottom edges), and whose rows near the horizon are unbounded on one side
-        const double farTo[4][2] = { { 0., 0. }, { 100., 40. }, { 70., 100. }, { 40., 45. } };
-        c.id = "a CornerPin2D whose source's centre is behind the camera";
-        c.H = rowsCornerPin(farTo);
-        c.win = { -10, -10, 115, 115 };
-        for (OFX::FilterEnum f : { OFX::eFilterImpulse, OFX::eFilterCubic }) {
-            c.filter = f;
-            rowsRule<float>(c);
-            for (int y = c.win.y1; y < c.win.y2; y += 2) {
-                rowsTile<float>(c, { c.win.x1, y, c.win.x1 + 4, y + 1 });
-                rowsTile<float>(c, { c.win.x2 - 4, y, c.win.x2, y + 1 });
-            }
-        }
-    }
-    // transforms without an inverse: a null one, and three aligned pins; nothing changes, and the render ends
-    for (const OFX::Matrix3x3& H : { OFX::Matrix3x3(0, 0, 0, 0, 0, 0, 0, 0, 0), OFX::Matrix3x3(1, 2, 0, 2, 4, 0, 0, 0, 1) }) {
-        RowsCfg c;
-        c.id = "no inverse";
-        c.H = H;
-        c.win = { 0, 0, 64, 4 };
-        rowsRule<float>(c);
-    }
-    // tiled renders
-    {
-        RowsCfg c;
-        c.id = "rotation, Cubic";
-        c.filter = OFX::eFilterCubic;
-        rowsTiled<float>(c);
-        c.id = "rotation, Cubic, Exact";
-        c.down = OFX::eFilterDownscaleExact;
-        rowsTiled<float>(c);
-        c.id = "rotation, Cubic, Rows";
-        c.down = OFX::eFilterDownscaleRows;
-        rowsTiled<float>(c);
-        c.id = "rotation by 20 degrees scaled down by 3.3, Impulse, Rows";
-        c.H = rowsRotation(20., 0.3);
-        c.filter = OFX::eFilterImpulse;
-        rowsTiled<float>(c);
-        c.H = rot;
-        c.id = "cornerpin, Impulse";
-        c.H = cp;
-        c.filter = OFX::eFilterImpulse;
-        c.down = OFX::eFilterDownscaleOff;
-        rowsTiled<float>(c);
-        c.id = "cornerpin, render scale 0.5, fielded, PAR 2, Cubic";
-        c.rs = { 0.5, 0.5 };
-        c.fielded = true;
-        c.par = 2.;
-        c.filter = OFX::eFilterCubic;
-        c.win = { -8, -8, 34, 34 };
-        rowsTiled<float>(c);
-    }
-    // a transform attached to the source image by the host: the source is translated by (20, 0) upstream
-    {
-        RowsCfg c;
-        c.id = "the host's concatenation";
-        c.H = rowsRotation(30., 0.8, 70., 50.);
-        c.filter = OFX::eFilterCubic;
-        c.win = { -8, -8, 140, 109 };
-        const auto shifted = [](int x, int y, int ch) { return rowsRamp(x - 20, y, ch); };
-        for (int e = 0; e < 2; ++e) {
-            c.extend = e;
-            c.hasSrcMatrix = false;
-            gSrcRoD = { 20., 0., 120., 100. };
-            const std::vector<float> plain = rowsRender<float>(c, c.win, shifted, OfxRectI{20, 0, 120, 100});
-            c.hasSrcMatrix = true;
-            c.srcMatrix[2] = 20.;
-            const std::vector<float> chained = rowsRender<float>(c, c.win, rowsRamp, OfxRectI{0, 0, 100, 100});
-            int diff = 0;
-            for (size_t i = 0; i < plain.size(); ++i) {
-                diff += (std::abs(plain[i] - chained[i]) > 1e-5f) ? 1 : 0;
-            }
-            ++gChecks;
-            if (diff) {
-                ++gFailures;
-                std::printf("FAIL extend edges rows, the host's concatenation, Extend Edges %d: %d values differ from the chain\n", e, diff);
-            }
-        }
-        gSrcRoD = { 0., 0., 100., 100. };
-    }
-    // the band scene
-    for (int depth = 0; depth < 2; ++depth) {
-        const bool isFloat = (depth == 0);
-        const double low = isFloat ? 0.1 : 26., high = isFloat ? 0.9 : 230., unit = isFloat ? 1. : 255.;
-        const auto band = [=](int, int y, int ch) { return (ch == 3) ? unit : (y >= 85) ? high : low; };
-        int bad = 0, dark = 0;
-        for (int e = 0; e < 2; ++e) {
-            RowsCfg c;
-            c.id = "band";
-            c.filter = OFX::eFilterCubic;
-            c.extend = e;
-            const OfxRectI win = { 72, 94, 99, 99 };
-            const std::vector<double> out = isFloat ?
-                [&]() { const std::vector<float> v = rowsRender<float>(c, win, band, OfxRectI{0, 0, 100, 100}); return std::vector<double>(v.begin(), v.end()); }() :
-                [&]() { const std::vector<unsigned char> v = rowsRender<unsigned char>(c, win, band, OfxRectI{0, 0, 100, 100}); return std::vector<double>(v.begin(), v.end()); }();
-            for (size_t i = 0; i < out.size(); i += 4) {
-                bad += (e && std::abs(out[i] - high) > 0.05 * unit) ? 1 : 0;
-                dark += (!e && std::abs(out[i] - low) <= 0.05 * unit) ? 1 : 0;
-            }
-        }
-        ++gChecks;
-        if ( (bad != 0) || (dark == 0) ) {
-            ++gFailures;
-            std::printf("FAIL extend edges rows, band %s: %d wedge pixels not 0.9 with Extend Edges, %d at 0.1 without\n", isFloat ? "float" : "byte",
-                        bad, dark);
-        }
-    }
-    // motion blur over a moving transform: no change
-    {
-        RowsCfg c;
-        c.id = "motion blur";
-        c.motionBlur = true;
-        c.velocity = 4.;
-        c.win = { 60, 40, 109, 109 };
-        c.extend = 0;
-        const std::vector<float> off = rowsRender<float>(c, c.win);
-        c.extend = 1;
-        const std::vector<float> on = rowsRender<float>(c, c.win);
-        ++gChecks;
-        if ( std::memcmp( off.data(), on.data(), off.size() * sizeof(float) ) != 0 ) {
-            ++gFailures;
-            std::printf("FAIL extend edges rows, motion blur: Extend Edges changes the render\n");
-        }
-    }
-    gSrcRoD = savedSrcRoD;
-    OFX::Private::gEffectSuite = savedEffectSuite;
-}
-
-#ifdef OFXS_SUPPORT_HAS_TRANSFORM_EDGES
-// the RoD action's RoD of the instance of a rows render (render scale 1, PAR 1), enclosed in pixels
+// the RoD action's RoD of the instance of a render of RowsCfg (render scale 1, PAR 1), enclosed in pixels
 OfxRectI
 rowsRoD(const RowsCfg& c)
 {
@@ -2329,6 +1238,477 @@ rowsRoD(const RowsCfg& c)
     return { (int)std::floor(r.x1), (int)std::floor(r.y1), (int)std::ceil(r.x2), (int)std::ceil(r.y2) };
 }
 
+// the inverse transform of c in render pixels
+OFX::Matrix3x3
+rowsPixelH(const RowsCfg& c)
+{
+    return OFX::ofxsMatCanonicalToPixel(c.par, c.rs.x, c.rs.y, c.fielded) * c.H *
+           OFX::ofxsMatPixelToCanonical(c.par, c.rs.x, c.rs.y, c.fielded);
+}
+
+// The RoD action's RoD of c in render pixels (rounded out), clipped to margin render pixels beyond the source (for an
+// infinite RoD)
+OfxRectI
+extendWindow(const RowsCfg& c,
+             int margin = 12)
+{
+    Instance in(c.masked, c.motionBlur, 0, c.extend);
+    for (const char* clip : { kOfxImageEffectOutputClipName, kOfxImageEffectSimpleSourceClipName }) {
+        in.mock.clips[clip]->d[kOfxImagePropPixelAspectRatio] = { c.par };
+    }
+    in.setBool(kParamFilterBlackOutside, c.blackOutside);
+    in.mock.params.params[kParamFilterType]->value[0] = (double)c.filter;
+    in.setDownscale(c.down);
+    in.plugin->inverse = c.H;
+    in.plugin->velocity = c.velocity;
+    const OfxRectD r = rodOf(in);
+    const OfxRectI sp = rowsSrcPix(c);
+    const double fx = c.rs.x / c.par, fy = c.rs.y * rowsFs(c);
+    const auto lo = [](double v, int l) { return (int)(std::max)( (double)l, std::floor(v) ); };
+    const auto hi = [](double v, int h) { return (int)(std::min)( (double)h, std::ceil(v) ); };
+
+    return { lo(r.x1 * fx, sp.x1 - margin), lo(r.y1 * fy, sp.y1 - margin), hi(r.x2 * fx, sp.x2 + margin), hi(r.y2 * fy, sp.y2 + margin) };
+}
+
+// The render of Extend Edges (openfx-misc#534), with Black Outside off, over its whole RoD (extendWindow), on the 8 x 6
+// ramp (rowsRamp). Outside the transformed image, the filters clamp their taps to the source's edge, as everywhere with
+// Black Outside off:
+// - along the axes, with Downscale Filtering Off, Exact and Rows, where the output pixels' centres map to source pixels'
+//   centres (an integer translation, at every filter that copies pixels; a scale down by 3, with Impulse), or with
+//   Impulse a magnification by 2: every pixel is the source pixel under its centre's source point, clamped to the
+//   source, bit for bit; outside the source, the edge pixels;
+// - rotated by 30 degrees, with Impulse and Bilinear (Off and Exact, which nothing scales down): every pixel is the
+//   filter at its source point clamped to the source's pixel centres, computed here (Impulse bit for bit, Bilinear
+//   within 1e-6);
+// - rotated, with Bilinear, Cubic, Keys with Clamp, Lanczos4 and Lanczos6, with Off, Exact, Feline and Rows (Rows' own
+//   filter), at render scale 1 and 0.5, in float and in bytes, and with motion blur over a moving transform (each
+//   sample clamps): every pixel is bit for bit the render of the source padded by edge replication (8 pixels on each
+//   side, beyond every filter's reach), which reads the same values without clamping. Box's area overlap at the edge
+//   differs from it by less than 0.005. Where the transform scales down, a pixel outside the source drops the downscale
+//   widening across the edge, so the padded source differs there: not checked;
+// - tiles rendered from the source image of the RoI action's source RoI equal those rendered from the whole source, and
+//   tiles rendered separately equal the whole render.
+// Each case has pixels outside the source (the checks bite). Returns their number.
+template <class PIX>
+int
+extendRender(const RowsCfg& c,
+             double tol = 0.)
+{
+    const OfxRectI srcB = rowsSrcPix(c);
+    const OfxRectI win = extendWindow(c);
+    const OFX::Matrix3x3 H = rowsPixelH(c);
+    const double k = rowsMax<PIX>();
+    const auto ramp = [k](int x, int y, int ch) { return rowsRamp(x, y, ch) * k; };
+    const std::vector<PIX> out = rowsRender<PIX>(c, win, ramp, srcB);
+    // the padded source: the ramp clamped to the source
+    const auto padded = [&](int x, int y, int ch) {
+        return ramp( (std::max)( srcB.x1, (std::min)(x, srcB.x2 - 1) ), (std::max)( srcB.y1, (std::min)(y, srcB.y2 - 1) ), ch );
+    };
+    const OfxRectI padB = { srcB.x1 - 8, srcB.y1 - 8, srcB.x2 + 8, srcB.y2 + 8 };
+    const std::vector<PIX> reference = rowsRender<PIX>(c, win, padded, padB);
+    int wrong = 0, outside = 0;
+    for (int y = win.y1; y < win.y2; ++y) {
+        for (int x = win.x1; x < win.x2; ++x) {
+            const OFX::Point3D p = H * OFX::Point3D(x + 0.5, y + 0.5, 1.);
+            const double sx = p.x / p.z, sy = p.y / p.z;
+            outside += (sx < srcB.x1 || sx >= srcB.x2 || sy < srcB.y1 || sy >= srcB.y2) ? 1 : 0;
+            for (int ch = 0; ch < 4; ++ch) {
+                const PIX got = rowsAt(out, win, x, y, ch);
+                const PIX expected = rowsAt(reference, win, x, y, ch);
+                const bool ok = (tol == 0.) ? (std::memcmp( &got, &expected, sizeof(PIX) ) == 0) :
+                                (std::abs( (double)got - (double)expected ) <= tol * k);
+                if ( !ok && (++wrong <= 3) ) {
+                    std::printf("FAIL extend edges, %s %s: (%d, %d) channel %d is %.9g, not the padded source's %.9g\n", c.id,
+                                rowsDepth<PIX>(), x, y, ch, (double)got, (double)expected);
+                }
+            }
+        }
+    }
+    ++gChecks;
+    if ( wrong || (outside == 0) ) {
+        ++gFailures;
+        std::printf("FAIL extend edges, %s %s: %d values differ from the padded source's, %d pixels outside the source\n", c.id,
+                    rowsDepth<PIX>(), wrong, outside);
+    }
+
+    return outside;
+}
+
+// the value of the filter at the source point (sx, sy) of the ramp clamped to the source's pixel centres: Impulse, the
+// nearest pixel; Bilinear, the bilinear interpolation of the four nearest
+double
+extendClampedFilter(OFX::FilterEnum filter,
+                    const OfxRectI& b,
+                    double sx,
+                    double sy,
+                    int ch)
+{
+    const double cx = (std::max)( b.x1 + 0.5, (std::min)(sx, b.x2 - 0.5) ), cy = (std::max)( b.y1 + 0.5, (std::min)(sy, b.y2 - 0.5) );
+    if (filter == OFX::eFilterImpulse) {
+        return rowsRamp( (int)std::floor(cx), (int)std::floor(cy), ch );
+    }
+    const int x0 = (int)std::floor(cx - 0.5), y0 = (int)std::floor(cy - 0.5);
+    const double fx = cx - 0.5 - x0, fy = cy - 0.5 - y0;
+    const int x1 = (std::min)(x0 + 1, b.x2 - 1), y1 = (std::min)(y0 + 1, b.y2 - 1);
+
+    return (1. - fy) * ( (1. - fx) * rowsRamp(x0, y0, ch) + fx * rowsRamp(x1, y0, ch) ) +
+           fy * ( (1. - fx) * rowsRamp(x0, y1, ch) + fx * rowsRamp(x1, y1, ch) );
+}
+
+// The rendered pixels of c (float) against the filter at the clamped source points (extendClampedFilter, of filter),
+// within tol (0: bit for bit, as float); returns the number of pixels outside the source
+int
+extendClamped(const RowsCfg& c,
+              OFX::FilterEnum filter,
+              double tol)
+{
+    const OfxRectI srcB = rowsSrcPix(c);
+    const OfxRectI win = extendWindow(c);
+    const OFX::Matrix3x3 H = rowsPixelH(c);
+    const std::vector<float> out = rowsRender<float>(c, win);
+    int wrong = 0, outside = 0;
+    for (int y = win.y1; y < win.y2; ++y) {
+        for (int x = win.x1; x < win.x2; ++x) {
+            const OFX::Point3D p = H * OFX::Point3D(x + 0.5, y + 0.5, 1.);
+            const double sx = p.x / p.z, sy = p.y / p.z;
+            outside += (sx < srcB.x1 || sx >= srcB.x2 || sy < srcB.y1 || sy >= srcB.y2) ? 1 : 0;
+            for (int ch = 0; ch < 4; ++ch) {
+                const double expected = extendClampedFilter(filter, srcB, sx, sy, ch);
+                const float got = rowsAt(out, win, x, y, ch);
+                const bool ok = (tol == 0.) ? (got == (float)expected) : (std::abs(got - expected) <= tol);
+                if ( !ok && (++wrong <= 3) ) {
+                    std::printf("FAIL extend edges, %s: (%d, %d) channel %d is %.9g, not the filter at the clamped point %.9g\n", c.id, x,
+                                y, ch, (double)got, expected);
+                }
+            }
+        }
+    }
+    ++gChecks;
+    if ( wrong || (outside == 0) ) {
+        ++gFailures;
+        std::printf("FAIL extend edges, %s: %d values differ from the filter at the clamped point, %d pixels outside the source\n",
+                    c.id, wrong, outside);
+    }
+
+    return outside;
+}
+
+// The RoI of every tile of tw x th render pixels over win is valid (not inverted, finite), and the tile rendered from
+// the source image of that RoI equals the tile rendered from the whole source (rowsTile), or the tile is transparent
+// where the RoI misses the source; counts the tiles rendered from their RoI in *tiles. With hostClamp, the RoI is first
+// clamped as a host with the flag does (hostClampRoI).
+void
+extendTiles(const RowsCfg& c,
+            const OfxRectI& win,
+            int tw,
+            int th,
+            int* tiles,
+            bool hostClamp = false)
+{
+    const double fx = c.par / c.rs.x, fy = 1. / (c.rs.y * rowsFs(c) );
+    int bad = 0;
+    for (int y = win.y1; y < win.y2; y += th) {
+        for (int x = win.x1; x < win.x2; x += tw) {
+            const OfxRectI t = { x, y, (std::min)(x + tw, win.x2), (std::min)(y + th, win.y2) };
+            OfxRectD r = rowsRoI(c, OfxRectD{ t.x1 * fx, t.y1 * fy, t.x2 * fx, t.y2 * fy });
+            if (hostClamp) {
+                hostClampRoI(gSrcRoD, 2. * c.par / c.rs.x, 2. / c.rs.y, &r);
+            }
+            ++gChecks;
+            if ( !(r.x1 <= r.x2) || !(r.y1 <= r.y2) || OFX::Coords::rectIsInfinite(r) ) {
+                ++gFailures;
+                if (++bad <= 3) {
+                    std::printf("FAIL extend edges, %s: tile (%d %d %d %d), the source RoI (%g %g %g %g) is not valid\n", c.id, t.x1, t.y1,
+                                t.x2, t.y2, r.x1, r.y1, r.x2, r.y2);
+                }
+                continue;
+            }
+            // a RoI that misses the source is right for a tile that reads nothing (all behind the camera)
+            const OfxRectI sp = rowsSrcPix(c);
+            if ( (r.x2 / fx <= sp.x1) || (r.x1 / fx >= sp.x2) || (r.y2 / fy <= sp.y1) || (r.y1 / fy >= sp.y2) ) {
+                const std::vector<float> d = rowsRender<float>(c, t);
+                ++gChecks;
+                if ( std::any_of(d.begin(), d.end(), [](float v) { return v != 0.f; }) ) {
+                    ++gFailures;
+                    std::printf("FAIL extend edges, %s: tile (%d %d %d %d) is not transparent, its source RoI (%g %g %g %g) "
+                                "misses the source\n", c.id, t.x1, t.y1, t.x2, t.y2, r.x1, r.y1, r.x2, r.y2);
+                }
+                continue;
+            }
+            rowsTile<float>(c, t, hostClamp);
+            ++*tiles;
+        }
+    }
+}
+
+// Extend Edges on, Black Outside off, on a 100 x 100 source (rowsRamp), Cubic unless said: the RoI of every tile is
+// valid and the tiles from it equal the whole render (extendTiles), for
+// - perspectives: the rows across the horizon (left of x = -50 is behind the camera; a tile all behind the camera, also
+//   without Extend Edges, has a valid RoI), a vanishing point on the source's edge, a CornerPin whose output crosses the
+//   horizon, and a CornerPin whose source's centre is behind the camera;
+// - a source RoD (13, -7, 93, 77) that the 100 x 100 project doesn't contain, under a CornerPin, at render scale 0.5,
+//   with PAR 2 or fields: tiles whose source region crosses the horizon get an infinite RoI, which falls back to the
+//   project only after the edge clamp; also on a host with the flag that can transform, unmasked and masked, which
+//   clamps the RoI itself (hostClampRoI): the fallback keeps the source when nothing of it is left, also where the RoI
+//   only touches it;
+// - a rotation at render scale 0.5, PAR 2, fields, and render scale 0.25 with PAR 0.9 and fields, and masked with
+//   Mix 0.5 (also tiles rendered separately against the whole render);
+// - transforms without an inverse (a null one, three aligned pins): the RoD, the RoI and the render end.
+void
+testExtendEdgesTiles()
+{
+    const OfxRectD savedSrcRoD = gSrcRoD;
+    gSrcRoD = { 0., 0., 100., 100. };
+    const double kHorizon[4][2] = { { 23., 98. }, { 65., 57. }, { 88., 23. }, { 33., 25. } };
+    const double kFar[4][2] = { { 0., 0. }, { 100., 40. }, { 70., 100. }, { 40., 45. } };
+    int tiles = 0;
+    // the RoI of a tile all behind the camera, with and without Extend Edges
+    for (int e = 0; e < 2; ++e) {
+        RowsCfg c;
+        c.H = OFX::Matrix3x3(1, 0, 0, 0, 1, 0, 0.02, 0, 1);
+        c.filter = OFX::eFilterCubic;
+        c.extend = e;
+        const OfxRectD r = rowsRoI(c, OfxRectD{ -120., 0., -60., 20. });
+        ++gChecks;
+        if ( !(r.x1 <= r.x2) || !(r.y1 <= r.y2) ) {
+            ++gFailures;
+            std::printf("FAIL extend edges, behind the camera, Extend Edges %d: the source RoI (%g %g %g %g)\n", e, r.x1, r.y1, r.x2, r.y2);
+        }
+    }
+    const struct
+    {
+        const char* id;
+        OFX::Matrix3x3 H;
+        OfxRectI win;
+    } perspectives[] = {
+        { "behind the camera", OFX::Matrix3x3(1, 0, 0, 0, 1, 0, 0.02, 0, 1), { -120, 0, 60, 40 } },
+        { "a vanishing point on the edge", OFX::Matrix3x3(0, 1, 0, 1, 0, 0, -0.02, 0, 1), { -20, 0, 120, 30 } },
+        { "the horizon's CornerPin", rowsCornerPin(kHorizon), { 0, 0, 110, 110 } },
+        { "a CornerPin whose source's centre is behind the camera", rowsCornerPin(kFar), { -10, -10, 115, 115 } },
+    };
+    for (const auto& p : perspectives) {
+        RowsCfg c;
+        c.id = p.id;
+        c.H = p.H;
+        c.filter = OFX::eFilterCubic;
+        extendTiles(c, p.win, 13, 11, &tiles);
+    }
+    // the source RoD beyond the project, a CornerPin across the horizon
+    {
+        gSrcRoD = { 13., -7., 93., 77. };
+        const struct
+        {
+            const char* id;
+            double par;
+            bool fielded;
+        } geometries[] = { { "source beyond the project, render scale 0.5", 1., false },
+                           { "source beyond the project, render scale 0.5, PAR 2", 2., false },
+                           { "source beyond the project, render scale 0.5, fielded", 1., true } };
+        for (const auto& g : geometries) {
+            RowsCfg c;
+            c.id = g.id;
+            c.H = rowsCornerPin(kCornerPinTo);
+            c.filter = OFX::eFilterCubic;
+            c.rs = { 0.5, 0.5 };
+            c.par = g.par;
+            c.fielded = g.fielded;
+            extendTiles(c, OfxRectI{ 0, -10, 101, 101 }, 7, 37, &tiles);
+            rowsTile<float>(c, { 99, 0, 100, 100 });
+            // the plug-in's own clamp comes before the fallback: the RoI of that tile, whose source region crosses the
+            // horizon (at render scale 0.5, also fielded; at PAR 2 it doesn't), is an edge strip, not the whole source
+            {
+                const double fx = c.par / c.rs.x, fy = 1. / (c.rs.y * rowsFs(c) );
+                const OfxRectD r = rowsRoI(c, OfxRectD{ 99. * fx, 0., 100. * fx, 100. * fy });
+                ++gChecks;
+                if ( (r.x2 - r.x1) * 2. > (gSrcRoD.x2 - gSrcRoD.x1) ) {
+                    ++gFailures;
+                    std::printf("FAIL extend edges, %s: the source RoI (%g %g %g %g) of the tile across the horizon is not an edge "
+                                "strip\n", c.id, r.x1, r.y1, r.x2, r.y2);
+                }
+            }
+            // on a host with the flag that can transform, unmasked (it applies the transform) and masked: the host owns
+            // the edge clamp, which it applies to the action's RoI (hostClampRoI), so the action must not lose the edge
+            // before
+            const bool savedCanTransform = OFX::getImageEffectHostDescription()->canTransform;
+            OFX::getImageEffectHostDescription()->canTransform = true;
+            SxMock::setSupportsTransformEdges(true);
+            for (bool masked : { false, true }) {
+                const std::string id = std::string(g.id) + (masked ? ", masked" : "") + ", the host clamps";
+                c.id = id.c_str();
+                c.masked = masked;
+                extendTiles(c, OfxRectI{ 0, -10, 101, 101 }, 7, 37, &tiles, true);
+                rowsTile<float>(c, { 99, 0, 100, 100 }, true);
+            }
+            SxMock::setSupportsTransformEdges(false);
+            OFX::getImageEffectHostDescription()->canTransform = savedCanTransform;
+        }
+        // the same host, an infinite RoI that only touches the source, beyond the project: w = x / 64 + 1, and the
+        // output row y = -20 is the source row -8, the source's bottom edge, for every x in front of the camera
+        {
+            gSrcRoD = { -50., -8., 100., 100. };
+            const bool savedCanTransform = OFX::getImageEffectHostDescription()->canTransform;
+            OFX::getImageEffectHostDescription()->canTransform = true;
+            SxMock::setSupportsTransformEdges(true);
+            for (bool masked : { false, true }) {
+                RowsCfg c;
+                c.id = masked ? "a RoI that touches the source, masked, the host clamps" : "a RoI that touches the source, the host clamps";
+                c.H = OFX::Matrix3x3(1, 0, 0, -0.125, 1, 12, 1. / 64., 0, 1);
+                c.masked = masked;
+                rowsTile<float>(c, { -128, -30, 0, -20 }, true);
+            }
+            SxMock::setSupportsTransformEdges(false);
+            OFX::getImageEffectHostDescription()->canTransform = savedCanTransform;
+        }
+        gSrcRoD = { 0., 0., 100., 100. };
+    }
+    // render scale, PAR, fields, and masked with Mix 0.5
+    {
+        const struct
+        {
+            const char* id;
+            OfxPointD rs;
+            double par;
+            bool fielded;
+            bool masked;
+        } geometries[] = {
+            { "rotated, render scale 0.5", { 0.5, 0.5 }, 1., false, false }, { "rotated, PAR 2", { 1., 1. }, 2., false, false },
+            { "rotated, fielded", { 1., 1. }, 1., true, false },
+            { "rotated, render scale 0.25, PAR 0.9, fielded", { 0.25, 0.25 }, 0.9, true, false },
+            { "rotated, masked, Mix 0.5", { 1., 1. }, 1., false, true },
+        };
+        for (const auto& g : geometries) {
+            RowsCfg c;
+            c.id = g.id;
+            c.H = rowsRotation(30., 0.8);
+            c.filter = OFX::eFilterCubic;
+            c.rs = g.rs;
+            c.par = g.par;
+            c.fielded = g.fielded;
+            c.masked = g.masked;
+            c.mix = g.masked ? 0.5 : 1.;
+            c.win = extendWindow(c, 8);
+            extendTiles(c, c.win, 13, 11, &tiles);
+            rowsTiled<float>(c);
+        }
+    }
+    // transforms without an inverse
+    for (const OFX::Matrix3x3& H : { OFX::Matrix3x3(0, 0, 0, 0, 0, 0, 0, 0, 0), OFX::Matrix3x3(1, 2, 0, 2, 4, 0, 0, 0, 1) }) {
+        RowsCfg c;
+        c.id = "no inverse";
+        c.H = H;
+        c.filter = OFX::eFilterCubic;
+        const OfxRectI win = extendWindow(c);
+        (void)rowsRender<float>(c, OfxRectI{ 0, 0, 64, 4 });
+        const OfxRectD r = rowsRoI(c, OfxRectD{ 0., 0., 64., 4. });
+        ++gChecks;
+        if ( !(win.x1 <= win.x2) || !(win.y1 <= win.y2) || !(r.x1 <= r.x2) || !(r.y1 <= r.y2) ) {
+            ++gFailures;
+            std::printf("FAIL extend edges, no inverse: the RoD (%d %d %d %d), the source RoI (%g %g %g %g)\n", win.x1, win.y1,
+                        win.x2, win.y2, r.x1, r.y1, r.x2, r.y2);
+        }
+    }
+    std::printf("extend edges, tiles: %d tiles from their RoI\n", tiles);
+    gSrcRoD = savedSrcRoD;
+}
+
+void
+testExtendEdgesRender()
+{
+    static OfxImageEffectSuiteV1 es = *OFX::Private::gEffectSuite;
+    es.clipGetRegionOfDefinition = clipGetRegionOfDefinition;
+    es.clipGetImage = clipGetImage;
+    es.abort = neverAbort;
+    OfxImageEffectSuiteV1* const savedEffectSuite = OFX::Private::gEffectSuite;
+    OFX::Private::gEffectSuite = &es;
+    const OfxRectD savedSrcRoD = gSrcRoD;
+    gSrcRoD = { 0., 0., 8., 6. };
+    const OFX::FilterDownscaleEnum downs[] = { OFX::eFilterDownscaleOff, OFX::eFilterDownscaleExact, OFX::eFilterDownscaleRows };
+    const OFX::Matrix3x3 rot = rowsRotation(30., 1., 3.3, 2.6);
+    int cases = 0, outside = 0;
+    char id[128];
+    // along the axes (output to source): translated by (-3, 2), scaled down by 3 (centre to centre), magnified by 2
+    const struct
+    {
+        const char* id;
+        OFX::Matrix3x3 H;
+        bool impulseOnly;
+    } axes[] = {
+        { "translated", OFX::Matrix3x3(1., 0., -3., 0., 1., 2., 0., 0., 1.), false },
+        { "scaled down by 3", OFX::Matrix3x3(3., 0., -8., 0., 3., -6., 0., 0., 1.), true },
+        { "magnified by 2", OFX::Matrix3x3(0.5, 0., 1.3, 0., 0.5, 0.9, 0., 0., 1.), true },
+    };
+    for (const auto& a : axes) {
+        for (OFX::FilterDownscaleEnum d : downs) {
+            for (OFX::FilterEnum f :
+                 { OFX::eFilterImpulse, OFX::eFilterBilinear, OFX::eFilterCubic, OFX::eFilterKeys, OFX::eFilterLanczos4 }) {
+                if ( a.impulseOnly && (f != OFX::eFilterImpulse) ) {
+                    continue;
+                }
+                std::snprintf(id, sizeof(id), "%s, downscale %d, filter %d", a.id, (int)d, (int)f);
+                RowsCfg c;
+                c.id = id;
+                c.H = a.H;
+                c.filter = f;
+                c.down = d;
+                // the source pixel under the clamped point (where the filter is at a pixel's centre)
+                outside += extendClamped(c, OFX::eFilterImpulse, 0.);
+                ++cases;
+            }
+        }
+    }
+    // rotated: the filter at the clamped point
+    for (OFX::FilterDownscaleEnum d : { OFX::eFilterDownscaleOff, OFX::eFilterDownscaleExact }) {
+        for (OFX::FilterEnum f : { OFX::eFilterImpulse, OFX::eFilterBilinear }) {
+            std::snprintf(id, sizeof(id), "rotated, clamped point, downscale %d, filter %d", (int)d, (int)f);
+            RowsCfg c;
+            c.id = id;
+            c.H = rot;
+            c.filter = f;
+            c.down = d;
+            outside += extendClamped(c, f, (f == OFX::eFilterImpulse) ? 0. : 1e-6);
+            ++cases;
+        }
+    }
+    // rotated: the padded source, at render scale 1 and 0.5, also in bytes and with motion blur over a moving transform
+    for (OFX::FilterDownscaleEnum d : { OFX::eFilterDownscaleOff, OFX::eFilterDownscaleExact, OFX::eFilterDownscaleFeline,
+                                        OFX::eFilterDownscaleRows }) {
+        for (const auto& f : { std::make_pair(OFX::eFilterBilinear, false), std::make_pair(OFX::eFilterCubic, false),
+                               std::make_pair(OFX::eFilterKeys, true), std::make_pair(OFX::eFilterLanczos4, false),
+                               std::make_pair(OFX::eFilterLanczos6, false), std::make_pair(OFX::eFilterBox, false) }) {
+            for (int v = 0; v < 3; ++v) { // 0: render scale 1; 1: with motion blur; 2: render scale 0.5
+                std::snprintf(id, sizeof(id), "rotated, padded source, downscale %d, filter %d, clamp %d%s", (int)d, (int)f.first,
+                              (int)f.second, (v == 1) ? ", motion blur" : (v == 2) ? ", render scale 0.5" : "");
+                RowsCfg c;
+                c.id = id;
+                c.H = rot;
+                c.filter = f.first;
+                c.clamp = f.second;
+                c.down = d;
+                c.motionBlur = (v == 1);
+                c.velocity = (v == 1) ? 1.5 : 0.;
+                c.rs = (v == 2) ? OfxPointD{ 0.5, 0.5 } : OfxPointD{ 1., 1. };
+                const double tol = (f.first == OFX::eFilterBox) ? 0.005 : 0.;
+                outside += extendRender<float>(c, tol);
+                ++cases;
+                if ( (v == 0) && (f.first == OFX::eFilterCubic) ) {
+                    outside += extendRender<unsigned char>(c);
+                    ++cases;
+                    // tiles from the RoI's source, and tiles rendered separately
+                    int tiles = 0;
+                    c.win = extendWindow(c);
+                    extendTiles(c, c.win, 3, 3, &tiles);
+                    rowsTiled<float>(c);
+                }
+            }
+        }
+    }
+    std::printf("extend edges, render: %d cases, %d pixels outside the source\n", cases, outside);
+    testExtendEdgesTiles();
+    gSrcRoD = savedSrcRoD;
+    OFX::Private::gEffectSuite = savedEffectSuite;
+}
+
+#ifdef OFXS_SUPPORT_HAS_TRANSFORM_EDGES
 // The number of float values of win that differ between a and b, at the pixels that keep(x, y) selects
 template <class K>
 int
@@ -2417,23 +1797,25 @@ foldedUpstreamRoD(const double m[9],
 // - the chain rendered node by node (the upstream node A, an integer translation, rendered into its RoD, then the receiver
 //   B on A's image) equals the folded render (B on the source, with A's translation and A's edge value), where the
 //   folding is exact (Impulse): A with neither, and B with Black Outside or not, rotated; A with Black Outside, and B
-//   without, rotated; A with Extend Edges, and B scaled along the axes (where Extend Edges's rows repeat the edge pixels),
-//   without Black Outside (where the folded value changes nothing), and with it inside the image of A's RoD (A's
-//   extended region, which B's own Black Outside would leave black in the folded render);
-// - the source RoD of a folded Extend Edges is the image's, also with an identity matrix, where the host's RoD of the
-//   upstream node (the clip's, larger) differs;
-// - with the receiver's own motion blur over a moving transform, a folded Extend Edges extends nothing and a folded
-//   Black Outside renders as the receiver's own;
+//   without, rotated; A with Extend Edges, and B scaled along the axes, without Black Outside (where the folded value
+//   changes nothing), and with it inside the image of A's RoD (A's extended region, which B's own Black Outside would
+//   leave black in the folded render);
+// - a folded Extend Edges with an identity matrix (the upstream nodes cancel out) renders as the receiver's own Extend
+//   Edges, also with the receiver's own Black Outside on;
+// - with the receiver's own motion blur over a moving transform, a folded Extend Edges and a folded Black Outside render
+//   as the receiver's own;
 // - tiles of a folded Extend Edges, the source fetched as Natron does (the receiver's RoI mapped by the inverse of the
-//   folded matrix), equal the whole render, also with the receiver's own Black Outside on: the RoI action covers what
-//   the folded Extend Edges reads. A host with the flag clamps the mapped RoI to the source's edges (hostClampRoI, which
-//   is why the RoI action no longer moves it to the nearest edge of the folded node's RoD): no tile that isn't
-//   transparent gets no source pixels, also with a rotated upstream node and with nothing folded; and with a folded
-//   none whose RoD is only the image of the source, where a clamp by the RoI action against that RoD would give the
-//   tiles the wrong edge pixels;
+//   folded matrix), equal the whole render, also with the receiver's own Black Outside on. A host with the flag clamps
+//   the mapped RoI to the source's edges (hostClampRoI, which is why the RoI action no longer moves it to the nearest
+//   edge of the folded node's RoD): no tile that isn't transparent gets no source pixels, also with a rotated upstream
+//   node and with nothing folded; and with a folded none whose RoD is only the image of the source, where a clamp by
+//   the RoI action against that RoD would give the tiles the wrong edge pixels;
+// - a folded value may repeat the edges where the receiver's own Black Outside is on: on a host with the flag that can
+//   attach transforms, a receiver that the host can't fold (motion blur) still clamps its RoI to the source's edge;
 // - where the host owns the clamp, the host's clamp of the RoI that the action leaves is the RoI that the action gives
-//   without the flag (its own clamp), Extend Edges's rows included;
-// - without the host's flag, the RoI is the same on a host that can attach transforms as on one that can't.
+//   without the flag (its own clamp);
+// - with Black Outside on, the RoI is the same on a host that can attach transforms, with or without the flag, as on
+//   one that can't.
 void
 testTransformEdges()
 {
@@ -2489,7 +1871,7 @@ testTransformEdges()
             Case c;
             c.id = std::string("transform edges, RoI edge clamp, ") + e.id;
             // the output at (x, y) maps to the source at (x + 200, y + 200), beyond its top right corner (with no
-            // inverse, x maps to 200), where Extend Edges's rows (added on a host that can fold Extend Edges) are empty
+            // inverse, x maps to 200)
             c.H = e.singular ? OFX::Matrix3x3(0, 0, 200, 0, 1, 200, 0, 0, 1) : OFX::Matrix3x3(1, 0, 200, 0, 1, 200, 0, 0, 1);
             c.rs = { 1., 1. };
             c.srcPar = c.dstPar = 1.;
@@ -2512,18 +1894,45 @@ testTransformEdges()
                 }
             }
         }
+        // a folded value may repeat the edges where the receiver's own Black Outside is on: on a host with the flag
+        // that can attach transforms, a receiver with motion blur (which the host can't fold, so it doesn't own the
+        // clamp) moves a RoI that misses the source to its corner; with Black Outside on and no flag, it doesn't
+        {
+            Instance in(false, true); // Black Outside on
+            Case c;
+            c.id = "transform edges, RoI edge clamp, Black Outside on, motion blur";
+            c.H = OFX::Matrix3x3(1, 0, 200, 0, 1, 200, 0, 0, 1);
+            c.rs = { 1., 1. };
+            c.srcPar = c.dstPar = 1.;
+            c.filter = OFX::eFilterCubic;
+            c.fast = false;
+            c.canTransform = true;
+            c.masked = false;
+            c.roi = { 10., 20., 30., 40. };
+            for (int flag = 0; flag < 2; ++flag) {
+                SxMock::setSupportsTransformEdges(flag != 0);
+                const OfxRectD r = actionRoI(in, c, false);
+                const bool atEdge = (r.x1 < gSrcRoD.x2) && (r.y1 < gSrcRoD.y2);
+                ++gChecks;
+                if ( atEdge != (flag != 0) ) {
+                    ++gFailures;
+                    std::printf("FAIL %s, host %s the flag: the source RoI (%g %g %g %g) %s the source's corner\n", c.id.c_str(),
+                                flag ? "with" : "without", r.x1, r.y1, r.x2, r.y2, atEdge ? "reaches" : "doesn't reach");
+                }
+            }
+        }
         SxMock::setSupportsTransformEdges(false);
         OFX::getImageEffectHostDescription()->canTransform = savedCanTransform;
     }
 
     // where the host owns the clamp, the host's clamp of the RoI that the action leaves (hostClampRoI, against
     // the same source RoD) is the RoI that the action gives on a host without the flag, which clamps it itself: Black
-    // Outside off and Extend Edges on, so that Extend Edges's rows are in both, on a host that can transform; masked
-    // (no mask, Mix 1) or not, at render scales 1 and 1/2, source PARs 1 and 2, with and without the prefilter, for
-    // source RoIs inside the source, across an edge, beyond a side or a corner, and rotated across a corner. Where the
-    // mapped RoI misses the source beyond Extend Edges's rows (beyond the top right corner, beyond the bottom side), the
-    // RoI that the action leaves must also miss it, and differ from its own clamped RoI: a plug-in that still clamps on a
-    // host with the flag fails there, RoI by RoI (the clamp is idempotent, so the host's clamp alone can't show it)
+    // Outside off and Extend Edges on, on a host that can transform; masked (no mask, Mix 1) or not, at render scales 1
+    // and 1/2, source PARs 1 and 2, with and without the prefilter, for source RoIs inside the source, across an edge,
+    // beyond a side or a corner, and rotated across a corner. Where the mapped RoI misses the source (beyond a side or a
+    // corner), the RoI that the action leaves must also miss it, and differ from its own clamped RoI: a plug-in that
+    // still clamps on a host with the flag fails there, RoI by RoI (the clamp is idempotent, so the host's clamp alone
+    // can't show it)
     {
         const bool savedCanTransform = OFX::getImageEffectHostDescription()->canTransform;
         gSrcRoD = { 0., 0., 100., 100. };
@@ -2531,11 +1940,11 @@ testTransformEdges()
         {
             const char* id;
             OFX::Matrix3x3 H;
-            bool misses; // the source RoI misses the source on an axis, also with Extend Edges's rows
+            bool misses; // the source RoI misses the source on an axis
         } transforms[] = {
             { "inside", OFX::Matrix3x3(1, 0, 5, 0, 1, 5, 0, 0, 1), false },
             { "across the left edge", OFX::Matrix3x3(1, 0, -25, 0, 1, 30, 0, 0, 1), false },
-            { "beyond the right side", OFX::Matrix3x3(1, 0, 200, 0, 1, 30, 0, 0, 1), false }, // the rows reach the edge
+            { "beyond the right side", OFX::Matrix3x3(1, 0, 200, 0, 1, 30, 0, 0, 1), true },
             { "beyond the top right corner", OFX::Matrix3x3(1, 0, 200, 0, 1, 200, 0, 0, 1), true },
             { "beyond the bottom side", OFX::Matrix3x3(1, 0, 30, 0, 1, -150, 0, 0, 1), true },
             { "rotated across a corner", rotation(1.2, 30.), false },
@@ -2629,13 +2038,12 @@ testTransformEdges()
             { 1, -1, false, -1, true },
             { 2, 0, true, 1, false },
             { 2, -1, true, 1, false },
-            { 2, -1, false, 1, false },
             { 0, 1, false, 1, false },
             { 0, 0, true, 0, true },
         };
         for (const auto& ch : chains) {
             // the host's RoD of the upstream node, larger than the image: with Extend Edges, the union of its
-            // transformed source and the source (the receiver's folded Extend Edges uses the image's RoD)
+            // transformed source and the source (the receiver's folded Extend Edges clamps to the image's bounds)
             gSrcRoD = foldedUpstreamRoD(ch.m);
             for (OFX::FilterEnum f : { OFX::eFilterImpulse, OFX::eFilterCubic }) {
                 for (const auto& t : cases) {
@@ -2678,9 +2086,9 @@ testTransformEdges()
         }
     }
 
-    // an identity matrix with a folded Extend Edges (the upstream nodes cancel out): the receiver extends the image's RoD,
-    // not the host's RoD of the upstream node (here larger): the render of the receiver's own Extend Edges on the
-    // source, without a transform attached
+    // an identity matrix with a folded Extend Edges (the upstream nodes cancel out), the receiver's own Black Outside on:
+    // the render of the receiver's own Extend Edges on the source, without a transform attached; without the folded
+    // value, that of its Black Outside (the check bites)
     {
         const double identity[9] = { 1, 0, 0, 0, 1, 0, 0, 0, 1 };
         RowsCfg r;
@@ -2693,25 +2101,24 @@ testTransformEdges()
         const std::vector<float> own = rowsRender<float>(r, r.win, ramp, srcB);
         RowsCfg g = r;
         g.extend = 0;
+        g.blackOutside = true;
         g.hasSrcMatrix = true;
         std::copy(identity, identity + 9, g.srcMatrix);
         g.folded = 2;
-        gSrcRoD = { -30., -20., 130., 120. };
         const std::vector<float> folded = rowsRender<float>(g, g.win, ramp, srcB);
-        // the bite: the receiver's own Extend Edges with the upstream RoD as its source RoD
-        r.extend = 1;
-        const std::vector<float> clipRoD = rowsRender<float>(r, r.win, ramp, srcB);
-        const int d = rowsDiff(own, folded, r.win, all), bite = rowsDiff(own, clipRoD, r.win, all);
+        g.folded = -1;
+        const std::vector<float> plain = rowsRender<float>(g, g.win, ramp, srcB);
+        const int d = rowsDiff(own, folded, r.win, all), bite = rowsDiff(own, plain, r.win, all);
         ++gChecks;
         if ( (d != 0) || (bite == 0) ) {
             ++gFailures;
-            std::printf("FAIL %s: %d values differ from the receiver's own Extend Edges on the image's RoD, %d between that and "
-                        "the clip's RoD (0: the check doesn't bite)\n", r.id, d, bite);
+            std::printf("FAIL %s: %d values differ from the receiver's own Extend Edges, %d between that and its Black Outside "
+                        "(0: the check doesn't bite)\n", r.id, d, bite);
         }
     }
 
-    // the receiver's own motion blur, over a moving transform: a folded Extend Edges extends nothing, as the receiver's
-    // own (the source stays clamped, testExtendEdgesRows), and a folded Black Outside renders as the receiver's own
+    // the receiver's own motion blur, over a moving transform: a folded Extend Edges renders as the receiver's
+    // own (every sample repeats the edges, testExtendEdgesRender), and a folded Black Outside renders as the receiver's own
     {
         const double translated[9] = { 1, 0, 20, 0, 1, 0, 0, 0, 1 };
         gSrcRoD = foldedUpstreamRoD(translated);
@@ -2749,12 +2156,12 @@ testTransformEdges()
 
     // tiles of a folded Extend Edges, with the source image fetched as Natron fetches it for a folded transform (the
     // receiver's RoI action, mapped to the source by the inverse of the folded matrix, extended to the 2-pixel strip at
-    // the source's edge on each axis where it misses the source or overlaps it by less, since the receiver repeats edges, and
-    // clipped to the source; the image's RoD is the source's, its bounds the crop): every 13 x 11 tile equals the whole
-    // render, the upstream node translated or rotated, with or without the receiver's own Black Outside, with nothing
-    // folded, and with a folded none (an upstream node without edge handling, whose RoD, which the RoI action sees, is
-    // only the image of the source; the receiver's own edges repeat). The RoI action can't see the folded value, and covers what Extend Edges reads on a host with the flag that
-    // can attach transforms; the host does the edge clamp
+    // the source's edge on each axis where it misses the source or overlaps it by less, since the receiver repeats
+    // edges, and clipped to the source; the image's RoD is the source's, its bounds the crop): every 13 x 11 tile equals
+    // the whole render, the upstream node translated or rotated, with or without the receiver's own Black Outside, with
+    // nothing folded, and with a folded none (an upstream node without edge handling, whose RoD, which the RoI action
+    // sees, is only the image of the source; the receiver's own edges repeat). The RoI action can't see the folded
+    // value; the host does the edge clamp
     {
         const bool savedCanTransform = OFX::getImageEffectHostDescription()->canTransform;
         OFX::getImageEffectHostDescription()->canTransform = true;
@@ -2772,8 +2179,8 @@ testTransformEdges()
             const OFX::Matrix3x3 M(u.m[0], u.m[1], u.m[2], u.m[3], u.m[4], u.m[5], u.m[6], u.m[7], u.m[8]);
             OFX::Matrix3x3 Minv;
             M.inverse(&Minv);
-            // the folded value, and the receiver's own Black Outside; nothing folded is master's render rule, with this
-            // RoI action (widened: the block's host has the flag). All of them repeat the edges: the host clamps
+            // the folded value, and the receiver's own Black Outside; nothing folded is the receiver's own render. All
+            // of them repeat the edges: the host clamps
             const struct
             {
                 int folded;
@@ -2859,8 +2266,9 @@ testTransformEdges()
         OFX::getImageEffectHostDescription()->canTransform = savedCanTransform;
     }
 
-    // without the host's flag, the RoI is unchanged: on a host that can attach transforms, it is the RoI of a host that
-    // can't; with the flag, it is widened (the check bites). A tile beyond the source, Black Outside on
+    // with Black Outside on, the RoI is the same on a host that can attach transforms, with or without the flag, as on a
+    // host that can't (with the flag, the host owns the edge clamp, which a folded Extend Edges needs). A tile beyond the
+    // source
     {
         const bool savedCanTransform = OFX::getImageEffectHostDescription()->canTransform;
         RowsCfg c;
@@ -2877,9 +2285,9 @@ testTransformEdges()
             r[i] = rowsRoI(c, tile);
         }
         ++gChecks;
-        if ( !sameRect(r[0], r[1]) || sameRect(r[1], r[2]) ) {
+        if ( !sameRect(r[0], r[1]) || !sameRect(r[1], r[2]) ) {
             ++gFailures;
-            std::printf("FAIL transform edges, RoI without the flag: (%g %g %g %g) on a host that can transform, (%g %g %g %g) on one "
+            std::printf("FAIL transform edges, RoI with Black Outside: (%g %g %g %g) on a host that can transform, (%g %g %g %g) on one "
                         "that can't, (%g %g %g %g) with the flag\n", r[1].x1, r[1].y1, r[1].x2, r[1].y2, r[0].x1, r[0].y1, r[0].x2,
                         r[0].y2, r[2].x1, r[2].y1, r[2].x2, r[2].y2);
         }
@@ -3325,9 +2733,6 @@ testGetTransformEdges(const OFX::Matrix3x3& H)
 // - getTransform (testGetTransformEdges): with OFXS_SUPPORT_HAS_TRANSFORM_EDGES, it gives the transform for every
 //   setting, in draft and non-draft renders, and reports the effect's edge handling; without it, it gives no transform
 //   when the RoD is extended (a host that concatenates would lose it), and one otherwise;
-// - the render of the whole extended RoD, rotated, in float and in bytes, with Impulse, Cubic, Keys with Clamp, Lanczos4
-//   (no scale down, see below): outside the source, the interpolation of the edge-replicated source
-//   (renderExtended);
 // - the checkbox is disabled while Black Outside is on: in the constructor (at the timeline's time), and when Black
 //   Outside changes (changedParam);
 // - Transform3x3DescribeInContextEnd defines it (a Boolean, off by default, that animates) only when asked.
@@ -3434,17 +2839,6 @@ testExtendEdges()
         }
     }
     testGetTransformEdges(transforms[1].H);
-    // the render of the extended RoD (renderExtended), in float and in bytes: Impulse; Cubic, Natron's default; Keys with
-    // Clamp; Lanczos4. Not a scale down: there, ofxsFilterTransformPixel gives no derivative along an axis where the
-    // centre is outside the source, so the render doesn't supersample (or prefilter) across the edge, and differs from
-    // the render of the padded source near it
-    renderExtended<float>(OFX::eFilterImpulse, false);
-    renderExtended<unsigned char>(OFX::eFilterImpulse, false);
-    for (const auto& f : { std::make_pair(OFX::eFilterCubic, false), std::make_pair(OFX::eFilterKeys, true),
-                           std::make_pair(OFX::eFilterLanczos4, false) }) {
-        renderExtended<float>(f.first, f.second);
-        renderExtended<unsigned char>(f.first, f.second);
-    }
     // disabled while Black Outside is on
     {
         Instance in(false, false, 0, 0); // constructed with Black Outside on
@@ -3516,7 +2910,7 @@ testExtendEdges()
         }
     }
     std::printf("extend edges: the RoD with it checked and unchecked, without the param, with Black Outside, at the identity; "
-                "the render, the enabled state and the describe opt-in\n");
+                "the enabled state and the describe opt-in\n");
     OFX::Private::gMessageSuiteV2 = saved;
     OFX::Private::gEffectSuite = savedEffectSuite;
 }
@@ -3784,7 +3178,7 @@ main()
     testCases();
     testRenderUnknownFilter();
     testExtendEdges();
-    testExtendEdgesRows();
+    testExtendEdgesRender();
     testGetTransformDirBlur();
 #ifdef OFXS_SUPPORT_HAS_TRANSFORM_EDGES
     testFoldDirBlur();
