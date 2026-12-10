@@ -23,8 +23,8 @@
 //   printed;
 // - how often the probe cap widens the probes beyond the footprint's total minor radius, and by how much (printed);
 // - the lazy render of the affine transforms (OfxsFilterFelineLazy): within 1e-6 of the per-pixel Feline and of
-//   its definition, about the source's centre, edge and corner, with and without Clamp and Black Outside, and
-//   the same bytes however the window is split;
+//   its definition, about the source's centre, edge and corner, with and without Clamp and Black Outside (with
+//   its antialiased edge, as Transform3x3Processor renders it), and the same bytes however the window is split;
 //
 // Why: Feline must compute its definition, be the chosen filter where nothing is scaled down, not jump, and be
 // closer to EWA than the filters it replaces where the footprint is not aligned. The two-pass render of the
@@ -33,6 +33,7 @@
 // Prints one line per failed check, and exits with 0 if all passed.
 #include <algorithm>
 #include <array>
+#include <climits>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -608,6 +609,7 @@ testAffine(const Source& src)
     const OFX::FilterEnum filters[] = { OFX::eFilterCubic, OFX::eFilterKeys, OFX::eFilterLanczos6 };
     const OfxRectI window = { 0, 0, kW, kW };
     const OfxRectI& bounds = src.img->getBounds();
+    static constexpr OfxRectI kAnywhere = { INT_MIN, INT_MIN, INT_MAX, INT_MAX };
     for (const auto& k : cases) {
         double worstPixel = 0., worstNaive = 0.;
         bool lazy = false; // with Cubic
@@ -622,7 +624,7 @@ testAffine(const Source& src)
                     for (int bo = 0; bo < 2; ++bo) {
                         std::vector<float> a(kPixels * 4, 0.f), b(kPixels * 4, 0.f);
                         OFX::OfxsFilterFelineGaussCache cache;
-                        OFX::OfxsFilterFelineLazy<float, 4> r(H, src.img.get(), bo, filter, clamp, window);
+                        OFX::OfxsFilterFelineLazy<float, 4> r(H, src.img.get(), bo, filter, clamp, window, true);
                         if (filter == OFX::eFilterCubic) {
                             lazy = r.lazy();
                         }
@@ -631,11 +633,19 @@ testAffine(const Source& src)
                             std::printf("FAIL affine %s: not rendered\n", k.id);
                             ++gFailures;
                         }
+                        // with Black Outside, the edge (as transform3x3InterpolateRow, ofxsFilterEdgeCovers)
+                        const OfxRectI& rod = src.img->getRegionOfDefinition();
+                        OFX::OfxsFilterEdge rule;
+                        const bool cut = bo && OFX::ofxsFilterEdgeBox(H, rod, filter, OFX::eFilterDownscaleFeline, true, &rule);
                         for (int y = 0; y < kW; ++y) {
                             for (int x = 0; x < kW; ++x) {
                                 double fx, fy, J[4];
                                 float* p = &b[( (size_t)y * kW + x ) * 4];
-                                if ( !OFX::ofxsFilterTransformPixel(H, x, y, bounds, bo, &fx, &fy, J) ) {
+                                bool ok = OFX::ofxsFilterTransformPixel(H, x, y, cut ? kAnywhere : bounds, !cut && bo, &fx, &fy, J);
+                                if ( ok && cut && !OFX::ofxsFilterEdgeCovers(rule, x, y, fx, fy, J) ) {
+                                    ok = !OFX::ofxsFilterScalesDown(J) && OFX::ofxsFilterTransformPixel(H, x, y, bounds, bo, &fx, &fy, J);
+                                }
+                                if (!ok) {
                                     continue;
                                 }
                                 OFX::ofxsFilterInterpolate2DFelineOf<float, 4>(filter, clamp, fx, fy, J[0], J[1], J[2], J[3], src.img.get(), bo, p, &cache);
@@ -699,7 +709,7 @@ testLazySplit(const Source& src)
                     const bool clamp = k, bo = k;
                     std::vector<float> a(kPixels * 4, 0.f);
                     {
-                        OFX::OfxsFilterFelineLazy<float, 4> r(H, src.img.get(), bo, filter, clamp, whole);
+                        OFX::OfxsFilterFelineLazy<float, 4> r(H, src.img.get(), bo, filter, clamp, whole, true);
                         WindowOut out(&a);
                         r.render(out);
                     }
@@ -712,7 +722,7 @@ testLazySplit(const Source& src)
                         std::vector<float> b(kPixels * 4, -1.f);
                         for (const OfxRectI& w : s) {
                             if (w.x2 > w.x1) {
-                                OFX::OfxsFilterFelineLazy<float, 4> r(H, src.img.get(), bo, filter, clamp, w);
+                                OFX::OfxsFilterFelineLazy<float, 4> r(H, src.img.get(), bo, filter, clamp, w, true);
                                 WindowOut out(&b);
                                 r.render(out);
                             }

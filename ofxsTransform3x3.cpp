@@ -398,6 +398,7 @@ Transform3x3Plugin::setupAndProcess(Transform3x3ProcessorBase &processor,
     bool blackOutside = false;
     double mix = 1.;
     bool passThrough = false;
+    bool edgeGrows = true;
 
     if ( !src.get() ) {
         // no source image, use a dummy transform
@@ -440,6 +441,21 @@ Transform3x3Plugin::setupAndProcess(Transform3x3ProcessorBase &processor,
         RenderInverseTransforms transforms = getRenderInverseTransforms(time, view, args.renderScale, fielded, src->getPixelAspectRatio(),
                                                                         _dstClip->getPixelAspectRatio());
         motionblur = transforms.motionblur;
+        if (fielded && blackOutside) {
+            // with Black Outside, a fielded render decides whether the edge grows (scaled down) on the frame's
+            // transforms, as getRegionOfDefinition does: in field lines, a rotation at scale 1 scales an axis down by up
+            // to 2, and its edge would grow beyond the RoD (OfxsFilterEdge::grows)
+            const double srcPar = src->getPixelAspectRatio();
+            const RenderInverseTransforms frame = getRenderInverseTransforms(time, view, args.renderScale, false, srcPar,
+                                                                             _dstClip->getPixelAspectRatio());
+            OfxRectI frameRoD;
+            Coords::toPixelEnclosing(_srcClip->getRegionOfDefinition(time), args.renderScale, srcPar, &frameRoD);
+            const FilterEnum filter = getRegionFilter(time);
+            edgeGrows = false;
+            for (const Matrix3x3& H : frame.invtransform) {
+                edgeGrows = edgeGrows || ofxsFilterEdgeScalesDown(H, frameRoD, filter);
+            }
+        }
         invtransform.swap(transforms.invtransform);
         invtransformalpha.swap(transforms.invtransformalpha);
         invtransformsize = invtransform.size();
@@ -511,6 +527,7 @@ Transform3x3Plugin::setupAndProcess(Transform3x3ProcessorBase &processor,
     processor.setPassThrough(passThrough);
     // Supersampling in draft renders
     processor.setDownscale(args.renderQualityDraft ? eFilterDownscaleSupersampling : getDownscale(time));
+    processor.setEdgeGrows(edgeGrows);
 
     // Call the base class process member, this will call the derived templated process code
     processor.process();
@@ -872,12 +889,11 @@ Transform3x3Plugin::getRegionOfDefinition(const RegionOfDefinitionArguments &arg
     // transform the source RoD, enclosed in pixels at this render scale (the image holds a partly
     // covered edge pixel whole), expanded by the support (in source pixels, as ofxsFilterExpandRoI),
     // so that the RoD contains the soft edge, which is wider than a pixel when scaling up (#258).
-    // This is exact with Prefilter Downscaling and supersampling too, because it relies on a rule of the
-    // render (ofxsTransform3x3Processor.h): with Black Outside, a sample more than half a source pixel
-    // outside the source image has no Jacobian, so it gets the plain filter, whose reach is the support.
-    // Downscale Filtering Rows doesn't follow that rule (its widened filters reach the image from anywhere), but
-    // it renders black the output pixels beyond the image of the source grown by one source pixel
-    // (ofxsFilterRowsOutputBox): with Rows, the support is at least one source pixel.
+    // This is exact where the image is not scaled down, by a rule of the render (ofxsTransform3x3Processor.h): with
+    // Black Outside, a sample beyond the output pixels that the image of the source covers has no Jacobian, so it gets
+    // the plain filter, whose reach is the support. Downscale Filtering Rows renders black the output pixels beyond the
+    // image of the source grown by one source pixel (ofxsFilterRowsOutputBox), whose support is at least one source pixel;
+    // Supersampling, Exact and Feline where the image is scaled down, below.
     // It assumes that the bounds of the source image are the source RoD enclosed in pixels, as hosts
     // give it (the spec allows larger bounds, black beyond the RoD, where the prefilter reaches further).
     // The source RoD is finite here (an infinite one returned above).
@@ -899,6 +915,70 @@ Transform3x3Plugin::getRegionOfDefinition(const RegionOfDefinitionArguments &arg
     }
 
     transformRegion(srcRoDFiltered, time, view, blur, identity, &rod);
+
+    // Supersampling, Exact and Feline with Black Outside: where the image is scaled down, their filters reach the output
+    // pixels whose footprint is within their reach of the source (ofxsFilterEdgeReach: R output pixels for Exact, R the
+    // filter's radius; Box, its footprint, ofxsFilterEdgeGrow), and the render is black beyond (ofxsFilterEdgeCovers):
+    // the RoD contains the image of the source, enclosed in pixels, grown by that reach, and the one pixel of
+    // ofxsFilterExpandRoD contains the footprints. The widths are bounded over the render's transforms (as
+    // getPrefilterRoIExpansion), unfielded and fielded, at the output pixels of the image of the source grown by the
+    // support and one output pixel, which contain those where ofxsFilterEdgeBox bounds them. Whether it is scaled
+    // down (ofxsFilterWidthScalesDown) is decided on the unfielded transforms, as a fielded render decides it
+    // (setupAndProcess, OfxsFilterEdge::grows): a rotation at scale 1 has a width up to 2 in field lines, and its edge
+    // doesn't grow. Where it is scaled down, the reach is the larger of the two fields', in canonical units: in y, a
+    // field line is two canonical rows, so the reach doubles there (Cubic at 1/2 grows the RoD by 1 pixel in x and 2
+    // in y). Where it is not scaled down, they render the output pixels that the image covers, and the plain filter
+    // beyond, as above.
+    // Without a box (a corner behind the camera), the render keeps the plain filter outside the source.
+    const FilterDownscaleEnum downscale = getDownscale(time);
+    const FilterEnum edgeFilter = getRegionFilter(time);
+    if ( blackOutside && expandForBlackOutside && ( (ofxsFilterRadius(edgeFilter) > 0) || (edgeFilter == eFilterBox) ) &&
+         ( (downscale == eFilterDownscaleSupersampling) || (downscale == eFilterDownscaleExact) || (downscale == eFilterDownscaleFeline) ) ) {
+        const double srcPar = _srcClip->getPixelAspectRatio();
+        const double dstPar = _dstClip->getPixelAspectRatio();
+        const OfxPointD fieldScale = { args.renderScale.x, args.renderScale.y * 0.5 };
+        OfxRectI srcPixels;
+        Coords::toPixelEnclosing(srcRoD, fieldScale, srcPar, &srcPixels);
+        OfxRectD srcEnclosed;
+        Coords::toCanonical(srcPixels, fieldScale, srcPar, &srcEnclosed);
+        const double sup = ofxsFilterSupport(edgeFilter);
+        OfxRectD supported = srcEnclosed;
+        ofxsFilterExpandRect(sup * srcPar / args.renderScale.x, sup * 2. / args.renderScale.y, &supported);
+        OfxRectD plain;
+        transformRegion(supported, time, view, blur, identity, &plain);
+        ofxsFilterExpandRect(dstPar / args.renderScale.x, 2. / args.renderScale.y, &plain);
+        bool down = false;
+        OfxPointD reachCanonical = { 0., 0. };
+        for (int field = 0; field < 2; ++field) {
+            const bool fielded = (field == 1);
+            const RenderInverseTransforms transforms = getRenderInverseTransforms(time, view, args.renderScale, fielded, srcPar, dstPar);
+            // the output pixels that cover plain, in the pixel coordinates of the transforms (ofxsMatCanonicalToPixel)
+            const double sx = args.renderScale.x / dstPar;
+            const double sy = args.renderScale.y * (fielded ? 0.5 : 1.);
+            const OfxRectD dstPixels = { std::floor(plain.x1 * sx), std::floor(plain.y1 * sy), std::ceil(plain.x2 * sx), std::ceil(plain.y2 * sy) };
+            OfxPointD w = { 1., 1. };
+            for (size_t t = 0; t < transforms.invtransform.size(); ++t) {
+                const OfxPointD wt = ofxsFilterPrefilterWidthsBound(transforms.invtransform[t], dstPixels);
+                w.x = (std::max)(w.x, wt.x);
+                w.y = (std::max)(w.y, wt.y);
+            }
+            // scaled down: by the unfielded transforms, as the render decides (see above)
+            if (!fielded) {
+                down = ofxsFilterWidthScalesDown(w.x) || ofxsFilterWidthScalesDown(w.y);
+            }
+            // source pixels (in y, field lines when fielded) to canonical coordinates (ofxsMatPixelToCanonical)
+            const OfxPointD reach = ofxsFilterEdgeGrow(edgeFilter, downscale, w);
+            reachCanonical.x = (std::max)( reachCanonical.x, reach.x * srcPar / args.renderScale.x );
+            reachCanonical.y = (std::max)( reachCanonical.y, reach.y * (fielded ? 2. : 1.) / args.renderScale.y );
+        }
+        if (down) {
+            OfxRectD reached = srcEnclosed;
+            ofxsFilterExpandRect(reachCanonical.x, reachCanonical.y, &reached);
+            OfxRectD edge;
+            transformRegion(reached, time, view, blur, identity, &edge);
+            Coords::rectBoundingBox(rod, edge, &rod);
+        }
+    }
 
     if (expandForBlackOutside) {
         ofxsFilterExpandRoD(this, _dstClip->getPixelAspectRatio(), args.renderScale, blackOutside, &rod);
@@ -1034,6 +1114,46 @@ Transform3x3Plugin::getPrefilterRoIExpansion(double time,
     return e;
 } // getPrefilterRoIExpansion
 
+// Box with Supersampling, Exact, Feline or Rows integrates the bounding box of each output pixel's footprint, linearized at
+// its centre (ofxsFilterInterpolate2DSuper): under a perspective, it reaches beyond the image of the pixel on the side
+// where the source is compressed, by a fraction of a source pixel, which ofxsFilterExpandRoI's support may not cover.
+// The source RoI grows by the largest overshoot of the footprints of roi's border pixels
+// (ofxsFilterBoxFootprintOvershoot), over the inverse transforms of the render, unfielded and fielded (the field is
+// not known here), in canonical coordinates. 0 for affine transforms.
+OfxPointD
+Transform3x3Plugin::getBoxFootprintRoIExpansion(double time,
+                                                int view,
+                                                const OfxPointD& renderScale,
+                                                const OfxRectD& roi) const
+{
+    OfxPointD e = { 0., 0. };
+    if ( Coords::rectIsInfinite(roi) || Coords::rectIsEmpty(roi) ) {
+        return e;
+    }
+    const double srcPar = _srcClip->getPixelAspectRatio();
+    const double dstPar = _dstClip->getPixelAspectRatio();
+    for (int field = 0; field < 2; ++field) {
+        const bool fielded = (field == 1);
+        const RenderInverseTransforms transforms = getRenderInverseTransforms(time, view, renderScale, fielded, srcPar, dstPar);
+        // the output pixels that cover roi, in the pixel coordinates of the transforms (ofxsMatCanonicalToPixel)
+        const double sx = renderScale.x / dstPar;
+        const double sy = renderScale.y * (fielded ? 0.5 : 1.);
+        const auto toInt = [](double v) {
+            return (int)(std::max)( (double)INT_MIN / 2, (std::min)(v, (double)INT_MAX / 2) );
+        };
+        const OfxRectI dstPixels = { toInt( std::floor(roi.x1 * sx) ), toInt( std::floor(roi.y1 * sy) ), toInt( std::ceil(roi.x2 * sx) ),
+                                     toInt( std::ceil(roi.y2 * sy) ) };
+        for (size_t t = 0; t < transforms.invtransform.size(); ++t) {
+            const OfxPointD o = ofxsFilterBoxFootprintOvershoot(transforms.invtransform[t], dstPixels);
+            // source pixels to canonical coordinates (ofxsMatPixelToCanonical: a field line is 2 lines)
+            e.x = (std::max)( e.x, o.x * srcPar / renderScale.x );
+            e.y = (std::max)( e.y, o.y * (fielded ? 2. : 1.) / renderScale.y );
+        }
+    }
+
+    return e;
+} // getBoxFootprintRoIExpansion
+
 // With Black Outside off, the filters clamp their taps to the bounds of the source image, which repeats
 // its edge pixels: a source RoI that misses the source RoD gets no pixels from the host ("clip those
 // regions of interest against the region of definition of each of those inputs", ofxRendering.rst),
@@ -1147,6 +1267,11 @@ Transform3x3Plugin::getRegionsOfInterest(const RegionsOfInterestArguments &args,
         const bool hostTransform = false;
 #endif
         const OfxPointD e = getPrefilterRoIExpansion(time, view, args.renderScale, roi, filter, downscale, hostTransform);
+        ofxsFilterExpandRect(e.x, e.y, &srcRoI);
+    }
+    // Box's footprints under a perspective (every mode but None, which reads no footprint)
+    if ( (filter == eFilterBox) && (downscale != eFilterDownscaleNone) ) {
+        const OfxPointD e = getBoxFootprintRoIExpansion(time, view, args.renderScale, roi);
         ofxsFilterExpandRect(e.x, e.y, &srcRoI);
     }
 

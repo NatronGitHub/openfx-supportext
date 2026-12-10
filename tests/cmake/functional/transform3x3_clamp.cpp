@@ -619,8 +619,8 @@ main()
                     const std::vector<float> perPixel = renderWindow(sources[k], H, window, OFX::eFilterLanczos6, blackOutside, eExact, false, true);
                     std::vector<float> twoPass;
                     Capture capture(window, &twoPass);
-                    OFX::OfxsFilterPrefilterSeparable<float, 4> sep(H, sources[k].image.get(), blackOutside, OFX::eFilterLanczos6, true, w, false,
-                                                                    OFX::FilterClampEnum::eFilterClampNegative);
+                    OFX::OfxsFilterPrefilterSeparable<float, 4> sep(H, sources[k].image.get(), blackOutside, OFX::eFilterLanczos6, true, w,
+                                                                    OFX::eFilterDownscaleExact, true, OFX::FilterClampEnum::eFilterClampNegative);
                     sep.render(capture);
                     ++renders;
                     for (size_t i = 0; i < perPixel.size(); ++i) {
@@ -673,7 +673,7 @@ main()
             const std::vector<float> perPixelFeline = renderWindow(sources[2], rotated, window, OFX::eFilterLanczos6, false, eFeline, false, true);
             std::vector<float> lazy;
             Capture capture(window, &lazy);
-            OFX::OfxsFilterFelineLazy<float, 4> fl(rotated, sources[2].image.get(), false, OFX::eFilterLanczos6, true, w,
+            OFX::OfxsFilterFelineLazy<float, 4> fl(rotated, sources[2].image.get(), false, OFX::eFilterLanczos6, true, w, true,
                                                    OFX::FilterClampEnum::eFilterClampNegative);
             const bool rendered = fl.render(capture);
             long lazyMismatched = rendered ? 0 : 1;

@@ -159,13 +159,60 @@ with "Unknown downscale filtering", as an unknown Filter does.
 - **Supersampling**: each output pixel averages a regular grid of samples
   over its footprint in the source, 1 to 81 per axis depending on the scale
   ("Supersampling" below). This is the filtering of the versions before this
-  parameter, and the default that released plug-in versions pass.
+  parameter, and the default that released plug-in versions pass. With Black
+  Outside, its edges are antialiased as Exact's (below), up to the reach of its
+  samples: the footprint, plus half a pixel for the bilinear samples, or the
+  chosen filter's support for the centre one. Impulse, the filter of draft
+  renders, reads one pixel at every scale: it has no such edge. Outside the
+  source, a pixel is supersampled when its samples read the image: the
+  bounding box of its footprint, grown by half a pixel, meets the source. This
+  holds for every caller of `ofxsFilterInterpolate2DSuper`, also the plug-ins
+  that call it with their own derivatives (GodRays, the Distortion plug-ins).
 - **Exact**: the chosen filter's kernel is widened by the norm of each row of J
   (up to 16) along each source axis (`ofxsFilterInterpolate2DPrefilter`). This
   is exact where the rows of J are orthogonal (scales, quarter turns,
   rotations with a uniform scale). Elsewhere (skews, rotated non-uniform
   scales, perspective), it blurs the footprint's long axis and aliases along
-  its short one.
+  its short one. With Black Outside, the image's edges are antialiased as
+  Rows' are: the derivatives are kept outside the source, so that the output
+  pixels outside it get the widened kernel too (instead of the plain filter),
+  and the edge fades out as it fades in. Where the image is scaled down, these
+  are the pixels whose footprint, grown by the widened kernel's reach (R w − ½
+  source pixels, about R output pixels, R the filter's radius and w the
+  width), meets the source, and the others are black,
+  which the widened kernel would give them: the whole fade is rendered, Lanczos
+  rings included (`ofxsFilterEdgeCovers`, `ofxsFilterEdgeReach`). The RoD grows
+  by that reach where the image is scaled down. Where it is not scaled down,
+  the pixels outside the image keep the plain filter, so the kernel filters give
+  the same output as before; Box, whose supersampling integrates the pixel's
+  footprint at every scale, is antialiased there too (it integrates the
+  bounding box of the footprint in the source, which the box grows by). The
+  widths are capped at 16, Box's footprint is not: a rotated image scaled down
+  by more than about 1/32 loses a few pixels at its corners with Box (black,
+  as before the edge): up to 0.24 % of a constant image at 1/40, 1.6 % at 1/64
+  and 3.4 % at 1/128. Without a box (a corner of the source behind the camera),
+  the pixels outside the source keep the plain filter.
+
+  The edge decides which output pixels outside the source get the filter, and
+  with which derivatives; Clamp and Deringing then apply to them as to any
+  other pixel. Deringing clamps each pass of the widened kernel to the values
+  it read, the black taps beyond the source counting as 0, so it trims the
+  rings of the fade outside the source as it does inside. Clamp (new versions)
+  sets the output to 0 where it is negative, the fade included, after the
+  render; the released Clamp clamps an edge pixel as any other (above), a
+  black pixel counting as 0. The pixels beyond the edge are black either way.
+  With motion blur, each sample's transform has its own edge.
+
+  "Scaled down" is measured in pixels, above 1 by more than 1e-9
+  (`ofxsFilterWidthScalesDown`, which the prefilter uses too), so that a
+  rotation at scale 1 is not scaled down whatever its rounding. On non-square
+  pixels, a rotation at scale 1 in canonical coordinates scales one axis down
+  (by up to the square of the pixel aspect ratio), so its edge grows. A fielded
+  render decides on the frame's transform, as the RoD does: in field lines, a
+  rotation at scale 1 scales an axis down by up to 2, and its edge would
+  otherwise reach beyond the RoD. The RoD grows by the larger reach of the two fields, in
+  canonical units: a field line is two canonical rows, so it grows twice as
+  much in y (Cubic at 1/2: 1 pixel in x, 2 in y).
 - **Feline**: the elliptical Gaussian (EWA, Heckbert 1989) of each output
   pixel's footprint, approximated by Feline (McCormack, Perry, Farkas and
   Jouppi, SIGGRAPH 1999; WRL research report 99/1): isotropic Gaussian probes
@@ -174,13 +221,16 @@ with "Unknown downscale filtering", as an unknown Filter does.
   prefilter of the downscale. Where the image is not scaled down, the output is
   the chosen filter. It is closer to EWA than Exact where the footprint is not
   aligned with the source axes, and further where it is (see the measurements).
+  With Black Outside, its edges are antialiased as Exact's, up to its own
+  reach (`ofxsFilterPrefilterFelineReach`) plus one source pixel.
 - **Rows**: renders as the reference host's Transform does, filtering along
   the rows of the output, then across them ("Rows" below). Apart from None
   with Box, it is the only option that changes the image where it is not
   scaled down: a rotated image stays sharper. It is not a default of any plug-in.
 - **None**: one sample per output pixel with the chosen filter, whatever the
-  scale ("None" below). It aliases where the image is scaled down. It is not a
-  default of any plug-in.
+  scale ("None" below). It aliases where the image is scaled down, and its
+  edges with Black Outside are the chosen filter's, at every scale. It is not
+  a default of any plug-in.
 
 The options are listed in the order of their indices, which projects store:
 None is last, so that the options before it keep the indices that projects
@@ -207,7 +257,12 @@ per thread) with the derivatives J at each pixel, or
 draft renders, and widens its source RoI as in "The RoI rules" below. Rows is only
 supported through `Transform3x3Plugin`: besides `ofxsFilterInterpolate2DRows`,
 its render keeps the derivatives outside the source and applies the black
-edge below, and its RoD and RoI follow its own rules.
+edge below, and its RoD and RoI follow its own rules. The antialiased edge of
+Supersampling, Exact and Feline is also the render's (`transform3x3InterpolateRow`,
+`OfxsFilterPrefilterSeparable` and `OfxsFilterFelineLazy`): a plug-in that calls
+`ofxsFilterInterpolate2DPrefilter` or `ofxsFilterInterpolate2DFeline` with the
+derivatives of `ofxsFilterTransformPixel` and Black Outside gets the plain
+filter outside the source.
 
 ### Supersampling
 
@@ -250,11 +305,20 @@ Two filters are not sampled on that grid:
   source pixel at every scale, as with None.
 
 Outside the source, it depends on Black Outside:
-- **With Black Outside**, a pixel whose centre maps more than half a source
-  pixel outside the source has no derivatives (J = 0), and gets the plain
-  filter. Closer to the edge, where the centre falls outside the source and
-  the four corners of its footprint do too, the pixel is the centre's value,
-  with no other sample.
+- **With Black Outside**, Transform3x3 keeps the derivatives outside the
+  source, and antialiases the image's edges (Exact in the list above): an
+  output pixel whose footprint, grown by the reach of its samples (half a
+  pixel, or the chosen filter's support for the centre sample), meets the
+  source is supersampled; beyond, it is black where the image is scaled down,
+  else the plain filter. Without that edge (a corner of the source behind the
+  camera), and for a plug-in that calls `ofxsFilterTransformPixel` itself, a
+  pixel whose centre maps more than half a source pixel outside the source has
+  no derivatives (J = 0), and gets the plain filter. In
+  `ofxsFilterInterpolate2DSuper`, a pixel whose centre falls outside the source
+  is the centre's value, with no other sample, where the bounding box of its
+  footprint, grown by half a pixel (the reach of a bilinear sample), misses the
+  source's bounds: every sample would read black there. Otherwise it is
+  supersampled.
 - **Without Black Outside**, the source's edge pixels repeat outside it. A
   pixel whose centre maps more than half a source pixel beyond the left or
   right edge has no derivatives of the source x (beyond the bottom or top
@@ -420,7 +484,12 @@ options, all eight neighbours get a part.
   tells them apart where the image is rotated). Without that rule, the widened
   filters of a picture scaled down would give its outermost output pixels a
   faint edge where the reference is black, also near the corners of a rotated
-  picture, which the bounding box of its image holds.
+  picture, which the bounding box of its image holds. This cut is Rows' own:
+  Supersampling, Exact and Feline have no cut, and their antialiased edge
+  (Exact above) ends where their filters stop reaching the source; Rows does
+  not use that rule. The cut comes before Clamp and Deringing: they apply to
+  the pixels it renders, and the others are black. With motion blur, each
+  sample's transform has its own cut.
 - Impulse is the nearest pixel along the row, then, in its column, the
   nearest pixel on the line. Box is supersampled where the image is scaled
   down, as with Supersampling, Exact and Feline (the reference has no Box).
@@ -816,6 +885,18 @@ margin:
 - **canTransform**: a host that concatenates the transform with upstream ones
   (Natron) renders a footprint up to half a source pixel larger than this
   effect's, so half a pixel is added on each side.
+- **Box** under a perspective, in every mode but None
+  (`Transform3x3Plugin::getBoxFootprintRoIExpansion`): Box integrates the
+  bounding box of each output pixel's footprint, linearized at its centre,
+  which reaches beyond the image of the pixel where the perspective compresses
+  the source. The RoI grows by the largest overshoot of the footprints of the
+  output region's border pixels beyond the image of the region
+  (`ofxsFilterBoxFootprintOvershoot`): 0 for an affine transform. On random
+  perspectives, no inner pixel's footprint overshoots more than the border's.
+  A transform that the host concatenates from upstream is not seen here (the
+  half pixel above is for the prefilter of Exact, Feline and Rows only): with
+  Box, under an upstream perspective that the host concatenates, a tile may
+  miss a fraction of a source pixel.
 
 With Black Outside off, a source RoI whose near end is before an edge of the
 source RoD plus the edge strip gets that strip added

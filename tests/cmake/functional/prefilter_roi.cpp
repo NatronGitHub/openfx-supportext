@@ -20,7 +20,9 @@
 //   Black Outside and sources cropped inside their RoD, half of them with samples that use the whole float
 //   mantissa (where the order of the sums shows more often). The two sum the same products in another
 //   order (the columns of the footprint first, or its rows), so the last bit may differ (#316): the case
-//   where it was found (Parzen, 90 degrees, 1/2) is checked by itself;
+//   where it was found (Parzen, 90 degrees, 1/2) is checked by itself. With Black Outside, the per-pixel render of
+//   Exact and Feline has its antialiased edge (the derivatives kept outside the source, ofxsFilterEdgeCovers); a third
+//   run puts the RoD's corner in every window, with Black Outside;
 // - Feline reach: Feline reads the source only within ofxsFilterPrefilterFelineReach of the samples, by which
 //   getPrefilterRoIExpansion widens the RoI with Feline: the output of a window is the same when the source
 //   is cropped to the window's footprint widened by the reach (and not when it is cropped to half of it).
@@ -48,12 +50,14 @@
 // Prints one line per failed check, and exits with 0 if all passed.
 #include <algorithm>
 #include <cfloat>
+#include <climits>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
 #include <memory>
 #include <random>
+#include <string>
 #include <vector>
 
 #include "MockHost.h"
@@ -311,7 +315,12 @@ testClamp()
     }
     std::printf("clamp: %ld samples, %ld with taps between the bounds and the RoD\n", tested, touched);
 }
-// the per-pixel render of Transform3x3Processor: ofxsFilterTransformPixel, then the prefilter
+// the per-pixel render of Transform3x3Processor: ofxsFilterTransformPixel, then the prefilter; with edge (Exact with
+// Black Outside), the derivatives everywhere, and where that box exists, off the image of the source
+// (ofxsFilterEdgeCovers: within the widened filter's reach where it is scaled down) black where it is scaled down,
+// else the plain filter. This restates the rule
+// of transform3x3InterpolateRow (ofxsTransform3x3Processor.h, which this header-only test doesn't include), so that
+// the two passes are checked against it; functional_transform3x3_paths checks the processor's own rule.
 template <bool clamp>
 void
 perPixel(OFX::FilterEnum filter,
@@ -320,11 +329,19 @@ perPixel(OFX::FilterEnum filter,
          int y,
          const OFX::Image* src,
          bool blackOutside,
-         float* out)
+         float* out,
+         bool edge = false)
 {
+    static constexpr OfxRectI kAnywhere = { INT_MIN, INT_MIN, INT_MAX, INT_MAX };
     double f[2];
     double J[4];
-    if ( !OFX::ofxsFilterTransformPixel(H, x, y, src->getBounds(), blackOutside, &f[0], &f[1], J) ) {
+    OFX::OfxsFilterEdge rule;
+    const bool cut = edge && OFX::ofxsFilterEdgeBox(H, src->getRegionOfDefinition(), filter, OFX::eFilterDownscaleExact, true, &rule);
+    bool ok = OFX::ofxsFilterTransformPixel(H, x, y, cut ? kAnywhere : src->getBounds(), !cut && blackOutside, &f[0], &f[1], J);
+    if ( ok && cut && !OFX::ofxsFilterEdgeCovers(rule, x, y, f[0], f[1], J) ) {
+        ok = !OFX::ofxsFilterScalesDown(J) && OFX::ofxsFilterTransformPixel(H, x, y, src->getBounds(), blackOutside, &f[0], &f[1], J);
+    }
+    if (!ok) {
         std::fill(out, out + 4, 0.f);
 
         return;
@@ -332,7 +349,8 @@ perPixel(OFX::FilterEnum filter,
     prefilterAny<clamp>(filter, f, J, src, blackOutside, out);
 }
 
-// the per-pixel render of Feline (ofxsFilterInterpolate2DFeline), clamp being the filter's Clamp
+// the per-pixel render of Feline (ofxsFilterInterpolate2DFeline), clamp being the filter's Clamp, with its edge (as
+// perPixel)
 void
 perPixelFeline(OFX::FilterEnum filter,
                bool clamp,
@@ -341,11 +359,19 @@ perPixelFeline(OFX::FilterEnum filter,
                int y,
                const OFX::Image* src,
                bool blackOutside,
-               float* out)
+               float* out,
+               bool edge = false)
 {
+    static constexpr OfxRectI kAnywhere = { INT_MIN, INT_MIN, INT_MAX, INT_MAX };
     double f[2];
     double J[4];
-    if ( !OFX::ofxsFilterTransformPixel(H, x, y, src->getBounds(), blackOutside, &f[0], &f[1], J) ) {
+    OFX::OfxsFilterEdge rule;
+    const bool cut = edge && OFX::ofxsFilterEdgeBox(H, src->getRegionOfDefinition(), filter, OFX::eFilterDownscaleFeline, true, &rule);
+    bool ok = OFX::ofxsFilterTransformPixel(H, x, y, cut ? kAnywhere : src->getBounds(), !cut && blackOutside, &f[0], &f[1], J);
+    if ( ok && cut && !OFX::ofxsFilterEdgeCovers(rule, x, y, f[0], f[1], J) ) {
+        ok = !OFX::ofxsFilterScalesDown(J) && OFX::ofxsFilterTransformPixel(H, x, y, src->getBounds(), blackOutside, &f[0], &f[1], J);
+    }
+    if (!ok) {
         std::fill(out, out + 4, 0.f);
 
         return;
@@ -394,7 +420,8 @@ renderWindow(const OFX::Matrix3x3& H,
              bool feline)
 {
     WindowOutput put(w, out);
-    OFX::OfxsFilterPrefilterSeparable<float, 4> s(H, src, blackOutside, filter, clamp, w, feline);
+    OFX::OfxsFilterPrefilterSeparable<float, 4> s(H, src, blackOutside, filter, clamp, w,
+                                                  feline ? OFX::eFilterDownscaleFeline : OFX::eFilterDownscaleExact, true);
     s.render(put);
 }
 
@@ -444,15 +471,19 @@ ulpDistance(float a,
     return (oa > ob) ? oa - ob : ob - oa;
 }
 
-// the two-pass render against the per-pixel one: the filter's prefilter, or Feline (feline)
+// the two-pass render against the per-pixel one: the filter's prefilter (with its edge, with Black Outside), or Feline
+// (feline); corner: the RoD's corner in every window, with Black Outside
 void
-testSeparable(bool feline)
+testSeparable(bool feline,
+              bool corner = false)
 {
-    std::mt19937 g(feline ? 5 : 3);
+    const char* name = feline ? " Feline" : corner ? " edge" : "";
+    std::mt19937 g(feline ? 5 : corner ? 7 : 3);
     std::uniform_real_distribution<double> u(0., 1.);
     const OfxRectI rod = { -20, -10, 300, 220 };
     long separable = 0; // the pixels that the two passes render (scaled down, derivatives not 0)
     long notExact = 0; // the pixels that are not bit-identical
+    long outside = 0; // corner: the pixels outside the source that the widened kernel reaches (not 0)
     long long maxUlps = 0;
     int failed = 0;
     for (int n = 0; n < 200; ++n) {
@@ -460,8 +491,13 @@ testSeparable(bool feline)
         const double sx = std::exp( std::log(0.5) + u(g) * ( std::log(6.) - std::log(0.5) ) ) * (u(g) < 0.2 ? -1 : 1);
         const double sy = std::exp( std::log(0.5) + u(g) * ( std::log(6.) - std::log(0.5) ) ) * (u(g) < 0.2 ? -1 : 1);
         const bool swapped = (n % 2 == 1);
-        const double tx = u(g) * 280 - (sx < 0 ? sx * 40 : 0);
-        const double ty = u(g) * 200 - (sy < 0 ? sy * 30 : 0);
+        double tx = u(g) * 280 - (sx < 0 ? sx * 40 : 0);
+        double ty = u(g) * 200 - (sy < 0 ? sy * 30 : 0);
+        if (corner) {
+            // the corner (-20, -10) of the RoD inside the window
+            tx = -20. - sx * (0.5 + 15. * u(g));
+            ty = -10. - sy * (0.5 + 10. * u(g));
+        }
         const OFX::Matrix3x3 H = swapped ? OFX::Matrix3x3(0, sx, tx, sy, 0, ty, 0, 0, 1) : OFX::Matrix3x3(sx, 0, tx, 0, sy, ty, 0, 0, 1);
         // the source cropped inside its RoD half of the time (a host that fetched only the RoI)
         OfxRectI b = rod;
@@ -473,7 +509,8 @@ testSeparable(bool feline)
         }
         TestImage src(b, rod, n >= 100); // fine samples in the second half (#316)
         const OfxRectI w = { -5, -5, 20 + (int)(u(g) * 10), 15 + (int)(u(g) * 10) };
-        const bool blackOutside = u(g) < 0.5;
+        const bool blackOutside = (u(g) < 0.5) || corner;
+        const bool edge = blackOutside;
         const OFX::FilterEnum filter = kFilters[g() % 11];
         const bool clamp = u(g) < 0.3;
         std::vector<float> out( (size_t)(w.x2 - w.x1) * (w.y2 - w.y1) * 4 );
@@ -489,11 +526,11 @@ testSeparable(bool feline)
                 // as Transform3x3Processor renders it (ofxsFilterUsesClamp)
                 float ref[4];
                 if (feline) {
-                    perPixelFeline(filter, clamp && OFX::ofxsFilterUsesClamp(filter), H, x, y, src.img.get(), blackOutside, ref);
+                    perPixelFeline(filter, clamp && OFX::ofxsFilterUsesClamp(filter), H, x, y, src.img.get(), blackOutside, ref, edge);
                 } else if ( clamp && OFX::ofxsFilterUsesClamp(filter) ) {
-                    perPixel<true>(filter, H, x, y, src.img.get(), blackOutside, ref);
+                    perPixel<true>(filter, H, x, y, src.img.get(), blackOutside, ref, edge);
                 } else {
-                    perPixel<false>(filter, H, x, y, src.img.get(), blackOutside, ref);
+                    perPixel<false>(filter, H, x, y, src.img.get(), blackOutside, ref, edge);
                 }
                 const float* p = &out[( (size_t)(y - w.y1) * (w.x2 - w.x1) + (x - w.x1) ) * 4];
                 long long d = 0;
@@ -506,15 +543,17 @@ testSeparable(bool feline)
                 if ( (d < 0) || (d > kSeparableUlps) ) {
                     if (same && failed < 10) {
                         std::printf("FAIL separable%s/%d: %s, filter %d, clamp %d, Black Outside %d, pixel (%d, %d): %.9g, per pixel %.9g\n",
-                                    feline ? " Feline" : "", n, swapped ? "swapped" : "axis-aligned", (int)filter, (int)clamp, (int)blackOutside, x, y, p[0], ref[0]);
+                                    name, n, swapped ? "swapped" : "axis-aligned", (int)filter, (int)clamp, (int)blackOutside, x, y, p[0], ref[0]);
                     }
                     same = false;
                 }
                 double f[2];
                 double J[4];
-                separable += OFX::ofxsFilterTransformPixel(H, x, y, src.img->getBounds(), blackOutside, &f[0], &f[1], J) &&
-                             (J[0] != 0. || J[1] != 0.) && (J[2] != 0. || J[3] != 0.) &&
-                             ( (std::hypot(J[0], J[1]) > 1.) || (std::hypot(J[2], J[3]) > 1.) );
+                const bool inside = OFX::ofxsFilterTransformPixel(H, x, y, src.img->getBounds(), blackOutside, &f[0], &f[1], J) &&
+                                    (J[0] != 0. || J[1] != 0.) && (J[2] != 0. || J[3] != 0.);
+                const bool down = (std::hypot( H(0, 0), H(0, 1) ) > 1.) || (std::hypot( H(1, 0), H(1, 1) ) > 1.);
+                separable += inside && down;
+                outside += corner && !inside && down && ( (ref[0] != 0.f) || (ref[1] != 0.f) || (ref[2] != 0.f) || (ref[3] != 0.f) );
             }
         }
         ++gChecks;
@@ -525,7 +564,7 @@ testSeparable(bool feline)
     }
     // the case of #316: Parzen, rotated by 90 degrees and scaled down by 2, on the samples of
     // functional_transform3x3_paths, where 1 and 2 pixels differ in the last bit
-    if (!feline) {
+    if (!feline && !corner) {
         const OFX::Matrix3x3 H(0, -2, 60, 2, 0, 2.5, 0, 0, 1);
         const OfxRectI b = { 0, 0, 40, 30 };
         TestImage src(b, b);
@@ -542,7 +581,7 @@ testSeparable(bool feline)
             for (int y = w.y1; y < w.y2; ++y) {
                 for (int x = w.x1; x < w.x2; ++x) {
                     float ref[4];
-                    perPixel<false>(OFX::eFilterParzen, H, x, y, src.img.get(), blackOutside, ref);
+                    perPixel<false>(OFX::eFilterParzen, H, x, y, src.img.get(), blackOutside, ref, blackOutside);
                     const float* p = &out[( (size_t)(y - w.y1) * (w.x2 - w.x1) + (x - w.x1) ) * 4];
                     long long d = 0;
                     for (int c = 0; c < 4 && d >= 0; ++c) {
@@ -562,14 +601,16 @@ testSeparable(bool feline)
             maxUlps = (std::max)(maxUlps, worst);
         }
     }
-    // not vacuous: most pixels go through the two passes
+    // not vacuous: most pixels go through the two passes (with corner, about a quarter are inside the source); with
+    // corner, the widened kernel reaches many pixels outside the source
     ++gChecks;
-    if ( !(separable > 200L * 25 * 20 / 4) ) {
+    if ( !(separable > 200L * 25 * 20 / (corner ? 16 : 4) ) || ( corner && !(outside > 200L * 10) ) ) {
         ++gFailures;
-        std::printf("FAIL separable%s: only %ld pixels rendered in two passes\n", feline ? " Feline" : "", separable);
+        std::printf("FAIL separable%s: only %ld pixels rendered in two passes, %ld outside the source\n", name, separable, outside);
     }
-    std::printf("separable%s: 200 windows (half of them 90-degree), %ld pixels in two passes, %ld not bit for bit, "
-                "at most %lld ulps (tolerance %lld)\n", feline ? " Feline" : "", separable, notExact, maxUlps, kSeparableUlps);
+    const std::string outsideCount = corner ? ", " + std::to_string(outside) + " outside it" : std::string();
+    std::printf("separable%s: 200 windows (half of them 90-degree), %ld pixels scaled down inside the source%s, %ld not bit "
+                "for bit, at most %lld ulps (tolerance %lld)\n", name, separable, outsideCount.c_str(), notExact, maxUlps, kSeparableUlps);
 }
 
 // Feline's reach (ofxsFilterPrefilterFelineReach), by which getPrefilterRoIExpansion widens the RoI: the
@@ -671,7 +712,7 @@ snapsToExact(std::mt19937& g,
         for (int y = w.y1; y < w.y2 && same; ++y) {
             for (int x = w.x1; x < w.x2 && same; ++x) {
                 float ref[4];
-                perPixel<false>(filter, He, x, y, src, blackOutside, ref);
+                perPixel<false>(filter, He, x, y, src, blackOutside, ref, blackOutside);
                 same = (std::memcmp( &out[( (size_t)(y - w.y1) * (w.x2 - w.x1) + (x - w.x1) ) * 4], ref, sizeof(ref) ) == 0);
             }
         }
@@ -786,6 +827,7 @@ main()
     testClamp();
     testSeparable(false);
     testSeparable(true);
+    testSeparable(false, true);
     testFelineReach();
     testSnap();
     std::printf("prefilter roi: %d checks, %d failed\n", gChecks, gFailures);

@@ -192,6 +192,10 @@ protected:
     OfxPointD getPrefilterRoIExpansion(double time, int view, const OfxPointD& renderScale, const OfxRectD& roi,
                                        FilterEnum filter, FilterDownscaleEnum downscale, bool hostTransform) const;
 
+    // how much Box's footprints under a perspective widen the source RoI of the output region roi, in canonical
+    // coordinates (ofxsFilterBoxFootprintOvershoot, see the .cpp)
+    OfxPointD getBoxFootprintRoIExpansion(double time, int view, const OfxPointD& renderScale, const OfxRectD& roi) const;
+
     // The exact RoD margins, off by default (the RoD of the released plug-in versions). Call it only
     // from the subclass's constructor, according to its plug-in version, since it changes the rendered
     // output (the RoD and RoI actions read it from other threads, so a later write is a data race):
