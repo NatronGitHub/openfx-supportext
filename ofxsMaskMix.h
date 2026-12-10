@@ -26,7 +26,7 @@
 #define Misc_ofxsMaskMix_h
 
 #include <algorithm> // max, min
-#include <cfloat> // FLT_EPSILON, FLT_MAX
+#include <cfloat> // DBL_MAX, FLT_EPSILON, FLT_MAX
 #include <cmath> // copysign
 
 #include <ofxsImageEffect.h>
@@ -250,16 +250,17 @@ ofxsMaskClampFromMajor(unsigned int major,
 }
 
 /// What the mixing functions (ofxsMixPix, ofxsMaskMixPix and the functions that call them) do with a Mix outside
-/// [0, 1]. The Mix param's hard range is [-1, 2] (ofxsMixDescribeParams): the reference host has none and clamps Mix in
-/// the render, most of its nodes to [0, 1], but beyond one step either way a Mix means nothing. Its hard range was
-/// [0, 1], so a saved project has a Mix outside it only from a host that didn't enforce that range; eMixClamp (the
-/// default) renders every Mix in [0, 1] as before, bit for bit. A host that doesn't enforce [-1, 2] may still pass a
-/// Mix beyond it, which each clamp treats as any other Mix.
+/// [0, 1]. The Mix param has no hard range (ofxsMixDescribeParams), as in the reference host, which clamps Mix in the
+/// render, most of its nodes to [0, 1]. Its hard range was [0, 1], so a saved project has a Mix outside it only from a
+/// host that didn't enforce that range; eMixClamp (the default) renders every Mix in [0, 1] as before, bit for bit.
 /// Where a mask is applied with eMaskClampWeight, the weight (the mask times Mix, Mix first clamped as mixClamp says)
 /// is still clamped to [0, 1] (ofxsMaskClampedWeight), so eMixClampNone doesn't extrapolate there. A NaN Mix is 0 with
 /// eMixClamp and eMixClampWeight (the output is the source); with eMixClampNone the output is 0 (black), except where a
-/// mask is applied with eMaskClampWeight, whose weight is then 0 (the source). A class enum for the same reason as
-/// MaskClampEnum.
+/// mask is applied with eMaskClampWeight, whose weight is then 0 (the source). A Mix beyond FLT_MAX becomes +-inf in
+/// the float render, where eMixClampNone gives a finite but meaningless result: 0 or +-FLT_MAX, or, where a mask is
+/// applied with eMaskClampWeight, the effect where the mask times Mix is positive and the source elsewhere; eMixClamp
+/// and eMixClampWeight render it as a huge finite Mix. A |Mix| of about 2^24 or more loses the precision of the mix. A
+/// class enum for the same reason as MaskClampEnum.
 enum class MixClampEnum
 {
     eMixClamp = 0, // Mix is clamped to [0, 1] (most of the reference host's nodes, its KeyMix among them)
@@ -269,8 +270,8 @@ enum class MixClampEnum
     // with eMaskClampWeight. With eMaskClampNone, a mask outside [0, 1] still extrapolates the effect for a Mix up to 1
     // (the raw weight, as before), and is clamped above 1
     eMixClampWeight,
-    eMixClampNone, // Mix extrapolates the effect on both sides of [0, 1], up to the hard range [-1, 2] (the reference
-                   // host's CopyRectangle); NaN gives black
+    eMixClampNone, // Mix extrapolates the effect on both sides of [0, 1], without bound (the reference host's
+                   // CopyRectangle, at Mix -10 and 11 too); NaN gives black
 };
 
 /// mix clamped as mixClamp says, where no mask is applied: [0, 1] with eMixClamp and eMixClampWeight, where NaN gives 0;
@@ -333,7 +334,10 @@ ofxsMixDescribeParams(OFX::ImageEffectDescriptor &desc,
         param->setHint(kParamMixHint);
         param->setDefault(1.);
         param->setIncrement(0.01);
-        param->setRange(-1., 2.); // one step either way; the render clamps it (MixClampEnum)
+        // no hard range, as in the reference host: the render clamps Mix (MixClampEnum). The OFX default, set
+        // explicitly as ofxsGenerator.cpp and openfx-misc do for Resolve; before the display range, which setRange
+        // resets
+        param->setRange(-DBL_MAX, DBL_MAX);
         param->setDisplayRange(0., 1.);
         if (page) {
             page->addChild(*param);
