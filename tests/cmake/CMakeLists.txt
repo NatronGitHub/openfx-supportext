@@ -1,6 +1,6 @@
 # Consumer tests of cmake/SupportExt.cmake (supportext_add_sources), run by the CI
 # (.github/workflows/build-one.yml, the "CMake helper" steps) through ctest:
-#   cmake -S tests/cmake -B build -DOPENFX_DIR=<openfx checkout>
+#   cmake -S tests/cmake -B build -G Ninja -DOPENFX_DIR=<openfx checkout>
 #   ctest --test-dir build -R functional_ --output-on-failure
 #   ctest --test-dir build -R regression_ --output-on-failure
 # The functional test targets are MODULEs linked with undefined symbols forbidden, so that a

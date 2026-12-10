@@ -74,13 +74,13 @@ jobs:
       - name: Install Ubuntu packages
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends libgl-dev libglu1-mesa-dev libegl-dev libexpat1-dev g++-14
+          sudo apt-get install -y --no-install-recommends libgl-dev libglu1-mesa-dev libegl-dev libexpat1-dev g++-14 ninja-build
       - name: Compiler version
         run: g++-14 --version
       - name: CMake helper, functional tests
         run: |
           set -eo pipefail
-          cmake -S tests/cmake -B "$RUNNER_TEMP/supportext-cmake-tests" -DOPENFX_DIR="$PWD/openfx" \
+          cmake -S tests/cmake -B "$RUNNER_TEMP/supportext-cmake-tests" -G Ninja -DOPENFX_DIR="$PWD/openfx" \
             -DCMAKE_CXX_COMPILER=g++-14 -DSX_REQUIRE_UNLOAD_TEST=ON -DSX_REQUIRE_VECTOR_KERNEL=ON
           CMAKE_BUILD_PARALLEL_LEVEL="$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 4)" \
             ctest --test-dir "$RUNNER_TEMP/supportext-cmake-tests" -R functional_ --output-on-failure --no-tests=error
@@ -101,7 +101,7 @@ jobs:
     needs: [build, msvc]
     # not on drafts or on demand: arm64 runners are scarce, and merging only requires Linux and Windows
     if: (github.event_name != 'pull_request' || !github.event.pull_request.draft) && github.event_name != 'workflow_dispatch'
-    # system (Xcode) clang; no MacPorts or Homebrew dependency is needed
+    # system (Xcode) clang; no MacPorts dependency, and Homebrew only for Ninja if the image lacks it
     uses: ./.github/workflows/build-one.yml
     with:
       name: macOS 15 arm64 (Xcode clang)
@@ -158,7 +158,7 @@ jobs:
           cmake -S . -B "$env:RUNNER_TEMP/supportext-check" -G Ninja -DOPENFX_DIR="$PWD/openfx" `
             -DCMAKE_CXX_STANDARD=17 -DCMAKE_CXX_COMPILER=cl "-DCMAKE_CXX_FLAGS=/EHsc /W3"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cmake --build "$env:RUNNER_TEMP/supportext-check" --parallel
+          cmake --build "$env:RUNNER_TEMP/supportext-check" --parallel $env:NUMBER_OF_PROCESSORS
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: CMake helper, functional tests
         id: functional

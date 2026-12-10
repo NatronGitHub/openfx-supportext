@@ -2,7 +2,7 @@ name: Build (one platform)
 
 # Reusable: the per-platform build used by ci.yml (per push / pull request: Linux,
 # macOS) and extended.yml (weekly: macOS, Windows MSYS2 UCRT64). Compiles every
-# SupportExt source file with CMake (the top-level CMakeLists.txt compile check) in
+# SupportExt source file with CMake and Ninja (the top-level CMakeLists.txt compile check) in
 # C++17 with warnings as errors, against
 # openfx master, runs the CMake helper tests, then (Linux, macOS) builds openfx-misc with this
 # SupportExt and renders all its plug-ins with hostDemo (openfx-misc's
@@ -52,7 +52,12 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends libgl-dev libglu1-mesa-dev libegl-dev libexpat1-dev
+          sudo apt-get install -y --no-install-recommends libgl-dev libglu1-mesa-dev libegl-dev libexpat1-dev ninja-build
+      - name: Ninja (macOS)
+        # the CMake generator of every job; installed from Homebrew if the runner image lacks it
+        if: runner.os == 'macOS'
+        shell: bash
+        run: command -v ninja >/dev/null || brew install ninja
       - name: Setup MSYS2 UCRT64
         if: runner.os == 'Windows'
         uses: msys2/setup-msys2@v2
@@ -70,8 +75,8 @@ jobs:
         run: |
           set -eo pipefail
           # (its defaults: C++17, no extensions, -Wall -Wextra as errors)
-          cmake -S . -B "$RUNNER_TEMP/supportext-check" -DOPENFX_DIR="$PWD/openfx"
-          cmake --build "$RUNNER_TEMP/supportext-check" --parallel
+          cmake -S . -B "$RUNNER_TEMP/supportext-check" -G Ninja -DOPENFX_DIR="$PWD/openfx"
+          cmake --build "$RUNNER_TEMP/supportext-check" --parallel "$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 4)"
       - name: CMake helper, functional tests
         id: functional
         # tests/cmake (see its CMakeLists.txt): functional_*, the helper's contracts
@@ -107,7 +112,7 @@ jobs:
               echo "::error::installing CMake 3.31 for regression_oldpolicy failed"
             fi
           fi
-          cmake -S tests/cmake -B "$RUNNER_TEMP/supportext-cmake-tests" -DOPENFX_DIR="$PWD/openfx" "${unload[@]}" "${cmake3[@]}"
+          cmake -S tests/cmake -B "$RUNNER_TEMP/supportext-cmake-tests" -G Ninja -DOPENFX_DIR="$PWD/openfx" "${unload[@]}" "${cmake3[@]}"
           CMAKE_BUILD_PARALLEL_LEVEL="$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 4)" \
             ctest --test-dir "$RUNNER_TEMP/supportext-cmake-tests" -R functional_ --output-on-failure --no-tests=error
       - name: CMake helper, regression tests
