@@ -622,6 +622,9 @@ struct ChoiceParamClips
 
     bool hideIfClipDisconnected;
 
+    // True if the menu also lists the planes created by the user on the effect
+    bool addCreatedPlanes;
+
     vector<Clip*> clips;
     vector<string> clipNames;
 
@@ -632,6 +635,7 @@ struct ChoiceParamClips
     , addConstantOptions(false)
     , isOutput(false)
     , hideIfClipDisconnected(false)
+    , addCreatedPlanes(false)
     , clips()
     , clipNames()
 
@@ -660,6 +664,9 @@ struct MultiPlaneEffectPrivate
     // Written by buildChannelMenus on the main thread, read by getPlaneNeeded on render threads:
     // only access it under perClipPlanesAvailableMutex.
     std::map<Clip*, std::list<ImagePlaneDesc> > perClipPlanesAvailable;
+    // The planes created by the user on the effect, for the menus with addCreatedPlanes (kept apart from
+    // perClipPlanesAvailable, so that the other menus of the same clip don't list them), under the same mutex
+    std::list<ImagePlaneDesc> createdPlanesAvailable;
     std::mutex perClipPlanesAvailableMutex;
 
     MultiPlaneEffectPrivate(MultiPlaneEffect* publicInterface)
@@ -668,6 +675,7 @@ struct MultiPlaneEffectPrivate
     , allPlanesCheckbox(NULL)
     , dstClip(publicInterface->fetchClip(kOfxImageEffectOutputClipName))
     , perClipPlanesAvailable()
+    , createdPlanesAvailable()
     , perClipPlanesAvailableMutex()
     {
     }
@@ -688,6 +696,21 @@ struct MultiPlaneEffectPrivate
      * This function is supposed to be called in the clipChanged action on the output clip.
      **/
     void buildChannelMenus();
+
+    /**
+     * @brief Whether the plane is one that the user created on the effect, and not one of the clip's planes.
+     **/
+    bool isCreatedPlaneOnly(Clip* clip, const ImagePlaneDesc& plane)
+    {
+        std::lock_guard<std::mutex> lock(perClipPlanesAvailableMutex);
+        if ( std::find(createdPlanesAvailable.begin(), createdPlanesAvailable.end(), plane) == createdPlanesAvailable.end() ) {
+            return false;
+        }
+        std::map<Clip*, std::list<ImagePlaneDesc> >::const_iterator found = perClipPlanesAvailable.find(clip);
+
+        return ( found == perClipPlanesAvailable.end() ||
+                 std::find(found->second.begin(), found->second.end(), plane) == found->second.end() );
+    }
 };
 
 MultiPlaneEffect::MultiPlaneEffect(OfxImageEffectHandle handle)
@@ -721,6 +744,7 @@ MultiPlaneEffect::fetchDynamicMultiplaneChoiceParameter(const string& paramName,
 
     paramData.isOutput = args.isOutputPlaneChoice;
     paramData.hideIfClipDisconnected = args.hideIfClipDisconnected;
+    paramData.addCreatedPlanes = args.addCreatedPlanes;
 
     if (args.isOutputPlaneChoice && !_imp->allPlanesCheckbox && paramExists(kMultiPlaneProcessAllPlanesParam)) {
         _imp->allPlanesCheckbox = fetchBooleanParam(kMultiPlaneProcessAllPlanesParam);
@@ -771,6 +795,24 @@ MultiPlaneEffectPrivate::buildChannelMenus()
     
     // This code requires dynamic choice parameters support.
 
+    // The planes created by the user, if a menu lists them
+    std::list<ImagePlaneDesc> createdPlanes;
+    for (map<string, ChoiceParamClips>::const_iterator it = params.begin(); it != params.end(); ++it) {
+        if (it->second.addCreatedPlanes) {
+            vector<string> extraPlanes;
+            _publicInterface->getExtraneousPlanesCreated(&extraPlanes);
+            for (std::size_t i = 0; i < extraPlanes.size(); ++i) {
+                const ImagePlaneDesc plane = ImagePlaneDesc::mapOFXPlaneStringToPlane(extraPlanes[i]);
+                if (plane.getNumComponents() > 0) {
+                    createdPlanes.push_back(plane);
+                }
+            }
+            break;
+        }
+    }
+    // The planes of a clip and the created planes, for the menus with addCreatedPlanes (a std::list: the
+    // pointers to its elements stay valid)
+    std::list<std::list<ImagePlaneDesc> > clipAndCreatedPlanes;
 
     // For each parameter to refresh
     std::vector<std::pair<ChoiceParam*,std::vector<ChoiceOption> > > perParamOptions;
@@ -779,17 +821,16 @@ MultiPlaneEffectPrivate::buildChannelMenus()
         vector<ChoiceOption> options;
         set<ChoiceOption, ChoiceOption_Compare> optionsSorted;
 
+        // A "None" option first, if asked (as describeInContextAddPlaneChannelChoice() describes it)
+        if (it->second.addNoneOption) {
+            ChoiceOption opt = {kMultiPlanePlaneParamOptionNone, kMultiPlanePlaneParamOptionNoneLabel, ""};
+            options.push_back(opt);
+            optionsSorted.insert(opt);
+        }
         if (it->second.splitPlanesIntoChannels) {
             // Add built-in hard-coded options A.R, A.G, ... 0, 1, B.R, B.G ...
             getHardCodedPlaneOptions(it->second.clipNames, it->second.addConstantOptions, true /*onlyColorPlane*/, &options);
             optionsSorted.insert(options.begin(), options.end());
-        } else {
-            // For plane selectors, we might want a "None" option to select an input plane.
-            if (it->second.addNoneOption) {
-                ChoiceOption opt = {kMultiPlanePlaneParamOptionNone, kMultiPlanePlaneParamOptionNoneLabel, ""};
-                options.push_back(opt);
-                optionsSorted.insert(opt);
-            }
         }
 
         // We don't use a map here to keep the clips in the order of what the user passed them in fetchDynamicMultiplaneChoiceParameter
@@ -840,6 +881,13 @@ MultiPlaneEffectPrivate::buildChannelMenus()
                     availableClipPlanes->push_back(plane);
                 }
 
+            }
+
+            if ( it->second.addCreatedPlanes && !createdPlanes.empty() ) {
+                // a copy: the cached list is also that of the other menus of the clip
+                clipAndCreatedPlanes.push_back(*availableClipPlanes);
+                clipAndCreatedPlanes.back().insert( clipAndCreatedPlanes.back().end(), createdPlanes.begin(), createdPlanes.end() );
+                availableClipPlanes = &clipAndCreatedPlanes.back();
             }
 
             perClipPlanes.push_back(std::make_pair(clip, availableClipPlanes));
@@ -901,6 +949,7 @@ MultiPlaneEffectPrivate::buildChannelMenus()
     {
         std::lock_guard<std::mutex> lock(perClipPlanesAvailableMutex);
         perClipPlanesAvailable.swap(planesAvailable);
+        createdPlanesAvailable.swap(createdPlanes);
     }
     for (std::vector<std::pair<ChoiceParam*,std::vector<ChoiceOption> > >::const_iterator it = perParamOptions.begin(); it != perParamOptions.end(); ++it) {
         vector<string> labels(it->second.size()), hints(it->second.size()), enums(it->second.size());
@@ -1040,8 +1089,10 @@ MultiPlaneEffect::getClipComponents(const ClipComponentsArguments& args, ClipCom
             // The "None" option of a plane selector returns no clip
             continue;
         }
-        // A plane without components (e.g. "None") is not a plane the host can fetch
-        if (plane.getNumComponents() > 0) {
+        // A plane without components (e.g. "None") is not a plane the host can fetch, nor is a plane that the user
+        // created on the effect and that the clip lacks (a menu with addCreatedPlanes): the effect writes it, it
+        // doesn't read it from the clip.
+        if ( (plane.getNumComponents() > 0) && !( it->second.addCreatedPlanes && _imp->isCreatedPlaneOnly(clip, plane) ) ) {
             std::set<std::string>& availablePlanes = clipMap[clip];
 
             std::string ofxComponentsStr = MultiPlane::ImagePlaneDesc::mapPlaneToOFXPlaneString(plane);
@@ -1059,6 +1110,16 @@ MultiPlaneEffect::getClipComponents(const ClipComponentsArguments& args, ClipCom
     }
     return kOfxStatOK;
 } // getClipComponents
+
+// Whether the selected option is the "None" option of a menu that has one. Hosts without option IDs on Choice params
+// (kOfxParamPropChoiceEnum is a StrChoice property in OFX 1.5, a Natron extension on Choice params) only give its label.
+static bool isNoneOptionSelected(const std::string& selectedOptionID,
+                                 bool compareWithID,
+                                 const ChoiceParamClips& param)
+{
+    return param.addNoneOption &&
+           selectedOptionID == (compareWithID ? kMultiPlanePlaneParamOptionNone : kMultiPlanePlaneParamOptionNoneLabel);
+}
 
 static bool findBuiltInSelectedChannel(const std::string& selectedOptionID,
                                        bool compareWithID,
@@ -1078,7 +1139,7 @@ static bool findBuiltInSelectedChannel(const std::string& selectedOptionID,
         return true;
     }
 
-    if (param.addNoneOption && selectedOptionID == kMultiPlanePlaneParamOptionNone) {
+    if ( isNoneOptionSelected(selectedOptionID, compareWithID, param) ) {
         *plane = ImagePlaneDesc::getNoneComponents();
         *retCode = MultiPlaneEffect::eGetPlaneNeededRetCodeReturnedPlane;
         return true;
@@ -1286,7 +1347,7 @@ MultiPlaneEffect::getPlaneNeeded(const std::string& paramName,
             return retCode;
         }
     } else {
-        if (found->second.addNoneOption && selectedOptionID == kMultiPlanePlaneParamOptionNone) {
+        if ( isNoneOptionSelected(selectedOptionID, compareWithID, found->second) ) {
             retPlane = ImagePlaneDesc::getNoneComponents();
             if (clip) {
                 *clip = retClip;
@@ -1349,6 +1410,9 @@ MultiPlaneEffect::getPlaneNeeded(const std::string& paramName,
         foundPlanesPresentForClip = (foundPlanes != _imp->perClipPlanesAvailable.end());
         if (foundPlanesPresentForClip) {
             planesPresentForClip = foundPlanes->second;
+            if (found->second.addCreatedPlanes) {
+                planesPresentForClip.insert( planesPresentForClip.end(), _imp->createdPlanesAvailable.begin(), _imp->createdPlanesAvailable.end() );
+            }
         }
     }
     if (!foundPlanesPresentForClip) {
@@ -1540,7 +1604,8 @@ describeInContextAddPlaneChannelChoice(ImageEffectDescriptor &desc,
                                        const string& name,
                                        const string& label,
                                        const string& hint,
-                                       bool addConstants)
+                                       bool addConstants,
+                                       bool addNoneOption)
     
 {
 
@@ -1556,6 +1621,9 @@ describeInContextAddPlaneChannelChoice(ImageEffectDescriptor &desc,
         desc.addClipPreferencesSlaveParam(*param);
         param->setHint(hint);
         param->setAnimates(false);
+        if (addNoneOption) {
+            param->appendOption(kMultiPlanePlaneParamOptionNoneLabel, "", kMultiPlanePlaneParamOptionNone);
+        }
         addInputChannelOptionsRGBA(param, clips, addConstants /*addContants*/, gHostSupportsMultiPlaneV2 /*onlyColorPlane*/);
 
         if (page) {

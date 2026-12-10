@@ -382,6 +382,11 @@ public:
         bool addConstantOptions;
         bool isOutputPlaneChoice;
         bool hideIfClipDisconnected;
+        // An input-channel or plane menu also lists the planes that the user created on the effect
+        // (getExtraneousPlanesCreated(), Natron's kNatronOfxExtraCreatedPlanes), as the output plane selector does:
+        // a menu whose planes are written, such as the "To" menu of a copy, can then name a plane that its clips
+        // lack. getPlaneNeeded() returns such a plane on the menu's clip, which may not have it. Off by default.
+        bool addCreatedPlanes = false;
         std::vector<OFX::Clip*> dependsClips;
 
         static FetchChoiceParamOptions createFetchChoiceParamOptionsForInputChannel()
@@ -413,6 +418,13 @@ public:
      * @param args.splitPlanesIntoChannelOptions If true, each option will be a channel of a plane
      * @param args.dependsClips The planes available from the given clips will be used to populate the choice options.
      * @param args.isOutputPlaneChoice If true, this is the output plane selector: its planes are those of the output clip
+     * @param args.addNoneOption If true, the first option is "None" (a plane menu, or a channel menu described with
+     * describeInContextAddPlaneChannelChoice(..., addNoneOption = true)), which getPlaneNeeded() returns as the None
+     * plane, with no clip
+     * @param args.addCreatedPlanes If true, the menu also lists the planes that the user created on the effect
+     * (getExtraneousPlanesCreated). getPlaneNeeded() returns such a plane on the menu's clip, and getClipComponents()
+     * doesn't ask that clip for it unless the clip has it: the effect writes it. Nor does it declare it on the output
+     * clip: a plug-in that writes it declares it there itself, in its own getClipComponents.
      **/
     void fetchDynamicMultiplaneChoiceParameter(const std::string& paramName,
                                                const FetchChoiceParamOptions& args);
@@ -509,6 +521,8 @@ OFX::BooleanParamDescriptor* describeInContextAddAllPlanesOutputCheckbox(OFX::Im
 
 /**
  * @brief Add a dynamic choice parameter to select a channel among planes available in one or multiple source clips.
+ * With addNoneOption, its first option is "None" (fetch it with FetchChoiceParamOptions::addNoneOption), and the
+ * other options follow it: a default given by index counts it.
  **/
 OFX::ChoiceParamDescriptor* describeInContextAddPlaneChannelChoice(OFX::ImageEffectDescriptor &desc,
                                                                    OFX::PageParamDescriptor* page,
@@ -516,7 +530,8 @@ OFX::ChoiceParamDescriptor* describeInContextAddPlaneChannelChoice(OFX::ImageEff
                                                                    const std::string& name,
                                                                    const std::string& label,
                                                                    const std::string& hint,
-                                                                   bool addConstants = true);
+                                                                   bool addConstants = true,
+                                                                   bool addNoneOption = false);
 
 /**
  * @brief Add the standard R,G,B,A choices for the given clips.

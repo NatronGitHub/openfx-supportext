@@ -195,7 +195,8 @@ add_subdirectory(otherdir)
 #    - multiplane: MultiPlaneEffect's getClipPreferences sets the Output clip from the output plane selector,
 #      in the general context only, and never remaps the selector's source clip (#246); its getPlaneNeeded
 #      gives the constant 0 for every channel of a disconnected clip, whatever components the host reports
-#      for it (#326);
+#      for it (#326); a channel menu lists the planes created on the effect only if it asks for them, and can
+#      have a None option (#372);
 #    - mask_fringe_premult_invert: the Fringe of the shared mask block and the Invert of the shared (un)premult
 #      block (ofxsMaskMix.h) give the weights and quotients of openfx-misc's reference cases, and their
 #      defaults the former results; the runtime channel selector helpers of ofxsRGBAProcessing.h
