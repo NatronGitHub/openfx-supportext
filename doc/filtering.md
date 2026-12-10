@@ -54,6 +54,13 @@ Each gives the per-pixel interpolation's result.
    samples that line.
    - Where nothing is scaled down, the output is the per-pixel
      interpolation bit for bit, as the tests check.
+   - With Downscale Filtering None, the same holds at every scale, scaled
+     down or not, for the axis-aligned transforms. With the axes swapped, the
+     second pass reads every source row that the window's columns cover,
+     about d W rows per output row (W the window's width, d the source
+     pixels per output pixel along the output rows), against T² taps per
+     pixel for a filter of T taps per axis: with d above T, None is rendered
+     per pixel, as Supersampling is wherever a pixel is scaled down.
    - Scaled-down pixels with Downscale Filtering (`OfxsFilterPrefilterSeparable`,
      Exact's or Feline's taps) are summed in another order than the per-pixel
      prefilter, so the float output may differ from it in the last bit: at most
@@ -81,17 +88,18 @@ Downscale Filtering
 -------------------
 
 The choice `kParamFilterDownscale` (`ofxsFilterDescribeParamDownscale`). The
-indices are `FilterDownscaleEnum`. The C++ default argument is Off, so that a
+indices are `FilterDownscaleEnum`. The C++ default argument is Supersampling, so that a
 plug-in that passes nothing renders its projects as before; the plug-ins of
 openfx-misc pass Exact in their new versions (Transform, TransformMasked,
-Card3D, and CornerPin, CornerPinMasked and Reformat from version 2) and Off in
-their released ones; DirBlur passes nothing (Off). A value outside the options
+Card3D, and CornerPin, CornerPinMasked and Reformat from version 2) and
+Supersampling in their released ones; DirBlur passes nothing (Supersampling). A value outside the options
 fails the render
 with "Unknown downscale filtering", as an unknown Filter does.
 
-- **Off**: the image is supersampled with the bilinear filter where it is
-  scaled down. This is the filtering of the versions before this parameter,
-  and the default that released plug-in versions pass.
+- **Supersampling**: each output pixel averages a regular grid of samples
+  over its footprint in the source, 1 to 81 per axis depending on the scale
+  ("Supersampling" below). This is the filtering of the versions before this
+  parameter, and the default that released plug-in versions pass.
 - **Exact**: the chosen filter's kernel is widened by the norm of each row of J
   (up to 16) along each source axis (`ofxsFilterInterpolate2DPrefilter`). This
   is exact where the rows of J are orthogonal (scales, quarter turns,
@@ -107,27 +115,156 @@ with "Unknown downscale filtering", as an unknown Filter does.
   the chosen filter. It is closer to EWA than Exact where the footprint is not
   aligned with the source axes, and further where it is (see the measurements).
 - **Rows**: renders as the reference host's Transform does, filtering along
-  the rows of the output, then across them ("Rows" below). It is the only
-  option that changes the image where it is not scaled down: a rotated image
-  stays sharper. It is not a default of any plug-in.
+  the rows of the output, then across them ("Rows" below). Apart from None
+  with Box, it is the only option that changes the image where it is not
+  scaled down: a rotated image stays sharper. It is not a default of any plug-in.
+- **None**: one sample per output pixel with the chosen filter, whatever the
+  scale ("None" below). It aliases where the image is scaled down. It is not a
+  default of any plug-in.
 
-A plug-in whose transform is only a scale, a translation, flips and a
-quarter turn (Reformat), where
-Exact is exact, offers Off and Exact only (`eFilterDownscaleSetOffExact`).
+The options are listed in the order of their indices, which projects store:
+None is last, so that the options before it keep the indices that projects
+saved before it have. A plug-in whose
+transform is only a scale, a translation, flips and a quarter turn
+(Reformat), where Exact is exact, offers Supersampling and Exact only
+(`eFilterDownscaleSetSupersamplingExact`); it cannot offer None without
+also listing Feline and Rows, whose indices come first.
 
-Draft renders use Off.
+**Draft renders** use Supersampling with the Impulse filter, whatever the
+Filter and Downscale Filtering values. Transform3x3 never supersamples
+Impulse, so a draft render takes the nearest source pixel at the centre of
+each output pixel: the same image as None with Impulse.
 
 **In a plug-in.** Describe the choice with
 `ofxsFilterDescribeParamDownscale(desc, page, default, set)`, or through
 `Transform3x3DescribeInContextEnd(…, eTransform3x3FilteringSincPrefilter, default)`,
-with Off as the default of the released versions. A plug-in that renders by
+with Supersampling as the default of the released versions. A plug-in that renders by
 itself calls `ofxsFilterInterpolate2DPrefilter` (Exact),
 `ofxsFilterInterpolate2DFeline` (Feline, with one `OfxsFilterFelineGaussCache`
-per thread) with the derivatives J at each pixel, renders Off in draft
-renders, and widens its source RoI as in "The RoI rules" below. Rows is only
+per thread) with the derivatives J at each pixel, or
+`ofxsFilterInterpolate2DSuper` (Supersampling) or `ofxsFilterInterpolate2D`
+(None), renders Supersampling in
+draft renders, and widens its source RoI as in "The RoI rules" below. Rows is only
 supported through `Transform3x3Plugin`: besides `ofxsFilterInterpolate2DRows`,
 its render keeps the derivatives outside the source and applies the black
 edge below, and its RoD and RoI follow its own rules.
+
+### Supersampling
+
+**What it does.** Each output pixel is the mean of a regular grid of samples,
+without jitter (renders are repeatable), spread over its footprint in the
+source: the parallelogram that the output pixel maps to, spanned by the two
+columns of J, Jx = (∂fx/∂x, ∂fy/∂x) and Jy = (∂fx/∂y, ∂fy/∂y)
+(`ofxsFilterInterpolate2DSuper`, `ofxsFilterInterpolate2DSuperInternal`).
+In effect, a box filter over the footprint, each of its samples
+reconstructed with the bilinear filter.
+
+**The grid.** Along each output axis, d = ‖Jx‖ (or ‖Jy‖) is the distance in
+source pixels between two neighbouring output pixels. Where d ≤ 1 on both
+axes, nothing is scaled down, and the pixel is the chosen filter's
+interpolation at its centre, as with None. Otherwise each axis gets n = 3ᵏ
+samples, with s = min(log₃ d, 4) (s = 0 where d ≤ 1) and k = ⌈s − ½⌉ (s
+rounded to the nearest integer, halves down):
+
+| d, source pixels per output pixel | scale 1/d | samples on the axis |
+|---|---|---|
+| up to √3 ≈ 1.73 | 0.577 or more | 1 |
+| up to 3^1.5 ≈ 5.20 | 0.192 or more | 3 |
+| up to 3^2.5 ≈ 15.6 | 0.0642 or more | 9 |
+| up to 3^3.5 ≈ 46.8 | 0.0214 or more | 27 |
+| beyond | less | 81, the cap (k ≤ 4) |
+
+With p the source position of the output pixel's centre, the samples are at
+p + (i / nx) Jx + (j / ny) Jy, for i = −(nx − 1)/2 … (nx − 1)/2 and j =
+−(ny − 1)/2 … (ny − 1)/2: the centres of an nx × ny grid of equal cells
+over the footprint, about one per source pixel (their spacing d / n is
+between 1/√3 and √3 source pixels, and grows beyond the cap). Every sample has the same weight,
+1 / (nx ny). The centre sample (i = j = 0) is the chosen filter's
+interpolation, clamped with Clamp; the others are bilinear, without Clamp.
+
+Two filters are not sampled on that grid:
+- **Box** integrates the source over the axis-aligned bounding box of the
+  footprint, divided by its area (`ofxsFilterIntegrate2d`), wherever J is not
+  0: at every scale, not only where the image is scaled down.
+- **Impulse** is never supersampled by Transform3x3: it takes the nearest
+  source pixel at every scale, as with None.
+
+Outside the source, it depends on Black Outside:
+- **With Black Outside**, a pixel whose centre maps more than half a source
+  pixel outside the source has no derivatives (J = 0), and gets the plain
+  filter. Closer to the edge, where the centre falls outside the source and
+  the four corners of its footprint do too, the pixel is the centre's value,
+  with no other sample.
+- **Without Black Outside**, the source's edge pixels repeat outside it. A
+  pixel whose centre maps more than half a source pixel beyond the left or
+  right edge has no derivatives of the source x (beyond the bottom or top
+  edge, of the source y): its footprint is flattened onto the edge, and its
+  samples spread only along the edge, over the repeated edge pixels. Box's
+  bounding box then has no area, and Box takes the nearest pixel. Beyond a
+  corner, both are 0, and the pixel gets the plain filter.
+
+**Cost.** nx × ny interpolations per output pixel: about d² for a uniform
+scale by 1/d (between d²/3 and 3d²), up to 81 × 81 = 6561 below a scale of
+about 1/47. It grows with the downscale, as Exact's does, and much faster
+than None's, which stays at one.
+
+**What to expect.** The box over the footprint removes most of the aliasing
+of a downscale, without ringing (the bilinear samples have no negative
+weights). Its limits:
+- an axis scaled by 0.577 or more has one sample: it is not filtered, and
+  aliases as with None (a uniform downscale to 0.6 is None's render, except
+  with Box);
+- each step of the table changes the number of samples at once, so an
+  animated scale that crosses a threshold (0.577, 0.192, …) shows a step in
+  sharpness;
+- fine regular patterns keep a faint moiré, since a box over the footprint
+  passes some of the frequencies above the output's Nyquist frequency, and
+  the samples can be up to √3 source pixels apart (more beyond the cap);
+- the chosen filter weighs only the centre sample, 1 / (nx ny) of the result:
+  scaled down, the image looks the same whatever the Filter, and softer than
+  Exact or Feline with a sharp filter such as Lanczos.
+
+**Compared with the other options.** It is None where no axis is scaled
+below 0.577, except with Box. Exact and Feline widen the chosen filter by the scale instead:
+the filter's character is kept at every scale, the result changes gradually
+with the scale, and Feline also follows the footprint of rotations, skews and
+perspectives. Use Supersampling to render the projects made before this
+parameter as they were (the released plug-in versions default to it), or for
+a moderate downscale where its box is enough.
+
+### None
+
+**What it does.** Each output pixel is the chosen filter's interpolation at
+the source position of its centre (`ofxsFilterInterpolate2D`), whatever J:
+the filter's kernel keeps its own radius, in source pixels, at every scale,
+and nothing widens it or averages several samples. Where nothing is scaled
+down, this is what Supersampling, Exact and Feline render too. With Box, one
+sample has no area: Box is then the nearest source pixel, as Impulse, at
+every scale, where the other options integrate it over the footprint.
+
+**Cost.** One interpolation per output pixel at every scale, the fastest
+option. Scales and flips are rendered in two passes at every scale (path 2
+above), and quarter turns while the output rows are scaled by 1/T or more
+(T the filter's taps per axis), the same output bit for bit; the other
+transforms, and Box and Impulse (which have no two-pass steps), are rendered
+per pixel, or copied where path 1 applies. The source RoI is not widened: it is Supersampling's.
+
+**What to expect.** Scaled down by 1/d, neighbouring samples are d source
+pixels apart, and the details smaller than an output pixel are skipped
+rather than averaged: they alias. Thin lines and sharp edges come out jagged
+or broken, fine regular patterns (checkers, fabrics, grids, text) show
+moiré, and in an animation the skipped details flicker and crawl as the
+samples move across them. The smoothing filters (Mitchell, Parzen, Notch)
+reduce it a little; nothing removes it.
+
+**When to use it.** For speed, where aliasing doesn't matter (previews,
+rough work); where the source has no detail finer than the output pixels
+(it is soft or already blurred, or scaled down by little); or where each
+output pixel must be the filter's value at one point of the source rather
+than an average over an area (data such as motion vectors or depth, where an
+average can make values that are not in the source). Supersampling is None
+where no axis is scaled below 0.577, except with Box, and a draft render is
+None with Impulse.
 
 ### Rows
 
@@ -221,7 +358,7 @@ options, all eight neighbours get a part.
   where the reference is black.
 - Impulse is the nearest pixel along the row, then, in its column, the
   nearest pixel on the line. Box is supersampled where the image is scaled
-  down, as with the other options (the reference has no Box).
+  down, as with Supersampling, Exact and Feline (the reference has no Box).
 
 **What was measured.** Every rule comes from the reference host's renders,
 sampled at pixel centres to 5 to 7 digits: one white pixel through 70 affine

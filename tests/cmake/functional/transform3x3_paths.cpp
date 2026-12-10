@@ -6,16 +6,19 @@
 // and outside it. The reference interpolates each output pixel with the kernel, then mixes and masks it with
 // ofxsMaskMix, pixel by pixel, without the render's rows. The renders vary:
 // - the row driver (#303): rotations, an upscale and a perspective, with every filter, Clamp, Black Outside and
-//   Downscale Filtering (Off, Exact, Feline, Rows), on float RGBA (also with -0, NaN and +-inf samples); and, on
-//   fewer cases, byte and short sources, a masked plug-in with a mask and Mix 0.6, and motion blur (a shutter
-//   over a transform that doesn't move: every sample is the pixel of the transform, so the mean is too);
+//   Downscale Filtering (Supersampling, Exact, Feline, Rows, None), on float RGBA (also with -0, NaN and +-inf samples);
+//   and, on fewer cases (also with Rows and None), byte and short sources, a masked plug-in with a mask and Mix 0.6, and
+//   motion blur (a shutter over a transform that doesn't move: every sample is the pixel of the transform, so the mean
+//   is too);
 // - the pixel copy (#313): integer translations, quarter turns and flips at scale 1, where the interpolating
 //   filters are copied, also on float sources with -0, NaN and +-inf samples (where the render must
 //   interpolate), one of them only in the column of the -1 taps (the sinc-based filters too, since their weights are exact,
 //   #317);
 // - the two passes (#314): the axis-aligned and axis-swapping transforms that scale no pixel down (fractional
 //   translations, upscales, flips, a homogeneous coordinate other than 1), and the downscales by 3.5 of one
-//   axis without Downscale Filtering (supersampled per pixel, never in two passes);
+//   axis without Downscale Filtering (supersampled per pixel, never in two passes; with None, in two passes when
+//   axis-aligned, and with the axes swapped while the output rows are scaled by 1/T or more, for T taps per
+//   axis, per pixel beyond);
 // - the rotations with a uniform scale down (#315), isotropic footprints that Exact renders per pixel (no
 //   grid approximates them any more);
 // - Feline's lazy render (#292, OfxsFilterFelineLazy) of rotations, a skew and a rotated output scaled down,
@@ -39,6 +42,9 @@
 // - Rows with Black Outside: the RoD contains every output pixel that is not 0 (testRowsRoD), for pictures scaled
 //   down and a rotation; a tile rendered from the source RoI that the plug-in asks for equals the tile rendered from
 //   the whole source (testRowsTiles); Rows also with motion blur and masked, in the row driver and the pixel copy.
+// - Downscale Filtering None and Supersampling against their definitions (testNone): None is ofxsFilterInterpolate2D at
+//   every scale, per pixel and in two passes (also scaled down by 1/8 and 1/32), Supersampling is ofxsFilterInterpolate2DSuper, and they are the same
+//   where no axis is scaled below 1/sqrt(3) (except Box);
 // - the host's threads: renders with 1, 2, 4 and 8 threads (SxMock::setThreads) give the same bytes as without
 //   threads, for the renders that take blocks of rows and for those that keep bands; and the motion blur's
 //   sample times (ofxsTransform3x3VanDerCorput2) against the per-digit van der Corput loop.
@@ -158,7 +164,7 @@ struct Instance
                 }
             }
         }
-        mock.addParam(kParamFilterDownscale, kOfxParamTypeChoice, V{(double)OFX::eFilterDownscaleOff});
+        mock.addParam(kParamFilterDownscale, kOfxParamTypeChoice, V{(double)OFX::eFilterDownscaleSupersampling});
         mock.addParam(kParamTransform3x3Invert, kOfxParamTypeBoolean, V{0.});
         mock.addParam(kParamTransform3x3MotionBlur, kOfxParamTypeDouble, V{0.});
         mock.addParam(kParamTransform3x3DirectionalBlur, kOfxParamTypeBoolean, V{0.});
@@ -290,11 +296,12 @@ struct Render
     OFX::FilterEnum filter;
     bool clamp;
     bool blackOutside;
-    bool prefilter; // Downscale Filtering: Exact, or Feline with feline (else Off)
+    bool prefilter; // Downscale Filtering: Exact, or Feline with feline (else Supersampling)
     bool feline;
     bool masked; // the masked plug-in, with a mask and Mix 0.6 (false on a masked instance: Mix 1, no mask)
     bool blur; // motion blur, over a transform that doesn't move
     bool rows = false; // Downscale Filtering Rows (then prefilter and feline are false)
+    bool none = false; // Downscale Filtering None (then prefilter, feline and rows are false)
     OFX::MaskClampEnum maskClamp = OFX::MaskClampEnum::eMaskClampNone; // the plug-in's mask clamp (setMaskClamp), when masked
     std::optional<float> mix = std::nullopt; // the Mix of the reference, unclamped, of a masked plug-in (by default 0.6 when masked, else
                                              // 1 for the unmasked plug-in or Mix 1)
@@ -322,6 +329,7 @@ reference(const OFX::Image* src,
     OFX::Transform3x3Sampling s = { src, src->getBounds(), r.blackOutside, r.prefilter, r.clamp && OFX::ofxsFilterUsesClamp(r.filter),
                                     r.prefilter && r.feline };
     s.rows = r.rows;
+    s.none = r.none;
     const int w = win.x2 - win.x1;
     std::vector<float> pixels( (size_t)w * 4 );
     ref->assign( (size_t)w * (win.y2 - win.y1) * 4, PIX() );
@@ -385,8 +393,8 @@ check(Instance& in,
     in.set(kParamFilterType, r.filter);
     in.set(kParamFilterClamp, r.clamp);
     in.set(kParamFilterBlackOutside, r.blackOutside);
-    in.set(kParamFilterDownscale, r.rows ? OFX::eFilterDownscaleRows : !r.prefilter ? OFX::eFilterDownscaleOff : r.feline ? OFX::eFilterDownscaleFeline
-           : OFX::eFilterDownscaleExact);
+    in.set(kParamFilterDownscale, r.none ? OFX::eFilterDownscaleNone : r.rows ? OFX::eFilterDownscaleRows : !r.prefilter
+           ? OFX::eFilterDownscaleSupersampling : r.feline ? OFX::eFilterDownscaleFeline : OFX::eFilterDownscaleExact);
     in.set(kParamTransform3x3MotionBlur, r.blur ? 1. : 0.);
     in.set(kParamShutter, r.blur ? 1. : 0.);
     OFX::RenderArguments args = OFX::RenderArguments();
@@ -453,9 +461,10 @@ check(Instance& in,
     }
     if (!same) {
         ++gFailures;
-        std::printf("FAIL %s, %s source, depth %d: filter %d, Clamp %d, Black Outside %d, Prefilter %d, Feline %d, Rows %d, masked %d, "
-                    "blur %d: the render differs from the per-pixel reference\n", t.name, sourceName, (int)sizeof(PIX),
-                    (int)r.filter, (int)r.clamp, (int)r.blackOutside, (int)r.prefilter, (int)r.feline, (int)r.rows, (int)r.masked, (int)r.blur);
+        std::printf("FAIL %s, %s source, depth %d: filter %d, Clamp %d, Black Outside %d, Prefilter %d, Feline %d, Rows %d, None %d, "
+                    "masked %d, blur %d: the render differs from the per-pixel reference\n", t.name, sourceName, (int)sizeof(PIX),
+                    (int)r.filter, (int)r.clamp, (int)r.blackOutside, (int)r.prefilter, (int)r.feline, (int)r.rows, (int)r.none,
+                    (int)r.masked, (int)r.blur);
         if constexpr (std::is_same<PIX, float>::value) {
             std::printf("  first differing value %zu: reference 0x%08x, render 0x%08x\n", gFirstDifference.index,
                         (unsigned)gFirstDifference.reference, (unsigned)gFirstDifference.render);
@@ -488,22 +497,27 @@ testDepth(Instance* inst[2],
         const char* sourceName = samples == eSamplesRandom ? "random" : samples == eSamplesSpecial ? "special" : "NaN column";
         for (size_t t = 0; t < n; ++t) {
             for (int filter = OFX::eFilterImpulse; filter <= OFX::eFilterSinc4; ++filter) {
-                for (int k = 0; k < (all ? 16 : 6); ++k) {
+                for (int k = 0; k < (all ? 20 : 8); ++k) {
                     Render r;
                     r.filter = (OFX::FilterEnum)filter;
                     if (all) {
-                        // every Clamp, Black Outside and Downscale Filtering (Off, Exact, Feline, Rows), unmasked, no blur
+                        // every Clamp, Black Outside and Downscale Filtering (Supersampling, Exact, Feline, Rows, None), unmasked,
+                        // no blur
                         r.clamp = k & 1; r.blackOutside = k & 2; r.prefilter = (k >= 4) && (k < 12); r.feline = (k >= 8) && (k < 12);
-                        r.rows = k >= 12; r.masked = false; r.blur = false;
+                        r.rows = (k >= 12) && (k < 16); r.none = k >= 16; r.masked = false; r.blur = false;
                     } else if (k < 4) {
                         // masked or not, blur or not, Clamp, Black Outside and Prefilter alternating
                         r.masked = k & 1; r.blur = k & 2; r.clamp = (filter + k) & 1; r.blackOutside = (filter + k) & 2;
                         r.prefilter = (k == 1) || (k == 3); // Exact, Feline
                         r.feline = k == 3;
-                    } else {
+                    } else if (k < 6) {
                         // Rows, masked, or with motion blur (ofxsFilterInterpolate2DRows per sample)
                         r.masked = k == 4; r.blur = k == 5; r.clamp = (filter + k) & 1; r.blackOutside = (filter + k) & 2;
                         r.prefilter = false; r.feline = false; r.rows = true;
+                    } else {
+                        // None, masked, or with motion blur (ofxsFilterInterpolate2D per sample)
+                        r.masked = k == 6; r.blur = k == 7; r.clamp = (filter + k) & 1; r.blackOutside = (filter + k) & 2;
+                        r.prefilter = false; r.feline = false; r.none = true;
                     }
                     if (r.prefilter && transforms[t].prefilterOff) {
                         continue;
@@ -681,17 +695,22 @@ testThreadsOf(Instance& in)
     perspective(2,0) = 0.002;
     perspective(2,1) = 0.001;
     const Case cases[] = {
-        { "per pixel, rotation", affine(c, -s, 40., s, c, -30.), OFX::eFilterCubic, false, true, OFX::eFilterDownscaleOff, 0. },
+        { "per pixel, rotation", affine(c, -s, 40., s, c, -30.), OFX::eFilterCubic, false, true, OFX::eFilterDownscaleSupersampling, 0. },
         { "per pixel, rotation, Keys, Clamp, edges", affine(1.1 * c, -1.1 * s, 60., 1.1 * s, 1.1 * c, -40.), OFX::eFilterKeys, true, false,
-          OFX::eFilterDownscaleOff, 0. },
-        { "per pixel, perspective, Lanczos4", perspective, OFX::eFilterLanczos4, false, true, OFX::eFilterDownscaleOff, 0. },
-        { "motion blur, moving rotation", affine(c, -s, 40., s, c, -30.), OFX::eFilterCubic, false, true, OFX::eFilterDownscaleOff, 1. },
-        { "two passes, fractional translation", affine(1., 0., 3.25, 0., 1., -2.5), OFX::eFilterKeys, false, true, OFX::eFilterDownscaleOff, 0. },
+          OFX::eFilterDownscaleSupersampling, 0. },
+        { "per pixel, perspective, Lanczos4", perspective, OFX::eFilterLanczos4, false, true, OFX::eFilterDownscaleSupersampling, 0. },
+        { "motion blur, moving rotation", affine(c, -s, 40., s, c, -30.), OFX::eFilterCubic, false, true, OFX::eFilterDownscaleSupersampling, 1. },
+        { "two passes, fractional translation", affine(1., 0., 3.25, 0., 1., -2.5), OFX::eFilterKeys, false, true, OFX::eFilterDownscaleSupersampling, 0. },
         { "separable prefilter, scale 1/2", affine(2., 0., 1.5, 0., 2., -3.), OFX::eFilterCubic, false, true, OFX::eFilterDownscaleExact, 0. },
         { "Exact, rotation scaled down", affine(1.8 * c, -1.8 * s, 50., 1.8 * s, 1.8 * c, -20.), OFX::eFilterCubic, true, true,
           OFX::eFilterDownscaleExact, 0. },
         { "Feline, rotation scaled down", affine(1.8 * c, -1.8 * s, 50., 1.8 * s, 1.8 * c, -20.), OFX::eFilterCubic, false, true,
           OFX::eFilterDownscaleFeline, 0. },
+        { "None, two passes, scale 1/3", affine(3., 0., 1.5, 0., 3., -3.), OFX::eFilterLanczos4, true, true, OFX::eFilterDownscaleNone, 0. },
+        { "None, swapped axes scaled down", affine(0., 2.5, 1.5, 2.5, 0., -3.), OFX::eFilterCubic, false, false,
+          OFX::eFilterDownscaleNone, 0. },
+        { "None, motion blur, moving rotation", affine(2. * c, -2. * s, 40., 2. * s, 2. * c, -30.), OFX::eFilterCubic, false, true,
+          OFX::eFilterDownscaleNone, 1. },
     };
     for (const char* cl : { kOfxImageEffectOutputClipName, kOfxImageEffectSimpleSourceClipName }) {
         in.mock.clips[cl]->s[kOfxImageEffectPropComponents] = { kOfxImageComponentRGBA };
@@ -742,8 +761,8 @@ testThreads(Instance& in)
 {
     testThreadsOf<float>(in);
     testThreadsOf<unsigned char>(in);
-    std::printf("threads: per pixel, motion blur over a moving transform, two passes, the separable prefilter, Exact and Feline, "
-                "with 1, 2, 4 and 8 threads\n");
+    std::printf("threads: per pixel, motion blur over a moving transform, two passes, the separable prefilter, Exact, Feline and "
+                "None, with 1, 2, 4 and 8 threads\n");
 }
 
 // The motion blur's sample times (ofxsTransform3x3VanDerCorput2) are the van der Corput sequence in base 2 as the
@@ -1361,7 +1380,7 @@ testRowsTiles(Instance& in)
     }
     in.set(kParamFilterType, OFX::eFilterCubic);
     in.set(kParamFilterBlackOutside, 1.);
-    in.set(kParamFilterDownscale, OFX::eFilterDownscaleOff);
+    in.set(kParamFilterDownscale, OFX::eFilterDownscaleSupersampling);
     std::printf("Rows tiles: %d tiles from their source RoI\n", tiles);
 }
 
@@ -1447,7 +1466,7 @@ testDescribeOptIn()
             OFX::ofxsMaskDescribeParams(desc, NULL);
         } else {
             OFX::Transform3x3DescribeInContextEnd(desc, OFX::eContextFilter, NULL, true, params, OFX::eTransform3x3FilteringCubic,
-                                                  OFX::eFilterDownscaleOff, /*maskFringe=*/ true);
+                                                  OFX::eFilterDownscaleSupersampling, /*maskFringe=*/ true);
         }
         ++gChecks;
         if ( (mock.params.params.count(kParamMaskFringe) != 0) != (k == 2) ) {
@@ -1483,6 +1502,155 @@ testDescribeOptIn()
     OFX::Private::gParamSuite = saved;
 }
 
+// The render of kWin with Downscale Filtering d, on float RGBA, unmasked, without motion blur
+std::vector<float>
+renderDownscale(Instance& in,
+                const OFX::Matrix3x3& H,
+                OFX::FilterEnum filter,
+                bool clamp,
+                bool blackOutside,
+                OFX::FilterDownscaleEnum d,
+                TestImage<float>& src)
+{
+    TestImage<float> dst(kWin, 4, eSamplesZero);
+    for (const char* c : { kOfxImageEffectOutputClipName, kOfxImageEffectSimpleSourceClipName }) {
+        in.mock.clips[c]->s[kOfxImageEffectPropComponents] = { kOfxImageComponentRGBA };
+        in.mock.clips[c]->s[kOfxImageEffectPropPixelDepth] = { kOfxBitDepthFloat };
+    }
+    gImages.clear();
+    gImages[in.mock.clips[kOfxImageEffectOutputClipName].get()] = &dst.props;
+    gImages[in.mock.clips[kOfxImageEffectSimpleSourceClipName].get()] = &src.props;
+    in.plugin->inverse = H;
+    in.set(kParamFilterType, filter);
+    in.set(kParamFilterClamp, clamp);
+    in.set(kParamFilterBlackOutside, blackOutside);
+    in.set(kParamFilterDownscale, d);
+    in.set(kParamTransform3x3MotionBlur, 0.);
+    in.set(kParamShutter, 0.);
+    OFX::RenderArguments args = OFX::RenderArguments();
+    args.time = 0.;
+    args.renderScale.x = args.renderScale.y = 1.;
+    args.renderWindow = kWin;
+    args.fieldToRender = OFX::eFieldNone;
+    args.renderQualityDraft = false;
+    static_cast<OFX::ImageEffect&>(*in.plugin).render(args);
+    gImages.clear();
+
+    return dst.data;
+}
+
+// Downscale Filtering None and Supersampling, against their definitions written out with the interpolations of
+// ofxsFilter.h, not through the processor's kernel: on float RGBA, with every filter, Clamp and Black Outside, for
+// scales of 1, an upscale, scales down by 0.6 (one sample per axis), 1/2, 1/3.5 on one axis, 1/10 by 1/6, 1/8 and
+// 1/32, a flip, swapped axes (1/2.5, 1/8, 1/32), a rotation and a perspective (per pixel, and in two passes for the
+// axis-aligned ones):
+// - None is ofxsFilterInterpolate2D at the centre of each output pixel, at every scale, bit for bit;
+// - Supersampling is ofxsFilterInterpolate2DSuper (Impulse: ofxsFilterInterpolate2D), as before None, bit for bit;
+// - where no axis is scaled below 1/sqrt(3) (one sample per axis), Supersampling is None's render, except with Box,
+//   which it integrates over the footprint; scaled down by 1/2, they differ (Cubic).
+void
+testNone(Instance& in)
+{
+    const double c = std::cos(0.3), s = std::sin(0.3);
+    OFX::Matrix3x3 perspective = affine(2. * c, -2. * s, 4., 2. * s, 2. * c, -3.);
+    perspective(2,0) = 0.004; perspective(2,1) = 0.002;
+    struct
+    {
+        const char* name;
+        OFX::Matrix3x3 H;
+        bool oneSample; // one Supersampling sample per axis (no axis scaled below 1/sqrt(3))
+    } const transforms[] = {
+        { "fractional translation", affine(1., 0., 0.3, 0., 1., -0.2), true },
+        { "upscale", affine(0.6, 0., 3., 0., 0.6, 2.), true },
+        { "scale 0.6", affine(1. / 0.6, 0., -2., 0., 1. / 0.6, -1.5), true },
+        { "scale 1/2", affine(2., 0., -5., 0., 2., -4.), false },
+        { "scale 1/3.5 in x", affine(3.5, 0., -10., 0., 1., 0.25), false },
+        { "scale 1/10 by 1/6", affine(10., 0., -100., 0., 6., -50.), false },
+        { "scale 1/8", affine(8., 0., 0.3, 0., 8., -0.2), false },
+        { "scale 1/32", affine(32., 0., 1., 0., 32., -1.), false },
+        { "swapped axes, scale 1/8", affine(0., 8., 0.3, 8., 0., -0.2), false },
+        { "swapped axes, scale 1/32", affine(0., 32., 1., 32., 0., -1.), false },
+        { "flip, scale 1/2 by 1/1.5", affine(-2., 0., 40., 0., 1.5, 0.), false },
+        { "swapped axes, scale 1/2.5", affine(0., 2.5, -3., 2.5, 0., -4.), false },
+        { "rotation, scale 1/2.3", affine(2.3 * c, -2.3 * s, 4., 2.3 * s, 2.3 * c, -3.), false },
+        { "perspective, scale 1/2", perspective, false },
+    };
+    TestImage<float> src(kSrcB, 4, eSamplesRandom);
+    const OfxRectI bounds = src.image->getBounds();
+    int differ = 0; // the Cubic renders scaled down by 1/2 where None and Supersampling differ
+    for (const auto& t : transforms) {
+        for (int f = OFX::eFilterImpulse; f <= OFX::eFilterSinc4; ++f) {
+            for (int k = 0; k < 4; ++k) {
+                const OFX::FilterEnum filter = (OFX::FilterEnum)f;
+                const bool clamp = k & 1, blackOutside = k & 2;
+                std::vector<float> none( (size_t)(kWin.x2 - kWin.x1) * (kWin.y2 - kWin.y1) * 4, 0.f );
+                std::vector<float> super( none.size(), 0.f );
+                const bool dispatched = OFX::ofxsFilterDispatch<OFX::eFilterSetSinc>(filter, clamp, [&](auto fc, auto cc) {
+                    constexpr OFX::FilterEnum F = decltype(fc)::value;
+                    constexpr bool C = decltype(cc)::value;
+                    for (int y = kWin.y1; y < kWin.y2; ++y) {
+                        for (int x = kWin.x1; x < kWin.x2; ++x) {
+                            const size_t i = ( (size_t)(y - kWin.y1) * (kWin.x2 - kWin.x1) + (x - kWin.x1) ) * 4;
+                            double fx, fy, J[4];
+                            if ( !OFX::ofxsFilterTransformPixel(t.H, x, y, bounds, blackOutside, &fx, &fy, J) ) {
+                                continue; // 0
+                            }
+                            OFX::ofxsFilterInterpolate2D<float, 4, F, C>(fx, fy, src.image.get(), blackOutside, &none[i]);
+                            if constexpr (F == OFX::eFilterImpulse) {
+                                OFX::ofxsFilterInterpolate2D<float, 4, F, C>(fx, fy, src.image.get(), blackOutside, &super[i]);
+                            } else {
+                                OFX::ofxsFilterInterpolate2DSuper<float, 4, F, C>(fx, fy, J[0], J[1], J[2], J[3], src.image.get(),
+                                                                                  blackOutside, &super[i]);
+                            }
+                        }
+                    }
+                });
+                ++gChecks;
+                if (!dispatched) {
+                    ++gFailures;
+                    std::printf("FAIL none, %s: filter %d: no reference (the filter was not dispatched)\n", t.name, f);
+                }
+                const std::vector<float> gotNone = renderDownscale(in, t.H, filter, clamp, blackOutside, OFX::eFilterDownscaleNone, src);
+                const std::vector<float> gotSuper = renderDownscale(in, t.H, filter, clamp, blackOutside,
+                                                                    OFX::eFilterDownscaleSupersampling, src);
+                const auto same = [](const std::vector<float>& a, const std::vector<float>& b) {
+                    return std::memcmp( a.data(), b.data(), a.size() * sizeof(float) ) == 0;
+                };
+                ++gChecks;
+                if ( !same(gotNone, none) ) {
+                    ++gFailures;
+                    std::printf("FAIL none, %s: filter %d, Clamp %d, Black Outside %d: None is not ofxsFilterInterpolate2D\n",
+                                t.name, f, (int)clamp, (int)blackOutside);
+                }
+                ++gChecks;
+                if ( !same(gotSuper, super) ) {
+                    ++gFailures;
+                    std::printf("FAIL none, %s: filter %d, Clamp %d, Black Outside %d: Supersampling is not "
+                                "ofxsFilterInterpolate2DSuper\n", t.name, f, (int)clamp, (int)blackOutside);
+                }
+                if ( t.oneSample && (filter != OFX::eFilterBox) ) {
+                    ++gChecks;
+                    if ( !same(gotSuper, gotNone) ) {
+                        ++gFailures;
+                        std::printf("FAIL none, %s: filter %d, Clamp %d, Black Outside %d: with one sample per axis, "
+                                    "Supersampling is not None\n", t.name, f, (int)clamp, (int)blackOutside);
+                    }
+                }
+                if ( (std::string(t.name) == "scale 1/2") && (filter == OFX::eFilterCubic) ) {
+                    differ += !same(gotSuper, gotNone);
+                }
+            }
+        }
+    }
+    ++gChecks;
+    if (differ != 4) {
+        ++gFailures;
+        std::printf("FAIL none: scaled down by 1/2 with Cubic, None and Supersampling differ in %d renders of 4\n", differ);
+    }
+    std::printf("none: None is ofxsFilterInterpolate2D and Supersampling ofxsFilterInterpolate2DSuper at every scale, "
+                "and the same where no axis is scaled below 1/sqrt(3)\n");
+}
+
 } // namespace
 
 int
@@ -1515,6 +1683,7 @@ main()
     testDescribeOptIn();
     testThreads(unmasked);
     testVanDerCorput();
+    testNone(unmasked);
     std::printf("transform3x3 paths: %d renders differ from the reference in NaN signs only (every number the same)\n", gNaNSignsOnly);
     std::printf("transform3x3 paths: %d checks, %d failed\n", gChecks, gFailures);
 

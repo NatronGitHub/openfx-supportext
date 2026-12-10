@@ -53,10 +53,18 @@ namespace OFX {
     "composite over."
 #define kParamFilterDownscale "downscaleFiltering"
 #define kParamFilterDownscaleLabel "Downscale Filtering"
-#define kParamFilterDownscaleHint "How the image is filtered where the transform scales it down, so that the details too small " \
-    "for the output blur instead of aliasing. Box is not affected, nor is Impulse, except with Rows, where it takes " \
-    "the nearest pixel along the row, then the nearest one in its column. Off in draft renders."
-#define kParamFilterDownscaleOptionOff "Off", "Supersample with the bilinear filter.", "off"
+#define kParamFilterDownscaleHint "How the image is filtered where the transform scales it down: the details too small for " \
+    "the output are averaged (blurred) instead of aliasing, or, with None, skipped (aliased). Where the image is not " \
+    "scaled down, Supersampling, Exact, Feline and None give the same image, except None with Box. Box averages the " \
+    "source under each output pixel, except with None, where it takes the nearest pixel, as Impulse does. Impulse takes " \
+    "the nearest pixel with every option; with Rows, the nearest pixel along the row, then the nearest one in its " \
+    "column. Draft renders use Supersampling with Impulse: the nearest pixel."
+#define kParamFilterDownscaleOptionSupersampling "Supersampling", "Average a regular grid of samples over the area of the " \
+    "source that each output pixel covers. Along each axis of the output, the grid has 1 sample where the output pixel " \
+    "spans up to 1.73 source pixels (a scale of 0.577 or more: as with None, except with Box), 3 up to 5.2, 9 up to " \
+    "15.6, 27 up to 46.8, and 81 beyond. The centre sample uses the chosen filter, the others the bilinear filter. The " \
+    "cost grows with the downscale, up to 81 x 81 samples per pixel. This is the filtering of the plug-in versions that " \
+    "came before this parameter.", "supersampling"
 #define kParamFilterDownscaleOptionExact "Exact", "Widen the filter by the inverse of the scale (up to 1/16) in each direction " \
     "of the source image. Slow when the scale is small, and with motion blur, whose cost is multiplied by the number of " \
     "samples.", "exact"
@@ -66,32 +74,41 @@ namespace OFX {
     "image is not scaled down, the filter interpolates it.", "feline"
 #define kParamFilterDownscaleOptionRows "Rows", "Filter along the rows of the output: a rotated or skewed image stays " \
     "sharper than with Exact or Feline. Unlike them, this option changes the image even where it is not scaled down.", "rows"
+#define kParamFilterDownscaleOptionNone "None", "One sample per output pixel, at its centre, with the chosen filter, whatever " \
+    "the scale: the fastest option. Where the image is scaled down, the details smaller than an output pixel are skipped " \
+    "instead of averaged: expect aliasing (jagged edges, moire on fine patterns, flickering in motion). Use it where the " \
+    "source has no such details, or for speed. With Box, it takes the nearest pixel, as Impulse does.", "none"
 
 // The options of Downscale Filtering (kParamFilterDownscale), in their order in the Choice
 enum FilterDownscaleEnum
 {
-    eFilterDownscaleOff = 0, // supersampling (ofxsFilterInterpolate2DSuper)
+    eFilterDownscaleSupersampling = 0, // supersampling (ofxsFilterInterpolate2DSuper)
     eFilterDownscaleExact, // the per-pixel prefilter of the filter (ofxsFilterInterpolate2DPrefilter)
     eFilterDownscaleFeline, // EWA by Feline (ofxsFilterInterpolate2DFeline)
     eFilterDownscaleRows, // along the rows of the output, as the reference's Transform (ofxsFilterInterpolate2DRows)
+    eFilterDownscaleNone, // one sample per output pixel, whatever the scale (ofxsFilterInterpolate2D)
 };
 
 // Whether a Downscale Filtering value (kParamFilterDownscale) is a FilterDownscaleEnum: check it before the
 // cast, as ofxsFilterIsValid (a corrupt project, a buggy host, an option of a later version).
-// ofxsChoiceToEnum(value, eFilterDownscaleRows) checks and converts in one call.
+// ofxsChoiceToEnum(value, eFilterDownscaleNone) checks and converts in one call.
 constexpr bool
 ofxsFilterDownscaleIsValid(int value)
 {
-    return ofxsChoiceToEnum(value, eFilterDownscaleRows).has_value();
+    return ofxsChoiceToEnum(value, eFilterDownscaleNone).has_value();
 }
 
-// The options a plug-in describes: Off, Exact, Feline and Rows, or only Off and Exact (Reformat, whose transform is
-// a scale, a translation, flips and a quarter turn, where Exact is exact)
+// The options a plug-in describes: Supersampling, Exact, Feline, Rows and None, or only Supersampling and Exact
+// (Reformat, whose transform is a scale, a translation, flips and a quarter turn, where Exact is exact)
 enum FilterDownscaleSetEnum
 {
     eFilterDownscaleSetAll = 0,
-    eFilterDownscaleSetOffExact,
+    eFilterDownscaleSetSupersamplingExact,
 };
+
+// The former names of Supersampling (Off), until openfx-misc uses the new ones: remove them then (#381)
+inline constexpr FilterDownscaleEnum eFilterDownscaleOff = eFilterDownscaleSupersampling;
+inline constexpr FilterDownscaleSetEnum eFilterDownscaleSetOffExact = eFilterDownscaleSetSupersamplingExact;
 
 enum FilterEnum
 {
@@ -313,29 +330,30 @@ ofxsFilterDescribeParamsInterpolate2D(OFX::ImageEffectDescriptor &desc,
 // The Downscale Filtering choice (kParamFilterDownscale), for the plug-ins whose render uses
 // ofxsFilterInterpolate2DPrefilter(): define it right after ofxsFilterDescribeParamsInterpolate2D() (after
 // Black Outside), so that the parameters that Nuke also has keep its order (Nuke has no such knob).
-// options is eFilterDownscaleSetAll (Off, Exact, Feline, Rows) or eFilterDownscaleSetOffExact (Off and Exact: a
-// Feline or Rows default is Exact; a project that stored one of them still renders it). defaultValue is Off
-// unless given, the supersampling of the versions before this parameter, so that a plug-in that passes
-// nothing renders its projects as before; the new versions of a plug-in pass their default (Exact for the
-// plug-ins of openfx-misc), the released ones Off. The option indices are
+// options is eFilterDownscaleSetAll (Supersampling, Exact, Feline, Rows, None) or eFilterDownscaleSetSupersamplingExact
+// (Supersampling and Exact: a Feline, Rows or None default is Exact; a project that stored one of them still renders
+// it).
+// defaultValue is Supersampling unless given, the filtering of the versions before this parameter, so that a
+// plug-in that passes nothing renders its projects as before; the new versions of a plug-in pass their default
+// (Exact for the plug-ins of openfx-misc), the released ones Supersampling. The option indices are
 // FilterDownscaleEnum: options are only ever appended. It animates, on purpose: a quality and speed switch
 // can change along a shot.
 inline
 void
 ofxsFilterDescribeParamDownscale(OFX::ImageEffectDescriptor &desc,
                                  OFX::PageParamDescriptor *page,
-                                 FilterDownscaleEnum defaultValue = eFilterDownscaleOff,
+                                 FilterDownscaleEnum defaultValue = eFilterDownscaleSupersampling,
                                  FilterDownscaleSetEnum options = eFilterDownscaleSetAll)
 {
     OFX::ChoiceParamDescriptor* param = desc.defineChoiceParam(kParamFilterDownscale);
     param->setLabel(kParamFilterDownscaleLabel);
     param->setHint(kParamFilterDownscaleHint);
-    assert(param->getNOptions() == eFilterDownscaleOff);
-    param->appendOption(kParamFilterDownscaleOptionOff);
+    assert(param->getNOptions() == eFilterDownscaleSupersampling);
+    param->appendOption(kParamFilterDownscaleOptionSupersampling);
     assert(param->getNOptions() == eFilterDownscaleExact);
     param->appendOption(kParamFilterDownscaleOptionExact);
-    if (options == eFilterDownscaleSetOffExact) {
-        if ( (defaultValue == eFilterDownscaleFeline) || (defaultValue == eFilterDownscaleRows) ) {
+    if (options == eFilterDownscaleSetSupersamplingExact) {
+        if ( (defaultValue == eFilterDownscaleFeline) || (defaultValue == eFilterDownscaleRows) || (defaultValue == eFilterDownscaleNone) ) {
             defaultValue = eFilterDownscaleExact;
         }
     } else {
@@ -343,6 +361,8 @@ ofxsFilterDescribeParamDownscale(OFX::ImageEffectDescriptor &desc,
         param->appendOption(kParamFilterDownscaleOptionFeline);
         assert(param->getNOptions() == eFilterDownscaleRows);
         param->appendOption(kParamFilterDownscaleOptionRows);
+        assert(param->getNOptions() == eFilterDownscaleNone);
+        param->appendOption(kParamFilterDownscaleOptionNone);
     }
     param->setDefault( (int)defaultValue );
     param->setAnimates(true);
