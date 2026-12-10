@@ -339,12 +339,15 @@ options, all eight neighbours get a part.
   of a 32 × 32 opaque card scaled down by 20 are 0.5906 and 0.5714.
   The remaining differences are ties of the table: at exact ties at
   downscales of 64, 96 and 128 the reference rounds half up, where Rows
-  rounds half down (no single rule fits every tie), and near ties at a few
-  scales differ by up to 1.2e-2 on a high-contrast step. The tap i,
+  rounds half down (no single rule fits every tie); near ties at a few
+  scales differ by up to 1.2e-2 on a high-contrast step; and taps within
+  single precision of a tie (on it in exact arithmetic, as with scales by
+  0.7, or nearly, as with rotations by 45° scaled down) read their nearest
+  entry in Rows, where the reference rounds them onto the tie (up to 4.2e-2
+  on a checker, see "Taps on a tie, in single precision" below). The tap i,
   at the signed distance d = i + 0.5 − c from its filter's centre c, reads the
-  entry ⌈d E − ½⌉, with d E rounded to single precision first: a tie, or a tap
-  within single precision of one, reads the lower entry, toward −∞ (−23 for
-  −22.5, 22 for 22.5).
+  entry ⌈d E − ½⌉, computed in double: the nearest entry, and at a tie the
+  lower one, toward −∞ (−23 for −22.5, 22 for 22.5).
 - The table of Mitchell is the cubic of B = C = 0.33 (0.89 at 0, 0.055 at one
   pixel), not B = C = ⅓ as in the other options.
 - The truncated kernels of Lanczos4, Lanczos6 and Sinc4 do not sum to 1 over
@@ -364,12 +367,15 @@ options, all eight neighbours get a part.
 sampled at pixel centres to 5 to 7 digits: one white pixel through 70 affine
 transforms (translations, scales, rotations, skews and their products); every
 filter on a translated checker; Mitchell's kernel from translations by k / 64
-pixel; ties from scales by 0.7; and the black edge from scales by 0.3, 0.5 and
-0.8, with the edge moved by 1/20 pixel (an output pixel is black from 0.5 + s
+pixel; ties from openfx-misc's scale by 0.4 of a checker, about pixel x = 16
+(exact ties, 6.5 and 19.5 entries away: half up instead of half down changes
+that render by 1.3e-2); and the black edge from scales by 0.3, 0.5 and 0.8,
+with the edge moved by 1/20 pixel (an output pixel is black from 0.5 + s
 output pixels beyond the image of the source's edge, s the scale). The test
 `functional_rows_reference` compares Rows with 28 of these renders (ramps and
 a white pixel, every filter, the edges, and the pixel aspect ratio 16/15),
-within 1e-5.
+within 1e-5, but within 1.5e-2 for the samples of the one column of its scales
+by 0.7 and 0.55 whose taps are on ties in exact arithmetic (below).
 
 **What each rule explains.** Each rule is needed to match the reference host
 on the compatibility cases of openfx-misc. The table gives the largest
@@ -421,6 +427,25 @@ they differ in the last two columns only, by about the same amounts.
   ramp differ (by up to 6.7e-3), and 3 of a checker (3.6e-2). Moving the centre
   or the ratio by small amounts does not explain it. With square pixels, and at
   15°, 30°, 45° and 60° with 16/15, every pixel matches.
+- **Taps on a tie, in single precision.** The reference rounds each tap's
+  distance in entries to single precision before it rounds it to an entry, so
+  a tap within about 1e-7 (relative) of a tie is on it and reads the lower
+  entry. Rows computes the distance in double and reads the nearest entry.
+  They differ where taps come that close to a tie, as where a scale puts them
+  on ties in exact arithmetic: scaled by 0.7 about x = 16.2, the output column
+  15 is at 15.2, and its taps are 13.5 entries (and 31.5 and 58.5) from its
+  centre plus about 3e-14 in double, where the reference reads 13 and Rows 14.
+  Measured on the scales by 0.7 and 0.55 of `functional_rows_reference`: up to
+  2.4e-3 with Cubic and 1.0e-2 with Sinc4 on a white pixel; at the same
+  scales, up to 6.8e-4 with Cubic and 2.8e-3 with Sinc4 on ramps, and up to
+  4.2e-2 on a hard-edged checker of contrast 1.75. Rotations by 45° scaled
+  down change too, where taps come within single precision of a tie: on the
+  reference's renders of an opaque 32 × 32 card with ramps (Cubic), up to
+  8.0e-3 at the scale 0.5 (10 pixels) and 5.8e-3 at 0.25 (7 pixels), which the
+  single-precision rule matched to 1.2e-7. Rotations by 15° and 30° scaled by
+  0.5 and 0.25, and the scales whose taps are not on ties, do not change;
+  those rotations by 15° differ from the reference by up to 1.0e-2 with either
+  rule.
 - **An exact pixel edge.** Where the image of the grown source ends exactly on
   a pixel edge, the reference's rounding decides whether that pixel is black:
   measured once in x and once in y, with opposite results.
