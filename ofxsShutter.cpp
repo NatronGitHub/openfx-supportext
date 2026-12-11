@@ -55,7 +55,7 @@ shutterDescribeInContext(ImageEffectDescriptor &desc,
 
     // shutteroffset
     {
-        ChoiceParamDescriptor* param = desc.defineChoiceParam(kParamShutterOffset);
+        ChoiceParamDescriptor* param = desc.defineChoiceParamByID(kParamShutterOffset, eChoiceAnimationYes);
         param->setLabel(kParamShutterOffsetLabel);
         param->setHint(kParamShutterOffsetHint);
         assert(param->getNOptions() == eShutterOffsetCentered);
@@ -66,7 +66,6 @@ shutterDescribeInContext(ImageEffectDescriptor &desc,
         param->appendOption(kParamShutterOffsetOptionEnd);
         assert(param->getNOptions() == eShutterOffsetCustom);
         param->appendOption(kParamShutterOffsetOptionCustom);
-        param->setAnimates(true);
         param->setDefault(eShutterOffsetStart);
         if (page) {
             page->addChild(*param);
