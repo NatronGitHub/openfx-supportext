@@ -475,7 +475,7 @@ ofxsRampDescribeParamType(ImageEffectDescriptor &desc,
 {
     // type
     {
-        ChoiceParamDescriptor* param = desc.defineChoiceParam(oldParams ? kParamRampTypeOld : kParamRampType);
+        ChoiceParamDescriptor* param = desc.defineChoiceParamByID(oldParams ? kParamRampTypeOld : kParamRampType, eChoiceAnimationNo);
         param->setLabelAndHint(kParamRampTypeLabel);
         assert(param->getNOptions() == eRampTypeLinear);
         param->appendOption(kParamRampTypeOptionLinear);
@@ -490,7 +490,6 @@ ofxsRampDescribeParamType(ImageEffectDescriptor &desc,
         assert(param->getNOptions() == eRampTypeNone);
         param->appendOption(kParamRampTypeOptionNone);
         param->setDefault(defaultType);
-        param->setAnimates(false);
         if (group) {
             param->setParent(*group);
         }
