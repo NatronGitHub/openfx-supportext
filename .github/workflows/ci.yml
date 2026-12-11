@@ -15,10 +15,12 @@ on:
     paths-ignore:
       - LICENSE
       - '**.md'
+  # docs-only pull requests run no CI: doc/ and the Markdown files (tests-only ones still do)
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
     paths-ignore:
       - LICENSE
+      - 'doc/**'
       - '**.md'
   # on demand, for any branch: Linux and Windows
   workflow_dispatch:
