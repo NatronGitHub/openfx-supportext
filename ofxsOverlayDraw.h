@@ -93,9 +93,10 @@
  * OverlayDraw::overlayScreenPixelRatio(), which returns it unchanged for
  * OpenGL, and 1 for the DrawSuite: "The host should adjust for screen
  * density", so neither the density nor the hiDPI param change the DrawSuite
- * sizes, and a missing kOfxInteractPropScreenPixelRatio (ratio 0) cannot give
- * zero sizes. (If an overlay does not call it, OverlayDraw divides its sizes
- * by args.screenPixelRatio, or 1 if it is <= 0.)
+ * sizes, and a missing kOfxInteractPropScreenPixelRatio cannot give zero
+ * sizes (Support reads it as 1 from openfx 2a563ad0 on, also when it is <= 0
+ * or NaN, but older Support reads 0). (If an overlay does not call it,
+ * OverlayDraw divides its sizes by args.screenPixelRatio, or 1 if it is <= 0.)
  *
  * How a plugin opts in (all the overlay's drawing must go through
  * OverlayDraw, including the draw() of any subclass or extra helper):
@@ -526,9 +527,10 @@ public:
     }
 
     /// The host's screen pixel ratio (kOfxInteractPropScreenPixelRatio, a Natron
-    /// extension), or 1 if the host does not set it: the Support library then
-    /// reads 0, which would give zero OpenGL point sizes and line widths
-    /// (glPointSize(0) and glLineWidth(0) are GL_INVALID_VALUE).
+    /// extension), or 1 if the host does not set it. The Support library reads
+    /// 1 then from openfx 2a563ad0 on (also for a ratio <= 0 or NaN), but older
+    /// Support reads 0, which would give zero OpenGL point sizes and line widths
+    /// (glPointSize(0) and glLineWidth(0) are GL_INVALID_VALUE): hence the > 0. test.
     static double hostScreenPixelRatio(const DrawArgs& args)
     {
 #ifdef OFX_EXTENSIONS_NATRON
