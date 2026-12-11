@@ -2018,13 +2018,16 @@ ofxsFilterInterpolate2DSuper(double fx,
     if (!inside) {
         // Center of the pixel is outside.
         // no supersampling if we're outside (we don't want to supersample black and transparent areas)
-        // ... but we still have to check wether the entire pixel is outside
+        // ... but we still have to check whether the samples read the image: they are within the pixel's footprint
+        // (the pixel mapped by J), each bilinear, which reads the pixels whose centre is within one pixel of it (Black
+        // Outside: then the taps beyond the bounds are black). The bounding box of the footprint grown by half a pixel
+        // misses the bounds: every sample is 0. (Its four corners outside the bounds missed the samples that read the
+        // image from beyond the footprint's edge, or an image corner inside the footprint, which the antialiased edge
+        // gives the derivatives, ofxsFilterEdgeCovers.)
         const OfxRectI &bounds = srcImg->getBounds();
-        // we check the four corners of the pixel
-        if ( ofxsFilterOutside(fx - Jxx * 0.5 - Jxy * 0.5, fy - Jyx * 0.5 - Jyy * 0.5, bounds) &&
-             ofxsFilterOutside(fx + Jxx * 0.5 - Jxy * 0.5, fy + Jyx * 0.5 - Jyy * 0.5, bounds) &&
-             ofxsFilterOutside(fx - Jxx * 0.5 + Jxy * 0.5, fy - Jyx * 0.5 + Jyy * 0.5, bounds) &&
-             ofxsFilterOutside(fx + Jxx * 0.5 + Jxy * 0.5, fy + Jyx * 0.5 + Jyy * 0.5, bounds) ) {
+        const double hx = 0.5 * ( std::abs(Jxx) + std::abs(Jxy) ) + 0.5;
+        const double hy = 0.5 * ( std::abs(Jyx) + std::abs(Jyy) ) + 0.5;
+        if ( !(fx + hx > bounds.x1) || !(fx - hx < bounds.x2) || !(fy + hy > bounds.y1) || !(fy - hy < bounds.y2) ) {
             return;
         }
     }
@@ -2179,6 +2182,31 @@ ofxsFilterPrefilterWidth(double Ja,
                          double Jb)
 {
     return std::sqrt(Ja * Ja + Jb * Jb);
+}
+
+// How far above 1 a prefilter width must be to scale the image down (ofxsFilterWidthScalesDown): far above the
+// rounding of the width of a rotation at scale 1 (cos^2 + sin^2 is 1 within a few ulps; a matrix multiplied as a
+// whole by a factor, the same projective transform, also rounds when the render divides by its H(2,2): 1 + 2.2e-16),
+// far below a visible scale
+constexpr double kOfxsFilterScalesDownTolerance = 1e-9;
+
+// Whether a prefilter width (ofxsFilterPrefilterWidth, or a bound of it) scales the image down: above 1 by more than
+// kOfxsFilterScalesDownTolerance, so that a rounded rotation at scale 1 renders as an exact one. Exact's prefilter
+// (ofxsFilterInterpolate2DPrefilter) and the antialiased edge of Supersampling, Exact and Feline (ofxsFilterEdgeBox)
+// decide with it. False for a NaN.
+inline bool
+ofxsFilterWidthScalesDown(double w)
+{
+    return w > 1. + kOfxsFilterScalesDownTolerance;
+}
+
+// Whether the derivatives J scale the image down along a source axis (ofxsFilterWidthScalesDown of the norms of the
+// rows of J). J is in pixels: on non-square pixels, a rotation at scale 1 in canonical coordinates scales an axis down.
+inline bool
+ofxsFilterScalesDown(const double J[4])
+{
+    return ofxsFilterWidthScalesDown( ofxsFilterPrefilterWidth(J[0], J[1]) ) ||
+           ofxsFilterWidthScalesDown( ofxsFilterPrefilterWidth(J[2], J[3]) );
 }
 
 // The width clamped to [1, cap] (1 for a NaN): Exact's and Feline's cap, or Rows' (kOfxsFilterRowsMaxWidth).
@@ -2587,8 +2615,8 @@ ofxsFilterInterpolate2DPrefilter(double fx,
     }
     const double wx = ofxsFilterPrefilterWidth(Jxx, Jxy);
     const double wy = ofxsFilterPrefilterWidth(Jyx, Jyy);
-    if ( !(wx > 1.) && !(wy > 1.) ) {
-        // no downscaling (or a NaN derivative)
+    if ( !ofxsFilterWidthScalesDown(wx) && !ofxsFilterWidthScalesDown(wy) ) {
+        // no downscaling (or a NaN derivative), as the edge decides (ofxsFilterWidthScalesDown)
         ofxsFilterInterpolate2D<PIX, nComponents, filter, clamp>(fx, fy, srcImg, blackOutside, tmpPix);
 
         return;
@@ -2983,21 +3011,23 @@ ofxsFilterInterpolate2DRows(double fx,
     }
 } // ofxsFilterInterpolate2DRows
 
-// The image of the source RoD grown by one source pixel on each side, in output pixel coordinates: its corners, in
-// order around it (ofxsFilterRowsOutputQuadOf)
+// The image of the source RoD grown by one source pixel on each side (Rows), or by grow (ofxsFilterOutputQuadOf), in
+// output pixel coordinates: its corners, in order around it (ofxsFilterRowsOutputQuadOf)
 struct OfxsFilterRowsOutputQuad
 {
     double x[4];
     double y[4];
 };
 
-// The corners of the source RoD grown by one source pixel on each side, mapped by the inverse of H. H is the inverse
+// The corners of the source RoD grown by grow.x source pixels on each side in x and grow.y in y, mapped by the inverse
+// of H, in order around its image (also the quad of the antialiased edge's box, ofxsFilterOutputRect). H is the inverse
 // transform in pixel coordinates (output to source), rod the source RoD in pixels. False if H can't be inverted, or a
 // corner maps to infinity or behind the camera.
 inline bool
-ofxsFilterRowsOutputQuadOf(const OFX::Matrix3x3& H,
-                           const OfxRectI& rod,
-                           OfxsFilterRowsOutputQuad* quad)
+ofxsFilterOutputQuadOf(const OFX::Matrix3x3& H,
+                       const OfxRectI& rod,
+                       const OfxPointD& grow,
+                       OfxsFilterRowsOutputQuad* quad)
 {
     OFX::Matrix3x3 F;
     if ( !H.inverse(&F) ) {
@@ -3007,7 +3037,7 @@ ofxsFilterRowsOutputQuadOf(const OFX::Matrix3x3& H,
         // (x1, y1), (x2, y1), (x2, y2), (x1, y2): around the RoD, and around its image (a projective map with z > 0
         // keeps a convex quadrilateral convex, its corners in order)
         const bool right = (c == 1) || (c == 2);
-        const OFX::Point3D p( right ? rod.x2 + 1. : rod.x1 - 1., (c >= 2) ? rod.y2 + 1. : rod.y1 - 1., 1. );
+        const OFX::Point3D p( right ? rod.x2 + grow.x : rod.x1 - grow.x, (c >= 2) ? rod.y2 + grow.y : rod.y1 - grow.y, 1. );
         const OFX::Point3D q = F * p;
         if ( !(q.z > 0.) || !(q.z < HUGE_VAL) ) {
             return false;
@@ -3020,6 +3050,18 @@ ofxsFilterRowsOutputQuadOf(const OFX::Matrix3x3& H,
     }
 
     return true;
+}
+
+// The corners of the source RoD grown by one source pixel on each side, mapped by the inverse of H
+// (ofxsFilterOutputQuadOf): the image whose output pixels Rows renders with Black Outside (ofxsFilterRowsOutputBox)
+inline bool
+ofxsFilterRowsOutputQuadOf(const OFX::Matrix3x3& H,
+                           const OfxRectI& rod,
+                           OfxsFilterRowsOutputQuad* quad)
+{
+    const OfxPointD one = { 1., 1. };
+
+    return ofxsFilterOutputQuadOf(H, rod, one, quad);
 }
 
 // The box of ofxsFilterRowsOutputBox from the image quad (ofxsFilterRowsOutputQuadOf): its bounding box, rounded
@@ -3093,6 +3135,31 @@ ofxsFilterRowsOutputMeets(const OfxsFilterRowsOutputQuad& quad,
     return true;
 }
 
+// The image of the source RoD grown by grow.x source pixels on each side in x and grow.y in y, in output pixel
+// coordinates: the bounding box of its corners mapped by the inverse of H (ofxsFilterOutputQuadOf, false where it is)
+inline bool
+ofxsFilterOutputRect(const OFX::Matrix3x3& H,
+                     const OfxRectI& rod,
+                     const OfxPointD& grow,
+                     OfxRectD* rect)
+{
+    OfxsFilterRowsOutputQuad quad = {};
+    if ( !ofxsFilterOutputQuadOf(H, rod, grow, &quad) ) {
+        return false;
+    }
+    double x1 = HUGE_VAL, y1 = HUGE_VAL, x2 = -HUGE_VAL, y2 = -HUGE_VAL;
+    for (int c : { 0, 1, 3, 2 }) { // (x1, y1), (x2, y1), (x1, y2), (x2, y2): the corners in x, then y
+        x1 = (std::min)(x1, quad.x[c]); x2 = (std::max)(x2, quad.x[c]);
+        y1 = (std::min)(y1, quad.y[c]); y2 = (std::max)(y2, quad.y[c]);
+    }
+    rect->x1 = x1;
+    rect->y1 = y1;
+    rect->x2 = x2;
+    rect->y2 = y2;
+
+    return true;
+}
+
 // ofxsFilterInterpolate2DPrefilter() for a filter and Clamp known at run time: the per-pixel fallback of
 // OfxsFilterPrefilterSeparable, which is not templated on the filter. clamp applies only to the filters that
 // ofxsFilterUsesClamp lists, as in ofxsFilterDispatch, which instantiates Clamp for those only: for the others
@@ -3160,6 +3227,62 @@ ofxsFilterTransformPixel(const OFX::Matrix3x3& H,
     J[3] = (yinside && zz != 0.) ? (H(1,1) * t.z - t.y * H(2,1)) / zz : 0.;
 
     return true;
+}
+
+// Box under a perspective: how far, in source pixels (x, y), the bounding boxes of the footprints that
+// ofxsFilterInterpolate2DSuper integrates for the output pixels on the border of dstRect (in output pixels, of the
+// inverse transform H) reach beyond the bounding box of the image of dstRect. The footprint is linearized at the
+// pixel's centre, so it overshoots the image of the pixel on the side where the perspective compresses the source;
+// an affine H gives 0, and so does an H that puts a corner of dstRect behind the camera (the RoI is then infinite).
+// Measured on 13,680 and on about 26,000 random perspectives (regions of 1 to 60 pixels a side, near the horizon too):
+// no inner pixel's footprint overshoots more than the border's. At most 4096 pixels per side are measured (evenly
+// spaced), and the corners.
+inline OfxPointD
+ofxsFilterBoxFootprintOvershoot(const OFX::Matrix3x3& H,
+                                const OfxRectI& dstRect)
+{
+    OfxPointD e = { 0., 0. };
+    if ( ( (H(2,0) == 0.) && (H(2,1) == 0.) ) || (dstRect.x2 <= dstRect.x1) || (dstRect.y2 <= dstRect.y1) ) {
+        return e;
+    }
+    double bx1 = 0., by1 = 0., bx2 = 0., by2 = 0.;
+    for (int k = 0; k < 4; ++k) {
+        const OFX::Point3D p( (k & 1) ? dstRect.x2 : dstRect.x1, (k & 2) ? dstRect.y2 : dstRect.y1, 1. );
+        const OFX::Point3D t = H * p;
+        if ( !(t.z > 0.) ) {
+            return e;
+        }
+        const double x = t.x / t.z, y = t.y / t.z;
+        bx1 = k ? (std::min)(bx1, x) : x;
+        bx2 = k ? (std::max)(bx2, x) : x;
+        by1 = k ? (std::min)(by1, y) : y;
+        by2 = k ? (std::max)(by2, y) : y;
+    }
+    static constexpr OfxRectI anywhere = {INT_MIN, INT_MIN, INT_MAX, INT_MAX};
+    const auto measure = [&](int x, int y) {
+        double fx, fy, J[4];
+        if ( ofxsFilterTransformPixel(H, x, y, anywhere, false, &fx, &fy, J) ) {
+            const double hx = 0.5 * ( std::abs(J[0]) + std::abs(J[1]) );
+            const double hy = 0.5 * ( std::abs(J[2]) + std::abs(J[3]) );
+            e.x = (std::max)( e.x, (std::max)(bx1 - (fx - hx), fx + hx - bx2) );
+            e.y = (std::max)( e.y, (std::max)(by1 - (fy - hy), fy + hy - by2) );
+        }
+    };
+    const int nx = dstRect.x2 - dstRect.x1, ny = dstRect.y2 - dstRect.y1;
+    const int stepx = (std::max)(1, nx / 4096), stepy = (std::max)(1, ny / 4096);
+    for (int x = dstRect.x1; x < dstRect.x2; x += stepx) {
+        measure(x, dstRect.y1);
+        measure(x, dstRect.y2 - 1);
+    }
+    for (int y = dstRect.y1; y < dstRect.y2; y += stepy) {
+        measure(dstRect.x1, y);
+        measure(dstRect.x2 - 1, y);
+    }
+    measure(dstRect.x2 - 1, dstRect.y1);
+    measure(dstRect.x2 - 1, dstRect.y2 - 1);
+    measure(dstRect.x1, dstRect.y2 - 1);
+
+    return e;
 }
 
 // True if the inverse transform H only scales and translates along the axes: then fx depends on x only and
@@ -3810,6 +3933,190 @@ ofxsFilterPrefilterFelineReach(FilterEnum filter,
     return reach;
 }
 
+// The antialiased edge of Supersampling, Exact and Feline with Black Outside (transform3x3InterpolateRow,
+// OfxsFilterPrefilterSeparable, OfxsFilterFelineLazy), as Rows: the derivatives are kept outside the source, so that
+// the output pixels near the image of the source get the widened filter, also where they are outside it, and the edge
+// fades out as it fades in. Where the image is scaled down (ofxsFilterScalesDown), those are the output pixels whose
+// footprint grown by the reach of the widened filter meets the source RoD (ofxsFilterEdgeReach: R output pixels for
+// Exact, R the filter's radius), the others are black, which the widened filter would give them: the whole fade is
+// rendered. Where it is not scaled down, those are the output pixels that the image covers (their footprint meets the
+// RoD), and the others keep the plain filter, as before the edge. The footprint of an output pixel is the pixel mapped
+// by the derivatives: in the source, a parallelogram of half-extents (|Jxx| + |Jxy|) / 2 and (|Jyx| + |Jyy|) / 2 about
+// its source position; with the bounding box of the image grown the same way (ofxsFilterEdgeBox), the separating axes
+// of the pixel and of the image, exact for an affine transform (ofxsFilterEdgeCovers). The box is rounded outward, and
+// the footprint taken, to just under one output pixel (kOfxsFilterEdgeMargin), so that a pixel that only touches the
+// image (an edge on a pixel boundary) is not taken, whatever the rounding of the transform.
+constexpr double kOfxsFilterEdgeMargin = 0.999999999;
+
+// How far beyond its footprint (see kOfxsFilterEdgeMargin) the filter of Supersampling, Exact or Feline (downscale)
+// reads the source, in source pixels on each axis, where the prefilter widths are w (clamped,
+// ofxsFilterPrefilterClampWidth, or a bound of them, ofxsFilterPrefilterWidthsBound): an output pixel whose footprint
+// is farther than that outside the source RoD reads only black. Exact: R w - 0.5, R the filter's radius (its taps are
+// the pixels whose centre is within R w of the position, ofxsFilterPrefilterTaps), R output pixels where the image is
+// scaled down by 1/w. Box: 0, it integrates the source over the footprint (ofxsFilterInterpolate2DSuper); Impulse: 0,
+// it reads the pixel under the position. Feline: its reach (ofxsFilterPrefilterFelineReach) and a pixel, as
+// ofxsFilterInterpolate2DFeline tells. Supersampling: its samples are within the footprint, each bilinear (half a
+// pixel beyond its position), the centre one the filter (its support, ofxsFilterSupport): the larger of the two.
+inline OfxPointD
+ofxsFilterEdgeReach(FilterEnum filter,
+                    FilterDownscaleEnum downscale,
+                    const OfxPointD& w)
+{
+    const int R = ofxsFilterRadius(filter);
+    if (R == 0) {
+        const OfxPointD none = { 0., 0. };
+
+        return none;
+    }
+    if (downscale == eFilterDownscaleSupersampling) {
+        const double r = (std::max)(0.5, ofxsFilterSupport(filter));
+        const OfxPointD reach = { r, r };
+
+        return reach;
+    }
+    if (downscale == eFilterDownscaleFeline) {
+        const OfxPointD f = ofxsFilterPrefilterFelineReach(filter, w.x, w.y);
+        const OfxPointD reach = { f.x + 1., f.y + 1. };
+
+        return reach;
+    }
+    const OfxPointD reach = { R * w.x - 0.5, R * w.y - 0.5 };
+
+    return reach;
+}
+
+// How far beyond the source RoD, in source pixels on each axis, the source positions of the output pixels that the
+// filter of Supersampling, Exact or Feline (downscale) reaches the RoD from are, where the widths are at most w (see
+// ofxsFilterEdgeReach): its reach and the footprint, which is bounded with the pixel by rounding the box outward (see
+// ofxsFilterEdgeBox), but for Box, which integrates the bounding box of the footprint in the source
+// (ofxsFilterInterpolate2DSuper): its half-extents (|Jxx| + |Jxy|) / 2 and the same in y, at most sqrt(1/2) w. The
+// widths are capped (kOfxsFilterPrefilterMaxWidth, 16), Box's footprint is not: a rotated image scaled down by more
+// than about 1/32 loses a few pixels at its corners with Box (black, as before the edge): up to 0.24 % of a constant
+// image at 1/40, 1.6 % at 1/64, 3.4 % at 1/128.
+inline OfxPointD
+ofxsFilterEdgeGrow(FilterEnum filter,
+                   FilterDownscaleEnum downscale,
+                   const OfxPointD& w)
+{
+    if (filter == eFilterBox) {
+        const OfxPointD grow = { std::sqrt(0.5) * w.x, std::sqrt(0.5) * w.y };
+
+        return grow;
+    }
+
+    return ofxsFilterEdgeReach(filter, downscale, w);
+}
+
+// Whether the inverse transform H (in pixel coordinates) scales the image of the source RoD rod down somewhere, for the
+// edge of filter (ofxsFilterEdgeBox): the widths bounded over the image of the source grown by the support
+// (ofxsFilterPrefilterWidthsBound) in w, if given. False, and w unset, where ofxsFilterOutputRect is.
+inline bool
+ofxsFilterEdgeScalesDown(const OFX::Matrix3x3& H,
+                         const OfxRectI& rod,
+                         FilterEnum filter,
+                         OfxPointD* w = NULL)
+{
+    OfxRectD region = { 0., 0., 0., 0. };
+    const OfxPointD support = { ofxsFilterSupport(filter), ofxsFilterSupport(filter) };
+    if ( !ofxsFilterOutputRect(H, rod, support, &region) ) {
+        return false;
+    }
+    const OfxPointD b = ofxsFilterPrefilterWidthsBound(H, region);
+    if (w) {
+        *w = b;
+    }
+
+    return ofxsFilterWidthScalesDown(b.x) || ofxsFilterWidthScalesDown(b.y);
+}
+
+// The antialiased edge of a render (ofxsFilterEdgeBox), for ofxsFilterEdgeCovers and ofxsFilterEdgeBlack
+struct OfxsFilterEdge
+{
+    OfxRectI box = { 0, 0, 0, 0 }; // the output pixels that may get the filter at the edge
+    OfxRectI rod = { 0, 0, 0, 0 }; // the source RoD
+    FilterEnum filter = eFilterImpulse;
+    FilterDownscaleEnum downscale = eFilterDownscaleSupersampling; // Supersampling, Exact or Feline
+    bool grows = true; // the edge grows where scaled down; else everywhere as where not scaled down
+};
+
+// The edge of Supersampling, Exact or Feline (downscale) for the inverse transform H, the source RoD rod and filter, in
+// edge (see kOfxsFilterEdgeMargin): the output pixels that may get the filter there are the bounding box of the image
+// of rod (ofxsFilterOutputRect), grown, where the image is scaled down (ofxsFilterEdgeScalesDown) and grows is true, by
+// the reach of the filter (ofxsFilterEdgeGrow, for the widths bounded there), and rounded outward by just under one
+// output pixel. grows is false where the render decides "scaled down" on another transform: a fielded render, whose
+// transform in field lines scales an axis down by up to 2 where the frame's is at scale 1, decides on the frame's
+// (Transform3x3Plugin), so that its edge stays within the RoD. False where ofxsFilterOutputRect is: then the pixels
+// outside the source keep the plain filter (no edge).
+inline bool
+ofxsFilterEdgeBox(const OFX::Matrix3x3& H,
+                  const OfxRectI& rod,
+                  FilterEnum filter,
+                  FilterDownscaleEnum downscale,
+                  bool grows,
+                  OfxsFilterEdge* edge)
+{
+    OfxPointD w = { 1., 1. };
+    const bool down = ofxsFilterEdgeScalesDown(H, rod, filter, &w);
+    OfxPointD grow = { 0., 0. };
+    if (down && grows) {
+        grow = ofxsFilterEdgeGrow(filter, downscale, w);
+    }
+    OfxRectD r = { 0., 0., 0., 0. };
+    if ( !ofxsFilterOutputRect(H, rod, grow, &r) ) {
+        return false;
+    }
+    // [ceil(x1 - m), floor(x2 + m)): ceil(v) = -floor(-v)
+    edge->box.x1 = -ofxsFloorToPixel(kOfxsFilterEdgeMargin - r.x1);
+    edge->box.y1 = -ofxsFloorToPixel(kOfxsFilterEdgeMargin - r.y1);
+    edge->box.x2 = ofxsFloorToPixel(r.x2 + kOfxsFilterEdgeMargin);
+    edge->box.y2 = ofxsFloorToPixel(r.y2 + kOfxsFilterEdgeMargin);
+    edge->rod = rod;
+    edge->filter = filter;
+    edge->downscale = downscale;
+    edge->grows = grows;
+
+    return true;
+}
+
+// Whether the output pixel (x, y), of source position (fx, fy) and derivatives J (kept outside the source), gets the
+// filter at the edge (ofxsFilterEdgeBox, see kOfxsFilterEdgeMargin): it is in its box, and its footprint (that of just
+// under the whole pixel), grown by the reach of the filter where J scales the image down and the edge grows
+// (ofxsFilterEdgeReach), meets the source RoD
+inline bool
+ofxsFilterEdgeCovers(const OfxsFilterEdge& edge,
+                     int x,
+                     int y,
+                     double fx,
+                     double fy,
+                     const double J[4])
+{
+    const OfxRectI& box = edge.box;
+    const OfxRectI& rod = edge.rod;
+    if ( (x < box.x1) || (x >= box.x2) || (y < box.y1) || (y >= box.y2) ) {
+        return false;
+    }
+    double hx = 0.5 * kOfxsFilterEdgeMargin * ( std::abs(J[0]) + std::abs(J[1]) );
+    double hy = 0.5 * kOfxsFilterEdgeMargin * ( std::abs(J[2]) + std::abs(J[3]) );
+    if ( edge.grows && ofxsFilterScalesDown(J) ) {
+        const OfxPointD w = { ofxsFilterPrefilterClampWidth( ofxsFilterPrefilterWidth(J[0], J[1]) ),
+                              ofxsFilterPrefilterClampWidth( ofxsFilterPrefilterWidth(J[2], J[3]) ) };
+        const OfxPointD reach = ofxsFilterEdgeReach(edge.filter, edge.downscale, w);
+        hx += reach.x;
+        hy += reach.y;
+    }
+
+    return (fx + hx > rod.x1) && (fx - hx < rod.x2) && (fy + hy > rod.y1) && (fy - hy < rod.y2);
+}
+
+// Whether an output pixel of derivatives J that the edge doesn't cover (ofxsFilterEdgeCovers) is black: where J scales
+// the image down and the edge grows (the filter gives it 0). Else it gets the plain filter, as before the edge.
+inline bool
+ofxsFilterEdgeBlack(const OfxsFilterEdge& edge,
+                    const double J[4])
+{
+    return edge.grows && ofxsFilterScalesDown(J);
+}
+
 // Where OfxsFilterPrefilterSeparable writes its output: rows of float pixels
 // (nComponents floats each). An interface, so that the renders are not instantiated per caller (e.g. per
 // masked, for Transform3x3Processor's ofxsMaskMix).
@@ -3836,13 +4143,15 @@ public:
 // weights and black taps, only summed in another order in double: the float output may differ by one unit
 // in the last place, rarely (#316: functional_prefilter_roi measures at most 1 ulp, on a few pixels of the
 // case where it was found, and allows 2). The pixels where the derivatives are 0 or that are not scaled down are
-// rendered by ofxsFilterInterpolate2DPrefilter() itself. With feline, the same for Feline
+// rendered by ofxsFilterInterpolate2DPrefilter() itself. With Feline (downscale), the same for Feline
 // (ofxsFilterInterpolate2DFeline), whose footprints are then aligned: the taps are Feline's
 // (ofxsFilterFelineAxisTaps), unclamped (nonnegative), and the pixels not scaled down are the filter's. With
 // Deringing (clampMode eFilterClampNegative) and a kernel with negative weights, which clamps the rows before the
 // columns, the passes are the other way round: the source rows under each line are summed at every position, each
 // clamped to its taps, once per source row (rowsPass, a ring of about 2 R wy + 17 rows of the window's positions),
 // then each position sums them with the line's taps, as ofxsFilterPrefilterSum does per pixel, bit for bit.
+// Exact and Feline with Black Outside render the antialiased edge, as Transform3x3Processor does
+// (transform3x3InterpolateRow, see ofxsFilterEdgeCovers).
 // Its memory, about (2 R w + 1) doubles per position on a line plus one line of the source in doubles
 // (three with clamp; with Deringing, the ring of about 2 R wy + 17 rows of nComponents doubles per position
 // instead of the line), is per object: use one per thread.
@@ -3851,33 +4160,39 @@ class OfxsFilterPrefilterSeparable
 {
 public:
     // srcImg has pixel data, ofxsFilterPrefilterIsSeparable(H), filter is a kernel filter (not Impulse
-    // or Box); clamp is the range clamp (ofxsFilterClampsRange), with its neighbourhood clampMode
+    // or Box); clamp is the range clamp (ofxsFilterClampsRange), with its neighbourhood clampMode; downscale is
+    // Exact (the filter's taps) or Feline; with Black Outside, edgeGrows tells whether the edge grows where scaled
+    // down (OfxsFilterEdge::grows: false in a fielded render that the frame doesn't scale down)
     OfxsFilterPrefilterSeparable(const OFX::Matrix3x3& H,
                                  const OFX::Image* srcImg,
                                  bool blackOutside,
                                  FilterEnum filter,
                                  bool clamp,
                                  const OfxRectI& window,
-                                 bool feline = false,
+                                 FilterDownscaleEnum downscale,
+                                 bool edgeGrows,
                                  FilterClampEnum clampMode = FilterClampEnum::eFilterClampSourceRange)
         : _H(H)
         , _swapped( !ofxsFilterIsAxisAligned(H) )
         , _srcImg(srcImg)
         , _blackOutside(blackOutside)
         , _filter(filter)
-        , _feline(feline)
+        , _feline(downscale == eFilterDownscaleFeline)
         , _clampFilter( clamp && ofxsFilterUsesClamp(filter) )
         , _clampMode(clampMode)
-        , _perPixel(_clampFilter && feline)
-        , _perPass( _clampFilter && !feline && (clampMode == FilterClampEnum::eFilterClampNegative) )
-        , _clamp(_clampFilter && !feline && !_perPass)
+        , _perPixel(_clampFilter && _feline)
+        , _perPass( _clampFilter && !_feline && (clampMode == FilterClampEnum::eFilterClampNegative) )
+        , _clamp(_clampFilter && !_feline && !_perPass)
         , _window(window)
         , _bounds( srcImg->getBounds() )
         , _rod( srcImg->getRegionOfDefinition() )
+        , _edgeRule()
+        , _edge( blackOutside && ofxsFilterEdgeBox(H, _rod, filter, downscale, edgeGrows, &_edgeRule) )
         , _line1(0)
         , _line2(0)
     {
         assert( ofxsFilterPrefilterIsSeparable(H) && srcImg->getPixelData() && (filter != eFilterImpulse) && (filter != eFilterBox) );
+        assert( (downscale == eFilterDownscaleExact) || (downscale == eFilterDownscaleFeline) );
         // the taps along x of each position on a line (from fx and its derivatives, which depend on the
         // output x only, or y only when swapped), without the Black Outside coupling: where it applies,
         // the render uses ofxsFilterInterpolate2DPrefilter()
@@ -3891,7 +4206,7 @@ public:
             Taps& tp = _taps[p - p1];
             tp.start = -1;
             double fx, fy, J[4];
-            if ( ofxsFilterTransformPixel(H, _swapped ? 0 : p, _swapped ? p : 0, _feline ? kAll : _bounds, false, &fx, &fy, J) &&
+            if ( ofxsFilterTransformPixel(H, _swapped ? 0 : p, _swapped ? p : 0, (_feline || _edge) ? kAll : _bounds, false, &fx, &fy, J) &&
                  taps(fx, J[0], J[1], J[2], J[3], _bounds.x1, _bounds.x2, _rod.x1, _rod.x2, &t) ) {
                 tp.start = (int)_k.size();
                 tp.n = t.n;
@@ -3977,7 +4292,7 @@ private:
         double lineJ[4] = { 0., 0., 0., 0. }; // the derivatives of Feline's taps (not zeroed outside the bounds)
         {
             double fx, fy, J[4];
-            lineOk = ofxsFilterTransformPixel(_H, _swapped ? l : p1, _swapped ? p1 : l, _feline ? kAll : _bounds, false, &fx, &fy, J) &&
+            lineOk = ofxsFilterTransformPixel(_H, _swapped ? l : p1, _swapped ? p1 : l, (_feline || _edge) ? kAll : _bounds, false, &fx, &fy, J) &&
                      taps(fy, J[2], J[3], J[0], J[1], _bounds.y1, _bounds.y2, _rod.y1, _rod.y2, &ty);
             for (int i = 0; i < 4; ++i) {
                 lineJ[i] = J[i];
@@ -3990,7 +4305,13 @@ private:
             const int y = _swapped ? p : l;
             float* tmpPix = &_out[( (size_t)(p - p1) * block + k ) * nComponents];
             double fx, fy, J[4];
-            if ( !ofxsFilterTransformPixel(_H, x, y, _bounds, _blackOutside, &fx, &fy, J) ) {
+            bool ok = ofxsFilterTransformPixel(_H, x, y, _edge ? kAll : _bounds, !_edge && _blackOutside, &fx, &fy, J);
+            if ( ok && _edge && !ofxsFilterEdgeCovers(_edgeRule, x, y, fx, fy, J) ) {
+                // beyond the edge: black where it is scaled down (the widened filter gives 0), else the plain filter, as
+                // before the edge (then rendered per pixel below)
+                ok = !ofxsFilterEdgeBlack(_edgeRule, J) && ofxsFilterTransformPixel(_H, x, y, _bounds, _blackOutside, &fx, &fy, J);
+            }
+            if (!ok) {
                 for (int c = 0; c < nComponents; ++c) {
                     tmpPix[c] = 0.f;
                 }
@@ -4004,7 +4325,7 @@ private:
             const bool zeroed = _feline && ( (J[0] != lineJ[0]) || (J[1] != lineJ[1]) || (J[2] != lineJ[2]) || (J[3] != lineJ[3]) );
             // the pixels not scaled down, and with Feline, Clamp and a kernel with negative weights every pixel
             // (its probes clamp, so their taps can't be merged per axis)
-            const bool down = ( ofxsFilterPrefilterWidth(J[0], J[1]) > 1. ) || ( ofxsFilterPrefilterWidth(J[2], J[3]) > 1. );
+            const bool down = ofxsFilterScalesDown(J);
             if ( !lineOk || (tp.start < 0) || zeroed || !down || _perPixel ) {
                 if (_feline) {
                     ofxsFilterInterpolate2DFelineOf<PIX, nComponents>(_filter, _clampFilter, fx, fy, J[0], J[1], J[2], J[3], _srcImg, _blackOutside, tmpPix, &_gauss,
@@ -4225,6 +4546,10 @@ private:
     const OfxRectI _window;
     const OfxRectI _bounds;
     const OfxRectI _rod;
+    // the edge (Black Outside, ofxsFilterEdgeCovers): _edge, and _edgeRule (ofxsFilterEdgeBox), which the initializer
+    // of _edge writes: _edgeRule is declared before it
+    OfxsFilterEdge _edgeRule;
+    const bool _edge;
     std::vector<Taps> _taps; // the taps along x of the positions on a line
     std::vector<double> _k; // their weights
     std::vector<int> _index; // their taps (see OfxsFilterPrefilterTaps::index)
@@ -4247,22 +4572,25 @@ private:
 // and its first pass along x, H, only where the probes' interpolation taps read them, once each: they are
 // cached per tile of kTile x kTile output pixels, on the region of its taps. This is the same computation as
 // per pixel, summed in another order, F and H stored in float: the output may differ from the per-pixel one
-// by a few units in the last place. The pixels whose derivatives differ (zeroed outside the bounds) are
-// rendered per pixel. lazy() tells whether this is cheaper than per pixel (cost()). The memory is two regions
-// of at most kMaxRegion source pixels, each nComponents floats and an int: about 10 MB with RGBA, per object:
-// use one per thread.
+// by a few units in the last place. With Black Outside, the edge is antialiased as Transform3x3Processor renders it
+// (transform3x3InterpolateRow, see ofxsFilterEdgeCovers); the pixels whose derivatives differ (zeroed outside the
+// bounds, without that edge) are rendered per pixel. lazy() tells whether this is cheaper than per pixel (cost()). The
+// memory is two regions of at most kMaxRegion source pixels, each nComponents floats and an int: about 10 MB with RGBA,
+// per object: use one per thread.
 template <class PIX, int nComponents>
 class OfxsFilterFelineLazy
 {
 public:
     // srcImg has pixel data, H is affine, filter is a kernel filter (not Impulse or Box); clamp is the
-    // range clamp (ofxsFilterClampsRange), with clampMode its mode (with eFilterClampNegative, a NaN probe stays NaN)
+    // range clamp (ofxsFilterClampsRange), with clampMode its mode (with eFilterClampNegative, a NaN probe stays NaN);
+    // edgeGrows as for OfxsFilterPrefilterSeparable
     OfxsFilterFelineLazy(const OFX::Matrix3x3& H,
                          const OFX::Image* srcImg,
                          bool blackOutside,
                          FilterEnum filter,
                          bool clamp,
                          const OfxRectI& window,
+                         bool edgeGrows,
                          FilterClampEnum clampMode = FilterClampEnum::eFilterClampSourceRange)
         : _H(H)
         , _srcImg(srcImg)
@@ -4274,6 +4602,8 @@ public:
         , _window(window)
         , _bounds( srcImg->getBounds() )
         , _rod( srcImg->getRegionOfDefinition() )
+        , _edgeRule()
+        , _edge( blackOutside && ofxsFilterEdgeBox(H, _rod, filter, eFilterDownscaleFeline, edgeGrows, &_edgeRule) )
     {
         assert( ofxsFilterIsAffine(H) && srcImg->getPixelData() && (filter != eFilterImpulse) && (filter != eFilterBox) );
         double fx, fy;
@@ -4403,7 +4733,12 @@ private:
             float* tmpPix = _out.data();
             for (int x = x1; x < x2; ++x, tmpPix += nComponents) {
                 double fx, fy, J[4];
-                if ( !ofxsFilterTransformPixel(_H, x, y, _bounds, _blackOutside, &fx, &fy, J) ) {
+                bool ok = ofxsFilterTransformPixel(_H, x, y, _edge ? kAll : _bounds, !_edge && _blackOutside, &fx, &fy, J);
+                if ( ok && _edge && !ofxsFilterEdgeCovers(_edgeRule, x, y, fx, fy, J) ) {
+                    // beyond the edge: black where it is scaled down (Feline gives 0), else the plain filter (per pixel)
+                    ok = !ofxsFilterEdgeBlack(_edgeRule, J) && ofxsFilterTransformPixel(_H, x, y, _bounds, _blackOutside, &fx, &fy, J);
+                }
+                if (!ok) {
                     for (int c = 0; c < nComponents; ++c) {
                         tmpPix[c] = 0.f;
                     }
@@ -4566,6 +4901,10 @@ private:
     const OfxRectI _window;
     const OfxRectI _bounds;
     const OfxRectI _rod;
+    // the edge (Black Outside, ofxsFilterEdgeCovers): _edge, and _edgeRule (ofxsFilterEdgeBox), which the initializer
+    // of _edge writes: _edgeRule is declared before it
+    OfxsFilterEdge _edgeRule;
+    const bool _edge;
     bool _valid = false; // the footprint scales down, and a tile's region is at most kMaxRegion
     double _J[4] = { 0., 0., 0., 0. }; // the derivatives of every pixel (not zeroed outside the bounds)
     OfxsFilterFelineFootprint _fp;
