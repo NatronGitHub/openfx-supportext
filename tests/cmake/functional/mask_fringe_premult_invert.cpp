@@ -13,6 +13,9 @@
 //   ofxsPremultMaskMixPix passes premultInvert on; without it (the default), they give the former results, bit
 //   for bit;
 // - without Invert, an infinite alpha (un)premultiplies as FLT_MAX, which gives back a finite colour;
+// - the unpremultiplied colour is the plain quotient, with and without Invert: an infinite colour stays +-inf and
+//   an overflowing quotient (a huge colour with a tiny alpha, or 1 - alpha) gives +-inf, not +-FLT_MAX, and
+//   ofxsPremult takes it back to +-inf, not NaN;
 // - ofxsCopyBackUnprocessedChannels copies the channels that are not processed (A of an Alpha image, 0 without
 //   a source pixel), and leaves an XY image as the compile-time overload does; ofxsProcessChannelsNone and
 //   ofxsProcessChannelsAll tell when no channel and when every channel of an image is processed;
@@ -232,6 +235,50 @@ checkInfiniteAlpha()
     ofxsPremult<float, 4, 1>(zero, pre, true, 3);
     check( (pre[0] == 0.f) && !std::signbit(pre[0]) && (pre[1] == 0.f) && std::signbit(pre[1]) && (pre[3] == FLT_MAX),
            "ofxsPremult, alpha = +inf: a colour of 0 stays a signed 0", pre[0] );
+}
+
+// An infinite or overflowing unpremultiplied colour is +-inf: the quotient is not clamped to +-FLT_MAX, with or
+// without Invert, and premultiplying it back gives +-inf (an operation that would make a NaN guards itself)
+void
+checkUnpremultInfinite()
+{
+    using OFX::ofxsPremult;
+    using OFX::ofxsUnPremult;
+    for (const bool invert : { false, true }) {
+        // an infinite colour, alpha = 0.5 (and 1 - alpha = 0.5)
+        {
+            const float src[4] = { INFINITY, -INFINITY, 0.25f, 0.5f };
+            float unp[4], pre[4];
+            ofxsUnPremult<float, 4, 1>(src, unp, true, 3, invert);
+            check( (unp[0] == INFINITY) && (unp[1] == -INFINITY) && (unp[2] == 0.5f) && (unp[3] == 0.5f),
+                   invert ? "ofxsUnPremult inverted: an infinite colour stays +-inf" : "ofxsUnPremult: an infinite colour stays +-inf",
+                   unp[0] );
+            ofxsPremult<float, 4, 1>(unp, pre, true, 3, invert);
+            check( (pre[0] == INFINITY) && (pre[1] == -INFINITY) && (pre[2] == 0.25f) && (pre[3] == 0.5f),
+                   invert ? "inverted (un)premult: an infinite colour comes back +-inf" : "(un)premult: an infinite colour comes back +-inf",
+                   pre[0] );
+        }
+        // a huge colour with a tiny alpha (or 1 - alpha) = 2^-20, above FLT_EPSILON: the quotient overflows
+        {
+            const float tiny = 0x1p-20f;
+            const float src[4] = { 1e38f, -1e38f, 0x1p-21f, invert ? 1.f - tiny : tiny };
+            float unp[4];
+            ofxsUnPremult<float, 4, 1>(src, unp, true, 3, invert);
+            check( (unp[0] == INFINITY) && (unp[1] == -INFINITY) && (unp[2] == 0.5f),
+                   invert ? "ofxsUnPremult inverted: an overflowing quotient gives +-inf" : "ofxsUnPremult: an overflowing quotient gives +-inf",
+                   unp[0] );
+        }
+    }
+    // an infinite colour with an infinite alpha: divided by FLT_MAX, still +-inf, and back
+    {
+        const float src[4] = { INFINITY, -INFINITY, 0.5f, INFINITY };
+        float unp[4], pre[4];
+        ofxsUnPremult<float, 4, 1>(src, unp, true, 3);
+        ofxsPremult<float, 4, 1>(unp, pre, true, 3);
+        check( (unp[0] == INFINITY) && (unp[1] == -INFINITY) && (pre[0] == INFINITY) && (pre[1] == -INFINITY) &&
+               (std::abs(pre[2] - 0.5f) <= 1e-5f) && (pre[3] == FLT_MAX),
+               "(un)premult, alpha = +inf: an infinite colour stays +-inf", unp[0] );
+    }
 }
 
 void
@@ -613,6 +660,7 @@ main()
     checkFringe();
     checkPremultInvert();
     checkInfiniteAlpha();
+    checkUnpremultInfinite();
     checkChannels();
     checkMaskClamp();
     checkMaskClampFromMajor();

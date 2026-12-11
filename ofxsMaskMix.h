@@ -426,6 +426,7 @@ ofxsToRGBA(const PIX *srcPix,
 // normalize in [0,1] and unpremultiply srcPix
 // if premult is false, just normalize
 // unpremult by alpha <= 0 gives identity, by alpha = +inf as by FLT_MAX
+// the quotient is not clamped: an overflow, or an infinite colour, gives +-inf
 // premult(unpremult(p)) or unpremult(premult(p)) is thus not identity for alpha <= 0
 // premultInvert (the (un)premult Invert, kParamPremultInvert): divide by d = 1 - alpha instead, only where
 // FLT_EPSILON < d < 1, as openfx-misc's reference cases (openfx-misc#271): d >= 1 (alpha <= 0) and d <= 0 (alpha >= 1)
@@ -471,8 +472,8 @@ ofxsUnPremult(const PIX *srcPix,
         const float d = 1.f - a;
         for (int c = 0; c < 3; ++c) {
             const float v = srcPix[c] / (float)maxValue;
-            // as below: a quotient beyond the float range gives +-FLT_MAX
-            unpPix[c] = ( (FLT_EPSILON < d) && (d < 1.f) ) ? clampBeyondFloatRange<float>(v / (double)d) : v;
+            // as below: the plain float division, an overflow or an infinite colour gives +-inf
+            unpPix[c] = ( (FLT_EPSILON < d) && (d < 1.f) ) ? v / d : v;
         }
         unpPix[3] = a;
 
@@ -492,16 +493,16 @@ ofxsUnPremult(const PIX *srcPix,
     assert(nComponents == 4);
     PIX alpha = srcPix[3];
     if ( alpha > (PIX)(FLT_EPSILON * maxValue) ) {
-        // c / alpha, as the float division c / (float)alpha, except that a quotient beyond the
-        // float range gives +-FLT_MAX instead of +-inf (a huge colour with a tiny alpha, which then
-        // gave inf * 0 or inf - inf = NaN downstream; an infinite colour also gives +-FLT_MAX). The
-        // double quotient of two floats rounded to float is the float quotient, so every finite
-        // result is unchanged; a NaN colour falls through. An infinite alpha divides as FLT_MAX, as ofxsPremult
-        // multiplies by it (c / inf gave 0, which ofxsPremult then multiplied by inf: 0 * inf = NaN).
-        const double a = (std::min)( (double)alpha, (double)FLT_MAX );
-        unpPix[0] = clampBeyondFloatRange<float>(srcPix[0] / a);
-        unpPix[1] = clampBeyondFloatRange<float>(srcPix[1] / a);
-        unpPix[2] = clampBeyondFloatRange<float>(srcPix[2] / a);
+        // c / alpha, the plain float division: a quotient beyond the float range (a huge colour with a
+        // tiny alpha) gives +-inf, and an infinite colour stays +-inf. An infinite value is a valid
+        // result, not an error: an operation that would turn it into a NaN (inf * 0, inf - inf) guards
+        // its own computation, as ofxsPremult and the merge operators do, so it is not clamped here.
+        // An infinite alpha divides as FLT_MAX, as ofxsPremult multiplies by it, so that the round trip
+        // gives back the colour (c / inf gives 0, which ofxsPremult would multiply by inf: 0 * inf = NaN).
+        const float a = (std::min)( (float)alpha, FLT_MAX );
+        unpPix[0] = srcPix[0] / a;
+        unpPix[1] = srcPix[1] / a;
+        unpPix[2] = srcPix[2] / a;
     } else {
         unpPix[0] = srcPix[0] / (float)maxValue;
         unpPix[1] = srcPix[1] / (float)maxValue;

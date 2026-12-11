@@ -201,7 +201,8 @@ add_subdirectory(otherdir)
 #    - mask_fringe_premult_invert: the Fringe of the shared mask block and the Invert of the shared (un)premult
 #      block (ofxsMaskMix.h) give the weights and quotients of openfx-misc's reference cases, and their
 #      defaults the former results; the runtime channel selector helpers of ofxsRGBAProcessing.h
-#      (openfx-misc#271); the default (un)premult of an infinite alpha, which gives a finite colour; the mask
+#      (openfx-misc#271); the default (un)premult of an infinite alpha, which gives a finite colour; an
+#      infinite or overflowing unpremultiplied colour, which stays +-inf, with and without Invert; the mask
 #      clamp (eMaskClampWeight) gives the weights measured on the reference host (but Fringe with Invert Mask,
 #      the complement of Fringe for every mask, continuous at 1), and its default the former ones (#358), and
 #      ofxsMaskClampFromMajor picks it from a first major version on. Header-only, as prefilter_roi;
