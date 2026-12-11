@@ -49,6 +49,7 @@
 #include <GL/gl.h>
 #endif
 
+#include "ofxsChoiceToEnum.h" // the check of defineChoiceParamByID()
 #include "ofxsCoords.h" // Coords::fround
 #include "ofxsMatrix2D.h"
 #include "ofxsTransform3x3.h"
@@ -57,7 +58,7 @@
 
 // the parameter ranges and default coordinate systems left to Support (DaVinci Resolve clamps params without a range)
 #ifndef OFXS_SUPPORT_HAS_SPEC_PARAM_DEFAULTS
-#error "SupportExt needs NatronGitHub openfx 7ae8096d (2026-12-03) or later; this one predates 96a53ac4, whose Support library sets the spec param defaults"
+#error "SupportExt needs NatronGitHub openfx a5d55f0a (2026-12-09) or later; this one predates 96a53ac4, whose Support library sets the spec param defaults"
 #endif
 
 using namespace OFX;
@@ -188,13 +189,13 @@ ofxsTransformDescribeParams(ImageEffectDescriptor &desc,
 
     // skewOrder
     {
-        ChoiceParamDescriptor* param = desc.defineChoiceParam(oldParams ? kParamTransformSkewOrderOld : kParamTransformSkewOrder);
+        ChoiceParamDescriptor* param = desc.defineChoiceParamByID(oldParams ? kParamTransformSkewOrderOld : kParamTransformSkewOrder, eChoiceAnimationYes);
         param->setLabel(kParamTransformSkewOrderLabel);
         param->setHint(kParamTransformSkewOrderHint);
         param->setDefault(0);
+        // no enum: each option's ID is its label, so these options must never get an enum
         param->appendOption("XY");
         param->appendOption("YX");
-        param->setAnimates(true);
         if (group) {
             param->setParent(*group);
         }

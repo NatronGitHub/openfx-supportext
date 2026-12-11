@@ -19,18 +19,41 @@
 
 /*
  * The value of a Choice parameter as an enum, with a range check (#327), and the render's failure on a value that
- * is not an option (#348).
+ * is not an option (#348), and the check of the minimum openfx (ParamSetDescriptor::defineChoiceParamByID()).
  */
 
 #ifndef openfx_supportext_ofxsChoiceToEnum_h
 #define openfx_supportext_ofxsChoiceToEnum_h
 
 #include <optional>
+#include <string>
 #include <type_traits>
+#include <utility> // std::declval
 
 #include "ofxsImageEffect.h"
 
 namespace OFX {
+// SupportExt needs openfx a5d55f0a or later, whose Support library has ParamSetDescriptor::defineChoiceParamByID(),
+// which defines a shared choice param by option ID. openfx defines no feature macro for it, and every macro that
+// SupportExt checks predates it, so an #error can't tell: this static_assert on a call of the member (which allows
+// overloads) is the check. A helper that calls the member includes this header first, so that the message comes
+// before the errors of the calls.
+namespace ofxsChoiceToEnumDetail {
+template <class D, class = void>
+struct HasDefineChoiceParamByID
+    : std::false_type
+{
+};
+
+template <class D>
+struct HasDefineChoiceParamByID<D, std::void_t<decltype( std::declval<D&>().defineChoiceParamByID( std::string(), {} ) )> >
+    : std::true_type
+{
+};
+} // namespace ofxsChoiceToEnumDetail
+static_assert(ofxsChoiceToEnumDetail::HasDefineChoiceParamByID<ParamSetDescriptor>::value,
+              "SupportExt needs NatronGitHub openfx a5d55f0a (2026-12-09) or later, whose Support library has "
+              "ParamSetDescriptor::defineChoiceParamByID()");
 
 // The Choice value as the enum E, whose options are 0 to last, or no value if it is not one of them (a corrupt
 // project, a buggy host or a script), since casting an int outside an enum's range is undefined. A render that

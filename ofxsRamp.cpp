@@ -25,6 +25,7 @@
 #include "ofxsRamp.h"
 
 #include <cmath>
+#include "ofxsChoiceToEnum.h" // the check of defineChoiceParamByID()
 #include "ofxsCoords.h" // Coords::fround
 
 #ifdef __APPLE__
@@ -42,7 +43,7 @@
 
 // the parameter ranges and default coordinate systems left to Support (DaVinci Resolve clamps params without a range)
 #ifndef OFXS_SUPPORT_HAS_SPEC_PARAM_DEFAULTS
-#error "SupportExt needs NatronGitHub openfx 7ae8096d (2026-12-03) or later; this one predates 96a53ac4, whose Support library sets the spec param defaults"
+#error "SupportExt needs NatronGitHub openfx a5d55f0a (2026-12-09) or later; this one predates 96a53ac4, whose Support library sets the spec param defaults"
 #endif
 
 namespace OFX {
@@ -474,7 +475,7 @@ ofxsRampDescribeParamType(ImageEffectDescriptor &desc,
 {
     // type
     {
-        ChoiceParamDescriptor* param = desc.defineChoiceParam(oldParams ? kParamRampTypeOld : kParamRampType);
+        ChoiceParamDescriptor* param = desc.defineChoiceParamByID(oldParams ? kParamRampTypeOld : kParamRampType, eChoiceAnimationNo);
         param->setLabelAndHint(kParamRampTypeLabel);
         assert(param->getNOptions() == eRampTypeLinear);
         param->appendOption(kParamRampTypeOptionLinear);
@@ -489,7 +490,6 @@ ofxsRampDescribeParamType(ImageEffectDescriptor &desc,
         assert(param->getNOptions() == eRampTypeNone);
         param->appendOption(kParamRampTypeOptionNone);
         param->setDefault(defaultType);
-        param->setAnimates(false);
         if (group) {
             param->setParent(*group);
         }

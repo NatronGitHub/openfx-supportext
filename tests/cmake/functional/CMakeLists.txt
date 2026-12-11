@@ -218,7 +218,12 @@ add_subdirectory(otherdir)
 #      sx_vector_identity below;
 #    - unconnected_clips: GenericTrackerPlugin's and Transform3x3Plugin's constructors accept unconnected
 #      clips that report the components None, as at createInstance (openfx-misc#535). Built with NDEBUG
-#      undefined, the SupportExt sources too, so that their asserts run in any build type.
+#      undefined, the SupportExt sources too, so that their asserts run in any build type;
+#    - choice_by_id: the shared choice params of defineChoiceParamByID() (Filter, Downscale Filtering, Shutter
+#      Offset, By, Ramp Type, Skew Order, Extent, Output Components, Output Bit Depth; Ramp Type and Skew Order also
+#      with their old names) are StrChoice params only on a host with StrChoice and the restore property (and
+#      StrChoice animation, for those that animate), Choice params elsewhere (OFX 1.4 hosts), with the released
+#      option IDs, defaults and animation on every host; Format stays a Choice param.
 sx_test_program(functional_overlay_pen overlay_pen.cpp)
 supportext_add_sources(functional_overlay_pen COMPONENTS POSITION_INTERACT TRANSFORM_INTERACT
                        RECTANGLE_INTERACT RAMP TRACKING)
@@ -384,6 +389,8 @@ supportext_add_sources(functional_transform3x3_paths COMPONENTS TRANSFORM3X3)
 sx_test_program(functional_unconnected_clips unconnected_clips.cpp)
 supportext_add_sources(functional_unconnected_clips COMPONENTS TRACKING TRANSFORM3X3)
 target_compile_options(functional_unconnected_clips PRIVATE $<IF:$<CXX_COMPILER_ID:MSVC>,/UNDEBUG,-UNDEBUG>)
+sx_test_program(functional_choice_by_id choice_by_id.cpp)
+supportext_add_sources(functional_choice_by_id COMPONENTS SHUTTER RAMP TRANSFORM_INTERACT GENERATOR)
 # the threads case runs the fake host's std::thread suite (SxMock::setThreads)
 find_package(Threads REQUIRED)
 target_link_libraries(functional_transform3x3_paths PRIVATE Threads::Threads)

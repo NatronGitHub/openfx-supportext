@@ -37,7 +37,7 @@
 
 // the parameter ranges and default coordinate systems left to Support (DaVinci Resolve clamps params without a range)
 #ifndef OFXS_SUPPORT_HAS_SPEC_PARAM_DEFAULTS
-#error "SupportExt needs NatronGitHub openfx 7ae8096d (2026-12-03) or later; this one predates 96a53ac4, whose Support library sets the spec param defaults"
+#error "SupportExt needs NatronGitHub openfx a5d55f0a (2026-12-09) or later; this one predates 96a53ac4, whose Support library sets the spec param defaults"
 #endif
 
 // Some hosts (e.g. Resolve) may not support normalized defaults (setDefaultCoordinateSystem(eCoordinatesNormalised))
@@ -661,7 +661,7 @@ generatorDescribeFormat(PageParamDescriptor *page,
 {
     // extent
     {
-        ChoiceParamDescriptor* param = desc.defineChoiceParam(kParamGeneratorExtent);
+        ChoiceParamDescriptor* param = desc.defineChoiceParamByID(kParamGeneratorExtent, eChoiceAnimationNo);
         param->setLabel(kParamGeneratorExtentLabel);
         param->setHint(kParamGeneratorExtentHint);
         assert(param->getNOptions() == eGeneratorExtentFormat);
@@ -674,7 +674,6 @@ generatorDescribeFormat(PageParamDescriptor *page,
         param->appendOption(kParamGeneratorExtentOptionDefault);
         param->setDefault( (int)defaultType );
         param->setLayoutHint(eLayoutHintNoNewLine);
-        param->setAnimates(false);
         desc.addClipPreferencesSlaveParam(*param);
         if (page) {
             page->addChild(*param);
@@ -985,10 +984,11 @@ generatorDescribeOutputComponents(PageParamDescriptor *page,
 
         // outputComponents
         {
-            ChoiceParamDescriptor *param = desc.defineChoiceParam(kParamGeneratorOutputComponents);
+            ChoiceParamDescriptor *param = desc.defineChoiceParamByID(kParamGeneratorOutputComponents, eChoiceAnimationNo);
             param->setLabel(kParamGeneratorOutputComponentsLabel);
             param->setHint(kParamGeneratorOutputComponentsHint);
             // the following must be in the same order as in describe(), so that the map works
+            // no enum: each option's ID is its label, so these options must never get an enum
             int defIndex = 0;
             int nOptions = 0;
             if (supportsRGBA) {
@@ -1026,7 +1026,6 @@ generatorDescribeOutputComponents(PageParamDescriptor *page,
                 ++nOptions;
             }
             param->setDefault(defIndex);
-            param->setAnimates(false);
             desc.addClipPreferencesSlaveParam(*param);
             if (page) {
                 page->addChild(*param);
@@ -1036,7 +1035,7 @@ generatorDescribeOutputComponents(PageParamDescriptor *page,
 
     // outputBitDepth
     if (getImageEffectHostDescription()->supportsMultipleClipDepths) {
-        ChoiceParamDescriptor *param = desc.defineChoiceParam(kParamGeneratorOutputBitDepth);
+        ChoiceParamDescriptor *param = desc.defineChoiceParamByID(kParamGeneratorOutputBitDepth, eChoiceAnimationNo);
         param->setLabel(kParamGeneratorOutputBitDepthLabel);
         param->setHint(kParamGeneratorOutputBitDepthHint);
         // the following must be in the same order as in describe(), so that the map works
@@ -1066,7 +1065,6 @@ generatorDescribeOutputComponents(PageParamDescriptor *page,
         // Disable it for now (in the future, there may be colorspace conversion options)
         param->setIsSecretAndDisabled(true); // always secret
 #endif
-        param->setAnimates(false);
         desc.addClipPreferencesSlaveParam(*param);
         if (page) {
             page->addChild(*param);

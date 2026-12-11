@@ -404,7 +404,7 @@ ofxsFilterDescribeParamsInterpolate2D(OFX::ImageEffectDescriptor &desc,
     // GENERIC PARAMETERS
     //
     {
-        OFX::ChoiceParamDescriptor* param = desc.defineChoiceParam(kParamFilterType);
+        OFX::ChoiceParamDescriptor* param = desc.defineChoiceParamByID(kParamFilterType, OFX::eChoiceAnimationYes);
 
         param->setLabel(kParamFilterTypeLabel);
         param->setHint(kParamFilterTypeHint);
@@ -437,7 +437,6 @@ ofxsFilterDescribeParamsInterpolate2D(OFX::ImageEffectDescriptor &desc,
             param->appendOption(kFilterSinc4);
         }
         param->setDefault(eFilterCubic);
-        param->setAnimates(true);
 #ifdef OFX_EXTENSIONS_NUKE
         param->setLayoutHint(OFX::eLayoutHintNoNewLine, 1);
 #endif
@@ -488,7 +487,8 @@ ofxsFilterDescribeParamsInterpolate2D(OFX::ImageEffectDescriptor &desc,
 // Black Outside), so that the parameters that Nuke also has keep its order (Nuke has no such knob).
 // options is eFilterDownscaleSetAll (Supersampling, Exact, Feline, Rows, None) or eFilterDownscaleSetSupersamplingExact
 // (Supersampling and Exact: a Feline, Rows or None default is Exact; a project that stored one of them still renders
-// it).
+// it where the param is a Choice param, and renders the default where it is a StrChoice param, whose value is then not
+// one of its IDs).
 // defaultValue is Supersampling unless given, the filtering of the versions before this parameter, so that a
 // plug-in that passes nothing renders its projects as before; the new versions of a plug-in pass their default
 // (Exact for the plug-ins of openfx-misc), the released ones Supersampling. The option indices are
@@ -501,7 +501,7 @@ ofxsFilterDescribeParamDownscale(OFX::ImageEffectDescriptor &desc,
                                  FilterDownscaleEnum defaultValue = eFilterDownscaleSupersampling,
                                  FilterDownscaleSetEnum options = eFilterDownscaleSetAll)
 {
-    OFX::ChoiceParamDescriptor* param = desc.defineChoiceParam(kParamFilterDownscale);
+    OFX::ChoiceParamDescriptor* param = desc.defineChoiceParamByID(kParamFilterDownscale, OFX::eChoiceAnimationYes);
     param->setLabel(kParamFilterDownscaleLabel);
     param->setHint(kParamFilterDownscaleHint);
     assert(param->getNOptions() == eFilterDownscaleSupersampling);
@@ -521,7 +521,6 @@ ofxsFilterDescribeParamDownscale(OFX::ImageEffectDescriptor &desc,
         param->appendOption(kParamFilterDownscaleOptionNone);
     }
     param->setDefault( (int)defaultValue );
-    param->setAnimates(true);
     if (page) {
         page->addChild(*param);
     }
