@@ -6,7 +6,8 @@ name: Build (one platform)
 # C++17 with warnings as errors, against
 # openfx master, runs the CMake helper tests, then (Linux, macOS) builds openfx-misc with this
 # SupportExt and renders all its plug-ins with hostDemo (openfx-misc's
-# smoketest.sh), then again with hostDemo as an OFX 1.4-only host (--ofx14).
+# smoketest.sh), then again with hostDemo as an OFX 1.4-only host (--ofx14), and renders a few
+# with their choice params as StrChoice params (hostDemo --strchoice, built from openfx master).
 
 on:
   workflow_call:
@@ -161,3 +162,20 @@ jobs:
           set -eo pipefail
           SMOKETEST_XPASS_OK=1 "$RUNNER_TEMP/openfx-misc/.github/tools/smoketest.sh" --quick --ofx14 \
             "$RUNNER_TEMP/openfx-misc-install"
+      - name: Render choice params as StrChoice params (hostDemo --strchoice)
+        # On a host that restores Choice params as StrChoice params (Natron), the params that
+        # SupportExt defines with defineChoiceParamByID() are StrChoice params, set by option ID.
+        # hostDemo --strchoice is such a host (openfx 5053a492 or later; openfx-misc's pinned
+        # openfx, 84ef5fb6, is older: once it is 5053a492 or later, its installed hostDemo can be
+        # used instead of this build): build it from the openfx master checkout above, and render
+        # Transform (Filter), Constant (Extent, Output Components), Ramp (Ramp Type) and Invert
+        # (By) with an option set by ID, which must render as the same option set by index
+        # without --strchoice (.github/tools/strchoice-renders.sh). The plug-ins are not rebuilt.
+        if: runner.os != 'Windows'
+        run: |
+          set -eo pipefail
+          echo "hostDemo from openfx $(git -C openfx rev-parse HEAD)"
+          cmake -S openfx -B "$RUNNER_TEMP/openfx-hostdemo" -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_EXAMPLE_HOSTS=ON
+          cmake --build "$RUNNER_TEMP/openfx-hostdemo" --target hostDemo --parallel "$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 4)"
+          HOSTDEMO="$RUNNER_TEMP/openfx-hostdemo/HostSupport/examples/hostDemo" \
+            .github/tools/strchoice-renders.sh "$RUNNER_TEMP/openfx-misc-install"

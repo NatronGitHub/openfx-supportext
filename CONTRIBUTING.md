@@ -115,6 +115,15 @@ ctest --test-dir /tmp/sx-tests -R regression_ --output-on-failure  # oldpolicy i
   .github/tools/smoketest.sh --supportext <this checkout> --build <build dir> <install dir>
   .github/tools/smoketest.sh --ofx14 <install dir>
   ```
+
+  CI also renders a few of them with their choice params as StrChoice params,
+  with a hostDemo built from openfx master (its `--strchoice` option), from
+  this checkout:
+
+  ```sh
+  HOSTDEMO=<openfx master build>/HostSupport/examples/hostDemo \
+    .github/tools/strchoice-renders.sh <install dir>
+  ```
 - Check the OpenFX specification before writing or reviewing code that uses
   the OFX API: the `include/` headers and `Documentation/sources/Reference/`
   of [AcademySoftwareFoundation/openfx](https://github.com/AcademySoftwareFoundation/openfx),
