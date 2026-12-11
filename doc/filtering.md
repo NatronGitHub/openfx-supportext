@@ -459,8 +459,9 @@ options, all eight neighbours get a part.
   pyramid of downscaled images. Measured with line and point impulses for
   every filter at downscales of 8 to 48, sweeps of the shift and the scale,
   and Card3D's Lens-In (downscales of 4 to 48), Rows gives the reference's
-  values to about 2e-6 (2e-7 on Card3D). For example, the two centre pixels
-  of a 32 × 32 opaque card scaled down by 20 are 0.5906 and 0.5714.
+  values to about 2e-6 (2e-7 on Card3D), but Mitchell (below). For example,
+  the two centre pixels of a 32 × 32 opaque card scaled down by 20 are 0.5906
+  and 0.5714.
   The remaining differences are ties of the table: at exact ties at
   downscales of 64, 96 and 128 the reference rounds half up, where Rows
   rounds half down (no single rule fits every tie); near ties at a few
@@ -472,8 +473,8 @@ options, all eight neighbours get a part.
   at the signed distance d = i + 0.5 − c from its filter's centre c, reads the
   entry ⌈d E − ½⌉, computed in double: the nearest entry, and at a tie the
   lower one, toward −∞ (−23 for −22.5, 22 for 22.5).
-- The table of Mitchell is the cubic of B = C = 0.33 (0.89 at 0, 0.055 at one
-  pixel), not B = C = ⅓ as in the other options.
+- The table of Mitchell is the Mitchell–Netravali cubic of B = C = ⅓, as in
+  the other options (8/9 at 0, 1/18 at one pixel).
 - The truncated kernels of Lanczos4, Lanczos6 and Sinc4 do not sum to 1 over
   taps one pixel apart. Their tables are corrected: the entry within half a
   pixel of the sample (−32 < entry ≤ 32) is 1 minus the other entries one
@@ -508,28 +509,34 @@ corners from an opaque card rotated by 15°, 30° and 45° and scaled by 0.5,
 compares Rows with 30 of these renders (ramps and a white pixel, every filter,
 the edges and corners, and the pixel aspect ratio 16/15), within 1e-5, but
 within 1.5e-2 for the samples of the one column of its scales by 0.7 and 0.55
-whose taps are on ties in exact arithmetic (below).
+whose taps are on ties in exact arithmetic, and within 2e-3 with Mitchell
+(below).
 
 **What each rule explains.** Each rule is needed to match the reference host
 on the compatibility cases of openfx-misc. The table gives the largest
 difference with the reference over each case's compared pixels, with Rows and
 with Rows less one rule:
 
-| Case | Rows | the second filter on the sample | no 1/64 table | sinc tables not corrected | Mitchell B = C = ⅓ |
-|---|---|---|---|---|---|
-| rotate 30, ramp | 2e-7 | 1.1e-2 | 1.3e-3 | — | — |
-| translate, scale, skew, rotate, ramp | 2e-7 | 0.44 | 1.9e-2 | — | — |
-| Mitchell, translate 0.3, 0.6 | 2e-7 | — | 1.3e-2 | — | 1.3e-3 |
-| Lanczos4, translate 0.3, 0.6 | 1e-7 | — | 1.5e-2 | 1.4e-2 | — |
-| Lanczos6, translate 0.3, 0.6 | 2e-7 | — | 1.6e-2 | 4.2e-3 | — |
-| Sinc4, translate 0.3, 0.6 | 3e-7 | — | 1.7e-2 | 0.16 | — |
-| Lanczos4, scale 0.5, checker | 2e-7 | — | — | 2.0e-3 | — |
+| Case | Rows | the second filter on the sample | no 1/64 table | sinc tables not corrected |
+|---|---|---|---|---|
+| rotate 30, ramp | 2e-7 | 1.1e-2 | 1.3e-3 | — |
+| translate, scale, skew, rotate, ramp | 2e-7 | 0.44 | 1.9e-2 | — |
+| Mitchell, translate 0.3, 0.6 | 1.3e-3 | — | 1.3e-2 | — |
+| Lanczos4, translate 0.3, 0.6 | 1e-7 | — | 1.5e-2 | 1.4e-2 |
+| Lanczos6, translate 0.3, 0.6 | 2e-7 | — | 1.6e-2 | 4.2e-3 |
+| Sinc4, translate 0.3, 0.6 | 3e-7 | — | 1.7e-2 | 0.16 |
+| Lanczos4, scale 0.5, checker | 2e-7 | — | — | 2.0e-3 |
 
 (—: no difference.) The translations by 0.3125, 0.59375 are on the 1/64 grid:
-they differ in the last two columns only, by about the same amounts.
+they differ in the last column only, by about the same amounts. Mitchell
+differs because of its B and C (below).
 
 **What still differs.**
 
+- **Mitchell.** The reference's table of Mitchell is a cubic of B = C = 0.33
+  (0.89 at 0, 0.055 at one pixel), a rounding of the Mitchell–Netravali ⅓,
+  which Rows uses. On the renders of `functional_rows_reference`, Mitchell
+  differs by up to 1.3e-3 (a white pixel rotated by 30°).
 - **Perspective.** The positions and the filter along the row match the
   reference. The filter across the row is centred on the line, but it does not
   read the table with round(64 / |Jyy|) entries per pixel. Measured on single

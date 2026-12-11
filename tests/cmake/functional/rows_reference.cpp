@@ -4,7 +4,7 @@
 // What it checks: the per-pixel render of Transform3x3 with Rows (transform3x3InterpolateRow, Black Outside, no
 // Clamp) of a 32 x 32 float RGBA source, R and G ramps and one white pixel in B, against the reference's values in
 // rows_reference.inc, written once from the reference host, within 1e-5 (but the white pixel's column of the scale
-// scenes whose taps are on ties in exact arithmetic, see kTieColumn):
+// scenes whose taps are on ties in exact arithmetic, see kTieColumn, and Mitchell, see kMitchellTolerance):
 // - a translation, a scale by 0.7 and 0.55 off the pixel grid, a skew, and rotations by 30 and 75 degrees (the rows of
 //   the output follow the rows, then the columns of the source), with Cubic;
 // - the rotation by 30 degrees with every filter of the reference (Impulse, Bilinear, Cubic, Keys, Simon, Rifman,
@@ -69,6 +69,11 @@ constexpr double kTieInverseScaleX = 1.4285714285714286; // the scale scenes' H[
 constexpr double kTieInverseOffsetX = -6.9428571428571431; // their H[2], which puts the column 15 on the ties
 constexpr int kTieColumn = 15;
 constexpr double kTieTolerance = 1.5e-2;
+// The reference reads its Mitchell table with B = C = 0.33 (0.89 at 0, 0.055 at one pixel); Rows reads the
+// Mitchell-Netravali cubic with B = C = 1 / 3, as the other Mitchell options do (8 / 9 and 1 / 18). That is a
+// rounding of the reference's constant, not a feature, so the Mitchell scenes are compared within
+// kMitchellTolerance: measured up to 1.3e-3 (rotate30/Mitchell, on the white pixel), and 2e-3 leaves a margin.
+constexpr double kMitchellTolerance = 2e-3;
 
 struct Source
 {
@@ -114,6 +119,8 @@ main()
     int checks = 0;
     int failures = 0;
     double worst = 0.;
+    double worstMitchell = 0.; // outside the tie column
+    double worstOther = 0.; // the other filters, outside the tie column
     for (const RowsReferenceScene& sc : kRowsReferenceScenes) {
         const Source src(sc.par);
         const OFX::Matrix3x3 H(sc.H[0], sc.H[1], sc.H[2], sc.H[3], sc.H[4], sc.H[5], sc.H[6], sc.H[7], sc.H[8]);
@@ -160,8 +167,14 @@ main()
             }
         }
         worst = (std::max)( worst, (std::max)(sceneWorst, tieWorst) );
+        if (sc.filter == OFX::eFilterMitchell) {
+            worstMitchell = (std::max)(worstMitchell, sceneWorst);
+        } else {
+            worstOther = (std::max)(worstOther, sceneWorst);
+        }
         ++checks;
-        if ( !(sceneWorst <= kTolerance) || !(tieWorst <= kTieTolerance) ) {
+        const double tolerance = (sc.filter == OFX::eFilterMitchell) ? kMitchellTolerance : kTolerance;
+        if ( !(sceneWorst <= tolerance) || !(tieWorst <= kTieTolerance) ) {
             ++failures;
             std::printf("FAIL %s: %.3g from the reference (%.3g in the tie column)\n", sc.name, sceneWorst, tieWorst);
         }
@@ -169,6 +182,8 @@ main()
     std::printf("rows reference: %zu scenes, %zu samples, largest difference %.3g\n",
                 sizeof(kRowsReferenceScenes) / sizeof(kRowsReferenceScenes[0]),
                 sizeof(kRowsReferenceSamples) / sizeof(kRowsReferenceSamples[0]), worst);
+    std::printf("rows reference: outside the tie column, Mitchell within %.3g (tolerance %g), the other filters within %.3g "
+                "(tolerance %g)\n", worstMitchell, kMitchellTolerance, worstOther, kTolerance);
     std::printf("rows reference: %d checks, %d failed\n", checks, failures);
 
     return failures ? 1 : 0;

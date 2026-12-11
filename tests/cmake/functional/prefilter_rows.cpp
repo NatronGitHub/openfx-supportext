@@ -5,9 +5,9 @@
 // centred on the line. The filters are read from a table of 64 entries per pixel.
 //
 // What it checks:
-// - the table (ofxsFilterRowsKernel): the kernel of the filter at entry / 64, but Mitchell with B = C = 0.33
-//   (0.89 at 0, 0.055 at one pixel), and the sinc-based filters corrected so that the entries one pixel apart
-//   sum to 1, on the entry within half a pixel of the sample (-32 < entry <= 32) only;
+// - the table (ofxsFilterRowsKernel): the kernel of the filter at entry / 64 (Mitchell with B = C = 1 / 3, 8 / 9
+//   at 0 and 1 / 18 at one pixel), and the sinc-based filters corrected so that the entries one pixel apart sum to
+//   1, on the entry within half a pixel of the sample (-32 < entry <= 32) only;
 // - the taps (ofxsFilterRowsTaps): they sum to 1, a tap exactly half an entry away reads the lower entry (a
 //   filter widened by 1 / 0.7 at a source position between two pixels), a tap just off a tie (3e-14 entry, in
 //   double) reads its nearest entry, and they stay within the reach that Transform3x3Plugin::getPrefilterRoIExpansion
@@ -201,10 +201,6 @@ double
 rawKernel(OFX::FilterEnum filter,
           int entry)
 {
-    if (filter == OFX::eFilterMitchell) {
-        return OFX::ofxsFilterBCKernel(OFX::kOfxsFilterRowsMitchellBC, OFX::kOfxsFilterRowsMitchellBC, (double)entry / kN);
-    }
-
     return OFX::ofxsFilterKernel(filter, (double)entry / kN);
 }
 
@@ -560,8 +556,8 @@ main()
     testTable<OFX::eFilterLanczos4>("the table of Lanczos4");
     testTable<OFX::eFilterLanczos6>("the table of Lanczos6");
     testTable<OFX::eFilterSinc4>("the table of Sinc4");
-    check(std::abs(OFX::ofxsFilterRowsKernel<OFX::eFilterMitchell>(0) - 0.89) <= 1e-15, "Mitchell is 0.89 at 0", 0);
-    check(std::abs(OFX::ofxsFilterRowsKernel<OFX::eFilterMitchell>(kN) - 0.055) <= 1e-15, "Mitchell is 0.055 at one pixel", 0);
+    check(std::abs(OFX::ofxsFilterRowsKernel<OFX::eFilterMitchell>(0) - 8. / 9.) <= 1e-15, "Mitchell is 8 / 9 at 0", 0);
+    check(std::abs(OFX::ofxsFilterRowsKernel<OFX::eFilterMitchell>(kN) - 1. / 18.) <= 1e-15, "Mitchell is 1 / 18 at one pixel", 0);
 
     // a tie: a filter widened by 1 / 0.7 (45 entries per pixel) at 37, between the pixels 36 and 37, whose
     // centres are 22.5 entries away: the pixel 36 reads the entry -23 and the pixel 37 the entry 22

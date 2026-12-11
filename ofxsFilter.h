@@ -2644,10 +2644,6 @@ ofxsFilterInterpolate2DPrefilter(double fx,
 // table by round(64 / w) entries per pixel (ofxsFilterRowsEntries).
 constexpr int kOfxsFilterRowsTable = 64;
 
-// The B = C of the Mitchell table of ofxsFilterInterpolate2DRows(): measured, the reference's kernel is 0.89 at 0
-// and 0.055 at one pixel, the cubic of B = C = 0.33, not 8 / 9 and 1 / 18 (B = C = 1 / 3, the other options).
-constexpr double kOfxsFilterRowsMitchellBC = 0.33;
-
 // The clamp of the widths of ofxsFilterInterpolate2DRows(). The reference widens its filters until its table has
 // one entry per pixel (round(64 / w) = 1, from w = 64 / 1.5); a wider filter reads the same entries, so any clamp
 // from 64 / 1.5 renders the same: this one only keeps infinite widths, and the RoI, finite. Exact's and Feline's
@@ -2697,7 +2693,8 @@ using OfxsFilterRowsTaps = OfxsFilterTaps<ofxsFilterRowsMaxTaps(filter)>;
 // scaled (one pixel apart). The reference corrects its table for it, and so does this one: the entry within
 // half a pixel of the sample (-32 < entry <= 32) is 1 minus the other entries one pixel apart (measured with
 // Lanczos4, Lanczos6 and Sinc4: the weights are its, to 5 decimals). The other filters sum to 1 as they
-// are. Mitchell is read with B = C = kOfxsFilterRowsMitchellBC. The table is built at the first use
+// are. Mitchell is the Mitchell-Netravali cubic with B = C = 1 / 3, as in the other options (8 / 9 at 0, 1 / 18 at
+// one pixel). The table is built at the first use
 // (thread-safe), and a caller reads the pointer once per axis.
 template <FilterEnum filter>
 const double*
@@ -2712,8 +2709,7 @@ ofxsFilterRowsTable()
         Table()
         {
             for (int e = -R * N; e <= R * N; ++e) {
-                k[e + R * N] = (filter == eFilterMitchell) ? ofxsFilterBCKernel(kOfxsFilterRowsMitchellBC, kOfxsFilterRowsMitchellBC, (double)e / N)
-                               : ofxsFilterKernel(filter, (double)e / N);
+                k[e + R * N] = ofxsFilterKernel(filter, (double)e / N);
             }
             if ( (filter == eFilterLanczos4) || (filter == eFilterLanczos6) || (filter == eFilterSinc4) ) {
                 for (int e = -N / 2 + 1; e <= N / 2; ++e) {
