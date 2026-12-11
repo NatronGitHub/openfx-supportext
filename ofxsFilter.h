@@ -27,6 +27,7 @@
 
 #include <cmath>
 #include <cassert>
+#include <cfloat> // FLT_MAX
 #include <algorithm>
 #include <cstddef> // std::ptrdiff_t
 #include <climits> // INT_MIN, INT_MAX
@@ -1151,9 +1152,11 @@ ofxsFilterResize2d(const PIX* a, // pointer to the first sample of line 0 (not t
 
 {
     if ( (awidth == 0) || (aheight == 0) || (bwidth == 0) || (bheight == 0) ||
-         (from.x2 <= from.x1) || (from.y2 <= from.y1) || (to.x2 <= to.x1) || (to.y2 <= to.y1) ) {
+         !(from.x2 > from.x1) || !(from.y2 > from.y1) || !std::isfinite(from.x2 - from.x1) || !std::isfinite(from.y2 - from.y1) ||
+         (to.x2 <= to.x1) || (to.y2 <= to.y1) ) {
         // nothing to draw: an empty source or destination (e.g. an image with empty bounds) would
-        // give 0/0 below, and out-of-bounds reads
+        // give 0/0 below, and out-of-bounds reads; and a source area that is not finite (NaN or infinite) can't be
+        // indexed
         return;
     }
     assert(axstride > 0 && (aystride != 0 || aheight == 1) && depth > 0);
@@ -1978,8 +1981,14 @@ ofxsFilterInterpolate2DSuper(double fx,
         y1 = (std::min)(y1, y);
         x2 = (std::max)(x2, x);
         y2 = (std::max)(y2, y);
-        if (x2 <= x1 || y2 <= y1) {
-            // empty pixel
+        if ( !(x2 > x1) || !(y2 > y1) || !(x2 - x1 <= (double)FLT_MAX) || !(y2 - y1 <= (double)FLT_MAX) ||
+             !( (x2 - x1) * (y2 - y1) <= (double)FLT_MAX ) ) {
+            // an empty pixel, or a footprint that is not finite: a NaN or infinite position or derivative (a NaN UV
+            // in a distortion; std::min and std::max keep a NaN corner only when it comes first, and infinite
+            // derivatives give an infinite box, or NaN corners), which ofxsFilterIntegrate2d can't index; or one
+            // whose side or area overflows the float integral and its normalisation (sides of about 1.8e19, near a
+            // projective horizon): the plain filter, which handles them. The bound assumes samples of order 1:
+            // HDR values can still overflow the float integral of a smaller footprint.
             ofxsFilterInterpolate2D<PIX,nComponents,filter,clamp>(fx, fy, srcImg, blackOutside, tmpPix);
 
             return;
