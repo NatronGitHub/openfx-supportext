@@ -102,7 +102,9 @@ ctest --test-dir /tmp/sx-tests -R regression_ --output-on-failure  # oldpolicy i
 - Search the consumers (openfx-misc, openfx-io, openfx-arena and openfx-gmic,
   at a fresh `origin/master`) for every symbol you change.
 - CI (`ci.yml`) runs Linux and MSVC on ready pull requests, then macOS once
-  they pass; drafts run none. Maintainers can also start it on demand
+  they pass; drafts run none, and neither do pull requests that change only
+  `doc/`, Markdown files or `LICENSE` (tests-only ones do run it).
+  Maintainers can also start it on demand
   (`gh workflow run ci.yml --ref <branch>`), which runs Linux and MSVC only.
   MSVC compile-checks and runs the functional and regression tests; Linux and
   macOS also build openfx-misc with the branch and render its plug-ins.
