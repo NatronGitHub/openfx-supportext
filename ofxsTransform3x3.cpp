@@ -891,9 +891,10 @@ Transform3x3Plugin::getRegionOfDefinition(const RegionOfDefinitionArguments &arg
     // so that the RoD contains the soft edge, which is wider than a pixel when scaling up (#258).
     // This is exact where the image is not scaled down, by a rule of the render (ofxsTransform3x3Processor.h): with
     // Black Outside, a sample beyond the output pixels that the image of the source covers has no Jacobian, so it gets
-    // the plain filter, whose reach is the support. Downscale Filtering Rows renders black the output pixels beyond the
-    // image of the source grown by one source pixel (ofxsFilterRowsOutputBox), whose support is at least one source pixel;
-    // Supersampling, Exact and Feline where the image is scaled down, below.
+    // the plain filter, whose reach is the support. Downscale Filtering Rows' support is at least one source pixel: its
+    // Impulse reads the nearest pixel on the row's line, up to half a source pixel from the nearest one, and keeps the
+    // derivatives (ofxsFilterInterpolate2DRows). Supersampling, Exact, Feline and Rows where the image is scaled down,
+    // below.
     // It assumes that the bounds of the source image are the source RoD enclosed in pixels, as hosts
     // give it (the spec allows larger bounds, black beyond the RoD, where the prefilter reaches further).
     // The source RoD is finite here (an infinite one returned above).
@@ -916,24 +917,28 @@ Transform3x3Plugin::getRegionOfDefinition(const RegionOfDefinitionArguments &arg
 
     transformRegion(srcRoDFiltered, time, view, blur, identity, &rod);
 
-    // Supersampling, Exact and Feline with Black Outside: where the image is scaled down, their filters reach the output
-    // pixels whose footprint is within their reach of the source (ofxsFilterEdgeReach: R output pixels for Exact, R the
-    // filter's radius; Box, its footprint, ofxsFilterEdgeGrow), and the render is black beyond (ofxsFilterEdgeCovers):
-    // the RoD contains the image of the source, enclosed in pixels, grown by that reach, and the one pixel of
-    // ofxsFilterExpandRoD contains the footprints. The widths are bounded over the render's transforms (as
-    // getPrefilterRoIExpansion), unfielded and fielded, at the output pixels of the image of the source grown by the
-    // support and one output pixel, which contain those where ofxsFilterEdgeBox bounds them. Whether it is scaled
+    // Supersampling, Exact, Feline and Rows with Black Outside: where the image is scaled down, their filters reach the
+    // output pixels whose footprint is within their reach of the source (ofxsFilterEdgeReach: R output pixels for
+    // Exact, R the filter's radius; Box, its footprint, ofxsFilterEdgeGrow), and the render is black beyond
+    // (ofxsFilterEdgeCovers): the RoD contains the image of the source, enclosed in pixels, grown by that reach, and
+    // the one pixel of ofxsFilterExpandRoD contains the footprints. The widths are bounded over the render's transforms
+    // (as getPrefilterRoIExpansion), unfielded and fielded, at the output pixels of the image of the source grown by
+    // the support and one output pixel, which contain those where ofxsFilterEdgeBox bounds them. Whether it is scaled
     // down (ofxsFilterWidthScalesDown) is decided on the unfielded transforms, as a fielded render decides it
     // (setupAndProcess, OfxsFilterEdge::grows): a rotation at scale 1 has a width up to 2 in field lines, and its edge
     // doesn't grow. Where it is scaled down, the reach is the larger of the two fields', in canonical units: in y, a
     // field line is two canonical rows, so the reach doubles there (Cubic at 1/2 grows the RoD by 1 pixel in x and 2
     // in y). Where it is not scaled down, they render the output pixels that the image covers, and the plain filter
-    // beyond, as above.
+    // beyond, as above, but Rows, which keeps its own filter (with the derivatives) beyond them at every scale: its RoD
+    // grows by its reach also where nothing is scaled down (2 R + 1/64 - 1/2 source pixels at the width 1, R the
+    // filter's radius), and in field lines. That bound takes the row's slope at its largest (1): where there is none (a
+    // scale, a translation) the taps reach about R, so the RoD is a few pixels larger than the render needs there (Cubic:
+    // 3.5 source pixels instead of 2; with Box, its footprint at the width 1 beyond its support).
     // Without a box (a corner behind the camera), the render keeps the plain filter outside the source.
     const FilterDownscaleEnum downscale = getDownscale(time);
     const FilterEnum edgeFilter = getRegionFilter(time);
     if ( blackOutside && expandForBlackOutside && ( (ofxsFilterRadius(edgeFilter) > 0) || (edgeFilter == eFilterBox) ) &&
-         ( (downscale == eFilterDownscaleSupersampling) || (downscale == eFilterDownscaleExact) || (downscale == eFilterDownscaleFeline) ) ) {
+         (downscale != eFilterDownscaleNone) ) {
         const double srcPar = _srcClip->getPixelAspectRatio();
         const double dstPar = _dstClip->getPixelAspectRatio();
         const OfxPointD fieldScale = { args.renderScale.x, args.renderScale.y * 0.5 };
@@ -971,7 +976,7 @@ Transform3x3Plugin::getRegionOfDefinition(const RegionOfDefinitionArguments &arg
             reachCanonical.x = (std::max)( reachCanonical.x, reach.x * srcPar / args.renderScale.x );
             reachCanonical.y = (std::max)( reachCanonical.y, reach.y * (fielded ? 2. : 1.) / args.renderScale.y );
         }
-        if (down) {
+        if ( down || (downscale == eFilterDownscaleRows) ) {
             OfxRectD reached = srcEnclosed;
             ofxsFilterExpandRect(reachCanonical.x, reachCanonical.y, &reached);
             OfxRectD edge;

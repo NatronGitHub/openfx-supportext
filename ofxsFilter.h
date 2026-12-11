@@ -2207,8 +2207,8 @@ constexpr double kOfxsFilterScalesDownTolerance = 1e-9;
 
 // Whether a prefilter width (ofxsFilterPrefilterWidth, or a bound of it) scales the image down: above 1 by more than
 // kOfxsFilterScalesDownTolerance, so that a rounded rotation at scale 1 renders as an exact one. Exact's prefilter
-// (ofxsFilterInterpolate2DPrefilter) and the antialiased edge of Supersampling, Exact and Feline (ofxsFilterEdgeBox)
-// decide with it. False for a NaN.
+// (ofxsFilterInterpolate2DPrefilter) and the antialiased edge of Supersampling, Exact, Feline and Rows
+// (ofxsFilterEdgeBox) decide with it. False for a NaN.
 inline bool
 ofxsFilterWidthScalesDown(double w)
 {
@@ -2808,8 +2808,19 @@ ofxsFilterRowsTaps(double f,
 // the sum along the row to those column results. With clipNegative (Clamp), each column's result is then set to 0
 // where negative (the source is not clipped; the caller clips the output, as every output of that mode).
 // Rows is used through Transform3x3Plugin (transform3x3InterpolateRow), which also keeps the derivatives outside the
-// source and, with Black Outside, renders black beyond the output pixels of ofxsFilterRowsOutputBox; its RoD and RoI follow
+// source and, with Black Outside, renders the antialiased edge of Supersampling, Exact and Feline (ofxsFilterEdgeCovers,
+// with Rows' reach, ofxsFilterEdgeReach): the edge fades out as far as Rows' filters reach the source, the widened ones
+// where the image is scaled down, and at scale 1 its filter along the rotated row too. Its RoD and RoI follow
 // (doc/filtering.md).
+// A note on the reference host: with Black Outside, its Transform cuts the edge instead. An output pixel is black from
+// 0.5 + s output pixels beyond the image of the edge of the source, s the scale (measured at s = 0.3, 0.5 and 0.8, with
+// the edge moved by 1/20 pixel; where that bound is exactly on a pixel edge, its rounding went one way in x and the
+// other in y): the output pixels that overlap the image of the source grown by one source pixel on each side are
+// rendered, the others are black, also near the corners of a rotated picture that the bounding box of that image holds
+// (measured with a card rotated by 15, 30 and 45 degrees and scaled by 0.5, 0.25 and 0.1, but for two pixels at 30
+// degrees and 0.1 that overlap it by 4 % and that it leaves black). Its filters then stop short of their reach, and the
+// edge of a picture scaled down ends on a step. That cut is not reproduced: Rows renders the whole fade, as the source
+// padded with black gives it, and differs from the reference on the pixels that the cut leaves black, at every scale.
 // note that the center of pixel (0,0) has pixel coordinates (0.5,0.5)
 template <class PIX, int nComponents, FilterEnum filter, bool clamp>
 void
@@ -3022,9 +3033,9 @@ ofxsFilterInterpolate2DRows(double fx,
     }
 } // ofxsFilterInterpolate2DRows
 
-// The image of the source RoD grown by one source pixel on each side (Rows), or by grow (ofxsFilterOutputQuadOf), in
-// output pixel coordinates: its corners, in order around it (ofxsFilterRowsOutputQuadOf)
-struct OfxsFilterRowsOutputQuad
+// The image of the source RoD grown by grow (ofxsFilterOutputQuadOf), in output pixel coordinates: its corners, in
+// order around it
+struct OfxsFilterOutputQuad
 {
     double x[4];
     double y[4];
@@ -3038,7 +3049,7 @@ inline bool
 ofxsFilterOutputQuadOf(const OFX::Matrix3x3& H,
                        const OfxRectI& rod,
                        const OfxPointD& grow,
-                       OfxsFilterRowsOutputQuad* quad)
+                       OfxsFilterOutputQuad* quad)
 {
     OFX::Matrix3x3 F;
     if ( !H.inverse(&F) ) {
@@ -3063,89 +3074,6 @@ ofxsFilterOutputQuadOf(const OFX::Matrix3x3& H,
     return true;
 }
 
-// The corners of the source RoD grown by one source pixel on each side, mapped by the inverse of H
-// (ofxsFilterOutputQuadOf): the image whose output pixels Rows renders with Black Outside (ofxsFilterRowsOutputBox)
-inline bool
-ofxsFilterRowsOutputQuadOf(const OFX::Matrix3x3& H,
-                           const OfxRectI& rod,
-                           OfxsFilterRowsOutputQuad* quad)
-{
-    const OfxPointD one = { 1., 1. };
-
-    return ofxsFilterOutputQuadOf(H, rod, one, quad);
-}
-
-// The box of ofxsFilterRowsOutputBox from the image quad (ofxsFilterRowsOutputQuadOf): its bounding box, rounded
-// outward (a pixel that touches it is taken)
-inline void
-ofxsFilterRowsOutputBox(const OfxsFilterRowsOutputQuad& quad,
-                        OfxRectI* box)
-{
-    double x1 = HUGE_VAL, y1 = HUGE_VAL, x2 = -HUGE_VAL, y2 = -HUGE_VAL;
-    for (int c = 0; c < 4; ++c) {
-        x1 = (std::min)(x1, quad.x[c]); x2 = (std::max)(x2, quad.x[c]);
-        y1 = (std::min)(y1, quad.y[c]); y2 = (std::max)(y2, quad.y[c]);
-    }
-    box->x1 = ofxsFloorToPixel(x1);
-    box->y1 = ofxsFloorToPixel(y1);
-    box->x2 = ofxsFloorToPixel(x2) + 1;
-    box->y2 = ofxsFloorToPixel(y2) + 1;
-}
-
-// The output pixels that ofxsFilterInterpolate2DRows() renders with Black Outside, as the reference does: those
-// that overlap the image of the source RoD grown by one source pixel on each side (ofxsFilterRowsOutputQuadOf; a
-// pixel that touches it is taken), the others are black. This is the bounding box of those pixels (the bounding box
-// of the image, rounded outward); in the box, ofxsFilterRowsOutputMeets() tells them apart, where the image is not
-// an axis-aligned rectangle. Measured: with a scale by s, an output pixel is black from 0.5 + s output pixels beyond
-// the image of the edge (s = 0.3, 0.5 and 0.8, the edge moved by 1/20 pixel; at an exact boundary, measured once each
-// way, the last pixel is taken); with rotations by 15, 30 and 45 degrees and scales by 0.5, 0.25 and 0.1, so are the
-// pixels near the corners of the image that its bounding box also holds (but for two that the reference leaves black
-// at 30 degrees and 0.1, see doc/filtering.md). Without it, the widened filters of a picture scaled down reached one
-// pixel further, where the reference is black (its last column, row and their first ones). H, rod as for
-// ofxsFilterRowsOutputQuadOf; false if every pixel is rendered (where ofxsFilterRowsOutputQuadOf is false).
-inline bool
-ofxsFilterRowsOutputBox(const OFX::Matrix3x3& H,
-                        const OfxRectI& rod,
-                        OfxRectI* box)
-{
-    OfxsFilterRowsOutputQuad quad;
-    if ( !ofxsFilterRowsOutputQuadOf(H, rod, &quad) ) {
-        return false;
-    }
-    ofxsFilterRowsOutputBox(quad, box);
-
-    return true;
-}
-
-// Whether the output pixel (x, y), in the box of ofxsFilterRowsOutputBox, overlaps (or touches) the image quad: no
-// edge of the quad separates them (the separating axes of two convex polygons; those of the pixel are the box's)
-inline bool
-ofxsFilterRowsOutputMeets(const OfxsFilterRowsOutputQuad& quad,
-                          int x,
-                          int y)
-{
-    const double cx = x + 0.5, cy = y + 0.5;
-    for (int i = 0; i < 4; ++i) {
-        const int j = (i + 1) & 3;
-        // the normal of the edge from corner i to corner j, and the quad and the pixel projected on it, from the pixel's
-        // centre
-        const double nx = quad.y[i] - quad.y[j];
-        const double ny = quad.x[j] - quad.x[i];
-        const double r = 0.5 * ( std::abs(nx) + std::abs(ny) );
-        double lo = HUGE_VAL, hi = -HUGE_VAL;
-        for (int c = 0; c < 4; ++c) {
-            const double d = nx * (quad.x[c] - cx) + ny * (quad.y[c] - cy);
-            lo = (std::min)(lo, d);
-            hi = (std::max)(hi, d);
-        }
-        if ( (lo > r) || (hi < -r) ) {
-            return false;
-        }
-    }
-
-    return true;
-}
-
 // The image of the source RoD grown by grow.x source pixels on each side in x and grow.y in y, in output pixel
 // coordinates: the bounding box of its corners mapped by the inverse of H (ofxsFilterOutputQuadOf, false where it is)
 inline bool
@@ -3154,7 +3082,7 @@ ofxsFilterOutputRect(const OFX::Matrix3x3& H,
                      const OfxPointD& grow,
                      OfxRectD* rect)
 {
-    OfxsFilterRowsOutputQuad quad = {};
+    OfxsFilterOutputQuad quad = {};
     if ( !ofxsFilterOutputQuadOf(H, rod, grow, &quad) ) {
         return false;
     }
@@ -3944,30 +3872,36 @@ ofxsFilterPrefilterFelineReach(FilterEnum filter,
     return reach;
 }
 
-// The antialiased edge of Supersampling, Exact and Feline with Black Outside (transform3x3InterpolateRow,
-// OfxsFilterPrefilterSeparable, OfxsFilterFelineLazy), as Rows: the derivatives are kept outside the source, so that
-// the output pixels near the image of the source get the widened filter, also where they are outside it, and the edge
-// fades out as it fades in. Where the image is scaled down (ofxsFilterScalesDown), those are the output pixels whose
-// footprint grown by the reach of the widened filter meets the source RoD (ofxsFilterEdgeReach: R output pixels for
-// Exact, R the filter's radius), the others are black, which the widened filter would give them: the whole fade is
-// rendered. Where it is not scaled down, those are the output pixels that the image covers (their footprint meets the
-// RoD), and the others keep the plain filter, as before the edge. The footprint of an output pixel is the pixel mapped
-// by the derivatives: in the source, a parallelogram of half-extents (|Jxx| + |Jxy|) / 2 and (|Jyx| + |Jyy|) / 2 about
-// its source position; with the bounding box of the image grown the same way (ofxsFilterEdgeBox), the separating axes
-// of the pixel and of the image, exact for an affine transform (ofxsFilterEdgeCovers). The box is rounded outward, and
-// the footprint taken, to just under one output pixel (kOfxsFilterEdgeMargin), so that a pixel that only touches the
-// image (an edge on a pixel boundary) is not taken, whatever the rounding of the transform.
+// The antialiased edge of Supersampling, Exact, Feline and Rows with Black Outside (transform3x3InterpolateRow,
+// OfxsFilterPrefilterSeparable, OfxsFilterFelineLazy): the derivatives are kept outside the source, so that the output
+// pixels near the image of the source get the widened filter, also where they are outside it, and the edge fades out as
+// it fades in. Where the image is scaled down (ofxsFilterScalesDown), those are the output pixels whose footprint grown
+// by the reach of the widened filter meets the source RoD (ofxsFilterEdgeReach: R output pixels for Exact, R the
+// filter's radius), the others are black, which the widened filter would give them: the whole fade is rendered. Where
+// it is not scaled down, those are the output pixels that the image covers (their footprint meets the RoD), and the
+// others keep the plain filter, as before the edge (Rows keeps its own, with the derivatives). The footprint of an
+// output pixel is the pixel mapped by the derivatives: in the source, a parallelogram of half-extents (|Jxx| + |Jxy|) /
+// 2 and (|Jyx| + |Jyy|) / 2 about its source position; with the bounding box of the image grown the same way
+// (ofxsFilterEdgeBox), the separating axes of the pixel and of the image, exact for an affine transform
+// (ofxsFilterEdgeCovers). The box is rounded outward, and the footprint taken, to just under one output pixel
+// (kOfxsFilterEdgeMargin), so that a pixel that only touches the image (an edge on a pixel boundary) is not taken,
+// whatever the rounding of the transform.
 constexpr double kOfxsFilterEdgeMargin = 0.999999999;
 
-// How far beyond its footprint (see kOfxsFilterEdgeMargin) the filter of Supersampling, Exact or Feline (downscale)
-// reads the source, in source pixels on each axis, where the prefilter widths are w (clamped,
+// How far beyond its footprint (see kOfxsFilterEdgeMargin) the filter of Supersampling, Exact, Feline or Rows
+// (downscale) reads the source, in source pixels on each axis, where the prefilter widths are w (clamped,
 // ofxsFilterPrefilterClampWidth, or a bound of them, ofxsFilterPrefilterWidthsBound): an output pixel whose footprint
 // is farther than that outside the source RoD reads only black. Exact: R w - 0.5, R the filter's radius (its taps are
 // the pixels whose centre is within R w of the position, ofxsFilterPrefilterTaps), R output pixels where the image is
 // scaled down by 1/w. Box: 0, it integrates the source over the footprint (ofxsFilterInterpolate2DSuper); Impulse: 0,
 // it reads the pixel under the position. Feline: its reach (ofxsFilterPrefilterFelineReach, for the widths clamped to
-// kOfxsFilterFelineMaxWidth) and a pixel, as ofxsFilterInterpolate2DFeline tells. Supersampling: its samples are within the footprint, each bilinear (half a
-// pixel beyond its position), the centre one the filter (its support, ofxsFilterSupport): the larger of the two.
+// kOfxsFilterFelineMaxWidth) and a pixel, as ofxsFilterInterpolate2DFeline tells. Supersampling: its samples are within
+// the footprint, each bilinear (half a pixel beyond its position), the centre one the filter (its support,
+// ofxsFilterSupport): the larger of the two. Rows: reach(wx) + reach(wy) - 0.5 on both axes (ofxsFilterRowsReach, for
+// the widths clamped to kOfxsFilterRowsMaxWidth): the taps along the row are within the reach of its width of the
+// position, and those across it within the reach of their width of the row's line, which the slope (at most 1) shifts
+// by up to the reach along the row; each width is at most the norm of its row of J (ofxsFilterInterpolate2DRows, as
+// Transform3x3Plugin::getPrefilterRoIExpansion bounds them).
 inline OfxPointD
 ofxsFilterEdgeReach(FilterEnum filter,
                     FilterDownscaleEnum downscale,
@@ -3978,6 +3912,13 @@ ofxsFilterEdgeReach(FilterEnum filter,
         const OfxPointD none = { 0., 0. };
 
         return none;
+    }
+    if (downscale == eFilterDownscaleRows) {
+        const double r = ofxsFilterRowsReach( filter, ofxsFilterPrefilterClampWidth(w.x, kOfxsFilterRowsMaxWidth) ) +
+                         ofxsFilterRowsReach( filter, ofxsFilterPrefilterClampWidth(w.y, kOfxsFilterRowsMaxWidth) ) - 0.5;
+        const OfxPointD reach = { r, r };
+
+        return reach;
     }
     if (downscale == eFilterDownscaleSupersampling) {
         const double r = (std::max)(0.5, ofxsFilterSupport(filter));
@@ -3999,13 +3940,13 @@ ofxsFilterEdgeReach(FilterEnum filter,
 }
 
 // How far beyond the source RoD, in source pixels on each axis, the source positions of the output pixels that the
-// filter of Supersampling, Exact or Feline (downscale) reaches the RoD from are, where the widths are at most w (see
-// ofxsFilterEdgeReach): its reach and the footprint, which is bounded with the pixel by rounding the box outward (see
-// ofxsFilterEdgeBox), but for Box, which integrates the bounding box of the footprint in the source
+// filter of Supersampling, Exact, Feline or Rows (downscale) reaches the RoD from are, where the widths are at most w
+// (see ofxsFilterEdgeReach): its reach and the footprint, which is bounded with the pixel by rounding the box outward
+// (see ofxsFilterEdgeBox), but for Box, which integrates the bounding box of the footprint in the source
 // (ofxsFilterInterpolate2DSuper): its half-extents (|Jxx| + |Jxy|) / 2 and the same in y, at most sqrt(1/2) w. Box's
 // grow follows Exact's cap (kOfxsFilterPrefilterMaxWidth, the default of ofxsFilterPrefilterWidthsBound) under every
-// downscale, Supersampling and Feline included; on rotated constant images scaled down to 1/128, the render of the
-// RoD then sums to the image's area within 0.01 % (doc/filtering.md).
+// downscale, Supersampling, Feline and Rows included; on rotated constant images scaled down to 1/128, the render of
+// the RoD then sums to the image's area within 0.01 % (doc/filtering.md).
 inline OfxPointD
 ofxsFilterEdgeGrow(FilterEnum filter,
                    FilterDownscaleEnum downscale,
@@ -4048,16 +3989,16 @@ struct OfxsFilterEdge
     OfxRectI box = { 0, 0, 0, 0 }; // the output pixels that may get the filter at the edge
     OfxRectI rod = { 0, 0, 0, 0 }; // the source RoD
     FilterEnum filter = eFilterImpulse;
-    FilterDownscaleEnum downscale = eFilterDownscaleSupersampling; // Supersampling, Exact or Feline
+    FilterDownscaleEnum downscale = eFilterDownscaleSupersampling; // Supersampling, Exact, Feline or Rows
     bool grows = true; // the edge grows where scaled down; else everywhere as where not scaled down
 };
 
-// The edge of Supersampling, Exact or Feline (downscale) for the inverse transform H, the source RoD rod and filter, in
-// edge (see kOfxsFilterEdgeMargin): the output pixels that may get the filter there are the bounding box of the image
-// of rod (ofxsFilterOutputRect), grown, where the image is scaled down (ofxsFilterEdgeScalesDown) and grows is true, by
-// the reach of the filter (ofxsFilterEdgeGrow, for the widths bounded there), and rounded outward by just under one
-// output pixel. grows is false where the render decides "scaled down" on another transform: a fielded render, whose
-// transform in field lines scales an axis down by up to 2 where the frame's is at scale 1, decides on the frame's
+// The edge of Supersampling, Exact, Feline or Rows (downscale) for the inverse transform H, the source RoD rod and
+// filter, in edge (see kOfxsFilterEdgeMargin): the output pixels that may get the filter there are the bounding box of
+// the image of rod (ofxsFilterOutputRect), grown, where the image is scaled down (ofxsFilterEdgeScalesDown) and grows
+// is true, by the reach of the filter (ofxsFilterEdgeGrow, for the widths bounded there), and rounded outward by just
+// under one output pixel. grows is false where the render decides "scaled down" on another transform: a fielded render,
+// whose transform in field lines scales an axis down by up to 2 where the frame's is at scale 1, decides on the frame's
 // (Transform3x3Plugin), so that its edge stays within the RoD. False where ofxsFilterOutputRect is: then the pixels
 // outside the source keep the plain filter (no edge).
 inline bool

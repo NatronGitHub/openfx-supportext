@@ -10,11 +10,15 @@
 // - the rotation by 30 degrees with every filter of the reference (Impulse, Bilinear, Cubic, Keys, Simon, Rifman,
 //   Mitchell, Parzen, Notch, Lanczos4, Lanczos6, Sinc4), and the translation and the scale with Mitchell and the
 //   sinc-based filters;
-// - the edges of pictures scaled down (black beyond the source grown by one pixel), also rotated by 30 and 45 degrees
-//   (black near the corners of the image, which its bounding box holds), and rotations with the pixel aspect ratio
+// - the edges of pictures scaled down, also rotated by 30 and 45 degrees, and rotations with the pixel aspect ratio
 //   16/15;
 // R and G every 5 pixels (every pixel at the edges and with Impulse), and B (the white pixel's response) at every pixel of each window: where the reference's
 // B is not listed, it is 0.
+// The edge scenes are expected to fail at 1e-5 (kCutScenes, each a strict expected failure: it fails the test if it
+// passes), and each is checked with a count of the pixels allowed past 1e-5, and a looser bound on them: with Black
+// Outside, the reference cuts its edge, black from 0.5 + s output pixels beyond the image of the source's edge, s the
+// scale (the output pixels that overlap the image of the source grown by one source pixel are rendered, the others
+// black), which Rows does not reproduce: it renders the whole fade, as Exact does (see ofxsFilterInterpolate2DRows).
 //
 // Why: Rows exists to render as the reference does; the other tests check that it computes its definition, not
 // that the definition is the reference's.
@@ -23,6 +27,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <cstring>
 #include <memory>
 #include <vector>
 
@@ -74,6 +79,23 @@ constexpr double kTieTolerance = 1.5e-2;
 // rounding of the reference's constant, not a feature, so the Mitchell scenes are compared within
 // kMitchellTolerance: measured up to 1.3e-3 (rotate30/Mitchell, on the white pixel), and 2e-3 leaves a margin.
 constexpr double kMitchellTolerance = 2e-3;
+// The scenes whose windows hold pixels that the reference's cut leaves black (see above), where Rows renders the fade:
+// each is expected to fail at its standard tolerance (strict: passing fails the test, the cut would then no longer
+// differ), and, as some of its compared pixels pass, it keeps a passing twin: at most `pixels` pixels past it, each
+// within `beyond`, set just above the measured deviation (in the comment). A scene whose compared pixels all failed
+// would be a strict expected failure alone.
+struct CutScene
+{
+    const char* name;
+    int pixels; // the pixels allowed past the standard tolerance
+    double beyond; // the largest difference allowed on them
+};
+const CutScene kCutScenes[] = {
+    { "edge/Mitchell", 4, 7.5e-3 }, // measured: 4 pixels, up to 7.26e-3 (Mitchell's tolerance is 2e-3)
+    { "edge/Lanczos4", 4, 6.5e-3 }, // 4 pixels, up to 6.04e-3
+    { "edge/rotate30/scale0.25/cubic", 4, 8e-4 }, // 4 pixels, up to 7.28e-4
+    { "edge/rotate45/scale0.1/cubic", 4, 1.7e-5 }, // 4 pixels, up to 1.6e-5
+};
 
 struct Source
 {
@@ -136,6 +158,11 @@ main()
             std::printf("FAIL %s: unknown filter\n", sc.name);
             continue;
         }
+        // an edge scene that the reference's cut makes differ (kCutScenes), or NULL
+        const CutScene* cut = NULL;
+        for (const CutScene& c : kCutScenes) {
+            cut = (std::strcmp(c.name, sc.name) == 0) ? &c : cut;
+        }
         // the render of the window
         const int x1 = sc.window[0], y1 = sc.window[1], x2 = sc.window[2], y2 = sc.window[3];
         const int w = x2 - x1;
@@ -148,6 +175,7 @@ main()
         const bool ties = sc.H[0] == kTieInverseScaleX && sc.H[1] == 0. && sc.H[2] == kTieInverseOffsetX;
         double sceneWorst = 0.;
         double tieWorst = 0.; // the samples of kTieColumn in the scale scenes
+        std::vector<double> pixelWorst( (size_t)w * (y2 - y1), 0. ); // outside the tie column
         for (int i = sc.first; i < sc.first + sc.n; ++i) {
             const RowsReferenceSample& r = kRowsReferenceSamples[i];
             const size_t p = (size_t)(r.y - y1) * w + (r.x - x1);
@@ -159,22 +187,45 @@ main()
                 tieWorst = (std::max)(tieWorst, d);
             } else {
                 sceneWorst = (std::max)(sceneWorst, d);
+                pixelWorst[p] = (std::max)(pixelWorst[p], d);
             }
         }
         for (size_t p = 0; p < listedB.size(); ++p) {
             if (!listedB[p]) {
                 sceneWorst = (std::max)( sceneWorst, (double)std::abs(out[p * 4 + 2]) );
+                pixelWorst[p] = (std::max)( pixelWorst[p], (double)std::abs(out[p * 4 + 2]) );
             }
         }
         worst = (std::max)( worst, (std::max)(sceneWorst, tieWorst) );
-        if (sc.filter == OFX::eFilterMitchell) {
+        if (cut) {
+            // (the cut scenes are bounded by their own twins)
+        } else if (sc.filter == OFX::eFilterMitchell) {
             worstMitchell = (std::max)(worstMitchell, sceneWorst);
         } else {
             worstOther = (std::max)(worstOther, sceneWorst);
         }
-        ++checks;
         const double tolerance = (sc.filter == OFX::eFilterMitchell) ? kMitchellTolerance : kTolerance;
-        if ( !(sceneWorst <= tolerance) || !(tieWorst <= kTieTolerance) ) {
+        ++checks;
+        if (cut) {
+            // the expected failure, strict, and its twin: the pixels past the tolerance, counted and bounded
+            int past = 0;
+            for (double d : pixelWorst) {
+                past += !(d <= tolerance);
+            }
+            std::printf("rows reference: %s, the reference's cut: %d of %zu pixels past %g, up to %.3g (allowed %d, %g)\n", sc.name,
+                        past, pixelWorst.size(), tolerance, sceneWorst, cut->pixels, cut->beyond);
+            if (sceneWorst <= tolerance) {
+                ++failures;
+                std::printf("FAIL %s: expected to differ from the reference where it cuts the edge, but within %g (%.3g)\n", sc.name,
+                            tolerance, sceneWorst);
+            }
+            ++checks;
+            if ( !(past <= cut->pixels) || !(sceneWorst <= cut->beyond) || !(tieWorst <= kTieTolerance) ) {
+                ++failures;
+                std::printf("FAIL %s: %d pixels past %g (allowed %d), up to %.3g (allowed %g)\n", sc.name, past, tolerance, cut->pixels,
+                            sceneWorst, cut->beyond);
+            }
+        } else if ( !(sceneWorst <= tolerance) || !(tieWorst <= kTieTolerance) ) {
             ++failures;
             std::printf("FAIL %s: %.3g from the reference (%.3g in the tie column)\n", sc.name, sceneWorst, tieWorst);
         }
