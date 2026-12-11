@@ -46,7 +46,7 @@
 // - the Mix clamp (setMixClamp): Mix 2 and -1 render as Mix 1 and 0 with eMixClamp (the default) and with
 //   eMixClampWeight without a mask (with one, Mix 2 times the mask is clamped to [0, 1]), and unclamped with
 //   eMixClampNone; and isIdentity, the RoD and the RoI decide on the clamped Mix; ofxsMaskMixDescribeParams gives Mix
-//   the hard range [-1, 2];
+//   no hard range (-DBL_MAX to DBL_MAX) and the display range [0, 1];
 // - a transform whose corners overflow (a huge Skew): the RoD is the infinite region, the source RoI bounded;
 // - Rows, Exact and Feline with Black Outside: the RoD contains every output pixel that is not 0 (testRowsRoD), for
 //   pictures scaled down, a rotation and a perspective; a tile rendered from the source RoI that the plug-in asks for
@@ -2616,8 +2616,8 @@ testIdentityDeringing(Instance& in,
 }
 
 // The opt-in params: Transform3x3DescribeInContextEnd, ofxsMaskMixDescribeParams and ofxsMaskDescribeParams define
-// Fringe, and ofxsPremultDescribeParams Invert, only when asked; and ofxsMaskMixDescribeParams's Mix has the hard
-// range [-1, 2]
+// Fringe, and ofxsPremultDescribeParams Invert, only when asked; and ofxsMaskMixDescribeParams's Mix has no hard
+// range
 void
 testDescribeOptIn()
 {
@@ -2645,13 +2645,13 @@ testDescribeOptIn()
             std::printf("FAIL describe %d: Fringe is %s\n", k, k == 2 ? "missing" : "defined without being asked for");
         }
         if (k == 1) {
-            // Mix: the hard range [-1, 2], one step either way of the display range [0, 1]
+            // Mix: no hard range, as in the reference host (set explicitly, for Resolve), and the display range [0, 1]
             const auto& d = mock.params.params[kParamMix]->props.d;
             ++gChecks;
-            if ( (d.at(kOfxParamPropMin) != V{ -1. }) || (d.at(kOfxParamPropMax) != V{ 2. }) ||
+            if ( (d.at(kOfxParamPropMin) != V{ -DBL_MAX }) || (d.at(kOfxParamPropMax) != V{ DBL_MAX }) ||
                  (d.at(kOfxParamPropDisplayMin) != V{ 0. }) || (d.at(kOfxParamPropDisplayMax) != V{ 1. }) ) {
                 ++gFailures;
-                std::printf("FAIL describe: Mix's range is not [-1, 2] with the display range [0, 1]\n");
+                std::printf("FAIL describe: Mix's range is not unbounded with the display range [0, 1]\n");
             }
         }
     }
