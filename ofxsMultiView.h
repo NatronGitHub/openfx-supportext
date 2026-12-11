@@ -29,34 +29,15 @@
 #include <algorithm>
 #include <climits> // INT_MAX
 #include <string>
-#include <type_traits>
-#include <utility>
 
 #include "ofxsImageEffect.h"
 
-namespace OFX {
-#ifdef OFX_EXTENSIONS_NUKE
-// SupportExt needs NatronGitHub openfx 7ae8096d (2026-12-03) or later, whose Support library has the view chooser and view
-// pair params (defineViewChooserParam() and the others, used below). That commit defines no feature macro, and the
-// macros it uses (OFX_EXTENSIONS_NUKE, kFnOfxParamTypeViewChooser) predate it, so an #error can't tell: this
-// static_assert on the member is the check, and its message comes before the errors of the calls below.
-namespace ofxsMultiViewDetail {
-template <class D, class = void>
-struct HasViewChooserParam
-    : std::false_type
-{
-};
-
-template <class D>
-struct HasViewChooserParam<D, std::void_t<decltype( std::declval<D&>().defineViewChooserParam( std::string() ) )> >
-    : std::true_type
-{
-};
-} // namespace ofxsMultiViewDetail
-static_assert(ofxsMultiViewDetail::HasViewChooserParam<ImageEffectDescriptor>::value,
-              "SupportExt needs NatronGitHub openfx 7ae8096d (2026-12-03) or later, whose Support library has the view chooser "
-              "and view pair params (ParamSetDescriptor::defineViewChooserParam)");
+// the view chooser and view pair params (defineViewChooserParam() and the others, used below), with OFX_EXTENSIONS_NUKE
+#if defined(OFX_EXTENSIONS_NUKE) && !defined(OFXS_SUPPORT_HAS_VIEW_PARAMS)
+#error "SupportExt needs NatronGitHub openfx a5d55f0a (2026-12-09) or later; this one predates c0f0dc8e, whose Support library has the view chooser and view pair params"
 #endif
+
+namespace OFX {
 
 // The image of a view of clip at time. OFX 1.4 hosts have neither the multiview plane suite
 // (kFnOfxImageEffectPlaneSuite v2, OFX_EXTENSIONS_NUKE) nor the Vegas stereoscopic suite

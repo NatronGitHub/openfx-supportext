@@ -24,6 +24,8 @@
 
 #include "ofxsShutter.h"
 
+#include "ofxsChoiceToEnum.h" // the check of defineChoiceParamByID()
+
 using namespace OFX;
 
 namespace OFX {
