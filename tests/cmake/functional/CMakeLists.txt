@@ -124,7 +124,8 @@ add_subdirectory(otherdir)
 #      its styled points (pointStyle()), and TransformInteract's motion path (DrawSuite only);
 #    - prefilter_roi: the Prefilter Downscaling RoI bound and the clamp of the taps the host
 #      didn't fetch (#281), the two-pass render of the scale-only and 90-degree transforms (bit
-#      for bit the per-pixel one, with the filter's taps and with Feline's), Feline's RoI reach, and the exact
+#      for bit the per-pixel one, with the filter's taps and with Feline's), Feline's RoI reach, Exact's
+#      widths beyond 16 (a scale by 1/40 gets its full width), and the exact
 #      matrices of the rotations by multiples of 90 degrees, about a centre too (#291, #296).
 #      ofxsFilter.h is header-only: no component, only the Support library. prefilter_roi_contract
 #      is the same program built with -O2 and floating-point contraction (#290, see below);
@@ -133,8 +134,8 @@ add_subdirectory(otherdir)
 #      continuous (its probe count, its aligned and unaligned computations), and is at most 1.15 times
 #      the best Exact's RMS from a brute-force EWA for unaligned footprints. Header-only, as prefilter_roi;
 #    - prefilter_rows: Downscale Filtering's Rows computes its definition (within 1e-6), its table (Mitchell
-#      with B = C = 0.33, the sinc-based filters corrected), sends a tie to the lower entry, reads no pixel
-#      beyond the reach of the RoI action, and widens its filters beyond Exact's 16 as the reference does. Header-only,
+#      with B = C = 1/3, the sinc-based filters corrected), sends a tie to the lower entry, reads no pixel
+#      beyond the reach of the RoI action, and widens its filters beyond 16 as the reference does. Header-only,
 #      as prefilter_roi;
 #    - rows_reference: Rows renders as the reference host's Transform on its renders of ramps and one white pixel
 #      (rows_reference.inc: translations, scales, skews, rotations, every filter, the edges of pictures scaled down,
@@ -201,9 +202,9 @@ add_subdirectory(otherdir)
 #      block (ofxsMaskMix.h) give the weights and quotients of openfx-misc's reference cases, and their
 #      defaults the former results; the runtime channel selector helpers of ofxsRGBAProcessing.h
 #      (openfx-misc#271); the default (un)premult of an infinite alpha, which gives a finite colour; the mask
-#      clamp (eMaskClampWeight) gives the weights measured on the reference host, and its default the former
-#      ones (#358), and ofxsMaskClampFromMajor picks it from a first major version on. Header-only, as
-#      prefilter_roi;
+#      clamp (eMaskClampWeight) gives the weights measured on the reference host (but Fringe with Invert Mask,
+#      the complement of Fringe for every mask, continuous at 1), and its default the former ones (#358), and
+#      ofxsMaskClampFromMajor picks it from a first major version on. Header-only, as prefilter_roi;
 #    - transform3x3_paths: Transform3x3Plugin's render gives the per-pixel interpolation of its kernel,
 #      mixed and masked by ofxsMaskMix, bit for bit, on every depth, masked, with Mix and motion blur (the
 #      row driver, #303), and for the transforms that take the pixel copy (#313) or the two passes (#314);

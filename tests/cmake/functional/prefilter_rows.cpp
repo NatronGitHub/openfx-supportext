@@ -5,9 +5,9 @@
 // centred on the line. The filters are read from a table of 64 entries per pixel.
 //
 // What it checks:
-// - the table (ofxsFilterRowsKernel): the kernel of the filter at entry / 64, but Mitchell with B = C = 0.33
-//   (0.89 at 0, 0.055 at one pixel), and the sinc-based filters corrected so that the entries one pixel apart
-//   sum to 1, on the entry within half a pixel of the sample (-32 < entry <= 32) only;
+// - the table (ofxsFilterRowsKernel): the kernel of the filter at entry / 64 (Mitchell with B = C = 1 / 3, 8 / 9
+//   at 0 and 1 / 18 at one pixel), and the sinc-based filters corrected so that the entries one pixel apart sum to
+//   1, on the entry within half a pixel of the sample (-32 < entry <= 32) only;
 // - the taps (ofxsFilterRowsTaps): they sum to 1, a tap exactly half an entry away reads the lower entry (a
 //   filter widened by 1 / 0.7 at a source position between two pixels), a tap just off a tie (3e-14 entry, in
 //   double) reads its nearest entry, and they stay within the reach that Transform3x3Plugin::getPrefilterRoIExpansion
@@ -18,7 +18,7 @@
 //   Cubic, Mitchell, Lanczos6 and Sinc4, without and with Clamp and Black Outside, for derivatives that follow
 //   the rows or the columns of the source (rotations, scales down to 1/100, beyond the cap of 64, skews), inside the
 //   source and across its edges, and at the centre of a 400 x 400 source scaled down by 40 and 64;
-// - the wide filters: Rows widens its filters beyond Exact's cap of 16 (from 64 / 1.5 the table reads one entry per
+// - the wide filters: Rows widens its filters beyond 16 (from 64 / 1.5 the table reads one entry per
 //   pixel, so a wider filter is the same; the widths are clamped to 64): the reference's alphas of a 32 x 32 opaque
 //   card scaled down by 20 and by 22 (Card3D with a Lens-In Focal of 10 and 11, measured), within 1e-6, where a cap
 //   at 16 gives 0.69 and 0.62; a filter widened by 64 or more has its 385 taps (Lanczos6), the largest reach;
@@ -201,10 +201,6 @@ double
 rawKernel(OFX::FilterEnum filter,
           int entry)
 {
-    if (filter == OFX::eFilterMitchell) {
-        return OFX::ofxsFilterBCKernel(OFX::kOfxsFilterRowsMitchellBC, OFX::kOfxsFilterRowsMitchellBC, (double)entry / kN);
-    }
-
     return OFX::ofxsFilterKernel(filter, (double)entry / kN);
 }
 
@@ -349,7 +345,7 @@ void
 testDefinition(const Source& src,
                const char* what)
 {
-    // the derivatives (Jxx, Jxy, Jyx, Jyy): rotations that follow the rows and the columns, scales, Exact's cap (16)
+    // the derivatives (Jxx, Jxy, Jyx, Jyy): rotations that follow the rows and the columns, scales, 16 (Feline's cap)
     // and beyond it, one entry per pixel (Lanczos6's 385 taps), beyond Rows' cap (64), skews, and a row at 45 degrees
     // (the rows of the source are followed)
     const double c30 = std::cos(OFXS_PI / 6.), s30 = std::sin(OFXS_PI / 6.);
@@ -503,7 +499,7 @@ testReach(const char* what)
     check(worstAlong <= 0., "the taps along the row are within the reach of their width", worstAlong);
     std::printf("  %s: the farthest tap is %.3g pixel inside the reach\n", what, -worst);
 }
-// Rows widens its filters beyond Exact's cap of 16. Measured on the reference with Card3D, a 32 x 32 opaque card (alpha 1)
+// Rows widens its filters beyond 16. Measured on the reference with Card3D, a 32 x 32 opaque card (alpha 1)
 // scaled down by 20 and by 22 (a Lens-In Focal of 10 and 11; a negative Focal mirrors the pixels) about its centre,
 // Cubic with Black Outside: the alphas of its two centre pixels, sampled at (f, f) with f = 16 -+ scale / 2, are
 // 0.5906079 (f = 6) and 0.5713825 (f = 26) at 20, and 0.5326084 (f = 5) and 0.5131541 (f = 27) at 22 (the table's
@@ -560,8 +556,8 @@ main()
     testTable<OFX::eFilterLanczos4>("the table of Lanczos4");
     testTable<OFX::eFilterLanczos6>("the table of Lanczos6");
     testTable<OFX::eFilterSinc4>("the table of Sinc4");
-    check(std::abs(OFX::ofxsFilterRowsKernel<OFX::eFilterMitchell>(0) - 0.89) <= 1e-15, "Mitchell is 0.89 at 0", 0);
-    check(std::abs(OFX::ofxsFilterRowsKernel<OFX::eFilterMitchell>(kN) - 0.055) <= 1e-15, "Mitchell is 0.055 at one pixel", 0);
+    check(std::abs(OFX::ofxsFilterRowsKernel<OFX::eFilterMitchell>(0) - 8. / 9.) <= 1e-15, "Mitchell is 8 / 9 at 0", 0);
+    check(std::abs(OFX::ofxsFilterRowsKernel<OFX::eFilterMitchell>(kN) - 1. / 18.) <= 1e-15, "Mitchell is 1 / 18 at one pixel", 0);
 
     // a tie: a filter widened by 1 / 0.7 (45 entries per pixel) at 37, between the pixels 36 and 37, whose
     // centres are 22.5 entries away: the pixel 36 reads the entry -23 and the pixel 37 the entry 22

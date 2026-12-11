@@ -56,6 +56,10 @@
 // - Downscale Filtering None and Supersampling against their definitions (testNone): None is ofxsFilterInterpolate2D at
 //   every scale, per pixel and in two passes (also scaled down by 1/8 and 1/32), Supersampling is ofxsFilterInterpolate2DSuper, and they are the same
 //   where no axis is scaled below 1/sqrt(3) (except Box);
+// - Supersampling with Box on a footprint that is not finite (testBoxNonFinite: a NaN position, NaN or infinite
+//   derivatives, corners partly NaN, a side or an area beyond the float range): the plain filter, not an integral
+//   over a NaN or infinite box; a footprint of 1e19 integrates to a finite value; and ofxsFilterResize2d draws
+//   nothing from a source area that is not finite;
 // - the host's threads: renders with 1, 2, 4 and 8 threads (SxMock::setThreads) give the same bytes as without
 //   threads, for the renders that take blocks of rows and for those that keep bands; and the motion blur's
 //   sample times (ofxsTransform3x3VanDerCorput2) against the per-digit van der Corput loop.
@@ -79,6 +83,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <limits>
 #include <map>
 #include <memory>
 #include <optional>
@@ -2881,6 +2886,94 @@ testNone(Instance& in)
                 "and the same where no axis is scaled below 1/sqrt(3)\n");
 }
 
+// Supersampling with Box on a footprint that is not finite (a NaN UV in a distortion such as IDistort or STMap, an
+// infinite derivative): ofxsFilterInterpolate2DSuper takes the plain filter (ofxsFilterInterpolate2D, bit for bit),
+// which handles them, instead of integrating a NaN or infinite box (an assert, then (size_t)floor(NaN) and an
+// out-of-bounds read); with a finite position, the result is finite. The footprints: a NaN position, a NaN and an
+// infinite derivative, and infinite derivatives whose corners are partly NaN (inf - inf) and partly infinite.
+void
+testBoxNonFinite()
+{
+    const double nan = std::numeric_limits<double>::quiet_NaN();
+    const double inf = std::numeric_limits<double>::infinity();
+    struct
+    {
+        const char* name;
+        double fx, fy, J[4];
+    } const cases[] = {
+        { "NaN position", nan, 5.3, { 2., 0., 0., 2. } },
+        { "NaN y position", 10.3, nan, { 2., 0., 0., 2. } },
+        { "NaN derivative", 10.3, 8.7, { nan, 0., 0., 2. } },
+        { "NaN derivatives", 10.3, 8.7, { nan, nan, nan, nan } },
+        { "infinite derivative", 10.3, 8.7, { inf, 0., 0., 2. } },
+        { "partly NaN footprint", 10.3, 8.7, { inf, inf, 0., 2. } },
+        { "partly NaN footprint, both axes", 10.3, 8.7, { inf, -inf, -inf, inf } },
+        { "area beyond the float range", 10.3, 8.7, { 1e20, 0., 0., 1e20 } },
+        { "side beyond the float range, area 1e29", 10.3, 8.7, { 1e39, 0., 0., 1e-10 } },
+    };
+    TestImage<float> src(kSrcB, 4, eSamplesRandom);
+    for (const auto& c : cases) {
+        for (int k = 0; k < 4; ++k) {
+            const bool clamp = k & 1, blackOutside = k & 2;
+            float super[4] = { -1.f, -1.f, -1.f, -1.f }, plain[4] = { -2.f, -2.f, -2.f, -2.f };
+            if (clamp) {
+                OFX::ofxsFilterInterpolate2DSuper<float, 4, OFX::eFilterBox, true>(c.fx, c.fy, c.J[0], c.J[1], c.J[2], c.J[3],
+                                                                                  src.image.get(), blackOutside, super);
+                OFX::ofxsFilterInterpolate2D<float, 4, OFX::eFilterBox, true>(c.fx, c.fy, src.image.get(), blackOutside, plain);
+            } else {
+                OFX::ofxsFilterInterpolate2DSuper<float, 4, OFX::eFilterBox, false>(c.fx, c.fy, c.J[0], c.J[1], c.J[2], c.J[3],
+                                                                                   src.image.get(), blackOutside, super);
+                OFX::ofxsFilterInterpolate2D<float, 4, OFX::eFilterBox, false>(c.fx, c.fy, src.image.get(), blackOutside, plain);
+            }
+            bool finite = true;
+            for (float v : super) {
+                finite = finite && std::isfinite(v);
+            }
+            ++gChecks;
+            if ( (std::memcmp( super, plain, sizeof(super) ) != 0) || ( std::isfinite(c.fx) && std::isfinite(c.fy) && !finite ) ) {
+                ++gFailures;
+                std::printf("FAIL box, not finite: %s, Clamp %d, Black Outside %d: (%g, %g, %g, %g), the plain filter's (%g, %g, %g, %g)\n",
+                            c.name, (int)clamp, (int)blackOutside, super[0], super[1], super[2], super[3], plain[0], plain[1], plain[2],
+                            plain[3]);
+            }
+        }
+    }
+    // a huge footprint whose area is still a float (1e38): integrated, finite
+    for (int k = 0; k < 4; ++k) {
+        const bool clamp = k & 1, blackOutside = k & 2;
+        float huge[4] = { 0.f, 0.f, 0.f, 0.f };
+        if (clamp) {
+            OFX::ofxsFilterInterpolate2DSuper<float, 4, OFX::eFilterBox, true>(10.3, 8.7, 1e19, 0., 0., 1e19, src.image.get(), blackOutside, huge);
+        } else {
+            OFX::ofxsFilterInterpolate2DSuper<float, 4, OFX::eFilterBox, false>(10.3, 8.7, 1e19, 0., 0., 1e19, src.image.get(), blackOutside, huge);
+        }
+        ++gChecks;
+        if ( !std::isfinite(huge[0]) || !std::isfinite(huge[1]) || !std::isfinite(huge[2]) || !std::isfinite(huge[3]) ) {
+            ++gFailures;
+            std::printf("FAIL box, huge footprint (1e19), Clamp %d, Black Outside %d: (%g, %g, %g, %g), not finite\n", (int)clamp,
+                        (int)blackOutside, huge[0], huge[1], huge[2], huge[3]);
+        }
+    }
+    // ofxsFilterResize2d (openfx-misc's ContactSheet) draws nothing from a source area that is not finite
+    const OfxRectD froms[] = { { nan, 0., 10., 10. }, { 0., 0., nan, 10. }, { 0., nan, 10., 10. }, { -inf, 0., 10., 10. },
+                               { 0., 0., 10., inf }, { -inf, -inf, inf, inf } };
+    const OfxRectI bounds = src.image->getBounds();
+    const size_t aw = bounds.x2 - bounds.x1, ah = bounds.y2 - bounds.y1;
+    for (const OfxRectD& from : froms) {
+        std::vector<float> b(8 * 8 * 4, -3.f);
+        OFX::ofxsFilterResize2d( &src.data[0], aw, ah, 4, (std::ptrdiff_t)aw * 4, 4, from, false,
+                                 &b[0], 8, 8, 4, 8 * 4, OfxRectI{0, 0, 8, 8} );
+        ++gChecks;
+        if ( std::any_of(b.begin(), b.end(), [](float v) { return v != -3.f; }) ) {
+            ++gFailures;
+            std::printf("FAIL resize2d, not finite: from (%g, %g, %g, %g) drew\n", from.x1, from.y1, from.x2, from.y2);
+        }
+    }
+    std::printf("box, not finite: Supersampling with Box takes the plain filter on %d NaN, infinite or float-overflowing footprints (side or area), "
+                "integrates a footprint of 1e19 to a finite value, and ofxsFilterResize2d draws nothing from %d areas that are not finite\n",
+                (int)( sizeof(cases) / sizeof(cases[0]) ) * 4, (int)( sizeof(froms) / sizeof(froms[0]) ));
+}
+
 } // namespace
 
 int
@@ -2929,6 +3022,7 @@ main()
     testThreads(unmasked);
     testVanDerCorput();
     testNone(unmasked);
+    testBoxNonFinite();
     std::printf("transform3x3 paths: %d renders differ from the reference in NaN signs only (every number the same)\n", gNaNSignsOnly);
     std::printf("transform3x3 paths: %d checks, %d failed\n", gChecks, gFailures);
 

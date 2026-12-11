@@ -71,9 +71,10 @@
 #define kParamMaskInvertHint "When checked, the effect is fully applied where the mask is 0."
 #define kParamMaskFringe "maskFringe"
 #define kParamMaskFringeLabel "Fringe"
-#define kParamMaskFringeHint "When checked, the effect is only applied at the edge of the mask, by 4m(1-m) for a mask value m: " \
-    "fully where the mask is 0.5, and not where it is 0 or 1. With Invert Mask, by 1-4m(1-m) below 1, and 0 from 1 on: " \
-    "fully where the mask is 0, not where it is 0.5, nearly fully just below 1, and not inside the mask, where it is 1."
+#define kParamMaskFringeHint "When checked, the effect is only applied at the soft edge of the mask: fully where the mask " \
+    "is 0.5, less and less towards 0 and 1, and not where the mask is 0 or 1 (the weight is 4m(1-m), with the mask " \
+    "value m clamped to 0..1). With Invert Mask, the opposite: the effect is applied fully outside and inside the " \
+    "mask, where it is 0 or 1, and not where it is 0.5."
 
 namespace OFX {
 // The (Un)premult checkbox, and its Invert if premultInvert (opt-in: a plug-in that passes true reads
@@ -204,11 +205,11 @@ ofxsMaskDescribeParams(OFX::ImageEffectDescriptor &desc,
 }
 
 /// Fringe (kParamMaskFringe): the weight of the effect at a pixel whose mask value is m (before Invert Mask), to
-/// apply the effect only at the edge of the mask, where 0 < m < 1. Without Invert Mask, it is 4 m (1 - m) for m
-/// clamped to [0, 1]: 1 at 0.5, 0 at 0 and 1. With Invert Mask, it is 1 - 4 m (1 - m) for m < 1, and 0 where
-/// m >= 1: the effect applies fully outside the mask and at its outer edge, gradually less up to 0.5, more
-/// again up to the inside, and not inside the mask. Both match openfx-misc's reference cases (tests/nuke) on its
-/// branch color/fringe-invert-channels (openfx-misc#271).
+/// apply the effect only at the edge of the mask, where 0 < m < 1. With c the mask clamped to [0, 1], it is
+/// 4 c (1 - c): 1 at 0.5, 0 at 0 and 1, and 0 outside [0, 1]. With Invert Mask, it is its complement, 1 - 4 c (1 - c),
+/// for every m: the effect applies fully outside and inside the mask (m <= 0 and m >= 1), less and less towards its
+/// edge, and not at 0.5; the weight is continuous everywhere, at 1 too. A NaN mask is 0, as the mixing functions
+/// read a NaN mask sample (ofxsMaskMixPix): 0 without Invert Mask, 1 with it.
 inline
 float
 ofxsMaskFringe(float m,
@@ -216,11 +217,8 @@ ofxsMaskFringe(float m,
 {
     const float c = (std::max)( 0.f, (std::min)(m, 1.f) ); // also NaN gives 0
     const float f = 4.f * c * (1.f - c);
-    if (!maskInvert) {
-        return f;
-    }
 
-    return (m >= 1.f) ? 0.f : 1.f - f;
+    return maskInvert ? 1.f - f : f;
 }
 
 /// Whether the mask weight is clamped to [0, 1] (openfx-supportext#358), where a mask is applied (without a mask, the
@@ -296,12 +294,13 @@ ofxsMixClamped(T mix,
 }
 
 /// The weight of the effect with eMaskClampWeight, at a pixel where a mask is applied and whose mask value is m (0 where
-/// there is no mask pixel), as the reference host computes it: Invert Mask (1 - m) and Fringe (4 m (1 - m), and with
-/// Invert Mask 1 - 4 m (1 - m) below 1 and 0 from 1 on) apply to the raw mask value, then Mix multiplies it, then it is
-/// clamped to [0, 1]. So with Mix 0.5 a mask of 2 or more applies the effect fully. NaN gives 0. For Mix in [0, 1], it
-/// is the weight of eMaskClampNone (ofxsMaskFringe, times Mix) clamped to [0, 1], bit for bit, so for m in [0, 1] it is
-/// that weight unchanged; the exception is Fringe with Invert Mask for m < 0, where ofxsMaskFringe clamps m first (so
-/// the weight here is larger: 1 - 4 m (1 - m) > 1, times Mix).
+/// there is no mask pixel): Invert Mask (1 - m) applies to the raw mask value, as the reference host computes it, and
+/// Fringe is that of ofxsMaskFringe (with c the mask clamped to [0, 1], 4 c (1 - c), or with Invert Mask 1 - 4 c (1 - c),
+/// so a mask outside [0, 1] counts as 0 or 1), then Mix multiplies it, then it is clamped to [0, 1]. So with Mix 0.5
+/// a mask of 2 or more applies the effect fully (without Fringe). A NaN Mix gives 0; with Fringe, a NaN mask is a mask
+/// of 0, as in ofxsMaskFringe (ofxsMaskMixPix reads a NaN mask sample as 0 before it calls this). For Mix in [0, 1],
+/// it is the weight of eMaskClampNone (ofxsMaskFringe, times Mix) clamped to [0, 1], bit for bit, so for m in [0, 1]
+/// it is that weight unchanged.
 inline
 float
 ofxsMaskClampedWeight(float m,
@@ -309,13 +308,7 @@ ofxsMaskClampedWeight(float m,
                       bool maskFringe,
                       float mix)
 {
-    float v;
-    if (maskFringe) {
-        const float f = 4.f * m * (1.f - m);
-        v = !maskInvert ? f : ( (m >= 1.f) ? 0.f : 1.f - f );
-    } else {
-        v = maskInvert ? 1.f - m : m;
-    }
+    const float v = maskFringe ? ofxsMaskFringe(m, maskInvert) : (maskInvert ? 1.f - m : m);
     const float w = v * mix;
 
     return (std::max)( 0.f, (std::min)(w, 1.f) ); // NaN gives 0

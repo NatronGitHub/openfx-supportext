@@ -3,9 +3,8 @@
 // channel selector helpers (ofxsRGBAProcessing.h), added for openfx-misc#271.
 //
 // What it checks:
-// - ofxsMaskFringe is 4 m (1 - m) for m clamped to [0, 1] (1 at 0.5, 0 at 0 and 1, 0 outside [0, 1]), and with
-//   Invert Mask 1 - 4 m (1 - m) for m < 1 and 0 for m >= 1, the weights of openfx-misc's reference cases (on its
-//   branch color/fringe-invert-channels); NaN is 0;
+// - ofxsMaskFringe is 4 c (1 - c) for c = m clamped to [0, 1] (1 at 0.5, 0 at 0 and 1, 0 outside [0, 1]), and with
+//   Invert Mask its complement 1 - 4 c (1 - c) for every m, continuous at 1 (0.99, 1 and 1.5); a NaN mask is 0;
 // - ofxsMaskMixPix gives the Fringe weight where there is no mask pixel (a mask of 0), times Mix, and the
 //   former weights without Fringe;
 // - ofxsUnPremult and ofxsPremult with premultInvert divide and multiply the colour by d = 1 - alpha where
@@ -21,9 +20,10 @@
 //   the fake host, give the weights measured once on the reference host (Invert Mask and Fringe on the raw mask
 //   value, times Mix, clamped to [0, 1]: so with Mix 0.5 a mask of 4 applies the effect fully); ofxsMaskMix and
 //   ofxsPremultMaskMixPix pass it on (and both default to eMaskClampNone); a NaN mask is 0 and +-inf is +-FLT_MAX, also
-//   with Invert Mask; 8-bit and 16-bit masks are normalised first; for a Mix in [0, 1], it gives the weights of eMaskClampNone clamped to [0, 1],
-//   bit for bit (so unchanged for a mask in [0, 1]), except with Fringe and Invert Mask below 0; and without it (the
-//   default) ofxsMaskMixPix gives the former raw weights, bit for bit, also outside [0, 1];
+//   with Invert Mask; 8-bit and 16-bit masks are normalised first; with Fringe, the weight is that of ofxsMaskFringe
+//   times Mix, clamped, also outside [0, 1] and with a negative Mix; for a Mix in [0, 1], it gives the weights of
+//   eMaskClampNone clamped to [0, 1], bit for bit (so unchanged for a mask in [0, 1]); and without it (the default)
+//   ofxsMaskMixPix gives the former raw weights, bit for bit, also outside [0, 1];
 // - ofxsMaskClampFromMajor gives eMaskClampWeight from the first major version with the clamp on, and eMaskClampNone
 //   before it, also at compile time;
 // - the Mix clamp (MixClampEnum): Mix is clamped to [0, 1] by default (the Mix param has no hard range); with
@@ -80,13 +80,23 @@ checkFringe()
     using OFX::ofxsMaskFringe;
     const struct { float m, weight, inverted; } values[] = {
         { -0.5f, 0.f, 1.f }, { 0.f, 0.f, 1.f }, { 0.25f, 0.75f, 0.25f }, { 0.5f, 1.f, 0.f },
-        { 0.75f, 0.75f, 0.25f }, { 1.f, 0.f, 0.f }, { 1.5f, 0.f, 0.f },
+        { 0.75f, 0.75f, 0.25f }, { 1.f, 0.f, 1.f }, { 1.5f, 0.f, 1.f },
     };
     for (const auto& v : values) {
-        check(closeTo(ofxsMaskFringe(v.m, false), v.weight), "ofxsMaskFringe: 4 m (1 - m), m clamped to [0, 1]", v.m);
-        check(closeTo(ofxsMaskFringe(v.m, true), v.inverted), "ofxsMaskFringe inverted: 1 - 4 m (1 - m) below 1, 0 from 1", v.m);
+        check(closeTo(ofxsMaskFringe(v.m, false), v.weight), "ofxsMaskFringe: 4 c (1 - c), c = m clamped to [0, 1]", v.m);
+        check(closeTo(ofxsMaskFringe(v.m, true), v.inverted), "ofxsMaskFringe inverted: 1 - 4 c (1 - c)", v.m);
     }
-    check(ofxsMaskFringe(NAN, false) == 0.f, "ofxsMaskFringe: NaN gives 0", 0.);
+    check(ofxsMaskFringe(NAN, false) == 0.f, "ofxsMaskFringe: a NaN mask is 0", 0.);
+    check(ofxsMaskFringe(NAN, true) == 1.f, "ofxsMaskFringe inverted: a NaN mask is 0", 0.);
+    // with Invert Mask, the weight is continuous at 1: no line just inside a soft mask edge, and the effect applies
+    // fully inside the mask, also with the mask clamp
+    const struct { float m, expected; } nearOne[] = { { 0.99f, 0.9604f }, { 1.f, 1.f }, { 1.5f, 1.f } };
+    for (const auto& v : nearOne) {
+        check(std::abs(ofxsMaskFringe(v.m, true) - v.expected) <= 1e-5, "ofxsMaskFringe inverted near 1: 1 - 4 c (1 - c)", v.m);
+        check(std::abs(OFX::ofxsMaskClampedWeight(v.m, true, true, 1.f) - v.expected) <= 1e-5,
+              "ofxsMaskClampedWeight, Fringe inverted near 1: 1 - 4 c (1 - c)", v.m);
+    }
+    check(std::abs(ofxsMaskFringe(0.99f, true) - ofxsMaskFringe(1.f, true)) < 0.05f, "ofxsMaskFringe inverted: continuous at 1", 0.99);
 
     // no mask pixel (the mask is 0 there): the Fringe weight of 0, times Mix
     const float tmp[4] = { 1.f, 1.f, 1.f, 1.f };
@@ -263,17 +273,20 @@ checkChannels()
           "ofxsProcessChannelsAll", 0.);
 }
 // The weights of the mask clamp, measured once on the reference host (Merge copy and Grade, the same weights) at
-// the mask values kClampMasks, with Mix 1 and 0.5, Invert Mask and Fringe (eMaskClampWeight, #358)
+// the mask values kClampMasks, with Mix 1 and 0.5, Invert Mask and Fringe (eMaskClampWeight, #358). But Fringe with
+// Invert Mask is 1 - 4 c (1 - c) with c the mask clamped to [0, 1], times Mix (ofxsMaskFringe): the reference host
+// gives { 1, 1, 1, 0, 0, 0, 0 } with Mix 1 and { 1, 1, 0.5, 0, 0, 0, 0 } with Mix 0.5, 1 - 4 m (1 - m) on the raw mask
+// below 1 and 0 from 1 on, which jumps from nearly 1 to 0 at 1.
 const float kClampMasks[7] = { -1.f, -0.5f, 0.f, 0.5f, 1.f, 1.5f, 4.f };
 const struct { float mix; bool invert, fringe; float weight[7]; } kClampReference[] = {
     { 1.f, false, false, { 0.f, 0.f, 0.f, 0.5f, 1.f, 1.f, 1.f } },
     { 1.f, false, true, { 0.f, 0.f, 0.f, 1.f, 0.f, 0.f, 0.f } },
     { 1.f, true, false, { 1.f, 1.f, 1.f, 0.5f, 0.f, 0.f, 0.f } },
-    { 1.f, true, true, { 1.f, 1.f, 1.f, 0.f, 0.f, 0.f, 0.f } },
+    { 1.f, true, true, { 1.f, 1.f, 1.f, 0.f, 1.f, 1.f, 1.f } },
     { 0.5f, false, false, { 0.f, 0.f, 0.f, 0.25f, 0.5f, 0.75f, 1.f } },
     { 0.5f, false, true, { 0.f, 0.f, 0.f, 0.5f, 0.f, 0.f, 0.f } },
     { 0.5f, true, false, { 1.f, 0.75f, 0.5f, 0.25f, 0.f, 0.f, 0.f } },
-    { 0.5f, true, true, { 1.f, 1.f, 0.5f, 0.f, 0.f, 0.f, 0.f } },
+    { 0.5f, true, true, { 0.5f, 0.5f, 0.5f, 0.f, 0.5f, 0.5f, 0.5f } },
 };
 
 // the weight of eMaskClampNone: the raw mask value, inverted or Fringe, times Mix
@@ -407,17 +420,13 @@ checkMaskClamp()
     checkIntegerMaskClamp<unsigned short, 65535>("ofxsMaskMixPix with eMaskClampWeight: a 16-bit mask, normalised");
     checkIntegerMaskClamp<unsigned char, 255>("ofxsMaskMixPix with eMaskClampWeight: an 8-bit mask, normalised");
     // a mask in [-1, 2] and a Mix in [0, 1]: the weights of eMaskClampNone clamped to [0, 1], bit for bit (so
-    // unchanged for a mask in [0, 1]), except with Fringe and Invert Mask below 0 (where ofxsMaskFringe clamps the
-    // mask first); a NaN weight gives 0
+    // unchanged for a mask in [0, 1])
     int differ = 0;
     for (int i = -64; i <= 128; ++i) {
         const float m = i / 64.f;
         for (const float mix : { 0.f, 0.25f, 0.6f, 1.f }) {
             for (const bool invert : { false, true }) {
                 for (const bool fringe : { false, true }) {
-                    if ( (m < 0.f) && fringe && invert ) {
-                        continue;
-                    }
                     const float raw = rawWeight(m, invert, fringe, mix);
                     const float expected = (std::max)( 0.f, (std::min)(raw, 1.f) );
                     differ += !sameBits(OFX::ofxsMaskClampedWeight(m, invert, fringe, mix), expected);
@@ -426,7 +435,16 @@ checkMaskClamp()
         }
     }
     check(differ == 0, "ofxsMaskClampedWeight: the weight of eMaskClampNone, clamped to [0, 1]", differ);
-    check(OFX::ofxsMaskClampedWeight(-FLT_MAX, true, true, 0.f) == 0.f, "ofxsMaskClampedWeight: NaN gives 0", 0.);
+    // a NaN Mix gives 0; with Fringe, a NaN mask is a mask of 0, as in ofxsMaskFringe
+    check(OFX::ofxsMaskClampedWeight(0.5f, true, true, NAN) == 0.f, "ofxsMaskClampedWeight: a NaN Mix gives 0", 0.);
+    check(OFX::ofxsMaskClampedWeight(NAN, false, true, 1.f) == 0.f, "ofxsMaskClampedWeight: a NaN mask gives 0 (Fringe)", 0.);
+    check(OFX::ofxsMaskClampedWeight(NAN, true, true, 0.5f) == 0.5f,
+          "ofxsMaskClampedWeight: a NaN mask with Fringe and Invert Mask is 0", 0.);
+    // Fringe clamps the mask with a negative Mix too (eMixClampNone): outside [0, 1] the weight is 0, not the raw
+    // 4 m (1 - m) times Mix (24 at m = 4 and Mix -0.5)
+    for (const float m : { -1.f, 1.5f, 4.f }) {
+        check(OFX::ofxsMaskClampedWeight(m, false, true, -0.5f) == 0.f, "ofxsMaskClampedWeight: Fringe with a negative Mix", m);
+    }
 }
 
 // ofxsMaskClampFromMajor at the boundaries of a first major version 3, also as a constant expression

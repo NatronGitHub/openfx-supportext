@@ -27,6 +27,7 @@
 
 #include <cmath>
 #include <cassert>
+#include <cfloat> // FLT_MAX
 #include <algorithm>
 #include <cstddef> // std::ptrdiff_t
 #include <climits> // INT_MIN, INT_MAX
@@ -91,7 +92,7 @@ namespace OFX {
     "15.6, 27 up to 46.8, and 81 beyond. The centre sample uses the chosen filter, the others the bilinear filter. The " \
     "cost grows with the downscale, up to 81 x 81 samples per pixel. This is the filtering of the plug-in versions that " \
     "came before this parameter.", "supersampling"
-#define kParamFilterDownscaleOptionExact "Exact", "Widen the filter by the inverse of the scale (up to 1/16) in each direction " \
+#define kParamFilterDownscaleOptionExact "Exact", "Widen the filter by the inverse of the scale (up to 1/64) in each direction " \
     "of the source image. Slow when the scale is small, and with motion blur, whose cost is multiplied by the number of " \
     "samples.", "exact"
 #define kParamFilterDownscaleOptionFeline "Feline", "Filter the footprint of each output pixel in the source, an ellipse, with an " \
@@ -1151,9 +1152,11 @@ ofxsFilterResize2d(const PIX* a, // pointer to the first sample of line 0 (not t
 
 {
     if ( (awidth == 0) || (aheight == 0) || (bwidth == 0) || (bheight == 0) ||
-         (from.x2 <= from.x1) || (from.y2 <= from.y1) || (to.x2 <= to.x1) || (to.y2 <= to.y1) ) {
+         !(from.x2 > from.x1) || !(from.y2 > from.y1) || !std::isfinite(from.x2 - from.x1) || !std::isfinite(from.y2 - from.y1) ||
+         (to.x2 <= to.x1) || (to.y2 <= to.y1) ) {
         // nothing to draw: an empty source or destination (e.g. an image with empty bounds) would
-        // give 0/0 below, and out-of-bounds reads
+        // give 0/0 below, and out-of-bounds reads; and a source area that is not finite (NaN or infinite) can't be
+        // indexed
         return;
     }
     assert(axstride > 0 && (aystride != 0 || aheight == 1) && depth > 0);
@@ -1978,8 +1981,14 @@ ofxsFilterInterpolate2DSuper(double fx,
         y1 = (std::min)(y1, y);
         x2 = (std::max)(x2, x);
         y2 = (std::max)(y2, y);
-        if (x2 <= x1 || y2 <= y1) {
-            // empty pixel
+        if ( !(x2 > x1) || !(y2 > y1) || !(x2 - x1 <= (double)FLT_MAX) || !(y2 - y1 <= (double)FLT_MAX) ||
+             !( (x2 - x1) * (y2 - y1) <= (double)FLT_MAX ) ) {
+            // an empty pixel, or a footprint that is not finite: a NaN or infinite position or derivative (a NaN UV
+            // in a distortion; std::min and std::max keep a NaN corner only when it comes first, and infinite
+            // derivatives give an infinite box, or NaN corners), which ofxsFilterIntegrate2d can't index; or one
+            // whose side or area overflows the float integral and its normalisation (sides of about 1.8e19, near a
+            // projective horizon): the plain filter, which handles them. The bound assumes samples of order 1:
+            // HDR values can still overflow the float integral of a smaller footprint.
             ofxsFilterInterpolate2D<PIX,nComponents,filter,clamp>(fx, fy, srcImg, blackOutside, tmpPix);
 
             return;
@@ -2083,11 +2092,18 @@ ofxsFilterInterpolate2DSuper(double fx,
 #endif
 } // ofxsFilterInterpolate2DSuper
 
-// The largest widening of the kernel by ofxsFilterInterpolate2DPrefilter() (a scale of 1/16): at most
-// 2 * R * 16 + 1 taps in each direction, R = 3 for Lanczos6 (the largest radius).
-constexpr double kOfxsFilterPrefilterMaxWidth = 16.;
+// The largest widening of the kernel by ofxsFilterInterpolate2DPrefilter() (Exact, a scale of 1/64): at most
+// 2 * R * 64 + 1 taps in each direction, R = 3 for Lanczos6 (the largest radius). Beyond it, the output aliases.
+constexpr double kOfxsFilterPrefilterMaxWidth = 64.;
 
-// An upper bound of the widths of the prefilters (Exact and Feline, and Rows with cap = kOfxsFilterRowsMaxWidth)
+// The largest prefilter width of Feline (a scale of 1/16), which sizes its Gaussians
+// (OfxsFilterFelineGauss::kMaxN). At most kOfxsFilterPrefilterMaxWidth, so that its taps fit in
+// OfxsFilterPrefilterTaps.
+constexpr double kOfxsFilterFelineMaxWidth = 16.;
+static_assert(kOfxsFilterFelineMaxWidth <= kOfxsFilterPrefilterMaxWidth, "Feline's taps fit in OfxsFilterPrefilterTaps");
+
+// An upper bound of the widths of the prefilters (Exact, Feline with cap = kOfxsFilterFelineMaxWidth, and Rows with
+// cap = kOfxsFilterRowsMaxWidth)
 // for the inverse transform H (in pixel coordinates, from the output to the source) at the output points in
 // dstRect (in the output pixel coordinates of H), in [1, cap]. Exact for an affine H (its derivative is
 // constant). For a projective one, with (X, Y, z) = H (x, y, 1), the width in x is (|N| / z) / z,
@@ -2209,7 +2225,7 @@ ofxsFilterScalesDown(const double J[4])
            ofxsFilterWidthScalesDown( ofxsFilterPrefilterWidth(J[2], J[3]) );
 }
 
-// The width clamped to [1, cap] (1 for a NaN): Exact's and Feline's cap, or Rows' (kOfxsFilterRowsMaxWidth).
+// The width clamped to [1, cap] (1 for a NaN): Exact's cap, or Rows' (kOfxsFilterRowsMaxWidth).
 inline double
 ofxsFilterPrefilterClampWidth(double w,
                               double cap = kOfxsFilterPrefilterMaxWidth)
@@ -2644,14 +2660,10 @@ ofxsFilterInterpolate2DPrefilter(double fx,
 // table by round(64 / w) entries per pixel (ofxsFilterRowsEntries).
 constexpr int kOfxsFilterRowsTable = 64;
 
-// The B = C of the Mitchell table of ofxsFilterInterpolate2DRows(): measured, the reference's kernel is 0.89 at 0
-// and 0.055 at one pixel, the cubic of B = C = 0.33, not 8 / 9 and 1 / 18 (B = C = 1 / 3, the other options).
-constexpr double kOfxsFilterRowsMitchellBC = 0.33;
-
 // The clamp of the widths of ofxsFilterInterpolate2DRows(). The reference widens its filters until its table has
 // one entry per pixel (round(64 / w) = 1, from w = 64 / 1.5); a wider filter reads the same entries, so any clamp
-// from 64 / 1.5 renders the same: this one only keeps infinite widths, and the RoI, finite. Exact's and Feline's
-// widths stop at kOfxsFilterPrefilterMaxWidth.
+// from 64 / 1.5 renders the same: this one only keeps infinite widths, and the RoI, finite. Exact's widths stop at
+// kOfxsFilterPrefilterMaxWidth, Feline's at kOfxsFilterFelineMaxWidth.
 constexpr double kOfxsFilterRowsMaxWidth = kOfxsFilterRowsTable;
 
 // The entries per pixel of the table for a filter widened by w (clamped by the caller, so w <= 64 and the result
@@ -2697,7 +2709,8 @@ using OfxsFilterRowsTaps = OfxsFilterTaps<ofxsFilterRowsMaxTaps(filter)>;
 // scaled (one pixel apart). The reference corrects its table for it, and so does this one: the entry within
 // half a pixel of the sample (-32 < entry <= 32) is 1 minus the other entries one pixel apart (measured with
 // Lanczos4, Lanczos6 and Sinc4: the weights are its, to 5 decimals). The other filters sum to 1 as they
-// are. Mitchell is read with B = C = kOfxsFilterRowsMitchellBC. The table is built at the first use
+// are. Mitchell is the Mitchell-Netravali cubic with B = C = 1 / 3, as in the other options (8 / 9 at 0, 1 / 18 at
+// one pixel). The table is built at the first use
 // (thread-safe), and a caller reads the pointer once per axis.
 template <FilterEnum filter>
 const double*
@@ -2712,8 +2725,7 @@ ofxsFilterRowsTable()
         Table()
         {
             for (int e = -R * N; e <= R * N; ++e) {
-                k[e + R * N] = (filter == eFilterMitchell) ? ofxsFilterBCKernel(kOfxsFilterRowsMitchellBC, kOfxsFilterRowsMitchellBC, (double)e / N)
-                               : ofxsFilterKernel(filter, (double)e / N);
+                k[e + R * N] = ofxsFilterKernel(filter, (double)e / N);
             }
             if ( (filter == eFilterLanczos4) || (filter == eFilterLanczos6) || (filter == eFilterSinc4) ) {
                 for (int e = -N / 2 + 1; e <= N / 2; ++e) {
@@ -3579,11 +3591,11 @@ ofxsFilterFelineTaps(FilterEnum filter,
 }
 
 // The prefilter radius sqrt(max(s^2 - 1, 0)) of an axis of singular value (or, for an aligned footprint,
-// prefilter width) s, capped at the widths' cap
+// prefilter width) s, capped at Feline's cap (kOfxsFilterFelineMaxWidth)
 inline double
 ofxsFilterFelineRadius(double s)
 {
-    const double w = (std::min)(s, kOfxsFilterPrefilterMaxWidth);
+    const double w = (std::min)(s, kOfxsFilterFelineMaxWidth);
 
     return (w > 1.) ? std::sqrt(w * w - 1.) : 0.;
 }
@@ -3954,8 +3966,8 @@ constexpr double kOfxsFilterEdgeMargin = 0.999999999;
 // is farther than that outside the source RoD reads only black. Exact: R w - 0.5, R the filter's radius (its taps are
 // the pixels whose centre is within R w of the position, ofxsFilterPrefilterTaps), R output pixels where the image is
 // scaled down by 1/w. Box: 0, it integrates the source over the footprint (ofxsFilterInterpolate2DSuper); Impulse: 0,
-// it reads the pixel under the position. Feline: its reach (ofxsFilterPrefilterFelineReach) and a pixel, as
-// ofxsFilterInterpolate2DFeline tells. Supersampling: its samples are within the footprint, each bilinear (half a
+// it reads the pixel under the position. Feline: its reach (ofxsFilterPrefilterFelineReach, for the widths clamped to
+// kOfxsFilterFelineMaxWidth) and a pixel, as ofxsFilterInterpolate2DFeline tells. Supersampling: its samples are within the footprint, each bilinear (half a
 // pixel beyond its position), the centre one the filter (its support, ofxsFilterSupport): the larger of the two.
 inline OfxPointD
 ofxsFilterEdgeReach(FilterEnum filter,
@@ -3975,7 +3987,9 @@ ofxsFilterEdgeReach(FilterEnum filter,
         return reach;
     }
     if (downscale == eFilterDownscaleFeline) {
-        const OfxPointD f = ofxsFilterPrefilterFelineReach(filter, w.x, w.y);
+        // Feline's widths stop at its own cap
+        const OfxPointD f = ofxsFilterPrefilterFelineReach( filter, (std::min)(w.x, kOfxsFilterFelineMaxWidth),
+                                                            (std::min)(w.y, kOfxsFilterFelineMaxWidth) );
         const OfxPointD reach = { f.x + 1., f.y + 1. };
 
         return reach;
@@ -3989,10 +4003,10 @@ ofxsFilterEdgeReach(FilterEnum filter,
 // filter of Supersampling, Exact or Feline (downscale) reaches the RoD from are, where the widths are at most w (see
 // ofxsFilterEdgeReach): its reach and the footprint, which is bounded with the pixel by rounding the box outward (see
 // ofxsFilterEdgeBox), but for Box, which integrates the bounding box of the footprint in the source
-// (ofxsFilterInterpolate2DSuper): its half-extents (|Jxx| + |Jxy|) / 2 and the same in y, at most sqrt(1/2) w. The
-// widths are capped (kOfxsFilterPrefilterMaxWidth, 16), Box's footprint is not: a rotated image scaled down by more
-// than about 1/32 loses a few pixels at its corners with Box (black, as before the edge): up to 0.24 % of a constant
-// image at 1/40, 1.6 % at 1/64, 3.4 % at 1/128.
+// (ofxsFilterInterpolate2DSuper): its half-extents (|Jxx| + |Jxy|) / 2 and the same in y, at most sqrt(1/2) w. Box's
+// grow follows Exact's cap (kOfxsFilterPrefilterMaxWidth, the default of ofxsFilterPrefilterWidthsBound) under every
+// downscale, Supersampling and Feline included; on rotated constant images scaled down to 1/128, the render of the
+// RoD then sums to the image's area within 0.01 % (doc/filtering.md).
 inline OfxPointD
 ofxsFilterEdgeGrow(FilterEnum filter,
                    FilterDownscaleEnum downscale,
@@ -4498,8 +4512,11 @@ private:
         }
         const size_t w = _taps.size();
         if (r2 - r1 + 1 > _rowSlots) {
-            // the line's rows, and those that the next line adds (a step of at most the prefilter width)
-            _rowSlots = r2 - r1 + 1 + (int)kOfxsFilterPrefilterMaxWidth + 1;
+            // the line's rows, and those that the next line adds: a step of at most the prefilter width, which is at
+            // most the line's span (2 R w rows) and the cap. The ring needs only the span (its rows are distinct); the
+            // rest keeps the rows that the next line reuses. About 450 rows at the cap with Lanczos6.
+            const int span = r2 - r1 + 1;
+            _rowSlots = span + (std::min)(span, (int)kOfxsFilterPrefilterMaxWidth) + 1;
             _rows.assign( (size_t)_rowSlots * w * nComponents, 0. );
             _rowTag.assign(_rowSlots, -1);
         }
