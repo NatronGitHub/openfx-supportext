@@ -189,13 +189,13 @@ ofxsTransformDescribeParams(ImageEffectDescriptor &desc,
 
     // skewOrder
     {
-        ChoiceParamDescriptor* param = desc.defineChoiceParam(oldParams ? kParamTransformSkewOrderOld : kParamTransformSkewOrder);
+        ChoiceParamDescriptor* param = desc.defineChoiceParamByID(oldParams ? kParamTransformSkewOrderOld : kParamTransformSkewOrder, eChoiceAnimationYes);
         param->setLabel(kParamTransformSkewOrderLabel);
         param->setHint(kParamTransformSkewOrderHint);
         param->setDefault(0);
+        // no enum: each option's ID is its label, so these options must never get an enum
         param->appendOption("XY");
         param->appendOption("YX");
-        param->setAnimates(true);
         if (group) {
             param->setParent(*group);
         }
