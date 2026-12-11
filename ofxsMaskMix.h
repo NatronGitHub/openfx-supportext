@@ -99,7 +99,7 @@ ofxsPremultDescribeParams(OFX::ImageEffectDescriptor &desc,
     }
     {
         // not yet implemented, for future use (whenever deep compositing is supported)
-        OFX::ChoiceParamDescriptor* param = desc.defineChoiceParam(kParamPremultChannel);
+        OFX::ChoiceParamDescriptor* param = desc.defineChoiceParamByID(kParamPremultChannel, OFX::eChoiceAnimationNo);
         param->setLabel(kParamPremultChannelLabel);
         param->setHint(kParamPremultChannelHint);
         param->appendOption(kParamPremultChannelR);
