@@ -205,7 +205,8 @@ add_subdirectory(otherdir)
 #      infinite or overflowing unpremultiplied colour, which stays +-inf, with and without Invert; the mask
 #      clamp (eMaskClampWeight) gives the weights measured on the reference host (but Fringe with Invert Mask,
 #      the complement of Fringe for every mask, continuous at 1), and its default the former ones (#358), and
-#      ofxsMaskClampFromMajor picks it from a first major version on. Header-only, as prefilter_roi;
+#      ofxsMaskClampFromMajor picks it from a first major version on; the mix keeps infinities and gives
+#      opposite infinities the one with the larger weight (0 for equal weights). Header-only, as prefilter_roi;
 #    - transform3x3_paths: Transform3x3Plugin's render gives the per-pixel interpolation of its kernel,
 #      mixed and masked by ofxsMaskMix, bit for bit, on every depth, masked, with Mix and motion blur (the
 #      row driver, #303), and for the transforms that take the pixel copy (#313) or the two passes (#314);

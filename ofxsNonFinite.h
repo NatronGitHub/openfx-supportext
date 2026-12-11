@@ -22,18 +22,18 @@
  * Comparison-only clamps for non-finite values (openfx-misc #195 and #213), used by ofxsMaskMix.h,
  * ofxsMerging.h and the plug-ins.
  *
- * NaN rule: no behaviour depends on detecting NaN (there is no isnan() test), every operation that
- * could produce NaN is guarded by checks on its inputs, and every finite value in range is
- * unchanged. These clamps are used on the input samples (so that the computations never see
- * inf * 0 or inf - inf), on sums and products that may overflow to +-inf (never NaN, since their
- * operands are finite), and on double results converted to float (converting a double beyond the
- * float range to float is undefined).
+ * NaN rule: a NaN is the responsibility of the operation that would make it (inf * 0, inf - inf,
+ * inf / inf), which guards its own computation; an infinite value is a valid result, which the
+ * operation that receives it does not clamp. Every finite value in range is unchanged. The clamps
+ * below are used where a computation needs finite inputs (the mask samples, some plug-ins), and
+ * roundFromDouble where a double result is converted to float (beyond the float range, +-inf).
  */
 
 #ifndef openfx_supportext_ofxsNonFinite_h
 #define openfx_supportext_ofxsNonFinite_h
 
 #include <cfloat> // FLT_MAX
+#include <cmath> // HUGE_VALF
 
 namespace OFX {
 // The smallest exact value that float rounds to inf: 2^128 - 2^103 (halfway between FLT_MAX and
@@ -62,6 +62,27 @@ clampBeyondFloatRange(double v)
     }
     if (v < -FLT_MAX) {
         return T(-FLT_MAX);
+    }
+
+    return T(v);
+}
+
+// A double converted to T (float or double) as IEEE rounding does, without leaving a value beyond
+// the float range to the conversion: for a float T, a value that rounds beyond the float range
+// (|v| >= 2^128 - 2^103) gives +-inf, one between FLT_MAX and that threshold gives +-FLT_MAX, and
+// every other value, NaN included, is converted exactly as T(v). A double T is unchanged.
+template<typename T>
+inline T
+roundFromDouble(double v)
+{
+    if (sizeof(T) > sizeof(float)) {
+        return T(v);
+    }
+    if (v > FLT_MAX) {
+        return (v >= kOfxsFloatOverflow) ? T(HUGE_VALF) : T(FLT_MAX);
+    }
+    if (v < -FLT_MAX) {
+        return (v <= -kOfxsFloatOverflow) ? T(-HUGE_VALF) : T(-FLT_MAX);
     }
 
     return T(v);
