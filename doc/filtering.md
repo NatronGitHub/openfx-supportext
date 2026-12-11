@@ -169,7 +169,7 @@ with "Unknown downscale filtering", as an unknown Filter does.
   holds for every caller of `ofxsFilterInterpolate2DSuper`, also the plug-ins
   that call it with their own derivatives (GodRays, the Distortion plug-ins).
 - **Exact**: the chosen filter's kernel is widened by the norm of each row of J
-  (up to 16) along each source axis (`ofxsFilterInterpolate2DPrefilter`). This
+  (up to 64) along each source axis (`ofxsFilterInterpolate2DPrefilter`). This
   is exact where the rows of J are orthogonal (scales, quarter turns,
   rotations with a uniform scale). Elsewhere (skews, rotated non-uniform
   scales, perspective), it blurs the footprint's long axis and aliases along
@@ -186,11 +186,18 @@ with "Unknown downscale filtering", as an unknown Filter does.
   the pixels outside the image keep the plain filter, so the kernel filters give
   the same output as before; Box, whose supersampling integrates the pixel's
   footprint at every scale, is antialiased there too (it integrates the
-  bounding box of the footprint in the source, which the box grows by). The
-  widths are capped at 16, Box's footprint is not: a rotated image scaled down
-  by more than about 1/32 loses a few pixels at its corners with Box (black,
-  as before the edge): up to 0.24 % of a constant image at 1/40, 1.6 % at 1/64
-  and 3.4 % at 1/128. Without a box (a corner of the source behind the camera),
+  bounding box of the footprint in the source, which the box grows by). With
+  Box, the box grows by Box's footprint for the widths bounded with Exact's cap
+  of 64, under Supersampling, Exact and Feline. On a constant 1920 × 1080 image
+  rotated by 0.5 radian and by 45°, scaled by 1/32, 1/40, 1/64 and 1/128, the
+  render of the RoD with Box sums to the image's area within 0.01 %. An image
+  smaller than an output pixel or two does not sum to its area: Box
+  integrates the bounding box of the footprint, which the rotated output grid
+  does not tile, so the image counts once for each output pixel whose box
+  holds it, over the box's area (rotated by 0.5 radian, 1.84 output pixels; a
+  40 × 30 image scaled down to 1/64, inside the boxes of two output pixels,
+  sums to 2 / 1.84 of its area). Without a
+  box (a corner of the source behind the camera),
   the pixels outside the source keep the plain filter.
 
   The edge decides which output pixels outside the source get the filter, and
@@ -422,8 +429,8 @@ along an output row moves the sample by (Jxx, Jyx) source pixels, and one step
 to the next row by (Jxy, Jyy). A filter "widened by w" is its kernel stretched
 w times: its weight at a distance d is the kernel's at d / w. Widths below 1
 are 1 (the filter is never narrowed). From 64 / 1.5 the table below reads one
-entry per pixel, so wider filters are the same (Rows clamps the widths to 64;
-Exact's stop at 16).
+entry per pixel, so wider filters are the same (Rows clamps the widths to 64,
+as Exact does; Feline's stop at 16).
 
 **The table.** The reference does not evaluate its kernels at the exact
 distance of each tap. It reads them from a table of 64 entries per source
@@ -621,13 +628,15 @@ differs because of its B and C (below).
 
 **The cost.** Rows reads (2 reach(wa) + 1) × (2 reach(wc) + 1) taps per
 output pixel (reach below), up to 129 × 129 with Cubic and 385 × 385 with
-Lanczos6, against 33 × 33 and 97 × 97 at 16: the cost grows with the square
-of the widths, up to a downscale of about 43 (64 / 1.5, one table entry per
-pixel), and stays there beyond. It matters where many output pixels are
-scaled down that much: the band near the horizon of a perspective transform
-(CornerPin, Card3D), where every pixel is at the largest reach, and where
-the source RoI grows from 93 to 382 source pixels on each side with Lanczos6
-(the host clips it to the source's RoD). The tap arrays, on the stack, are sized
+Lanczos6, as Exact at its cap of 64 (Feline stops at 16): the cost grows with
+the square of the widths, up to a downscale of about 43 (64 / 1.5, one table
+entry per pixel), and stays there beyond, where Exact's goes on growing up to
+64. It matters where many output pixels are scaled down that much: the band
+near the horizon of a perspective transform (CornerPin, Card3D), where every
+pixel is at the largest reach (at a downscale of 64, 16 times the taps
+per pixel at 16, and about 25 times the time with Lanczos6 in a
+single-threaded benchmark of Exact), and where the source RoI grows from 93 to 382 source pixels
+on each side with Lanczos6 (the host clips it to the source's RoD). The tap arrays, on the stack, are sized
 per filter (`ofxsFilterRowsMaxTaps`, 387 for Lanczos6), and the taps are
 bounded by their size. Without a slope (a scale), every source column (or row) has
 the same taps, so Rows computes them once per output pixel.
@@ -650,7 +659,7 @@ target is, along each axis of the footprint,
 
 σ_total² = σ_recon² + c² max(s² − 1, 0),
 
-with s the singular value of J, capped at 16 as Exact's widths are. Feline
+with s the singular value of J, capped at 16 (Exact's widths go on to 64). Feline
 adds to the interpolation the Gaussian that brings it to that total:
 σ_F² = σ_total² − σ_recon², so σ_F = c √(max(s² − 1, 0)), whatever the filter
 (σ_recon only sizes the probes, below). c = 0.39055 is the standard deviation
@@ -803,9 +812,10 @@ anisotropic footprints). For large uniform downscales, a probe needs a whole
 column of first-pass values per tap, more than the merged taps of the
 per-pixel render, and the cost rule then takes the per-pixel render.
 
-**The 16× cap.** σ_F, Exact's widths and the RoI reach all stop at a downscale
-of 16 (`kOfxsFilterPrefilterMaxWidth`); beyond it the output aliases. Rows'
-widths go on to one table entry per pixel (see "Rows").
+**The caps.** σ_F and Feline's RoI reach stop at a downscale of 16
+(`kOfxsFilterFelineMaxWidth`, which sizes its Gaussians); Exact's widths and
+RoI reach at 64 (`kOfxsFilterPrefilterMaxWidth`), as Rows' do (see "Rows").
+Beyond its cap, a footprint aliases.
 
 ### σ_interp, the reconstruction of each filter
 

@@ -18,7 +18,7 @@
 //   Cubic, Mitchell, Lanczos6 and Sinc4, without and with Clamp and Black Outside, for derivatives that follow
 //   the rows or the columns of the source (rotations, scales down to 1/100, beyond the cap of 64, skews), inside the
 //   source and across its edges, and at the centre of a 400 x 400 source scaled down by 40 and 64;
-// - the wide filters: Rows widens its filters beyond Exact's cap of 16 (from 64 / 1.5 the table reads one entry per
+// - the wide filters: Rows widens its filters beyond 16 (from 64 / 1.5 the table reads one entry per
 //   pixel, so a wider filter is the same; the widths are clamped to 64): the reference's alphas of a 32 x 32 opaque
 //   card scaled down by 20 and by 22 (Card3D with a Lens-In Focal of 10 and 11, measured), within 1e-6, where a cap
 //   at 16 gives 0.69 and 0.62; a filter widened by 64 or more has its 385 taps (Lanczos6), the largest reach;
@@ -345,7 +345,7 @@ void
 testDefinition(const Source& src,
                const char* what)
 {
-    // the derivatives (Jxx, Jxy, Jyx, Jyy): rotations that follow the rows and the columns, scales, Exact's cap (16)
+    // the derivatives (Jxx, Jxy, Jyx, Jyy): rotations that follow the rows and the columns, scales, 16 (Feline's cap)
     // and beyond it, one entry per pixel (Lanczos6's 385 taps), beyond Rows' cap (64), skews, and a row at 45 degrees
     // (the rows of the source are followed)
     const double c30 = std::cos(OFXS_PI / 6.), s30 = std::sin(OFXS_PI / 6.);
@@ -499,7 +499,7 @@ testReach(const char* what)
     check(worstAlong <= 0., "the taps along the row are within the reach of their width", worstAlong);
     std::printf("  %s: the farthest tap is %.3g pixel inside the reach\n", what, -worst);
 }
-// Rows widens its filters beyond Exact's cap of 16. Measured on the reference with Card3D, a 32 x 32 opaque card (alpha 1)
+// Rows widens its filters beyond 16. Measured on the reference with Card3D, a 32 x 32 opaque card (alpha 1)
 // scaled down by 20 and by 22 (a Lens-In Focal of 10 and 11; a negative Focal mirrors the pixels) about its centre,
 // Cubic with Black Outside: the alphas of its two centre pixels, sampled at (f, f) with f = 16 -+ scale / 2, are
 // 0.5906079 (f = 6) and 0.5713825 (f = 26) at 20, and 0.5326084 (f = 5) and 0.5131541 (f = 27) at 22 (the table's

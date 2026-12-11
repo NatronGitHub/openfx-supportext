@@ -23,6 +23,8 @@
 //   where it was found (Parzen, 90 degrees, 1/2) is checked by itself. With Black Outside, the per-pixel render of
 //   Exact and Feline has its antialiased edge (the derivatives kept outside the source, ofxsFilterEdgeCovers); a third
 //   run puts the RoD's corner in every window, with Black Outside;
+// - wide footprint: Exact's widths go beyond 16 (up to 64): a scale by 1/40 gets the kernel widened by 40, and one by
+//   1/64 with Lanczos6 all its 384 taps per axis;
 // - Feline reach: Feline reads the source only within ofxsFilterPrefilterFelineReach of the samples, by which
 //   getPrefilterRoIExpansion widens the RoI with Feline: the output of a window is the same when the source
 //   is cropped to the window's footprint widened by the reach (and not when it is cropped to half of it).
@@ -640,7 +642,7 @@ testFelineReach()
         const OFX::FilterEnum filter = kFilters[g() % 11];
         const bool blackOutside = u(g) < 0.5;
         const OfxRectD wr = { (double)w.x1, (double)w.y1, (double)w.x2, (double)w.y2 };
-        const OfxPointD wb = OFX::ofxsFilterPrefilterWidthsBound(H, wr);
+        const OfxPointD wb = OFX::ofxsFilterPrefilterWidthsBound(H, wr, OFX::kOfxsFilterFelineMaxWidth);
         double x1 = HUGE_VAL, y1 = HUGE_VAL, x2 = -HUGE_VAL, y2 = -HUGE_VAL;
         for (int c = 0; c < 4; ++c) {
             const OFX::Point3D p = H * OFX::Point3D( (c & 1) ? wr.x2 : wr.x1, (c & 2) ? wr.y2 : wr.y1, 1. );
@@ -685,6 +687,93 @@ testFelineReach()
         std::printf("FAIL Feline reach: no window reads beyond half the reach\n");
     }
     std::printf("Feline reach: 120 windows (a third projective), %d read beyond half the reach\n", halfCut);
+}
+
+// Exact's widths go beyond 16, up to kOfxsFilterPrefilterMaxWidth: a scale by 1/40 (and 1/40 by 1/25) with Cubic, and by
+// 1/64 with Lanczos6 (the most taps, 2 * 3 * 64 = 384 along each axis, which OfxsFilterPrefilterTaps must hold: its
+// count is bounded by its capacity, so a smaller capacity would drop taps), widens the kernel by that width, the RoI
+// bound is that width, and the render is the kernel widened by it, summed over the source by brute force, within 1e-5
+// (and not the kernel widened by 16).
+template <OFX::FilterEnum filter>
+void
+wideFootprint(const TestImage& src,
+              const OfxRectI& rod,
+              const OfxPointD& s)
+{
+    const double f[2] = { 0.3, -0.7 };
+    const OFX::Matrix3x3 H(s.x, 0, 0, 0, s.y, 0, 0, 0, 1);
+    const OfxRectD r = { -4., -4., 4., 4. };
+    const OfxPointD wb = OFX::ofxsFilterPrefilterWidthsBound(H, r);
+    ++gChecks;
+    if ( (wb.x != s.x) || (wb.y != s.y) ) {
+        ++gFailures;
+        std::printf("FAIL wide footprint: the bound is (%g, %g), not (%g, %g)\n", wb.x, wb.y, s.x, s.y);
+    }
+    // every tap within R w of the sample, off the pixel grid: 2 R w of them
+    OFX::OfxsFilterPrefilterTaps t;
+    const bool ok = OFX::ofxsFilterPrefilterTaps(filter, f[0], s.x, false, rod.x1, rod.x2, rod.x1, rod.x2, &t);
+    const int expected = 2 * OFX::ofxsFilterRadius(filter) * (int)s.x;
+    ++gChecks;
+    if ( !ok || (t.n != expected) ) {
+        ++gFailures;
+        std::printf("FAIL wide footprint (%g, %g), filter %d: %d taps, not %d\n", s.x, s.y, (int)filter, ok ? t.n : -1, expected);
+    }
+    const double J[4] = { s.x, 0., 0., s.y };
+    float out[4];
+    prefilter<filter, false>(f, J, src.img.get(), false, out);
+    // the brute-force sums of the kernel widened by (wx, wy)
+    const auto brute = [&](double wx, double wy, double* v) {
+                           double sum = 0.;
+                           for (int c = 0; c < 4; ++c) {
+                               v[c] = 0.;
+                           }
+                           const int w = rod.x2 - rod.x1;
+                           for (int y = rod.y1; y < rod.y2; ++y) {
+                               const double ky = OFX::ofxsFilterKernel(filter, (y + 0.5 - f[1]) / wy);
+                               if (ky == 0.) {
+                                   continue;
+                               }
+                               for (int x = rod.x1; x < rod.x2; ++x) {
+                                   const double k = OFX::ofxsFilterKernel(filter, (x + 0.5 - f[0]) / wx) * ky;
+                                   if (k == 0.) {
+                                       continue;
+                                   }
+                                   const float* p = &src.data[( (size_t)(y - rod.y1) * w + (x - rod.x1) ) * 4];
+                                   for (int c = 0; c < 4; ++c) {
+                                       v[c] += k * p[c];
+                                   }
+                                   sum += k;
+                               }
+                           }
+                           for (int c = 0; c < 4; ++c) {
+                               v[c] /= sum;
+                           }
+                       };
+    double full[4], capped[4];
+    brute(s.x, s.y, full);
+    brute(16., 16., capped);
+    double d = 0., dCapped = 0.;
+    for (int c = 0; c < 4; ++c) {
+        d = (std::max)( d, std::abs(out[c] - full[c]) );
+        dCapped = (std::max)( dCapped, std::abs(out[c] - capped[c]) );
+    }
+    ++gChecks;
+    if ( !(d <= 1e-5) || !(dCapped > 1e-4) ) {
+        ++gFailures;
+        std::printf("FAIL wide footprint (%g, %g), filter %d: %.3g from the full width, %.3g from the width 16\n", s.x, s.y,
+                    (int)filter, d, dCapped);
+    }
+}
+
+void
+testWideFootprint()
+{
+    const OfxRectI rod = { -300, -300, 300, 300 };
+    const TestImage src(rod, rod);
+    wideFootprint<OFX::eFilterCubic>(src, rod, OfxPointD{40., 40.});
+    wideFootprint<OFX::eFilterCubic>(src, rod, OfxPointD{40., 25.});
+    wideFootprint<OFX::eFilterLanczos6>(src, rod, OfxPointD{64., 64.});
+    std::printf("wide footprint: scales 1/40 and 1/40 by 1/25 (Cubic) and 1/64 (Lanczos6, 384 taps per axis) get their full widths\n");
 }
 
 // Whether H, the inverse transform as Transform3x3 renders it, is He (exact), takes the two-pass
@@ -829,6 +918,7 @@ main()
     testSeparable(true);
     testSeparable(false, true);
     testFelineReach();
+    testWideFootprint();
     testSnap();
     std::printf("prefilter roi: %d checks, %d failed\n", gChecks, gFailures);
 
