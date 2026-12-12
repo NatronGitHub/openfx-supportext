@@ -206,7 +206,8 @@ add_subdirectory(otherdir)
 #      clamp (eMaskClampWeight) gives the weights measured on the reference host (but Fringe with Invert Mask,
 #      the complement of Fringe for every mask, continuous at 1), and its default the former ones (#358), and
 #      ofxsMaskClampFromMajor picks it from a first major version on; the mix keeps infinities and gives
-#      opposite infinities the one with the larger weight (0 for equal weights). Header-only, as prefilter_roi;
+#      opposite infinities the one with the larger weight (0 for equal weights); ofxsMaskMixWeight is the weight
+#      that ofxsMaskMixPix applies, bit for bit, for every mask, Mix and clamp (#405). Header-only, as prefilter_roi;
 #    - merge_infinite: the Merge operators of ofxsMerging.h keep an infinite input (Plus of inf is inf), and
 #      give the limit of their formula where it would make a NaN (inf - inf, inf * 0, inf / inf), each
 #      infinity being the same huge value; the HSL modes give no NaN. Header-only, as mask_fringe_premult_invert;

@@ -41,6 +41,9 @@
 //   stays infinite, also without a source pixel, two overflowing finite products give +-inf (not +-FLT_MAX), and
 //   opposite infinities give the one with the larger weight in magnitude (also when extrapolating), 0 for equal
 //   weights (Mix 0.5); a NaN input gives 0, as before.
+// - ofxsMaskMixWeight (#405) is the weight that ofxsMaskMixPix applies, bit for bit, on float, 8-bit and 16-bit masks
+//   (outside [0, 1], NaN, +-inf, no mask pixel, no mask image), with and without a mask, Invert Mask and Fringe, for
+//   Mix below 0, above 1, NaN and +-inf, and both clamps; and a few of its weights by value.
 // Why: the plug-ins pass these values at every pixel, and their defaults (Fringe, Invert and the mask clamp off, all
 // channels) must keep the output of the existing projects.
 //
@@ -656,6 +659,103 @@ checkMixClamp()
     }
 }
 
+// ofxsMaskMixWeight is the weight that ofxsMaskMixPix applies (#405), bit for bit, at every pixel of the mask row and
+// at x = mask width, where there is no mask pixel, also with no mask image, with and without a mask, Invert Mask and
+// Fringe, for every Mix (negative, above 1, NaN, +-inf) and both clamps. The effect is the maximum and the source 0, so
+// that the float output is the weight where it is finite and not 0 (0 elsewhere: the source, or a NaN mix), and the
+// 8-bit and 16-bit outputs are the weight times maxValue, rounded. Returns the number of combinations that differ, and
+// adds the number tried to *combinations.
+template <class PIX, int maxValue>
+int
+maskMixWeightDifferences(const std::vector<PIX>& samples,
+                         int* combinations)
+{
+    using OFX::MaskClampEnum;
+    using OFX::MixClampEnum;
+    const MaskRow<PIX> mask(samples);
+    const int width = (int)samples.size();
+    const float mixes[] = { -1.f, -0.f, 0.f, 0.25f, 0.5f, 1.f, 1.5f, 2.f, 11.f, NAN, INFINITY, -INFINITY };
+    const MaskClampEnum maskClamps[] = { MaskClampEnum::eMaskClampNone, MaskClampEnum::eMaskClampWeight };
+    const MixClampEnum mixClamps[] = { MixClampEnum::eMixClamp, MixClampEnum::eMixClampWeight, MixClampEnum::eMixClampNone };
+    const float tmp[4] = { (float)maxValue, (float)maxValue, (float)maxValue, (float)maxValue };
+    const PIX src[4] = { 0, 0, 0, 0 };
+    int differ = 0;
+    for (const OFX::Image* img : { (const OFX::Image*)mask.image.get(), (const OFX::Image*)NULL }) {
+        for (int x = 0; x <= width; ++x) {
+            for (const bool domask : { false, true }) {
+                for (const bool invert : { false, true }) {
+                    for (const bool fringe : { false, true }) {
+                        for (const float mix : mixes) {
+                            for (const MaskClampEnum maskClamp : maskClamps) {
+                                for (const MixClampEnum mixClamp : mixClamps) {
+                                    const float w = OFX::ofxsMaskMixWeight<PIX, maxValue>(x, 0, domask, img, mix, invert, fringe,
+                                                                                          maskClamp, mixClamp);
+                                    PIX dst[4];
+                                    OFX::ofxsMaskMixPix<PIX, 4, maxValue, true>(tmp, x, 0, src, domask, img, mix, invert, dst,
+                                                                                fringe, maskClamp, mixClamp);
+                                    bool same;
+                                    if (maxValue == 1) {
+                                        same = sameBits( (float)dst[0], ( std::isfinite(w) && (w != 0.f) ) ? w : 0.f );
+                                    } else {
+                                        const PIX expected = (w == 0.f) ? PIX(0) : (w == 1.f) ? PIX(maxValue)
+                                                             : OFX::ofxsClampIfInt<PIX, maxValue>(OFX::ofxsMixValue(tmp[0], 0.f, w), 0, maxValue);
+                                        same = (dst[0] == expected);
+                                    }
+                                    differ += !same;
+                                    ++*combinations;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    return differ;
+}
+
+void
+checkMaskMixWeight()
+{
+    using OFX::MaskClampEnum;
+    using OFX::MixClampEnum;
+    using OFX::ofxsMaskMixWeight;
+    SxMock::install();
+    int combinations = 0;
+    // float: also masks outside [0, 1], NaN and +-inf (+-FLT_MAX), FLT_MAX (overflowing with Mix 2 and eMixClampNone)
+    int differ = maskMixWeightDifferences<float, 1>( { -1.f, -0.25f, 0.f, 0.25f, 0.5f, 0.75f, 1.f, 1.5f, 4.f, NAN, INFINITY,
+                                                       -INFINITY, FLT_MAX, -FLT_MAX }, &combinations );
+    check(differ == 0, "ofxsMaskMixWeight: the weight of ofxsMaskMixPix, float", differ);
+    differ = maskMixWeightDifferences<unsigned char, 255>( { 0, 1, 64, 127, 128, 191, 255 }, &combinations );
+    check(differ == 0, "ofxsMaskMixWeight: the weight of ofxsMaskMixPix, 8-bit", differ);
+    differ = maskMixWeightDifferences<unsigned short, 65535>( { 0, 1, 16385, 32768, 49151, 65535 }, &combinations );
+    check(differ == 0, "ofxsMaskMixWeight: the weight of ofxsMaskMixPix, 16-bit", differ);
+    std::printf("ofxsMaskMixWeight: %d combinations compared with ofxsMaskMixPix\n", combinations);
+
+    // a few weights by value: without a mask, Mix clamped as mixClamp says (eMixClampWeight too); a mask of 0.25 with
+    // Mix 2 and eMixClampWeight gives 0.5; no mask pixel is a mask of 0 (with Invert Mask, Mix; with Fringe, that of
+    // ofxsMaskFringe); a NaN mask is 0 and +-inf is +-FLT_MAX, also with eMaskClampNone
+    const MaskRow<float> mask( { 0.25f, NAN, INFINITY, 4.f } );
+    const OFX::Image* img = mask.image.get();
+    check(ofxsMaskMixWeight<float, 1>(0, 0, false, NULL, 2.f, false) == 1.f, "ofxsMaskMixWeight: no mask, Mix 2 is 1", 2.);
+    check(ofxsMaskMixWeight<float, 1>(0, 0, false, NULL, 2.f, false, false, MaskClampEnum::eMaskClampNone,
+                                      MixClampEnum::eMixClampWeight) == 1.f, "ofxsMaskMixWeight: no mask, eMixClampWeight, Mix 2 is 1", 2.);
+    check(ofxsMaskMixWeight<float, 1>(0, 0, false, NULL, 2.f, false, false, MaskClampEnum::eMaskClampNone,
+                                      MixClampEnum::eMixClampNone) == 2.f, "ofxsMaskMixWeight: no mask, eMixClampNone, Mix 2 is 2", 2.);
+    check(ofxsMaskMixWeight<float, 1>(0, 0, true, img, 2.f, false, false, MaskClampEnum::eMaskClampNone,
+                                      MixClampEnum::eMixClampWeight) == 0.5f, "ofxsMaskMixWeight: mask 0.25, eMixClampWeight, Mix 2 is 0.5", 2.);
+    check(ofxsMaskMixWeight<float, 1>(0, 0, true, img, 0.5f, false) == 0.125f, "ofxsMaskMixWeight: mask 0.25, Mix 0.5", 0.5);
+    check(ofxsMaskMixWeight<float, 1>(9, 0, true, img, 0.5f, false) == 0.f, "ofxsMaskMixWeight: no mask pixel is 0", 0.5);
+    check(ofxsMaskMixWeight<float, 1>(9, 0, true, img, 0.5f, true) == 0.5f, "ofxsMaskMixWeight: no mask pixel, inverted, is Mix", 0.5);
+    check(ofxsMaskMixWeight<float, 1>(0, 0, true, NULL, 0.5f, true, true) == 0.5f * OFX::ofxsMaskFringe(0.f, true),
+          "ofxsMaskMixWeight: no mask image with Fringe is ofxsMaskFringe(0)", 0.5);
+    check(ofxsMaskMixWeight<float, 1>(1, 0, true, img, 1.f, true) == 1.f, "ofxsMaskMixWeight: a NaN mask is 0", 1.);
+    check(ofxsMaskMixWeight<float, 1>(2, 0, true, img, 0.5f, false) == 0.5f * FLT_MAX, "ofxsMaskMixWeight: an infinite mask is FLT_MAX", 0.5);
+    check(ofxsMaskMixWeight<float, 1>(3, 0, true, img, 0.5f, false, false, MaskClampEnum::eMaskClampWeight) == 1.f,
+          "ofxsMaskMixWeight: eMaskClampWeight, mask 4 with Mix 0.5 is 1", 0.5);
+}
+
 // The mix keeps infinities, and guards only the NaNs it would make itself (opposite infinities)
 void
 checkMixInfinite()
@@ -706,7 +806,8 @@ main()
     checkMaskClampFromMajor();
     checkMixClamp();
     checkMixInfinite();
-    std::printf("mask fringe, premult invert, channels, mask clamp, mix clamp: %d checks, %d failed\n", gChecks, gFailures);
+    checkMaskMixWeight();
+    std::printf("mask fringe, premult invert, channels, mask clamp, mix clamp, mask mix weight: %d checks, %d failed\n", gChecks, gFailures);
 
     return gFailures ? 1 : 0;
 }
