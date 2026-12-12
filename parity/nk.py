@@ -21,7 +21,24 @@ The host-independent core of a conversion: the .nk writer (node blocks, groups,
 masks, the layout of the node graph) and the converters of OFX plug-ins
 (openfx-misc, openfx-io, CImg), each keyed by its plug-in ID. A converter
 returns (class, knobs, {reference input index: input label}, rows), where rows
-are (parameter mapping, exactness) notes for the mapping table.
+are (parameter mapping, exactness) notes for the mapping table; emit() writes
+the nodes and mapping_table() the table.
+
+The class is a reference-host node class, or one of PSEUDO_CLASSES, which
+node_text() expands:
+- 'GroupBody': a Group; knobs['_g'] is the GroupBody of its nodes;
+- 'RawGroup': a Group of ready .nk text: knobs['_text'] (its body) and
+  knobs['_n'] (its number of inputs);
+- 'ReadPremult': a Group of a Read (knobs['read'], its knobs) and a Premult;
+- 'TiledRead': the TiledRead gizmo of TiledRead.gizmo; knobs['_tiling'] is the
+  make_tiles.Tiling, knobs['colorspace'] the file's colourspace,
+  knobs['_premult'] whether the file is unpremultiplied, and
+  knobs['auto_alpha'] 'true' for an opaque RGB file.
+The text names the tiles' directory '@NK_DIR@/tiles', and the caller's Read
+converters name the project's files '@PROJECT_DIR@/...'. The caller replaces
+@NK_DIR@ with the script's directory (or a TCL expression for it) and may make
+@PROJECT_DIR@ relative to it; refhost_diff.py replaces the @PROJECT_DIR@ and
+@TILES_DIR@ left when it pastes the script.
 
 The caller reads its own project format and gives the converters a context.
 Everything the host adds to the OFX plug-ins (its mask and plane selectors, its
@@ -63,16 +80,51 @@ import re
 
 FORMAT_NAME = 'ProjectFormat'
 
+# The classes that a converter may return besides the reference host's own
+# (node_text() writes them; see the module docstring)
+PSEUDO_CLASSES = ('GroupBody', 'RawGroup', 'ReadPremult', 'TiledRead')
+
 
 def fmt(x):
-    """Formats a number for .nk text."""
+    """Formats a number for .nk text: an integer when it is one, else repr.
+
+    Raises:
+        ValueError: x is not finite.
+    """
     if isinstance(x, bool):
         return 'true' if x else 'false'
     if isinstance(x, int):
         return str(x)
-    if abs(x - round(x)) < 1e-12:
-        return str(int(round(x)))
-    return repr(float(x))
+    x = float(x)
+    if not math.isfinite(x):
+        raise ValueError('non-finite value %r' % x)
+    if x == int(x) and abs(x) < 2**53:
+        return str(int(x))
+    return repr(x)
+
+
+_BARE = re.compile(r'[A-Za-z0-9_.+-]+')
+
+_NODE_NAME = re.compile(r'[A-Za-z_][A-Za-z0-9_]*')
+
+_TCL_SPECIAL = re.compile(r'[\\"$\[\]]')
+
+
+def tcl_quote(text, always=False):
+    """A string as a .nk value: bare if it is one plain word, else quoted.
+
+    The quoted form escapes the characters that TCL interprets inside double
+    quotes (backslash, double quote, dollar and brackets). Values that are
+    TCL on purpose (expressions, curves, {lists}) are not passed through it.
+
+    Args:
+        text: the string, such as a file path, a colourspace or a label.
+        always: quote even a plain word (knobs that the reference host
+            writes quoted).
+    """
+    if not always and _BARE.fullmatch(text):
+        return text
+    return '"%s"' % _TCL_SPECIAL.sub(r'\\\g<0>', text)
 
 
 # The 2D positions and sizes (OFX double types XY and XYAbsolute) that the
@@ -110,13 +162,14 @@ def mask_knobs(ctx, node, knobs):
 
 
 def mix_knob(ctx, node, knobs, name='mix'):
+    """Sets the reference mix knob from the plug-in's mix, unless it is 1."""
     if ctx.p(node, name) is not None and (
         ctx.animated(node, name) or ctx.v(node, name) != 1.0
     ):
         knobs['mix'] = ctx.scalar(node, name)
 
 
-class G:
+class GroupBody:
     """The body of a reference Group, built node by node.
 
     It is rendered under the Group's name.
@@ -191,6 +244,7 @@ def plane_exprs(ctx, plane, use=(True, True, True, True)):
 
 
 def expr_knobs(exprs):
+    """The expr0..expr3 knobs of an Expression from four expressions."""
     return {'expr%d' % i: '"%s"' % e for i, e in enumerate(exprs)}
 
 
@@ -266,6 +320,7 @@ def merge_expression(ctx, node, op):
 
 
 def conv_merge(ctx, node):
+    """Converts a net.sf.openfx.MergePlugin node (see the module docstring)."""
     op = ctx.opt(node, 'operation')
     if op in MERGE_EXPRESSIONS:
         return merge_expression(ctx, node, op)
@@ -292,6 +347,7 @@ def conv_merge(ctx, node):
 
 
 def rgba4(ctx, node, name, default):
+    """An RGBA parameter as a .nk value, or None at the default value."""
     vals = [ctx.v(node, name, d) for d in range(4)]
     if ctx.animated(node, name) or any(
         ctx.animated(node, name, d) for d in range(4)
@@ -349,7 +405,7 @@ def premult_group(ctx, node, res, clamp_black=False):
         for k, v in knobs.items()
         if k not in ('unpremult', 'maskChannelInput', 'invert_mask', 'mix')
     }
-    g = G(1)
+    g = GroupBody(1)
     g.add(
         'unpremult',
         'Expression',
@@ -392,10 +448,11 @@ def premult_group(ctx, node, res, clamp_black=False):
         % knobs.get('channels', 'rgb')
     ]
     rows += last
-    return ('G', dict({'_g': g}, **mask), inmap, rows)
+    return ('GroupBody', dict({'_g': g}, **mask), inmap, rows)
 
 
 def conv_grade(ctx, node):
+    """Converts a net.sf.openfx.GradePlugin node (see the module docstring)."""
     knobs = {'channels': ctx.process_channels(node, 'rgb')}
     for nat, nk, dflt in (
         ('blackPoint', 'blackpoint', 0.0),
@@ -434,6 +491,10 @@ def conv_grade(ctx, node):
 
 
 def conv_colorcorrect(ctx, node):
+    """Converts a net.sf.openfx.ColorCorrectPlugin node.
+
+    See the module docstring.
+    """
     knobs = {'channels': ctx.process_channels(node, 'rgb')}
     for rng, prefix in (
         ('Master', ''),
@@ -602,6 +663,7 @@ REF_SIZE_PER_NATRON = (
 
 
 def conv_blur(ctx, node):
+    """Converts a net.sf.cimg.CImgBlur node (see the module docstring)."""
     sx, sy = ctx.v(node, 'size', 0), ctx.v(node, 'size', 1)
     nx, ny = sx * REF_SIZE_PER_NATRON, sy * REF_SIZE_PER_NATRON
     knobs = {
@@ -666,7 +728,7 @@ def conv_blur(ctx, node):
     # the reference repeats the edge pixels of the input's bounding box: a
     # BlackOutside first; Natron's crop to format clips the output to the format
     # (black outside): a Crop after
-    g = G(1)
+    g = GroupBody(1)
     last = 'in0'
     if premult:
         g.add(
@@ -736,10 +798,12 @@ def conv_blur(ctx, node):
         for k, v in knobs.items()
         if k in ('maskChannelInput', 'invert_mask')
     }
-    return ('G', dict({'_g': g}, **mask), {0: 'Source', 'mask': 'Mask'}, rows)
+    inmap = {0: 'Source', 'mask': 'Mask'}
+    return ('GroupBody', dict({'_g': g}, **mask), inmap, rows)
 
 
 def conv_dilate(ctx, node):
+    """Converts a net.sf.cimg.CImgDilate node (see the module docstring)."""
     sx, sy = ctx.v(node, 'size', 0), ctx.v(node, 'size', 1)
     knobs = {
         'channels': ctx.process_channels(node, 'rgba'),
@@ -757,6 +821,7 @@ def conv_dilate(ctx, node):
 
 
 def conv_noise(ctx, node):
+    """Converts a net.sf.cimg.CImgNoise node (see the module docstring)."""
     sigma = ctx.v(node, 'sigma')
     ch = ctx.process_channels(node, 'rgba')
     if ctx.opt(node, 'type') not in (None, 'gaussian', 'Gaussian'):
@@ -786,6 +851,10 @@ def conv_noise(ctx, node):
 
 
 def conv_transform(ctx, node):
+    """Converts a net.sf.openfx.TransformPlugin node.
+
+    See the module docstring.
+    """
     knobs = {
         'translate': ctx.vec(node, 'translate', 2),
         'rotate': ctx.scalar(node, 'rotate'),
@@ -911,6 +980,10 @@ def table_exact(ctx, node):
 
 
 def conv_cornerpin(ctx, node):
+    """Converts a net.sf.openfx.CornerPinPlugin node.
+
+    See the module docstring.
+    """
     knobs = {}
     for i in range(1, 5):
         knobs['to%d' % i] = ctx.vec(node, 'to%d' % i, 2)
@@ -927,6 +1000,7 @@ def conv_cornerpin(ctx, node):
 
 
 def conv_crop(ctx, node):
+    """Converts a net.sf.openfx.CropPlugin node (see the module docstring)."""
     x, y = ctx.v(node, 'bottomLeft', 0), ctx.v(node, 'bottomLeft', 1)
     w, h = ctx.v(node, 'size', 0), ctx.v(node, 'size', 1)
     knobs = {
@@ -951,10 +1025,12 @@ def conv_crop(ctx, node):
 
 
 def color4(ctx, node, name):
+    """The four values of an RGBA parameter."""
     return [ctx.v(node, name, d) for d in range(4)]
 
 
 def conv_ramp(ctx, node):
+    """Converts a net.sf.openfx.Ramp node (see the module docstring)."""
     p0 = [ctx.v(node, 'point0', d) for d in range(2)]
     p1 = [ctx.v(node, 'point1', d) for d in range(2)]
     c0, c1 = color4(ctx, node, 'color0'), color4(ctx, node, 'color1')
@@ -989,7 +1065,7 @@ def conv_ramp(ctx, node):
         # Natron puts the ramp over its source; the reference's Ramp mixes the
         # source and the colour by the ramp, which is the same only for an
         # opaque colour: a Ramp on black, then a Merge over
-        g = G(1)
+        g = GroupBody(1)
         g.add(
             'black',
             'Constant',
@@ -1005,7 +1081,7 @@ def conv_ramp(ctx, node):
             ' (Natron puts the ramp over its source)'
             % fmt(colour[3])
         )
-        return ('G', {'_g': g}, {0: 'Source'}, rows)
+        return ('GroupBody', {'_g': g}, {0: 'Source'}, rows)
     mix_knob(ctx, node, knobs)
     return ('Ramp', knobs, {0: 'Source', 'mask': 'Mask'}, rows)
 
@@ -1101,7 +1177,7 @@ def conv_radial(ctx, node):
         'temp_name2': 's',
         'temp_expr2': '"%s"' % smooth,
     })
-    g = G(0)
+    g = GroupBody(0)
     g.add(
         'black',
         'Constant',
@@ -1125,10 +1201,14 @@ def conv_radial(ctx, node):
             version,
         )
     ]
-    return ('G', {'_g': g}, {}, rows + ['exact up to float rounding'])
+    return ('GroupBody', {'_g': g}, {}, rows + ['exact up to float rounding'])
 
 
 def conv_constant(ctx, node):
+    """Converts a net.sf.openfx.ConstantPlugin node.
+
+    See the module docstring.
+    """
     c = color4(ctx, node, 'color')
     knobs = {
         'channels': 'rgba',
@@ -1161,9 +1241,7 @@ def conv_shuffle(ctx, node):
             continue
         inp, rest = o.split('.', 1)
         plane, ch = rest.rsplit('.', 1)
-        srcs.append(
-            (inp, '%s.%s' % (ctx.layer(plane), NK_CHANNEL.get(ch, ch)))
-        )
+        srcs.append((inp, '%s.%s' % (ctx.layer(plane), NK_CHANNEL.get(ch, ch))))
     desc = ' '.join(c if i is None else '%s.%s' % (i, c) for i, c in srcs)
     if all(i in (None, 'A') for i, _ in srcs):
         knobs = expr_knobs([c for _, c in srcs])
@@ -1204,6 +1282,7 @@ def conv_shuffle(ctx, node):
 
 
 def conv_premult(ctx, node):
+    """Converts a net.sf.openfx.Premult node (see the module docstring)."""
     return (
         'Premult',
         {'channels': 'rgb'},
@@ -1213,6 +1292,7 @@ def conv_premult(ctx, node):
 
 
 def conv_invert(ctx, node):
+    """Converts a net.sf.openfx.Invert node (see the module docstring)."""
     knobs = {'channels': ctx.process_channels(node, 'rgb')}
     if ctx.v(node, 'clamp'):
         knobs['clamp'] = 'true'
@@ -1227,6 +1307,10 @@ def conv_invert(ctx, node):
 
 
 def conv_ocio_look(ctx, node):
+    """Converts a fr.inria.openfx.OCIOLookTransform node.
+
+    See the module docstring.
+    """
     if ctx.v(node, 'singleLook') is False or (
         ctx.v(node, 'singleLook') is None and ctx.v(node, 'lookCombination')
     ):
@@ -1239,9 +1323,9 @@ def conv_ocio_look(ctx, node):
     )  # ignored with a single look
     knobs = {
         'channels': 'rgb',
-        'in_colorspace': ctx.v(node, 'ocioInputSpace'),
-        'out_colorspace': ctx.v(node, 'ocioOutputSpace'),
-        'look': '"%s"' % ctx.opt(node, 'lookChoice'),
+        'in_colorspace': tcl_quote(ctx.v(node, 'ocioInputSpace')),
+        'out_colorspace': tcl_quote(ctx.v(node, 'ocioOutputSpace')),
+        'look': tcl_quote(ctx.opt(node, 'lookChoice'), always=True),
     }
     if ctx.opt(node, 'direction') != 'forward':
         knobs['invert'] = 'true'
@@ -1277,6 +1361,10 @@ def lut_curve(samples, keys):
 
 
 def conv_colorlookup(ctx, node):
+    """Converts a net.sf.openfx.ColorLookupPlugin node.
+
+    See the module docstring.
+    """
     ctx.used.setdefault(node, set()).add('lookupTable')
     curves = ctx.curves(node, 'lookupTable')
     names = ['master', 'red', 'green', 'blue', 'alpha']
@@ -1299,6 +1387,7 @@ def conv_colorlookup(ctx, node):
 
 
 def conv_tracker(ctx, node):
+    """Converts a net.sf.openfx.TrackerPM node (see the module docstring)."""
     note = ctx.note(node)
     return (
         'Tracker4',
@@ -1312,6 +1401,7 @@ def conv_tracker(ctx, node):
 
 
 def merge_channel_use(ctx, node, prefix):
+    """The R, G, B, A checkboxes of a Merge (prefix AChannels...)."""
     return tuple(ctx.v(node, prefix + c) is not False for c in 'RGBA')
 
 
@@ -1323,7 +1413,10 @@ def conv_merge_planes(ctx, node, res):
     Natron's A channels / B channels checkboxes set the unchecked channels of
     that input to 0; an unchecked output channel is B's. In the reference, an
     Expression on each input copies the plane into rgba (zeroing the unchecked
-    channels), then the merge runs.
+    channels), then the merge runs. The plug-in's mix, mask and unchecked
+    output channels take the original B, so a node that has unchecked B
+    channels together with a mix, a mask or an unchecked output channel of
+    the same name is refused.
     """
     cls, knobs, inmap, rows = res
     pa, pb = ctx.plane(node, 'A'), ctx.plane(node, 'B')
@@ -1335,7 +1428,18 @@ def conv_merge_planes(ctx, node, res):
     eb, nb = plane_exprs(ctx, pb, ub)
     if ea is None and eb is None and all(uo):
         return res
-    g = G(2)
+    if not all(ub) and (
+        'mix' in knobs
+        or ctx.mask(node)
+        or any(not b and not o for b, o in zip(ub, uo))
+    ):
+        # the plug-in blends with B and keeps B's unchecked output channels
+        # unzeroed; the reference Merge would see the zeroed B
+        raise ValueError(
+            'Merge with unchecked B channels and a mix, a mask or the same'
+            ' output channels unchecked: %s' % node
+        )
+    g = GroupBody(2)
     ins = ['in0', 'in1']
     notes = []
     for i, (e, plane, use, note, lab) in enumerate(
@@ -1383,7 +1487,8 @@ def conv_merge_planes(ctx, node, res):
         for k, v in knobs.items()
         if k in ('maskChannelInput', 'invert_mask')
     }
-    return ('G', dict({'_g': g}, **mask), inmap, rows[:-1] + notes + rows[-1:])
+    rows = rows[:-1] + notes + rows[-1:]
+    return ('GroupBody', dict({'_g': g}, **mask), inmap, rows)
 
 
 def conv_hsvtool(ctx, node):
@@ -1468,6 +1573,7 @@ def conv_hsvtool(ctx, node):
 
 
 def onoff4(ctx, node, name):
+    """A four-dimensional parameter as one .nk value, or a {list}."""
     vals = [ctx.v(node, name, d) for d in range(4)]
     return (
         fmt(vals[0])
@@ -1477,6 +1583,7 @@ def onoff4(ctx, node, name):
 
 
 def conv_clamp(ctx, node):
+    """Converts a net.sf.openfx.Clamp node (see the module docstring)."""
     knobs = {
         'channels': ctx.process_channels(node, 'rgba'),
         'minimum': onoff4(ctx, node, 'minimum'),
@@ -1509,6 +1616,10 @@ def conv_clamp(ctx, node):
 
 
 def conv_multiply(ctx, node):
+    """Converts a net.sf.openfx.MultiplyPlugin node.
+
+    See the module docstring.
+    """
     knobs = {
         'channels': ctx.process_channels(node, 'rgba'),
         'value': onoff4(ctx, node, 'value'),
@@ -1538,6 +1649,7 @@ def conv_multiply(ctx, node):
 
 
 def conv_godrays(ctx, node):
+    """Converts a net.sf.openfx.GodRays node (see the module docstring)."""
     if ctx.v(node, 'skewX') or ctx.v(node, 'skewY') or ctx.v(node, 'invert'):
         raise ValueError('GodRays skew/invert: %s' % node)
     knobs = {
@@ -1580,6 +1692,10 @@ def conv_godrays(ctx, node):
 
 
 def conv_lensdistortion(ctx, node):
+    """Converts a net.sf.openfx.LensDistortion node.
+
+    See the module docstring.
+    """
     if (
         ctx.opt(node, 'model') != 'nuke'
         or ctx.opt(node, 'outputMode') != 'Image'
@@ -1621,7 +1737,7 @@ def conv_lensdistortion(ctx, node):
     # of definition, the reference over its input format, which below a
     # TiledRead is the last tile's: a Reformat to the project format first (the
     # region of definition of a full-frame input)
-    g = G(1)
+    g = GroupBody(1)
     g.add(
         'format',
         'Reformat',
@@ -1642,7 +1758,7 @@ def conv_lensdistortion(ctx, node):
         ' place, the bounding box kept), which gives the same domain when the'
         ' input covers the project format',
     )
-    return ('G', {'_g': g}, {0: 'Source'}, rows)
+    return ('GroupBody', {'_g': g}, {0: 'Source'}, rows)
 
 
 # The reference's Noise against SeNoise (SeExpr's noise), measured over 150
@@ -1850,7 +1966,7 @@ def conv_senoise(ctx, node):
             knobs['yrotate'],
         )
     ]
-    g = G(0)
+    g = GroupBody(0)
     g.add('noise', 'Noise', knobs, [])
     if key in SENOISE_QUANTILES:
         ref, natron = SENOISE_QUANTILES[key]
@@ -1872,7 +1988,7 @@ def conv_senoise(ctx, node):
             ' same size, octaves and motion' % (knobs['output'], len(ref))
         )
         return (
-            'G',
+            'GroupBody',
             {'_g': g},
             {},
             rows + ['approximate (another noise function, the same histogram)'],
@@ -1920,7 +2036,7 @@ def conv_senoise(ctx, node):
         % (grade['channels'], grade['multiply'], grade['add'], how)
     )
     return (
-        'G',
+        'GroupBody',
         {'_g': g},
         {},
         rows + ['approximate (another noise function, the same statistics)'],
@@ -1928,6 +2044,7 @@ def conv_senoise(ctx, node):
 
 
 def conv_solid(ctx, node):
+    """Converts a net.sf.openfx.Solid node (see the module docstring)."""
     c = [ctx.v(node, 'color', d) for d in range(3)]
     knobs = {
         'channels': 'rgba',
@@ -1943,6 +2060,7 @@ def conv_solid(ctx, node):
 
 
 def conv_switch(ctx, node):
+    """Converts a net.sf.openfx.switchPlugin node (see the module docstring)."""
     # the input of index i, by its label (Natron's inputs are looked up by
     # label)
     labels = {i: lab for i, lab, _ in ctx.input_slots(node)}
@@ -1951,6 +2069,7 @@ def conv_switch(ctx, node):
 
 
 def knob_lines(knobs, indent=' '):
+    """The .nk lines of the knobs, one per knob, in their order."""
     return ''.join('%s%s %s\n' % (indent, k, v) for k, v in knobs.items())
 
 
@@ -1964,7 +2083,7 @@ def node_text(name, cls, knobs, n_inputs, mask=False):
         # transparent Constant of the output format, then converted from the
         # file's colourspace
         gk = knobs['_tiling'].knobs('@NK_DIR@/tiles')
-        gk['in_colorspace'] = knobs['colorspace']
+        gk['in_colorspace'] = tcl_quote(knobs['colorspace'])
         if knobs.get('auto_alpha') == 'true':
             gk['auto_alpha'] = 'true'
         if knobs['_premult']:
@@ -1974,7 +2093,7 @@ def node_text(name, cls, knobs, n_inputs, mask=False):
             knob_lines(gk),
             name,
         )
-    if cls == 'G':
+    if cls == 'GroupBody':
         return knobs['_g'].text(name)
     if cls == 'RawGroup':
         return 'Group {\n inputs %d\n name %s\n}\n%send_group\n' % (
@@ -1982,7 +2101,7 @@ def node_text(name, cls, knobs, n_inputs, mask=False):
             name,
             knobs['_text'],
         )
-    if cls == 'Group':
+    if cls == 'ReadPremult':
         read = knobs['read']
         return (
             'Group {\n inputs 0\n name %s\n}\n'
@@ -2037,6 +2156,7 @@ def masked_group_text(name, cls, knobs, n_in):
 
 
 def topo(nodes, deps):
+    """The nodes in an order where each node comes after its inputs."""
     order, seen = [], set()
 
     def visit(n):
@@ -2063,7 +2183,12 @@ def convert(ctx, n):
         plugin = ctx.saved_plugin(n)
     if plugin not in converters:
         return placeholder(ctx, n, plugin)
-    return plane_wrap(ctx, n, converters[plugin](ctx, n))
+    try:
+        return plane_wrap(ctx, n, converters[plugin](ctx, n))
+    except ValueError as e:
+        if n in str(e):
+            raise
+        raise ValueError('%s: %s' % (n, e)) from e
 
 
 def placeholder(ctx, node, plugin):
@@ -2075,7 +2200,9 @@ def placeholder(ctx, node, plugin):
     inputs = sorted((i, lab) for i, lab, src in ctx.input_slots(node) if src)
     knobs = {
         'tile_color': '0xff0000ff',
-        'label': '"PLACEHOLDER: no conversion of %s"' % plugin,
+        'label': tcl_quote(
+            'PLACEHOLDER: no conversion of %s' % plugin, always=True
+        ),
     }
     return (
         'NoOp',
@@ -2105,7 +2232,7 @@ def plane_wrap(ctx, node, res):
     if is_colour(ctx, src) and is_colour(ctx, dst):
         return res
     n_in = max([i for i in inmap if isinstance(i, int)] + [-1]) + 1
-    g = G(n_in)
+    g = GroupBody(n_in)
     ins = ['in%d' % i for i in range(n_in)]
     notes = []
     if not is_colour(ctx, src):
@@ -2141,7 +2268,7 @@ def plane_wrap(ctx, node, res):
     }
     rows = rows[:-1] + notes + rows[-1:]
     knobs = dict({'_g': g}, **mask)
-    return ('G', knobs, inmap, rows)
+    return ('GroupBody', knobs, inmap, rows)
 
 
 def emit(ctx, nodes, prefix=''):
@@ -2149,6 +2276,9 @@ def emit(ctx, nodes, prefix=''):
 
     The nodes are those of one context: the project, or a group.
     """
+    for n in nodes:
+        if not _NODE_NAME.fullmatch(n):
+            raise ValueError('not a reference-host node name: %r' % n)
     conv = {n: convert(ctx, n) for n in nodes}
     deps, wired = {}, {}
     for n in nodes:
@@ -2182,9 +2312,7 @@ def emit(ctx, nodes, prefix=''):
             out.append(
                 'push $N%s%s\n' % (prefix, w[i]) if i in w else 'push 0\n'
             )
-        if mask and (
-            ctx.non_commercial or cls in ('G', 'RawGroup', 'Group', 'TiledRead')
-        ):
+        if mask and (ctx.non_commercial or cls in PSEUDO_CLASSES):
             out.append(masked_group_text(n, cls, knobs, n_in))
             why = (
                 'the non-commercial reference host ignores the mask input of a'
@@ -2215,6 +2343,44 @@ def emit(ctx, nodes, prefix=''):
             out.append(node_text(n, cls, knobs, n_in))
         out.append('set N%s%s [stack 0]\n' % (prefix, n))
     return ''.join(out), conv, order
+
+
+# The readable names of the pseudo-classes in the mapping table
+PSEUDO_NAMES = {
+    'ReadPremult': 'Group (Read + Premult)',
+    'TiledRead': 'TiledRead gizmo (Read tiles + Transform + Merge)',
+    'GroupBody': 'Group',
+    'RawGroup': 'Group',
+}
+
+
+def mapping_table(ctx, conv, order, node_column='node'):
+    """The mapping table (Markdown) of the nodes that emit() converted.
+
+    One row per node: the node, its plug-in ID, the reference node, the
+    parameter mapping, its exactness and a {diff:NODE} placeholder, which
+    refhost_diff.py replaces with the measured difference.
+
+    Args:
+        ctx: the context of emit().
+        conv: emit()'s conversions, {node: (class, knobs, inputs, rows)}.
+        order: emit()'s order of the nodes.
+        node_column: the header of the first column.
+    """
+    lines = [
+        '| %s | plug-in | reference node | parameter mapping |'
+        ' exact/approximate | per-node difference |\n' % node_column,
+        '|---|---|---|---|---|---|\n',
+    ]
+    for n in order:
+        cls, _knobs, _inmap, rows = conv[n]
+        mapping = '; '.join(rows[:-1]).replace('|', '\\|')
+        ref = PSEUDO_NAMES.get(cls, cls)
+        lines.append(
+            '| %s | %s | %s | %s | %s | {diff:%s} |\n'
+            % (n, ctx.plugin(n), ref, mapping, rows[-1], n)
+        )
+    return ''.join(lines)
 
 
 # Node graph layout. Both graphs have y pointing down; the host's positions are
