@@ -124,6 +124,13 @@ ctest --test-dir /tmp/sx-tests -R regression_ --output-on-failure  # oldpolicy i
   HOSTDEMO=<openfx master build>/HostSupport/examples/hostDemo \
     .github/tools/strchoice-renders.sh <install dir>
   ```
+- `tools/` has the maintainer tools that the plug-in repositories run from
+  their SupportExt submodule (such as `tools/released_versions.py`, which
+  lists the plug-in majors of a release); `.github/tools/` has the scripts of
+  SupportExt's own CI. The tools use the Python standard library only, take
+  everything repository-specific from the caller's configuration, and have
+  their unit tests next to them (`python3 -I tools/test_<tool>.py`), which
+  `ci.yml` runs.
 - Check the OpenFX specification before writing or reviewing code that uses
   the OFX API: the `include/` headers and `Documentation/sources/Reference/`
   of [AcademySoftwareFoundation/openfx](https://github.com/AcademySoftwareFoundation/openfx),

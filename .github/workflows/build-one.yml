@@ -71,12 +71,6 @@ jobs:
         run: |
           set -eo pipefail
           c++ --version
-      - name: Maintainer tools tests
-        # tools/test_*.py (standard library only; the runner's Python 3)
-        if: runner.os == 'Linux'
-        run: |
-          set -eo pipefail
-          for t in tools/test_*.py; do python3 -I "$t" -v; done
       - name: Compile (openfx master, C++17)
         # the top-level CMakeLists.txt: a compile check of every source, warnings as errors
         run: |

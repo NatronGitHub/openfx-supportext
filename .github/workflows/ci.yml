@@ -4,7 +4,8 @@ name: Continuous Integration
 # (`gh workflow run ci.yml --ref <branch>`, e.g. a draft's rebased branch before it is marked
 # ready): one build per platform in C++17: Linux (see build-one.yml) and Windows (an MSVC x64
 # compile check and the CMake helper tests), the CMake helper tests with GCC 14 on arm64 (informative), then macOS
-# (informative), which doesn't run on demand. The Windows MSYS2 UCRT64 build is weekly (extended.yml),
+# (informative), which doesn't run on demand. The Python unit tests of parity/ and tools/ run in
+# their own Linux jobs. The Windows MSYS2 UCRT64 build is weekly (extended.yml),
 # following the maintainer's Windows policy (one fast C++17 Windows build per change).
 # Extra variants (C++20, C++23, other openfx versions) are in extended.yml.
 
@@ -66,6 +67,23 @@ jobs:
         uses: actions/checkout@v7
       - name: test_nk.py
         run: python3 -I parity/test_nk.py -v
+
+  # The unit tests of the maintainer tools (tools/, such as released_versions.py, which the
+  # plug-in repositories run from their SupportExt submodule): Python standard library only,
+  # run isolated (-I).
+  tools:
+    name: Maintainer tools (Python unit tests)
+    # no CI on draft pull requests (run it on demand instead)
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Checkout openfx-supportext
+        uses: actions/checkout@v7
+      - name: tools/test_*.py
+        run: |
+          set -eo pipefail
+          for t in tools/test_*.py; do python3 -I "$t" -v; done
 
   # GCC 14 on arm64 (aarch64), the compiler of Natron's Linux aarch64 packages, where ofxsFilter.h enables the
   # float RGBA vector kernel: the CMake helper tests only (tests/cmake, whose functional_vector_identity compares that
