@@ -364,10 +364,39 @@ class MaskTest(unittest.TestCase):
         self.assertIn('  maskChannel rgba.alpha\n  name Grade1_mask\n', text)
         self.assertNotIn('maskChannelInput', text)
 
-    def test_unmasked(self):
-        ctx = with_reads(grade_ctx())
-        _, conv, _ = nk.emit(ctx, ['Src', 'Matte', 'Grade1'])
+    def test_mask_off(self):
+        ctx = with_reads(grade_ctx(non_commercial=True))
+        text, conv, _ = nk.emit(ctx, ['Src', 'Matte', 'Grade1'])
         self.assertNotIn('maskChannelInput', conv['Grade1'][1])
+        self.assertNotIn('Keymix', text)
+        self.assertIn('Grade {\n channels rgb\n', text)
+        self.assertEqual(
+            conv['Grade1'][3][0], 'mask input Matte not used (the mask is off)'
+        )
+
+    def test_mask_not_converted(self):
+        ctx = with_reads(
+            DictCtx(
+                {
+                    'Src': ('host.Read', {}, {}),
+                    'Matte': ('host.Read', {}, {}),
+                    'R': (
+                        'net.sf.openfx.Ramp',
+                        {},
+                        {'Source': 'Src', 'Mask': 'Matte'},
+                    ),
+                },
+                masks={'R': 'A'},
+            )
+        )
+        ctx.converters['net.sf.openfx.Ramp'] = lambda c, n: (
+            'Ramp',
+            {},
+            {0: 'Source', 'mask': 'Mask'},
+            ['a ramp', 'exact'],
+        )
+        with self.assertRaisesRegex(ValueError, 'mask not converted: R'):
+            nk.emit(ctx, ['Src', 'Matte', 'R'])
 
 
 class PlaneTest(unittest.TestCase):
@@ -386,6 +415,30 @@ class PlaneTest(unittest.TestCase):
         )
         self.assertEqual(knobs['_g'].nodes[0][2]['expr3'], '"1"')
         self.assertTrue(any('input plane Diff' in r for r in rows))
+
+
+class PremultTest(unittest.TestCase):
+    """A Grade with premult on: unpremult, the node, premult, in a group."""
+
+    def test_premult_group(self):
+        ctx = with_reads(grade_ctx())
+        ctx.nodes['Grade1'][1].update(premult=[True], mix=[0.5])
+        del ctx.nodes['Grade1'][2]['Mask']
+        text, conv, _ = nk.emit(ctx, ['Src', 'Matte', 'Grade1'])
+        cls, knobs = conv['Grade1'][:2]
+        self.assertEqual(cls, 'GroupBody')
+        self.assertEqual(
+            [(n, c) for n, c, _, _ in knobs['_g'].nodes],
+            [
+                ('unpremult', 'Expression'),
+                ('op', 'Grade'),
+                ('premult', 'Expression'),
+                ('mix', 'Merge2'),
+            ],
+        )
+        self.assertNotIn('unpremult rgba.alpha', text)
+        self.assertIn('Group {\n inputs 1\n name Grade1\n}\n', text)
+        self.assertIn('end_group\n', text)
 
 
 def merge_ctx(**params):
