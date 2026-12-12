@@ -32,6 +32,7 @@
 #include <ofxsImageEffect.h>
 #include "ofxsChoiceToEnum.h" // the check of defineChoiceParamByID()
 #include "ofxsCoords.h"
+#include "ofxsMacros.h" // ALWAYS_INLINE
 #include "ofxsNonFinite.h"
 
 #define kParamPremult "premult"
@@ -715,6 +716,70 @@ ofxsMixPix(const float *tmpPix, //!< interpolated pixel
     }
 } // ofxsMixPix
 
+/// The weight of the effect that ofxsMaskMixPix (with masked true; for masked false, pass domask false) gives the
+/// processed pixel at (x, y), bit for bit: the
+/// source gets 1 - weight, and the output is the source where it is 0 and the processed pixel where it is 1. For a
+/// plug-in that needs the weight without that mix (one that blends something else with the source, or applies the
+/// weight inside its own algorithm). Without a mask (domask false), it is Mix clamped as mixClamp says, to [0, 1] with
+/// eMixClampWeight too. With a mask, the mask sample (0 where there is no mask pixel, NaN read as 0 and +-inf as
+/// +-FLT_MAX) gets Invert Mask and Fringe (ofxsMaskFringe), then Mix, first clamped as mixClamp says (but with
+/// eMixClampWeight a Mix above 1 is kept), multiplies it: with eMaskClampWeight the weight is then clamped to [0, 1]
+/// (ofxsMaskClampedWeight); with eMaskClampNone it is unclamped, except with eMixClampWeight and a Mix above 1, where it
+/// is clamped to [0, 1]. So a mask of 0.25 with Mix 2 and eMaskClampWeight gives 0.25 with eMixClamp (Mix 1), and 0.5
+/// with eMixClampWeight or eMixClampNone. With eMaskClampNone the weight may be outside [0, 1], and with eMixClampNone
+/// also infinite (where the mask times Mix overflows) or NaN (a NaN Mix, or an infinite one times a mask of 0), where
+/// ofxsMaskMixPix outputs 0 (black), not the source.
+template <class PIX, int maxValue>
+ALWAYS_INLINE
+float
+ofxsMaskMixWeight(int x, //!< coordinates of the pixel (PIXEL coordinates)
+                  int y,
+                  bool domask, //!< apply the mask?
+                  const OFX::Image *maskImg, //!< the mask image (ignored if domask=false), with PIX samples
+                  float mix, //!< mix factor between the output and the source
+                  bool maskInvert, //!< invert mask behavior
+                  bool maskFringe = false, //!< apply the effect only at the edge of the mask (ofxsMaskFringe)
+                  MaskClampEnum maskClamp = MaskClampEnum::eMaskClampNone, //!< clamp the weight of the mask (ofxsMaskClampedWeight)
+                  MixClampEnum mixClamp = MixClampEnum::eMixClamp) //!< what a Mix outside [0, 1] does
+{
+    // For a multi-planar effect, the mask image may have any components
+    assert(!domask || !maskImg || maskImg->getPixelComponentCount() > 0);
+    // eMixClampWeight: a Mix above 1 multiplies the mask value, and the weight is clamped to [0, 1]
+    const bool clampWeight = (mixClamp == MixClampEnum::eMixClampWeight) && (mix > 1.f);
+    mix = clampWeight ? mix : ofxsMixClamped(mix, mixClamp);
+    const PIX *maskPix = NULL;
+    float maskScale = 1.f;
+    float alpha;
+
+    if ( domask && (maskClamp == MaskClampEnum::eMaskClampWeight) ) {
+        // Invert Mask, Fringe and Mix apply to the raw mask value (0 where there is no mask pixel), then the clamp
+        maskPix = maskImg ? (const PIX *)maskImg->getPixelAddress(x, y) : 0;
+        alpha = ofxsMaskClampedWeight(maskPix ? clampToFloatRange(*maskPix / float(maxValue)) : 0.f, maskInvert, maskFringe, mix);
+    } else {
+        if (domask) {
+            maskPix = maskImg ? (const PIX *)maskImg->getPixelAddress(x, y) : 0;
+            if (maskPix == 0) {
+                maskScale = maskFringe ? ofxsMaskFringe(0.f, maskInvert) : (maskInvert ? 1.f : 0.f);
+            } else {
+                // a NaN or infinite mask sample gave inf * 0 or inf - inf = NaN: make it finite
+                // (NaN gives 0, +-inf gives +-FLT_MAX); every finite mask, also outside [0, 1], is unchanged
+                maskScale = clampToFloatRange(*maskPix / float(maxValue));
+                if (maskFringe) {
+                    maskScale = ofxsMaskFringe(maskScale, maskInvert);
+                } else if (maskInvert) {
+                    maskScale = 1.f - maskScale;
+                }
+            }
+        }
+        alpha = maskScale * mix;
+    }
+    if (clampWeight) {
+        alpha = (std::max)( 0.f, (std::min)(alpha, 1.f) ); // NaN (an infinite Mix where the mask is 0) gives 0
+    }
+
+    return alpha;
+} // ofxsMaskMixWeight
+
 // tmpPix is not normalized, it is within [0,maxValue] (but is allowed to be outside of this range)
 template <class PIX, int nComponents, int maxValue, bool masked>
 void
@@ -731,46 +796,11 @@ ofxsMaskMixPix(const float *tmpPix, //!< interpolated pixel
                MaskClampEnum maskClamp = MaskClampEnum::eMaskClampNone, //!< clamp the weight of the mask (ofxsMaskClampedWeight)
                MixClampEnum mixClamp = MixClampEnum::eMixClamp) //!< what a Mix outside [0, 1] does
 {
-    // For a multi-planar effect, the mask image may have any components
-    assert(!domask || !maskImg || maskImg->getPixelComponentCount() > 0);
-    // eMixClampWeight: a Mix above 1 multiplies the mask value, and the weight is clamped to [0, 1]
-    const bool clampWeight = masked && (mixClamp == MixClampEnum::eMixClampWeight) && (mix > 1.f);
-    mix = clampWeight ? mix : ofxsMixClamped(mix, mixClamp);
-    const PIX *maskPix = NULL;
-    float maskScale = 1.f;
-
-    // are we doing masking
+    // are we doing masking (ofxsMaskMixWeight checks the mask image)
     if (!masked) {
-        ofxsMixPix<PIX, nComponents, maxValue>(tmpPix, srcPix, mix, dstPix, MixClampEnum::eMixClampNone); // clamped above
+        ofxsMixPix<PIX, nComponents, maxValue>(tmpPix, srcPix, mix, dstPix, mixClamp);
     } else {
-        float alpha;
-        if ( domask && (maskClamp == MaskClampEnum::eMaskClampWeight) ) {
-            // Invert Mask, Fringe and Mix apply to the raw mask value (0 where there is no mask pixel), then the clamp
-            maskPix = maskImg ? (const PIX *)maskImg->getPixelAddress(x, y) : 0;
-            alpha = ofxsMaskClampedWeight(maskPix ? clampToFloatRange(*maskPix / float(maxValue)) : 0.f, maskInvert, maskFringe, mix);
-        } else {
-            if (domask) {
-                // we do, get the pixel from the mask
-                maskPix = maskImg ? (const PIX *)maskImg->getPixelAddress(x, y) : 0;
-                // figure the scale factor from that pixel
-                if (maskPix == 0) {
-                    maskScale = maskFringe ? ofxsMaskFringe(0.f, maskInvert) : (maskInvert ? 1.f : 0.f);
-                } else {
-                    // a NaN or infinite mask sample gave inf * 0 or inf - inf = NaN: make it finite
-                    // (NaN gives 0, +-inf gives +-FLT_MAX); every finite mask, also outside [0, 1], is unchanged
-                    maskScale = clampToFloatRange(*maskPix / float(maxValue));
-                    if (maskFringe) {
-                        maskScale = ofxsMaskFringe(maskScale, maskInvert);
-                    } else if (maskInvert) {
-                        maskScale = 1.f - maskScale;
-                    }
-                }
-            }
-            alpha = maskScale * mix;
-        }
-        if (clampWeight) {
-            alpha = (std::max)( 0.f, (std::min)(alpha, 1.f) ); // NaN (an infinite Mix where the mask is 0) gives 0
-        }
+        const float alpha = ofxsMaskMixWeight<PIX, maxValue>(x, y, domask, maskImg, mix, maskInvert, maskFringe, maskClamp, mixClamp);
         if (alpha == 0.) {
             if (srcPix) {
                 for (int c = 0; c < nComponents; ++c) {
