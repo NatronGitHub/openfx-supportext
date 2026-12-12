@@ -51,15 +51,19 @@ import json
 import math
 import os
 import re
-import subprocess
 import sys
 
 import numpy as np
 import OpenImageIO as oiio
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import refhost  # pylint: disable=wrong-import-position
+
 WIDTH, HEIGHT = 1920, 1080
 SIZES = (9.1, 40.0)
 SLICES = [0.3 + 1.37 * k for k in range(16)]
+# the seconds the reference render may take
+REFERENCE_TIMEOUT = 1800
 RANKS = [0.5 * (1 + math.erf(t / math.sqrt(2))) for t in np.linspace(-4, 4, 26)]
 
 
@@ -200,9 +204,6 @@ def reference_values(args, items):
     Returns:
       The red channel of every image, one flat array.
     """
-    runner = os.environ.get('REFHOST_RUN')
-    if not runner:
-        sys.exit('noise_quantiles.py: set REFHOST_RUN (see the docstring)')
     cfg = {
         'w': WIDTH,
         'h': HEIGHT,
@@ -219,9 +220,13 @@ def reference_values(args, items):
     with open(script, 'w') as f:
         f.write(REFERENCE_SCRIPT % cfg)
     log = os.path.join(args.work, 'ref_noise.log')
-    failed = subprocess.call([runner, script, log], stdout=sys.stderr) != 0
+    try:
+        status = refhost.run(script, log, REFERENCE_TIMEOUT, stdout=sys.stderr)
+    except refhost.RefhostError as e:
+        sys.exit('noise_quantiles.py: %s' % e)
+    failed = status != 0
     if not failed:
-        with open(log) as f:
+        with open(log, encoding='utf-8', errors='replace') as f:
             failed = 'DONE' not in f.read()
     if failed:
         sys.exit(
