@@ -235,6 +235,17 @@ ImagePlaneDesc::getXYComponents()
     return comp;
 }
 
+const std::vector<const ImagePlaneDesc*>&
+ImagePlaneDesc::getHardCodedNonColorPlanes()
+{
+    static const std::vector<const ImagePlaneDesc*> planes = {
+        &getDisparityLeftComponents(), &getDisparityRightComponents(),
+        &getBackwardMotionComponents(), &getForwardMotionComponents()
+    };
+
+    return planes;
+}
+
 const ImagePlaneDesc&
 ImagePlaneDesc::getAlphaComponents()
 {
@@ -453,20 +464,11 @@ namespace  {
 void
 getHardCodedPlanes(bool onlyColorPlane, std::vector<const MultiPlane::ImagePlaneDesc*>* planesToAdd)
 {
-    const MultiPlane::ImagePlaneDesc& rgbaPlane = MultiPlane::ImagePlaneDesc::getRGBAComponents();
-    const MultiPlane::ImagePlaneDesc& disparityLeftPlane = MultiPlane::ImagePlaneDesc::getDisparityLeftComponents();
-    const MultiPlane::ImagePlaneDesc& disparityRightPlane = MultiPlane::ImagePlaneDesc::getDisparityRightComponents();
-    const MultiPlane::ImagePlaneDesc& motionBwPlane = MultiPlane::ImagePlaneDesc::getBackwardMotionComponents();
-    const MultiPlane::ImagePlaneDesc& motionFwPlane = MultiPlane::ImagePlaneDesc::getForwardMotionComponents();
-
-    planesToAdd->push_back(&rgbaPlane);
+    planesToAdd->push_back( &MultiPlane::ImagePlaneDesc::getRGBAComponents() );
     if (!onlyColorPlane) {
-        planesToAdd->push_back(&disparityLeftPlane);
-        planesToAdd->push_back(&disparityRightPlane);
-        planesToAdd->push_back(&motionBwPlane);
-        planesToAdd->push_back(&motionFwPlane);
+        const std::vector<const MultiPlane::ImagePlaneDesc*>& others = MultiPlane::ImagePlaneDesc::getHardCodedNonColorPlanes();
+        planesToAdd->insert( planesToAdd->end(), others.begin(), others.end() );
     }
-
 }
 
 struct ChoiceOption
