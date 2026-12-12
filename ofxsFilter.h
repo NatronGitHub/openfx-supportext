@@ -4647,7 +4647,9 @@ private:
         double fx1 = HUGE_VAL, fx2 = -HUGE_VAL, fy1 = HUGE_VAL, fy2 = -HUGE_VAL;
         for (int y : { y1, y2 - 1 }) {
             for (int x : { x1, x2 - 1 }) {
-                double fx, fy, J[4];
+                // H is affine (asserted in the constructor), so z = 1 and fx, fy are always written; set
+                // for the compiler, which can't see that
+                double fx = 0., fy = 0., J[4];
                 ofxsFilterTransformPixel(_H, x, y, kAll, false, &fx, &fy, J);
                 fx1 = (std::min)(fx1, fx); fx2 = (std::max)(fx2, fx);
                 fy1 = (std::min)(fy1, fy); fy2 = (std::max)(fy2, fy);

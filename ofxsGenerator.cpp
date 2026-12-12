@@ -885,7 +885,7 @@ generatorDescribeOutputComponents(PageParamDescriptor *page,
     bool supportsUShort = false;
     bool supportsHalf = false;
     bool supportsFloat = false;
-    BitDepthEnum outputBitDepthMap[10];
+    [[maybe_unused]] BitDepthEnum outputBitDepthMap[10]; // read only by the asserts below (unused with NDEBUG)
     const PropertySet &effectProps = desc.getPropertySet();
     int numPixelDepths = effectProps.propGetDimension(kOfxImageEffectPropSupportedPixelDepths);
     for (int i = 0; i < numPixelDepths; ++i) {
@@ -935,7 +935,7 @@ generatorDescribeOutputComponents(PageParamDescriptor *page,
         bool supportsRGB    = false;
         bool supportsXY     = false;
         bool supportsAlpha  = false;
-        PixelComponentEnum outputComponentsMap[10];
+        [[maybe_unused]] PixelComponentEnum outputComponentsMap[10]; // read only by the asserts below
         const PropertySet &dstClipProps = dstClip.getPropertySet();
         int numComponents = dstClipProps.propGetDimension(kOfxImageEffectPropSupportedComponents);
         for (int i = 0; i < numComponents; ++i) {
