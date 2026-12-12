@@ -54,8 +54,8 @@ jobs:
       shell: ${{ matrix.shell }}
 
   # The unit tests of the parity tools (parity/): the .nk writer and the reference-host side of the
-  # comparison, without the reference host, run isolated (-I) on the Python standard library (the
-  # diff_row() check is skipped without numpy).
+  # comparison, without the reference host, run isolated (-I) on the system Python, with numpy for
+  # the diff_row() check.
   parity:
     name: Parity tools (Python unit tests)
     # no CI on draft pull requests (run it on demand instead)
@@ -65,6 +65,8 @@ jobs:
     steps:
       - name: Checkout openfx-supportext
         uses: actions/checkout@v7
+      - name: Install numpy
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends python3-numpy
       - name: test_nk.py
         run: python3 -I parity/test_nk.py -v
       - name: test_refhost_diff.py

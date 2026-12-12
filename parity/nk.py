@@ -2226,8 +2226,8 @@ def placeholder(ctx, node, plugin):
 def plane_wrap(ctx, node, res):
     """The node on the host's input and output planes.
 
-    The host reads input Source from Source_channels and writes plane
-    'channels'.
+    The host reads input Source from the plane, and writes the output plane,
+    that the context gives for the node.
 
     When either is not the colour plane, the node becomes a Group: an Expression
     copies the input plane into rgba (as the host reads it), the node runs, and
