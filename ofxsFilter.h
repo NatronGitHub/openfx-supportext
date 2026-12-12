@@ -1924,6 +1924,118 @@ ofxsFilterOutside(double x,
     return x < bounds.x1 || bounds.x2 <= x || y < bounds.y1 || bounds.y2 <= y;
 }
 
+// Box: the mean of srcImg over box (in its pixel coordinates), integrated as piecewise constant
+// (ofxsFilterIntegrate2d), into tmpPix. False, with tmpPix 0, where box is empty or not finite (a NaN or infinite
+// position or derivative, a NaN UV in a distortion; std::min and std::max keep a NaN corner only when it comes first,
+// and infinite derivatives give an infinite box, or NaN corners), which ofxsFilterIntegrate2d can't index, or where
+// its side or area overflows the float integral and its normalisation (sides of about 1.8e19, near a projective
+// horizon): the caller then takes the plain filter, which handles them. The bound assumes samples of order 1: HDR
+// values can still overflow the float integral of a smaller box.
+template <class PIX, int nComponents>
+bool
+ofxsFilterIntegrateBox(const OfxRectD& box,
+                       const OFX::Image *srcImg,
+                       bool blackOutside,
+                       float *tmpPix)
+{
+    for (int c = 0; c < nComponents; ++c) {
+        tmpPix[c] = 0.;
+    }
+    double x1 = box.x1, y1 = box.y1, x2 = box.x2, y2 = box.y2;
+    if ( !(x2 > x1) || !(y2 > y1) || !(x2 - x1 <= (double)FLT_MAX) || !(y2 - y1 <= (double)FLT_MAX) ||
+         !( (x2 - x1) * (y2 - y1) <= (double)FLT_MAX ) ) {
+        return false;
+    }
+
+    PIX* a = (PIX*)srcImg->getPixelData();
+    const OfxRectI& srcBounds = srcImg->getBounds();
+    const size_t awidth = srcBounds.x2 - srcBounds.x1;
+    const size_t aheight = srcBounds.y2 - srcBounds.y1;
+    x1 -= srcBounds.x1;
+    y1 -= srcBounds.y1;
+    x2 -= srcBounds.x1;
+    y2 -= srcBounds.y1;
+    const size_t axstride = srcImg->getPixelBytes() / sizeof(PIX);
+    const std::ptrdiff_t aystride = srcImg->getRowBytes() / static_cast<std::ptrdiff_t>( sizeof(PIX) ); // signed: row bytes may be negative
+    float p[nComponents];
+    OfxRectD area = { x1, y1, x2, y2 };
+    ofxsFilterIntegrate2d(a, awidth, aheight, axstride, aystride, nComponents,
+                          area,
+                          blackOutside,
+                          p,
+                          tmpPix);
+    // normalize by the surface of the pixel
+    float s = (float)((x2 - x1) * (y2 - y1));
+    if (s != 0.f) {
+        for (int c = 0; c < nComponents; ++c) {
+            tmpPix[c] /= s;
+        }
+    }
+
+    return true;
+}
+
+// The bounding box, in source pixels, of the image by the inverse transform H (in pixel coordinates) of the square
+// of the output pixel (x, y), [x, x + 1] x [y, y + 1]: its four corners projected. Under a perspective, it is the
+// footprint that Box integrates (transform3x3InterpolateRow): a projective map of the square that doesn't cross the
+// horizon lies within it, while the footprint linearized at the pixel's centre (ofxsFilterInterpolate2DSuper) reaches
+// beyond the image of the pixel where the source is compressed, and beyond the source region that a host fetches for
+// a tile. False where a corner is behind the camera or at infinity (z <= 0), or not finite.
+inline bool
+ofxsFilterPixelCornersBox(const OFX::Matrix3x3& H,
+                          int x,
+                          int y,
+                          OfxRectD* box)
+{
+    for (int k = 0; k < 4; ++k) {
+        const OFX::Point3D t = H * OFX::Point3D( (double)x + (k & 1), (double)y + (k >> 1), 1. );
+        if ( !(t.z > 0.) ) {
+            return false;
+        }
+        const double cx = t.x / t.z, cy = t.y / t.z;
+        if ( !std::isfinite(cx) || !std::isfinite(cy) ) {
+            return false;
+        }
+        box->x1 = k ? (std::min)(box->x1, cx) : cx;
+        box->x2 = k ? (std::max)(box->x2, cx) : cx;
+        box->y1 = k ? (std::min)(box->y1, cy) : cy;
+        box->y2 = k ? (std::max)(box->y2, cy) : cy;
+    }
+
+    return true;
+}
+
+// Box at the output pixel (x, y) of the inverse transform H (in pixel coordinates), whose centre maps to (fx, fy) with
+// the derivatives J (ofxsFilterTransformPixel), under a perspective (H not affine): the mean of srcImg over the bounding
+// box of the pixel's projected corners (ofxsFilterPixelCornersBox), or the plain filter where that box has no area or is
+// not finite. False, with tmpPix untouched, where Box integrates the footprint linearized at the centre instead
+// (ofxsFilterInterpolate2DSuper): H affine, where that footprint is the image of the pixel; J 0, or a row of J 0 (an
+// axis flattened onto the source's edge with Black Outside off: no area, so the plain filter there); or a corner
+// behind the camera (the RoI is then unbounded).
+template <class PIX, int nComponents>
+bool
+ofxsFilterInterpolate2DBoxCorners(const OFX::Matrix3x3& H,
+                                  int x,
+                                  int y,
+                                  double fx,
+                                  double fy,
+                                  const double J[4],
+                                  const OFX::Image *srcImg,
+                                  bool blackOutside,
+                                  float *tmpPix)
+{
+    OfxRectD box = { 0., 0., 0., 0. };
+    if ( ( (H(2,0) == 0.) && (H(2,1) == 0.) ) || ( (J[0] == 0.) && (J[1] == 0.) ) || ( (J[2] == 0.) && (J[3] == 0.) ) ||
+         !srcImg || !srcImg->getPixelData() || !ofxsFilterPixelCornersBox(H, x, y, &box) ) {
+        return false;
+    }
+    if ( !ofxsFilterIntegrateBox<PIX, nComponents>(box, srcImg, blackOutside, tmpPix) ) {
+        ofxsFilterInterpolate2D<PIX, nComponents, eFilterBox, false>(fx, fy, srcImg, blackOutside, tmpPix);
+    }
+
+    return true;
+}
+
 // Interpolation using the given filter and supersampling for minification
 // note that the center of pixel (0,0) has pixel coordinates (0.5,0.5)
 template <class PIX, int nComponents, FilterEnum filter, bool clamp>
@@ -1950,14 +2062,9 @@ ofxsFilterInterpolate2DSuper(double fx,
         return;
     }
     if (filter == eFilterBox) {
-        for (int c = 0; c < nComponents; ++c) {
-            tmpPix[c] = 0.;
-        }
-        // Box filter is a special case:
-        // 1- compute the bounding box of the backtransformed pixel
-        // 2- integrate the input image over this bounding box
-        //
-        //
+        // Box filter is a special case: integrate the input image over the bounding box of the footprint, linearized at
+        // the pixel's centre (exact for an affine transform; under a perspective, Transform3x3 integrates the bounding
+        // box of the pixel's projected corners instead, ofxsFilterPixelCornersBox)
         double x, y;
         double x1, x2, y1, y2;
         x1 = x2 = fx - Jxx * 0.5 - Jxy * 0.5;
@@ -1980,42 +2087,9 @@ ofxsFilterInterpolate2DSuper(double fx,
         y1 = (std::min)(y1, y);
         x2 = (std::max)(x2, x);
         y2 = (std::max)(y2, y);
-        if ( !(x2 > x1) || !(y2 > y1) || !(x2 - x1 <= (double)FLT_MAX) || !(y2 - y1 <= (double)FLT_MAX) ||
-             !( (x2 - x1) * (y2 - y1) <= (double)FLT_MAX ) ) {
-            // an empty pixel, or a footprint that is not finite: a NaN or infinite position or derivative (a NaN UV
-            // in a distortion; std::min and std::max keep a NaN corner only when it comes first, and infinite
-            // derivatives give an infinite box, or NaN corners), which ofxsFilterIntegrate2d can't index; or one
-            // whose side or area overflows the float integral and its normalisation (sides of about 1.8e19, near a
-            // projective horizon): the plain filter, which handles them. The bound assumes samples of order 1:
-            // HDR values can still overflow the float integral of a smaller footprint.
+        const OfxRectD box = { x1, y1, x2, y2 };
+        if ( !ofxsFilterIntegrateBox<PIX, nComponents>(box, srcImg, blackOutside, tmpPix) ) {
             ofxsFilterInterpolate2D<PIX,nComponents,filter,clamp>(fx, fy, srcImg, blackOutside, tmpPix);
-
-            return;
-        }
-
-        PIX* a = (PIX*)srcImg->getPixelData();
-        const OfxRectI& srcBounds = srcImg->getBounds();
-        const size_t awidth = srcBounds.x2 - srcBounds.x1;
-        const size_t aheight = srcBounds.y2 - srcBounds.y1;
-        x1 -= srcBounds.x1;
-        y1 -= srcBounds.y1;
-        x2 -= srcBounds.x1;
-        y2 -= srcBounds.y1;
-        const size_t axstride = srcImg->getPixelBytes() / sizeof(PIX);
-        const std::ptrdiff_t aystride = srcImg->getRowBytes() / static_cast<std::ptrdiff_t>( sizeof(PIX) ); // signed: row bytes may be negative
-        float p[nComponents];
-        OfxRectD area = { x1, y1, x2, y2 };
-        ofxsFilterIntegrate2d(a, awidth, aheight, axstride, aystride, nComponents,
-                              area,
-                              blackOutside,
-                              p,
-                              tmpPix);
-        // normalize by the surface of the pixel
-        float s = (float)((x2 - x1) * (y2 - y1));
-        if (s != 0.f) {
-            for (int c = 0; c < nComponents; ++c) {
-                tmpPix[c] /= s;
-            }
         }
 
         return;
@@ -3166,62 +3240,6 @@ ofxsFilterTransformPixel(const OFX::Matrix3x3& H,
     J[3] = (yinside && zz != 0.) ? (H(1,1) * t.z - t.y * H(2,1)) / zz : 0.;
 
     return true;
-}
-
-// Box under a perspective: how far, in source pixels (x, y), the bounding boxes of the footprints that
-// ofxsFilterInterpolate2DSuper integrates for the output pixels on the border of dstRect (in output pixels, of the
-// inverse transform H) reach beyond the bounding box of the image of dstRect. The footprint is linearized at the
-// pixel's centre, so it overshoots the image of the pixel on the side where the perspective compresses the source;
-// an affine H gives 0, and so does an H that puts a corner of dstRect behind the camera (the RoI is then infinite).
-// Measured on 13,680 and on about 26,000 random perspectives (regions of 1 to 60 pixels a side, near the horizon too):
-// no inner pixel's footprint overshoots more than the border's. At most 4096 pixels per side are measured (evenly
-// spaced), and the corners.
-inline OfxPointD
-ofxsFilterBoxFootprintOvershoot(const OFX::Matrix3x3& H,
-                                const OfxRectI& dstRect)
-{
-    OfxPointD e = { 0., 0. };
-    if ( ( (H(2,0) == 0.) && (H(2,1) == 0.) ) || (dstRect.x2 <= dstRect.x1) || (dstRect.y2 <= dstRect.y1) ) {
-        return e;
-    }
-    double bx1 = 0., by1 = 0., bx2 = 0., by2 = 0.;
-    for (int k = 0; k < 4; ++k) {
-        const OFX::Point3D p( (k & 1) ? dstRect.x2 : dstRect.x1, (k & 2) ? dstRect.y2 : dstRect.y1, 1. );
-        const OFX::Point3D t = H * p;
-        if ( !(t.z > 0.) ) {
-            return e;
-        }
-        const double x = t.x / t.z, y = t.y / t.z;
-        bx1 = k ? (std::min)(bx1, x) : x;
-        bx2 = k ? (std::max)(bx2, x) : x;
-        by1 = k ? (std::min)(by1, y) : y;
-        by2 = k ? (std::max)(by2, y) : y;
-    }
-    static constexpr OfxRectI anywhere = {INT_MIN, INT_MIN, INT_MAX, INT_MAX};
-    const auto measure = [&](int x, int y) {
-        double fx, fy, J[4];
-        if ( ofxsFilterTransformPixel(H, x, y, anywhere, false, &fx, &fy, J) ) {
-            const double hx = 0.5 * ( std::abs(J[0]) + std::abs(J[1]) );
-            const double hy = 0.5 * ( std::abs(J[2]) + std::abs(J[3]) );
-            e.x = (std::max)( e.x, (std::max)(bx1 - (fx - hx), fx + hx - bx2) );
-            e.y = (std::max)( e.y, (std::max)(by1 - (fy - hy), fy + hy - by2) );
-        }
-    };
-    const int nx = dstRect.x2 - dstRect.x1, ny = dstRect.y2 - dstRect.y1;
-    const int stepx = (std::max)(1, nx / 4096), stepy = (std::max)(1, ny / 4096);
-    for (int x = dstRect.x1; x < dstRect.x2; x += stepx) {
-        measure(x, dstRect.y1);
-        measure(x, dstRect.y2 - 1);
-    }
-    for (int y = dstRect.y1; y < dstRect.y2; y += stepy) {
-        measure(dstRect.x1, y);
-        measure(dstRect.x2 - 1, y);
-    }
-    measure(dstRect.x2 - 1, dstRect.y1);
-    measure(dstRect.x2 - 1, dstRect.y2 - 1);
-    measure(dstRect.x1, dstRect.y2 - 1);
-
-    return e;
 }
 
 // True if the inverse transform H only scales and translates along the axes: then fx depends on x only and
