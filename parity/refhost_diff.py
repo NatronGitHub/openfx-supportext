@@ -23,8 +23,8 @@ host under test. For every node on the rendered path, the reference host writes
 the node's output for each frame as a 32-bit float, linear (no colour
 conversion) OpenEXR file cropped to the project format,
 WORK/out/ref_<node>.<frame>.exr; the host under test writes
-WORK/out/<test>_<node>.<frame>.exr the same way (Natron-Tests' node_diff.py does
-it for Natron). The images are then compared per node and per frame (mean and
+WORK/out/<test>_<node>.<frame>.exr the same way (with that host's own tools).
+The images are then compared per node and per frame (mean and
 max absolute difference per channel, with idiff for the nodes of --idiff-nodes).
 The mapping table of the script (--mapping, as nk.mapping_table() writes it) is
 copied to WORK/MAPPING.md with the measured differences in its last column, and
