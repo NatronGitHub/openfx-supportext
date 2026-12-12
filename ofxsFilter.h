@@ -133,10 +133,6 @@ enum FilterDownscaleSetEnum
     eFilterDownscaleSetSupersamplingExact,
 };
 
-// The former names of Supersampling (Off), until openfx-misc uses the new ones: remove them then (#381)
-inline constexpr FilterDownscaleEnum eFilterDownscaleOff = eFilterDownscaleSupersampling;
-inline constexpr FilterDownscaleSetEnum eFilterDownscaleSetOffExact = eFilterDownscaleSetSupersamplingExact;
-
 enum FilterEnum
 {
     eFilterImpulse,
