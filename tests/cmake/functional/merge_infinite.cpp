@@ -12,8 +12,8 @@
 // - huge finite inputs whose float intermediate (2 A, 2 A B, A + B, A B, A A + B B, A alpha) overflows are computed
 //   in double, so that a finite exact result stays finite (Geometric, Hard Light, Overlay, Average, Screen, Hypot,
 //   Atop, Matte, Disjoint Over), and a NaN input stays NaN;
-// - 8-bit and 16-bit merges compile and give the rounded results of the formulas (Over, Multiply, Screen, Pin
-//   Light).
+// - 8-bit and 16-bit merges compile and give the rounded results of the formulas, clamped to the range (no int
+//   overflow, no wrapping): 0, mid and maximum values, through mergePixel.
 // Why: an infinite value is a valid result, which the operator that receives it must not clamp; a NaN is the
 // responsibility of the operator that would make it.
 //
@@ -172,7 +172,24 @@ checkHugeFinite()
     check( (xorFunc<float, 1>(1e10f, FLT_MAX, 1e10f, -FLT_MAX)), FLT_MAX, "XOR: 1e10 (1 + FLT_MAX) + FLT_MAX (1 - 1e10) gives FLT_MAX" );
 }
 
-// 8-bit and 16-bit merges (mergePixel did not compile for them: Pin Light)
+// The colour of an RGBA mergePixel without alpha masking, for colours A and B and alphas a and b
+template <OFX::MergeImages2D::MergingFunctionEnum f, typename PIX, int maxValue>
+float
+merge1(PIX A,
+       PIX a,
+       PIX B,
+       PIX b)
+{
+    const PIX As[4] = { A, A, A, a };
+    const PIX Bs[4] = { B, B, B, b };
+    PIX d[4];
+    OFX::MergeImages2D::mergePixel<f, PIX, 4, maxValue>(false, As, a, Bs, b, d);
+
+    return d[0];
+}
+
+// 8-bit and 16-bit merges (mergePixel did not compile for them: Pin Light). They compute in double, then round
+// and clamp: in int, a 16-bit product overflowed (undefined behaviour) and a sum out of range wrapped.
 void
 checkInteger()
 {
@@ -206,6 +223,50 @@ checkInteger()
     check(d16[1], 18311, "16-bit Multiply: 60000 * 20000 / 65535 rounds to 18311");
     mergePixel<eMergeScreen, unsigned short, 3, 65535>(false, A16, 65535, B16, 65535, d16);
     check(d16[0], 52370, "16-bit Screen: 60000 - 10000 * 50000 / 65535 rounds to 52370");
+
+    // 8-bit sums and differences clamp instead of wrapping
+    typedef unsigned char U8;
+    check(merge1<eMergePlus, U8, 255>(200, 255, 200, 255), 255, "8-bit Plus: 200 + 200 gives 255");
+    check(merge1<eMergePlus, U8, 255>(200, 255, 100, 255), 255, "8-bit Plus: 200 + 100 gives 255");
+    check(merge1<eMergePlus, U8, 255>(100, 255, 50, 255), 150, "8-bit Plus: 100 + 50 gives 150");
+    check(merge1<eMergeMinus, U8, 255>(50, 255, 200, 255), 0, "8-bit Minus: 50 - 200 gives 0");
+    check(merge1<eMergeFrom, U8, 255>(200, 255, 50, 255), 0, "8-bit From: 50 - 200 gives 0");
+    check(merge1<eMergeGrainExtract, U8, 255>(200, 255, 0, 255), 0, "8-bit Grain Extract: 0 - 200 + 127 gives 0");
+    check(merge1<eMergeGrainExtract, U8, 255>(0, 255, 200, 255), 255, "8-bit Grain Extract: 200 - 0 + 127 gives 255");
+    check(merge1<eMergeGrainMerge, U8, 255>(200, 255, 200, 255), 255, "8-bit Grain Merge: 200 + 200 - 127 gives 255");
+    check(merge1<eMergeGrainMerge, U8, 255>(0, 255, 0, 255), 0, "8-bit Grain Merge: 0 + 0 - 127 gives 0");
+    check(merge1<eMergeDisjointOver, U8, 255>(200, 100, 200, 100), 255, "8-bit Disjoint Over: a + b < 1, A + B = 400 gives 255");
+    check(merge1<eMergeDisjointOver, U8, 255>(250, 200, 200, 200), 255, "8-bit Disjoint Over: 250 + 200 (255 - 200) / 200 gives 255");
+    check(merge1<eMergeDisjointOver, U8, 255>(10, 100, 100, 200), 88, "8-bit Disjoint Over: 10 + 100 (255 - 100) / 200 = 87.5 rounds to 88");
+    check(merge1<eMergeExclusion, U8, 255>(100, 255, 200, 255), 143, "8-bit Exclusion: 100 + 200 - 2 100 200 / 255 rounds to 143");
+
+    // 16-bit products of 0, mid and maximum values: no int overflow
+    typedef unsigned short U16;
+    const U16 M = 65535;
+    check(merge1<eMergeMultiply, U16, 65535>(M, M, M, M), M, "16-bit Multiply: 65535 * 65535 / 65535 gives 65535");
+    check(merge1<eMergeMultiply, U16, 65535>(32768, M, 32768, M), 16384, "16-bit Multiply: 32768 * 32768 / 65535 rounds to 16384");
+    check(merge1<eMergeMultiply, U16, 65535>(0, M, M, M), 0, "16-bit Multiply: 0 * 65535 gives 0");
+    check(merge1<eMergeScreen, U16, 65535>(M, M, M, M), M, "16-bit Screen: 65535 and 65535 give 65535");
+    check(merge1<eMergeScreen, U16, 65535>(32768, M, 32768, M), 49152, "16-bit Screen: 32768 and 32768 round to 49152");
+    check(merge1<eMergeScreen, U16, 65535>(0, M, 0, M), 0, "16-bit Screen: 0 and 0 give 0");
+    check(merge1<eMergeExclusion, U16, 65535>(M, M, M, M), 0, "16-bit Exclusion: 65535 and 65535 give 0");
+    check(merge1<eMergeExclusion, U16, 65535>(32768, M, 32768, M), 32767, "16-bit Exclusion: 32768 and 32768 round to 32767");
+    check(merge1<eMergeGeometric, U16, 65535>(M, M, M, M), M, "16-bit Geometric: 65535 and 65535 give 65535");
+    check(merge1<eMergeGeometric, U16, 65535>(30000, M, 40000, M), 34286, "16-bit Geometric: 30000 and 40000 round to 34286");
+    check(merge1<eMergeHypot, U16, 65535>(M, M, M, M), M, "16-bit Hypot: 65535 and 65535 give 65535 (clamped)");
+    check(merge1<eMergeHypot, U16, 65535>(30000, M, 40000, M), 50000, "16-bit Hypot: 30000 and 40000 give 50000");
+    check(merge1<eMergeReflect, U16, 65535>(M, M, 0, M), M, "16-bit Reflect: 65535^2 / 65535 gives 65535");
+    check(merge1<eMergeReflect, U16, 65535>(40000, M, 30000, M), 45026, "16-bit Reflect: 40000^2 / 35535 rounds to 45026");
+    check(merge1<eMergeATop, U16, 65535>(60000, 20000, 50000, 30000), 62207, "16-bit Atop: rounds to 62207");
+    check(merge1<eMergeATop, U16, 65535>(M, M, M, M), M, "16-bit Atop: 65535 everywhere gives 65535");
+    check(merge1<eMergeIn, U16, 65535>(60000, 20000, 50000, 30000), 27466, "16-bit In: 60000 * 30000 / 65535 rounds to 27466");
+    check(merge1<eMergeMask, U16, 65535>(60000, 20000, 50000, 30000), 15259, "16-bit Mask: 50000 * 20000 / 65535 rounds to 15259");
+    check(merge1<eMergeMatte, U16, 65535>(60000, 20000, 50000, 30000), 53052, "16-bit Matte: rounds to 53052");
+    check(merge1<eMergePlus, U16, 65535>(60000, M, 10000, M), M, "16-bit Plus: 60000 + 10000 gives 65535");
+    check(merge1<eMergeDisjointOver, U16, 65535>(0, 0, M, M), M, "16-bit Disjoint Over: 0 + 65535 (65535 - 0) / 65535 gives 65535");
+    check(merge1<eMergeDisjointOver, U16, 65535>(60000, 60000, 60000, 60000), M, "16-bit Disjoint Over: 60000 + 5535 gives 65535");
+    check( (mergeAlphaUnion<U16, 65535>(M, M)), M, "16-bit a + b - a b: 65535 and 65535 give 65535" );
+    check( (mergeAlphaUnion<U16, 65535>(30000, 40000)), 51689, "16-bit a + b - a b: 30000 and 40000 round to 51689" );
 }
 
 void
