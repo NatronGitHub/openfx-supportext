@@ -732,10 +732,7 @@ getOperationGroupString(MergingFunctionEnum operation)
 template <typename PIX>
 PIX
 averageFunc(PIX A,
-            PIX B)
-{
-    return (A + B) / 2;
-}
+            PIX B);
 
 // https://www.w3.org/TR/compositing-1/#porterduffcompositingoperators_src
 template <typename PIX>
@@ -747,9 +744,10 @@ copyFunc(PIX A,
 }
 
 /**
- * @brief An input (alpha or colour) made finite: for a floating-point PIX, +-inf gives +-FLT_MAX
- * (an infinite input gave inf - inf or inf * 0 = NaN in the operators). Only comparisons: a NaN
- * falls through, and every finite input is unchanged. Integer PIX are unchanged.
+ * @brief An input (alpha or colour) made finite: for a floating-point PIX, +-inf gives +-FLT_MAX.
+ * Only comparisons: a NaN falls through, and every finite input is unchanged. Integer PIX are
+ * unchanged. The operators below no longer use it (they keep an infinite input and guard their own
+ * NaNs, see MergeLimit), except the HSL modes in mergePixel, whose formulas need finite values.
  **/
 template <typename PIX>
 inline PIX
@@ -758,22 +756,155 @@ mergeFiniteInput(PIX v)
     return std::numeric_limits<PIX>::is_integer ? v : clampBeyondFloatRange<PIX>(v);
 }
 
+/**
+ * @brief The limit of a merge formula on infinite inputs, for the operators whose own computation
+ * would make a NaN (inf - inf, inf * 0, inf / inf): an infinite value is a valid input, which the
+ * operators keep, and the NaN is theirs to guard. Every infinite input is taken as the same huge
+ * value +-M, and the result is the limit of the formula as M grows: two infinities of the same
+ * weight cancel (leaving the rest of the formula), otherwise the larger weight wins; inf * 0 is 0;
+ * inf / inf is the ratio of the signs. A value is a Laurent polynomial in M of degree -1 to 2
+ * (at most two infinite factors, and one division by an infinite alpha), whose coefficients are
+ * computed in double: the result is the limit up to the double rounding of the finite values.
+ * Only used where the formula, computed as before, gave a NaN from inputs that are not NaN, so
+ * every other result, finite or infinite, is unchanged.
+ **/
+class MergeLimit
+{
+public:
+    MergeLimit(double v) // implicit, so that the formulas read as they do on doubles
+        : _c()
+    {
+        assert( !std::isnan(v) ); // a NaN coefficient would read as an infinite degree
+        if ( std::isinf(v) ) {
+            _c[kZero + 1] = (v > 0.) ? 1. : -1.;
+        } else {
+            _c[kZero] = v;
+        }
+    }
+
+    friend MergeLimit operator+(MergeLimit x,
+                                const MergeLimit& y)
+    {
+        for (int i = 0; i < kSize; ++i) {
+            x._c[i] += y._c[i];
+        }
+
+        return x;
+    }
+
+    friend MergeLimit operator-(MergeLimit x,
+                                const MergeLimit& y)
+    {
+        for (int i = 0; i < kSize; ++i) {
+            x._c[i] -= y._c[i];
+        }
+
+        return x;
+    }
+
+    friend MergeLimit operator*(const MergeLimit& x,
+                                const MergeLimit& y)
+    {
+        MergeLimit r(0.);
+        for (int i = 0; i < kSize; ++i) {
+            for (int j = 0; j < kSize; ++j) {
+                const int k = i + j - kZero; // the degree of the product, offset by kZero
+                if ( (0 <= k) && (k < kSize) ) {
+                    r._c[k] += x._c[i] * y._c[j];
+                } else {
+                    // beyond degree 2 the formulas have no term; below -1 a term vanishes
+                    assert( (k < 0) || (x._c[i] * y._c[j] == 0.) );
+                }
+            }
+        }
+
+        return r;
+    }
+
+    // division by a constant or by an infinite input, d M^k (the only divisors in the formulas)
+    friend MergeLimit operator/(const MergeLimit& x,
+                                const MergeLimit& y)
+    {
+        int k = kSize - 1;
+        while ( (k > 0) && (y._c[k] == 0.) ) {
+            --k;
+        }
+        const double d = y._c[k];
+        assert(d != 0.);
+        MergeLimit r(0.);
+        for (int i = 0; i < kSize; ++i) {
+            const int j = i - (k - kZero);
+            assert( (i == k) || (y._c[i] == 0.) );
+            if ( (0 <= j) && (j < kSize) ) {
+                r._c[j] = x._c[i] / d;
+            }
+        }
+
+        return r;
+    }
+
+    // the limit: +-inf if a positive degree remains, else the constant term (negative degrees vanish)
+    double value() const
+    {
+        for (int i = kSize - 1; i > kZero; --i) {
+            if (_c[i] != 0.) {
+                return (_c[i] > 0.) ? HUGE_VAL : -HUGE_VAL;
+            }
+        }
+
+        return _c[kZero];
+    }
+
+private:
+    static constexpr int kZero = 1; // _c[kZero + n] is the coefficient of M^n
+    static constexpr int kSize = 4;
+    double _c[kSize];
+};
+
+// Whether the result r of an operator is a NaN made by the operator itself, from inputs that are not NaN
+template <typename... T>
+inline bool
+mergeMadeNaN(double r,
+             T... inputs)
+{
+    return std::isnan(r) && !( std::isnan( (double)inputs ) || ... );
+}
+
+// r, the result of an operator, or the limit of its formula (MergeLimit) if r is a NaN that the
+// operator made from inputs that are not NaN. The limit is converted as mergeDoubleToPIX.
+template <typename PIX, typename Limit, typename... T>
+inline PIX
+mergeGuarded(PIX r,
+             Limit limit,
+             T... inputs);
+
+template <typename PIX>
+inline PIX
+mergeDoubleToPIX(double v);
+
+// For an integer PIX, the operators compute in double and convert with mergeDoubleToPIX, which
+// rounds and clamps: in int, the product of two 16-bit values overflows (undefined behaviour), and
+// a sum or difference outside the range of PIX wrapped. The float expressions are unchanged.
+
 // https://www.w3.org/TR/compositing-1/#porterduffcompositingoperators_plus
 template <typename PIX>
 PIX
 plusFunc(PIX A,
          PIX B)
 {
-    // also called directly (FrameBlend): inf + -inf would be NaN
-    return mergeFiniteInput<PIX>(A) + mergeFiniteInput<PIX>(B);
+    if constexpr (std::numeric_limits<PIX>::is_integer) {
+        return mergeDoubleToPIX<PIX>( (double)A + (double)B );
+    } else {
+        // also called directly (FrameBlend): opposite infinities cancel
+        return mergeGuarded<PIX>(A + B, [&] { return MergeLimit(A) + B; }, A, B);
+    }
 }
 
 /**
  * @brief Convert a double result to PIX. For a floating-point PIX, a value beyond the float
- * range gives +-FLT_MAX: converting it to float was undefined behaviour (inf in practice), e.g.
- * HSL modes on a huge colour with a tiny alpha. An infinite result (from an infinite input, or
- * a float overflow in the expression) also gives +-FLT_MAX. Only comparisons: a NaN falls
- * through, and every value in range is converted exactly as before.
+ * range gives +-inf, as IEEE rounding does (roundFromDouble: the conversion is not left to the
+ * compiler), e.g. the quotient of a huge colour by a tiny alpha; an infinite result stays
+ * infinite and a NaN falls through. Every value in range is converted exactly as before.
  * For an integer PIX, the value is rounded to the nearest integer (halves away from zero, which
  * is up for the non-negative pixel values; it was truncated, a bias of -0.5 level), and a value
  * outside the range of PIX gives the nearest bound: converting it to PIX was undefined behaviour
@@ -792,16 +923,41 @@ mergeDoubleToPIX(double v)
         return (v > lo) ? ( (v < hi) ? PIX( std::round(v) ) : hi ) : lo;
     }
 
-    return clampBeyondFloatRange<PIX>(v);
+    return roundFromDouble<PIX>(v);
+}
+
+template <typename PIX, typename Limit, typename... T>
+inline PIX
+mergeGuarded(PIX r,
+             Limit limit,
+             T... inputs)
+{
+    return mergeMadeNaN( (double)r, inputs... ) ? mergeDoubleToPIX<PIX>( limit().value() ) : r;
+}
+
+template <typename PIX>
+PIX
+averageFunc(PIX A,
+            PIX B)
+{
+    // A + B overflows in float for huge finite inputs: only then (tested on the exact double sum) is
+    // it computed in double, so every finite result is unchanged
+    if ( std::fabs( (double)A + (double)B ) >= kOfxsFloatOverflow ) {
+        return mergeGuarded<PIX>( mergeDoubleToPIX<PIX>( ( (double)A + (double)B ) / 2. ),
+                                  [&] { return (MergeLimit(A) + B) / 2.; }, A, B );
+    }
+
+    return mergeGuarded<PIX>( (A + B) / 2, [&] { return (MergeLimit(A) + B) / 2.; }, A, B );
 }
 
 /**
  * @brief The alpha a + b - ab of the masked modes. In float, a * b overflows for huge alphas
  * (giving -inf, or inf - inf = NaN if a + b overflows too): only then (tested on the exact
  * double product and sum of the inputs against the float overflow threshold, with comparisons
- * only) is it computed in double;
+ * only), and always for an integer PIX, is it computed in double;
  * otherwise the original expression is used, so every result that was finite is unchanged.
- * A NaN falls through.
+ * An infinite alpha gives the limit of the formula where it would make a NaN (MergeLimit: inf * 0
+ * for an alpha of 0, inf - inf), else +-inf. A NaN falls through.
  **/
 template <typename PIX, int maxValue>
 inline PIX
@@ -810,12 +966,13 @@ mergeAlphaUnion(PIX a,
 {
     const double p = std::fabs( (double)a * (double)b ); // exact
     const double s = std::fabs( (double)a + (double)b ); // exact, or correctly rounded far from the threshold
+    const auto limit = [&] { return MergeLimit(a) + b - MergeLimit(a) * b / (double)maxValue; };
 
-    if ( !( (p >= kOfxsFloatOverflow) || (s >= kOfxsFloatOverflow) ) ) {
-        return mergeDoubleToPIX<PIX>(a + b - a * b / (double)maxValue);
+    if ( !std::numeric_limits<PIX>::is_integer && !( (p >= kOfxsFloatOverflow) || (s >= kOfxsFloatOverflow) ) ) {
+        return mergeGuarded<PIX>(mergeDoubleToPIX<PIX>(a + b - a * b / (double)maxValue), limit, a, b);
     }
 
-    return mergeDoubleToPIX<PIX>( (double)a + (double)b - (double)a * (double)b / maxValue );
+    return mergeGuarded<PIX>(mergeDoubleToPIX<PIX>( (double)a + (double)b - (double)a * (double)b / maxValue ), limit, a, b);
 }
 
 template <typename PIX, int maxValue>
@@ -823,7 +980,11 @@ PIX
 grainExtractFunc(PIX A,
                  PIX B)
 {
-    return (B - A + (PIX)maxValue / 2);
+    if constexpr (std::numeric_limits<PIX>::is_integer) {
+        return mergeDoubleToPIX<PIX>( (double)B - (double)A + (PIX)maxValue / 2 );
+    } else {
+        return mergeGuarded<PIX>( (B - A + (PIX)maxValue / 2), [&] { return MergeLimit(B) - A + (double)( (PIX)maxValue / 2 ); }, A, B );
+    }
 }
 
 template <typename PIX, int maxValue>
@@ -831,7 +992,11 @@ PIX
 grainMergeFunc(PIX A,
                PIX B)
 {
-    return (B + A - (PIX)maxValue / 2);
+    if constexpr (std::numeric_limits<PIX>::is_integer) {
+        return mergeDoubleToPIX<PIX>( (double)B + (double)A - (PIX)maxValue / 2 );
+    } else {
+        return mergeGuarded<PIX>( (B + A - (PIX)maxValue / 2), [&] { return MergeLimit(B) + A - (double)( (PIX)maxValue / 2 ); }, A, B );
+    }
 }
 
 // https://www.w3.org/TR/compositing-1/#blendingdifference
@@ -840,7 +1005,7 @@ PIX
 differenceFunc(PIX A,
                PIX B)
 {
-    return std::abs(A - B);
+    return mergeGuarded<PIX>( std::abs(A - B), [&] { return MergeLimit( std::fabs( ( MergeLimit(A) - B ).value() ) ); }, A, B );
 }
 
 template <typename PIX>
@@ -855,7 +1020,8 @@ divideFunc(PIX A,
     // in double, converted by mergeDoubleToPIX: the float quotient of a tiny B (e.g. a denormal)
     // overflowed to +-inf. The double quotient of two floats rounded to float is the float
     // quotient, so every finite result is unchanged (and an integer quotient is rounded to nearest).
-    return mergeDoubleToPIX<PIX>(A / (double)B);
+    // inf / inf is the ratio of the signs (MergeLimit).
+    return mergeGuarded<PIX>( mergeDoubleToPIX<PIX>(A / (double)B), [&] { return MergeLimit(A) / B; }, A, B );
 }
 
 // https://www.w3.org/TR/compositing-1/#blendingexclusion
@@ -864,19 +1030,23 @@ PIX
 exclusionFunc(PIX A,
               PIX B)
 {
-    // In float, A + B, 2 * A or 2 * A * B overflows for huge inputs (mergePixel clamps an infinite
-    // input to FLT_MAX), which gave +-inf or NaN (A = FLT_MAX, B = 0: 2 * A * B = inf * 0). Only then
+    // In float, A + B, 2 * A or 2 * A * B overflows for huge finite inputs, which gave +-inf or NaN
+    // (A = FLT_MAX, B = 0: 2 * A * B = inf * 0). Only then
     // (tested on the exact double values against the float overflow threshold, with comparisons
     // only, as in mergeAlphaUnion) is it computed in double; otherwise the original expression is
-    // used, so every result that was finite is unchanged. A NaN falls through.
+    // used, so every result that was finite is unchanged. An integer PIX is always computed in
+    // double. A NaN falls through.
     const double s = std::fabs( (double)A + (double)B ); // exact, or correctly rounded far from the threshold
     const double a2 = std::fabs( 2. * (double)A ); // exact
     const double p = std::fabs( 2. * (double)A * (double)B ); // exact
-    if ( !( (s >= kOfxsFloatOverflow) || (a2 >= kOfxsFloatOverflow) || (p >= kOfxsFloatOverflow) ) ) {
-        return mergeDoubleToPIX<PIX>(A + B - 2 * A * B / (double)maxValue);
+    // An infinite input gives the limit of the formula where it would make a NaN (MergeLimit).
+    const auto limit = [&] { return MergeLimit(A) + B - 2. * MergeLimit(A) * B / (double)maxValue; };
+    if ( !std::numeric_limits<PIX>::is_integer &&
+         !( (s >= kOfxsFloatOverflow) || (a2 >= kOfxsFloatOverflow) || (p >= kOfxsFloatOverflow) ) ) {
+        return mergeGuarded<PIX>(mergeDoubleToPIX<PIX>(A + B - 2 * A * B / (double)maxValue), limit, A, B);
     }
 
-    return mergeDoubleToPIX<PIX>( (double)A + (double)B - 2. * (double)A * (double)B / maxValue );
+    return mergeGuarded<PIX>(mergeDoubleToPIX<PIX>( (double)A + (double)B - 2. * (double)A * (double)B / maxValue ), limit, A, B);
 }
 
 template <typename PIX>
@@ -884,7 +1054,11 @@ PIX
 fromFunc(PIX A,
          PIX B)
 {
-    return B - A;
+    if constexpr (std::numeric_limits<PIX>::is_integer) {
+        return mergeDoubleToPIX<PIX>( (double)B - (double)A );
+    } else {
+        return mergeGuarded<PIX>( B - A, [&] { return MergeLimit(B) - A; }, A, B );
+    }
 }
 
 template <typename PIX>
@@ -897,7 +1071,27 @@ geometricFunc(PIX A,
     if (sum == 0) {
         return 0;
     } else {
-        return mergeDoubleToPIX<PIX>(2 * A * B / sum);
+        // the limit where the formula makes a NaN from an infinite input: 2 B for an infinite A (and
+        // 2 A for an infinite B), A for two equal infinities, 0 for opposite ones (their sum is then
+        // 0, as above)
+        const auto limit = [&] {
+            if ( std::isinf( (double)A ) && std::isinf( (double)B ) ) {
+                return MergeLimit( ( (A > 0) == (B > 0) ) ? (double)A : 0. );
+            }
+
+            return MergeLimit( 2. * ( std::isinf( (double)A ) ? (double)B : (double)A ) );
+        };
+        // In float, 2 * A or 2 * A * B overflows for huge finite inputs (2 * A * B = inf * 0 for
+        // B = 0): only then (tested on the exact double values, as in exclusionFunc) is it computed
+        // in double (an integer PIX always is); otherwise the original expression is used, so every
+        // finite result is unchanged.
+        const double a2 = std::fabs( 2. * (double)A ); // exact
+        const double p = std::fabs( 2. * (double)A * (double)B ); // exact
+        if ( !std::numeric_limits<PIX>::is_integer && !( (a2 >= kOfxsFloatOverflow) || (p >= kOfxsFloatOverflow) ) ) {
+            return mergeGuarded<PIX>(mergeDoubleToPIX<PIX>(2 * A * B / sum), limit, A, B);
+        }
+
+        return mergeGuarded<PIX>(mergeDoubleToPIX<PIX>(2. * (double)A * (double)B / sum), limit, A, B);
     }
 }
 
@@ -907,13 +1101,15 @@ PIX
 multiplyFunc(PIX A,
              PIX B)
 {
-    // also called directly (FrameBlend): inf * 0 would be NaN
-    A = mergeFiniteInput<PIX>(A);
-    B = mergeFiniteInput<PIX>(B);
+    // also called directly (FrameBlend): inf * 0 is 0
     if ( (A < 0) && (B < 0) ) {
         return A;
+    }
+    if constexpr (std::numeric_limits<PIX>::is_integer) {
+        return mergeDoubleToPIX<PIX>( (double)A * (double)B / maxValue );
     } else {
-        return mergeDoubleToPIX<PIX>(A * B / (double)maxValue);
+        return mergeGuarded<PIX>( mergeDoubleToPIX<PIX>(A * B / (double)maxValue),
+                                  [&] { return MergeLimit(A) * B / (double)maxValue; }, A, B );
     }
 }
 
@@ -924,7 +1120,26 @@ screenFunc(PIX A,
            PIX B)
 {
     if ( (A <= maxValue) || (B <= maxValue) ) {
-        return mergeDoubleToPIX<PIX>(A + B - A * B / (double)maxValue);
+        if constexpr (std::numeric_limits<PIX>::is_integer) {
+            return mergeDoubleToPIX<PIX>( (double)A + (double)B - (double)A * (double)B / maxValue );
+        } else {
+            // In float, A * B overflows for huge finite inputs, although A + B - A B may be in range
+            // (screen(2, -3.4e38) = 3.4e38): only then (tested on the exact double product, as in
+            // exclusionFunc) is it computed in double, as X (1 - Y) + Y with X the input of larger
+            // magnitude, which does not cancel there; otherwise the original expression is used, so
+            // every finite result is unchanged. An infinite input keeps the original expression.
+            const double p = std::fabs( (double)A * (double)B ); // exact
+            if ( (p >= kOfxsFloatOverflow) && !std::isinf(p) ) {
+                const bool aLarger = std::fabs( (double)A ) >= std::fabs( (double)B );
+                const double X = aLarger ? A : B;
+                const double Y = aLarger ? B : A;
+
+                return mergeDoubleToPIX<PIX>( X * (1. - Y / maxValue) + Y );
+            }
+
+            return mergeGuarded<PIX>( mergeDoubleToPIX<PIX>(A + B - A * B / (double)maxValue),
+                                      [&] { return MergeLimit(A) + B - MergeLimit(A) * B / (double)maxValue; }, A, B );
+        }
     } else {
         return (std::max)(A, B);
     }
@@ -936,15 +1151,35 @@ PIX
 hardLightFunc(PIX A,
               PIX B)
 {
-    if ( 2 * A < maxValue ) {
-        return multiplyFunc<PIX,maxValue>(2*A, B);
-    } else {
-        // 2 * A overflows to +inf for A >= FLT_MAX / 2 (mergePixel clamps an infinite input to
-        // FLT_MAX), and screen gave inf + B - inf * B = NaN for B in [0, 1]: make it finite
-        // (+FLT_MAX, comparisons only). Every finite 2 * A - maxValue is unchanged.
-        return screenFunc<PIX,maxValue>(mergeFiniteInput<PIX>(2*A-maxValue), B);
+    // In float, 2 * A overflows for a huge finite A (|A| >= FLT_MAX / 2): only then (tested on the
+    // exact double, as in exclusionFunc) are multiply and screen computed in double, with their own
+    // guards; otherwise the original expressions are used, so every finite result is unchanged. An
+    // infinite A gives 2 * A = +-inf, an infinite input of multiply and screen, which guard it, and a
+    // NaN falls through them.
+    const double A2 = 2. * (double)A; // exact
+    if ( !std::isfinite(A2) || (std::fabs(A2) < kOfxsFloatOverflow) ) {
+        if ( 2 * A < maxValue ) {
+            return multiplyFunc<PIX,maxValue>(2*A, B);
+        } else {
+            return screenFunc<PIX,maxValue>(2*A-maxValue, B);
+        }
     }
+    if (A2 < maxValue) {
+        // multiply: B (finite or not) times a finite A2 != 0 is never a NaN
+        return (B < 0) ? mergeDoubleToPIX<PIX>(A2) : mergeDoubleToPIX<PIX>(A2 * B / maxValue);
+    }
+    const double S = A2 - maxValue; // a finite S > maxValue: screen's formula, as B <= maxValue or not
+    if (B <= maxValue) {
+        // as X (1 - Y) + Y in screenFunc, with X = S: S + B - S B cancels (hardLight(3.4e38, 1) = 1)
+        return mergeGuarded<PIX>( mergeDoubleToPIX<PIX>( S * (1. - B / (double)maxValue) + B ),
+                                  [&] { return MergeLimit(S) + B - MergeLimit(S) * B / (double)maxValue; }, B );
+    }
+
+    return mergeDoubleToPIX<PIX>( (std::max)(S, (double)B) );
 }
+
+template <typename PIX, int maxValue>
+PIX softLightFormula(double An, double Bn);
 
 // https://www.w3.org/TR/compositing-1/#blendingsoftlight
 template <typename PIX, int maxValue>
@@ -954,7 +1189,31 @@ softLightFunc(PIX A,
 {
     double An = A / (double)maxValue;
     double Bn = B / (double)maxValue;
+    // The limit where the formula makes a NaN (each infinity as the same huge M, see MergeLimit):
+    // for an infinite A and a finite B, the factor of 2 An - 1 is then 0, and the result is B; for
+    // an infinite B, the term of highest degree in M wins: +inf where 2 An < 1 (B at An = 0.5); for
+    // An > 0.5, -inf for B = -inf, and for B = +inf, Bn + (2 An - 1) (sqrt(Bn) - Bn) is
+    // M (2 - 2 An): +inf up to An = 1, -inf beyond.
+    const auto limit = [&] {
+        if ( !std::isinf(Bn) ) {
+            return MergeLimit(B);
+        }
+        if (2 * An <= 1) {
+            return MergeLimit( (2 * An < 1) ? HUGE_VAL : Bn );
+        }
 
+        return MergeLimit( ( (Bn < 0) || (An > 1) ) ? -HUGE_VAL : HUGE_VAL );
+    };
+    const PIX r = softLightFormula<PIX, maxValue>(An, Bn);
+
+    return mergeGuarded<PIX>(r, limit, A, B);
+}
+
+template <typename PIX, int maxValue>
+PIX
+softLightFormula(double An,
+                 double Bn)
+{
     // Formula from SVG Compositing (2015): https://www.w3.org/TR/compositing-1/#blendingsoftlight
     // Formula from SVG Compositing (2009): https://www.w3.org/TR/2009/WD-SVGCompositing-20090430/
     // Wrong formula, from SVG 1.2 (2004): https://www.w3.org/TR/2004/WD-SVG12-20041027/rendering.html
@@ -984,7 +1243,19 @@ PIX
 hypotFunc(PIX A,
           PIX B)
 {
-    return mergeDoubleToPIX<PIX>( std::sqrt( (double)(A * A + B * B) ) );
+    if constexpr (std::numeric_limits<PIX>::is_integer) {
+        return mergeDoubleToPIX<PIX>( std::sqrt( (double)A * (double)A + (double)B * (double)B ) );
+    } else {
+        // In float, A * A + B * B overflows for huge finite inputs, although the result may be in
+        // range (hypot(0, -1e38) = 1e38): only then is it computed in double; otherwise the
+        // original expression is used, so every finite result is unchanged.
+        const PIX s = A * A + B * B;
+        if ( std::isinf(s) && !std::isinf(A) && !std::isinf(B) ) {
+            return mergeDoubleToPIX<PIX>( std::sqrt( (double)A * (double)A + (double)B * (double)B ) );
+        }
+
+        return mergeDoubleToPIX<PIX>( std::sqrt( (double)s ) );
+    }
 }
 
 template <typename PIX>
@@ -992,7 +1263,11 @@ PIX
 minusFunc(PIX A,
           PIX B)
 {
-    return A - B;
+    if constexpr (std::numeric_limits<PIX>::is_integer) {
+        return mergeDoubleToPIX<PIX>( (double)A - (double)B );
+    } else {
+        return mergeGuarded<PIX>( A - B, [&] { return MergeLimit(A) - B; }, A, B );
+    }
 }
 
 // https://www.w3.org/TR/compositing-1/#blendingdarken
@@ -1030,6 +1305,10 @@ colorDodgeFunc(PIX A,
 {
     if (A >= maxValue) {
         return A;
+    } else if ( std::isinf( (double)A ) && std::isinf( (double)B ) ) {
+        // A = -inf: B / (maxValue - A) is inf / inf (a NaN, which min() then hid as 1), whose limit
+        // is the sign of B (MergeLimit)
+        return mergeDoubleToPIX<PIX>( maxValue * std::copysign(1., (double)B) );
     } else {
         return mergeDoubleToPIX<PIX>( maxValue * (std::min)( 1., B / (maxValue - (double)A) ) );
     }
@@ -1043,6 +1322,10 @@ colorBurnFunc(PIX A,
 {
     if (A <= 0) {
         return A;
+    } else if ( std::isinf( (double)A ) && std::isinf( (double)B ) ) {
+        // A = +inf: (maxValue - B) / A is inf / inf (a NaN, which min() then hid as 1), whose limit
+        // is minus the sign of B (MergeLimit): 2 maxValue for B = +inf, 0 for B = -inf
+        return mergeDoubleToPIX<PIX>( maxValue * ( 1. + std::copysign(1., (double)B) ) );
     } else {
         return mergeDoubleToPIX<PIX>( maxValue * ( 1. - (std::min)(1., (maxValue - B) / (double)A) ) );
     }
@@ -1055,7 +1338,14 @@ pinLightFunc(PIX A,
 {
     PIX max2 = PIX( (double)maxValue / 2. );
 
-    return A >= max2 ? (std::max)(B, (A - max2) * 2) : (std::min)(B, A * 2);
+    if constexpr (std::numeric_limits<PIX>::is_integer) {
+        // (A - max2) * 2 and A * 2 are int (std::max of PIX and int did not compile): computed in
+        // double and converted by mergeDoubleToPIX, which clamps to the range of PIX
+        return mergeDoubleToPIX<PIX>( A >= max2 ? (std::max)( (double)B, ( (double)A - max2 ) * 2. )
+                                      : (std::min)( (double)B, (double)A * 2. ) );
+    } else {
+        return A >= max2 ? (std::max)(B, (A - max2) * 2) : (std::min)(B, A * 2);
+    }
 }
 
 template <typename PIX, int maxValue>
@@ -1066,7 +1356,11 @@ reflectFunc(PIX A,
     if (B >= maxValue) {
         return maxValue;
     } else {
-        return mergeDoubleToPIX<PIX>( (std::min)( (double)maxValue, A * A / (double)(maxValue - B) ) );
+        if constexpr (std::numeric_limits<PIX>::is_integer) {
+            return mergeDoubleToPIX<PIX>( (std::min)( (double)maxValue, (double)A * (double)A / (maxValue - B) ) );
+        } else {
+            return mergeDoubleToPIX<PIX>( (std::min)( (double)maxValue, A * A / (double)(maxValue - B) ) );
+        }
     }
 }
 
@@ -1077,6 +1371,10 @@ freezeFunc(PIX A,
 {
     if (B <= 0) {
         return 0;
+    } else if ( std::isinf( (double)A ) && std::isinf( (double)B ) && (A < 0) ) {
+        // B = +inf, A = -inf: sqrt(1 - An) / Bn is inf / inf (a NaN, which max() then hid as 0),
+        // whose limit is 0 (MergeLimit: sqrt(M) / M), as for a finite A
+        return maxValue;
     } else {
         double An = A / (double)maxValue;
         double Bn = B / (double)maxValue;
@@ -1106,7 +1404,24 @@ atopFunc(PIX A,
          PIX alphaA,
          PIX alphaB)
 {
-    return mergeDoubleToPIX<PIX>( A * alphaB / (double)maxValue + B * (1. - alphaA / (double)maxValue) );
+    if constexpr (std::numeric_limits<PIX>::is_integer) {
+        return mergeDoubleToPIX<PIX>( (double)A * (double)alphaB / maxValue + B * (1. - alphaA / (double)maxValue) );
+    } else {
+        const auto limit = [&] { return MergeLimit(A) * alphaB / (double)maxValue + MergeLimit(B) * (1. - MergeLimit(alphaA) / (double)maxValue); };
+        // In float, A * alphaB overflows for huge finite inputs, although the result may be in range
+        // (atop(2, -3.4e38, 2, -3.4e38) = -3.4e38): only then (tested on the exact double product, as
+        // in exclusionFunc) is it computed in double, as (A alphaB - B alphaA) + B, whose products are
+        // exact, so that it does not cancel there; otherwise the original expression is used, so
+        // every finite result is unchanged.
+        const double p = (double)A * (double)alphaB; // exact
+        if ( (std::fabs(p) >= kOfxsFloatOverflow) && !std::isinf(p) ) {
+            return mergeGuarded<PIX>( mergeDoubleToPIX<PIX>( (p - (double)B * (double)alphaA) / maxValue + B ), limit,
+                                      A, B, alphaA, alphaB );
+        }
+
+        return mergeGuarded<PIX>( mergeDoubleToPIX<PIX>( A * alphaB / (double)maxValue + B * (1. - alphaA / (double)maxValue) ), limit,
+                                  A, B, alphaA, alphaB );
+    }
 }
 
 template <typename PIX, int maxValue>
@@ -1119,9 +1434,11 @@ conjointOverFunc(PIX A,
     if (alphaA > alphaB) {
         return A;
     } else if (alphaB <= 0) {
-        return A + B;
+        return plusFunc(A, B);
     } else {
-        return mergeDoubleToPIX<PIX>(A + B * ( 1. - (alphaA / (double)alphaB) ));
+        return mergeGuarded<PIX>( mergeDoubleToPIX<PIX>(A + B * ( 1. - (alphaA / (double)alphaB) )),
+                                  [&] { return MergeLimit(A) + MergeLimit(B) * ( 1. - MergeLimit(alphaA) / alphaB ); },
+                                  A, B, alphaA, alphaB );
     }
 }
 
@@ -1132,15 +1449,40 @@ disjointOverFunc(PIX A,
                  PIX alphaA,
                  PIX alphaB)
 {
+    // where the formula makes a NaN, its limit (MergeLimit), with the branch that the limit of
+    // alphaA + alphaB picks (0 for opposite infinite alphas)
+    const auto limit = [&] {
+        if ( ( MergeLimit(alphaA) + alphaB ).value() < maxValue ) {
+            return MergeLimit(A) + B;
+        } else if (alphaB <= 0) {
+            return MergeLimit(A) + MergeLimit(B) * (1. - MergeLimit(alphaA) / (double)maxValue);
+        }
+
+        return MergeLimit(A) + MergeLimit(B) * ( (double)maxValue - MergeLimit(alphaA) ) / alphaB;
+    };
     if (alphaA >= maxValue) {
         return A;
     } else if ( (alphaA + alphaB) < maxValue ) {
-        return A + B;
+        if constexpr (std::numeric_limits<PIX>::is_integer) {
+            return mergeDoubleToPIX<PIX>( (double)A + (double)B );
+        } else {
+            return mergeGuarded<PIX>(A + B, limit, A, B, alphaA, alphaB);
+        }
     } else if (alphaB <= 0) {
-        return mergeDoubleToPIX<PIX>(A + B * (1 - alphaA / (double)maxValue));
-    } else {
-        return A + B * (maxValue - alphaA) / alphaB;
+        return mergeGuarded<PIX>(mergeDoubleToPIX<PIX>(A + B * (1 - alphaA / (double)maxValue)), limit, A, B, alphaA, alphaB);
     }
+    // In float, B * (maxValue - alphaA) overflows for huge finite inputs, although the result may be
+    // in range: only then (tested on the exact double product), as (A alphaB - B alphaA + B) / alphaB
+    // (exact products, so that it does not cancel), and always for an integer PIX (whose
+    // quotient was also truncated), is it computed in double; otherwise the original expression is
+    // used, so every finite result is unchanged.
+    const double p = (double)B * (double)(PIX)(maxValue - alphaA); // exact
+    if ( std::numeric_limits<PIX>::is_integer || ( (std::fabs(p) >= kOfxsFloatOverflow) && !std::isinf(p) ) ) {
+        return mergeGuarded<PIX>(mergeDoubleToPIX<PIX>( ( (double)A * (double)alphaB - (double)B * (double)alphaA + (double)B * maxValue ) / alphaB ),
+                                 limit, A, B, alphaA, alphaB);
+    }
+
+    return mergeGuarded<PIX>(A + B * (maxValue - alphaA) / alphaB, limit, A, B, alphaA, alphaB);
 }
 
 // https://www.w3.org/TR/compositing-1/#porterduffcompositingoperators_srcin
@@ -1151,7 +1493,12 @@ inFunc(PIX A,
        PIX /*alphaA*/,
        PIX alphaB)
 {
-    return mergeDoubleToPIX<PIX>(A * alphaB / (double)maxValue);
+    if constexpr (std::numeric_limits<PIX>::is_integer) {
+        return mergeDoubleToPIX<PIX>( (double)A * (double)alphaB / maxValue );
+    } else {
+        return mergeGuarded<PIX>( mergeDoubleToPIX<PIX>(A * alphaB / (double)maxValue),
+                                  [&] { return MergeLimit(A) * alphaB / (double)maxValue; }, A, alphaB );
+    }
 }
 
 template <typename PIX, int maxValue>
@@ -1161,7 +1508,24 @@ matteFunc(PIX A,
           PIX alphaA,
           PIX /*alphaB*/)
 {
-    return mergeDoubleToPIX<PIX>( A * alphaA / (double)maxValue + B * (1. - alphaA / (double)maxValue) );
+    if constexpr (std::numeric_limits<PIX>::is_integer) {
+        return mergeDoubleToPIX<PIX>( (double)A * (double)alphaA / maxValue + B * (1. - alphaA / (double)maxValue) );
+    } else {
+        const auto limit = [&] { return MergeLimit(A) * alphaA / (double)maxValue + MergeLimit(B) * (1. - MergeLimit(alphaA) / (double)maxValue); };
+        // In float, A * alphaA overflows for huge finite inputs, although the result may be in range
+        // (matte(-3.4e38, -3.4e38, -3.4e38) = -3.4e38): only then (tested on the exact double product,
+        // as in exclusionFunc) is it computed in double, as (A alphaA - B alphaA) + B, whose products are
+        // exact, so that it does not cancel there; otherwise the original expression is used, so
+        // every finite result is unchanged.
+        const double p = (double)A * (double)alphaA; // exact
+        if ( (std::fabs(p) >= kOfxsFloatOverflow) && !std::isinf(p) ) {
+            return mergeGuarded<PIX>( mergeDoubleToPIX<PIX>( (p - (double)B * (double)alphaA) / maxValue + B ), limit,
+                                      A, B, alphaA );
+        }
+
+        return mergeGuarded<PIX>( mergeDoubleToPIX<PIX>( A * alphaA / (double)maxValue + B * (1. - alphaA / (double)maxValue) ), limit,
+                                  A, B, alphaA );
+    }
 }
 
 // https://www.w3.org/TR/compositing-1/#porterduffcompositingoperators_dstin
@@ -1172,7 +1536,12 @@ maskFunc(PIX /*A*/,
          PIX alphaA,
          PIX /*alphaB*/)
 {
-    return mergeDoubleToPIX<PIX>(B * alphaA / (double)maxValue);
+    if constexpr (std::numeric_limits<PIX>::is_integer) {
+        return mergeDoubleToPIX<PIX>( (double)B * (double)alphaA / maxValue );
+    } else {
+        return mergeGuarded<PIX>( mergeDoubleToPIX<PIX>(B * alphaA / (double)maxValue),
+                                  [&] { return MergeLimit(B) * alphaA / (double)maxValue; }, B, alphaA );
+    }
 }
 
 // https://www.w3.org/TR/compositing-1/#porterduffcompositingoperators_srcout
@@ -1183,7 +1552,8 @@ outFunc(PIX A,
         PIX /*alphaA*/,
         PIX alphaB)
 {
-    return mergeDoubleToPIX<PIX>( A * (1. - alphaB / (double)maxValue) );
+    return mergeGuarded<PIX>( mergeDoubleToPIX<PIX>( A * (1. - alphaB / (double)maxValue) ),
+                              [&] { return MergeLimit(A) * (1. - MergeLimit(alphaB) / (double)maxValue); }, A, alphaB );
 }
 
 // https://www.w3.org/TR/compositing-1/#porterduffcompositingoperators_srcover
@@ -1194,12 +1564,10 @@ overFunc(PIX A,
          PIX alphaA,
          PIX /*alphaB*/)
 {
-    // also called directly (Roto, FrameBlend): inf * 0 or inf - inf would be NaN
-    A = mergeFiniteInput<PIX>(A);
-    B = mergeFiniteInput<PIX>(B);
-    alphaA = mergeFiniteInput<PIX>(alphaA);
-
-    return mergeDoubleToPIX<PIX>( A + B * (1 - alphaA / (double)maxValue) );
+    // also called directly (Roto, FrameBlend): inf * 0 and inf - inf give their limit (MergeLimit)
+    return mergeGuarded<PIX>( mergeDoubleToPIX<PIX>( A + B * (1 - alphaA / (double)maxValue) ),
+                              [&] { return MergeLimit(A) + MergeLimit(B) * (1. - MergeLimit(alphaA) / (double)maxValue); },
+                              A, B, alphaA );
 }
 
 template <typename PIX, int maxValue>
@@ -1209,7 +1577,8 @@ stencilFunc(PIX /*A*/,
             PIX alphaA,
             PIX /*alphaB*/)
 {
-    return mergeDoubleToPIX<PIX>( B * (1 - alphaA / (double)maxValue) );
+    return mergeGuarded<PIX>( mergeDoubleToPIX<PIX>( B * (1 - alphaA / (double)maxValue) ),
+                              [&] { return MergeLimit(B) * (1. - MergeLimit(alphaA) / (double)maxValue); }, B, alphaA );
 }
 
 // https://www.w3.org/TR/compositing-1/#porterduffcompositingoperators_dstover
@@ -1220,7 +1589,8 @@ underFunc(PIX A,
           PIX /*alphaA*/,
           PIX alphaB)
 {
-    return mergeDoubleToPIX<PIX>(A * (1 - alphaB / (double)maxValue) + B);
+    return mergeGuarded<PIX>( mergeDoubleToPIX<PIX>(A * (1 - alphaB / (double)maxValue) + B),
+                              [&] { return MergeLimit(A) * (1. - MergeLimit(alphaB) / (double)maxValue) + B; }, A, B, alphaB );
 }
 
 // https://www.w3.org/TR/compositing-1/#porterduffcompositingoperators_xor
@@ -1231,7 +1601,20 @@ xorFunc(PIX A,
         PIX alphaA,
         PIX alphaB)
 {
-    return mergeDoubleToPIX<PIX>( A * (1 - alphaB / (double)maxValue) + B * (1 - alphaA / (double)maxValue) );
+    const auto limit = [&] { return MergeLimit(A) * (1. - MergeLimit(alphaB) / (double)maxValue) + MergeLimit(B) * (1. - MergeLimit(alphaA) / (double)maxValue); };
+    // In double, A (1 - alphaB) + B (1 - alphaA) cancels where a product is beyond the float range,
+    // although the result may be in range (xor(1e10, 3.4e38, 1e10, -3.4e38) = 3.4e38): only then
+    // (tested on the exact double products) is it computed as A + B - (A alphaB + B alphaA), whose
+    // products are exact; otherwise the original expression is used, so every finite result is
+    // unchanged.
+    const double p = (double)A * (double)alphaB; // exact
+    const double q = (double)B * (double)alphaA; // exact
+    if ( ( (std::fabs(p) >= kOfxsFloatOverflow) || (std::fabs(q) >= kOfxsFloatOverflow) ) && !std::isinf(p) && !std::isinf(q) ) {
+        return mergeGuarded<PIX>( mergeDoubleToPIX<PIX>( (double)A + (double)B - (p + q) / maxValue ), limit, A, B, alphaA, alphaB );
+    }
+
+    return mergeGuarded<PIX>( mergeDoubleToPIX<PIX>( A * (1 - alphaB / (double)maxValue) + B * (1 - alphaA / (double)maxValue) ), limit,
+                              A, B, alphaA, alphaB );
 }
 
 ///////////////////////////////////////////////////////////////////////////////
@@ -1627,23 +2010,27 @@ mergePixel(bool doAlphaMasking,
            PIX b,
            PIX* dst)
 {
-    // infinite inputs gave inf - inf or inf * 0 = NaN: make them finite (+-FLT_MAX), with
-    // comparisons only (a NaN falls through, every finite input is unchanged)
-    PIX Af[4], Bf[4];
-    for (int i = 0; i < nComponents; ++i) {
-        Af[i] = mergeFiniteInput<PIX>(A[i]);
-        Bf[i] = mergeFiniteInput<PIX>(B[i]);
-    }
-    A = Af;
-    B = Bf;
-    a = mergeFiniteInput<PIX>(a);
-    b = mergeFiniteInput<PIX>(b);
+    // an infinite input is kept: each operator guards the NaNs its own formula would make
     doAlphaMasking = (f == eMergeMatte) || (doAlphaMasking && isMaskable(f));
 
     ///When doAlphaMasking is enabled and we're in RGBA the output alpha is set to alphaA+alphaB-alphaA*alphaB
     int maxComp = nComponents;
     if ( !isSeparable(f) ) {
-        // HSL modes
+        // HSL modes. Their formulas (Lum, Sat, ClipColor, and the unpremultiplied colours) need
+        // finite values (inf - inf in SetSat, ClipColor and Lum): there, an infinite input is
+        // taken as +-FLT_MAX, the largest finite value. The result, computed in double, is then
+        // rounded to float (+-inf beyond its range); the output alpha keeps the infinite alphas.
+        const PIX aIn = a;
+        const PIX bIn = b;
+        PIX Af[4], Bf[4];
+        for (int i = 0; i < nComponents; ++i) {
+            Af[i] = mergeFiniteInput<PIX>(A[i]);
+            Bf[i] = mergeFiniteInput<PIX>(B[i]);
+        }
+        A = Af;
+        B = Bf;
+        a = mergeFiniteInput<PIX>(a);
+        b = mergeFiniteInput<PIX>(b);
         pixman_rgb_t src, dest, res;
         if (PIXMAN_IS_ZERO(a) || nComponents < 3) {
             src.r = src.g = src.b = 0;
@@ -1722,7 +2109,7 @@ mergePixel(bool doAlphaMasking,
         if (nComponents == 1) {
             // an Alpha image: its only component is the alpha, a + b - ab as in RGBA (the colour
             // formula below gave a + b - 2ab, e.g. 0 for two opaque inputs)
-            dst[0] = mergeAlphaUnion<PIX, maxValue>(a, b);
+            dst[0] = mergeAlphaUnion<PIX, maxValue>(aIn, bIn);
 
             return;
         }
@@ -1731,7 +2118,7 @@ mergePixel(bool doAlphaMasking,
             dst[i] = mergeDoubleToPIX<PIX>( (1 - sa) * B[i] + (1 - da) * A[i] + R[i] * maxValue );
         }
         if (nComponents == 4) {
-            dst[3] = mergeAlphaUnion<PIX, maxValue>(a, b);
+            dst[3] = mergeAlphaUnion<PIX, maxValue>(aIn, bIn);
         }
 
         return;

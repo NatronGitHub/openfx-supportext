@@ -13,6 +13,9 @@
 //   ofxsPremultMaskMixPix passes premultInvert on; without it (the default), they give the former results, bit
 //   for bit;
 // - without Invert, an infinite alpha (un)premultiplies as FLT_MAX, which gives back a finite colour;
+// - the unpremultiplied colour is the plain quotient, with and without Invert: an infinite colour stays +-inf and
+//   an overflowing quotient (a huge colour with a tiny alpha, or 1 - alpha) gives +-inf, not +-FLT_MAX, and
+//   ofxsPremult takes it back to +-inf, not NaN;
 // - ofxsCopyBackUnprocessedChannels copies the channels that are not processed (A of an Alpha image, 0 without
 //   a source pixel), and leaves an XY image as the compile-time overload does; ofxsProcessChannelsNone and
 //   ofxsProcessChannelsAll tell when no channel and when every channel of an image is processed;
@@ -33,7 +36,11 @@
 //   reference host's CopyRectangle, also at Mix -10 and 11), in ofxsMixPix, ofxsMaskMixPix and ofxsMaskMix, and through
 //   ofxsPremultMixPix and ofxsPremultMaskMixPix; on a mask with eMaskClampWeight, eMixClamp clamps Mix before it
 //   multiplies the mask; a NaN Mix is 0, or black with eMixClampNone (the source on a mask with eMaskClampWeight); a
-//   Mix in [0, 1] is unchanged, bit for bit.
+//   Mix in [0, 1] is unchanged, bit for bit;
+// - the mix of infinite values (ofxsMixValue, ofxsMixPix, ofxsMaskMixPix): an infinity mixed with a finite value
+//   stays infinite, also without a source pixel, two overflowing finite products give +-inf (not +-FLT_MAX), and
+//   opposite infinities give the one with the larger weight in magnitude (also when extrapolating), 0 for equal
+//   weights (Mix 0.5); a NaN input gives 0, as before.
 // Why: the plug-ins pass these values at every pixel, and their defaults (Fringe, Invert and the mask clamp off, all
 // channels) must keep the output of the existing projects.
 //
@@ -232,6 +239,50 @@ checkInfiniteAlpha()
     ofxsPremult<float, 4, 1>(zero, pre, true, 3);
     check( (pre[0] == 0.f) && !std::signbit(pre[0]) && (pre[1] == 0.f) && std::signbit(pre[1]) && (pre[3] == FLT_MAX),
            "ofxsPremult, alpha = +inf: a colour of 0 stays a signed 0", pre[0] );
+}
+
+// An infinite or overflowing unpremultiplied colour is +-inf: the quotient is not clamped to +-FLT_MAX, with or
+// without Invert, and premultiplying it back gives +-inf (an operation that would make a NaN guards itself)
+void
+checkUnpremultInfinite()
+{
+    using OFX::ofxsPremult;
+    using OFX::ofxsUnPremult;
+    for (const bool invert : { false, true }) {
+        // an infinite colour, alpha = 0.5 (and 1 - alpha = 0.5)
+        {
+            const float src[4] = { INFINITY, -INFINITY, 0.25f, 0.5f };
+            float unp[4], pre[4];
+            ofxsUnPremult<float, 4, 1>(src, unp, true, 3, invert);
+            check( (unp[0] == INFINITY) && (unp[1] == -INFINITY) && (unp[2] == 0.5f) && (unp[3] == 0.5f),
+                   invert ? "ofxsUnPremult inverted: an infinite colour stays +-inf" : "ofxsUnPremult: an infinite colour stays +-inf",
+                   unp[0] );
+            ofxsPremult<float, 4, 1>(unp, pre, true, 3, invert);
+            check( (pre[0] == INFINITY) && (pre[1] == -INFINITY) && (pre[2] == 0.25f) && (pre[3] == 0.5f),
+                   invert ? "inverted (un)premult: an infinite colour comes back +-inf" : "(un)premult: an infinite colour comes back +-inf",
+                   pre[0] );
+        }
+        // a huge colour with a tiny alpha (or 1 - alpha) = 2^-20, above FLT_EPSILON: the quotient overflows
+        {
+            const float tiny = 0x1p-20f;
+            const float src[4] = { 1e38f, -1e38f, 0x1p-21f, invert ? 1.f - tiny : tiny };
+            float unp[4];
+            ofxsUnPremult<float, 4, 1>(src, unp, true, 3, invert);
+            check( (unp[0] == INFINITY) && (unp[1] == -INFINITY) && (unp[2] == 0.5f),
+                   invert ? "ofxsUnPremult inverted: an overflowing quotient gives +-inf" : "ofxsUnPremult: an overflowing quotient gives +-inf",
+                   unp[0] );
+        }
+    }
+    // an infinite colour with an infinite alpha: divided by FLT_MAX, still +-inf, and back
+    {
+        const float src[4] = { INFINITY, -INFINITY, 0.5f, INFINITY };
+        float unp[4], pre[4];
+        ofxsUnPremult<float, 4, 1>(src, unp, true, 3);
+        ofxsPremult<float, 4, 1>(unp, pre, true, 3);
+        check( (unp[0] == INFINITY) && (unp[1] == -INFINITY) && (pre[0] == INFINITY) && (pre[1] == -INFINITY) &&
+               (std::abs(pre[2] - 0.5f) <= 1e-5f) && (pre[3] == FLT_MAX),
+               "(un)premult, alpha = +inf: an infinite colour stays +-inf", unp[0] );
+    }
 }
 
 void
@@ -605,6 +656,42 @@ checkMixClamp()
     }
 }
 
+// The mix keeps infinities, and guards only the NaNs it would make itself (opposite infinities)
+void
+checkMixInfinite()
+{
+    using OFX::ofxsMixValue;
+    const float inf = INFINITY;
+    // an infinity mixed with a finite value stays infinite, from either side
+    check(ofxsMixValue(inf, 0.5f, 0.25f) == inf, "ofxsMixValue: inf mixed with a finite value stays inf", 0.25);
+    check(ofxsMixValue(0.5f, -inf, 0.75f) == -inf, "ofxsMixValue: a finite value mixed with -inf stays -inf", 0.75);
+    check(ofxsMixValue(inf, inf, 0.5f) == inf, "ofxsMixValue: two equal infinities stay inf", 0.5);
+    // two finite products beyond the float range: +-inf, not +-FLT_MAX; a finite exact result stays finite
+    check(ofxsMixValue(3e38f, -3e38f, 2.f) == inf, "ofxsMixValue: an overflowing finite mix gives inf", 2.);
+    check(ofxsMixValue(3e38f, 3e38f, 3.f) == 3e38f, "ofxsMixValue: two overflowing products that cancel, computed in double", 3.);
+    check(ofxsMixValue(3e38f, 3e38f, 2.f) == 3e38f, "ofxsMixValue: one overflowing product, brought back in range, computed in double", 2.);
+    // opposite infinities: the infinity with the larger weight, 0 for equal weights
+    check(ofxsMixValue(inf, -inf, 0.75f) == inf, "ofxsMixValue: opposite infinities, Mix 0.75 gives tmp", 0.75);
+    check(ofxsMixValue(inf, -inf, 0.25f) == -inf, "ofxsMixValue: opposite infinities, Mix 0.25 gives src", 0.25);
+    check(ofxsMixValue(inf, -inf, 0.5f) == 0.f, "ofxsMixValue: opposite infinities, Mix 0.5 gives 0", 0.5);
+    check(ofxsMixValue(inf, inf, 2.f) == inf, "ofxsMixValue: extrapolated, 2 inf - inf gives inf", 2.);
+    check(ofxsMixValue(inf, inf, -1.f) == inf, "ofxsMixValue: extrapolated, -inf + 2 inf gives inf", -1.);
+    // a NaN input gives 0, as before
+    check(ofxsMixValue(NAN, 0.5f, 0.5f) == 0.f, "ofxsMixValue: a NaN input gives 0", 0.5);
+    // through ofxsMixPix and ofxsMaskMixPix, with and without a source pixel
+    const float tmp[4] = { inf, -inf, inf, 0.5f };
+    const float src[4] = { 0.5f, 0.5f, -inf, 0.5f };
+    float dst[4];
+    OFX::ofxsMixPix<float, 4, 1>(tmp, src, 0.5f, dst);
+    check( (dst[0] == inf) && (dst[1] == -inf) && (dst[2] == 0.f) && (dst[3] == 0.5f), "ofxsMixPix: infinities kept, opposite ones at 0.5 give 0", dst[0] );
+    OFX::ofxsMixPix<float, 4, 1>(tmp, NULL, 0.5f, dst);
+    check( (dst[0] == inf) && (dst[1] == -inf), "ofxsMixPix without a source: an infinity stays infinite", dst[0] );
+    OFX::ofxsMaskMixPix<float, 4, 1, true>(tmp, 0, 0, src, false, NULL, 0.25f, false, dst);
+    check( (dst[0] == inf) && (dst[1] == -inf) && (dst[2] == -inf), "ofxsMaskMixPix: infinities kept, opposite ones at 0.25 give src", dst[2] );
+    OFX::ofxsMaskMixPix<float, 4, 1, true>(tmp, 0, 0, NULL, false, NULL, 0.25f, false, dst);
+    check( (dst[0] == inf) && (dst[1] == -inf), "ofxsMaskMixPix without a source: an infinity stays infinite", dst[0] );
+}
+
 } // namespace
 
 int
@@ -613,10 +700,12 @@ main()
     checkFringe();
     checkPremultInvert();
     checkInfiniteAlpha();
+    checkUnpremultInfinite();
     checkChannels();
     checkMaskClamp();
     checkMaskClampFromMajor();
     checkMixClamp();
+    checkMixInfinite();
     std::printf("mask fringe, premult invert, channels, mask clamp, mix clamp: %d checks, %d failed\n", gChecks, gFailures);
 
     return gFailures ? 1 : 0;

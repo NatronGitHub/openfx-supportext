@@ -426,6 +426,7 @@ ofxsToRGBA(const PIX *srcPix,
 // normalize in [0,1] and unpremultiply srcPix
 // if premult is false, just normalize
 // unpremult by alpha <= 0 gives identity, by alpha = +inf as by FLT_MAX
+// the quotient is not clamped: an overflow, or an infinite colour, gives +-inf
 // premult(unpremult(p)) or unpremult(premult(p)) is thus not identity for alpha <= 0
 // premultInvert (the (un)premult Invert, kParamPremultInvert): divide by d = 1 - alpha instead, only where
 // FLT_EPSILON < d < 1, as openfx-misc's reference cases (openfx-misc#271): d >= 1 (alpha <= 0) and d <= 0 (alpha >= 1)
@@ -471,8 +472,8 @@ ofxsUnPremult(const PIX *srcPix,
         const float d = 1.f - a;
         for (int c = 0; c < 3; ++c) {
             const float v = srcPix[c] / (float)maxValue;
-            // as below: a quotient beyond the float range gives +-FLT_MAX
-            unpPix[c] = ( (FLT_EPSILON < d) && (d < 1.f) ) ? clampBeyondFloatRange<float>(v / (double)d) : v;
+            // as below: the plain float division, an overflow or an infinite colour gives +-inf
+            unpPix[c] = ( (FLT_EPSILON < d) && (d < 1.f) ) ? v / d : v;
         }
         unpPix[3] = a;
 
@@ -492,16 +493,16 @@ ofxsUnPremult(const PIX *srcPix,
     assert(nComponents == 4);
     PIX alpha = srcPix[3];
     if ( alpha > (PIX)(FLT_EPSILON * maxValue) ) {
-        // c / alpha, as the float division c / (float)alpha, except that a quotient beyond the
-        // float range gives +-FLT_MAX instead of +-inf (a huge colour with a tiny alpha, which then
-        // gave inf * 0 or inf - inf = NaN downstream; an infinite colour also gives +-FLT_MAX). The
-        // double quotient of two floats rounded to float is the float quotient, so every finite
-        // result is unchanged; a NaN colour falls through. An infinite alpha divides as FLT_MAX, as ofxsPremult
-        // multiplies by it (c / inf gave 0, which ofxsPremult then multiplied by inf: 0 * inf = NaN).
-        const double a = (std::min)( (double)alpha, (double)FLT_MAX );
-        unpPix[0] = clampBeyondFloatRange<float>(srcPix[0] / a);
-        unpPix[1] = clampBeyondFloatRange<float>(srcPix[1] / a);
-        unpPix[2] = clampBeyondFloatRange<float>(srcPix[2] / a);
+        // c / alpha, the plain float division: a quotient beyond the float range (a huge colour with a
+        // tiny alpha) gives +-inf, and an infinite colour stays +-inf. An infinite value is a valid
+        // result, not an error: an operation that would turn it into a NaN (inf * 0, inf - inf) guards
+        // its own computation, as ofxsPremult and the merge operators do, so it is not clamped here.
+        // An infinite alpha divides as FLT_MAX, as ofxsPremult multiplies by it, so that the round trip
+        // gives back the colour (c / inf gives 0, which ofxsPremult would multiply by inf: 0 * inf = NaN).
+        const float a = (std::min)( (float)alpha, FLT_MAX );
+        unpPix[0] = srcPix[0] / a;
+        unpPix[1] = srcPix[1] / a;
+        unpPix[2] = srcPix[2] / a;
     } else {
         unpPix[0] = srcPix[0] / (float)maxValue;
         unpPix[1] = srcPix[1] / (float)maxValue;
@@ -616,11 +617,22 @@ ofxsPremultPix(const float unpPix[4], //!< interpolated unpremultiplied pixel
 }
 
 
-// tmp * alpha + (1 - alpha) * src, the mix of ofxsMixPix and ofxsMaskMixPix, kept finite. The original
-// float expression gives the result unless both products round to infinity in float (exact products,
-// tested in double, at least 2^128 - 2^103): only then was the old result inf - inf = NaN or +-inf,
-// whether or not the compiler fuses one product into an FMA, and it is computed in double instead. A
-// result beyond the float range gives +-FLT_MAX, and NaN (from a NaN input) gives 0 (clampToFloatRange).
+// tmp * alpha + (1 - alpha) * src, the mix of ofxsMixPix and ofxsMaskMixPix. The original float
+// expression gives the result, an infinite one included: an infinite input, or an overflow, gives
+// +-inf. The mix guards only the NaNs that its own computation would make:
+// - a product rounds to infinity in float (an exact product, tested in double, of at least 2^128 -
+//   2^103) but is finite: the result is computed in double, then rounded to float (+-inf beyond
+//   its range; the other product may bring it back in range, e.g. Mix 2 of 3e38 over 3e38 gives
+//   3e38). The float expression gave +-inf or a NaN there, or, with a product fused into an FMA by
+//   the compiler, the same value up to rounding;
+// - the two products are opposite infinities, with finite weights alpha and 1 - alpha (tmp and src
+//   infinite): each infinity is taken as the same huge value M, so that the mix is M (|w1| - |w2|)
+//   with the sign of the larger weight: the infinity whose weight is larger in magnitude, and 0 for
+//   equal weights (Mix 0.5), where the two cancel; this is also the limit of the mix of two huge
+//   opposite values of the same magnitude. An infinite weight (an overflowing mask times Mix, with
+//   eMixClampNone) gives 0 there, as before;
+// - a NaN, which comes from a NaN input (or from an infinite weight times a colour of 0), gives 0,
+//   as before: a NaN is never a valid result, and an integer destination can't represent it.
 // So every finite result is unchanged.
 inline float
 ofxsMixValue(float tmp,
@@ -628,14 +640,34 @@ ofxsMixValue(float tmp,
              float alpha)
 {
     const float beta = 1.f - alpha;
-    const double p1 = std::fabs( (double)tmp * (double)alpha ); // exact
-    const double p2 = std::fabs( (double)src * (double)beta ); // exact
-    if ( (p1 >= kOfxsFloatOverflow) && (p2 >= kOfxsFloatOverflow) ) {
-        return (float)clampToFloatRange( (double)tmp * alpha + (double)beta * src );
-    }
-    float v = tmp * alpha + beta * src;
+    const double p1 = (double)tmp * (double)alpha; // exact
+    const double p2 = (double)src * (double)beta; // exact
+    if ( std::isinf(p1) && std::isinf(p2) && ( (p1 > 0.) != (p2 > 0.) ) ) {
+        const float w1 = std::fabs(alpha);
+        const float w2 = std::fabs(beta);
 
-    return clampToFloatRange(v);
+        return (w1 > w2) ? (float)p1 : ( (w2 > w1) ? (float)p2 : 0.f );
+    }
+    if ( ( (std::fabs(p1) >= kOfxsFloatOverflow) || (std::fabs(p2) >= kOfxsFloatOverflow) ) &&
+         !std::isinf(p1) && !std::isinf(p2) ) {
+        const double v = p1 + p2;
+
+        return std::isnan(v) ? 0.f : roundFromDouble<float>(v);
+    }
+    const float v = tmp * alpha + beta * src;
+
+    return std::isnan(v) ? 0.f : v;
+}
+
+// tmp * alpha without a source pixel (ofxsMixPix, ofxsMaskMixPix): an infinite tmp or an overflow
+// gives +-inf; a NaN (a NaN input, or an infinite weight times 0) gives 0, as in ofxsMixValue.
+inline float
+ofxsMixNoSourceValue(float tmp,
+                     float alpha)
+{
+    const float v = tmp * alpha;
+
+    return std::isnan(v) ? 0.f : v;
 }
 
 // tmpPix is not normalized, it is within [0,maxValue] (but is allowed to be outside of this range)
@@ -675,7 +707,7 @@ ofxsMixPix(const float *tmpPix, //!< interpolated pixel
                 }
             } else {
                 for (int c = 0; c < nComponents; ++c) {
-                    float v = clampToFloatRange(tmpPix[c] * alpha); // a huge mix value could overflow
+                    float v = ofxsMixNoSourceValue(tmpPix[c], alpha);
                     dstPix[c] = ofxsClampIfInt<PIX, maxValue>(v, 0, maxValue);
                 }
             }
@@ -761,7 +793,7 @@ ofxsMaskMixPix(const float *tmpPix, //!< interpolated pixel
                 }
             } else {
                 for (int c = 0; c < nComponents; ++c) {
-                    float v = clampToFloatRange(tmpPix[c] * alpha); // an inf mask gives alpha = +-FLT_MAX
+                    float v = ofxsMixNoSourceValue(tmpPix[c], alpha);
                     dstPix[c] = ofxsClampIfInt<PIX, maxValue>(v, 0, maxValue);
                 }
             }

@@ -201,10 +201,15 @@ add_subdirectory(otherdir)
 #    - mask_fringe_premult_invert: the Fringe of the shared mask block and the Invert of the shared (un)premult
 #      block (ofxsMaskMix.h) give the weights and quotients of openfx-misc's reference cases, and their
 #      defaults the former results; the runtime channel selector helpers of ofxsRGBAProcessing.h
-#      (openfx-misc#271); the default (un)premult of an infinite alpha, which gives a finite colour; the mask
+#      (openfx-misc#271); the default (un)premult of an infinite alpha, which gives a finite colour; an
+#      infinite or overflowing unpremultiplied colour, which stays +-inf, with and without Invert; the mask
 #      clamp (eMaskClampWeight) gives the weights measured on the reference host (but Fringe with Invert Mask,
 #      the complement of Fringe for every mask, continuous at 1), and its default the former ones (#358), and
-#      ofxsMaskClampFromMajor picks it from a first major version on. Header-only, as prefilter_roi;
+#      ofxsMaskClampFromMajor picks it from a first major version on; the mix keeps infinities and gives
+#      opposite infinities the one with the larger weight (0 for equal weights). Header-only, as prefilter_roi;
+#    - merge_infinite: the Merge operators of ofxsMerging.h keep an infinite input (Plus of inf is inf), and
+#      give the limit of their formula where it would make a NaN (inf - inf, inf * 0, inf / inf), each
+#      infinity being the same huge value; the HSL modes give no NaN. Header-only, as mask_fringe_premult_invert;
 #    - transform3x3_paths: Transform3x3Plugin's render gives the per-pixel interpolation of its kernel,
 #      mixed and masked by ofxsMaskMix, bit for bit, on every depth, masked, with Mix and motion blur (the
 #      row driver, #303), and for the transforms that take the pixel copy (#313) or the two passes (#314);
@@ -380,6 +385,9 @@ target_link_libraries(functional_filter_ties PRIVATE openfx::Support)
 sx_test_program(functional_mask_fringe_premult_invert mask_fringe_premult_invert.cpp)
 target_include_directories(functional_mask_fringe_premult_invert PRIVATE "${SX_SUPPORTEXT_DIR}")
 target_link_libraries(functional_mask_fringe_premult_invert PRIVATE openfx::Support)
+sx_test_program(functional_merge_infinite merge_infinite.cpp)
+target_include_directories(functional_merge_infinite PRIVATE "${SX_SUPPORTEXT_DIR}")
+target_link_libraries(functional_merge_infinite PRIVATE openfx::Support)
 sx_test_program(functional_mock_host mock_host.cpp)
 target_link_libraries(functional_mock_host PRIVATE openfx::Support)
 sx_test_program(functional_multiplane multiplane.cpp)
