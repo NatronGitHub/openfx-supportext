@@ -2,12 +2,25 @@
 
 **TL;DR.** Small tools for parity tests, which render the same scene in a
 host under test and in a reference host (Foundry's Nuke) and compare the
-pixels: tiles for images too large for the reference host's free edition, an
-OCIO configuration copy that the reference host accepts, and SeNoise's
-histogram against the reference host's Noise. The plug-in repositories call
-them through their `SupportExt` submodule.
+pixels: a writer of reference-host scripts from OFX nodes, a node-by-node
+comparison with the reference host, tiles for images too large for the
+reference host's free edition, an OCIO configuration copy that the reference
+host accepts, and SeNoise's histogram against the reference host's Noise. The
+plug-in repositories call them through their `SupportExt` submodule.
 
 ## Summary
+
+A parity test of a whole scene starts from a project of the host under test
+and needs the same scene as a reference-host script. `nk.py` writes that
+script: its node blocks, groups and masks, the layout of the node graph, and
+one converter per OFX plug-in (openfx-misc, openfx-io, CImg), which maps the
+node's parameters onto the reference node's knobs and writes a row of the
+mapping table, saying how exact the mapping is. The host under test's side
+reads its own project format and gives `nk.py` a context, through which the
+converters read the parameter values, and registers its own built-in nodes
+there. `refhost_diff.py` then renders the script in the reference host node
+by node, one image per node and frame, and compares each with the image that
+the host under test wrote for the same node.
 
 Two obstacles come up in nearly every parity test. The free non-commercial
 edition of the reference host refuses images larger than 1920x1080:
@@ -31,14 +44,15 @@ independent of Natron: no Natron binary, no Natron Python API, no Natron
 project format, and no Natron paths or environment variables. The parity tests
 themselves, and any code that reads a host's project files or runs a
 particular host, belong to the repositories that run them. Natron-Tests keeps
-the Natron-dependent tools (dumping Natron projects, converting them into
-reference-host scripts, rendering with NatronRenderer), and its own copy of
-`ref_ocio.py` keeps `natron_config()`, which finds Natron's bundled OCIO
-configuration and which its `node_diff.py` calls.
+the Natron-dependent layer: dumping Natron projects, converting Natron's
+built-in nodes and giving `nk.py` its context, rendering with NatronRenderer,
+and finding Natron's bundled OCIO configuration (its `natron_ocio.py`).
 
-The first section below says how a repository calls the tools, the next three
-describe them, then come the requirements, and last, why the Transform3x3
-Clamp helpers of `tests/cmake/tools/` are not part of this set.
+The first section below says how a repository calls the tools, the next five
+describe them (the script writer, the node-by-node comparison, the tiles, the
+OCIO copy and the noise histograms), then come the requirements and the
+tests, and last, why the Transform3x3 Clamp helpers of `tests/cmake/tools/`
+are not part of this set.
 
 ## Calling the tools from a repository
 
@@ -61,6 +75,55 @@ tiles, the OCIO copy) out of its own history with its `.gitignore`. A change
 to a tool reaches a caller only when it bumps its submodule. When the change
 alters a generated script or a measured difference, the bump goes in the same
 pull request as the regenerated files.
+
+## Scripts: nk.py
+
+`nk.py` is a module, not a command. Its `convert(ctx, node)` writes one
+node's block, `emit()` the blocks of a node list (groups and masks included),
+and `layout()` places the nodes as the host under test's graph does. Each
+converter is keyed by its plug-in ID and returns the reference class, its
+knobs, its inputs and the rows of the mapping table. A known difference
+between the plug-in and the reference node is written as a row of that table,
+never reproduced (the reference host's defects included), so the measured
+difference stays visible.
+
+The context is an object of the caller's. Its methods give the effective
+parameter values of a node (`p`, `v`, `opt`, `animated`, `value_script`,
+`scalar`, `vec`, `process_channels`), with x of the canonical 2D parameters
+(`CANONICAL_XY`) already in pixels, a node's inputs (`inputs`,
+`input_slots`), its plug-in ID and major version (`plugin`, `saved_plugin`,
+`version`), a parameter as saved (`saved`, for curves), and the note for a
+one-channel plane read as RGBA (`one_channel_note`). Its attributes hold the
+host's own converters and the plug-ins that read their planes themselves
+(`converters`, `planes_handled`), the parameters read so far (`used`), the
+layers, the placeholders written for unknown nodes, whether the target is the
+free non-commercial edition (`non_commercial`) and the pixel aspect ratio
+(`par`). The module docstring lists them with their arguments, and
+`test_nk.py` has a minimal context made of dictionaries.
+
+## Comparisons: refhost_diff.py
+
+`refhost_diff.py` renders the script in the reference host and compares it
+with the host under test, node by node. For every node on the rendered path,
+the reference host writes `WORK/out/ref_<node>.<frame>.exr` (32-bit float,
+linear, cropped to the project format), and the host under test is expected
+to have written `WORK/out/<test>_<node>.<frame>.exr` the same way. The `cmp`
+step gives the mean and maximum absolute difference per channel of each pair,
+runs `idiff` on the nodes of `--idiff-nodes`, and fills the measured
+differences into the mapping table of `--mapping`. The `bake` step makes the
+Roto shapes of `--roto` through the reference host's Python roto API, writes
+their curves into the script and, for the free edition, saves its `.nknc`
+copy. A caller that renders its own side can import the module and reuse its
+options (`add_arguments()`) and steps (`bake()`, `run_ref()`, `compare()`),
+as Natron-Tests does for Natron:
+
+    python3 SupportExt/parity/refhost_diff.py --project-dir DIR \
+        --nk SCRIPT.nk --roto ROTO.json --tiles TILES.json --ocio CONFIG \
+        --work /tmp/DIR --test PREFIX --steps ref,cmp
+
+The reference host runs through the program named by `$REFHOST_RUN`, as for
+`noise_quantiles.py` below, with the timeout in seconds in
+`$REFHOST_TIMEOUT`.
 
 ## Tiles: make_tiles.py and TiledRead.gizmo
 
@@ -126,10 +189,22 @@ more:
 - `noise_quantiles.py` needs numpy, the OpenImageIO Python module, the
   reference host (through `$REFHOST_RUN`), and `SeNoiseTables.h` from the
   SeExpr library's sources.
-- `ref_ocio.py` needs only the standard library.
+- `refhost_diff.py` needs numpy, the OpenImageIO Python module, `idiff` for
+  `--idiff-nodes`, the reference host (through `$REFHOST_RUN`), and
+  `oiiotool` or Pillow for the tiles.
+- `nk.py` and `ref_ocio.py` need only the standard library.
 
-None of these tools has unit checks yet, so SupportExt's CI doesn't run them.
-The parity tests that call them check them, locally.
+## Tests
+
+`test_nk.py` tests `nk.py` with a context made of dictionaries: the pixel
+coordinates of the canonical 2D parameters, the SeNoise lookup, and the text
+and layout of a script with a node registered by the caller and a
+placeholder. It needs only the standard library, and SupportExt's CI runs it:
+
+    python3 -I parity/test_nk.py
+
+The other tools need the reference host, so they are checked by the parity
+tests that call them, locally.
 
 ## The Transform3x3 Clamp helpers
 
