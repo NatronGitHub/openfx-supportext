@@ -1,3 +1,20 @@
+# ***** BEGIN LICENSE BLOCK *****
+# This file is part of openfx-supportext <https://github.com/NatronGitHub/openfx-supportext>,
+# (C) 2018-2027 The Natron developers
+#
+# openfx-supportext is free software: you can redistribute it and/or modify
+# it under the terms of the GNU General Public License as published by
+# the Free Software Foundation; either version 2 of the License, or
+# (at your option) any later version.
+#
+# openfx-supportext is distributed in the hope that it will be useful,
+# but WITHOUT ANY WARRANTY; without even the implied warranty of
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+# GNU General Public License for more details.
+#
+# You should have received a copy of the GNU General Public License
+# along with openfx-supportext.  If not, see <http://www.gnu.org/licenses/gpl-2.0.html>
+# ***** END LICENSE BLOCK *****
 # TiledRead: an image larger than the 1920x1080 that the non-commercial edition of the reference
 # host accepts, read from tiles cut out of it.
 #
@@ -6,7 +23,7 @@
 # tile_width x tile_height except those of the last column and of the last row, which get what is
 # left. The file pattern names them with %r (the row) and %c (the column), from 0, and with the
 # frame number (%04d) for a sequence, whose frame range is first to last (held before and after);
-# Tcl in it is evaluated, as in a Read. parity/common/make_tiles.py cuts the tiles and gives the
+# Tcl in it is evaluated, as in a Read. make_tiles.py (next to this file) cuts the tiles and gives the
 # knob values. Each tile is read raw (with auto alpha when asked), moved to its place
 # by whole pixels (impulse filter) and added (Merge plus) to a black transparent Constant of the
 # output format, since the non-commercial edition refuses a format larger than 1920x1080; the
