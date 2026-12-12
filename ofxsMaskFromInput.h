@@ -27,7 +27,8 @@
  * menu is the fixed list None, R, G, B, A of the color layer. With them, its options are named by
  * ImagePlaneDesc::getChannelOption(): the color channels, then the hard-coded layers
  * (ImagePlaneDesc::getHardCodedNonColorPlanes()) on hosts without dynamic choices, or the input's
- * layers on hosts with them, refreshed in getClipPreferences() by updateInputChannelMenu().
+ * layers on hosts with them, refreshed in getClipPreferences() by updateInputChannelMenu()
+ * (InputChannelMenu).
  *
  * Inject writes the mask, as it is, into the a channel of the "mask" layer of the output. It is a
  * custom layer, so it needs the multiplane suite V2 (hostHasPlaneSuiteV2()). Its writer, InjectProcessor, is
@@ -51,31 +52,35 @@
 namespace OFX {
 namespace MultiPlane {
 
-// An option of a None + channels menu: its label, hint and name (enum).
-struct InputChannelOption
+// The options of a None + channels menu (Factory::describeInContextAddInputChannelChoice()).
+enum class InputChannelMenu
 {
-    std::string label, hint, name;
+    eFixed, // None, R, G, B, A of the color layer: hosts without the multiplane suites (OFX 1.4)
+    eHardCodedLayers, // None, the color channels and those of the hard-coded layers: no dynamic choices
+    eInputLayers, // None, the color channels and those of the input's layers (updateInputChannelMenu())
 };
-
-// The options of a None + channels menu of inputName ("B", "the input"): None, then each channel of planes,
-// named by ImagePlaneDesc::getChannelOption(), with the hint "<label> of <inputName>.".
-std::vector<InputChannelOption> getInputChannelOptions(const std::vector<ImagePlaneDesc>& planes,
-                                                       const std::string& inputName);
 
 // The OFX plane string of the color layer.
 const std::string& getColorPlaneString();
 
-// The layers of clip other than the color layer, in the order the host gives them (multiplane suites only;
-// none when clip is null or not connected).
-std::vector<ImagePlaneDesc> getClipOtherPlanes(const Clip* clip);
+// The component index of RGBA channel rgbaIndex (0 to 3) in an image with these components (Alpha, RGB or
+// RGBA), or -1 if it has no such channel.
+int getColorChannelComponentIndex(PixelComponentEnum components, int rgbaIndex);
 
 // The layers that a channel option of the multiplane suites can name: the color layer, the hard-coded ones,
-// then those of the clips (null clips are skipped), each once.
+// then those of the clips (null or disconnected clips have none), in that order. The first that matches an
+// option wins.
 std::vector<ImagePlaneDesc> getInputChannelPlanes(const std::vector<const Clip*>& clips);
 
-// The option of param selected at time: its name (enum) on hosts that give names, else its label (*byLabel).
-// Empty if the value is not an option.
-std::string getSelectedOption(const ChoiceParam& param, double time, bool* byLabel);
+// The option of a Choice param selected at a time: its name (enum) on hosts that give names, else its label
+// (byLabel). The option is empty if the value is not an option.
+struct SelectedOption
+{
+    std::string option;
+    bool byLabel = false;
+};
+
+SelectedOption getSelectedOption(const ChoiceParam& param, double time);
 
 // Is option (a name, or a label when byLabel) the None option of the multiplane menus?
 bool isNoneOption(const std::string& option, bool byLabel);
@@ -87,54 +92,58 @@ struct InputChannel
     {
         eKindNone = 0, // None
         eKindChannel,
-        eKindMissing, // an option that names no channel of the candidate layers, or a value that is not an option
+        eKindMissing, // an option that names no channel of the candidate layers or of the input, or a value that
+                      // is not an option
     };
     KindEnum kind = eKindNone;
     std::string plane; // its OFX plane string (getColorPlaneString() for the color layer)
-    int index = 0; // the RGBA index in the color layer, else the index in the layer
+    int index = 0; // the RGBA index in the color layer (getColorChannelComponentIndex() gives its component index),
+                   // else the index in the layer
 };
 
 // The channel that option (a name, or a label when byLabel) names among planes: eKindChannel, or eKindMissing.
 InputChannel findChannelOption(const std::vector<ImagePlaneDesc>& planes, const std::string& option, bool byLabel);
 
-// The channel that a None + channels menu (Factory::describeInContextAddInputChannelChoice()) selects at time.
-// multiPlane: the menu was described with the multiplane suites; its options are then looked up among
-// getInputChannelPlanes(clips). It does not check that the input has the channel (an RGB input has no alpha).
-InputChannel getInputChannel(const ChoiceParam& param, double time, bool multiPlane,
-                             const std::vector<const Clip*>& clips);
+// The channel of input that a None + channels menu, described as menu, selects at time. The options of the
+// multiplane menus are looked up among getInputChannelPlanes({input}). A color channel that a connected input
+// lacks (the alpha of an RGB input) is eKindMissing; a disconnected input has every channel (its images are black).
+InputChannel getInputChannel(const ChoiceParam& param, double time, InputChannelMenu menu, const Clip* input);
 
-// Refresh a None + channels menu with the color channels and clip's layers, for hosts with dynamic choices and
-// the multiplane suite V2 (call it from getClipPreferences()). The options are reset only when they change: the
-// host keeps the selected option by its name.
-void updateInputChannelMenu(ChoiceParam& param, const Clip* clip, const std::string& inputName);
+// Refresh a None + channels menu described as InputChannelMenu::eInputLayers with the color channels and input's
+// layers (call it from getClipPreferences()); it does nothing for the other menus. The options are reset only when
+// they change: the host keeps the selected option by its name.
+void updateInputChannelMenu(ChoiceParam& param, InputChannelMenu menu, const Clip* input, const std::string& inputName);
 
 // The OFX plane string of the mask layer that Inject writes (kMultiPlaneInjectPlaneID, one channel
 // kMultiPlaneInjectPlaneChannel).
 const std::string& getInjectPlaneString();
 
-// Does the host have the multiplane suite V2 (custom layers, which Inject writes)? With needDynamicChoices,
-// the host must also support dynamic choices (for menus of the input's layers). Call it from describe().
-bool hostHasPlaneSuiteV2(bool needDynamicChoices);
+// Does the host have the multiplane suite V2 (custom layers, which Inject writes)? Call it from describe().
+bool hostHasPlaneSuiteV2();
+
+// Does the host support dynamic choices (menus that follow the input's layers)? False without
+// OFX_EXTENSIONS_NATRON.
+bool hostHasDynamicChoices();
 
 namespace Factory {
-// A None + channels menu of inputName, None by default, not animated and a clip preferences slave param:
-// the fixed list None, R, G, B, A without multiPlane; with it, None and the color channels, then the
-// channels of the hard-coded layers when the host has no dynamicChoices (else updateInputChannelMenu() adds
-// those of the input).
+// A None + channels menu of inputName ("B", "the input"), None by default, not animated and a clip preferences
+// slave param, with the options of menu. The channel options are named by ImagePlaneDesc::getChannelOption(), with
+// the hint "<label> of <inputName>.".
 ChoiceParamDescriptor* describeInContextAddInputChannelChoice(ImageEffectDescriptor& desc,
                                                               PageParamDescriptor* page,
                                                               const std::string& name,
                                                               const std::string& label,
                                                               const std::string& hint,
                                                               const std::string& inputName,
-                                                              bool multiPlane,
-                                                              bool dynamicChoices);
+                                                              InputChannelMenu menu);
 
-// The Inject checkbox, off by default, not animated and a clip preferences slave param; maskFromLabel is
-// the label of the plug-in's Mask From Input menu, for the hint. Only with hostHasPlaneSuiteV2().
+// The Inject checkbox, off by default, not animated and a clip preferences slave param, for hosts with
+// hostHasPlaneSuiteV2(). maskFromLabel is the label of the plug-in's Mask From Input menu, and maskFringe whether
+// it has the Fringe param of ofxsMaskDescribeParams(), for the hint.
 BooleanParamDescriptor* describeInContextAddInjectParam(ImageEffectDescriptor& desc,
                                                         PageParamDescriptor* page,
-                                                        const std::string& maskFromLabel);
+                                                        const std::string& maskFromLabel,
+                                                        bool maskFringe);
 } // namespace Factory
 } // namespace MultiPlane
 } // namespace OFX

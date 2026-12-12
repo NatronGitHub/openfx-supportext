@@ -34,8 +34,11 @@
 
 namespace OFX {
 namespace MultiPlane {
-// Inject: writes channel maskIndex of maskImg, as it is, into every component of the output's mask layer
-// (0 where there is no mask image, or outside it).
+// Inject: writes component maskIndex of maskImg, as it is, into every component of the output's mask layer (0
+// where there is no mask image, or outside it).
+// Preconditions: maskImg (if any) has the depth of the output (PIX), and maskIndex is a component index of maskImg,
+// 0 to its component count minus 1 (getColorChannelComponentIndex(), ofxsMaskFromInput.h, gives it for a color
+// channel). An index out of that range is a bug of the caller: it asserts, and writes 0 in release builds.
 template <class PIX>
 class InjectProcessor
     : public ImageProcessor
@@ -48,6 +51,11 @@ public:
         , _maskImg(maskImg)
         , _maskIndex(maskIndex)
     {
+        const bool inRange = !maskImg || ( (0 <= maskIndex) && ( maskIndex < maskImg->getPixelComponentCount() ) );
+        assert(inRange);
+        if (!inRange) {
+            _maskImg = nullptr; // no mask: never read past the pixel
+        }
     }
 
 private:

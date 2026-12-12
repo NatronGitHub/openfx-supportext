@@ -24,11 +24,20 @@
 
 #include "ofxsMaskFromInput.h"
 
-#include <algorithm>
+#include <cassert>
 
 namespace OFX {
 namespace MultiPlane {
+namespace {
 
+// An option of a None + channels menu: its label, hint and name (enum).
+struct InputChannelOption
+{
+    std::string label, hint, name;
+};
+
+// The options of a None + channels menu of inputName: None, then each channel of planes, named by
+// ImagePlaneDesc::getChannelOption(), with the hint "<label> of <inputName>.".
 std::vector<InputChannelOption>
 getInputChannelOptions(const std::vector<ImagePlaneDesc>& planes,
                        const std::string& inputName)
@@ -46,6 +55,30 @@ getInputChannelOptions(const std::vector<ImagePlaneDesc>& planes,
     return options;
 }
 
+// The layers of clip other than the color layer, in the order the host gives them (none when clip is null or
+// not connected).
+std::vector<ImagePlaneDesc>
+getClipOtherPlanes(const Clip* clip)
+{
+    std::vector<ImagePlaneDesc> planes;
+    if ( !clip || !clip->isConnected() ) {
+        return planes;
+    }
+    std::vector<std::string> present;
+    clip->getPlanesPresent(&present);
+    for (const std::string& p : present) {
+        if ( !ImagePlaneDesc::isColorPlane(p) ) {
+            const ImagePlaneDesc plane = ImagePlaneDesc::mapOFXPlaneStringToPlane(p);
+            if (plane) {
+                planes.push_back(plane);
+            }
+        }
+    }
+
+    return planes;
+}
+} // namespace
+
 const std::string&
 getColorPlaneString()
 {
@@ -54,29 +87,20 @@ getColorPlaneString()
     return s;
 }
 
-std::vector<ImagePlaneDesc>
-getClipOtherPlanes(const Clip* clip)
+int
+getColorChannelComponentIndex(PixelComponentEnum components,
+                              int rgbaIndex)
 {
-    std::vector<ImagePlaneDesc> planes;
-#ifdef OFX_EXTENSIONS_NUKE
-    if ( !clip || !clip->isConnected() ) {
-        return planes;
+    switch (components) {
+    case ePixelComponentRGBA:
+        return (0 <= rgbaIndex && rgbaIndex < 4) ? rgbaIndex : -1;
+    case ePixelComponentRGB:
+        return (0 <= rgbaIndex && rgbaIndex < 3) ? rgbaIndex : -1;
+    case ePixelComponentAlpha:
+        return (rgbaIndex == 3) ? 0 : -1;
+    default:
+        return -1;
     }
-    std::vector<std::string> present;
-    clip->getPlanesPresent(&present);
-    for (const std::string& p : present) {
-        if ( !ImagePlaneDesc::isColorPlane(p) && ( p != getColorPlaneString() ) ) {
-            const ImagePlaneDesc plane = ImagePlaneDesc::mapOFXPlaneStringToPlane(p);
-            if (plane) {
-                planes.push_back(plane);
-            }
-        }
-    }
-#else
-    unused(clip);
-#endif
-
-    return planes;
 }
 
 std::vector<ImagePlaneDesc>
@@ -88,35 +112,31 @@ getInputChannelPlanes(const std::vector<const Clip*>& clips)
     }
     for (const Clip* clip : clips) {
         for ( const ImagePlaneDesc& plane : getClipOtherPlanes(clip) ) {
-            if ( std::find(planes.begin(), planes.end(), plane) == planes.end() ) {
-                planes.push_back(plane);
-            }
+            planes.push_back(plane);
         }
     }
 
     return planes;
 }
 
-std::string
+SelectedOption
 getSelectedOption(const ChoiceParam& param,
-                  double time,
-                  bool* byLabel)
+                  double time)
 {
+    SelectedOption r;
     const int i = param.getValueAtTime(time);
-    std::string option;
-    *byLabel = false;
     if ( (i < 0) || ( i >= param.getNOptions() ) ) {
-        return option;
+        return r;
     }
 #ifdef OFX_EXTENSIONS_NATRON
-    param.getEnum(i, option);
+    param.getEnum(i, r.option);
 #endif
-    if ( option.empty() ) {
-        param.getOption(i, option);
-        *byLabel = true;
+    if ( r.option.empty() ) {
+        param.getOption(i, r.option);
+        r.byLabel = true;
     }
 
-    return option;
+    return r;
 }
 
 bool
@@ -144,6 +164,8 @@ findChannelOption(const std::vector<ImagePlaneDesc>& planes,
             if ( plane.isColorPlane() ) {
                 static const std::string rgba = "RGBA";
                 const std::size_t c = rgba.find(plane.getChannels()[k]);
+                // the only color layer of the multiplane menus is RGBA
+                assert(c != std::string::npos);
                 if (c == std::string::npos) {
                     return r;
                 }
@@ -165,16 +187,16 @@ findChannelOption(const std::vector<ImagePlaneDesc>& planes,
 InputChannel
 getInputChannel(const ChoiceParam& param,
                 double time,
-                bool multiPlane,
-                const std::vector<const Clip*>& clips)
+                InputChannelMenu menu,
+                const Clip* input)
 {
     InputChannel r;
     const int i = param.getValueAtTime(time);
-    if (!multiPlane) {
-        // the fixed list: None, R, G, B, A
-        if (i == 0) {
-            return r;
-        }
+    if (i == 0) {
+        return r; // None is the first option of every menu
+    }
+    if (menu == InputChannelMenu::eFixed) {
+        // None, R, G, B, A
         if ( (i < 0) || (i > 4) ) {
             r.kind = InputChannel::eKindMissing;
 
@@ -183,36 +205,42 @@ getInputChannel(const ChoiceParam& param,
         r.kind = InputChannel::eKindChannel;
         r.plane = getColorPlaneString();
         r.index = i - 1;
+    } else {
+        // None first, then "layer.channel" names
+        if ( (i < 0) || ( i >= param.getNOptions() ) ) {
+            // also the selected option that is gone (a host with dynamic choices keeps the index when the input
+            // loses the layer)
+            r.kind = InputChannel::eKindMissing;
 
-        return r;
+            return r;
+        }
+        const SelectedOption s = getSelectedOption(param, time);
+        if ( isNoneOption(s.option, s.byLabel) ) {
+            return r;
+        }
+        r = findChannelOption(getInputChannelPlanes({input}), s.option, s.byLabel);
     }
-    // None first, then "layer.channel" names
-    if (i <= 0) {
-        return r;
-    }
-    if ( i >= param.getNOptions() ) {
-        // the selected option is gone (a host with dynamic choices keeps the index when the input loses the layer)
+    // a color channel that the input lacks (a disconnected input gives a mask of 0)
+    if ( (r.kind == InputChannel::eKindChannel) && (r.plane == getColorPlaneString()) && input && input->isConnected() &&
+         (getColorChannelComponentIndex(input->getPixelComponents(), r.index) < 0) ) {
         r.kind = InputChannel::eKindMissing;
-
-        return r;
-    }
-    bool byLabel = false;
-    const std::string option = getSelectedOption(param, time, &byLabel);
-    if ( isNoneOption(option, byLabel) ) {
-        return r;
     }
 
-    return findChannelOption(getInputChannelPlanes(clips), option, byLabel);
+    return r;
 }
 
 void
 updateInputChannelMenu(ChoiceParam& param,
-                       const Clip* clip,
+                       InputChannelMenu menu,
+                       const Clip* input,
                        const std::string& inputName)
 {
+    if ( (menu != InputChannelMenu::eInputLayers) || !hostHasDynamicChoices() ) {
+        return;
+    }
     // the color channels, and the layers that the input has
     std::vector<ImagePlaneDesc> planes = {ImagePlaneDesc::getRGBAComponents()};
-    for ( const ImagePlaneDesc& plane : getClipOtherPlanes(clip) ) {
+    for ( const ImagePlaneDesc& plane : getClipOtherPlanes(input) ) {
         planes.push_back(plane);
     }
     std::vector<std::string> labels, hints, names;
@@ -238,27 +266,17 @@ getInjectPlaneString()
 }
 
 bool
-hostHasPlaneSuiteV2(bool needDynamicChoices)
+hostHasPlaneSuiteV2()
 {
-#ifdef OFX_EXTENSIONS_NUKE
-    const ImageEffectHostDescription* host = getImageEffectHostDescription();
-    if (!host->isMultiPlanar) {
-        return false;
-    }
-    if (needDynamicChoices) {
+    return getImageEffectHostDescription()->isMultiPlanar && fetchSuite(kFnOfxImageEffectPlaneSuite, 2, true);
+}
+
+bool
+hostHasDynamicChoices()
+{
 #ifdef OFX_EXTENSIONS_NATRON
-        if (!host->supportsDynamicChoices) {
-            return false;
-        }
+    return getImageEffectHostDescription()->supportsDynamicChoices;
 #else
-
-        return false;
-#endif
-    }
-
-    return fetchSuite(kFnOfxImageEffectPlaneSuite, 2, true) != nullptr;
-#else
-    unused(needDynamicChoices);
 
     return false;
 #endif
@@ -272,15 +290,21 @@ describeInContextAddInputChannelChoice(ImageEffectDescriptor& desc,
                                        const std::string& label,
                                        const std::string& hint,
                                        const std::string& inputName,
-                                       bool multiPlane,
-                                       bool dynamicChoices)
+                                       InputChannelMenu menu)
 {
     ChoiceParamDescriptor* param = desc.defineChoiceParam(name);
     param->setLabel(label);
     param->setHint(hint);
-    if (multiPlane) {
+    if (menu == InputChannelMenu::eFixed) {
+        // the options of getInputChannel() without the multiplane suites
+        param->appendOption("None", "No channel.", "none");
+        param->appendOption("R", "The red channel.", "r");
+        param->appendOption("G", "The green channel.", "g");
+        param->appendOption("B", "The blue channel.", "b");
+        param->appendOption("A", "The alpha channel.", "a");
+    } else {
         std::vector<ImagePlaneDesc> planes = {ImagePlaneDesc::getRGBAComponents()};
-        if (!dynamicChoices) {
+        if (menu == InputChannelMenu::eHardCodedLayers) {
             for ( const ImagePlaneDesc* plane : ImagePlaneDesc::getHardCodedNonColorPlanes() ) {
                 planes.push_back(*plane);
             }
@@ -288,13 +312,6 @@ describeInContextAddInputChannelChoice(ImageEffectDescriptor& desc,
         for ( const InputChannelOption& o : getInputChannelOptions(planes, inputName) ) {
             param->appendOption(o.label, o.hint, o.name);
         }
-    } else {
-        // the options of getInputChannel() without the multiplane suites
-        param->appendOption("None", "No channel.", "none");
-        param->appendOption("R", "The red channel.", "r");
-        param->appendOption("G", "The green channel.", "g");
-        param->appendOption("B", "The blue channel.", "b");
-        param->appendOption("A", "The alpha channel.", "a");
     }
     param->setDefault(0);
     param->setAnimates(false); // the options change with the input's layers
@@ -310,14 +327,15 @@ describeInContextAddInputChannelChoice(ImageEffectDescriptor& desc,
 BooleanParamDescriptor*
 describeInContextAddInjectParam(ImageEffectDescriptor& desc,
                                 PageParamDescriptor* page,
-                                const std::string& maskFromLabel)
+                                const std::string& maskFromLabel,
+                                bool maskFringe)
 {
     // the mask layer is a custom layer
     BooleanParamDescriptor* param = desc.defineBooleanParam(kMultiPlaneParamInject);
     param->setLabel(kMultiPlaneParamInjectLabel);
-    param->setHint("Write the mask (as it is, before Invert Mask and Fringe) into the a channel of the mask "
-                   "layer of the output (on hosts that support custom layers). Without a mask (no Mask input, " +
-                   maskFromLabel + " None), nothing is written.");
+    param->setHint( std::string("Write the mask (as it is, before Invert Mask") + (maskFringe ? " and Fringe" : "") +
+                    ") into the a channel of the mask layer of the output (on hosts that support custom layers). "
+                    "Without a mask (no Mask input, " + maskFromLabel + " None), nothing is written." );
     param->setDefault(false);
     param->setAnimates(false);
     desc.addClipPreferencesSlaveParam(*param);
