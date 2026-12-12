@@ -148,17 +148,15 @@ def senoise(grad, args, size, z):
       OFX).
     """
     yy, xx = np.mgrid[0:HEIGHT, 0:WIDTH].astype(float)
-    x, y = (xx + 1.0) / size, (
-        yy + 1.0
-    ) / size  # pixel centres in canonical coordinates
+    # pixel centres in canonical coordinates
+    x = (xx + 1.0) / size
+    y = (yy + 1.0) / size
     zz = np.full_like(x, z)
-    c, s = math.cos(math.radians(args.xrotate)), math.sin(
-        math.radians(args.xrotate)
-    )
+    c = math.cos(math.radians(args.xrotate))
+    s = math.sin(math.radians(args.xrotate))
     x, y, zz = x, c * y + s * zz, -s * y + c * zz  # X Rotate
-    c, s = math.cos(math.radians(args.yrotate)), math.sin(
-        math.radians(args.yrotate)
-    )
+    c = math.cos(math.radians(args.yrotate))
+    s = math.sin(math.radians(args.yrotate))
     x, y, zz = y, s * x + c * zz, c * x - s * zz  # Y Rotate
     p, out, weight = [x, y, zz], 0.0, 1.0
     for _ in range(args.octaves):

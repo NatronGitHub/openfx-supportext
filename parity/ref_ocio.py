@@ -26,6 +26,15 @@ the displays stay available) and makes its search path absolute, so it works
 from any directory. No colour space or look changes.
 
 The configuration is --config, else $OCIO (the OCIO library's own variable).
+It must be a file: built-in configurations (ocio://...) are not supported.
+
+The tool reads the configuration line by line, not as YAML. It supports
+active_displays, active_views and search_path written on one line each, at
+the start of the line: `search_path: luts` or `search_path: "luts:more"`
+(single or double quotes), and `active_views: [a, b]` or a bare value. It
+refuses, with an error, these keys written as block lists (`- item` lines
+under the key) or as flow lists for search_path, rather than write a broken
+copy. Every other line is copied unchanged.
 
 Usage:
   ref_ocio.py [--config CONFIG] [--out FILE]
@@ -45,12 +54,48 @@ def source_config(config=None):
         config: an OCIO configuration file, or None.
 
     Raises:
-        ValueError: no configuration is given and $OCIO is not set.
+        ValueError: no configuration is given and $OCIO is not set, or the
+            configuration is a built-in one (ocio://...) or not a file.
     """
     config = config or os.environ.get('OCIO')
     if not config:
         raise ValueError('give --config, or set OCIO')
+    if config.startswith('ocio://'):
+        raise ValueError(
+            '%s: built-in configurations are not supported; give the '
+            'configuration file' % config
+        )
+    if not os.path.isfile(config):
+        raise ValueError('%s: no such configuration file' % config)
     return config
+
+
+_KEYS = ('active_displays:', 'active_views:', 'search_path:')
+
+
+def _continues(lines, i):
+    """Tells whether the value of the key on lines[i] goes on past that line.
+
+    Args:
+        lines: the lines of the configuration.
+        i: the index of the line of the key.
+
+    Returns:
+        True if the next line that is neither blank nor a comment is indented
+        or is a `- ` list item, as in a YAML block list.
+    """
+    for line in lines[i + 1:]:
+        if not line.strip() or line.startswith('#'):
+            continue
+        return line[0] in ' \t-'
+    return False
+
+
+def _unquote(value):
+    """Returns value without its enclosing single or double quotes."""
+    if len(value) >= 2 and value[0] == value[-1] and value[0] in '"\'':
+        return value[1:-1]
+    return value
 
 
 def write_reference_config(src, dst):
@@ -62,19 +107,39 @@ def write_reference_config(src, dst):
 
     Returns:
         dst.
+
+    Raises:
+        ValueError: src writes active_displays, active_views or search_path
+            in a form that the tool does not support (see the module
+            docstring).
     """
     base = os.path.dirname(os.path.abspath(src))
-    out = []
     with open(src) as f:
-        for line in f:
-            if line.startswith(('active_displays:', 'active_views:')):
-                continue
-            if line.startswith('search_path:'):
-                paths = line.split(':', 1)[1].strip().strip('"').split(':')
-                line = 'search_path: "%s"\n' % ':'.join(
-                    os.path.join(base, p) for p in paths
-                )
+        lines = f.readlines()
+    out = []
+    for i, line in enumerate(lines):
+        if not line.startswith(_KEYS):
             out.append(line)
+            continue
+        key, value = line.split(':', 1)
+        value = value.strip()
+        if _continues(lines, i):
+            raise ValueError(
+                '%s:%d: %s is a block list or goes on over several lines; '
+                'write it on one line' % (src, i + 1, key)
+            )
+        if key != 'search_path':
+            continue
+        if value.startswith('['):
+            raise ValueError(
+                '%s:%d: search_path is a list; write it as one string, '
+                '"dir1:dir2"' % (src, i + 1)
+            )
+        paths = _unquote(value).split(':')
+        out.append(
+            'search_path: "%s"\n'
+            % ':'.join(os.path.join(base, p) for p in paths)
+        )
     os.makedirs(os.path.dirname(os.path.abspath(dst)), exist_ok=True)
     with open(dst, 'w') as f:
         f.writelines(out)
@@ -95,10 +160,9 @@ def main(argv=None):
     )
     args = ap.parse_args(argv)
     try:
-        src = source_config(args.config)
-    except ValueError as e:
+        print(write_reference_config(source_config(args.config), args.out))
+    except (ValueError, OSError) as e:
         sys.exit('ref_ocio.py: %s' % e)
-    print(write_reference_config(src, args.out))
 
 
 if __name__ == '__main__':

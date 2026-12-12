@@ -1,57 +1,50 @@
 # Reference-host parity tools
 
-**TL;DR.** This directory holds small tools for parity tests, the tests
-that render the same scene in a host under test and in a reference host
-(Foundry's Nuke) and compare the pixels. The tools cut images too large for
-the reference host's free edition into tiles and put them back together,
-write a copy of an OCIO configuration that the reference host accepts, and
-measure SeNoise's histogram against the reference host's Noise. They live in
-SupportExt so that every plug-in repository gets them from its `SupportExt`
-submodule, at a pinned commit.
-
-The dependency goes one way only. Natron-Tests and the plug-in repositories
-may depend on SupportExt, but SupportExt never depends on Natron, Natron-Tests
-or a plug-in repository. This directory therefore holds only code that is
-independent of Natron: no Natron binary, no Natron Python API, no Natron
-project format, and no Natron paths or environment variables.
+**TL;DR.** Small tools for parity tests, which render the same scene in a
+host under test and in a reference host (Foundry's Nuke) and compare the
+pixels: tiles for images too large for the reference host's free edition, an
+OCIO configuration copy that the reference host accepts, and SeNoise's
+histogram against the reference host's Noise. The plug-in repositories call
+them through their `SupportExt` submodule.
 
 ## Summary
 
-A parity test is only as good as the scene it gives the reference host, and
-two practical obstacles come up in nearly every one of them. The first is
-size: the free non-commercial edition of the reference host refuses images
-larger than 1920x1080. `make_tiles.py` cuts such an image into a grid of at
-most 4x4 exact tiles, and `TiledRead.gizmo` reads them back in place, so the
-reference host sees the same pixels. The second is colour management: a
-parity test renders both hosts with the same OCIO configuration, but the
-reference host's OCIO v2 rejects some configurations that other hosts accept,
-such as the blender configuration of OpenColorIO-Configs. `ref_ocio.py` writes
-a copy that it accepts, with no change to any colour space or look.
+Two obstacles come up in nearly every parity test. The free non-commercial
+edition of the reference host refuses images larger than 1920x1080:
+`make_tiles.py` cuts such an image into at most 4x4 exact tiles, and
+`TiledRead.gizmo` reads them back in place. The reference host's OCIO v2
+rejects some configurations that other hosts accept, such as the blender
+configuration of
+[OpenColorIO-Configs](https://github.com/imageworks/OpenColorIO-Configs):
+`ref_ocio.py` writes a copy that it accepts, with no change to any colour
+space or look. A third tool serves a narrower purpose: openfx-io's SeNoise
+and the reference host's Noise have the same parameters but different
+histograms, and `noise_quantiles.py` measures both, which is what a colour
+lookup mapping one onto the other is built from.
 
-`noise_quantiles.py` serves a narrower purpose. openfx-misc's SeNoise and the
-reference host's Noise have the same parameters but different histograms, so
-a converted scene matches SeNoise only after a colour lookup that maps one
-histogram onto the other. The tool measures both histograms at given
-parameters, and the entry it prints is what such a lookup is built from.
+## Introduction
 
-The parity tests themselves, and any code that reads a host's project files
-or runs a particular host, belong to the repositories that use these tools.
-Natron-Tests keeps its Natron layer (dumping Natron projects, converting them
-into reference-host scripts, rendering with NatronRenderer), which imports the
-tools here.
+The dependency goes one way only: Natron-Tests and the plug-in repositories
+may depend on SupportExt, but SupportExt never depends on Natron, Natron-Tests
+or a plug-in repository. This directory therefore holds only code that is
+independent of Natron: no Natron binary, no Natron Python API, no Natron
+project format, and no Natron paths or environment variables. The parity tests
+themselves, and any code that reads a host's project files or runs a
+particular host, belong to the repositories that run them. Natron-Tests keeps
+the Natron-dependent tools (dumping Natron projects, converting them into
+reference-host scripts, rendering with NatronRenderer), and its own copy of
+`ref_ocio.py` keeps `natron_config()`, which finds Natron's bundled OCIO
+configuration and which its `node_diff.py` calls.
 
-## How this document is organized
-
-The first section says how a repository calls the tools. The next three
-describe the tools: the tiles, the OCIO copy and the noise histograms. Then
-come the requirements, and last, why the Transform3x3 Clamp helpers of
-`tests/cmake/tools/` are not part of this set.
+The first section below says how a repository calls the tools, the next three
+describe them, then come the requirements, and last, why the Transform3x3
+Clamp helpers of `tests/cmake/tools/` are not part of this set.
 
 ## Calling the tools from a repository
 
-Every plug-in repository has SupportExt as a submodule named `SupportExt`, and
-so does Natron-Tests, so the tools are at `SupportExt/parity/` in its
-checkout. They run as commands:
+The plug-in repositories have SupportExt as a submodule named `SupportExt`,
+so the tools are at `SupportExt/parity/` in their checkouts. They run as
+commands:
 
     python3 SupportExt/parity/make_tiles.py big.png --name Read1 --out tiles
     python3 SupportExt/parity/ref_ocio.py --config config.ocio
@@ -85,7 +78,9 @@ it into place by whole pixels with an impulse filter, and adds the tiles to a
 black transparent Constant of the output format. The tiles don't overlap, so
 the sum is exact. It then converts the input colourspace to the working space.
 Its output format is the size of the last tile, because the free edition also
-refuses larger formats. This directory must be on the reference host's
+refuses larger formats; the full image is its bounding box, so a node that
+clips to the format (a Crop to format, a Write to a format without a data
+window) sees only that corner. This directory must be on the reference host's
 plug-in path for the gizmo to be found.
 
 ## OCIO: ref_ocio.py
@@ -96,21 +91,28 @@ plug-in path for the gizmo to be found.
 `active_views` lines, so every display stays available, and it makes the
 search path absolute, so the copy works from any directory. A script that
 imports it calls `ref_ocio.write_reference_config(src, dst)`. Finding a
-host's bundled configuration is left to the caller: Natron-Tests does it for
-Natron's.
+host's bundled configuration is left to the caller.
+
+The tool reads the configuration line by line, not as YAML. It supports these
+three keys written on one line each, at the start of the line:
+`search_path: luts` or `search_path: "luts:more"` (single or double quotes),
+and `active_views: [a, b]` or a bare value. It refuses, with an error, these
+keys written as block lists (`- item` lines under the key) and a flow list
+(`[a, b]`) for `search_path`, instead of writing a broken copy. It also
+refuses a missing file and the built-in configurations (`ocio://...`).
 
 ## Noise histograms: noise_quantiles.py
 
 `noise_quantiles.py` takes one noise type (fBm or turbulence), octave count,
-gain, lacunarity and X/Y rotation. It computes SeNoise with SeExpr's noise
-formula, reading its gradient table from SeExpr's `SeNoiseTables.h`, and
-renders the reference host's Noise headless at the same parameters. Each
-noise is sampled at two sizes and sixteen z slices. The tool prints one JSON
-entry, with the parameters as its key and both noises' values at the same 26
-ranks (`ref` and `senoise`). The reference host runs through the program
-named by `$REFHOST_RUN`, called as `$REFHOST_RUN SCRIPT.py LOG`, which runs
-the script in the reference host's Python, writes its output to `LOG` and
-exits with the host's status.
+gain, lacunarity and X/Y rotation. It computes SeNoise with
+[SeExpr](https://github.com/wdas/SeExpr)'s noise formula, reading its gradient
+table from SeExpr's `SeNoiseTables.h`, and renders the reference host's Noise
+headless at the same parameters. Each noise is sampled at two sizes and
+sixteen z slices. The tool prints one JSON entry, with the parameters as its
+key and both noises' values at the same 26 ranks (`ref` and `senoise`). The
+reference host runs through the program named by `$REFHOST_RUN`, called as
+`$REFHOST_RUN SCRIPT.py LOG`, which runs the script in the reference host's
+Python, writes its output to `LOG` and exits with the host's status.
 
 ## Requirements
 

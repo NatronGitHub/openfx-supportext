@@ -198,9 +198,16 @@ def existing_frames(pattern):
 
 
 def find_oiiotool(explicit=None):
-    """The oiiotool to use.
+    """Returns the oiiotool to use.
 
-    explicit, else $OIIOTOOL, else the one on the PATH, else None.
+    Args:
+        explicit: an oiiotool executable, or None.
+
+    Returns:
+        explicit, else $OIIOTOOL, else the oiiotool on the PATH, else None.
+
+    Raises:
+        ValueError: the oiiotool found is not an executable file.
     """
     tool = explicit or os.environ.get('OIIOTOOL') or shutil.which('oiiotool')
     if tool and not (os.path.isfile(tool) and os.access(tool, os.X_OK)):
@@ -420,11 +427,54 @@ def _bit_depth(path, img):
 
 
 def _parse_size(text):
-    w, _, h = text.lower().partition('x')
-    return int(w), int(h)
+    """Parses a size.
+
+    Args:
+        text: a size, as WxH.
+
+    Returns:
+        (width, height).
+
+    Raises:
+        ValueError: text is not WxH with positive integers.
+    """
+    match = re.fullmatch(r'(\d+)[xX](\d+)', text.strip())
+    if not match or not all(int(v) for v in match.groups()):
+        raise ValueError(
+            '--max %s: give the size as WxH, e.g. 1920x1080' % text
+        )
+    return int(match.group(1)), int(match.group(2))
+
+
+def _parse_frames(text):
+    """Parses a frame range.
+
+    Args:
+        text: a range, as FIRST-LAST (the frames may be negative), or None
+            or empty for the frames that exist.
+
+    Returns:
+        (first, last), or None if text is None or empty.
+
+    Raises:
+        ValueError: text is not FIRST-LAST with FIRST <= LAST.
+    """
+    if not text:
+        return None
+    match = re.fullmatch(r'(-?\d+)-(-?\d+)', text.strip())
+    if not match or int(match.group(1)) > int(match.group(2)):
+        raise ValueError(
+            '--frames %s: give the range as FIRST-LAST, e.g. 1-10' % text
+        )
+    return int(match.group(1)), int(match.group(2))
 
 
 def main(argv=None):
+    """Cuts the tiles and prints the TiledRead node; see the module docstring.
+
+    Args:
+        argv: the command-line arguments, or None for sys.argv[1:].
+    """
     ap = argparse.ArgumentParser(
         description=__doc__,
         formatter_class=argparse.RawDescriptionHelpFormatter,
@@ -455,10 +505,8 @@ def main(argv=None):
         help='the oiiotool executable (default: $OIIOTOOL, the PATH)',
     )
     args = ap.parse_args(argv)
-    frames = (
-        tuple(int(f) for f in args.frames.split('-')) if args.frames else None
-    )
     try:
+        frames = _parse_frames(args.frames)
         oiiotool = find_oiiotool(args.oiiotool)
         if not oiiotool:
             print(
