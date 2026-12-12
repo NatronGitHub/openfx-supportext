@@ -1,0 +1,537 @@
+# ***** BEGIN LICENSE BLOCK *****
+# This file is part of openfx-supportext <https://github.com/NatronGitHub/openfx-supportext>,
+# (C) 2018-2027 The Natron developers
+#
+# openfx-supportext is free software: you can redistribute it and/or modify
+# it under the terms of the GNU General Public License as published by
+# the Free Software Foundation; either version 2 of the License, or
+# (at your option) any later version.
+#
+# openfx-supportext is distributed in the hope that it will be useful,
+# but WITHOUT ANY WARRANTY; without even the implied warranty of
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+# GNU General Public License for more details.
+#
+# You should have received a copy of the GNU General Public License
+# along with openfx-supportext.  If not, see <http://www.gnu.org/licenses/gpl-2.0.html>
+# ***** END LICENSE BLOCK *****
+# TiledRead: an image larger than the 1920x1080 that the non-commercial edition of the reference
+# host accepts, read from tiles cut out of it.
+#
+# The tiles are exact copies of the image in a grid of at most 4x4 (columns x rows), the rows
+# counted from the top, as `oiiotool IMAGE --cut WxH+X+Y -o TILE` writes them: every tile is
+# tile_width x tile_height except those of the last column and of the last row, which get what is
+# left. The file pattern names them with %r (the row) and %c (the column), from 0, and with the
+# frame number (%04d) for a sequence, whose frame range is first to last (held before and after);
+# Tcl in it is evaluated, as in a Read. make_tiles.py (next to this file) cuts the tiles and gives the
+# knob values. Each tile is read raw (with auto alpha when asked), moved to its place
+# by whole pixels (impulse filter) and added (Merge plus) to a black transparent Constant of the
+# output format, since the non-commercial edition refuses a format larger than 1920x1080; the
+# tiles are disjoint, so the sum is exact. The image is then converted from the input colourspace
+# to the working space, and premultiplied when asked. The directory of this file must be on the
+# reference host's plug-in path.
+Gizmo {
+ inputs 0
+ addUserKnob {20 TiledRead}
+ addUserKnob {1 file l "tile files" t "the tile file pattern: %r is the row (from the top, from 0), %c the column (from 0)"}
+ addUserKnob {3 columns t "columns of tiles (1 to 4)"}
+ columns 1
+ addUserKnob {3 rows t "rows of tiles (1 to 4)"}
+ rows 1
+ addUserKnob {3 tile_width l "tile width" t "the width of the tiles, except those of the last column"}
+ tile_width 1920
+ addUserKnob {3 tile_height l "tile height" t "the height of the tiles, except those of the last row"}
+ tile_height 1080
+ addUserKnob {3 image_height l "image height" t "the height of the whole image"}
+ image_height 1080
+ addUserKnob {3 first l "frame range" t "the first frame of a sequence (the pattern then has a frame number, e.g. %04d)"}
+ first 1
+ addUserKnob {3 last l "" t "the last frame of a sequence" -STARTLINE}
+ last 1
+ addUserKnob {41 in_colorspace l "input colourspace" T TiledRead_colour.in_colorspace}
+ addUserKnob {6 auto_alpha l "auto alpha" t "an image without alpha is opaque" +STARTLINE}
+ addUserKnob {6 premultiplied l premultiply t "premultiply the image (a file whose colours are not premultiplied)" +STARTLINE}
+ addUserKnob {41 format l "output format" T TiledRead_format.format}
+}
+ Read {
+  inputs 0
+  file "[string map {%r 0 %c 0} [value parent.file]]"
+  raw true
+  first {{parent.first}}
+  last {{parent.last}}
+  origfirst {{parent.first}}
+  origlast {{parent.last}}
+  before hold
+  after hold
+  auto_alpha {{parent.auto_alpha}}
+  disable {{"parent.rows <= 0 || parent.columns <= 0"}}
+  name TiledRead_read0_0
+ }
+ Transform {
+  translate {{"0 * parent.tile_width"} {"max(0, parent.image_height - 1 * parent.tile_height)"}}
+  filter impulse
+  name TiledRead_place0_0
+ }
+ set NTiledRead_place0_0 [stack 0]
+ Read {
+  inputs 0
+  file "[string map {%r 0 %c 1} [value parent.file]]"
+  raw true
+  first {{parent.first}}
+  last {{parent.last}}
+  origfirst {{parent.first}}
+  origlast {{parent.last}}
+  before hold
+  after hold
+  auto_alpha {{parent.auto_alpha}}
+  disable {{"parent.rows <= 0 || parent.columns <= 1"}}
+  name TiledRead_read0_1
+ }
+ Transform {
+  translate {{"1 * parent.tile_width"} {"max(0, parent.image_height - 1 * parent.tile_height)"}}
+  filter impulse
+  name TiledRead_place0_1
+ }
+ set NTiledRead_place0_1 [stack 0]
+ Read {
+  inputs 0
+  file "[string map {%r 0 %c 2} [value parent.file]]"
+  raw true
+  first {{parent.first}}
+  last {{parent.last}}
+  origfirst {{parent.first}}
+  origlast {{parent.last}}
+  before hold
+  after hold
+  auto_alpha {{parent.auto_alpha}}
+  disable {{"parent.rows <= 0 || parent.columns <= 2"}}
+  name TiledRead_read0_2
+ }
+ Transform {
+  translate {{"2 * parent.tile_width"} {"max(0, parent.image_height - 1 * parent.tile_height)"}}
+  filter impulse
+  name TiledRead_place0_2
+ }
+ set NTiledRead_place0_2 [stack 0]
+ Read {
+  inputs 0
+  file "[string map {%r 0 %c 3} [value parent.file]]"
+  raw true
+  first {{parent.first}}
+  last {{parent.last}}
+  origfirst {{parent.first}}
+  origlast {{parent.last}}
+  before hold
+  after hold
+  auto_alpha {{parent.auto_alpha}}
+  disable {{"parent.rows <= 0 || parent.columns <= 3"}}
+  name TiledRead_read0_3
+ }
+ Transform {
+  translate {{"3 * parent.tile_width"} {"max(0, parent.image_height - 1 * parent.tile_height)"}}
+  filter impulse
+  name TiledRead_place0_3
+ }
+ set NTiledRead_place0_3 [stack 0]
+ Read {
+  inputs 0
+  file "[string map {%r 1 %c 0} [value parent.file]]"
+  raw true
+  first {{parent.first}}
+  last {{parent.last}}
+  origfirst {{parent.first}}
+  origlast {{parent.last}}
+  before hold
+  after hold
+  auto_alpha {{parent.auto_alpha}}
+  disable {{"parent.rows <= 1 || parent.columns <= 0"}}
+  name TiledRead_read1_0
+ }
+ Transform {
+  translate {{"0 * parent.tile_width"} {"max(0, parent.image_height - 2 * parent.tile_height)"}}
+  filter impulse
+  name TiledRead_place1_0
+ }
+ set NTiledRead_place1_0 [stack 0]
+ Read {
+  inputs 0
+  file "[string map {%r 1 %c 1} [value parent.file]]"
+  raw true
+  first {{parent.first}}
+  last {{parent.last}}
+  origfirst {{parent.first}}
+  origlast {{parent.last}}
+  before hold
+  after hold
+  auto_alpha {{parent.auto_alpha}}
+  disable {{"parent.rows <= 1 || parent.columns <= 1"}}
+  name TiledRead_read1_1
+ }
+ Transform {
+  translate {{"1 * parent.tile_width"} {"max(0, parent.image_height - 2 * parent.tile_height)"}}
+  filter impulse
+  name TiledRead_place1_1
+ }
+ set NTiledRead_place1_1 [stack 0]
+ Read {
+  inputs 0
+  file "[string map {%r 1 %c 2} [value parent.file]]"
+  raw true
+  first {{parent.first}}
+  last {{parent.last}}
+  origfirst {{parent.first}}
+  origlast {{parent.last}}
+  before hold
+  after hold
+  auto_alpha {{parent.auto_alpha}}
+  disable {{"parent.rows <= 1 || parent.columns <= 2"}}
+  name TiledRead_read1_2
+ }
+ Transform {
+  translate {{"2 * parent.tile_width"} {"max(0, parent.image_height - 2 * parent.tile_height)"}}
+  filter impulse
+  name TiledRead_place1_2
+ }
+ set NTiledRead_place1_2 [stack 0]
+ Read {
+  inputs 0
+  file "[string map {%r 1 %c 3} [value parent.file]]"
+  raw true
+  first {{parent.first}}
+  last {{parent.last}}
+  origfirst {{parent.first}}
+  origlast {{parent.last}}
+  before hold
+  after hold
+  auto_alpha {{parent.auto_alpha}}
+  disable {{"parent.rows <= 1 || parent.columns <= 3"}}
+  name TiledRead_read1_3
+ }
+ Transform {
+  translate {{"3 * parent.tile_width"} {"max(0, parent.image_height - 2 * parent.tile_height)"}}
+  filter impulse
+  name TiledRead_place1_3
+ }
+ set NTiledRead_place1_3 [stack 0]
+ Read {
+  inputs 0
+  file "[string map {%r 2 %c 0} [value parent.file]]"
+  raw true
+  first {{parent.first}}
+  last {{parent.last}}
+  origfirst {{parent.first}}
+  origlast {{parent.last}}
+  before hold
+  after hold
+  auto_alpha {{parent.auto_alpha}}
+  disable {{"parent.rows <= 2 || parent.columns <= 0"}}
+  name TiledRead_read2_0
+ }
+ Transform {
+  translate {{"0 * parent.tile_width"} {"max(0, parent.image_height - 3 * parent.tile_height)"}}
+  filter impulse
+  name TiledRead_place2_0
+ }
+ set NTiledRead_place2_0 [stack 0]
+ Read {
+  inputs 0
+  file "[string map {%r 2 %c 1} [value parent.file]]"
+  raw true
+  first {{parent.first}}
+  last {{parent.last}}
+  origfirst {{parent.first}}
+  origlast {{parent.last}}
+  before hold
+  after hold
+  auto_alpha {{parent.auto_alpha}}
+  disable {{"parent.rows <= 2 || parent.columns <= 1"}}
+  name TiledRead_read2_1
+ }
+ Transform {
+  translate {{"1 * parent.tile_width"} {"max(0, parent.image_height - 3 * parent.tile_height)"}}
+  filter impulse
+  name TiledRead_place2_1
+ }
+ set NTiledRead_place2_1 [stack 0]
+ Read {
+  inputs 0
+  file "[string map {%r 2 %c 2} [value parent.file]]"
+  raw true
+  first {{parent.first}}
+  last {{parent.last}}
+  origfirst {{parent.first}}
+  origlast {{parent.last}}
+  before hold
+  after hold
+  auto_alpha {{parent.auto_alpha}}
+  disable {{"parent.rows <= 2 || parent.columns <= 2"}}
+  name TiledRead_read2_2
+ }
+ Transform {
+  translate {{"2 * parent.tile_width"} {"max(0, parent.image_height - 3 * parent.tile_height)"}}
+  filter impulse
+  name TiledRead_place2_2
+ }
+ set NTiledRead_place2_2 [stack 0]
+ Read {
+  inputs 0
+  file "[string map {%r 2 %c 3} [value parent.file]]"
+  raw true
+  first {{parent.first}}
+  last {{parent.last}}
+  origfirst {{parent.first}}
+  origlast {{parent.last}}
+  before hold
+  after hold
+  auto_alpha {{parent.auto_alpha}}
+  disable {{"parent.rows <= 2 || parent.columns <= 3"}}
+  name TiledRead_read2_3
+ }
+ Transform {
+  translate {{"3 * parent.tile_width"} {"max(0, parent.image_height - 3 * parent.tile_height)"}}
+  filter impulse
+  name TiledRead_place2_3
+ }
+ set NTiledRead_place2_3 [stack 0]
+ Read {
+  inputs 0
+  file "[string map {%r 3 %c 0} [value parent.file]]"
+  raw true
+  first {{parent.first}}
+  last {{parent.last}}
+  origfirst {{parent.first}}
+  origlast {{parent.last}}
+  before hold
+  after hold
+  auto_alpha {{parent.auto_alpha}}
+  disable {{"parent.rows <= 3 || parent.columns <= 0"}}
+  name TiledRead_read3_0
+ }
+ Transform {
+  translate {{"0 * parent.tile_width"} {"max(0, parent.image_height - 4 * parent.tile_height)"}}
+  filter impulse
+  name TiledRead_place3_0
+ }
+ set NTiledRead_place3_0 [stack 0]
+ Read {
+  inputs 0
+  file "[string map {%r 3 %c 1} [value parent.file]]"
+  raw true
+  first {{parent.first}}
+  last {{parent.last}}
+  origfirst {{parent.first}}
+  origlast {{parent.last}}
+  before hold
+  after hold
+  auto_alpha {{parent.auto_alpha}}
+  disable {{"parent.rows <= 3 || parent.columns <= 1"}}
+  name TiledRead_read3_1
+ }
+ Transform {
+  translate {{"1 * parent.tile_width"} {"max(0, parent.image_height - 4 * parent.tile_height)"}}
+  filter impulse
+  name TiledRead_place3_1
+ }
+ set NTiledRead_place3_1 [stack 0]
+ Read {
+  inputs 0
+  file "[string map {%r 3 %c 2} [value parent.file]]"
+  raw true
+  first {{parent.first}}
+  last {{parent.last}}
+  origfirst {{parent.first}}
+  origlast {{parent.last}}
+  before hold
+  after hold
+  auto_alpha {{parent.auto_alpha}}
+  disable {{"parent.rows <= 3 || parent.columns <= 2"}}
+  name TiledRead_read3_2
+ }
+ Transform {
+  translate {{"2 * parent.tile_width"} {"max(0, parent.image_height - 4 * parent.tile_height)"}}
+  filter impulse
+  name TiledRead_place3_2
+ }
+ set NTiledRead_place3_2 [stack 0]
+ Read {
+  inputs 0
+  file "[string map {%r 3 %c 3} [value parent.file]]"
+  raw true
+  first {{parent.first}}
+  last {{parent.last}}
+  origfirst {{parent.first}}
+  origlast {{parent.last}}
+  before hold
+  after hold
+  auto_alpha {{parent.auto_alpha}}
+  disable {{"parent.rows <= 3 || parent.columns <= 3"}}
+  name TiledRead_read3_3
+ }
+ Transform {
+  translate {{"3 * parent.tile_width"} {"max(0, parent.image_height - 4 * parent.tile_height)"}}
+  filter impulse
+  name TiledRead_place3_3
+ }
+ set NTiledRead_place3_3 [stack 0]
+ Constant {
+  inputs 0
+  channels rgba
+  color 0
+  name TiledRead_format
+ }
+ set NTiledRead_sum [stack 0]
+ push $NTiledRead_place0_0
+ push $NTiledRead_sum
+ Merge2 {
+  inputs 2
+  operation plus
+  disable {{"parent.rows <= 0 || parent.columns <= 0"}}
+  name TiledRead_join0_0
+ }
+ set NTiledRead_sum [stack 0]
+ push $NTiledRead_place0_1
+ push $NTiledRead_sum
+ Merge2 {
+  inputs 2
+  operation plus
+  disable {{"parent.rows <= 0 || parent.columns <= 1"}}
+  name TiledRead_join0_1
+ }
+ set NTiledRead_sum [stack 0]
+ push $NTiledRead_place0_2
+ push $NTiledRead_sum
+ Merge2 {
+  inputs 2
+  operation plus
+  disable {{"parent.rows <= 0 || parent.columns <= 2"}}
+  name TiledRead_join0_2
+ }
+ set NTiledRead_sum [stack 0]
+ push $NTiledRead_place0_3
+ push $NTiledRead_sum
+ Merge2 {
+  inputs 2
+  operation plus
+  disable {{"parent.rows <= 0 || parent.columns <= 3"}}
+  name TiledRead_join0_3
+ }
+ set NTiledRead_sum [stack 0]
+ push $NTiledRead_place1_0
+ push $NTiledRead_sum
+ Merge2 {
+  inputs 2
+  operation plus
+  disable {{"parent.rows <= 1 || parent.columns <= 0"}}
+  name TiledRead_join1_0
+ }
+ set NTiledRead_sum [stack 0]
+ push $NTiledRead_place1_1
+ push $NTiledRead_sum
+ Merge2 {
+  inputs 2
+  operation plus
+  disable {{"parent.rows <= 1 || parent.columns <= 1"}}
+  name TiledRead_join1_1
+ }
+ set NTiledRead_sum [stack 0]
+ push $NTiledRead_place1_2
+ push $NTiledRead_sum
+ Merge2 {
+  inputs 2
+  operation plus
+  disable {{"parent.rows <= 1 || parent.columns <= 2"}}
+  name TiledRead_join1_2
+ }
+ set NTiledRead_sum [stack 0]
+ push $NTiledRead_place1_3
+ push $NTiledRead_sum
+ Merge2 {
+  inputs 2
+  operation plus
+  disable {{"parent.rows <= 1 || parent.columns <= 3"}}
+  name TiledRead_join1_3
+ }
+ set NTiledRead_sum [stack 0]
+ push $NTiledRead_place2_0
+ push $NTiledRead_sum
+ Merge2 {
+  inputs 2
+  operation plus
+  disable {{"parent.rows <= 2 || parent.columns <= 0"}}
+  name TiledRead_join2_0
+ }
+ set NTiledRead_sum [stack 0]
+ push $NTiledRead_place2_1
+ push $NTiledRead_sum
+ Merge2 {
+  inputs 2
+  operation plus
+  disable {{"parent.rows <= 2 || parent.columns <= 1"}}
+  name TiledRead_join2_1
+ }
+ set NTiledRead_sum [stack 0]
+ push $NTiledRead_place2_2
+ push $NTiledRead_sum
+ Merge2 {
+  inputs 2
+  operation plus
+  disable {{"parent.rows <= 2 || parent.columns <= 2"}}
+  name TiledRead_join2_2
+ }
+ set NTiledRead_sum [stack 0]
+ push $NTiledRead_place2_3
+ push $NTiledRead_sum
+ Merge2 {
+  inputs 2
+  operation plus
+  disable {{"parent.rows <= 2 || parent.columns <= 3"}}
+  name TiledRead_join2_3
+ }
+ set NTiledRead_sum [stack 0]
+ push $NTiledRead_place3_0
+ push $NTiledRead_sum
+ Merge2 {
+  inputs 2
+  operation plus
+  disable {{"parent.rows <= 3 || parent.columns <= 0"}}
+  name TiledRead_join3_0
+ }
+ set NTiledRead_sum [stack 0]
+ push $NTiledRead_place3_1
+ push $NTiledRead_sum
+ Merge2 {
+  inputs 2
+  operation plus
+  disable {{"parent.rows <= 3 || parent.columns <= 1"}}
+  name TiledRead_join3_1
+ }
+ set NTiledRead_sum [stack 0]
+ push $NTiledRead_place3_2
+ push $NTiledRead_sum
+ Merge2 {
+  inputs 2
+  operation plus
+  disable {{"parent.rows <= 3 || parent.columns <= 2"}}
+  name TiledRead_join3_2
+ }
+ set NTiledRead_sum [stack 0]
+ push $NTiledRead_place3_3
+ push $NTiledRead_sum
+ Merge2 {
+  inputs 2
+  operation plus
+  disable {{"parent.rows <= 3 || parent.columns <= 3"}}
+  name TiledRead_join3_3
+ }
+ OCIOColorSpace {
+  out_colorspace scene_linear
+  name TiledRead_colour
+ }
+ Premult {
+  disable {{!parent.premultiplied}}
+  name TiledRead_premult
+ }
+ Output {
+  name Output1
+ }
+end_group

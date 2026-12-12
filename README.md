@@ -28,6 +28,15 @@ directories to `<target>`, and links the libraries they need. The header of
 option, what is linked, and the rules for calls from another directory than
 the target's.
 
+Parity tools
+------------
+
+[parity/](parity/README.md) has small, Natron-independent tools for parity
+tests against a reference host: cutting large images into tiles, an OCIO
+copy the reference host accepts, and SeNoise's histogram. The plug-in
+repositories call them through their SupportExt submodule
+(`SupportExt/parity/`). They are not part of any CMake component.
+
 Filtering and transforms
 ------------------------
 
