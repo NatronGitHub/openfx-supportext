@@ -19,7 +19,7 @@
 #   THREADS             ofxsThreadSuite.cpp (links Threads::Threads)
 #   FILEOPEN            ofxsFileOpen.cpp
 #   LUT                 ofxsLut.cpp
-#   MULTIPLANE          ofxsMultiPlane.cpp
+#   MULTIPLANE          ofxsMultiPlane.cpp ofxsMaskFromInput.cpp
 #   SHUTTER             ofxsShutter.cpp
 #   TRANSFORM3X3        ofxsTransform3x3.cpp ofxsTransform3x3Describe.cpp, Transform3x3Plugin, its render
 #                       and its describe helpers (+ SHUTTER; adds /bigobj with MSVC, -Wa,-mbig-obj with
@@ -219,7 +219,7 @@ function(supportext_add_sources TARGET)
   set(_THREADS_SOURCES            ofxsThreadSuite.cpp)
   set(_FILEOPEN_SOURCES           ofxsFileOpen.cpp)
   set(_LUT_SOURCES                ofxsLut.cpp)
-  set(_MULTIPLANE_SOURCES         ofxsMultiPlane.cpp)
+  set(_MULTIPLANE_SOURCES         ofxsMultiPlane.cpp ofxsMaskFromInput.cpp)
   set(_SHUTTER_SOURCES            ofxsShutter.cpp)
   set(_TRANSFORM3X3_SOURCES       ofxsTransform3x3.cpp ofxsTransform3x3Describe.cpp)
   set(_TRANSFORM3X3_DEPENDS       SHUTTER)

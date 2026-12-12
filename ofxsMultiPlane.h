@@ -354,6 +354,13 @@ class ImagePlaneDesc
     static const ImagePlaneDesc& getDisparityRightComponents();
     static const ImagePlaneDesc& getXYComponents();
 
+    /**
+     * @brief The layers that the multiplane suites name on every host, besides the color layer:
+     * DisparityLeft, DisparityRight, Backward and Forward. The channel and layer menus of hosts without
+     * dynamic choices list them.
+     **/
+    static const std::vector<const ImagePlaneDesc*>& getHardCodedNonColorPlanes();
+
 
 private:
     std::string _planeID, _planeLabel;
