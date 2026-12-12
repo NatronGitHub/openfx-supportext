@@ -53,7 +53,10 @@ Transform3x3 list the last three only with `eFilterSetSinc`.
     is set to 0 where it is negative, before the mask and Mix, and values
     above 0 are kept. Rows also sets to 0, in each source column under the
     line, the result of its filter across the line, before it filters along
-    the line. The source is not clipped.
+    the line. The source is not clipped. The other paths (Supersampling,
+    Exact, Feline, and None) set only the output to 0, so where the first
+    pass has negative values (a source with negative values, or the ringing
+    of a sharp filter), Clamp's result with Rows can differ from theirs.
   - **Deringing** is the range clamp above, per pass: in a stage whose weights
     can be negative, each 1D pass is clamped to the minimum and maximum of the
     values it read, tracked in its tap loop. Each row result lies in its row's
