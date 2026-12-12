@@ -80,26 +80,46 @@ pull request as the regenerated files.
 
 `nk.py` is a module, not a command. Its `convert(ctx, node)` writes one
 node's block, `emit()` the blocks of a node list (groups and masks included),
-and `layout()` places the nodes as the host under test's graph does. Each
+`mapping_table()` the mapping table of the nodes that `emit()` converted, and
+`layout()` places the nodes as the host under test's graph does. Each
 converter is keyed by its plug-in ID and returns the reference class, its
-knobs, its inputs and the rows of the mapping table. A known difference
+knobs, its inputs and the rows of the mapping table. The class is a reference
+node class or one of four pseudo-classes (`PSEUDO_CLASSES`) that `emit()`
+writes as a group or a gizmo: `GroupBody` (a group of several reference
+nodes), `RawGroup` (a group of ready script text), `ReadPremult` (a Read and
+a Premult) and `TiledRead` (the gizmo below); the module docstring gives the
+knobs of each. A value that a script can't hold (a NaN, an infinity) or a node
+name that is not a valid reference-host name stops the conversion with a
+`ValueError` naming the node, and the values that contain spaces or TCL's
+special characters are quoted (`tcl_quote()`). A known difference
 between the plug-in and the reference node is written as a row of that table,
 never reproduced (the reference host's defects included), so the measured
 difference stays visible.
 
-The context is an object of the caller's. Its methods give the effective
-parameter values of a node (`p`, `v`, `opt`, `animated`, `value_script`,
-`scalar`, `vec`, `process_channels`), with x of the canonical 2D parameters
-(`CANONICAL_XY`) already in pixels, a node's inputs (`inputs`,
-`input_slots`), its plug-in ID and major version (`plugin`, `saved_plugin`,
-`version`), a parameter as saved (`saved`, for curves), and the note for a
-one-channel plane read as RGBA (`one_channel_note`). Its attributes hold the
-host's own converters and the plug-ins that read their planes themselves
-(`converters`, `planes_handled`), the parameters read so far (`used`), the
-layers, the placeholders written for unknown nodes, whether the target is the
-free non-commercial edition (`non_commercial`) and the pixel aspect ratio
-(`par`). The module docstring lists them with their arguments, and
-`test_nk.py` has a minimal context made of dictionaries.
+The context is an object of the caller's, and everything that the host adds to
+the OFX plug-ins reaches `nk.py` through it, so `nk.py` names no host node,
+knob or file format. Its methods give the effective values of a node's
+parameters (`p`, `v`, `opt`, `animated`, `value_script`, `scalar`, `vec`,
+`process_channels`), with x of the canonical 2D parameters (`CANONICAL_XY`)
+already in pixels, a node's inputs by clip name (`inputs`, `input_slots`), its
+plug-in ID and major version (`plugin`, `saved_plugin`, `version`), the saved
+curves of a parameter with named key interpolations (`curves`), the host's mask
+channel and planes (`mask`, `plane`, `layer`), the note for a one-channel plane
+read as RGBA (`one_channel_note`), and the caller's own note on a node for its
+mapping row (`note`). Its attributes hold the host's own converters and the
+plug-ins that read their planes themselves (`converters`, `planes_handled`),
+the parameters read so far (`used`), the layers, the placeholders written for
+unknown nodes, and whether the target is the free non-commercial edition
+(`non_commercial`). `layout()` and `backdrop_text()` take the width of the
+host's default node, which scales its positions. The module docstring lists
+the methods with their arguments, and `test_nk.py` has a minimal context made
+of dictionaries.
+
+The script names its paths through placeholders: `@NK_DIR@/tiles` for the
+tiles and `@PROJECT_DIR@/...` for the project's files, as the caller's Read
+converters write them. The caller replaces `@NK_DIR@` with the script's
+directory (or a TCL expression for it), and `refhost_diff.py` replaces the
+`@PROJECT_DIR@` and `@TILES_DIR@` that are left when it loads the script.
 
 ## Comparisons: refhost_diff.py
 
@@ -109,11 +129,15 @@ the reference host writes `WORK/out/ref_<node>.<frame>.exr` (32-bit float,
 linear, cropped to the project format), and the host under test is expected
 to have written `WORK/out/<test>_<node>.<frame>.exr` the same way. The `cmp`
 step gives the mean and maximum absolute difference per channel of each pair,
-runs `idiff` on the nodes of `--idiff-nodes`, and fills the measured
-differences into the mapping table of `--mapping`. The `bake` step makes the
-Roto shapes of `--roto` through the reference host's Python roto API, writes
-their curves into the script and, for the free edition, saves its `.nknc`
-copy. A caller that renders its own side can import the module and reuse its
+over the pixels that are finite in both images, counts apart the pixels that
+are not finite in one image (a NaN in both is equal), and runs `idiff` on the
+nodes of `--idiff-nodes`. It then writes `WORK/MAPPING.md`, a copy of the
+mapping table of `--mapping` with the measured differences, the non-finite
+mismatches and the missing frames in its last column; `--mapping` itself is
+left as it is. The `bake` step makes the Roto shapes of `--roto` through the
+reference host's Python roto API, writes their curves into the script and, for
+the free edition, saves its `.nknc` copy; the module docstring gives the
+schema of the `--roto` file. A caller that renders its own side can import the module and reuse its
 options (`add_arguments()`) and steps (`bake()`, `run_ref()`, `compare()`),
 as Natron-Tests does for Natron:
 
@@ -121,9 +145,12 @@ as Natron-Tests does for Natron:
         --nk SCRIPT.nk --roto ROTO.json --tiles TILES.json --ocio CONFIG \
         --work /tmp/DIR --test PREFIX --steps ref,cmp
 
-The reference host runs through the program named by `$REFHOST_RUN`, as for
-`noise_quantiles.py` below, with the timeout in seconds in
-`$REFHOST_TIMEOUT`.
+The reference host runs through `refhost.py`, which calls the program named by
+`$REFHOST_RUN` as `$REFHOST_RUN SCRIPT.py LOG`: it runs the script in the
+reference host's Python, writes its output to `LOG`, stops it after
+`$REFHOST_TIMEOUT` seconds and exits with the host's status. A step that
+fails raises `RefhostError`; the command reports it and exits with status 1,
+as it does when a reference run or `idiff` fails.
 
 ## Tiles: make_tiles.py and TiledRead.gizmo
 
@@ -173,9 +200,7 @@ table from SeExpr's `SeNoiseTables.h`, and renders the reference host's Noise
 headless at the same parameters. Each noise is sampled at two sizes and
 sixteen z slices. The tool prints one JSON entry, with the parameters as its
 key and both noises' values at the same 26 ranks (`ref` and `senoise`). The
-reference host runs through the program named by `$REFHOST_RUN`, called as
-`$REFHOST_RUN SCRIPT.py LOG`, which runs the script in the reference host's
-Python, writes its output to `LOG` and exits with the host's status.
+reference host runs through `refhost.py`, as for `refhost_diff.py` above.
 
 ## Requirements
 
@@ -192,19 +217,26 @@ more:
 - `refhost_diff.py` needs numpy, the OpenImageIO Python module, `idiff` for
   `--idiff-nodes`, the reference host (through `$REFHOST_RUN`), and
   `oiiotool` or Pillow for the tiles.
-- `nk.py` and `ref_ocio.py` need only the standard library.
+- `nk.py`, `refhost.py` and `ref_ocio.py` need only the standard library.
 
 ## Tests
 
 `test_nk.py` tests `nk.py` with a context made of dictionaries: the pixel
 coordinates of the canonical 2D parameters, the SeNoise lookup, and the text
 and layout of a script with a node registered by the caller and a
-placeholder. It needs only the standard library, and SupportExt's CI runs it:
+placeholder, the formatting and quoting of the values, masks, planes and the
+mapping table. `test_refhost_diff.py` tests the parts of `refhost_diff.py` and
+`refhost.py` that need no reference host: the script parsers, the bake of the
+Roto curves, the summaries of the differences, the measured column of
+`MAPPING.md` and the runner, with a fake `$REFHOST_RUN`; its check of the
+differences of one frame needs numpy and is skipped without it. Both need
+only the standard library, and SupportExt's CI runs them:
 
     python3 -I parity/test_nk.py
+    python3 -I parity/test_refhost_diff.py
 
-The other tools need the reference host, so they are checked by the parity
-tests that call them, locally.
+The reference-host renders themselves are checked by the parity tests that
+call the tools, locally.
 
 ## The Transform3x3 Clamp helpers
 
