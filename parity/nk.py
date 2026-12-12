@@ -248,7 +248,7 @@ def expr_knobs(exprs):
     return {'expr%d' % i: '"%s"' % e for i, e in enumerate(exprs)}
 
 
-# Each converter returns (class, knobs, {reference_input_index: natron_label},
+# Each converter returns (class, knobs, {reference_input_index: host_label},
 # rows) where rows are (parameter mapping, exactness) notes for the mapping
 # table.
 
@@ -662,7 +662,7 @@ def tone_lookup(ctx, node, clamp_black):
     return '{%s}' % ' '.join(out)
 
 
-REF_SIZE_PER_NATRON = (
+REF_SIZE_PER_PLUGIN = (
     2.0 * math.sqrt(2.0 * math.log(2.0)) / 2.4
 )  # FWHM / the plug-in's size
 
@@ -670,7 +670,7 @@ REF_SIZE_PER_NATRON = (
 def conv_blur(ctx, node):
     """Converts a net.sf.cimg.CImgBlur node (see the module docstring)."""
     sx, sy = ctx.v(node, 'size', 0), ctx.v(node, 'size', 1)
-    nx, ny = sx * REF_SIZE_PER_NATRON, sy * REF_SIZE_PER_NATRON
+    nx, ny = sx * REF_SIZE_PER_PLUGIN, sy * REF_SIZE_PER_PLUGIN
     knobs = {
         'channels': ctx.process_channels(node, 'rgba'),
         'size': fmt(nx) if nx == ny else '{%s %s}' % (fmt(nx), fmt(ny)),
@@ -1852,7 +1852,7 @@ SENOISE_QUANTILES = {
 }
 
 
-def quantile_curve(ref, natron):
+def quantile_curve(ref, senoise):
     """The ColorLookup curve mapping each reference quantile onto SeNoise's.
 
     Each quantile is mapped onto SeNoise's quantile of the same rank.
@@ -1862,7 +1862,7 @@ def quantile_curve(ref, natron):
     equal distributions give the identity.
     """
     keys = []
-    for x, y in zip(ref, natron):
+    for x, y in zip(ref, senoise):
         if keys and (x <= keys[-1][0] or y < keys[-1][1]):
             raise ValueError('quantiles not increasing')
         keys.append((x, y))
@@ -1976,13 +1976,13 @@ def conv_senoise(ctx, node):
     g = GroupBody(0)
     g.add('noise', 'Noise', knobs, [])
     if key in SENOISE_QUANTILES:
-        ref, natron = SENOISE_QUANTILES[key]
+        ref, senoise = SENOISE_QUANTILES[key]
         g.add(
             'histogram',
             'ColorLookup',
             {
                 'channels': knobs['output'],
-                'lut': '{master %s}' % quantile_curve(ref, natron),
+                'lut': '{master %s}' % quantile_curve(ref, senoise),
             },
             ['noise'],
         )
