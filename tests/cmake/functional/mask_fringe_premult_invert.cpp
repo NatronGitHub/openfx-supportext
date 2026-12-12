@@ -754,6 +754,16 @@ checkMaskMixWeight()
     check(ofxsMaskMixWeight<float, 1>(2, 0, true, img, 0.5f, false) == 0.5f * FLT_MAX, "ofxsMaskMixWeight: an infinite mask is FLT_MAX", 0.5);
     check(ofxsMaskMixWeight<float, 1>(3, 0, true, img, 0.5f, false, false, MaskClampEnum::eMaskClampWeight) == 1.f,
           "ofxsMaskMixWeight: eMaskClampWeight, mask 4 with Mix 0.5 is 1", 0.5);
+    // with eMaskClampWeight, Mix is first clamped as mixClamp says: a mask of 0.25 with Mix 2 gives 0.25 with eMixClamp
+    // (Mix 1), and 0.5 with eMixClampNone and eMixClampWeight
+    check(ofxsMaskMixWeight<float, 1>(0, 0, true, img, 2.f, false, false, MaskClampEnum::eMaskClampWeight) == 0.25f,
+          "ofxsMaskMixWeight: eMaskClampWeight, mask 0.25 with Mix 2 and eMixClamp is 0.25", 2.);
+    check(ofxsMaskMixWeight<float, 1>(0, 0, true, img, 2.f, false, false, MaskClampEnum::eMaskClampWeight,
+                                      MixClampEnum::eMixClampNone) == 0.5f,
+          "ofxsMaskMixWeight: eMaskClampWeight, mask 0.25 with Mix 2 and eMixClampNone is 0.5", 2.);
+    check(ofxsMaskMixWeight<float, 1>(0, 0, true, img, 2.f, false, false, MaskClampEnum::eMaskClampWeight,
+                                      MixClampEnum::eMixClampWeight) == 0.5f,
+          "ofxsMaskMixWeight: eMaskClampWeight, mask 0.25 with Mix 2 and eMixClampWeight is 0.5", 2.);
 }
 
 // The mix keeps infinities, and guards only the NaNs it would make itself (opposite infinities)
