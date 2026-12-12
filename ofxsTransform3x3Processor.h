@@ -319,6 +319,12 @@ transform3x3InterpolateRow(const Transform3x3Sampling& s,
     static constexpr OfxRectI anywhere = {INT_MIN, INT_MIN, INT_MAX, INT_MAX};
     const OfxRectI& jacobianBounds = keepJacobian ? anywhere : s.srcBounds;
     const bool jacobianBlackOutside = !keepJacobian && s.blackOutside;
+    // Box under a perspective, in every mode but None (Exact, Feline and Rows delegate Box to the supersampling): the
+    // bounding box of the output pixel's projected corners (ofxsFilterInterpolate2DBoxCorners), not of its footprint
+    // linearized at the centre, which reaches beyond the image of the pixel where the source is compressed, and so beyond
+    // the source that a host fetches for a tile, whatever the RoI action can see (a transform that the host concatenates
+    // from upstream). An affine H keeps the linearized footprint, which is then exact.
+    const bool boxCorners = (filter == eFilterBox) && !s.none;
     for (int x = x1; x < x2; ++x, pixels += nComponents) {
         double fx, fy, J[4];
         bool ok = s.srcImg && ofxsFilterTransformPixel(H, x, y, jacobianBounds, jacobianBlackOutside, &fx, &fy, J);
@@ -339,7 +345,7 @@ transform3x3InterpolateRow(const Transform3x3Sampling& s,
             } else {
                 transform3x3Interpolate<PIX, nComponents, filter, false>(s, fx, fy, J, pixels);
             }
-        } else {
+        } else if ( !boxCorners || !ofxsFilterInterpolate2DBoxCorners<PIX, nComponents>(H, x, y, fx, fy, J, s.srcImg, s.blackOutside, pixels) ) {
             transform3x3Interpolate<PIX, nComponents, filter, false>(s, fx, fy, J, pixels);
         }
     }

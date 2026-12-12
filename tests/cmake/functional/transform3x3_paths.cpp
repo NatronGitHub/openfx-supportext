@@ -1366,6 +1366,23 @@ edgeRender(OFX::FilterDownscaleEnum d,
     return r;
 }
 
+// Box in every mode but None at the output pixel (x, y) of the inverse transform H under a perspective: the render's own
+// helper (ofxsFilterInterpolate2DBoxCorners), so that these references follow the render's footprint; the projected
+// corners are checked independently by transform3x3_roi's tiles (testBoxFoldedPerspective) and RoI cover check.
+bool
+boxCorners(const OFX::Matrix3x3& H,
+           int x,
+           int y,
+           double fx,
+           double fy,
+           const double J[4],
+           const OFX::Image* src,
+           bool blackOutside,
+           float* out)
+{
+    return OFX::ofxsFilterInterpolate2DBoxCorners<float, 4>(H, x, y, fx, fy, J, src, blackOutside, out);
+}
+
 // Supersampling, Exact or Feline before their antialiased edge, at the output pixel (x, y): the derivatives zeroed outside the source
 // (ofxsFilterTransformPixel with Black Outside), so the plain filter there, and no output box
 void
@@ -1380,6 +1397,9 @@ withoutEdge(const Render& r,
     if ( !OFX::ofxsFilterTransformPixel(H, x, y, src->getBounds(), r.blackOutside, &fx, &fy, J) ) {
         std::fill(out, out + 4, 0.f);
 
+        return;
+    }
+    if ( (r.filter == OFX::eFilterBox) && boxCorners(H, x, y, fx, fy, J, src, r.blackOutside, out) ) {
         return;
     }
     if (r.filter == OFX::eFilterImpulse) {
@@ -1705,8 +1725,9 @@ testEdgeFields(Instance& in,
 // pixels, within the source), equals that of the whole source, bit for bit (Box within kBoxTile). Magnified and
 // minified rotations and a skew, with Impulse (which reads the nearest pixel on the row's line, up to half a source
 // pixel from the sample's), Box, Cubic and Lanczos6, 40 random magnified rotations with Impulse, and a perspective
-// with Box (whose footprints, linearized at the pixel's centre, reach beyond the image of the tile there:
-// getBoxFootprintRoIExpansion), with and without Black Outside.
+// with Box (whose footprints, linearized at the pixel's centre, would reach beyond the image of the tile there: Box
+// integrates the bounding box of the pixel's projected corners instead, ofxsFilterPixelCornersBox), with and without
+// Black Outside.
 // Box's tiles may differ from the whole render at rounding level: where a footprint ends on the edge of the tile's RoI,
 // the source pixel beyond it enters the integral with a weight of about 1e-16, summed in another order
 constexpr double kBoxTile = 1e-6;
@@ -1723,8 +1744,8 @@ testRowsTiles(Instance& in,
         { "rotation, downscale", affine(2.3 * c, -2.3 * s, 4., 2.3 * s, 2.3 * c, -3.), false },
         { "skew", affine(0.8, 0.7, 3., 0.1, 0.9, 2.), false },
     };
-    // a perspective, with Box only: the footprint of the output pixel (14, 15) reaches the source row 3, 0.02 source pixel
-    // beyond the image of the tile (10, 15)-(15, 20)
+    // a perspective, with Box only: the footprint of the output pixel (14, 15), linearized at its centre, would reach the
+    // source row 3, 0.02 source pixel beyond the image of the tile (10, 15)-(15, 20)
     OFX::Matrix3x3 perspective = affine(-1.109258494366151, -3.5599541366146297, 106.02898080329619, 2.4393812611705425,
                                         -1.6188159794663679, -9.4220165226117398);
     perspective(2,0) = 0.0088473081588745124;
@@ -2771,8 +2792,9 @@ renderDownscale(Instance& in,
 // 1/32, a flip, swapped axes (1/2.5, 1/8, 1/32), a rotation and a perspective (per pixel, and in two passes for the
 // axis-aligned ones):
 // - None is ofxsFilterInterpolate2D at the centre of each output pixel, at every scale, bit for bit;
-// - Supersampling is ofxsFilterInterpolate2DSuper (Impulse: ofxsFilterInterpolate2D), as before None, bit for bit
-//   (with Black Outside, at the pixels whose centre maps inside the source: beyond, its antialiased edge, testEdge);
+// - Supersampling is ofxsFilterInterpolate2DSuper (Impulse: ofxsFilterInterpolate2D; Box under the perspective, the
+//   bounding box of the pixel's projected corners, boxCorners), as before None, bit for bit (with Black Outside, at the
+//   pixels whose centre maps inside the source: beyond, its antialiased edge, testEdge);
 // - where no axis is scaled below 1/sqrt(3) (one sample per axis), Supersampling is None's render, except with Box,
 //   which it integrates over the footprint; scaled down by 1/2, they differ (Cubic).
 void
@@ -2829,6 +2851,8 @@ testNone(Instance& in)
                             OFX::ofxsFilterInterpolate2D<float, 4, F, C>(fx, fy, src.image.get(), blackOutside, &none[i]);
                             if constexpr (F == OFX::eFilterImpulse) {
                                 OFX::ofxsFilterInterpolate2D<float, 4, F, C>(fx, fy, src.image.get(), blackOutside, &super[i]);
+                            } else if ( (F == OFX::eFilterBox) && boxCorners(t.H, x, y, fx, fy, J, src.image.get(), blackOutside, &super[i]) ) {
+                                // (Box under the perspective: its projected corners)
                             } else {
                                 OFX::ofxsFilterInterpolate2DSuper<float, 4, F, C>(fx, fy, J[0], J[1], J[2], J[3], src.image.get(),
                                                                                   blackOutside, &super[i]);

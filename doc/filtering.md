@@ -310,8 +310,34 @@ interpolation, clamped with Clamp; the others are bilinear, without Clamp.
 
 Two filters are not sampled on that grid:
 - **Box** integrates the source over the axis-aligned bounding box of the
-  footprint, divided by its area (`ofxsFilterIntegrate2d`), wherever J is not
-  0: at every scale, not only where the image is scaled down.
+  footprint, divided by its area (`ofxsFilterIntegrate2d`,
+  `ofxsFilterIntegrateBox`), wherever J is not 0: at every scale, not only
+  where the image is scaled down.
+
+  Under a perspective (where the inverse transform of the render, with the
+  one that the host attached to the source image, is not affine),
+  Transform3x3 integrates instead the bounding box of the output pixel's four
+  corners projected into the source, in every mode but None
+  (`ofxsFilterInterpolate2DBoxCorners`, with `ofxsFilterPixelCornersBox`). It
+  holds the image of the pixel, and stays within the source that a host
+  fetches for a tile. The parallelogram linearized at the pixel's centre
+  reaches beyond both where the perspective compresses the source.
+
+  An affine transform keeps the parallelogram, which is then the image of the
+  pixel. So does a pixel with a corner behind the camera; its RoI is then
+  unbounded.
+
+  With Black Outside, the edge (below) still decides from the linearized
+  footprint which pixels outside the source get Box: a pixel whose corner
+  box meets the source, but whose linearized footprint grown by the edge's
+  reach does not, is black or the plain filter.
+
+  The plug-ins that call `ofxsFilterInterpolate2DSuper` with their own
+  derivatives (GodRays, the Distortion plug-ins) integrate the
+  parallelogram's bounding box. Under a perspective that the host
+  concatenates upstream of GodRays, a tile of its Box render may read beyond
+  the source fetched for it, so it may differ from the whole render.
+
 - **Impulse** is never supersampled by Transform3x3: it takes the nearest
   source pixel at every scale, as with None.
 
@@ -910,18 +936,14 @@ margin:
 - **canTransform**: a host that concatenates the transform with upstream ones
   (Natron) renders a footprint up to half a source pixel larger than this
   effect's, so half a pixel is added on each side.
-- **Box** under a perspective, in every mode but None
-  (`Transform3x3Plugin::getBoxFootprintRoIExpansion`): Box integrates the
-  bounding box of each output pixel's footprint, linearized at its centre,
-  which reaches beyond the image of the pixel where the perspective compresses
-  the source. The RoI grows by the largest overshoot of the footprints of the
-  output region's border pixels beyond the image of the region
-  (`ofxsFilterBoxFootprintOvershoot`): 0 for an affine transform. On random
-  perspectives, no inner pixel's footprint overshoots more than the border's.
-  A transform that the host concatenates from upstream is not seen here (the
-  half pixel above is for the prefilter of Exact, Feline and Rows only): with
-  Box, under an upstream perspective that the host concatenates, a tile may
-  miss a fraction of a source pixel.
+- **Box**, in every mode but None: the RoI is that of the output pixels
+  that cover the output region (in y, of field lines). Under a perspective,
+  Box integrates the bounding box of each pixel's projected corners (see
+  Supersampling above). The bounding box of the covering pixels' image in the
+  source, which is the RoI, holds every such box. So does the box that a host
+  builds by mapping the RoI's corners to an upstream source and rounding
+  outward (Natron), under a perspective that it concatenates from upstream
+  and that the RoI action can't see.
 
 With Black Outside off, a source RoI whose near end is before an edge of the
 source RoD plus the edge strip gets that strip added
