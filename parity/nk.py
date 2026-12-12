@@ -2298,6 +2298,11 @@ def emit(ctx, nodes, prefix=''):
         lab2idx = {lab: i for i, lab in inmap.items()}
         w = {}
         for lab, src in ins.items():
+            if lab2idx.get(lab) == 'mask' and ctx.mask(n) is None:
+                rows.insert(0, 'mask input %s not used (the mask is off)' % src)
+                continue
+            if lab2idx.get(lab) == 'mask' and 'maskChannelInput' not in knobs:
+                raise ValueError('mask not converted: %s' % n)
             if lab not in lab2idx:
                 rows.insert(
                     0,
