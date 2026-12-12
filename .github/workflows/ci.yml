@@ -8,6 +8,11 @@ name: Continuous Integration
 # their own Linux jobs. The Windows MSYS2 UCRT64 build is weekly (extended.yml),
 # following the maintainer's Windows policy (one fast C++17 Windows build per change).
 # Extra variants (C++20, C++23, other openfx versions) are in extended.yml.
+# A pull request labelled ci:skip (the local tier: tested locally and on Linux by its author, the
+# results in its final review) runs only the Windows (MSVC) job: MSVC and MinGW headers define
+# macros such as near and small that only a Windows build catches. Pushes, tags and runs on demand
+# ignore the label. The label is read from the event, so it must be set before the push or the
+# ready_for_review that starts the run (adding or removing it doesn't start or change a run).
 
 on:
   push:
@@ -52,8 +57,8 @@ jobs:
   # macOS and Windows MSYS2 builds also run weekly (extended.yml).
   build:
     name: ${{ matrix.name }}
-    # no CI on draft pull requests (run it on demand instead)
-    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
+    # not on drafts, nor on pull requests labelled ci:skip (only Windows runs then)
+    if: github.event_name != 'pull_request' || (!github.event.pull_request.draft && !contains(github.event.pull_request.labels.*.name, 'ci:skip'))
     strategy:
       fail-fast: false
       matrix:
@@ -70,8 +75,8 @@ jobs:
   # the diff_row() check.
   parity:
     name: Parity tools (Python unit tests)
-    # no CI on draft pull requests (run it on demand instead)
-    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
+    # not on drafts, nor on pull requests labelled ci:skip (only Windows runs then)
+    if: github.event_name != 'pull_request' || (!github.event.pull_request.draft && !contains(github.event.pull_request.labels.*.name, 'ci:skip'))
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
@@ -89,8 +94,8 @@ jobs:
   # run isolated (-I).
   tools:
     name: Maintainer tools (Python unit tests)
-    # no CI on draft pull requests (run it on demand instead)
-    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
+    # not on drafts, nor on pull requests labelled ci:skip (only Windows runs then)
+    if: github.event_name != 'pull_request' || (!github.event.pull_request.draft && !contains(github.event.pull_request.labels.*.name, 'ci:skip'))
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
@@ -108,8 +113,8 @@ jobs:
   # must be green before a change to the vector kernel or its guard merges.
   arm64:
     name: Ubuntu 24.04 arm64 (GCC 14, tests, informative)
-    # no CI on draft pull requests (run it on demand instead)
-    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
+    # not on drafts, nor on pull requests labelled ci:skip (only Windows runs then)
+    if: github.event_name != 'pull_request' || (!github.event.pull_request.draft && !contains(github.event.pull_request.labels.*.name, 'ci:skip'))
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 30
     steps:
@@ -185,6 +190,7 @@ jobs:
   macos:
     name: macOS 15 arm64 (Xcode clang)
     needs: [build, msvc]
+    # (skipped with the build: on pull requests labelled ci:skip too)
     # not on drafts or on demand: arm64 runners are scarce, and merging only requires Linux and Windows
     if: (github.event_name != 'pull_request' || !github.event.pull_request.draft) && github.event_name != 'workflow_dispatch'
     # system (Xcode) clang; no MacPorts dependency, and Homebrew only for Ninja if the image lacks it
@@ -200,7 +206,7 @@ jobs:
   # as small (#92). Errors fail; warnings are printed.
   msvc:
     name: Windows (MSVC)
-    # no CI on draft pull requests (run it on demand instead)
+    # no CI on draft pull requests (run it on demand instead); runs with the ci:skip label too
     if: github.event_name != 'pull_request' || !github.event.pull_request.draft
     runs-on: windows-2022
     timeout-minutes: 45
