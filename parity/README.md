@@ -87,19 +87,24 @@ between the plug-in and the reference node is written as a row of that table,
 never reproduced (the reference host's defects included), so the measured
 difference stays visible.
 
-The context is an object of the caller's. Its methods give the effective
-parameter values of a node (`p`, `v`, `opt`, `animated`, `value_script`,
-`scalar`, `vec`, `process_channels`), with x of the canonical 2D parameters
-(`CANONICAL_XY`) already in pixels, a node's inputs (`inputs`,
-`input_slots`), its plug-in ID and major version (`plugin`, `saved_plugin`,
-`version`), a parameter as saved (`saved`, for curves), and the note for a
-one-channel plane read as RGBA (`one_channel_note`). Its attributes hold the
-host's own converters and the plug-ins that read their planes themselves
-(`converters`, `planes_handled`), the parameters read so far (`used`), the
-layers, the placeholders written for unknown nodes, whether the target is the
-free non-commercial edition (`non_commercial`) and the pixel aspect ratio
-(`par`). The module docstring lists them with their arguments, and
-`test_nk.py` has a minimal context made of dictionaries.
+The context is an object of the caller's, and everything that the host adds to
+the OFX plug-ins reaches `nk.py` through it, so `nk.py` names no host node,
+knob or file format. Its methods give the effective values of a node's
+parameters (`p`, `v`, `opt`, `animated`, `value_script`, `scalar`, `vec`,
+`process_channels`), with x of the canonical 2D parameters (`CANONICAL_XY`)
+already in pixels, a node's inputs by clip name (`inputs`, `input_slots`), its
+plug-in ID and major version (`plugin`, `saved_plugin`, `version`), the saved
+curves of a parameter with named key interpolations (`curves`), the host's mask
+channel and planes (`mask`, `plane`, `layer`), the note for a one-channel plane
+read as RGBA (`one_channel_note`), and the caller's own note on a node for its
+mapping row (`note`). Its attributes hold the host's own converters and the
+plug-ins that read their planes themselves (`converters`, `planes_handled`),
+the parameters read so far (`used`), the layers, the placeholders written for
+unknown nodes, and whether the target is the free non-commercial edition
+(`non_commercial`). `layout()` and `backdrop_text()` take the width of the
+host's default node, which scales its positions. The module docstring lists
+the methods with their arguments, and `test_nk.py` has a minimal context made
+of dictionaries.
 
 ## Comparisons: refhost_diff.py
 
