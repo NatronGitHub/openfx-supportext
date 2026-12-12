@@ -103,7 +103,19 @@ class DictCtx:
     def version(self, node):
         return 1
 
-    def saved(self, node, name):
+    def curves(self, node, name):
+        return None
+
+    def mask(self, node):
+        return None
+
+    def plane(self, node, label):
+        return None
+
+    def layer(self, plane):
+        return 'rgba' if plane is None else plane
+
+    def note(self, node):
         return None
 
     def one_channel_note(self, plane):
@@ -243,7 +255,7 @@ class EmitTest(unittest.TestCase):
 
     def test_layout_keeps_positions(self):
         text = 'Dot {\n name D\n}\n'
-        out = nk.layout(text, {'D': {'x': 0, 'y': 0, 'w': 104, 'h': 30}}, {})
+        out = nk.layout(text, {'D': {'x': 0, 'y': 0, 'w': 104, 'h': 30}}, {}, 104)
         self.assertIn(' xpos 34\n ypos 6\n', out)
 
 

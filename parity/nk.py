@@ -23,25 +23,36 @@ masks, the layout of the node graph) and the converters of OFX plug-ins
 returns (class, knobs, {reference input index: input label}, rows), where rows
 are (parameter mapping, exactness) notes for the mapping table.
 
-The caller reads its own project format and gives the converters a context,
-which provides:
+The caller reads its own project format and gives the converters a context.
+Everything the host adds to the OFX plug-ins (its mask and plane selectors, its
+curve format, its node names) reaches nk.py through it. The context provides:
 - p(node, name), v(node, name, dim), opt(node, name), animated(node, name, dim),
   value_script(node, name, dim, scale, offset), scalar(node, name, dim),
-  vec(node, name, n, scale), process_channels(node): the effective parameter
-  values, with x of canonical 2D parameters (CANONICAL_XY) in pixels;
+  vec(node, name, n, scale), process_channels(node, default): the effective
+  values of the plug-in's parameters (the context applies the pixel aspect
+  ratio: x of the canonical 2D parameters of CANONICAL_XY is in pixels);
 - inputs(node): {input label: source node}; input_slots(node): [(index, label,
-  source)];
-- plugin(node), saved_plugin(node): the plug-in ID (as rendered, and as saved);
-- version(node): the plug-in major version; saved(node, name): a parameter as
-  saved (curves);
+  source or None)]; the labels are the plug-in's clip names;
+- plugin(node), saved_plugin(node): the plug-in ID (as rendered, and as
+  saved); version(node): the plug-in major version;
+- curves(node, name): the saved curves of a parameter, each a list of keys
+  (time, value, interpolation, left slope, right slope), the interpolation
+  named 'constant', 'linear', 'smooth', 'catmull-rom', 'cubic', 'horizontal',
+  'free' or 'broken'; or None;
+- mask(node): the mask channel ('R', 'G', 'B' or 'A' of the mask input's
+  colour plane), or None when the node is not masked;
+- plane(node, label): the plane that the node reads from its input label, or
+  writes (label None); None for the colour plane;
+- layer(plane): the reference layer of a plane ('rgba' for the colour plane);
 - one_channel_note(plane): the note for a one-channel plane read as RGBA, or
   None;
-- converters ({plug-in ID: converter}) and planes_handled (plug-in IDs that read
-  their planes themselves): the host's own nodes, which the caller registers
-  there;
-- used ({node: parameter names read}), layers ({layer: channels}), placeholders,
-  non_commercial (the free edition of the reference host) and par (the pixel
-  aspect ratio).
+- note(node): a note of the caller's on the node for its mapping row, or None;
+- converters ({plug-in ID: converter}) and planes_handled (plug-in IDs that
+  read their planes themselves): the host's own nodes, which the caller
+  registers there;
+- used ({node: parameter names read}), layers ({reference layer: channels}),
+  placeholders ([(node, plug-in ID)] of the nodes without a converter) and
+  non_commercial (the free edition of the reference host).
 
 No reference-host defect is reproduced: a known difference is a note in the
 mapping table.
@@ -90,33 +101,12 @@ CANONICAL_XY = {
 
 
 def mask_knobs(ctx, node, knobs):
-    """Sets the mask channel of a masked node.
-
-    It is the Natron mask channel of the mask input.
-    """
-    if ctx.v(node, 'enableMask_Mask'):
-        knobs['maskChannelInput'] = mask_channel(ctx, node)
+    """Sets the mask channel of a masked node, from the context's mask."""
+    chan = ctx.mask(node)
+    if chan is not None:
+        knobs['maskChannelInput'] = 'rgba.' + NK_CHANNEL[chan]
         if ctx.v(node, 'maskInvert'):
             knobs['invert_mask'] = 'true'
-
-
-def mask_channel(ctx, node):
-    """The reference channel of Natron's mask channel choice.
-
-    For example '...Colour.R' -> 'rgba.red'.
-
-    Natron reads the choice by its label: a node without the parameter masks
-    with alpha, and an empty label (an index without its option) is refused.
-    """
-    if ctx.p(node, 'maskChannel_Mask') is None:
-        return 'rgba.alpha'
-    choice = ctx.opt(node, 'maskChannel_Mask')
-    if not choice:
-        raise ValueError('mask channel without a label: %s' % node)
-    plane, _, chan = choice.rpartition('.')
-    if chan not in NK_CHANNEL or not (is_colour(plane) or plane == 'RGBA'):
-        raise ValueError('mask channel %s: %s' % (choice, node))
-    return 'rgba.' + NK_CHANNEL[chan]
 
 
 def mix_knob(ctx, node, knobs, name='mix'):
@@ -163,22 +153,12 @@ class G:
         )
 
 
-COLOUR = 'uk.co.thefoundry.OfxImagePlaneColour'
-
-
 NK_CHANNEL = {'R': 'red', 'G': 'green', 'B': 'blue', 'A': 'alpha'}
 
 
-def is_colour(plane):
-    return plane in (None, '', COLOUR, 'Color', 'Color.RGBA', 'Color.RGB')
-
-
-def nk_layer(plane):
-    """The reference layer of a Natron plane.
-
-    For example 'RenderLayer.DiffCol' -> 'RenderLayer_DiffCol'.
-    """
-    return 'rgba' if is_colour(plane) else plane.replace('.', '_')
+def is_colour(ctx, plane):
+    """True if the plane is the colour plane (its reference layer is rgba)."""
+    return ctx.layer(plane) == 'rgba'
 
 
 def plane_exprs(ctx, plane, use=(True, True, True, True)):
@@ -188,13 +168,13 @@ def plane_exprs(ctx, plane, use=(True, True, True, True)):
 
     use: Merge's A/B channel checkboxes (an unchecked channel is 0).
     """
-    if is_colour(plane) and all(use):
+    if is_colour(ctx, plane) and all(use):
         return None, None
-    if is_colour(plane):
+    if is_colour(ctx, plane):
         src = ['r', 'g', 'b', 'a']
         note = None
     else:
-        layer = nk_layer(plane)
+        layer = ctx.layer(plane)
         chans = ctx.layers[layer]
         full = ['%s.%s' % (layer, c) for c in chans]
         note = None
@@ -301,11 +281,9 @@ def conv_merge(ctx, node):
         'operation %s, alpha masking %s, bbox %s, mix %s'
         % (op, bool(ctx.v(node, 'screenAlpha')), bbox, knobs.get('mix', 1))
     ]
-    if node in ('Merge13', 'Merge15'):
-        rows.append(
-            'A channels "Color.RGB" in the 2.0 project is only the plane name'
-            ' of an RGB input: all channels are merged'
-        )
+    note = ctx.note(node)
+    if note:
+        rows.append(note)
     return conv_merge_planes(
         ctx,
         node,
@@ -542,9 +520,6 @@ def conv_colorcorrect(ctx, node):
 TONE_RANGES = [[(0.0, 1.0), (0.09, 0.0)], [(0.5, 0.0), (1.0, 1.0)]]
 
 
-KEY_CUBIC, KEY_HORIZONTAL = 4, 5  # Natron's KeyframeTypeEnum
-
-
 def tone_lookup(ctx, node, clamp_black):
     """The reference ColorCorrect lookup of Natron's tone ranges.
 
@@ -560,13 +535,12 @@ def tone_lookup(ctx, node, clamp_black):
     goes below 0 stops it there. Other curves are refused.
     """
     ctx.used.setdefault(node, set()).add('toneRanges')
-    saved = ctx.saved(node, 'toneRanges')
-    if not saved:
+    curves = ctx.curves(node, 'toneRanges')
+    if not curves:
         return None
-    curves = saved['curves']
     if (
         all(
-            k[2] == KEY_HORIZONTAL and k[3] == 0 and k[4] == 0
+            k[2] == 'horizontal' and k[3] == 0 and k[4] == 0
             for keys in curves
             for k in keys
         )
@@ -578,7 +552,7 @@ def tone_lookup(ctx, node, clamp_black):
         chords = [(b[1] - a[1]) / (b[0] - a[0]) for a, b in zip(keys, keys[1:])]
         if (
             len(keys) < 2
-            or any(k[2] != KEY_CUBIC for k in keys)
+            or any(k[2] != 'cubic' for k in keys)
             or any(abs(c - chords[0]) > 1e-6 for c in chords)
             or any(
                 abs(k[3] - chords[0]) > 1e-6 or abs(k[4] - chords[0]) > 1e-6
@@ -1187,7 +1161,9 @@ def conv_shuffle(ctx, node):
             continue
         inp, rest = o.split('.', 1)
         plane, ch = rest.rsplit('.', 1)
-        srcs.append((inp, '%s.%s' % (nk_layer(plane), NK_CHANNEL.get(ch, ch))))
+        srcs.append(
+            (inp, '%s.%s' % (ctx.layer(plane), NK_CHANNEL.get(ch, ch)))
+        )
     desc = ' '.join(c if i is None else '%s.%s' % (i, c) for i, c in srcs)
     if all(i in (None, 'A') for i, _ in srcs):
         knobs = expr_knobs([c for _, c in srcs])
@@ -1302,7 +1278,7 @@ def lut_curve(samples, keys):
 
 def conv_colorlookup(ctx, node):
     ctx.used.setdefault(node, set()).add('lookupTable')
-    curves = ctx.saved(node, 'lookupTable')['curves']
+    curves = ctx.curves(node, 'lookupTable')
     names = ['master', 'red', 'green', 'blue', 'alpha']
     lut = ' '.join(
         '%s %s' % (n, lut_curve(None, c)) for n, c in zip(names, curves)
@@ -1323,15 +1299,13 @@ def conv_colorlookup(ctx, node):
 
 
 def conv_tracker(ctx, node):
+    note = ctx.note(node)
     return (
         'Tracker4',
         {},
         {0: 'Source'},
         [
-            (
-                'not on the rendered path (its track is baked into CornerPin4'
-                ' "to1")'
-            ),
+            'not on the rendered path' + (' (%s)' % note if note else ''),
             'not rendered',
         ],
     )
@@ -1352,7 +1326,7 @@ def conv_merge_planes(ctx, node, res):
     channels), then the merge runs.
     """
     cls, knobs, inmap, rows = res
-    pa, pb = ctx.opt(node, 'A_channels'), ctx.opt(node, 'B_channels')
+    pa, pb = ctx.plane(node, 'A'), ctx.plane(node, 'B')
     ua, ub = merge_channel_use(ctx, node, 'AChannels'), merge_channel_use(
         ctx, node, 'BChannels'
     )
@@ -1375,7 +1349,7 @@ def conv_merge_planes(ctx, node, res):
             '%s: plane %s%s copied into rgba (Expression)%s'
             % (
                 lab,
-                'colour' if is_colour(plane) else plane,
+                'colour' if is_colour(ctx, plane) else plane,
                 (
                     ''
                     if all(use)
@@ -1455,15 +1429,11 @@ def conv_hsvtool(ctx, node):
             'HSVTool premult on %s: %s'
             % (ctx.opt(node, 'premultChannel'), node)
         )
-    src = (
-        ctx.opt(node, 'Source_channels')
-        if ctx.p(node, 'Source_channels')
-        else None
-    )
-    if premult and not is_colour(src):
+    src = ctx.plane(node, 'Source')
+    if premult and not is_colour(ctx, src):
         # a layer: (un)premult by its own alpha; an RGB layer is opaque, so it
         # changes nothing
-        if len(ctx.layers.get(nk_layer(src), ())) == 4:
+        if len(ctx.layers.get(ctx.layer(src), ())) == 4:
             raise ValueError('HSVTool premult on an RGBA layer: %s' % node)
         premult = False
     rows = [
@@ -2131,19 +2101,14 @@ def plane_wrap(ctx, node, res):
     plugin = ctx.plugin(node)
     if plugin in PLANES_HANDLED or plugin in ctx.planes_handled:
         return res
-    src = (
-        ctx.opt(node, 'Source_channels')
-        if ctx.p(node, 'Source_channels')
-        else None
-    )
-    dst = ctx.opt(node, 'channels') if ctx.p(node, 'channels') else None
-    if is_colour(src) and is_colour(dst):
+    src, dst = ctx.plane(node, 'Source'), ctx.plane(node, None)
+    if is_colour(ctx, src) and is_colour(ctx, dst):
         return res
     n_in = max([i for i in inmap if isinstance(i, int)] + [-1]) + 1
     g = G(n_in)
     ins = ['in%d' % i for i in range(n_in)]
     notes = []
-    if not is_colour(src):
+    if not is_colour(ctx, src):
         exprs, note = plane_exprs(ctx, src)
         g.add('plane', 'Expression', expr_knobs(exprs), ['in0'])
         ins[0] = 'plane'
@@ -2157,8 +2122,8 @@ def plane_wrap(ctx, node, res):
         if k not in ('maskChannelInput', 'invert_mask')
     }
     g.add('op', cls, inner, ins)
-    if not is_colour(dst):
-        layer = nk_layer(dst)
+    if not is_colour(ctx, dst):
+        layer = ctx.layer(dst)
         chans = ctx.layers[layer]
         copy = {}
         for i, c in enumerate(chans[:4]):
@@ -2252,13 +2217,10 @@ def emit(ctx, nodes, prefix=''):
     return ''.join(out), conv, order
 
 
-# Node graph layout. Both graphs have y pointing down; Natron's positions are
-# the top-left corners of its nodes (default 104x30), the reference's of its
-# tiles (default 80x18, a Dot 12x12): every node keeps its centre, scaled by the
-# ratio of the default widths, so the graph has the same shape.
-LAYOUT_SCALE = 80.0 / 104.0
-
-
+# Node graph layout. Both graphs have y pointing down; the host's positions are
+# the top-left corners of its nodes, the reference's of its tiles (default
+# 80x18, a Dot 12x12): every node keeps its centre, scaled by the ratio of the
+# default widths (the host gives its own), so the graph has the same shape.
 TILE_SIZE = {'Dot': (12, 12)}
 
 
@@ -2270,17 +2232,23 @@ COLUMN_STEP = (
 )
 
 
-def tile_pos(gui, cls):
-    """The reference position of a node of class cls at Natron position gui."""
+def layout_scale(node_width):
+    """The scale from host positions whose default node is node_width wide."""
+    return float(DEFAULT_TILE_SIZE[0]) / node_width
+
+
+def tile_pos(gui, cls, scale):
+    """The reference position of a node of class cls at host position gui."""
     tw, th = TILE_SIZE.get(cls, DEFAULT_TILE_SIZE)
     return (
-        int(round(LAYOUT_SCALE * (gui['x'] + gui['w'] / 2.0) - tw / 2.0)),
-        int(round(LAYOUT_SCALE * (gui['y'] + gui['h'] / 2.0) - th / 2.0)),
+        int(round(scale * (gui['x'] + gui['w'] / 2.0) - tw / 2.0)),
+        int(round(scale * (gui['y'] + gui['h'] / 2.0) - th / 2.0)),
     )
 
 
-def backdrop_text(name, gui):
+def backdrop_text(name, gui, node_width):
     """A reference backdrop: the name, colour, place and size of Natron's."""
+    scale = layout_scale(node_width)
     rgb = [max(0, min(255, int(round(c * 255)))) for c in gui['color']]
     return (
         'BackdropNode {\n inputs 0\n name %s\n label %s\n tile_color'
@@ -2291,15 +2259,15 @@ def backdrop_text(name, gui):
             rgb[0],
             rgb[1],
             rgb[2],
-            int(round(LAYOUT_SCALE * gui['x'])),
-            int(round(LAYOUT_SCALE * gui['y'])),
-            int(round(LAYOUT_SCALE * gui['w'])),
-            int(round(LAYOUT_SCALE * gui['h'])),
+            int(round(scale * gui['x'])),
+            int(round(scale * gui['y'])),
+            int(round(scale * gui['w'])),
+            int(round(scale * gui['h'])),
         )
     )
 
 
-def layout(text, positions, child_positions):
+def layout(text, positions, child_positions, node_width):
     """Gives every node block of the .nk text an xpos and a ypos.
 
     A node with a Natron counterpart (at the top level, or inside a Natron
@@ -2307,6 +2275,7 @@ def layout(text, positions, child_positions):
     group adds (planes, masks, tiles, crops) are stacked in a column inside that
     group, which is itself placed where the Natron node is.
     """
+    scale = layout_scale(node_width)
     top = positions
     stack = [{'pos': top, 'k': 0}]
     out, block, cls = [], None, None
@@ -2335,7 +2304,7 @@ def layout(text, positions, child_positions):
         ):
             gui = ctx['pos'].get(name) if ctx['pos'] else None
             if gui:
-                x, y = tile_pos(gui, cls)
+                x, y = tile_pos(gui, cls, scale)
             else:
                 x, y = 0, COLUMN_STEP * ctx['k']
                 ctx['k'] += 1
