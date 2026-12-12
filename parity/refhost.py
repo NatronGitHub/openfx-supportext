@@ -49,7 +49,8 @@ def run(script, log, timeout, env=None, stdout=None):
         stdout: where the wrapper's own output goes (default: inherited).
 
     Raises:
-        RefhostError: $REFHOST_RUN is not set.
+        RefhostError: $REFHOST_RUN is not set, or the wrapper ignored SIGTERM
+            for GRACE seconds after the timeout (it is left running).
     """
     runner = os.environ.get('REFHOST_RUN')
     if not runner:
@@ -60,15 +61,19 @@ def run(script, log, timeout, env=None, stdout=None):
     env = dict(os.environ if env is None else env)
     env['REFHOST_TIMEOUT'] = str(timeout)
     cmd = [runner, script, log]
-    with subprocess.Popen(cmd, env=env, stdout=stdout) as proc:
+    # Not a with block: Popen.__exit__ would wait for a wrapper that ignores
+    # SIGTERM, and such a wrapper is reported, never killed.
+    proc = subprocess.Popen(cmd, env=env, stdout=stdout)
+    try:
+        return proc.wait(timeout=timeout + GRACE)
+    except subprocess.TimeoutExpired:
+        # SIGTERM, so that the wrapper can stop the reference host
+        proc.terminate()
         try:
-            return proc.wait(timeout=timeout + GRACE)
+            proc.wait(timeout=GRACE)
         except subprocess.TimeoutExpired:
-            # SIGTERM first, so that the wrapper can stop the reference host
-            proc.terminate()
-            try:
-                proc.wait(timeout=GRACE)
-            except subprocess.TimeoutExpired:
-                proc.kill()
-                proc.wait()
-            return 124
+            raise RefhostError(
+                '%s (pid %d) ignored SIGTERM for %d s; stop it by hand'
+                % (runner, proc.pid, GRACE)
+            ) from None
+        return 124
