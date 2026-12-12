@@ -4,7 +4,7 @@ name: Continuous Integration
 # (`gh workflow run ci.yml --ref <branch>`, e.g. a draft's rebased branch before it is marked
 # ready): one build per platform in C++17: Linux (see build-one.yml) and Windows (an MSVC x64
 # compile check and the CMake helper tests), the CMake helper tests with GCC 14 on arm64 (informative), then macOS
-# (informative), which doesn't run on demand. The Windows MSYS2 UCRT64 build is weekly (extended.yml),
+# (informative), which doesn't run on demand, and the parity tools' Python unit tests. The Windows MSYS2 UCRT64 build is weekly (extended.yml),
 # following the maintainer's Windows policy (one fast C++17 Windows build per change).
 # Extra variants (C++20, C++23, other openfx versions) are in extended.yml.
 
@@ -53,8 +53,9 @@ jobs:
       os: ${{ matrix.os }}
       shell: ${{ matrix.shell }}
 
-  # The unit tests of the parity tools (parity/): the .nk writer only, which needs nothing but the
-  # Python standard library, run isolated (-I).
+  # The unit tests of the parity tools (parity/): the .nk writer and the reference-host side of the
+  # comparison, without the reference host, run isolated (-I) on the Python standard library (the
+  # diff_row() check is skipped without numpy).
   parity:
     name: Parity tools (Python unit tests)
     # no CI on draft pull requests (run it on demand instead)
@@ -66,6 +67,8 @@ jobs:
         uses: actions/checkout@v7
       - name: test_nk.py
         run: python3 -I parity/test_nk.py -v
+      - name: test_refhost_diff.py
+        run: python3 -I parity/test_refhost_diff.py -v
 
   # GCC 14 on arm64 (aarch64), the compiler of Natron's Linux aarch64 packages, where ofxsFilter.h enables the
   # float RGBA vector kernel: the CMake helper tests only (tests/cmake, whose functional_vector_identity compares that
