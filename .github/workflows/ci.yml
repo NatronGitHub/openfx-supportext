@@ -13,16 +13,27 @@ on:
   push:
     branches: [master, 'RB-*']
     tags: ['*']
+    # (the same list as pull_request's)
     paths-ignore:
       - LICENSE
+      - 'doc/**'
       - '**.md'
-  # docs-only pull requests run no CI: doc/ and the Markdown files (tests-only ones still do)
+      - '**/.gitignore'
+      - gpl-header-c.txt
+      - 'tests/cmake/tools/**'
+  # Changes that no job builds, runs or reads run no CI: the docs (doc/, the Markdown files,
+  # LICENSE), the .gitignore files, the license header template, and tests/cmake/tools/ (maintainer
+  # scripts that no job runs: they regenerate a test header that is itself built). Tests-only
+  # changes still run CI; parity/ and tools/ have their own jobs.
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
     paths-ignore:
       - LICENSE
       - 'doc/**'
       - '**.md'
+      - '**/.gitignore'
+      - gpl-header-c.txt
+      - 'tests/cmake/tools/**'
   # on demand, for any branch: Linux and Windows
   workflow_dispatch:
 
@@ -113,16 +124,42 @@ jobs:
       - name: Install Ubuntu packages
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends libgl-dev libglu1-mesa-dev libegl-dev libexpat1-dev g++-14 ninja-build
+          sudo apt-get install -y --no-install-recommends libgl-dev libglu1-mesa-dev libegl-dev libexpat1-dev g++-14 ninja-build ccache
       - name: Compiler version
         run: g++-14 --version
+      - name: ccache
+        # as build-one.yml's ccache steps: every CMake configure (here the test builds of tests/cmake) compiles
+        # through ccache (CMake reads CMAKE_<LANG>_COMPILER_LAUNCHER from the environment), its directory kept
+        # by actions/cache, keyed on the OS, the compiler and the job, restored on every run and saved
+        # only by pushes, schedules and runs on demand (pull requests restore their base branch's)
+        id: ccache
+        run: |
+          set -eo pipefail
+          {
+            echo "CCACHE_DIR=$RUNNER_TEMP/ccache"
+            echo "CMAKE_C_COMPILER_LAUNCHER=ccache"
+            echo "CMAKE_CXX_COMPILER_LAUNCHER=ccache"
+          } >> "$GITHUB_ENV"
+          echo "compiler=$(g++-14 --version | head -n 1 | tr -c 'A-Za-z0-9.\n' -)" >> "$GITHUB_OUTPUT"
+      - name: ccache directory
+        uses: actions/cache/restore@v6
+        with:
+          path: ${{ runner.temp }}/ccache
+          key: ccache-${{ runner.os }}-${{ runner.arch }}-${{ steps.ccache.outputs.compiler }}-arm64-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: ccache-${{ runner.os }}-${{ runner.arch }}-${{ steps.ccache.outputs.compiler }}-arm64-
+      - name: ccache size
+        run: |
+          ccache -M 500M
+          ccache -z
       - name: CMake helper, functional tests
         run: |
           set -eo pipefail
           cmake -S tests/cmake -B "$RUNNER_TEMP/supportext-cmake-tests" -G Ninja -DOPENFX_DIR="$PWD/openfx" \
             -DCMAKE_CXX_COMPILER=g++-14 -DSX_REQUIRE_UNLOAD_TEST=ON -DSX_REQUIRE_VECTOR_KERNEL=ON
-          CMAKE_BUILD_PARALLEL_LEVEL="$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 4)" \
-            ctest --test-dir "$RUNNER_TEMP/supportext-cmake-tests" -R functional_ --output-on-failure --no-tests=error
+          # the tests run in parallel; the ones that build share the build tree and take turns (RESOURCE_LOCK)
+          n="$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 4)"
+          CMAKE_BUILD_PARALLEL_LEVEL="$n" \
+            ctest --test-dir "$RUNNER_TEMP/supportext-cmake-tests" -R functional_ -j "$n" --output-on-failure --no-tests=error
       - name: Renders that differ in NaN signs only
         # transform3x3_paths compares the two-pass render (scalar) with the per-pixel one (the vector kernel here)
         # with every NaN as one value, and counts the renders that differ only in NaN signs: printed here, since
@@ -134,6 +171,16 @@ jobs:
             echo "$t:"
             "$RUNNER_TEMP/supportext-cmake-tests/functional/$t" | grep -E "NaN signs only|checks,"
           done
+      - name: ccache statistics
+        if: ${{ !cancelled() && steps.ccache.outcome == 'success' }}
+        run: ccache -s
+      - name: Save the ccache directory
+        # also after failed tests (what compiled is still valid); not on pull requests
+        if: ${{ !cancelled() && steps.ccache.outcome == 'success' && github.event_name != 'pull_request' }}
+        uses: actions/cache/save@v6
+        with:
+          path: ${{ runner.temp }}/ccache
+          key: ccache-${{ runner.os }}-${{ runner.arch }}-${{ steps.ccache.outputs.compiler }}-arm64-${{ github.run_id }}-${{ github.run_attempt }}
 
   macos:
     name: macOS 15 arm64 (Xcode clang)
@@ -214,8 +261,9 @@ jobs:
           cmake -S tests/cmake -B "$env:RUNNER_TEMP/supportext-cmake-tests" -G Ninja -DOPENFX_DIR="$PWD/openfx" `
             -DCMAKE_CXX_COMPILER=cl -DCMAKE_BUILD_TYPE=Release
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          # the tests run in parallel; the ones that build share the build tree and take turns (RESOURCE_LOCK)
           $env:CMAKE_BUILD_PARALLEL_LEVEL = "$env:NUMBER_OF_PROCESSORS"
-          ctest --test-dir "$env:RUNNER_TEMP/supportext-cmake-tests" -R functional_ --output-on-failure --no-tests=error
+          ctest --test-dir "$env:RUNNER_TEMP/supportext-cmake-tests" -R functional_ -j $env:NUMBER_OF_PROCESSORS --output-on-failure --no-tests=error
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: CMake helper, regression tests
         # as build-one.yml's step of the same name; also runs when the functional tests failed
@@ -226,5 +274,5 @@ jobs:
             echo "::error::the regression tests can't run: configuring tests/cmake failed (see the functional step)"
             exit 1
           }
-          ctest --test-dir "$env:RUNNER_TEMP/supportext-cmake-tests" -R regression_ --output-on-failure --no-tests=error
+          ctest --test-dir "$env:RUNNER_TEMP/supportext-cmake-tests" -R regression_ -j $env:NUMBER_OF_PROCESSORS --output-on-failure --no-tests=error
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

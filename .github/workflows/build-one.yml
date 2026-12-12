@@ -8,6 +8,7 @@ name: Build (one platform)
 # SupportExt and renders all its plug-ins with hostDemo (openfx-misc's
 # smoketest.sh), then again with hostDemo as an OFX 1.4-only host (--ofx14), and renders a few
 # with their choice params as StrChoice params (hostDemo --strchoice, built from openfx master).
+# Linux and Windows (MSYS2) compile through ccache, kept between runs by actions/cache.
 
 on:
   workflow_call:
@@ -53,7 +54,7 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends libgl-dev libglu1-mesa-dev libegl-dev libexpat1-dev ninja-build
+          sudo apt-get install -y --no-install-recommends libgl-dev libglu1-mesa-dev libegl-dev libexpat1-dev ninja-build ccache
       - name: Ninja (macOS)
         # the CMake generator of every job; installed from Homebrew if the runner image lacks it
         if: runner.os == 'macOS'
@@ -66,11 +67,45 @@ jobs:
           msystem: UCRT64
           update: true
           cache: true
-          install: git base-devel mingw-w64-ucrt-x86_64-cc mingw-w64-ucrt-x86_64-cmake mingw-w64-ucrt-x86_64-ninja mingw-w64-ucrt-x86_64-expat
+          install: git base-devel mingw-w64-ucrt-x86_64-cc mingw-w64-ucrt-x86_64-cmake mingw-w64-ucrt-x86_64-ninja mingw-w64-ucrt-x86_64-expat mingw-w64-ucrt-x86_64-ccache
       - name: Compiler version
         run: |
           set -eo pipefail
           c++ --version
+      - name: ccache
+        # Linux and Windows (MSYS2): every CMake configure of the job (the compile check, the tests/cmake
+        # builds, openfx-misc's smoketest.sh build, hostDemo) compiles through ccache, since CMake reads
+        # CMAKE_<LANG>_COMPILER_LAUNCHER from the environment. Its directory is kept by actions/cache,
+        # keyed on the OS, the compiler and the job, restored on every run and saved only by pushes,
+        # schedules and runs on demand (a pull request restores its base branch's latest).
+        # Not on macOS (no ccache on the runner image, and its build is informative).
+        id: ccache
+        if: runner.os != 'macOS'
+        env:
+          JOB_NAME: ${{ inputs.name }}
+        run: |
+          set -eo pipefail
+          {
+            echo "CCACHE_DIR=$RUNNER_TEMP/ccache"
+            echo "CMAKE_C_COMPILER_LAUNCHER=ccache"
+            echo "CMAKE_CXX_COMPILER_LAUNCHER=ccache"
+          } >> "$GITHUB_ENV"
+          {
+            echo "compiler=$(c++ --version | head -n 1 | tr -c 'A-Za-z0-9.\n' -)"
+            echo "job=$(printf '%s' "$JOB_NAME" | tr -c 'A-Za-z0-9.' -)"
+          } >> "$GITHUB_OUTPUT"
+      - name: ccache directory
+        if: steps.ccache.outcome == 'success'
+        uses: actions/cache/restore@v6
+        with:
+          path: ${{ runner.temp }}/ccache
+          key: ccache-${{ runner.os }}-${{ inputs.os }}-${{ steps.ccache.outputs.compiler }}-${{ steps.ccache.outputs.job }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: ccache-${{ runner.os }}-${{ inputs.os }}-${{ steps.ccache.outputs.compiler }}-${{ steps.ccache.outputs.job }}-
+      - name: ccache size
+        if: steps.ccache.outcome == 'success'
+        run: |
+          ccache -M 500M
+          ccache -z
       - name: Compile (openfx master, C++17)
         # the top-level CMakeLists.txt: a compile check of every source, warnings as errors
         run: |
@@ -114,8 +149,10 @@ jobs:
             fi
           fi
           cmake -S tests/cmake -B "$RUNNER_TEMP/supportext-cmake-tests" -G Ninja -DOPENFX_DIR="$PWD/openfx" "${unload[@]}" "${cmake3[@]}"
-          CMAKE_BUILD_PARALLEL_LEVEL="$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 4)" \
-            ctest --test-dir "$RUNNER_TEMP/supportext-cmake-tests" -R functional_ --output-on-failure --no-tests=error
+          # the tests run in parallel; the ones that build share the build tree and take turns (RESOURCE_LOCK)
+          n="$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 4)"
+          CMAKE_BUILD_PARALLEL_LEVEL="$n" \
+            ctest --test-dir "$RUNNER_TEMP/supportext-cmake-tests" -R functional_ -j "$n" --output-on-failure --no-tests=error
       - name: CMake helper, regression tests
         # regression_*: past failures with consumer-created imported targets and old (3.1)
         # policies, separate projects that are configured and generated only (oldpolicy, which
@@ -129,7 +166,8 @@ jobs:
             echo "::error::the regression tests can't run: configuring tests/cmake failed (see the functional step)"
             exit 1
           fi
-          ctest --test-dir "$RUNNER_TEMP/supportext-cmake-tests" -R regression_ --output-on-failure --no-tests=error
+          ctest --test-dir "$RUNNER_TEMP/supportext-cmake-tests" -R regression_ -j "$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 4)" \
+            --output-on-failure --no-tests=error
       - name: Build openfx-misc with this SupportExt, and render all its plug-ins
         # openfx-misc's own smoke test (.github/tools/smoketest.sh --supportext):
         # builds openfx-misc with CMake (Release, hostDemo, tests) using THIS
@@ -179,3 +217,13 @@ jobs:
           cmake --build "$RUNNER_TEMP/openfx-hostdemo" --target hostDemo --parallel "$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 4)"
           HOSTDEMO="$RUNNER_TEMP/openfx-hostdemo/HostSupport/examples/hostDemo" \
             .github/tools/strchoice-renders.sh "$RUNNER_TEMP/openfx-misc-install"
+      - name: ccache statistics
+        if: ${{ !cancelled() && steps.ccache.outcome == 'success' }}
+        run: ccache -s
+      - name: Save the ccache directory
+        # also after failed tests (what compiled is still valid); not on pull requests
+        if: ${{ !cancelled() && steps.ccache.outcome == 'success' && github.event_name != 'pull_request' }}
+        uses: actions/cache/save@v6
+        with:
+          path: ${{ runner.temp }}/ccache
+          key: ccache-${{ runner.os }}-${{ inputs.os }}-${{ steps.ccache.outputs.compiler }}-${{ steps.ccache.outputs.job }}-${{ github.run_id }}-${{ github.run_attempt }}
