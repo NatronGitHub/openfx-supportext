@@ -39,20 +39,20 @@ Noise
 -----
 
 [ofxsNoise.h](ofxsNoise.h) (header only, namespace `OFX::Noise`) has Perlin's gradient noise, on a
-lattice hashed with lowbias32. It repeats every 2^32 cells along x, y and w. Along z it repeats every
-16 cells in 3D, as the reference host's noise does (measured), and every 32 in 4D. So an animated z
-loops, unless the caller rotates the lattice so that z also moves x and y (the reference's Noise
-node does with its default 3D rotation); fbm and turbulence loop with it only with an integer
-lacunarity:
+lattice hashed with lowbias32. It repeats only every 2^32 cells along each axis, so an animated z
+does not loop. The 3D and 4D functions take a `NoiseZ` argument (`NoiseZ::hashed` by default):
+with `NoiseZ::periodic`, z is added to the hash of the other coordinates, and the lattice repeats
+every 16 cells along z (32 in 4D), as the reference host's unrotated noise does along z (measured).
+That lattice's 3D std is 0.229, against 0.258 for the hashed one:
 
 - `hash32(v, seed)`: the lowbias32 hash of `v ^ seed`;
-- `noise<dIn, dOut>(in, out, seed)`: the gradient noise at a point of 1 to 4 dimensions, 0 at the
-  lattice points, within [-1, 1] in 1D and 2D (with gradients distributed as the reference's 1D and
-  2D noises, measured); in 3D within [-1, 1] in practice (its bound is about 1.045), and in 4D about
-  [-1.5, 1.5] (beyond [-1, 1] at about 1 point in 18000); each of the 1 to 3 output components is an
-  independent noise;
-- `fbm<dIn, dOut>(in, out, octaves, lacunarity, gain, seed)`: the sum over the octaves i of gain^i
-  times the noise at in × lacunarity^i;
+- `noise<dIn, dOut>(in, out, seed, zLattice)`: the gradient noise at a point of 1 to 4
+  dimensions, 0 at the lattice points, within [-1, 1] in 1D and 2D (with gradients distributed as
+  the reference's 1D and 2D noises, measured); in 3D within about [-1, 1] (its bound is about
+  1.045), and in 4D within about [-1.5, 1.5] (beyond [-1, 1] at about 1 point in 10^5, or 1 in
+  17000 with `NoiseZ::periodic`); each of the 1 to 3 output components is an independent noise;
+- `fbm<dIn, dOut>(in, out, octaves, lacunarity, gain, seed, zLattice)`: the sum over the
+  octaves i of gain^i times the noise at in × lacunarity^i;
 - `turbulence<dIn, dOut>(...)`: the same sum, of the absolute values of the noises;
 - `nyquistOctaves(octaves, lacunarity, cellsPerPixel)`: how many octaves to compute: octave i > 0 is
   computed while octave i - 1 has fewer than 0.5 lattice cells per pixel (along the pixel axis where
