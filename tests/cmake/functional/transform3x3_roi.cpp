@@ -46,6 +46,13 @@
 // getTransform gives and reports for each edge setting, and the render of a source image that carries a folded edge
 // value, on hosts with and without the flag, also against the chain rendered node by node.
 //
+// Box under a perspective that the host concatenates from upstream (openfx-supportext#386, testBoxFoldedPerspective):
+// Box integrates the bounding box of the output pixel's projected corners, so a tile rendered from the source that the
+// host fetches equals the whole render, under upstream keystones that the RoI action can't see; an affine composite
+// keeps the footprint linearized at the pixel's centre, bit for bit. Under the plug-in's own perspective, the source RoI
+// holds the projected corners of every output pixel that covers an output RoI off the pixel grid (render scale 1/2, PAR
+// 0.9 and 2, fielded, an odd first row: testBoxRoICoversCorners).
+//
 // The draft getTransform of directional blur (openfx-supportext#364, testGetTransformDirBlur and testFoldDirBlur): the
 // matrix of the render at the Amount, and the identity at Amount 0, with the edge handling reported, and the fold of a
 // directional blur and a rotation against the chain rendered node by node.
@@ -2378,6 +2385,265 @@ testTransformEdges()
     gSrcRoD = savedSrcRoD;
     OFX::Private::gEffectSuite = savedEffectSuite;
 }
+
+// Box under a perspective that the host concatenates from upstream (openfx-supportext#386): the render composes the
+// receiver's inverse transform with the inverse of the matrix attached to the source image (kFnOfxPropMatrix2D), which
+// the RoI action can't see, and Box integrates, under a perspective, the bounding box of each output pixel's projected
+// corners (ofxsFilterPixelCornersBox), which holds the image of the pixel and lies within the bounding box of the image of
+// the tile's covering pixels, which the host maps by its corners. Each tile of 13 x 11 and of 5 x 5
+// pixels is rendered from the source image fetched as Natron fetches it for a folded transform (the receiver's source
+// RoI mapped to the upstream source by the inverse of the matrix, the bounding box of its corners enclosed in pixels;
+// with Black Outside off, extended to the 2-pixel strip at the source's edge, as the host that owns the edge clamp does;
+// clipped to the source; the image's RoD is the source's), and equals the whole render within kBoxTile. The upstream
+// node is a keystone whose source plane has its horizon 100 and 1000 rows above the bottom of the receiver's source (on a
+// 100 x 900 and a 100 x 9000 source), and the first one rotated by 20 degrees; the receiver is scaled by 1/2, rotated
+// by 10 degrees, or in perspective; Box with Supersampling, Exact, Feline and Rows, Black Outside on and off. The
+// windows are near the far end of the upstream image, where the keystone compresses the source most. The bite: the
+// footprints linearized at the pixel's centre (ofxsFilterInterpolate2DSuper's, what Box integrated before) that leave a
+// tile's fetched image where it is not at the source's edge, counted per upstream node (nonzero). And an affine upstream
+// node (a rotation and a scale) keeps the linearized footprint: with Black Outside off, the whole render equals
+// ofxsFilterInterpolate2DSuper's per pixel, bit for bit.
+constexpr double kBoxTile = 1e-6; // as transform3x3_paths' testRowsTiles: the order of the sums differs at rounding level
+
+void
+testBoxFoldedPerspective()
+{
+    static OfxImageEffectSuiteV1 es = *OFX::Private::gEffectSuite;
+    es.clipGetRegionOfDefinition = clipGetRegionOfDefinition;
+    es.clipGetImage = clipGetImage;
+    es.abort = neverAbort;
+    OfxImageEffectSuiteV1* const savedEffectSuite = OFX::Private::gEffectSuite;
+    OFX::Private::gEffectSuite = &es;
+    const OfxRectD savedSrcRoD = gSrcRoD;
+    const bool savedCanTransform = OFX::getImageEffectHostDescription()->canTransform;
+    OFX::getImageEffectHostDescription()->canTransform = true;
+    SxMock::setSupportsTransformEdges(true);
+    const auto ramp = [](int x, int y, int ch) { return rowsRamp(x, y, ch); };
+    static constexpr OfxRectI anywhere = { INT_MIN, INT_MIN, INT_MAX, INT_MAX };
+
+    // the upstream nodes: their forward matrix in pixels (upstream source to the receiver's source), and their source
+    const double ra = 20. * kPi / 180., rc = std::cos(ra), rs = std::sin(ra);
+    const OFX::Matrix3x3 rotation(rc, -rs, 50. - 50. * rc + 450. * rs, rs, rc, 450. - 50. * rs - 450. * rc, 0., 0., 1.);
+    const OFX::Matrix3x3 keystone100(1., 0., 0., 0., 1., 0., 0., 0.01, 1.);
+    const OFX::Matrix3x3 rotatedKeystone = keystone100 * rotation;
+    struct Upstream
+    {
+        const char* id;
+        OFX::Matrix3x3 M;
+        OfxRectI srcB;
+    } const ups[] = {
+        { "keystone, horizon at 100 rows", keystone100, { 0, 0, 100, 900 } },
+        { "keystone, horizon at 1000 rows", OFX::Matrix3x3(1., 0., 0., 0., 1., 0., 0., 0.001, 1.), { 0, 0, 100, 9000 } },
+        { "rotated keystone", rotatedKeystone, { 0, 0, 100, 900 } },
+    };
+    // the receivers (canonical inverse, output to the receiver's source)
+    OFX::Matrix3x3 perspective(1., 0., 0., 0., 1., 0., 0., 0., 1.);
+    perspective(2,0) = 0.0002;
+    perspective(2,1) = 0.0003;
+    struct Receiver
+    {
+        const char* id;
+        OFX::Matrix3x3 H;
+    } const recs[] = {
+        { "scaled by 1/2", OFX::Matrix3x3(2., 0., 0., 0., 2., 0., 0., 0., 1.) },
+        { "rotated", rowsRotation(10., 1., 0., 0.) },
+        { "perspective", perspective },
+    };
+    const OFX::FilterDownscaleEnum modes[] = { OFX::eFilterDownscaleSupersampling, OFX::eFilterDownscaleExact, OFX::eFilterDownscaleFeline,
+                                               OFX::eFilterDownscaleRows };
+    // the image of (x, y) by m; false behind the camera or at infinity
+    const auto project = [](const OFX::Matrix3x3& m, double x, double y, double* px, double* py) {
+        const OFX::Point3D p = m * OFX::Point3D(x, y, 1.);
+        *px = p.x / p.z;
+        *py = p.y / p.z;
+
+        return p.z > 0.;
+    };
+    for (const Upstream& u : ups) {
+        OFX::Matrix3x3 Minv;
+        u.M.inverse(&Minv);
+        // the image of the upstream source in the receiver's source, which the host reports as the RoD of the folded node
+        OfxRectD rb = { 1e30, 1e30, -1e30, -1e30 };
+        for (int k = 0; k < 4; ++k) {
+            double px, py;
+            project(u.M, (k & 1) ? u.srcB.x2 : u.srcB.x1, (k & 2) ? u.srcB.y2 : u.srcB.y1, &px, &py);
+            rb = { (std::min)(rb.x1, px), (std::min)(rb.y1, py), (std::max)(rb.x2, px), (std::max)(rb.y2, py) };
+        }
+        gSrcRoD = rb;
+        const OfxRectD band = { rb.x1 - 2., rb.y2 - 30., rb.x1 + 40., rb.y2 + 3. };
+        int bite = 0, upTiles = 0, upDiffer = 0;
+        for (const Receiver& r : recs) {
+            OFX::Matrix3x3 Hfwd;
+            r.H.inverse(&Hfwd);
+            OfxRectD w = { 1e30, 1e30, -1e30, -1e30 };
+            for (int k = 0; k < 4; ++k) {
+                double px, py;
+                project(Hfwd, (k & 1) ? band.x2 : band.x1, (k & 2) ? band.y2 : band.y1, &px, &py);
+                w = { (std::min)(w.x1, px), (std::min)(w.y1, py), (std::max)(w.x2, px), (std::max)(w.y2, py) };
+            }
+            const OfxRectI win = { (int)std::floor(w.x1), (int)std::floor(w.y1), (int)std::ceil(w.x2), (int)std::ceil(w.y2) };
+            // the inverse transform that the render integrates, in pixels (render scale 1, PAR 1)
+            const OFX::Matrix3x3 C = Minv * r.H;
+            for (OFX::FilterDownscaleEnum d : modes) {
+                for (int blackOutside = 0; blackOutside < 2; ++blackOutside) {
+                    char id[192];
+                    std::snprintf(id, sizeof(id), "Box, folded perspective, upstream %s, receiver %s, %s, Black Outside %d", u.id, r.id,
+                                  d == OFX::eFilterDownscaleSupersampling ? "Supersampling" : d == OFX::eFilterDownscaleExact ? "Exact" :
+                                  d == OFX::eFilterDownscaleFeline ? "Feline" : "Rows", blackOutside);
+                    RowsCfg c;
+                    c.id = id;
+                    c.H = r.H;
+                    c.filter = OFX::eFilterBox;
+                    c.down = d;
+                    c.extend = 0;
+                    c.blackOutside = (blackOutside != 0);
+                    c.hasSrcMatrix = true;
+                    std::copy(u.M.m, u.M.m + 9, c.srcMatrix);
+                    c.hasImgRoD = true;
+                    c.imgRoD = u.srcB;
+                    c.win = win;
+                    const std::vector<float> full = rowsRender<float>(c, c.win, ramp, u.srcB);
+                    double worst = 0.;
+                    int tiles = 0, differ = 0;
+                    for (const OfxPointI ts : { OfxPointI{ 13, 11 }, OfxPointI{ 5, 5 } }) {
+                        for (int ty = c.win.y1; ty < c.win.y2; ty += ts.y) {
+                            for (int tx = c.win.x1; tx < c.win.x2; tx += ts.x) {
+                                const OfxRectI t = { tx, ty, (std::min)(tx + ts.x, c.win.x2), (std::min)(ty + ts.y, c.win.y2) };
+                                const OfxRectD roi = rowsRoI(c, { (double)t.x1, (double)t.y1, (double)t.x2, (double)t.y2 });
+                                // (a corner behind the upstream camera: the whole source, as Natron's infinite box clipped)
+                                OfxRectD m = { 1e30, 1e30, -1e30, -1e30 };
+                                for (int k = 0; k < 4; ++k) {
+                                    double px, py;
+                                    if ( !project(Minv, (k & 1) ? roi.x2 : roi.x1, (k & 2) ? roi.y2 : roi.y1, &px, &py) ) {
+                                        m = { -1e30, -1e30, 1e30, 1e30 };
+                                        break;
+                                    }
+                                    m = { (std::min)(m.x1, px), (std::min)(m.y1, py), (std::max)(m.x2, px), (std::max)(m.y2, py) };
+                                }
+                                if (!c.blackOutside) {
+                                    hostClampRoI({ (double)u.srcB.x1, (double)u.srcB.y1, (double)u.srcB.x2, (double)u.srcB.y2 }, 2., 2., &m);
+                                }
+                                const OfxRectI crop = { (std::max)( u.srcB.x1, (int)std::floor(m.x1) ), (std::max)( u.srcB.y1, (int)std::floor(m.y1) ),
+                                                        (std::min)( u.srcB.x2, (int)std::ceil(m.x2) ), (std::min)( u.srcB.y2, (int)std::ceil(m.y2) ) };
+                                if ( (crop.x1 >= crop.x2) || (crop.y1 >= crop.y2) ) {
+                                    continue; // (the windows hold the image of the source: no tile misses it here)
+                                }
+                                ++tiles;
+                                const std::vector<float> part = rowsRender<float>(c, t, ramp, crop);
+                                bool same = true;
+                                for (int y = t.y1; y < t.y2; ++y) {
+                                    for (int x = t.x1; x < t.x2; ++x) {
+                                        for (int ch = 0; ch < 4; ++ch) {
+                                            const double e = std::abs( (double)rowsAt(full, c.win, x, y, ch) - (double)rowsAt(part, t, x, y, ch) );
+                                            worst = (std::max)(worst, e);
+                                            same = same && (e <= kBoxTile);
+                                        }
+                                        if ( (d != OFX::eFilterDownscaleSupersampling) || (blackOutside != 0) ) {
+                                            continue; // (the same footprints in every case: counted once)
+                                        }
+                                        // the linearized footprint of a pixel whose centre maps inside the source, beyond
+                                        // the fetched image where it is not at the source's edge
+                                        double fx, fy, J[4];
+                                        if ( !OFX::ofxsFilterTransformPixel(C, x, y, anywhere, false, &fx, &fy, J) ||
+                                             !( (u.srcB.x1 <= fx) && (fx <= u.srcB.x2) && (u.srcB.y1 <= fy) && (fy <= u.srcB.y2) ) ) {
+                                            continue;
+                                        }
+                                        const double hx = 0.5 * ( std::abs(J[0]) + std::abs(J[1]) ), hy = 0.5 * ( std::abs(J[2]) + std::abs(J[3]) );
+                                        bite += ( ( (fx - hx < crop.x1) && (crop.x1 > u.srcB.x1) ) || ( (fx + hx > crop.x2) && (crop.x2 < u.srcB.x2) ) ||
+                                                  ( (fy - hy < crop.y1) && (crop.y1 > u.srcB.y1) ) || ( (fy + hy > crop.y2) && (crop.y2 < u.srcB.y2) ) ) ? 1 : 0;
+                                    }
+                                }
+                                differ += same ? 0 : 1;
+                            }
+                        }
+                    }
+                    upTiles += tiles;
+                    upDiffer += differ;
+                    ++gChecks;
+                    if ( (differ != 0) || (tiles == 0) ) {
+                        ++gFailures;
+                        std::printf("FAIL %s: window %d %d %d %d, of %d tiles, %d differ from the whole render by more than %g (at most %g)\n",
+                                    id, win.x1, win.y1, win.x2, win.y2, tiles, differ, kBoxTile, worst);
+                    }
+                }
+            }
+        }
+        ++gChecks;
+        if (bite == 0) {
+            ++gFailures;
+            std::printf("FAIL Box, folded perspective, upstream %s: no linearized footprint leaves its tile's fetched image (the "
+                        "check doesn't bite)\n", u.id);
+        }
+        std::printf("Box, folded perspective, upstream %s: %d of %d tiles differ from the whole render by more than %g; %d "
+                    "linearized footprints would leave their tile's fetched image\n", u.id, upDiffer, upTiles, kBoxTile, bite);
+    }
+
+    // an affine upstream node: the composed transform is affine, and Box keeps the linearized footprint
+    // (ofxsFilterInterpolate2DSuper), with Black Outside off (no antialiased edge), bit for bit
+    {
+        const double a = 0.4, ca = std::cos(a), sa = std::sin(a);
+        const OFX::Matrix3x3 M(0.7 * ca, -0.7 * sa, 40., 0.7 * sa, 0.7 * ca, -15., 0., 0., 1.);
+        OFX::Matrix3x3 Minv;
+        M.inverse(&Minv);
+        const OfxRectI srcB = { 0, 0, 100, 100 };
+        gSrcRoD = foldedUpstreamRoD(M.m, false);
+        RenderImage src( srcB, [](int, int) { return 0; } );
+        for (int y = srcB.y1; y < srcB.y2; ++y) {
+            for (int x = srcB.x1; x < srcB.x2; ++x) {
+                for (int ch = 0; ch < 4; ++ch) {
+                    src.set( srcB, x, y, ch, (float)rowsRamp(x, y, ch) );
+                }
+            }
+        }
+        const OFX::Image srcImg( src.props.handle() );
+        for (const Receiver& r : recs) {
+            if (r.H(2,0) != 0.) {
+                continue; // (affine receivers only)
+            }
+            for (OFX::FilterDownscaleEnum d : modes) {
+                RowsCfg c;
+                c.id = "Box, folded affine";
+                c.H = r.H;
+                c.filter = OFX::eFilterBox;
+                c.down = d;
+                c.extend = 0;
+                c.blackOutside = false;
+                c.hasSrcMatrix = true;
+                std::copy(M.m, M.m + 9, c.srcMatrix);
+                c.win = { -10, -10, 90, 80 };
+                const std::vector<float> got = rowsRender<float>(c, c.win, ramp, srcB);
+                const OFX::Matrix3x3 C = Minv * r.H;
+                int differ = 0;
+                for (int y = c.win.y1; y < c.win.y2; ++y) {
+                    for (int x = c.win.x1; x < c.win.x2; ++x) {
+                        float ref[4] = { 0.f, 0.f, 0.f, 0.f };
+                        double fx, fy, J[4];
+                        // Rows keeps the derivatives outside the source; the others zero them beyond its edges
+                        if ( OFX::ofxsFilterTransformPixel(C, x, y, (d == OFX::eFilterDownscaleRows) ? anywhere : srcB, false, &fx, &fy, J) ) {
+                            OFX::ofxsFilterInterpolate2DSuper<float, 4, OFX::eFilterBox, false>(fx, fy, J[0], J[1], J[2], J[3], &srcImg, false, ref);
+                        }
+                        for (int ch = 0; ch < 4; ++ch) {
+                            const float g = rowsAt(got, c.win, x, y, ch);
+                            differ += ( std::memcmp( &g, &ref[ch], sizeof(float) ) != 0 ) ? 1 : 0;
+                        }
+                    }
+                }
+                ++gChecks;
+                if (differ != 0) {
+                    ++gFailures;
+                    std::printf("FAIL Box, folded affine, receiver %s, %s: %d values differ from ofxsFilterInterpolate2DSuper's\n", r.id,
+                                d == OFX::eFilterDownscaleSupersampling ? "Supersampling" : d == OFX::eFilterDownscaleExact ? "Exact" :
+                                d == OFX::eFilterDownscaleFeline ? "Feline" : "Rows", differ);
+                }
+            }
+        }
+        std::printf("Box, folded affine: the linearized footprint, bit for bit\n");
+    }
+    SxMock::setSupportsTransformEdges(false);
+    OFX::getImageEffectHostDescription()->canTransform = savedCanTransform;
+    gSrcRoD = savedSrcRoD;
+    OFX::Private::gEffectSuite = savedEffectSuite;
+}
 #endif // OFXS_SUPPORT_HAS_TRANSFORM_EDGES
 
 // an instance of a directional-blur plug-in (eTransform3x3ParamsTypeDirBlur, as DirBlur) with the inverse transform H of
@@ -3131,6 +3397,74 @@ testDescribe()
                 "Transform3x3 with the sinc filters, with Feline and without a default\n");
 }
 
+// Box's source RoI holds the footprints of the output pixels that cover the output RoI (openfx-supportext#386): under
+// the plug-in's own perspective, Box integrates the bounding box of each pixel's projected corners
+// (ofxsFilterPixelCornersBox), and the RoI action maps the whole pixels that cover the RoI. For output RoIs off the pixel
+// grid (at render scale 1/2, PAR 0.9 and 2) and with an odd first row (a field line starts on an even row), unfielded
+// and fielded, every such box, in canonical coordinates, is within the source RoI. Without the rounding to whole pixels
+// (the RoI mapped as it is), the boxes of the pixels that the RoI only partly covers reach beyond it.
+void
+testBoxRoICoversCorners()
+{
+    const OfxRectD savedSrcRoD = gSrcRoD;
+    gSrcRoD = { -1000., -1000., 1100., 1100. };
+    const struct
+    {
+        OfxPointD rs;
+        double par;
+        bool fielded;
+    } cfgs[] = {
+        { { 1., 1. }, 1., false }, { { 1., 1. }, 1., true }, { { 0.5, 0.5 }, 1., false }, { { 0.5, 0.5 }, 0.9, true },
+        { { 1., 1. }, 2., false }, { { 0.5, 0.5 }, 2., true },
+    };
+    const OfxRectD rois[] = { { 13.3, 7.7, 41.9, 29.1 }, { 50.25, 61.5, 77.75, 80.5 }, { 20., 33., 40., 47. } };
+    long pixels = 0, outside = 0;
+    for (const auto& k : cfgs) {
+        for (const OfxRectD& roi : rois) {
+            RowsCfg c;
+            c.id = "Box RoI";
+            c.H = rowsCornerPin(kCornerPinTo);
+            c.filter = OFX::eFilterBox;
+            c.down = OFX::eFilterDownscaleSupersampling;
+            c.extend = -1;
+            c.blackOutside = true;
+            c.rs = k.rs;
+            c.par = k.par;
+            c.fielded = k.fielded;
+            const OfxRectD r = rowsRoI(c, roi);
+            const OFX::Matrix3x3 H = rowsPixelH(c);
+            const double sx = c.rs.x / c.par, sy = c.rs.y * rowsFs(c);
+            for (int y = (int)std::floor(roi.y1 * sy); y < (int)std::ceil(roi.y2 * sy); ++y) {
+                for (int x = (int)std::floor(roi.x1 * sx); x < (int)std::ceil(roi.x2 * sx); ++x) {
+                    OfxRectD b = { 0., 0., 0., 0. };
+                    if ( !OFX::ofxsFilterPixelCornersBox(H, x, y, &b) ) {
+                        continue;
+                    }
+                    ++pixels;
+                    // in canonical coordinates, within a rounding margin
+                    const double e = 1e-9;
+                    const bool in = (r.x1 <= b.x1 / sx + e) && (b.x2 / sx - e <= r.x2) && (r.y1 <= b.y1 / sy + e) && (b.y2 / sy - e <= r.y2);
+                    if (!in) {
+                        if (outside < 5) {
+                            std::printf("FAIL Box RoI, scale %g, PAR %g, fielded %d, roi (%g %g %g %g): the box of the pixel (%d, %d), (%g %g %g %g), "
+                                        "is not within the source RoI (%g %g %g %g)\n", c.rs.x, c.par, (int)c.fielded, roi.x1, roi.y1, roi.x2,
+                                        roi.y2, x, y, b.x1 / sx, b.y1 / sy, b.x2 / sx, b.y2 / sy, r.x1, r.y1, r.x2, r.y2);
+                        }
+                        ++outside;
+                    }
+                }
+            }
+        }
+    }
+    ++gChecks;
+    if ( (outside != 0) || (pixels == 0) ) {
+        ++gFailures;
+        std::printf("FAIL Box RoI: %ld of %ld pixel boxes are not within the source RoI\n", outside, pixels);
+    }
+    std::printf("Box RoI: the projected corners of %ld covering pixels within the source RoI, %ld beyond it\n", pixels, outside);
+    gSrcRoD = savedSrcRoD;
+}
+
 // The source RoI of fielded renders, with or without Extend Edges (openfx-supportext#363):
 // - the filter's support is in field lines: tiles of a fielded Lanczos6 render, Black Outside off and on, rendered from
 //   the source image of the RoI action's source RoI equal those rendered from the whole source (rowsTile);
@@ -3276,8 +3610,10 @@ main()
 #ifdef OFXS_SUPPORT_HAS_TRANSFORM_EDGES
     testFoldDirBlur();
     testTransformEdges();
+    testBoxFoldedPerspective();
 #endif
     testFieldedSupportRoI();
+    testBoxRoICoversCorners();
     std::printf("transform3x3 roi: %d checks, %d failed\n", gChecks, gFailures);
 
     return gFailures ? 1 : 0;
