@@ -44,6 +44,7 @@ FILE defaults to ocio/config.ocio, next to the reference scripts that read it.
 
 import argparse
 import os
+import re
 import sys
 
 
@@ -85,17 +86,19 @@ def _continues(lines, i):
         or is a `- ` list item, as in a YAML block list.
     """
     for line in lines[i + 1:]:
-        if not line.strip() or line.startswith('#'):
+        if not line.strip() or line.lstrip().startswith('#'):
             continue
         return line[0] in ' \t-'
     return False
 
 
 def _unquote(value):
-    """Returns value without its enclosing single or double quotes."""
-    if len(value) >= 2 and value[0] == value[-1] and value[0] in '"\'':
-        return value[1:-1]
-    return value
+    """Returns value without its enclosing quotes or its trailing comment."""
+    if value[:1] in ('"', "'"):
+        end = value.find(value[0], 1)
+        if end > 0:
+            return value[1:end]
+    return re.split(r'\s#', value, maxsplit=1)[0].rstrip()
 
 
 def write_reference_config(src, dst):
