@@ -173,8 +173,9 @@ with "Unknown downscale filtering", as an unknown Filter does.
   is exact where the rows of J are orthogonal (scales, quarter turns,
   rotations with a uniform scale). Elsewhere (skews, rotated non-uniform
   scales, perspective), it blurs the footprint's long axis and aliases along
-  its short one. With Black Outside, the image's edges are antialiased as
-  Rows' are: the derivatives are kept outside the source, so that the output
+  its short one. With Black Outside, the image's edges are antialiased (as
+  with Supersampling, Feline and Rows): the derivatives are kept outside the
+  source, so that the output
   pixels outside it get the widened kernel too (instead of the plain filter),
   and the edge fades out as it fades in. Where the image is scaled down, these
   are the pixels whose footprint, grown by the widened kernel's reach (R w − ½
@@ -188,9 +189,10 @@ with "Unknown downscale filtering", as an unknown Filter does.
   footprint at every scale, is antialiased there too (it integrates the
   bounding box of the footprint in the source, which the box grows by). With
   Box, the box grows by Box's footprint for the widths bounded with Exact's cap
-  of 64, under Supersampling, Exact and Feline. On a constant 1920 × 1080 image
-  rotated by 0.5 radian and by 45°, scaled by 1/32, 1/40, 1/64 and 1/128, the
-  render of the RoD with Box sums to the image's area within 0.01 %. An image
+  of 64, under Supersampling, Exact, Feline and Rows. On a constant
+  1920 × 1080 image rotated by 0.5 radian and by 45°, scaled by 1/32, 1/40,
+  1/64 and 1/128, the render of the RoD with Box sums to the image's area
+  within 0.01 %. An image
   smaller than an output pixel or two does not sum to its area: Box
   integrates the bounding box of the footprint, which the rotated output grid
   does not tile, so the image counts once for each output pixel whose box
@@ -233,7 +235,9 @@ with "Unknown downscale filtering", as an unknown Filter does.
 - **Rows**: renders as the reference host's Transform does, filtering along
   the rows of the output, then across them ("Rows" below). Apart from None
   with Box, it is the only option that changes the image where it is not
-  scaled down: a rotated image stays sharper. It is not a default of any plug-in.
+  scaled down: a rotated image stays sharper. With Black Outside, its edges are
+  antialiased as Exact's, up to the reach of its widened filters. It is not a
+  default of any plug-in.
 - **None**: one sample per output pixel with the chosen filter, whatever the
   scale ("None" below). It aliases where the image is scaled down, and its
   edges with Black Outside are the chosen filter's, at every scale. It is not
@@ -263,9 +267,9 @@ per thread) with the derivatives J at each pixel, or
 (None), renders Supersampling in
 draft renders, and widens its source RoI as in "The RoI rules" below. Rows is only
 supported through `Transform3x3Plugin`: besides `ofxsFilterInterpolate2DRows`,
-its render keeps the derivatives outside the source and applies the black
-edge below, and its RoD and RoI follow its own rules. The antialiased edge of
-Supersampling, Exact and Feline is also the render's (`transform3x3InterpolateRow`,
+its render keeps the derivatives outside the source, and its RoI follows its
+own rules. The antialiased edge of Supersampling, Exact, Feline and Rows is
+also the render's (`transform3x3InterpolateRow`,
 `OfxsFilterPrefilterSeparable` and `OfxsFilterFelineLazy`): a plug-in that calls
 `ofxsFilterInterpolate2DPrefilter` or `ofxsFilterInterpolate2DFeline` with the
 derivatives of `ofxsFilterTransformPixel` and Black Outside gets the plain
@@ -486,18 +490,17 @@ options, all eight neighbours get a part.
   taps one pixel apart. Their tables are corrected: the entry within half a
   pixel of the sample (−32 < entry ≤ 32) is 1 minus the other entries one
   pixel apart.
-- With Black Outside, an output pixel that does not overlap the image of the
-  source grown by one source pixel on each side is black
-  (`ofxsFilterRowsOutputBox` bounds the others, `ofxsFilterRowsOutputMeets`
-  tells them apart where the image is rotated). Without that rule, the widened
-  filters of a picture scaled down would give its outermost output pixels a
-  faint edge where the reference is black, also near the corners of a rotated
-  picture, which the bounding box of its image holds. This cut is Rows' own:
-  Supersampling, Exact and Feline have no cut, and their antialiased edge
-  (Exact above) ends where their filters stop reaching the source; Rows does
-  not use that rule. The cut comes before Clamp and Deringing: they apply to
-  the pixels it renders, and the others are black. With motion blur, each
-  sample's transform has its own cut.
+- With Black Outside, the edge is antialiased as with Exact (above): where
+  the image is scaled down, the output pixels outside the source get the
+  widened filters as far as they reach the source, reach(wx) + reach(wy) − ½
+  source pixels beyond the footprint (`ofxsFilterEdgeReach`, with reach as
+  in "The RoI rules"), and the others are black; the RoD grows by that reach.
+  Where it is not scaled down, every output pixel keeps Rows' own filter,
+  along the rotated row (unlike Exact, which keeps the plain filter beyond
+  the pixels that the image covers), and the RoD grows by its reach at the
+  width 1, 2 R + 1/64 − ½ source pixels. Either way the render is that of the
+  source padded with black. The reference cuts its edge instead (see "What
+  still differs"), which Rows does not reproduce.
 - Impulse is the nearest pixel along the row, then, in its column, the
   nearest pixel on the line. Box is supersampled where the image is scaled
   down, as with Supersampling, Exact and Feline (the reference has no Box).
@@ -508,16 +511,17 @@ transforms (translations, scales, rotations, skews and their products); every
 filter on a translated checker; Mitchell's kernel from translations by k / 64
 pixel; ties from openfx-misc's scale by 0.4 of a checker, about pixel x = 16
 (exact ties, 6.5 and 19.5 entries away: half up instead of half down changes
-that render by 1.3e-2); the black edge from scales by 0.3, 0.5 and 0.8, with
-the edge moved by 1/20 pixel (an output pixel is black from 0.5 + s output
-pixels beyond the image of the source's edge, s the scale); and the black
-corners from an opaque card rotated by 15°, 30° and 45° and scaled by 0.5,
-0.25 and 0.1 (every output pixel). The test `functional_rows_reference`
-compares Rows with 30 of these renders (ramps and a white pixel, every filter,
-the edges and corners, and the pixel aspect ratio 16/15), within 1e-5, but
-within 1.5e-2 for the samples of the one column of its scales by 0.7 and 0.55
-whose taps are on ties in exact arithmetic, and within 2e-3 with Mitchell
-(below).
+that render by 1.3e-2); the reference's cut of the edge with Black Outside
+from scales by 0.3, 0.5 and 0.8, with the edge moved by 1/20 pixel; and its
+cut near the corners from an opaque card rotated by 15°, 30° and 45° and
+scaled by 0.5, 0.25 and 0.1 (every output pixel). The test
+`functional_rows_reference` compares Rows with 30 of these renders (ramps and
+a white pixel, every filter, the edges and corners, and the pixel aspect ratio
+16/15), within 1e-5, but within 1.5e-2 for the samples of the one column of
+its scales by 0.7 and 0.55 whose taps are on ties in exact arithmetic, and
+within 2e-3 with Mitchell (below); its edge scenes differ where the reference
+cuts the edge (below), and are compared with a count of pixels allowed past
+those tolerances.
 
 **What each rule explains.** Each rule is needed to match the reference host
 on the compatibility cases of openfx-misc. The table gives the largest
@@ -594,17 +598,23 @@ differs because of its B and C (below).
   0.5 and 0.25, and the scales whose taps are not on ties, do not change;
   those rotations by 15° differ from the reference by up to 1.0e-2 with either
   rule.
-- **Two corner pixels of a picture rotated by 30° and scaled by 0.1.** The
-  reference leaves black two output pixels of a square card that overlap the
-  card by 4 % of their area, and from which its filter reaches the card (Rows
-  gives them an alpha of 0.13). It renders the two pixels that a quarter turn
-  of the card maps them to, which overlap the card as much. No overlap rule
-  tells these pixels from their twins: not the quad, not the band of the
-  row, not the span of the row's centre line, with or without half a pixel
-  of margin. Rows renders all four. The same two pixels are black with the
-  pixel aspect ratio 16/15 (2 % of their area). At 15° and 45°, and at the
-  scales 0.5 and 0.25, the pixels that Rows leaves black are the
-  reference's.
+- **The cut of the edge, with Black Outside.** The reference cuts the edge
+  of the image: an output pixel is black from 0.5 + s output pixels beyond
+  the image of the source's edge, s the scale, that is, the output pixels
+  that overlap the image of the source grown by one source pixel on each side
+  are rendered and the others are black, also near the corners of a rotated
+  picture, which the bounding box of that image holds. Where that bound is
+  exactly on a pixel edge, its rounding decides whether the pixel is black:
+  measured once in x and once in y, with opposite results. Rotated by 30° and
+  scaled by 0.1, it also leaves black two output pixels of a square card that
+  overlap the card by 4 % of their area (2 % with the pixel aspect ratio
+  16/15), and renders the two pixels that a quarter turn of the card maps
+  them to. Where the image is scaled down, its filters still reach the source
+  from beyond the cut, so the edge ends on a step. Rows does not reproduce the
+  cut: it renders the whole fade, as the source padded with black gives it,
+  and differs from the reference on the pixels that the cut leaves black, at
+  every scale (on each edge scene of `functional_rows_reference`, all scaled
+  down, 4 pixels, by up to 7.3e-3).
 - **Rotated and scaled down, near a tie.** A tap within about 0.01 entry of
   a tie can read the other entry than the reference's, as near a tie with
   non-square pixels (above). On the reference's renders of the opaque card,
@@ -613,13 +623,10 @@ differs because of its B and C (below).
   15° and 0.1, 2 pixels (1.1e-3); at 30° and 0.5, 14 pixels (4.6e-4); at 45°
   and 0.5, 10 pixels (8.0e-3), and at 45° and 0.25, 7 pixels (5.8e-3), the
   taps that single precision puts on a tie (taps on a tie, above). At 30°
-  and 0.25 and at 45° and 0.1 every pixel matches, and at 30° and 0.1 every
-  pixel but the two corner pixels above. A constant bias of 0.01 entry on
-  both axes fits all of these renders, but not the unscaled rotations, so
-  Rows keeps its rule.
-- **An exact pixel edge.** Where the image of the grown source ends exactly on
-  a pixel edge, the reference's rounding decides whether that pixel is black:
-  measured once in x and once in y, with opposite results.
+  and 0.25, at 45° and 0.1 and at 30° and 0.1, every pixel matches (on the
+  pixels that the reference renders, see the cut of the edge above). A
+  constant bias of 0.01 entry on both axes fits all of these renders, but not
+  the unscaled rotations, so Rows keeps its rule.
 - **Translations near the edges, with Black Outside.** Translated by a fraction
   of a pixel (not scaled), the reference repeats the edge pixels into the taps
   beyond them, within two pixels of the edges, where Rows (as every option)
@@ -641,10 +648,11 @@ per filter (`ofxsFilterRowsMaxTaps`, 387 for Lanczos6), and the taps are
 bounded by their size. Without a slope (a scale), every source column (or row) has
 the same taps, so Rows computes them once per output pixel.
 
-The tests `functional_prefilter_rows` (the table, the ties, the output box,
-the definition, the reach and the cap), `functional_rows_reference` (the renders of
-the reference host) and `functional_transform3x3_paths` (Rows' render paths,
-its RoD, and tiles rendered from their RoI) check Rows.
+The tests `functional_prefilter_rows` (the table, the ties, the definition,
+the reach, the edge's reach and the cap), `functional_rows_reference` (the
+renders of the reference host) and `functional_transform3x3_paths` (Rows' render paths,
+its RoD, its whole fade with Black Outside, and tiles rendered from their RoI)
+check Rows.
 
 ### Feline as implemented
 

@@ -50,8 +50,8 @@
 // - a transform whose corners overflow (a huge Skew): the RoD is the infinite region, the source RoI bounded;
 // - Rows, Exact and Feline with Black Outside: the RoD contains every output pixel that is not 0 (testRowsRoD), for
 //   pictures scaled down, a rotation and a perspective; a tile rendered from the source RoI that the plug-in asks for
-//   equals the tile rendered from the whole source (testRowsTiles); Rows' cut of the image's outline, also with Clamp
-//   and Deringing, and with motion blur over a transform that moves, each sample's own (testRowsCut); Rows also with
+//   equals the tile rendered from the whole source (testRowsTiles); Rows' whole fade, also with Clamp and Deringing,
+//   and with motion blur over a transform that moves, each sample's own edge (testRowsEdge); Rows also with
 //   motion blur and masked, in the row driver and the pixel copy; Exact's and Feline's antialiased edge (testEdge);
 // - Downscale Filtering None and Supersampling against their definitions (testNone): None is ofxsFilterInterpolate2D at
 //   every scale, per pixel and in two passes (also scaled down by 1/8 and 1/32), Supersampling is ofxsFilterInterpolate2DSuper, and they are the same
@@ -1431,17 +1431,16 @@ pluginRoD(Instance& in,
 // Rows, Supersampling, Exact and Feline with Black Outside: every output pixel that is not 0 is in the RoD
 // (getRegionOfDefinition), with and without the exact RoD margins (setExactRoDMargins), for pictures scaled down (where
 // their filters reach further than the plain filter's support, which bounds the RoD where nothing is scaled down), a
-// rotation and, but for Rows, a perspective, with the filters of the largest radii. Rows renders black beyond the image
-// of the source grown by one source pixel (ofxsFilterRowsOutputBox); the others, where the image is scaled down, beyond the
-// reach of their filters (ofxsFilterEdgeCovers), which the RoD grows by. Their reference is the per-pixel kernel (their
-// scale-only renders take the two passes). But for Rows, with the exact margins, a perspective whose source has a
-// corner behind the camera (no box: the plain filter outside the source); and where nothing is scaled down, the RoD of
-// Rows (no growth).
+// rotation and a perspective, and for Rows a rotation and a skew at scale 1, with the filters of the largest radii: where the
+// image is scaled down, they are black beyond the reach of their filters (ofxsFilterEdgeCovers), which the RoD grows by
+// (Rows' at every scale: it keeps its own filter beyond the edge). Their reference is the per-pixel kernel (their
+// scale-only renders take the two passes). With the exact margins, a perspective whose source has a corner behind the
+// camera (no box: the plain filter outside the source, but Rows' own); and where nothing is scaled down, but for Rows,
+// the RoD of None (no growth).
 void
 testRowsRoD(Instance& in,
             OFX::FilterDownscaleEnum d)
 {
-    const bool edge = (d != OFX::eFilterDownscaleRows);
     const char* name = downscaleName(d);
     const double c = std::cos(0.3), s = std::sin(0.3);
     OFX::Matrix3x3 perspectiveH = affine(2.5, 0.4, 2., -0.3, 2.5, 1.);
@@ -1453,9 +1452,13 @@ testRowsRoD(Instance& in,
         { "scale 1 / 2.3", affine(2.3, 0., 3., 0., 2.3, -2.), false },
         { "scale 1 / 3.5, 1 / 1.5", affine(3.5, 0., -4., 0., 1.5, 1.), false },
         { "rotation, downscale", affine(2.3 * c, -2.3 * s, 4., 2.3 * s, 2.3 * c, -3.), false },
+        { "perspective, downscale", perspectiveH, false },
     };
-    if (edge) {
-        transforms.push_back( { "perspective, downscale", perspectiveH, false } );
+    if (d == OFX::eFilterDownscaleRows) {
+        // Rows grows its RoD by its reach at every scale (the others, where nothing is scaled down, keep the plain
+        // filter's support, which only the exact margins hold: below)
+        transforms.push_back( { "rotation, scale 1", affine(c, -s, 4., s, c, -3.), false } );
+        transforms.push_back( { "skew, scale 1", affine(0.95, 0., 2., 0.3, 0.95, 1.), false } ); // row norms 0.95, 0.996
     }
     // the source rows above 20 behind the camera; scaled down by 3 at the output row 0, up beyond the row 13
     OFX::Matrix3x3 horizonH = affine(3., 0., -10., 0., 3., 0.);
@@ -1465,7 +1468,7 @@ testRowsRoD(Instance& in,
     TestImage<float> mask(kSrcB, 1, eSamplesRandom, 777);
     const OFX::FilterEnum filters[] = { OFX::eFilterCubic, OFX::eFilterMitchell, OFX::eFilterLanczos6 };
     const int n = (int)transforms.size();
-    for (int k = 0; k < 2 * n * 3 + (edge ? 3 : 0); ++k) {
+    for (int k = 0; k < 2 * n * 3 + 3; ++k) {
         // with and without the exact RoD margins (setExactRoDMargins); the horizon with them, for Exact and Feline
         const Transform& t = (k < 2 * n * 3) ? transforms[(k / 3) % n] : horizon;
         const OFX::FilterEnum filter = filters[k % 3];
@@ -1473,11 +1476,7 @@ testRowsRoD(Instance& in,
         in.plugin->setExactRoDMargins(exact);
         const Render r = edgeRender(d, filter, true);
         std::vector<float> ref;
-        if (edge) {
-            reference<float>(src.image.get(), mask.image.get(), t.H, kWin, r, &ref);
-        } else {
-            ref = check<float>(in, t, r, src, mask, "random");
-        }
+        reference<float>(src.image.get(), mask.image.get(), t.H, kWin, r, &ref);
         const OfxRectD rod = pluginRoD(in, t.H, filter, d);
         int outside = 0;
         for (int y = kWin.y1; y < kWin.y2; ++y) {
@@ -1496,10 +1495,9 @@ testRowsRoD(Instance& in,
                         name, t.name, (int)filter, (int)exact, outside, rod.x1, rod.y1, rod.x2, rod.y2);
         }
     }
-    if (edge) {
+    if (d != OFX::eFilterDownscaleRows) {
         // where nothing is scaled down (a rotation at scale 1, whose widths are 1 within a few ulps, and an upscale), the
-        // edge doesn't grow the RoD: that of Rows, for the filters whose support is at least the source pixel that Rows
-        // grows by
+        // edge doesn't grow the RoD: that of None (Rows grows by its reach at every scale)
         // A rotation at scale 1 whose width rounds above 1 (kOfxsFilterScalesDownTolerance): all the entries of the
         // matrix multiplied by 3, the same projective transform (the render divides by the rounded H(2,2)). Found at
         // run time: which angles round up depends on the target's fused multiply-adds.
@@ -1540,11 +1538,11 @@ testRowsRoD(Instance& in,
                 for (int exact = 0; exact < 2; ++exact) {
                     in.plugin->setExactRoDMargins(exact != 0);
                     const OfxRectD a = pluginRoD(in, t.H, filter, d);
-                    const OfxRectD b = pluginRoD(in, t.H, filter, OFX::eFilterDownscaleRows);
+                    const OfxRectD b = pluginRoD(in, t.H, filter, OFX::eFilterDownscaleNone);
                     ++gChecks;
                     if ( (a.x1 != b.x1) || (a.y1 != b.y1) || (a.x2 != b.x2) || (a.y2 != b.y2) ) {
                         ++gFailures;
-                        std::printf("FAIL %s RoD, %s, filter %d, exact margins %d: (%g %g %g %g), not Rows's (%g %g %g %g)\n", name, t.name,
+                        std::printf("FAIL %s RoD, %s, filter %d, exact margins %d: (%g %g %g %g), not None's (%g %g %g %g)\n", name, t.name,
                                     (int)filter, exact, a.x1, a.y1, a.x2, a.y2, b.x1, b.y1, b.x2, b.y2);
                     }
                 }
@@ -1553,11 +1551,12 @@ testRowsRoD(Instance& in,
     }
     in.plugin->setExactRoDMargins(false);
     in.set(kParamFilterDownscale, OFX::eFilterDownscaleSupersampling);
-    std::printf("%s RoD: scales down, a rotation%s, with Black Outside, with and without the exact margins\n", name,
-                edge ? ", a perspective and a horizon; where nothing is scaled down, as before" : "");
+    std::printf("%s RoD: scales down, a rotation, a perspective and a horizon%s, with Black Outside, with and without the exact "
+                "margins%s\n", name, (d == OFX::eFilterDownscaleRows) ? ", a rotation and a skew at scale 1" : "",
+                (d != OFX::eFilterDownscaleRows) ? "; where nothing is scaled down, as None's" : "");
 }
 
-// Supersampling, Exact and Feline with Black Outside in fielded renders (the lower field: the source and the output in
+// Supersampling, Exact, Feline and Rows with Black Outside in fielded renders (the lower field: the source and the output in
 // field lines, the source 40 x 15 lines of the 40 x 30 RoD): where the frame's transform is not scaled down (rotations
 // at scale 1, a rotated upscale), the edge doesn't grow (setupAndProcess, OfxsFilterEdge::grows), although in field
 // lines a rotation at scale 1 scales an axis down by up to 2, so that:
@@ -1565,7 +1564,7 @@ testRowsRoD(Instance& in,
 //   beyond it if the edge grew there; Supersampling's reach, half a pixel or the support, stays within it);
 // - outside the source, the pixels that the edge doesn't cover without growing (ofxsFilterEdgeCovers with grows false,
 //   on the field's transform) keep the plain filter: they are None's render (within 1e-6), which Supersampling's
-//   edge would change if it grew.
+//   edge would change if it grew (not Rows, which keeps its own filter there: only the RoD is checked).
 // At 1/2 the edge grows: the RoD contains it, and with one of the filters at least, it reaches beyond the RoD of None,
 // the plain filter's (the support). Box, Cubic and Lanczos6, on a constant source.
 void
@@ -1615,8 +1614,8 @@ testEdgeFields(Instance& in,
             dst.image.reset( new OFX::Image( dst.props.handle() ) );
             renderPlugin<float>(in, k.H, edgeRender(d, filter, true), src, mask, dst, win, true);
             gImages.clear();
-            if (!k.grows) {
-                // the plain filter beyond the edge that doesn't grow: None's render there
+            if ( !k.grows && (d != OFX::eFilterDownscaleRows) ) {
+                // the plain filter beyond the edge that doesn't grow: None's render there (Rows keeps its own)
                 TestImage<float> none(win, 4, eSamplesZero);
                 none.props.s[kOfxImagePropField] = { kOfxImageFieldLower };
                 none.image.reset( new OFX::Image( none.props.handle() ) );
@@ -1675,7 +1674,7 @@ testEdgeFields(Instance& in,
         }
     }
     ++gChecks;
-    if ( plainDiffer || !plainNonzero ) {
+    if ( (d != OFX::eFilterDownscaleRows) && (plainDiffer || !plainNonzero) ) {
         ++gFailures;
         std::printf("FAIL %s fields: beyond the edge that doesn't grow, %ld of %ld pixels (%ld not 0) are not the plain filter's\n",
                     name, plainDiffer, plainCompared, plainNonzero);
@@ -1689,9 +1688,15 @@ testEdgeFields(Instance& in,
     }
     in.plugin->setExactRoDMargins(false);
     in.set(kParamFilterDownscale, OFX::eFilterDownscaleSupersampling);
-    std::printf("%s fields: the lower field of rotations at scale 1, upscaled and at 1/2 within the RoD (%ld pixels beyond); beyond "
-                "the edge that doesn't grow, %ld pixels (%ld not 0) the plain filter's; at 1/2, %ld pixels beyond the plain filter's RoD\n",
-                name, beyond, plainCompared, plainNonzero, grown);
+    if (d == OFX::eFilterDownscaleRows) {
+        // (Rows keeps its own filter beyond the edge: no plain filter there)
+        std::printf("%s fields: the lower field of rotations at scale 1, upscaled and at 1/2 within the RoD (%ld pixels beyond); "
+                    "at 1/2, %ld pixels beyond the plain filter's RoD\n", name, beyond, grown);
+    } else {
+        std::printf("%s fields: the lower field of rotations at scale 1, upscaled and at 1/2 within the RoD (%ld pixels beyond); "
+                    "beyond the edge that doesn't grow, %ld pixels (%ld not 0) the plain filter's; at 1/2, %ld pixels beyond the plain "
+                    "filter's RoD\n", name, beyond, plainCompared, plainNonzero, grown);
+    }
 }
 
 // Rows, Exact and Feline (whose widened filters reach the image from outside it with Black Outside) render a tile from
@@ -1822,8 +1827,8 @@ testRowsTiles(Instance& in,
 //   (by the separating axes, imageMeetsPixel, by more than 1e-6) are. Prints the largest difference from the padded
 //   source's render where scaled down (the part of the fade that is cut: 0).
 // - As Rows: on the rotated and perspective cases, the kernel filters' output sums to that of Rows within kEdgeArea,
-//   and its mean difference from it outside the source is at most kEdgeRows (the filters differ: Rows filters along
-//   the output rows).
+//   and its mean difference from it outside the source is at most kEdgeRows (Rows shares the edge rule, so this
+//   compares the filters: Rows filters along the output rows).
 // - The same pixels as before inside the source (the derivatives were kept there), bit for bit, on a random source:
 //   the kernel filters, and Box on these transforms (a strong perspective changes Box's pixels within half a source
 //   pixel outside the edge, which the box cuts).
@@ -2168,26 +2173,35 @@ testEdge(Instance& in,
                 changedOutside);
 }
 
-// Rows with Black Outside: the cut of the image's outline, on the per-pixel paths and with eFilterClampNegative's
-// Clamp and Deringing (the instance with Deringing, Clamp and Deringing on) as with the released Clamp (off):
-// - rotated by 30 degrees and scaled down by 4, without motion blur: every output pixel that doesn't overlap the
-//   image of the source grown by one source pixel (ofxsFilterRowsOutputBox, ofxsFilterRowsOutputMeets) is 0, and
-//   some pixels of its bounding box are such pixels;
-// - with motion blur over a transform that moves, each sample is cut by its own transform's image
-//   (Transform3x3RowsCut, once per sample), not by another sample's: scaled down by 2 and moved by 6 source pixels
-//   along x over the shutter (3 output pixels), the pixel just beyond the box of the first sample's image is inside
-//   the later samples' images, and the pixel just beyond the last sample's box is inside the earlier ones': neither
-//   is 0.
+// Rows with Black Outside renders the whole fade of the edge, as Exact does (ofxsFilterEdgeCovers with Rows' reach), on
+// the per-pixel paths and with eFilterClampNegative's Clamp and Deringing (the instance with Deringing, Clamp and
+// Deringing on) as with the released Clamp (off): rotated by 30 degrees and scaled down by 4 (Cubic), with motion blur
+// over a transform that moves (Lanczos6, scaled down by 2 and moved by 6 source pixels along x over the shutter, each
+// sample with its own edge), and rotated by 30 degrees at scale 1 and skewed without scaling down (Lanczos6: there Rows
+// keeps its own filter beyond the edge, along the rotated row), the plug-in's render of the source is that of the source padded with black (within kEdgeSame), at every
+// output pixel whose source position is well inside the padded source; and some pixels that don't overlap the image of
+// the source grown by one source pixel are not 0 (the reference host cuts its edge there: see
+// ofxsFilterInterpolate2DRows).
 void
-testRowsCut(Instance& released,
-            Instance& negative)
+testRowsEdge(Instance& released,
+             Instance& negative)
 {
     const OfxRectI srcB = { 0, 0, 160, 120 };
-    const OfxRectI win = { -40, -40, 120, 100 };
     TestImage<float> src(srcB, 4, eSamplesRandom, 2468);
+    // the same source padded with black: its RoD and bounds 64 pixels larger
+    const OfxRectI padB = { srcB.x1 - 64, srcB.y1 - 64, srcB.x2 + 64, srcB.y2 + 64 };
+    TestImage<float> srcPad(padB, 4, eSamplesZero);
+    for (int y = srcB.y1; y < srcB.y2; ++y) {
+        const size_t i = ( (size_t)(y - padB.y1) * (padB.x2 - padB.x1) + (srcB.x1 - padB.x1) ) * 4;
+        std::memcpy( &srcPad.data[i], src.image->getPixelAddress(srcB.x1, y), (size_t)(srcB.x2 - srcB.x1) * 4 * sizeof(float) );
+    }
     const double c = std::cos(OFXS_PI / 6), s = std::sin(OFXS_PI / 6);
     const OFX::Matrix3x3 rotation = affine(4. * c, -4. * s, 30., 4. * s, 4. * c, -40.);
     const OFX::Matrix3x3 scale = affine(2., 0., -20., 0., 2., -10.);
+    // not scaled down: the output point (40, 30) maps to the source point (80, 60), the image's centre
+    const OFX::Matrix3x3 flat[2] = { affine(c, -s, 80. - (40. * c - 30. * s), s, c, 60. - (40. * s + 30. * c)),
+                                     affine(0.95, 0., 80. - 38., 0.3, 0.95, 60. - 12. - 28.5) };
+    double worst = 0.;
     for (int k = 0; k < 2; ++k) {
         Instance& in = k ? negative : released;
         const char* const mode = k ? "Clamp and Deringing" : "released Clamp off";
@@ -2195,7 +2209,6 @@ testRowsCut(Instance& released,
             in.mock.clips[cl]->s[kOfxImageEffectPropComponents] = { kOfxImageComponentRGBA };
             in.mock.clips[cl]->s[kOfxImageEffectPropPixelDepth] = { kOfxBitDepthFloat };
         }
-        in.set(kParamFilterType, OFX::eFilterCubic);
         in.set(kParamFilterClamp, k ? 1. : 0.);
         if (k) {
             in.set(kParamFilterDeringing, 1.);
@@ -2203,74 +2216,67 @@ testRowsCut(Instance& released,
         in.set(kParamFilterBlackOutside, 1.);
         in.set(kParamFilterDownscale, OFX::eFilterDownscaleRows);
         in.set(kParamShutterOffset, 0.); // centred: the samples go from time -0.5 to 0.5
-        for (int blur = 0; blur < 2; ++blur) {
-            in.plugin->inverse = blur ? scale : rotation;
+        // the cases: the rotation scaled down, the motion blur, and the rotation and the skew not scaled down
+        for (int kase = 0; kase < 4; ++kase) {
+            const int blur = (kase == 1) ? 1 : 0;
+            const OFX::Matrix3x3& H = (kase == 0) ? rotation : (kase == 1) ? scale : flat[kase - 2];
+            const char* const caseName = (kase == 0) ? "rotation, 1/4" : (kase == 1) ? "motion blur" : (kase == 2) ?
+                                         "rotation, scale 1" : "skew, not scaled down";
+            const OfxRectI win = (kase >= 2) ? OfxRectI{ -80, -80, 160, 140 } : OfxRectI{ -40, -40, 120, 100 };
+            // Lanczos6 but on the rotation scaled down: its fade reaches beyond the 3 pixels that the samples of the
+            // motion blur move, and beyond the old cut at scale 1
+            in.set(kParamFilterType, (kase == 0) ? OFX::eFilterCubic : OFX::eFilterLanczos6);
+            in.plugin->inverse = H;
             in.plugin->moveX = blur ? 6. : 0.;
             in.set(kParamTransform3x3MotionBlur, blur ? 1. : 0.);
             in.set(kParamShutter, blur ? 1. : 0.);
-            TestImage<float> dst(win, 4, eSamplesZero);
-            gImages.clear();
-            gImages[in.mock.clips[kOfxImageEffectOutputClipName].get()] = &dst.props;
-            gImages[in.mock.clips[kOfxImageEffectSimpleSourceClipName].get()] = &src.props;
-            OFX::RenderArguments args = OFX::RenderArguments();
-            args.renderScale.x = args.renderScale.y = 1.;
-            args.renderWindow = win;
-            args.fieldToRender = OFX::eFieldNone;
-            static_cast<OFX::ImageEffect&>(*in.plugin).render(args);
-            gImages.clear();
-            auto zero = [&](int x, int y) {
-                const float* v = &dst.data[( (size_t)(y - win.y1) * (win.x2 - win.x1) + (x - win.x1) ) * 4];
-
-                return (v[0] == 0.f) && (v[1] == 0.f) && (v[2] == 0.f) && (v[3] == 0.f);
-            };
-            if (!blur) {
-                OFX::OfxsFilterRowsOutputQuad quad = {};
-                OfxRectI box = { 0, 0, 0, 0 };
-                const bool hasQuad = OFX::ofxsFilterRowsOutputQuadOf(rotation, srcB, &quad);
-                if (hasQuad) {
-                    OFX::ofxsFilterRowsOutputBox(quad, &box);
-                }
-                int outside = 0, cutInBox = 0;
-                for (int y = win.y1; y < win.y2; ++y) {
-                    for (int x = win.x1; x < win.x2; ++x) {
-                        const bool inBox = (box.x1 <= x) && (x < box.x2) && (box.y1 <= y) && (y < box.y2);
-                        const bool meets = inBox && OFX::ofxsFilterRowsOutputMeets(quad, x, y);
-                        outside += !meets && !zero(x, y);
-                        cutInBox += inBox && !meets;
-                    }
-                }
-                ++gChecks;
-                if ( !hasQuad || outside || (cutInBox == 0) ) {
-                    ++gFailures;
-                    std::printf("FAIL Rows cut, %s, rotation: %d pixels beyond the image's outline are not 0 (%d in its box)\n",
-                                mode, outside, cutInBox);
-                }
-                continue;
+            std::vector<float> out[2];
+            for (int pad = 0; pad < 2; ++pad) {
+                TestImage<float> dst(win, 4, eSamplesZero);
+                gImages.clear();
+                gImages[in.mock.clips[kOfxImageEffectOutputClipName].get()] = &dst.props;
+                gImages[in.mock.clips[kOfxImageEffectSimpleSourceClipName].get()] = pad ? &srcPad.props : &src.props;
+                OFX::RenderArguments args = OFX::RenderArguments();
+                args.renderScale.x = args.renderScale.y = 1.;
+                args.renderWindow = win;
+                args.fieldToRender = OFX::eFieldNone;
+                static_cast<OFX::ImageEffect&>(*in.plugin).render(args);
+                gImages.clear();
+                out[pad] = dst.data;
             }
-            // the boxes of the first and the last sample's images (pixel and canonical coordinates are the same here)
-            OFX::Matrix3x3 first = scale, last = scale;
-            first(0,2) -= 3.;
-            last(0,2) += 3.;
-            OfxRectI boxFirst = {0, 0, 0, 0}, boxLast = {0, 0, 0, 0}; // (empty boxes fail the guards below)
-            OFX::ofxsFilterRowsOutputBox(first, srcB, &boxFirst);
-            OFX::ofxsFilterRowsOutputBox(last, srcB, &boxLast);
-            const int y = 30;
-            const struct
-            {
-                const char* name;
-                int x;
-                bool beyond; // the pixel is beyond the other sample's box, and inside this one's
-            } pixels[] = {
-                { "beyond the first sample's box", boxFirst.x1 - 1, (boxLast.x1 <= boxFirst.x1 - 1) },
-                { "beyond the last sample's box", boxLast.x2, (boxLast.x2 < boxFirst.x2) },
-            };
-            for (const auto& p : pixels) {
-                ++gChecks;
-                if ( !p.beyond || zero(p.x, y) ) {
-                    ++gFailures;
-                    std::printf("FAIL Rows cut, %s, motion blur: the pixel (%d, %d) %s is 0 (boxes x %d..%d and %d..%d)\n", mode,
-                                p.x, y, p.name, boxFirst.x1, boxFirst.x2, boxLast.x1, boxLast.x2);
+            int compared = 0, wrong = 0, beyond = 0;
+            static constexpr OfxRectI kAnywhere = { INT_MIN, INT_MIN, INT_MAX, INT_MAX };
+            for (int y = win.y1; y < win.y2; ++y) {
+                for (int x = win.x1; x < win.x2; ++x) {
+                    double fx, fy, J[4];
+                    if ( !OFX::ofxsFilterTransformPixel(H, x, y, kAnywhere, false, &fx, &fy, J) ) {
+                        continue;
+                    }
+                    const size_t i = ( (size_t)(y - win.y1) * (win.x2 - win.x1) + (x - win.x1) ) * 4;
+                    // the samples of the motion blur move by up to 3 source pixels; Cubic reaches about 8 at 1/4, Lanczos6
+                    // about 12 at 1/2
+                    if ( (fx > padB.x1 + 32) && (fx < padB.x2 - 32) && (fy > padB.y1 + 32) && (fy < padB.y2 - 32) ) {
+                        ++compared;
+                        double d = 0.;
+                        for (int ch = 0; ch < 4; ++ch) {
+                            d = (std::max)( d, (double)std::abs(out[0][i + ch] - out[1][i + ch]) );
+                        }
+                        worst = (std::max)(worst, d);
+                        wrong += !(d <= kEdgeSame);
+                    }
+                    // beyond the reference's cut: the bounding box of the footprint misses the source grown by one
+                    // pixel (and by the 3 pixels that the samples of the motion blur move)
+                    const double hx = 0.5 * ( std::abs(J[0]) + std::abs(J[1]) ) + 1. + 3. * blur;
+                    const double hy = 0.5 * ( std::abs(J[2]) + std::abs(J[3]) ) + 1.;
+                    const bool pastCut = (fx + hx < srcB.x1) || (fx - hx > srcB.x2) || (fy + hy < srcB.y1) || (fy - hy > srcB.y2);
+                    beyond += pastCut && (out[0][i + 3] != 0.f);
                 }
+            }
+            ++gChecks;
+            if ( wrong || (compared == 0) || (beyond == 0) ) {
+                ++gFailures;
+                std::printf("FAIL Rows edge, %s, %s: %d of %d pixels differ from the padded source's render, %d pixels beyond the "
+                            "source grown by one pixel are not 0\n", mode, caseName, wrong, compared, beyond);
             }
         }
         in.plugin->moveX = 0.;
@@ -2282,7 +2288,7 @@ testRowsCut(Instance& released,
         }
         in.set(kParamFilterDownscale, OFX::eFilterDownscaleSupersampling);
     }
-    std::printf("Rows cut: the image's outline, and each motion blur sample's own, with Clamp and Deringing too\n");
+    std::printf("Rows edge: the padded source's render within %g, with motion blur and with Clamp and Deringing too\n", worst);
 }
 
 // ImageBlenderMasked with a channel selector (openfx-misc#271): the channels that are not blended (B and A) are
@@ -3008,9 +3014,12 @@ main()
         testRowsRoD(unmasked, d);
         testRowsTiles(unmasked, d);
     }
-    testRowsCut(unmasked, unmaskedNegative);
+    testRowsEdge(unmasked, unmaskedNegative);
     for (OFX::FilterDownscaleEnum d : { OFX::eFilterDownscaleSupersampling, OFX::eFilterDownscaleExact, OFX::eFilterDownscaleFeline }) {
         testEdge(unmasked, d);
+    }
+    for (OFX::FilterDownscaleEnum d : { OFX::eFilterDownscaleSupersampling, OFX::eFilterDownscaleExact, OFX::eFilterDownscaleFeline,
+                                        OFX::eFilterDownscaleRows }) {
         testEdgeFields(unmasked, d);
     }
     testBlenderChannels(options);

@@ -213,7 +213,6 @@ ofxsTransform3x3VanDerCorput2(std::uint32_t seed)
     return seed * (1. / 4294967296.);
 }
 
-struct Transform3x3RowsCut;
 struct Transform3x3EdgeCut;
 
 // What the interpolation of a render reads, the same for all its rows (transform3x3InterpolateRow)
@@ -232,40 +231,15 @@ struct Transform3x3Sampling
     FilterClampEnum clampMode = FilterClampEnum::eFilterClampSourceRange;
     // eFilterClampNegative's Clamp: Rows sets its first pass to 0 where negative (the caller clips the output)
     bool clipNegative = false;
-    // Rows with Black Outside: the cut of the inverse transform that transform3x3InterpolateRow is called with
-    // (transform3x3RowsCutOf), computed once by the caller, or NULL: computed by each call
-    const Transform3x3RowsCut* rowsCut = NULL;
     bool edgeGrows = true; // with Black Outside, the edge grows where scaled down (OfxsFilterEdge::grows)
-    // Supersampling, Exact and Feline with Black Outside: the antialiased edge of the inverse transform that
+    // Supersampling, Exact, Feline and Rows with Black Outside: the antialiased edge of the inverse transform that
     // transform3x3InterpolateRow is called with (transform3x3EdgeCutOf), computed once by the caller, or NULL: computed
     // by each call
     const Transform3x3EdgeCut* edgeCut = NULL;
 };
 
-// The output pixels that Rows with Black Outside renders for the inverse transform H (in pixel coordinates): the
-// pixels of box that overlap quad (ofxsFilterRowsOutputBox, ofxsFilterRowsOutputMeets); without cut, every pixel
-struct Transform3x3RowsCut
-{
-    bool cut = false;
-    OfxRectI box = {0, 0, 0, 0};
-    OfxsFilterRowsOutputQuad quad = {};
-};
-
-inline Transform3x3RowsCut
-transform3x3RowsCutOf(const Transform3x3Sampling& s,
-                      const OFX::Matrix3x3& H)
-{
-    Transform3x3RowsCut c;
-    c.cut = s.rows && s.blackOutside && s.srcImg && ofxsFilterRowsOutputQuadOf(H, s.srcImg->getRegionOfDefinition(), &c.quad);
-    if (c.cut) {
-        ofxsFilterRowsOutputBox(c.quad, &c.box);
-    }
-
-    return c;
-}
-
-// The antialiased edge of Supersampling, Exact and Feline with Black Outside for the inverse transform H (in pixel
-// coordinates) and filter (ofxsFilterEdgeBox): without cut, no edge (Rows, None, Impulse, or no box)
+// The antialiased edge of Supersampling, Exact, Feline and Rows with Black Outside for the inverse transform H (in
+// pixel coordinates) and filter (ofxsFilterEdgeBox): without cut, no edge (None, Impulse, or no box)
 struct Transform3x3EdgeCut
 {
     bool cut = false;
@@ -278,8 +252,9 @@ transform3x3EdgeCutOf(const Transform3x3Sampling& s,
                       FilterEnum filter)
 {
     Transform3x3EdgeCut c;
-    const bool edge = s.blackOutside && !s.rows && !s.none && (filter != eFilterImpulse);
-    const FilterDownscaleEnum downscale = !s.prefilter ? eFilterDownscaleSupersampling : s.feline ? eFilterDownscaleFeline : eFilterDownscaleExact;
+    const bool edge = s.blackOutside && !s.none && (filter != eFilterImpulse);
+    const FilterDownscaleEnum downscale = s.rows ? eFilterDownscaleRows : !s.prefilter ? eFilterDownscaleSupersampling :
+                                          s.feline ? eFilterDownscaleFeline : eFilterDownscaleExact;
     c.cut = edge && s.srcImg && ofxsFilterEdgeBox(H, s.srcImg->getRegionOfDefinition(), filter, downscale, s.edgeGrows, &c.rule);
 
     return c;
@@ -327,41 +302,34 @@ transform3x3InterpolateRow(const Transform3x3Sampling& s,
                            int x2,
                            float* pixels)
 {
-    // with Black Outside, Rows renders black beyond the output pixels that overlap the image of the source grown by one
-    // source pixel (ofxsFilterRowsOutputBox, ofxsFilterRowsOutputMeets); Supersampling, Exact and Feline give their
-    // filters (with the derivatives) to the output pixels that they reach from the image of the source, and beyond,
-    // black where it is scaled down, else the plain filter (ofxsFilterEdgeCovers). Impulse and None read one pixel at
-    // every scale (no edge).
+    // with Black Outside, Supersampling, Exact, Feline and Rows give their filters (with the derivatives) to the output
+    // pixels that they reach from the image of the source, and beyond, black where it is scaled down, else the plain
+    // filter (ofxsFilterEdgeCovers), but Rows, which keeps its own. Impulse and None read one pixel at every scale (no
+    // edge).
     // the edge (transform3x3EdgeCutOf), from the caller or computed here
     const Transform3x3EdgeCut ownEdge = s.edgeCut ? Transform3x3EdgeCut() : transform3x3EdgeCutOf(s, H, filter);
     const Transform3x3EdgeCut& edge = s.edgeCut ? *s.edgeCut : ownEdge;
     const bool edgeCut = edge.cut;
     const OfxsFilterEdge& rule = edge.rule;
-    // Rows, and the others where that box exists, keep the derivatives outside the source too: their filters reach the
-    // image from there, which antialiases its edges. Without a box (a corner of the source behind the camera), the
-    // others keep the plain filter outside the source, which the RoD contains.
+    // Where that box exists, the derivatives are kept outside the source too: the filters reach the image from there,
+    // which antialiases its edges. Without a box (a corner of the source behind the camera), the plain filter is kept
+    // outside the source, which the RoD contains, except with Rows, which keeps the derivatives (also Rows' Impulse, whose
+    // nearest pixel on the row's line reads black beyond the source).
     const bool keepJacobian = s.rows || edgeCut;
     static constexpr OfxRectI anywhere = {INT_MIN, INT_MIN, INT_MAX, INT_MAX};
     const OfxRectI& jacobianBounds = keepJacobian ? anywhere : s.srcBounds;
     const bool jacobianBlackOutside = !keepJacobian && s.blackOutside;
-    // Rows with Black Outside: its cut (transform3x3RowsCutOf), from the caller or computed here
-    const Transform3x3RowsCut ownCut = s.rowsCut ? Transform3x3RowsCut() : transform3x3RowsCutOf(s, H);
-    const Transform3x3RowsCut& rowsCut = s.rowsCut ? *s.rowsCut : ownCut;
-    const bool cut = rowsCut.cut;
-    const OfxRectI& box = rowsCut.box;
-    const OfxsFilterRowsOutputQuad& quad = rowsCut.quad;
-    const bool rowOutside = cut && ( (y < box.y1) || (y >= box.y2) );
     for (int x = x1; x < x2; ++x, pixels += nComponents) {
         double fx, fy, J[4];
-        bool ok = s.srcImg && !rowOutside && !( cut && ( (x < box.x1) || (x >= box.x2) || !ofxsFilterRowsOutputMeets(quad, x, y) ) ) &&
-                  ofxsFilterTransformPixel(H, x, y, jacobianBounds, jacobianBlackOutside, &fx, &fy, J);
+        bool ok = s.srcImg && ofxsFilterTransformPixel(H, x, y, jacobianBounds, jacobianBlackOutside, &fx, &fy, J);
         if ( ok && edgeCut && !ofxsFilterEdgeCovers(rule, x, y, fx, fy, J) ) {
             // beyond the edge: black where it is scaled down (the widened filter gives 0), else the plain filter, as before
-            // the edge
-            ok = !ofxsFilterEdgeBlack(rule, J) && ofxsFilterTransformPixel(H, x, y, s.srcBounds, s.blackOutside, &fx, &fy, J);
+            // the edge; Rows keeps its own filter there, with the derivatives (along the rotated row), as at every pixel
+            ok = !ofxsFilterEdgeBlack(rule, J) &&
+                 ( s.rows || ofxsFilterTransformPixel(H, x, y, s.srcBounds, s.blackOutside, &fx, &fy, J) );
         }
         if (!ok) {
-            // the back-transformed point is at infinity (==0) or behind the camera (<0), or beyond Rows' cut or the edge
+            // the back-transformed point is at infinity (==0) or behind the camera (<0), or beyond the edge
             for (int c = 0; c < nComponents; ++c) {
                 pixels[c] = 0;
             }
@@ -1145,8 +1113,6 @@ private:
         OfxsFilterFelineGaussCache felineCache; // this thread's
         Transform3x3Sampling s = sampling();
         s.felineCache = &felineCache;
-        const Transform3x3RowsCut rowsCut = transform3x3RowsCutOf(s, H); // once, not per row
-        s.rowsCut = &rowsCut;
         const Transform3x3EdgeCut edgeCut = transform3x3EdgeCutOf(s, H, _filter); // once, not per row
         s.edgeCut = &edgeCut;
         std::vector<float> pixels = rowBuffer(procWindow);
@@ -1168,15 +1134,9 @@ private:
         OfxsFilterFelineGaussCache felineCache; // this thread's
         Transform3x3Sampling s = sampling();
         s.felineCache = &felineCache;
-        // the cut and the edge of each sample's transform, once, not per pixel and sample
-        std::vector<Transform3x3RowsCut> rowsCuts;
+        // the edge of each sample's transform, once, not per pixel and sample
         std::vector<Transform3x3EdgeCut> edgeCuts;
-        if (s.rows && s.blackOutside) {
-            rowsCuts.reserve(_invtransformsize);
-            for (std::size_t t = 0; t < _invtransformsize; ++t) {
-                rowsCuts.push_back( transform3x3RowsCutOf(s, _invtransform[t]) );
-            }
-        } else if (s.blackOutside) {
+        if (s.blackOutside) {
             edgeCuts.reserve(_invtransformsize);
             for (std::size_t t = 0; t < _invtransformsize; ++t) {
                 edgeCuts.push_back( transform3x3EdgeCutOf(s, _invtransform[t], _filter) );
@@ -1219,7 +1179,6 @@ private:
                             t = (int)(ofxsTransform3x3VanDerCorput2(seed) * _invtransformsize);
                         }
                         // NON-GENERIC TRANSFORM
-                        s.rowsCut = rowsCuts.empty() ? NULL : &rowsCuts[t];
                         s.edgeCut = edgeCuts.empty() ? NULL : &edgeCuts[t];
                         _interpolateRow(s, _invtransform[t], y, x, x + 1, tmpPix);
                         if (!_invtransformalpha) {

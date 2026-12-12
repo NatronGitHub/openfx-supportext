@@ -11,7 +11,8 @@
 // - the taps (ofxsFilterRowsTaps): they sum to 1, a tap exactly half an entry away reads the lower entry (a
 //   filter widened by 1 / 0.7 at a source position between two pixels), a tap just off a tie (3e-14 entry, in
 //   double) reads its nearest entry, and they stay within the reach that Transform3x3Plugin::getPrefilterRoIExpansion
-//   adds to the source RoI (ofxsFilterRowsReach), for 8000 derivatives,
+//   adds to the source RoI (ofxsFilterRowsReach), and that the antialiased edge of Black Outside takes
+//   (ofxsFilterEdgeReach, half a pixel less), for 8000 derivatives,
 //   among them the widths that the table rounds up the most (by 14 to 16, and by 42 to 46, one entry per pixel),
 //   widths beyond the cap, and rows at nearly 45 degrees;
 // - the definition: ofxsFilterInterpolate2DRows is, within 1e-6, the definition evaluated naively here, for
@@ -23,12 +24,7 @@
 //   card scaled down by 20 and by 22 (Card3D with a Lens-In Focal of 10 and 11, measured), within 1e-6, where a cap
 //   at 16 gives 0.69 and 0.62; a filter widened by 64 or more has its 385 taps (Lanczos6), the largest reach;
 // - Impulse and Box, which are not kernel filters: Impulse is the nearest pixel along the row, then on the line,
-//   and Box the supersampling ofxsFilterInterpolate2DSuper (as Exact and Feline do), bit for bit;
-// - the output pixels that Rows renders with Black Outside (ofxsFilterRowsOutputBox), against the first and last
-//   ones the reference renders for scales by 0.3, 0.5 and 0.8 and fractional translations, and those of the box
-//   that it renders (ofxsFilterRowsOutputMeets): all of them for a scale, those that overlap the image for a
-//   rotation, and in perspective, also mirrored, the pixels that a separate intersection test of the pixel and the
-//   image gives.
+//   and Box the supersampling ofxsFilterInterpolate2DSuper (as Exact and Feline do), bit for bit.
 //
 // Why: Rows must compute its definition, which is what the reference host's Transform computes (measured: see
 // doc/filtering.md), and the host must be asked for every pixel it reads. Its tap arrays are sized per filter for
@@ -61,85 +57,6 @@ check(bool ok,
         ++gFailures;
         std::printf("FAIL: %s (%.17g)\n", what, v);
     }
-}
-
-// The closed pixel (x, y) and the closed convex quad q intersect, computed apart from ofxsFilterRowsOutputMeets: a corner
-// of one is in the other, or an edge of the pixel crosses an edge of the quad (both closed)
-double
-cross(double ax,
-      double ay,
-      double bx,
-      double by,
-      double cx,
-      double cy)
-{
-    return (bx - ax) * (cy - ay) - (by - ay) * (cx - ax);
-}
-
-bool
-inQuad(const OFX::OfxsFilterRowsOutputQuad& q,
-       double px,
-       double py)
-{
-    bool neg = false, pos = false;
-    for (int i = 0; i < 4; ++i) {
-        const int j = (i + 1) & 3;
-        const double c = cross(q.x[i], q.y[i], q.x[j], q.y[j], px, py);
-        neg = neg || (c < 0.);
-        pos = pos || (c > 0.);
-    }
-
-    return !(neg && pos);
-}
-
-bool
-segmentsMeet(double ax,
-             double ay,
-             double bx,
-             double by,
-             double cx,
-             double cy,
-             double dx,
-             double dy)
-{
-    const double d1 = cross(cx, cy, dx, dy, ax, ay), d2 = cross(cx, cy, dx, dy, bx, by);
-    const double d3 = cross(ax, ay, bx, by, cx, cy), d4 = cross(ax, ay, bx, by, dx, dy);
-    if ( ( (d1 > 0. && d2 < 0.) || (d1 < 0. && d2 > 0.) ) && ( (d3 > 0. && d4 < 0.) || (d3 < 0. && d4 > 0.) ) ) {
-        return true;
-    }
-    // an end on the other segment
-    const auto on = [](double ux, double uy, double vx, double vy, double wx, double wy, double c) {
-        return c == 0. && (std::min)(ux, vx) <= wx && wx <= (std::max)(ux, vx) && (std::min)(uy, vy) <= wy && wy <= (std::max)(uy, vy);
-    };
-
-    return on(cx, cy, dx, dy, ax, ay, d1) || on(cx, cy, dx, dy, bx, by, d2) || on(ax, ay, bx, by, cx, cy, d3) ||
-           on(ax, ay, bx, by, dx, dy, d4);
-}
-
-bool
-pixelMeetsQuad(const OFX::OfxsFilterRowsOutputQuad& q,
-               int x,
-               int y)
-{
-    const double px[4] = { (double)x, x + 1., x + 1., (double)x };
-    const double py[4] = { (double)y, (double)y, y + 1., y + 1. };
-    for (int c = 0; c < 4; ++c) {
-        if ( inQuad(q, px[c], py[c]) ) {
-            return true;
-        }
-        if ( (q.x[c] >= x) && (q.x[c] <= x + 1.) && (q.y[c] >= y) && (q.y[c] <= y + 1.) ) {
-            return true;
-        }
-    }
-    for (int i = 0; i < 4; ++i) {
-        for (int j = 0; j < 4; ++j) {
-            if ( segmentsMeet(px[i], py[i], px[(i + 1) & 3], py[(i + 1) & 3], q.x[j], q.y[j], q.x[(j + 1) & 3], q.y[(j + 1) & 3]) ) {
-                return true;
-            }
-        }
-    }
-
-    return false;
 }
 
 const int kW = 64;
@@ -429,7 +346,9 @@ testNotKernel(const Source& src,
 
 // The taps of Rows stay within the reach of Transform3x3Plugin::getPrefilterRoIExpansion: on each axis, the tap
 // centres are within ofxsFilterRowsReach(wx) + ofxsFilterRowsReach(wy) of the sample, wx and wy the norms of the
-// rows of J, clamped (the filter along the row within the reach of its own width). The derivatives: random ones
+// rows of J, clamped (the filter along the row within the reach of its own width). The antialiased edge of Black
+// Outside (ofxsFilterEdgeReach) takes that reach less half a pixel (from a tap's centre to its edge), beyond which
+// an output pixel is black. The derivatives: random ones
 // (scales down by up to 70, beyond the cap), one axis scaled down by 14 to 16 or by 42 to 46 (where the table rounds
 // the width up the most: 4 entries per pixel, then 1) with the other at 1, and a row at nearly 45 degrees scaled up
 // (|Jxx| < 1, the slope near 1) with the other axis scaled down by as much.
@@ -440,6 +359,7 @@ testReach(const char* what)
     unsigned int state = 4242u;
     double worst = 0.;
     double worstAlong = -HUGE_VAL;
+    double worstEdge = 0.;
     for (int n = 0; n < 8000; ++n) {
         double J[4];
         // the widths that the table rounds up the most: 4 entries per pixel, then 1
@@ -465,6 +385,9 @@ testReach(const char* what)
         const double wx = clampWidth( OFX::ofxsFilterPrefilterWidth(J[0], J[1]) );
         const double wy = clampWidth( OFX::ofxsFilterPrefilterWidth(J[2], J[3]) );
         const double reach = OFX::ofxsFilterRowsReach(filter, wx) + OFX::ofxsFilterRowsReach(filter, wy);
+        const OfxPointD w = { wx, wy };
+        const OfxPointD edge = OFX::ofxsFilterEdgeReach(filter, OFX::eFilterDownscaleRows, w);
+        worstEdge = (std::max)( worstEdge, (std::max)( std::abs(edge.x + 0.5 - reach), std::abs(edge.y + 0.5 - reach) ) );
         const bool rows = !(std::abs(J[0]) < std::abs(J[2]));
         const double along = rows ? J[0] : J[2];
         const double slope = (rows ? J[2] : J[0]) / along;
@@ -497,6 +420,10 @@ testReach(const char* what)
     }
     check(worst <= 0., what, worst);
     check(worstAlong <= 0., "the taps along the row are within the reach of their width", worstAlong);
+    // with the bound above (every tap within reach), this ties the edge to the measured taps: a tap whose centre is in
+    // the source RoD is half a pixel inside it, so an output pixel whose position is farther than reach - 0.5 outside
+    // reads only black (ofxsFilterEdgeCovers); it fails if ofxsFilterEdgeReach and the taps' reach drift apart
+    check(worstEdge <= 1e-12, "the edge of Black Outside takes that reach, less half a pixel", worstEdge);
     std::printf("  %s: the farthest tap is %.3g pixel inside the reach\n", what, -worst);
 }
 // Rows widens its filters beyond 16. Measured on the reference with Card3D, a 32 x 32 opaque card (alpha 1)
@@ -593,91 +520,6 @@ main()
                 check(std::abs(t.k[i] - expected) <= 1e-15, "a tap just off a tie reads its nearest entry", t.k[i] - expected);
             }
         }
-    }
-
-    // the output pixels that Rows renders with Black Outside (ofxsFilterRowsOutputBox), as measured on the reference
-    // with a 32 x 32 source scaled by s and translated by t on both axes (Mitchell): the first and last columns
-    // (and rows) it renders, the others black (none where the grown source's image ends on a pixel edge, where
-    // the reference's rounding decides)
-    {
-        const struct
-        {
-            double s, t;
-            int first, last;
-        } boxes[] = {
-            { 0.5, 0., -1, 16 }, { 0.3, 0., -1, 9 }, { 0.3, 0.15, -1, 10 }, { 0.3, 0.35, 0, 10 }, { 0.5, 0.4, -1, 16 },
-            { 0.5, 0.6, 0, 17 }, { 0.8, 0.5, -1, 26 }, { 0.8, 0.65, -1, 27 }, { 0.8, 0.85, 0, 27 },
-        };
-        const OfxRectI rod = { 0, 0, 32, 32 };
-        for (const auto& b : boxes) {
-            // the inverse transform, output to source pixels
-            const OFX::Matrix3x3 H(1. / b.s, 0., -b.t / b.s, 0., 1. / b.s, -b.t / b.s, 0., 0., 1.);
-            OfxRectI box;
-            const bool ok = OFX::ofxsFilterRowsOutputBox(H, rod, &box);
-            check(ok && (box.x1 == b.first) && (box.x2 == b.last + 1) && (box.y1 == b.first) && (box.y2 == b.last + 1),
-                  "Rows renders the output pixels that overlap the source grown by one pixel", b.s + b.t);
-        }
-        // in the box, the pixels that overlap the image (ofxsFilterRowsOutputMeets): every pixel where the image is a
-        // rectangle, also the last one, which only touches it (a scale by 0.5 and a translation by 0.5: the grown
-        // source's image is [0, 17]); rotated by 30 degrees and scaled by 0.1 about the centre (the reference's render
-        // of a 32 x 32 card: 18 pixels, and 2 that it leaves black, see doc/filtering.md), not the 16 others, which
-        // are near the corners of the box
-        {
-            const OFX::Matrix3x3 H(2., 0., -1., 0., 2., -1., 0., 0., 1.);
-            OfxRectI box = {0, 0, 0, 0};
-            OFX::OfxsFilterRowsOutputQuad quad = {};
-            bool all = OFX::ofxsFilterRowsOutputBox(H, rod, &box) && OFX::ofxsFilterRowsOutputQuadOf(H, rod, &quad) &&
-                       (box.x1 == 0) && (box.x2 == 18);
-            for (int y = box.y1; all && y < box.y2; ++y) {
-                for (int x = box.x1; x < box.x2; ++x) {
-                    all = all && OFX::ofxsFilterRowsOutputMeets(quad, x, y);
-                }
-            }
-            check(all, "where the image is a rectangle, Rows renders its whole box, the pixels that touch it included", 0);
-            const double c = std::cos(OFXS_PI / 6) / 0.1, sn = std::sin(OFXS_PI / 6) / 0.1;
-            const OFX::Matrix3x3 R(c, sn, 16. - 16. * (c + sn), -sn, c, 16. - 16. * (c - sn), 0., 0., 1.);
-            int n = 0;
-            const bool ok = OFX::ofxsFilterRowsOutputBox(R, rod, &box) && OFX::ofxsFilterRowsOutputQuadOf(R, rod, &quad);
-            for (int y = box.y1; ok && y < box.y2; ++y) {
-                for (int x = box.x1; x < box.x2; ++x) {
-                    n += OFX::ofxsFilterRowsOutputMeets(quad, x, y) ? 1 : 0;
-                }
-            }
-            check(ok && (box.x2 - box.x1 == 6) && (box.y2 - box.y1 == 6) && (n == 20) &&
-                  !OFX::ofxsFilterRowsOutputMeets(quad, box.x1, box.y1) && !OFX::ofxsFilterRowsOutputMeets(quad, box.x2 - 1, box.y2 - 1),
-                  "rotated, Rows renders the pixels of its box that overlap the image", n);
-        }
-        // in perspective (a quadrilateral that is not a parallelogram) and mirrored (its corners the other way
-        // around), ofxsFilterRowsOutputMeets is the closed intersection of the pixel and the quad, computed apart
-        // (pixelMeetsQuad), at every pixel of the box
-        for (int mirror = 0; mirror < 2; ++mirror) {
-            // the forward transform about (24, 24): a scale by 0.5, a rotation by 10 degrees, then a perspective
-            const double c = std::cos(OFXS_PI / 18), sn = std::sin(OFXS_PI / 18);
-            const OFX::Matrix3x3 T(1., 0., 24., 0., 1., 24., 0., 0., 1.), Ti(1., 0., -24., 0., 1., -24., 0., 0., 1.);
-            const OFX::Matrix3x3 P(1., 0., 0., 0., 1., 0., 0.04, 0., 1.);
-            const OFX::Matrix3x3 RS(0.5 * c, -0.5 * sn, 0., 0.5 * sn, 0.5 * c, 0., 0., 0., 1.);
-            const OFX::Matrix3x3 M(mirror ? -1. : 1., 0., mirror ? 32. : 0., 0., 1., 0., 0., 0., 1.);
-            const OFX::Matrix3x3 F = T * P * RS * Ti * M;
-            OFX::Matrix3x3 Hp;
-            OfxRectI box = {0, 0, 0, 0};
-            OFX::OfxsFilterRowsOutputQuad quad = {};
-            bool ok = F.inverse(&Hp) && OFX::ofxsFilterRowsOutputBox(Hp, rod, &box) && OFX::ofxsFilterRowsOutputQuadOf(Hp, rod, &quad);
-            int n = 0, differ = 0;
-            for (int y = box.y1; ok && y < box.y2; ++y) {
-                for (int x = box.x1; x < box.x2; ++x) {
-                    const bool meets = OFX::ofxsFilterRowsOutputMeets(quad, x, y);
-                    n += meets ? 1 : 0;
-                    differ += (meets != pixelMeetsQuad(quad, x, y)) ? 1 : 0;
-                }
-            }
-            check(ok && (differ == 0) && (n < (box.x2 - box.x1) * (box.y2 - box.y1)),
-                  mirror ? "mirrored perspective: Rows renders the pixels that overlap the image" :
-                  "perspective: Rows renders the pixels that overlap the image", differ);
-        }
-        // behind the camera: every pixel is rendered
-        OfxRectI box;
-        check(!OFX::ofxsFilterRowsOutputBox(OFX::Matrix3x3(1., 0., 0., 0., 1., 0., 0.1, 0., 1.), rod, &box),
-              "no box when a corner of the source is behind the camera", 0);
     }
 
     testReach<OFX::eFilterCubic>("the reach of Cubic");
