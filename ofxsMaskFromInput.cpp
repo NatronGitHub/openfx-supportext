@@ -123,20 +123,7 @@ SelectedOption
 getSelectedOption(const ChoiceParam& param,
                   double time)
 {
-    SelectedOption r;
-    const int i = param.getValueAtTime(time);
-    if ( (i < 0) || ( i >= param.getNOptions() ) ) {
-        return r;
-    }
-#ifdef OFX_EXTENSIONS_NATRON
-    param.getEnum(i, r.option);
-#endif
-    if ( r.option.empty() ) {
-        param.getOption(i, r.option);
-        r.byLabel = true;
-    }
-
-    return r;
+    return getChoiceOption( param, param.getValueAtTime(time) );
 }
 
 bool
@@ -292,6 +279,8 @@ describeInContextAddInputChannelChoice(ImageEffectDescriptor& desc,
                                        const std::string& inputName,
                                        InputChannelMenu menu)
 {
+    // a Choice param, not defineChoiceParamByID(): with the input's layers, updateInputChannelMenu() resets its
+    // options at run time, and getInputChannel() reads the selected option by name (getSelectedOption()), not by index
     ChoiceParamDescriptor* param = desc.defineChoiceParam(name);
     param->setLabel(label);
     param->setHint(hint);
@@ -334,7 +323,7 @@ describeInContextAddInjectParam(ImageEffectDescriptor& desc,
     BooleanParamDescriptor* param = desc.defineBooleanParam(kMultiPlaneParamInject);
     param->setLabel(kMultiPlaneParamInjectLabel);
     param->setHint( std::string("Write the mask (as it is, before Invert Mask") + (maskFringe ? " and Fringe" : "") +
-                    ") into the a channel of the mask layer of the output (on hosts that support custom layers). "
+                    ") into the channel mask.a of the output (on hosts that support custom layers). "
                     "Without a mask (no Mask input, " + maskFromLabel + " None), nothing is written." );
     param->setDefault(false);
     param->setAnimates(false);

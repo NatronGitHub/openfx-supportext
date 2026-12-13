@@ -26,38 +26,33 @@
  * vectors of the 2002 paper (16 entries, 4 of them repeated); the 1D and 2D noises have their own
  * 8 gradients, which give the distributions of the reference's 1D and 2D noises (measured), and 4D
  * the 32 hypercube edge vectors.
- * The 3D and 4D noises have two lattices, selected by a NoiseZ argument:
- * - NoiseZ::hashed (the default): the gradient index is the chained hash of all the coordinates, so
- *   the lattice repeats only every 2^32 cells along each axis, z included: an animated z does not
- *   loop.
- * - NoiseZ::periodic: the lattice repeats every 16 cells along z (32 in 4D), as the reference's
- *   noise does along z (see the note below). The index is the hash of the coordinates other than z,
- *   plus z, with no hash after the sum (Perlin's table permutes it again), so the corners next to
- *   each other along z take consecutive table entries. Consecutive entries of the 3D table are
- *   negatively correlated (their mean dot product is -0.31, against 2 for an entry with itself), so
- *   z neighbours partly cancel. Measured: the 3D std of this lattice is 0.229 (kurtosis 2.92),
- *   against 0.258 (2.64) with NoiseZ::hashed, and the correlation of noise(p) and
- *   noise(p + (0, 0, 1)) is -0.28, against -0.025; in 4D the std is 0.279, against 0.272. With it, an
- *   animated z loops every 16 cells unless the caller rotates the lattice, and fbm and turbulence
- *   loop with it only if the lacunarity is an integer (octave i moves by 16 * lacunarity^i, a
- *   multiple of 16 only then).
- * Note on the reference host (measured): its noise is periodic along z with the period 16 when its
- * lattice is not rotated (rotation 0): its Noise node repeats at zoffset + 16 (within 5e-6), and not
- * at zoffset + 8 or + 16.5. Its default 3D rotation (30, 30 degrees), which mixes z into x and y,
- * hides this.
- * The 1D and 2D noises have no z: NoiseZ does not change them.
+ * The gradient index is the chained hash of all the lattice coordinates, so the lattice repeats only
+ * every 2^32 cells along each axis: an animated z does not loop. Measured: the 3D std is 0.258
+ * (kurtosis 2.64), the correlation of noise(p) and noise(p + (0, 0, 1)) is -0.025, and the 4D std is
+ * 0.272.
+ * Periods (NoisePeriod): a period of P cells along an axis takes each lattice coordinate along it
+ * modulo P before the hash, so that the noise at in + P (along that axis) is the noise at in (bit for
+ * bit where in + P is exact in double, else within the rounding of in + P), and the other axes don't
+ * repeat; 0 (the default) is aperiodic, the lattice above, bit for bit. fbm and
+ * turbulence loop with the same period only if the lacunarity is an integer (octave i moves by
+ * P lacunarity^i cells, a multiple of P only then). A lattice that the caller rotates (a plug-in's
+ * rotation, which mixes the axes) hides the period. The statistics are those of the lattice above.
+ * Conversion note: the reference host's Noise repeats every 16 cells along z when its lattice is not
+ * rotated (measured: at zoffset + 16, within 5e-6, and not at + 8 or + 16.5; its default rotation
+ * hides it), so a converted graph that relies on that loop uses the periods (0, 0, 16). Only the
+ * period is reproduced, not the reference's values.
  * The API has the shape of SeExpr's noise functions (SeNoise): the input and output dimensions are
  * template parameters, and the vectors are arrays of double.
  *
  *   uint32_t hash32(uint32_t v, uint32_t seed = 0)
  *       lowbias32(v ^ seed).
  *   void noise<dIn, dOut>(const double* in, double* out, uint32_t seed = 0,
- *                         NoiseZ zLattice = NoiseZ::hashed)
+ *                         const NoisePeriod& period = NoisePeriod())
  *       gradient noise at in (dIn = 1 to 4), within +-1 (1D, 2D), about +-1 (3D) or about +-1.5 (4D)
  *       (see noise()), 0 at the lattice points;
  *       each of the dOut (1 to 3) components is an independent noise.
  *   void fbm<dIn, dOut>(const double* in, double* out, int octaves, double lacunarity, double gain,
- *                       uint32_t seed = 0, NoiseZ zLattice = NoiseZ::hashed)
+ *                       uint32_t seed = 0, const NoisePeriod& period = NoisePeriod())
  *       the fractal sum of octaves noises, octave i at in * lacunarity^i with the weight gain^i.
  *   void turbulence<dIn, dOut>(... the same arguments ...)
  *       the same sum of the absolute values of the noises.
@@ -72,6 +67,7 @@
 #ifndef openfx_supportext_ofxsNoise_h
 #define openfx_supportext_ofxsNoise_h
 
+#include <cassert>
 #include <cmath>
 #include <stdint.h> // uint32_t, int64_t
 
@@ -97,12 +93,12 @@ hash32(uint32_t v,
 // lattice index would overflow.
 inline constexpr double kMaxCoord = 1e15;
 
-// The lattice of the 3D and 4D noises along z (see the header comment): hashed like the other axes,
-// or periodic, repeating every 16 cells along z (32 in 4D). The 1D and 2D noises ignore it.
-enum class NoiseZ
+// The periods of the lattice along x, y, z and w, in lattice cells (see the header comment): 0 is
+// aperiodic, and no period is negative. The axes beyond the noise's dimension are ignored.
+//     NoisePeriod{ { 0, 0, 16 } } // repeats every 16 cells along z
+struct NoisePeriod
 {
-    hashed,
-    periodic,
+    int cells[4] = { 0, 0, 0, 0 };
 };
 
 namespace detail {
@@ -137,25 +133,16 @@ inline constexpr double kGradients4[32][4] = {
     { -1, 1, 1, 0 }, { -1, 1, -1, 0 }, { -1, -1, 1, 0 }, { -1, -1, -1, 0 },
 };
 
-// The gradient of the lattice point p (32-bit two's complement coordinates): the chained hash of
-// its coordinates, from the last to the first, starting from seed. With periodicZ (NoiseZ::periodic
-// in 3D and 4D), z (p[2]) is left out of the chain and added to the hash, not hashed again, so the
-// period along z is that of the table, 16 or 32 (see the header comment).
+// The gradient of the lattice point p (32-bit two's complement coordinates, already taken modulo the
+// periods): the chained hash of its coordinates, from the last to the first, starting from seed.
 template <int dIn>
 inline const double*
 gradient(const int64_t* p,
-         uint32_t seed,
-         bool periodicZ)
+         uint32_t seed)
 {
-    const bool zAdded = dIn >= 3 && periodicZ;
     uint32_t h = seed;
     for (int k = dIn - 1; k >= 0; --k) {
-        if (k != 2 || !zAdded) {
-            h = hash32(static_cast<uint32_t>(p[k]), h);
-        }
-    }
-    if (zAdded) {
-        h += static_cast<uint32_t>(p[2]);
+        h = hash32(static_cast<uint32_t>(p[k]), h);
     }
     if (dIn == 1) {
         return &kGradients1[h & 7U];
@@ -170,6 +157,16 @@ gradient(const int64_t* p,
     return kGradients3[h & 15U];
 }
 
+// No period is negative (see NoisePeriod).
+inline void
+assertPeriod(const NoisePeriod& period)
+{
+    for (int k = 0; k < 4; ++k) {
+        assert(period.cells[k] >= 0);
+    }
+    (void)period; // NDEBUG
+}
+
 // Perlin's cubic fade curve, 3t^2 - 2t^3.
 inline double
 fade(double t)
@@ -182,7 +179,7 @@ template <int dIn>
 inline double
 noise1(const double* p,
        uint32_t seed,
-       bool periodicZ)
+       const NoisePeriod& period)
 {
     double t[dIn], f[dIn];
     int64_t cell[dIn], corner[dIn];
@@ -200,8 +197,12 @@ noise1(const double* p,
     for (int c = 0; c < (1 << dIn); ++c) {
         for (int k = 0; k < dIn; ++k) {
             corner[k] = cell[k] + ( (c >> k) & 1 );
+            const int64_t P = period.cells[k];
+            if (P > 0) {
+                corner[k] = ( (corner[k] % P) + P ) % P; // floor modulo
+            }
         }
-        const double* g = gradient<dIn>(corner, seed, periodicZ);
+        const double* g = gradient<dIn>(corner, seed);
         double dot = 0.;
         for (int k = 0; k < dIn; ++k) {
             const double d = t[k] - ( (c >> k) & 1 );
@@ -238,7 +239,7 @@ fractalSum(const double* in,
            double lacunarity,
            double gain,
            uint32_t seed,
-           bool periodicZ)
+           const NoisePeriod& period)
 {
     for (int j = 0; j < dOut; ++j) {
         out[j] = 0.;
@@ -251,7 +252,7 @@ fractalSum(const double* in,
             p[k] = in[k] * frequency;
         }
         for (int j = 0; j < dOut; ++j) {
-            const double n = noise1<dIn>( p, componentSeed(seed, j), periodicZ );
+            const double n = noise1<dIn>( p, componentSeed(seed, j), period );
             out[j] += amplitude * (absolute ? std::fabs(n) : n);
         }
         amplitude *= gain;
@@ -268,10 +269,9 @@ fractalSum(const double* in,
 // with s = t - 1/2, (1 - f(t)) t + f(t) (1 - t) = 1/2 - 3 s^2 + 4 s^4 <= 1/2. That is +-1 in 1D
 // (gradients +-2) and in 2D, which they reach (at the cell centres whose corner gradients all point to
 // the centre, or all away from it). The bounds for any gradients of the tables' shape are about
-// 1.045 in 3D and 1.545 in 4D. Measured at 3 x 10^7 random points: with the hashed lattice, the 3D
+// 1.045 in 3D and 1.545 in 4D. Measured at 3 x 10^7 random points: the 3D
 // noise goes beyond +-1 at about 1 point in 3 x 10^7, by about 1 % at most, and the 4D noise at about
-// 1 point in 10^5; with NoiseZ::periodic, the 3D noise stays within +-1 and the 4D noise goes beyond
-// it at about 1 point in 17000.
+// 1 point in 10^5.
 // Measured: 1D and 2D reach exactly 1 on a dense scan (2^20 cells at steps of 1/1024, 512 x 512 cells
 // at steps of 1/64), and their rms over random points is 0.425 and 0.259 (from the gradient tables,
 // integrated; 0.426 and 0.259 at 10^6 random points), against the reference's 0.433 and 0.2595
@@ -282,12 +282,13 @@ inline void
 noise(const double* in,
       double* out,
       uint32_t seed = 0,
-      NoiseZ zLattice = NoiseZ::hashed)
+      const NoisePeriod& period = NoisePeriod())
 {
     static_assert(dIn >= 1 && dIn <= 4, "noise: dIn is 1 to 4");
     static_assert(dOut >= 1 && dOut <= 3, "noise: dOut is 1 to 3");
+    detail::assertPeriod(period);
     for (int j = 0; j < dOut; ++j) {
-        out[j] = detail::noise1<dIn>( in, detail::componentSeed(seed, j), zLattice == NoiseZ::periodic );
+        out[j] = detail::noise1<dIn>( in, detail::componentSeed(seed, j), period );
     }
 }
 
@@ -301,12 +302,12 @@ fbm(const double* in,
     double lacunarity,
     double gain,
     uint32_t seed = 0,
-    NoiseZ zLattice = NoiseZ::hashed)
+    const NoisePeriod& period = NoisePeriod())
 {
     static_assert(dIn >= 1 && dIn <= 4, "fbm: dIn is 1 to 4");
     static_assert(dOut >= 1 && dOut <= 3, "fbm: dOut is 1 to 3");
-    detail::fractalSum<dIn, dOut, false>(in, out, octaves, lacunarity, gain, seed,
-                                         zLattice == NoiseZ::periodic);
+    detail::assertPeriod(period);
+    detail::fractalSum<dIn, dOut, false>(in, out, octaves, lacunarity, gain, seed, period);
 }
 
 // Turbulence: the same sum as fbm(), of the absolute values of the noises (Perlin 1985).
@@ -318,12 +319,12 @@ turbulence(const double* in,
            double lacunarity,
            double gain,
            uint32_t seed = 0,
-           NoiseZ zLattice = NoiseZ::hashed)
+           const NoisePeriod& period = NoisePeriod())
 {
     static_assert(dIn >= 1 && dIn <= 4, "turbulence: dIn is 1 to 4");
     static_assert(dOut >= 1 && dOut <= 3, "turbulence: dOut is 1 to 3");
-    detail::fractalSum<dIn, dOut, true>(in, out, octaves, lacunarity, gain, seed,
-                                         zLattice == NoiseZ::periodic);
+    detail::assertPeriod(period);
+    detail::fractalSum<dIn, dOut, true>(in, out, octaves, lacunarity, gain, seed, period);
 }
 
 // The number of octaves of a fractal sum to compute, out of octaves (at least 1), at the Nyquist

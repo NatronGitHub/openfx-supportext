@@ -706,7 +706,8 @@ generatorDescribeFormat(PageParamDescriptor *page,
     }
 #endif
 
-    // format
+    // format: a Choice param, not defineChoiceParamByID(), because it is kNatronParamFormatChoice, which Natron fills
+    // with the project's formats, and the plug-ins read its value as an index (EParamFormat, getFormatResolution())
     {
         ChoiceParamDescriptor* param = desc.defineChoiceParam(kParamGeneratorFormat);
         param->setLabel(kParamGeneratorFormatLabel);

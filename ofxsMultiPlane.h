@@ -368,6 +368,16 @@ private:
     std::string _channelsLabel;
 };
 
+// An option of a Choice param: its name (enum) on hosts that give names, else its label (byLabel).
+struct SelectedOption
+{
+    std::string option;
+    bool byLabel = false;
+};
+
+// The option at value of a Choice param. The option is empty if value is not an option.
+SelectedOption getChoiceOption(const ChoiceParam& param, int value);
+
 
 struct MultiPlaneEffectPrivate;
 class MultiPlaneEffect

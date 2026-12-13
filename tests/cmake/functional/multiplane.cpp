@@ -70,6 +70,11 @@
 // Why: a menu whose channels are written, as the To menus of a copy, must be able to name a plane that the input
 // lacks, as the output plane selector can; the None option lets a channel menu read nothing.
 //
+// 4. getChoiceOption (ofxsMultiPlane.h), the option at a value of a Choice param, which getPlaneNeeded and
+// getSelectedOption read: its name and byLabel false where the host gives option names (kOfxParamPropChoiceEnum),
+// its label and byLabel true where it doesn't, and an empty option for a value that is not an option (-1, past the
+// last).
+//
 // Prints one line per failed check and one summary line per section, and exits with 0 if all passed.
 #include <algorithm>
 #include <cstdio>
@@ -565,6 +570,50 @@ run()
     *hd = saved;
 }
 } // namespace created
+
+namespace choice_option {
+typedef std::vector<double> V;
+using created::check;
+
+class TestEffect
+    : public OFX::ImageEffect
+{
+public:
+    explicit TestEffect(OfxImageEffectHandle handle)
+        : OFX::ImageEffect(handle)
+    {
+    }
+
+private:
+    void render(const OFX::RenderArguments& /*args*/) OVERRIDE {}
+};
+
+void
+run()
+{
+    for (int names = 0; names < 2; ++names) {
+        SxMock::Effect mock(NULL);
+        mock.addClip(kOfxImageEffectOutputClipName);
+        SxMock::Param& p = mock.addParam("menu", kOfxParamTypeChoice, V{0.});
+        p.props.s[kOfxParamPropChoiceOption] = { "Red", "Green" };
+        if (names) {
+            p.props.s[kOfxParamPropChoiceEnum] = { "r", "g" };
+        }
+        TestEffect effect( mock.handle() );
+        const OFX::ChoiceParam* param = effect.fetchChoiceParam("menu");
+        const std::string host = names ? "with option names" : "without option names";
+        const OFX::MultiPlane::SelectedOption o = OFX::MultiPlane::getChoiceOption(*param, 1);
+#ifdef OFX_EXTENSIONS_NATRON
+        const bool byName = (names != 0);
+#else
+        const bool byName = false; // getEnum needs the Natron extensions
+#endif
+        check(o.option == (byName ? "g" : "Green") && o.byLabel == !byName, "getChoiceOption, host " + host + ": value 1");
+        check(OFX::MultiPlane::getChoiceOption(*param, -1).option.empty(), "getChoiceOption, host " + host + ": value -1");
+        check(OFX::MultiPlane::getChoiceOption(*param, 2).option.empty(), "getChoiceOption, host " + host + ": value 2");
+    }
+}
+} // namespace choice_option
 } // namespace
 
 int
@@ -581,6 +630,9 @@ main()
     const int checks2 = gChecks, failures2 = gFailures;
     created::run();
     std::printf("multiplane created planes and None: %d checks, %d failed\n", gChecks - checks2, gFailures - failures2);
+    const int checks3 = gChecks, failures3 = gFailures;
+    choice_option::run();
+    std::printf("multiplane getChoiceOption: %d checks, %d failed\n", gChecks - checks3, gFailures - failures3);
 
     return gFailures ? 1 : 0;
 }

@@ -640,7 +640,7 @@ template <class PIX, int nComponents, FilterEnum filter>
 Transform3x3TwoPassRows<PIX, nComponents>
 transform3x3TwoPassRowsOf()
 {
-    if constexpr ( (filter == eFilterImpulse) || (filter == eFilterBox) ) {
+    if constexpr ( !ofxsFilterIsKernel(filter) ) {
         return Transform3x3TwoPassRows<PIX, nComponents>{ 0, false, NULL, { NULL, NULL }, { NULL, NULL }, { NULL, NULL }, { NULL, NULL } };
     } else {
         typedef Transform3x3TwoPassSteps<PIX, nComponents, filter, false> S;
@@ -1089,7 +1089,7 @@ private:
     // rendersInBands() mirrors which of these renders keep one band per thread.
     bool renderPrefiltered(const OfxRectI& procWindow)
     {
-        if ( !_prefilter || (_filter == eFilterImpulse) || (_filter == eFilterBox) || !_srcImg || !_srcImg->getPixelData() ) {
+        if ( !_prefilter || !ofxsFilterIsKernel(_filter) || !_srcImg || !_srcImg->getPixelData() ) {
             return false;
         }
         const OFX::Matrix3x3& H = _invtransform[0];

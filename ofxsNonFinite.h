@@ -34,6 +34,7 @@
 
 #include <cfloat> // FLT_MAX
 #include <cmath> // HUGE_VALF
+#include <type_traits> // std::is_floating_point
 
 namespace OFX {
 // The smallest exact value that float rounds to inf: 2^128 - 2^103 (halfway between FLT_MAX and
@@ -75,17 +76,19 @@ template<typename T>
 inline T
 roundFromDouble(double v)
 {
-    if (sizeof(T) > sizeof(float)) {
+    static_assert(std::is_floating_point<T>::value, "roundFromDouble: T is float or double");
+    if constexpr ( sizeof(T) > sizeof(float) ) {
+        return T(v);
+    } else {
+        if (v > FLT_MAX) {
+            return (v >= kOfxsFloatOverflow) ? T(HUGE_VALF) : T(FLT_MAX);
+        }
+        if (v < -FLT_MAX) {
+            return (v <= -kOfxsFloatOverflow) ? T(-HUGE_VALF) : T(-FLT_MAX);
+        }
+
         return T(v);
     }
-    if (v > FLT_MAX) {
-        return (v >= kOfxsFloatOverflow) ? T(HUGE_VALF) : T(FLT_MAX);
-    }
-    if (v < -FLT_MAX) {
-        return (v <= -kOfxsFloatOverflow) ? T(-HUGE_VALF) : T(-FLT_MAX);
-    }
-
-    return T(v);
 }
 
 // clamp to [0,1], NaN gives 0

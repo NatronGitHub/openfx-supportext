@@ -30,7 +30,7 @@
  * layers on hosts with them, refreshed in getClipPreferences() by updateInputChannelMenu()
  * (InputChannelMenu).
  *
- * Inject writes the mask, as it is, into the a channel of the "mask" layer of the output. It is a
+ * Inject writes the mask, as it is, into the channel mask.a (the a channel of the "mask" layer) of the output. It is a
  * custom layer, so it needs the multiplane suite V2 (hostHasPlaneSuiteV2()). Its writer, InjectProcessor, is
  * in ofxsInjectProcessor.h (it needs ofxsProcessing.H, from openfx's Support/Plugins/include).
  */
@@ -72,14 +72,7 @@ int getColorChannelComponentIndex(PixelComponentEnum components, int rgbaIndex);
 // option wins.
 std::vector<ImagePlaneDesc> getInputChannelPlanes(const std::vector<const Clip*>& clips);
 
-// The option of a Choice param selected at a time: its name (enum) on hosts that give names, else its label
-// (byLabel). The option is empty if the value is not an option.
-struct SelectedOption
-{
-    std::string option;
-    bool byLabel = false;
-};
-
+// The option of a Choice param selected at a time (getChoiceOption() of its value at time).
 SelectedOption getSelectedOption(const ChoiceParam& param, double time);
 
 // Is option (a name, or a label when byLabel) the None option of the multiplane menus?

@@ -456,6 +456,25 @@ ImagePlaneDesc::mapPlaneToOFXComponentsTypeString(const ImagePlaneDesc& plane)
     }
 }
 
+SelectedOption
+getChoiceOption(const ChoiceParam& param,
+                int value)
+{
+    SelectedOption r;
+    if ( (value < 0) || ( value >= param.getNOptions() ) ) {
+        return r;
+    }
+#ifdef OFX_EXTENSIONS_NATRON
+    param.getEnum(value, r.option);
+#endif
+    if ( r.option.empty() ) {
+        param.getOption(value, r.option);
+        r.byLabel = true;
+    }
+
+    return r;
+}
+
 } // namespace MultiPlane
 } // namespace OFX
 
@@ -1284,38 +1303,15 @@ MultiPlaneEffect::getPlaneNeeded(const std::string& paramName,
         }
     }
 
-    // Get the selected option
+    // Get the selected option: its ID, or its label if the host does not support IDs (compareWithID false)
     string selectedOptionID;
-
-    // By default compare option IDs, except if the host does not support it.
     bool compareWithID = true;
     {
         int choice_i;
         found->second.param->getValue(choice_i);
-
-        if ( (0 <= choice_i) && ( choice_i < found->second.param->getNOptions() ) ) {
-#ifdef OFX_EXTENSIONS_NATRON
-            found->second.param->getEnum(choice_i, selectedOptionID);
-            if (selectedOptionID.empty()) {
-#endif
-                found->second.param->getOption(choice_i, selectedOptionID);
-                compareWithID = false;
-#ifdef OFX_EXTENSIONS_NATRON
-            }
-#endif
-        } else {
-            if (clip) {
-                *clip = retClip;
-            }
-            if (plane) {
-                *plane = retPlane;
-            }
-            if (channelIndexInPlane) {
-                *channelIndexInPlane = retChannelIndexInPlane;
-            }
-
-            return eGetPlaneNeededRetCodeFailed;
-        }
+        const SelectedOption selected = getChoiceOption(*found->second.param, choice_i);
+        selectedOptionID = selected.option;
+        compareWithID = !selected.byLabel;
         if ( selectedOptionID.empty() ) {
             if (clip) {
                 *clip = retClip;
@@ -1544,6 +1540,8 @@ describeInContextAddPlaneChoice(ImageEffectDescriptor &desc,
     }
     ChoiceParamDescriptor *ret;
     {
+        // a Choice param, not defineChoiceParamByID(): buildChannelMenus() resets its options at run time, and
+        // getPlaneNeeded() reads the selected option by name (getChoiceOption()), not by index
         ChoiceParamDescriptor *param = desc.defineChoiceParam(name);
         param->setLabel(label);
         param->setHint(hint);
@@ -1618,6 +1616,8 @@ describeInContextAddPlaneChannelChoice(ImageEffectDescriptor &desc,
     
     ChoiceParamDescriptor *ret;
     {
+        // a Choice param, not defineChoiceParamByID(): buildChannelMenus() resets its options at run time, and
+        // getPlaneNeeded() reads the selected option by name (getChoiceOption()), not by index
         ChoiceParamDescriptor *param = desc.defineChoiceParam(name);
         param->setLabel(label);
         desc.addClipPreferencesSlaveParam(*param);

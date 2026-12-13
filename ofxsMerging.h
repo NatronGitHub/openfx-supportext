@@ -29,6 +29,7 @@
 #include <cmath>
 #include <cfloat>
 #include <algorithm>
+#include <cstddef> // std::size_t
 #include <limits>
 
 #include "ofxsImageEffect.h"
@@ -843,6 +844,22 @@ public:
         return r;
     }
 
+    // x < y: the limit of x - y is negative, so that std::max and OFX::luminance (its Maximum) work on a MergeLimit.
+    // It orders by the limit with the weights of M (M < 2 M), whereas mergeLimitValue(x) < mergeLimitValue(y)
+    // compares the values, where M and 2 M are both +inf: a formula uses one or the other, not both.
+    // Precondition: no NaN coefficient (a strict weak ordering only then). The coefficients are finite for inputs
+    // in the float range, as the operators' are; only double inputs near DBL_MAX could overflow them (inf - inf).
+    friend bool operator<(const MergeLimit& x,
+                          const MergeLimit& y)
+    {
+        const MergeLimit d = x - y;
+        for (int i = 0; i < kSize; ++i) {
+            assert( !std::isnan(d._c[i]) );
+        }
+
+        return d.value() < 0.;
+    }
+
     // the limit: +-inf if a positive degree remains, else the constant term (negative degrees vanish)
     double value() const
     {
@@ -860,6 +877,37 @@ private:
     static constexpr int kSize = 4;
     double _c[kSize];
 };
+
+// The value of a formula that computes on T, double or MergeLimit: v itself, or the limit of the MergeLimit.
+inline double
+mergeLimitValue(double v)
+{
+    return v;
+}
+
+inline double
+mergeLimitValue(const MergeLimit& v)
+{
+    return v.value();
+}
+
+// The limit of a matrix row applied to a pixel, m[0] p[0] + ... + m[n-1] p[n-1] (summed in this order), every
+// infinite value being the same huge value (MergeLimit): a zero coefficient ignores its channel, opposite infinities
+// of the same weight cancel, and otherwise the larger weight wins. For a row whose own sum made a NaN from values that
+// are not NaN (mergeMadeNaN).
+template <typename T, std::size_t n>
+inline double
+mergeLimitDot(const T (&m)[n],
+              const T (&p)[n])
+{
+    static_assert(n > 0, "mergeLimitDot: an empty row");
+    MergeLimit s = MergeLimit(m[0]) * p[0];
+    for (std::size_t i = 1; i < n; ++i) {
+        s = s + MergeLimit(m[i]) * p[i];
+    }
+
+    return s.value();
+}
 
 // Whether the result r of an operator is a NaN made by the operator itself, from inputs that are not NaN
 template <typename... T>
@@ -915,15 +963,15 @@ template <typename PIX>
 inline PIX
 mergeDoubleToPIX(double v)
 {
-    if (std::numeric_limits<PIX>::is_integer) {
+    if constexpr (std::numeric_limits<PIX>::is_integer) {
         const PIX lo = std::numeric_limits<PIX>::lowest();
         const PIX hi = (std::numeric_limits<PIX>::max)();
 
         // std::round, not PIX(v + 0.5): v + 0.5 rounds up in double for v just below 0.5
         return (v > lo) ? ( (v < hi) ? PIX( std::round(v) ) : hi ) : lo;
+    } else {
+        return roundFromDouble<PIX>(v);
     }
-
-    return roundFromDouble<PIX>(v);
 }
 
 template <typename PIX, typename Limit, typename... T>
