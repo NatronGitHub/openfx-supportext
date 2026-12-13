@@ -43,26 +43,15 @@
 #include <vector>
 
 #include "MockHost.h"
+#include "SxCheck.h"
 
 #include "ofxsPositionInteract.h"
 #include "ofxsTransformInteract.h"
 
 namespace {
 
-int gChecks = 0;
-int gFailures = 0;
-
-void
-check(bool ok,
-      const std::string& id,
-      const char* what)
-{
-    ++gChecks;
-    if (!ok) {
-        ++gFailures;
-        std::printf("FAIL %s: %s\n", id.c_str(), what);
-    }
-}
+using SxCheck::check;
+using SxCheck::gFailures;
 
 // the log of the recorded calls, one per line
 std::string gLog;
@@ -1420,7 +1409,5 @@ main()
     }
     testTransformPath();
 
-    std::printf("points draw: %d checks, %d failed\n", gChecks, gFailures);
-
-    return gFailures ? 1 : 0;
+    return SxCheck::summary("points draw");
 }

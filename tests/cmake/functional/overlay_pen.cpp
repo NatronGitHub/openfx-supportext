@@ -49,6 +49,7 @@
 #include <string>
 
 #include "MockHost.h"
+#include "SxCheck.h"
 
 #include "ofxsPositionInteract.h"
 #include "ofxsRamp.h"
@@ -58,20 +59,7 @@
 
 namespace {
 
-int gChecks = 0;
-int gFailures = 0;
-
-void
-check(bool ok,
-      const std::string& id,
-      const char* what)
-{
-    ++gChecks;
-    if (!ok) {
-        ++gFailures;
-        std::printf("FAIL %s: %s\n", id.c_str(), what);
-    }
-}
+using SxCheck::check;
 
 // the effect the overlays belong to (it never renders)
 class TestEffect
@@ -889,7 +877,5 @@ main()
     testRampOldParams( OFX::RampOverlayDescriptorOldParams().getMainEntry() );
     testRampOwnParams( OwnParamsRampOverlayDescriptor().getMainEntry() );
 
-    std::printf("overlay pen: %d checks, %d failed\n", gChecks, gFailures);
-
-    return gFailures ? 1 : 0;
+    return SxCheck::summary("overlay pen");
 }

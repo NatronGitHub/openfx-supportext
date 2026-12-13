@@ -1,6 +1,6 @@
 # Shared code of the consumer tests (included by tests/cmake/CMakeLists.txt).
 
-# the SupportExt checkout and these shared sources (text.cpp, opengl.cpp, MockHost.h)
+# the SupportExt checkout and these shared sources (text.cpp, opengl.cpp, MockHost.h, SxCheck.h)
 get_filename_component(SX_SUPPORTEXT_DIR "${CMAKE_CURRENT_LIST_DIR}/../../.." ABSOLUTE)
 set(SX_COMMON_DIR "${CMAKE_CURRENT_LIST_DIR}")
 

@@ -26,14 +26,12 @@
 #include <string>
 
 #include "MockHost.h"
+#include "SxCheck.h"
 
 #include "ofxsChoiceToEnum.h"
 #include "ofxsMacros.h" // OVERRIDE
 
 namespace {
-
-int gChecks = 0;
-int gFailures = 0;
 
 enum ModeEnum
 {
@@ -63,9 +61,7 @@ check(bool ok,
       const char* what,
       int value)
 {
-    ++gChecks;
-    if (!ok) {
-        ++gFailures;
+    if ( !SxCheck::count(ok) ) {
         std::printf("FAIL: %s (value %d)\n", what, value);
     }
 }
@@ -192,7 +188,5 @@ main()
     testEnum(eModeC, "unscoped enum");
     testEnum(ScopedEnum::eSecond, "enum class");
     testRender();
-    std::printf("choice to enum: %d checks, %d failed\n", gChecks, gFailures);
-
-    return gFailures ? 1 : 0;
+    return SxCheck::summary("choice to enum");
 }

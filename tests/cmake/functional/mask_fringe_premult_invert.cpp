@@ -52,27 +52,24 @@
 #include <cfloat>
 #include <cmath>
 #include <cstdio>
-#include <cstring>
 #include <memory>
 #include <vector>
 
 #include "MockHost.h"
+#include "SxCheck.h"
 #include "ofxsMaskMix.h"
 #include "ofxsRGBAProcessing.h"
 
 namespace {
 
-int gChecks = 0;
-int gFailures = 0;
+using SxCheck::sameBits;
 
 void
 check(bool ok,
       const char* what,
       double v)
 {
-    ++gChecks;
-    if (!ok) {
-        ++gFailures;
+    if ( !SxCheck::count(ok) ) {
         std::printf("FAIL: %s (%.9g)\n", what, v);
     }
 }
@@ -351,13 +348,6 @@ rawWeight(float m,
           float mix)
 {
     return ( fringe ? OFX::ofxsMaskFringe(m, invert) : (invert ? 1.f - m : m) ) * mix;
-}
-
-bool
-sameBits(float a,
-         float b)
-{
-    return std::memcmp( &a, &b, sizeof(float) ) == 0;
 }
 
 // An Alpha mask image of the fake host: one row with the given samples
@@ -817,7 +807,5 @@ main()
     checkMixClamp();
     checkMixInfinite();
     checkMaskMixWeight();
-    std::printf("mask fringe, premult invert, channels, mask clamp, mix clamp, mask mix weight: %d checks, %d failed\n", gChecks, gFailures);
-
-    return gFailures ? 1 : 0;
+    return SxCheck::summary("mask fringe, premult invert, channels, mask clamp, mix clamp, mask mix weight");
 }

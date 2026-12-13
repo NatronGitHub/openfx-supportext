@@ -43,13 +43,15 @@
 #include <vector>
 
 #include "MockHost.h"
+#include "SxCheck.h"
 
 #include "ofxsFilter.h"
 
 namespace {
 
-int gChecks = 0;
-int gFailures = 0;
+using SxCheck::gChecks;
+using SxCheck::gFailures;
+
 double gWorstRatio = 0.; // of the quality checks
 
 const double kPi = 3.14159265358979323846;
@@ -818,7 +820,5 @@ main()
     testAffine(src);
     testLazySplit(src);
     testContinuity(src);
-    std::printf("prefilter feline: %d checks, %d failed\n", gChecks, gFailures);
-
-    return gFailures ? 1 : 0;
+    return SxCheck::summary("prefilter feline");
 }

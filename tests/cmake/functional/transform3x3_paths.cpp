@@ -92,6 +92,7 @@
 #include <vector>
 
 #include "MockHost.h"
+#include "SxCheck.h"
 #include "SxNaN.h"
 
 #include "ofxsFilter.h"
@@ -104,8 +105,9 @@
 
 namespace {
 
-int gChecks = 0;
-int gFailures = 0;
+using SxCheck::gChecks;
+using SxCheck::gFailures;
+
 int gNaNSignsOnly = 0; // the float renders whose bytes differ from the reference in NaN signs or payloads only
 struct
 {
@@ -3057,7 +3059,5 @@ main()
     testNone(unmasked);
     testBoxNonFinite();
     std::printf("transform3x3 paths: %d renders differ from the reference in NaN signs only (every number the same)\n", gNaNSignsOnly);
-    std::printf("transform3x3 paths: %d checks, %d failed\n", gChecks, gFailures);
-
-    return gFailures ? 1 : 0;
+    return SxCheck::summary("transform3x3 paths");
 }

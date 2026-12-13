@@ -20,6 +20,8 @@
 #include <cstring>
 #include <random>
 
+#include "SxCheck.h"
+
 #include "ofxsMatrix2D.h"
 
 #if defined(_MSC_VER)
@@ -30,8 +32,8 @@
 
 namespace {
 
-int gChecks = 0;
-int gFailures = 0;
+using SxCheck::gChecks;
+using SxCheck::gFailures;
 
 // the builders as they were before #296 (ofxsMatrix2D.h at 472a249), with std::cos and std::sin
 inline OFX::Matrix3x3
@@ -268,7 +270,5 @@ main()
 {
     testExact();
     testUnchanged();
-    std::printf("matrix rotation: %d checks, %d failed\n", gChecks, gFailures);
-
-    return gFailures ? 1 : 0;
+    return SxCheck::summary("matrix rotation");
 }

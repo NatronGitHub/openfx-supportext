@@ -13,40 +13,16 @@
 //
 // Prints one line per failed check, and exits with 0 if all passed.
 #include <cmath>
-#include <cstdio>
-#include <cstring>
+
+#include "SxCheck.h"
 
 #include "ofxsCoords.h"
 
 namespace {
 
-int gChecks = 0;
-int gFailures = 0;
-
-void
-check(bool ok,
-      const char* what)
-{
-    ++gChecks;
-    if (!ok) {
-        ++gFailures;
-        std::printf("FAIL: %s\n", what);
-    }
-}
-
-bool
-sameBits(double a,
-         double b)
-{
-    return std::memcmp( &a, &b, sizeof(a) ) == 0;
-}
-
-bool
-sameRect(const OfxRectD& a,
-         const OfxRectD& b)
-{
-    return sameBits(a.x1, b.x1) && sameBits(a.y1, b.y1) && sameBits(a.x2, b.x2) && sameBits(a.y2, b.y2);
-}
+using SxCheck::check;
+using SxCheck::sameBits;
+using SxCheck::sameRect;
 } // namespace
 
 int
@@ -100,7 +76,5 @@ main()
                "toPixelEnclosing: a NaN PAR is PAR 1" );
     }
 
-    std::printf("coords PAR: %d checks, %d failed\n", gChecks, gFailures);
-
-    return gFailures ? 1 : 0;
+    return SxCheck::summary("coords PAR");
 }

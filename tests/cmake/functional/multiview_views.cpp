@@ -19,13 +19,13 @@
 //
 // Prints one line per failed check, and exits with 0 if all passed.
 #include <climits>
-#include <cstdio>
 #include <cstring>
 #include <memory>
 #include <string>
 #include <vector>
 
 #include "MockHost.h"
+#include "SxCheck.h"
 
 #include "ofxsMacros.h" // OVERRIDE
 #include "ofxsMultiView.h"
@@ -45,26 +45,7 @@ extern FnOfxImageEffectPlaneSuiteV2* gImageEffectPlaneSuiteV2;
 
 namespace {
 
-int gChecks = 0;
-int gFailures = 0;
-
-void
-check(bool ok,
-      const char* what)
-{
-    ++gChecks;
-    if (!ok) {
-        ++gFailures;
-        std::printf("FAIL: %s\n", what);
-    }
-}
-
-void
-check(bool ok,
-      const std::string& what)
-{
-    check( ok, what.c_str() );
-}
+using SxCheck::check;
 
 // the host's view count and suites
 int gViewCount = 1;
@@ -287,7 +268,5 @@ main()
 
     OFX::Private::gHost = NULL;
     OFX::Private::gImageEffectPlaneSuiteV2 = NULL;
-    std::printf("multiview views: %d checks, %d failed\n", gChecks, gFailures);
-
-    return gFailures ? 1 : 0;
+    return SxCheck::summary("multiview views");
 }

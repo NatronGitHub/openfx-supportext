@@ -23,23 +23,19 @@
 #include <vector>
 
 #include "MockHost.h"
+#include "SxCheck.h"
 
 #include "ofxsFilter.h"
 #include "ofxsMatrix2D.h"
 
 namespace {
 
-int gChecks = 0;
-int gFailures = 0;
-
 void
 check(bool ok,
       const char* what,
       double v)
 {
-    ++gChecks;
-    if (!ok) {
-        ++gFailures;
+    if ( !SxCheck::count(ok) ) {
         std::printf("FAIL: %s (%.17g)\n", what, v);
     }
 }
@@ -205,7 +201,5 @@ main()
     testRotation<OFX::eFilterImpulse>(src, formatCentre, exactFormatCentre, "Impulse, Transform's rotation about the format centre at PAR 16/15");
     testRotation<OFX::eFilterBox>(src, formatCentre, exactFormatCentre, "Box, Transform's rotation about the format centre at PAR 16/15");
 
-    std::printf("filter ties: %d checks, %d failed\n", gChecks, gFailures);
-
-    return gFailures ? 1 : 0;
+    return SxCheck::summary("filter ties");
 }

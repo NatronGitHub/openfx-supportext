@@ -63,14 +63,15 @@
 #include <vector>
 
 #include "MockHost.h"
+#include "SxCheck.h"
 
 #include "ofxsFilter.h"
 #include "ofxsMatrix2D.h"
 
 namespace {
 
-int gChecks = 0;
-int gFailures = 0;
+using SxCheck::gChecks;
+using SxCheck::gFailures;
 
 const double kPi = 3.14159265358979323846;
 
@@ -920,7 +921,5 @@ main()
     testFelineReach();
     testWideFootprint();
     testSnap();
-    std::printf("prefilter roi: %d checks, %d failed\n", gChecks, gFailures);
-
-    return gFailures ? 1 : 0;
+    return SxCheck::summary("prefilter roi");
 }

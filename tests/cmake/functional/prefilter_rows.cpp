@@ -39,22 +39,18 @@
 #include <vector>
 
 #include "MockHost.h"
+#include "SxCheck.h"
 
 #include "ofxsFilter.h"
 
 namespace {
-
-int gChecks = 0;
-int gFailures = 0;
 
 void
 check(bool ok,
       const char* what,
       double v)
 {
-    ++gChecks;
-    if (!ok) {
-        ++gFailures;
+    if ( !SxCheck::count(ok) ) {
         std::printf("FAIL: %s (%.17g)\n", what, v);
     }
 }
@@ -543,7 +539,5 @@ main()
     testNotKernel<OFX::eFilterImpulse>(src, "Impulse is the nearest pixel on the row's line");
     testNotKernel<OFX::eFilterBox>(src, "Box is ofxsFilterInterpolate2DSuper");
 
-    std::printf("prefilter rows: %d checks, %d failed\n", gChecks, gFailures);
-
-    return gFailures ? 1 : 0;
+    return SxCheck::summary("prefilter rows");
 }

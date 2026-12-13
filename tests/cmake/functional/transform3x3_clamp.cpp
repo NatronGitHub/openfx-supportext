@@ -53,6 +53,7 @@
 #include <vector>
 
 #include "MockHost.h"
+#include "SxCheck.h"
 
 #include "ofxsFilter.h"
 #include "ofxsMaskMix.h"
@@ -463,8 +464,8 @@ main()
     SxMock::Host host;
     SxMock::currentHost() = &host;
 
-    int checks = 0;
-    int failures = 0;
+    int& checks = SxCheck::gChecks;
+    int& failures = SxCheck::gFailures;
     double worstRows[2] = { 0., 0. }; // Clamp off, on
     double worstOther[3] = { 0., 0., 0. }; // Supersampling, Exact, Feline with Clamp on, from the reference
     for (const ClampParityScene& sc : kClampParityScenes) {
@@ -723,7 +724,5 @@ main()
                 "%.3g (on); with Clamp on, not checked: Supersampling %.3g, Exact %.3g, Feline %.3g\n",
                 sizeof(kClampParityScenes) / sizeof(kClampParityScenes[0]), worstRows[0], worstRows[1], worstOther[eSupersampling],
                 worstOther[eExact], worstOther[eFeline]);
-    std::printf("transform3x3 clamp: %d checks, %d failed\n", checks, failures);
-
-    return failures ? 1 : 0;
+    return SxCheck::summary("transform3x3 clamp");
 }

@@ -9,29 +9,17 @@
 // a test of code that rebuilds a menu (resetOptions, then appendOption) saw the old options after the new ones.
 //
 // Prints one line per failed check, and exits with 0 if all passed.
-#include <cstdio>
 #include <string>
 #include <vector>
 
 #include "MockHost.h"
+#include "SxCheck.h"
 
 #include "ofxsImageEffect.h"
 
 namespace {
 
-int gChecks = 0;
-int gFailures = 0;
-
-void
-check(bool ok,
-      const char* what)
-{
-    ++gChecks;
-    if (!ok) {
-        ++gFailures;
-        std::printf("FAIL: %s\n", what);
-    }
-}
+using SxCheck::check;
 
 class TestEffect
     : public OFX::ImageEffect
@@ -76,7 +64,5 @@ main()
     menu->resetOptions( std::vector<std::string>{ "x", "y" } );
     check( (options() == std::vector<std::string>{ "x", "y" }), "resetOptions with two options, after three, gives those two" );
 
-    std::printf("mock host: %d checks, %d failed\n", gChecks, gFailures);
-
-    return gFailures ? 1 : 0;
+    return SxCheck::summary("mock host");
 }

@@ -20,13 +20,13 @@
 // order, the defaults and the animation must be those of the Choice params that the released versions saved.
 //
 // Prints one line per failed check, and exits with 0 if all passed.
-#include <cstdio>
 #include <cstring>
 #include <memory>
 #include <string>
 #include <vector>
 
 #include "MockHost.h"
+#include "SxCheck.h"
 
 #include "ofxsFilter.h"
 #include "ofxsGenerator.h"
@@ -37,19 +37,7 @@
 
 namespace {
 
-int gChecks = 0;
-int gFailures = 0;
-
-void
-check(bool ok,
-      const std::string& what)
-{
-    ++gChecks;
-    if (!ok) {
-        ++gFailures;
-        std::printf("FAIL: %s\n", what.c_str());
-    }
-}
+using SxCheck::check;
 
 // a host description, and which params of defineChoiceParamByID() are StrChoice params on it
 struct HostProfile
@@ -226,7 +214,5 @@ main()
     for (const HostProfile& profile : kProfiles) {
         testProfile(profile);
     }
-    std::printf("choice by id: %d checks, %d failed\n", gChecks, gFailures);
-
-    return gFailures ? 1 : 0;
+    return SxCheck::summary("choice by id");
 }
