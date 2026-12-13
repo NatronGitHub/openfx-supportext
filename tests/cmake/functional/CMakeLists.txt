@@ -125,8 +125,8 @@ add_subdirectory(otherdir)
 #    - prefilter_roi: the Prefilter Downscaling RoI bound and the clamp of the taps the host
 #      didn't fetch (#281), the two-pass render of the scale-only and 90-degree transforms (bit
 #      for bit the per-pixel one, with the filter's taps and with Feline's), Feline's RoI reach, Exact's
-#      widths beyond 16 (a scale by 1/40 gets its full width), and the exact
-#      matrices of the rotations by multiples of 90 degrees, about a centre too (#291, #296).
+#      widths beyond 16 (a scale by 1/40 gets its full width), and the snap of the rotations by
+#      multiples of 90 degrees built from cos and sin to the exact matrices (#291).
 #      ofxsFilter.h is header-only: no component, only the Support library. prefilter_roi_contract
 #      is the same program built with -O2 and floating-point contraction (#290, see below);
 #    - prefilter_feline: Downscale Filtering's Feline (#292) computes its definition (within 1e-6, also
@@ -162,10 +162,11 @@ add_subdirectory(otherdir)
 #      see below;
 #    - generator_choices: GeneratorPlugin's RoD and clip preferences with Extent and Output Components values
 #      that are not options (#327); also built as functional_generator_choices_sanitize;
-#    - matrix_rotation: ofxsMatrix2D.h's rotations are exact at the multiples of 90 degrees, and bit
-#      for bit unchanged at every other angle, as a released plug-in renders them (#296). Also built
-#      as functional_matrix_rotation_contract, with the same options as prefilter_roi_contract,
-#      since the compiler's merging of sin and cos into one sincos call is what could change the output;
+#    - matrix_rotation: ofxsMatrix2D.h's rotations are exact at the multiples of 90 degrees, also about
+#      a centre as Transform builds them, translation included, and bit for bit unchanged at every other
+#      angle, as a released plug-in renders them (#296). Also built as functional_matrix_rotation_contract,
+#      with the same options as prefilter_roi_contract, since the compiler's merging of sin and cos into
+#      one sincos call is what could change the output;
 #    - filter_dispatch: ofxsFilterDispatch() selects the filter and Clamp of the plug-ins' former
 #      switches, for both filter sets (#303), and ofxsFilterSincAxis() gives the closed-form sinc
 #      weights and the clamped taps. Header-only, as prefilter_roi;

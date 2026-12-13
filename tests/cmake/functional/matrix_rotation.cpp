@@ -2,6 +2,9 @@
 // - exact: at the multiples of 90 degrees, as plug-ins compute them (ofxsToRadians(90 k), as
 //   Transform and GodRays do, or k * (pi / 2)), ofxsSinCos gives exactly 0 and +-1, and so do
 //   ofxsSinCosDegrees and ofxsMatRotation.
+// - exact about a centre: the same quarter turns about a centre, built as Transform builds them
+//   (ofxsMatInverseTransformCanonical, ofxsMatTransformCanonical), are the exact matrices, translation
+//   included.
 // - unchanged: at every other angle, ofxsMatRotation(r), ofxsMatRotation(-r) (as Transform.cpp,
 //   GodRays, SeNoise and ReadSVG call it), ofxsMatRotationAroundPoint and the canonical builders, from
 //   radians and from degrees, are bit for bit the matrices that std::sin and std::cos give, built as
@@ -17,6 +20,7 @@
 // Prints one line per failed check (at most 20), and exits with 0 if all passed.
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <random>
 
@@ -263,12 +267,91 @@ testExact()
     }
     std::printf("exact: %d quarter turns\n", n);
 }
+
+// exact about a centre: the quarter turns k = -40..40 (k != 0) about a centre, built as Transform builds them from
+// its parameters (ofxsMatInverseTransformCanonical, or ofxsMatTransformCanonical when inverted), from degrees
+// (ofxsToRadians(90 k)) and as k * (pi / 2), are the matrices with the exact cos and sin, translation included
+// (#296: with the rounded cos and sin, 270 degrees about (320, 240) gave a translation y of -79.999999999999943,
+// which ofxsMatSnapNegligible doesn't touch). A centre on a pixel corner or centre ((320, 240), that of 640x480, for
+// |k| <= 4, the case of #296, then random), scales by powers of 2 and a translation that brings the output's (0, 0) to the source point (px, py),
+// so that every entry of the exact matrix is representable, whatever the order of the operations.
+void
+testExactAboutCentre()
+{
+    std::mt19937 g(296);
+    std::uniform_real_distribution<double> u(0., 1.);
+    const double kScales[4] = { 1., 0.5, 0.25, 2. };
+    int n = 0;
+    for (int k = -40; k <= 40; ++k) {
+        if (k == 0) {
+            continue;
+        }
+        const int q = ( (k % 4) + 4 ) % 4;
+        const double s = (q == 1) ? 1. : (q == 3) ? -1. : 0.;
+        const double c = (q == 0) ? 1. : (q == 2) ? -1. : 0.;
+        for (int form = 0; form < 2; ++form) {
+            const double rads = form ? k * (OFX::ofxsPi() / 2) : OFX::ofxsToRadians(90. * k);
+            for (int invert = 0; invert < 2; ++invert) {
+                const bool fixed = std::abs(k) <= 4; // (320, 240): the case of #296
+                const double cx = fixed ? 320. : std::floor( (u(g) - 0.5) * 2000 ) / 2;
+                const double cy = fixed ? 240. : std::floor( (u(g) - 0.5) * 2000 ) / 2;
+                const double scaleX = kScales[g() % 4];
+                const double scaleY = kScales[g() % 4];
+                const double px = 40. + (g() % 160);
+                const double py = 30. + (g() % 120);
+                double tx;
+                double ty;
+                OFX::Matrix3x3 He;
+                OFX::Matrix3x3 H;
+                if (!invert) {
+                    // src = C + diag(1/scale) Rot (out - T - C), Rot = (c s; -s c) (ofxsMatRotation)
+                    const double ax = (px - cx) * scaleX; // = Rot (-T - C)
+                    const double ay = (py - cy) * scaleY;
+                    tx = -cx - (c * ax - s * ay); // -T - C = Rot^T (ax, ay)
+                    ty = -cy - (s * ax + c * ay);
+                    He = OFX::Matrix3x3(c / scaleX, s / scaleX, px,
+                                        -s / scaleY, c / scaleY, py,
+                                        0, 0, 1);
+                    H = OFX::ofxsMatInverseTransformCanonical(tx, ty, scaleX, scaleY, 0., 0., false, rads, cx, cy);
+                } else {
+                    // src = C + T + Rot^T diag(scale) (out - C)
+                    const double bx = -cx * scaleX; // diag(scale) (-C)
+                    const double by = -cy * scaleY;
+                    tx = px - cx - (c * bx - s * by);
+                    ty = py - cy - (s * bx + c * by);
+                    He = OFX::Matrix3x3(c * scaleX, -s * scaleY, px,
+                                        s * scaleX, c * scaleY, py,
+                                        0, 0, 1);
+                    H = OFX::ofxsMatTransformCanonical(tx, ty, scaleX, scaleY, 0., 0., false, rads, cx, cy);
+                }
+                bool same = true;
+                for (int i = 0; i < 3; ++i) {
+                    for (int j = 0; j < 3; ++j) {
+                        same = same && ( H(i, j) == He(i, j) );
+                    }
+                }
+                ++gChecks;
+                ++n;
+                if (!same) {
+                    char buf[512];
+                    std::snprintf(buf, sizeof buf, "exact about a centre: %s%d degrees (%s) about (%g, %g), scale (%g, %g): "
+                                  "translation (%.17g, %.17g) instead of (%g, %g), or not the exact rotation",
+                                  invert ? "inverted " : "", 90 * k, form ? "k * pi / 2" : "ofxsToRadians", cx, cy, scaleX, scaleY,
+                                  H(0, 2), H(1, 2), He(0, 2), He(1, 2));
+                    fail(buf);
+                }
+            }
+        }
+    }
+    std::printf("exact about a centre: %d quarter turns\n", n);
+}
 } // namespace
 
 int
 main()
 {
     testExact();
+    testExactAboutCentre();
     testUnchanged();
     return SxCheck::summary("matrix rotation");
 }
