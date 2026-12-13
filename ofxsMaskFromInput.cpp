@@ -321,7 +321,7 @@ describeInContextAddInjectParam(ImageEffectDescriptor& desc,
     BooleanParamDescriptor* param = desc.defineBooleanParam(kMultiPlaneParamInject);
     param->setLabel(kMultiPlaneParamInjectLabel);
     param->setHint( std::string("Write the mask (as it is, before Invert Mask") + (maskFringe ? " and Fringe" : "") +
-                    ") into the a channel of the mask layer of the output (on hosts that support custom layers). "
+                    ") into the channel mask.a of the output (on hosts that support custom layers). "
                     "Without a mask (no Mask input, " + maskFromLabel + " None), nothing is written." );
     param->setDefault(false);
     param->setAnimates(false);

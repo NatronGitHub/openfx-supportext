@@ -280,11 +280,11 @@ testDescribe()
         check(ints(p.props, kOfxParamPropDefault) == std::vector<int>{0} && ints(p.props, kOfxParamPropAnimates) == std::vector<int>{0},
               "Inject: off by default, not animated");
         check(isSlave(mock, "inject"), "Inject: a clip preferences slave param");
-        // Copy's hint until the helpers (with Fringe), byte for byte
+        // the hint (with Fringe), byte for byte
         const std::string expected = fringe ?
-            "Write the mask (as it is, before Invert Mask and Fringe) into the a channel of the mask layer of the output (on "
+            "Write the mask (as it is, before Invert Mask and Fringe) into the channel mask.a of the output (on "
             "hosts that support custom layers). Without a mask (no Mask input, Mask From B None), nothing is written." :
-            "Write the mask (as it is, before Invert Mask) into the a channel of the mask layer of the output (on hosts "
+            "Write the mask (as it is, before Invert Mask) into the channel mask.a of the output (on hosts "
             "that support custom layers). Without a mask (no Mask input, Mask From B None), nothing is written.";
         check(strs(p.props, kOfxParamPropHint) == std::vector<std::string>{expected},
               fringe ? "Inject: the hint with Fringe" : "Inject: the hint without Fringe");
