@@ -89,7 +89,7 @@ git clone https://github.com/NatronGitHub/openfx.git /tmp/openfx && O=/tmp/openf
 cmake -S . -B /tmp/sx-check -G Ninja -DOPENFX_DIR=$O && cmake --build /tmp/sx-check -j4
 cmake -S tests/cmake -B /tmp/sx-tests -G Ninja -DOPENFX_DIR=$O
 CMAKE_BUILD_PARALLEL_LEVEL=4 ctest --test-dir /tmp/sx-tests -R functional_ --output-on-failure
-ctest --test-dir /tmp/sx-tests -R regression_ --output-on-failure  # oldpolicy is disabled with CMake 4
+ctest --test-dir /tmp/sx-tests -R regression_ --output-on-failure  # oldpolicy: with CMake 4, only with -DSX_CMAKE3=<a CMake 3.x>
 ```
 
 - A changed header must compile on its own, with every extension enabled.

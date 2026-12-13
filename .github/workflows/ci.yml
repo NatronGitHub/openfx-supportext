@@ -262,7 +262,7 @@ jobs:
         # (#322; without a build type, MSVC builds Debug: /Od /RTC1). Without the unload tests
         # (openfx has no plugin-unload-test on Windows) and the _contract builds (not defined
         # with MSVC). regression_oldpolicy is disabled if the runner's CMake is 4 (no CMake 3
-        # is installed here; the Linux job runs it).
+        # is installed here; the Linux and macOS jobs run it).
         run: |
           cmake -S tests/cmake -B "$env:RUNNER_TEMP/supportext-cmake-tests" -G Ninja -DOPENFX_DIR="$PWD/openfx" `
             -DCMAKE_CXX_COMPILER=cl -DCMAKE_BUILD_TYPE=Release
