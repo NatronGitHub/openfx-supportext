@@ -681,6 +681,39 @@ install()
     OFX::gHostDescriptionHasInit = true;
 }
 
+/// The properties of an image whose pixels are data, rows packed over bounds (kOfxImagePropRowBytes is the
+/// width of bounds times the size of a pixel of components and depth), with the RoD rod, the premultiplication
+/// premult, the unique identifier id and the pixel aspect ratio par, at render scale 1 and unfielded: an
+/// OFX::Image made from them reads its pixels from data.
+inline void
+setImageProps(Props& image,
+              void* data,
+              const OfxRectI& bounds,
+              const OfxRectI& rod,
+              const char* components,
+              const char* depth,
+              const char* premult,
+              const char* id,
+              double par = 1.)
+{
+    const int nComponents = !std::strcmp(components, kOfxImageComponentAlpha) ? 1
+                            : !std::strcmp(components, kOfxImageComponentRGB) ? 3 : 4;
+    const int bytes = !std::strcmp(depth, kOfxBitDepthByte) ? 1
+                      : ( !std::strcmp(depth, kOfxBitDepthShort) || !std::strcmp(depth, kOfxBitDepthHalf) ) ? 2 : 4;
+
+    image.p[kOfxImagePropData] = { data };
+    image.i[kOfxImagePropRowBytes] = { (bounds.x2 - bounds.x1) * nComponents * bytes };
+    image.d[kOfxImagePropPixelAspectRatio] = { par };
+    image.s[kOfxImageEffectPropComponents] = { components };
+    image.s[kOfxImageEffectPropPixelDepth] = { depth };
+    image.s[kOfxImageEffectPropPreMultiplication] = { premult };
+    image.i[kOfxImagePropRegionOfDefinition] = { rod.x1, rod.y1, rod.x2, rod.y2 };
+    image.i[kOfxImagePropBounds] = { bounds.x1, bounds.y1, bounds.x2, bounds.y2 };
+    image.s[kOfxImagePropField] = { kOfxImageFieldNone };
+    image.s[kOfxImagePropUniqueIdentifier] = { id };
+    image.d[kOfxImageEffectPropRenderScale] = { 1., 1. };
+}
+
 /// A transform attached to an image, as a host that folds transforms attaches it (kFnOfxPropMatrix2D: pixel
 /// coordinates, from the source to the output, row-major), with the folded edge handling edges
 /// (kNatronOfxImageEffectPropTransformEdges, ofxNatron.h: 0 none, 1 Black Outside, 2 Extend Edges; -1: no property,

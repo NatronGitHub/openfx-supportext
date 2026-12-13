@@ -29,12 +29,11 @@
 #include <cstdio>
 #include <cstring>
 
+#include "SxCheck.h"
+
 #include "ofxsFilter.h"
 
 namespace {
-
-int gChecks = 0;
-int gFailures = 0;
 
 // the hint of a filter's option (the second of the kFilter* macro's three strings)
 const char*
@@ -57,9 +56,7 @@ check(bool ok,
       int filter,
       bool clamp)
 {
-    ++gChecks;
-    if (!ok) {
-        ++gFailures;
+    if ( !SxCheck::count(ok) ) {
         std::printf("FAIL: %s (filter %d, clamp %d)\n", what, filter, (int)clamp);
     }
 }
@@ -201,7 +198,5 @@ main()
     testSincAxis<OFX::eFilterLanczos4>();
     testSincAxis<OFX::eFilterLanczos6>();
     testSincAxis<OFX::eFilterSinc4>();
-    std::printf("filter dispatch: %d checks, %d failed\n", gChecks, gFailures);
-
-    return gFailures ? 1 : 0;
+    return SxCheck::summary("filter dispatch");
 }

@@ -53,6 +53,7 @@
 #include <vector>
 
 #include "MockHost.h"
+#include "SxCheck.h"
 
 #include "ofxsFilter.h"
 #include "ofxsMaskMix.h"
@@ -126,17 +127,8 @@ struct Source
                 value( x, y, &data[( static_cast<size_t>(y - y1) * w + (x - x1) ) * 4] );
             }
         }
-        props.p[kOfxImagePropData] = { (void*)&data[0] };
-        props.i[kOfxImagePropRowBytes] = { static_cast<int>(w * 4 * sizeof(float)) };
-        props.d[kOfxImagePropPixelAspectRatio] = { 1. };
-        props.s[kOfxImageEffectPropComponents] = { kOfxImageComponentRGBA };
-        props.s[kOfxImageEffectPropPixelDepth] = { kOfxBitDepthFloat };
-        props.s[kOfxImageEffectPropPreMultiplication] = { kOfxImagePreMultiplied };
-        props.i[kOfxImagePropRegionOfDefinition] = { x1, y1, x2, y2 };
-        props.i[kOfxImagePropBounds] = { x1, y1, x2, y2 };
-        props.s[kOfxImagePropField] = { kOfxImageFieldNone };
-        props.s[kOfxImagePropUniqueIdentifier] = { "source" };
-        props.d[kOfxImageEffectPropRenderScale] = { 1., 1. };
+        SxMock::setImageProps(props, data.data(), OfxRectI{ x1, y1, x2, y2 }, OfxRectI{ x1, y1, x2, y2 },
+                              kOfxImageComponentRGBA, kOfxBitDepthFloat, kOfxImagePreMultiplied, "source");
         image.reset( new OFX::Image( props.handle() ) );
     }
 };
@@ -463,8 +455,8 @@ main()
     SxMock::Host host;
     SxMock::currentHost() = &host;
 
-    int checks = 0;
-    int failures = 0;
+    int& checks = SxCheck::gChecks;
+    int& failures = SxCheck::gFailures;
     double worstRows[2] = { 0., 0. }; // Clamp off, on
     double worstOther[3] = { 0., 0., 0. }; // Supersampling, Exact, Feline with Clamp on, from the reference
     for (const ClampParityScene& sc : kClampParityScenes) {
@@ -723,7 +715,5 @@ main()
                 "%.3g (on); with Clamp on, not checked: Supersampling %.3g, Exact %.3g, Feline %.3g\n",
                 sizeof(kClampParityScenes) / sizeof(kClampParityScenes[0]), worstRows[0], worstRows[1], worstOther[eSupersampling],
                 worstOther[eExact], worstOther[eFeline]);
-    std::printf("transform3x3 clamp: %d checks, %d failed\n", checks, failures);
-
-    return failures ? 1 : 0;
+    return SxCheck::summary("transform3x3 clamp");
 }

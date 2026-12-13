@@ -18,23 +18,21 @@
 // Prints one line per failed check, and exits with 0 if all passed.
 #include <cmath>
 #include <cstdio>
-#include <cstring>
+
+#include "SxCheck.h"
 
 #include "ofxsLut.h"
 
 namespace {
 
-int gChecks = 0;
-int gFailures = 0;
+using SxCheck::sameBits;
 
 void
 check(bool ok,
       const char* what,
       double v)
 {
-    ++gChecks;
-    if (!ok) {
-        ++gFailures;
+    if ( !SxCheck::count(ok) ) {
         std::printf("FAIL: %s (%.9g)\n", what, v);
     }
 }
@@ -58,13 +56,6 @@ double
 decodeRef(double v)
 {
     return (v < 0.04045) ? v / 12.92 : std::pow( (v + 0.055) / 1.055, 2.4 );
-}
-
-bool
-sameBits(float a,
-         float b)
-{
-    return std::memcmp( &a, &b, sizeof(a) ) == 0;
 }
 } // namespace
 
@@ -133,7 +124,5 @@ main()
         check(within(pr, 0.5, 1e-6), "Pr of red is 0.5", pr);
     }
 
-    std::printf("lut exact: %d checks, %d failed\n", gChecks, gFailures);
-
-    return gFailures ? 1 : 0;
+    return SxCheck::summary("lut exact");
 }

@@ -26,13 +26,12 @@
 #include <vector>
 
 #include "MockHost.h"
+#include "SxCheck.h"
 
 #include "ofxsTracking.h"
 #include "ofxsTransform3x3.h"
 
 namespace {
-
-int gChecks = 0;
 
 // a tracker that tracks nothing
 class TestTracker
@@ -109,7 +108,7 @@ runCase(const Case& c)
         mock.addParam(kParamTrackingForward, kOfxParamTypePushButton);
         mock.addParam(kNatronOfxParamStringSublabelName, kOfxParamTypeString);
         std::unique_ptr<TestTracker> plugin( new TestTracker( mock.handle() ) );
-        ++gChecks;
+        SxCheck::count(true); // (a failed assert() aborts before)
         std::printf("%s: GenericTrackerPlugin constructed\n", c.id);
     }
     for (int masked = 0; masked < 2; ++masked) {
@@ -120,7 +119,7 @@ runCase(const Case& c)
             addClip(mock, "Mask", c.inputsConnected, kOfxImageComponentAlpha);
         }
         std::unique_ptr<TestTransform> plugin( new TestTransform(mock.handle(), masked != 0) );
-        ++gChecks;
+        SxCheck::count(true); // (a failed assert() aborts before)
         std::printf("%s: Transform3x3Plugin%s constructed\n", c.id, masked ? " (masked)" : "");
     }
 }
@@ -141,7 +140,5 @@ main()
     for (const Case& c : cases) {
         runCase(c);
     }
-    std::printf("unconnected clips: %d checks, 0 failed\n", gChecks);
-
-    return 0;
+    return SxCheck::summary("unconnected clips");
 }

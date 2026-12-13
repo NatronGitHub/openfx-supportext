@@ -42,27 +42,16 @@
 #include <string>
 #include <vector>
 
-#include "MockHost.h"
+#include "MockInteract.h"
+#include "SxCheck.h"
 
 #include "ofxsPositionInteract.h"
 #include "ofxsTransformInteract.h"
 
 namespace {
 
-int gChecks = 0;
-int gFailures = 0;
-
-void
-check(bool ok,
-      const std::string& id,
-      const char* what)
-{
-    ++gChecks;
-    if (!ok) {
-        ++gFailures;
-        std::printf("FAIL %s: %s\n", id.c_str(), what);
-    }
-}
+using SxCheck::check;
+using SxCheck::gFailures;
 
 // the log of the recorded calls, one per line
 std::string gLog;
@@ -297,17 +286,6 @@ installDrawSuite()
     OFX::Private::gDrawSuite = &ds;
 }
 
-// the effect the overlay belongs to (it never renders)
-class TestEffect
-    : public OFX::ImageEffect
-{
-public:
-    explicit TestEffect(OfxImageEffectHandle handle) : OFX::ImageEffect(handle) {}
-
-private:
-    void render(const OFX::RenderArguments&) OVERRIDE {}
-};
-
 // the label of point0 in the next sessions (none if empty: the OpenGL labels are drawn by the
 // TextRenderer, whose OpenGL calls are not recorded)
 std::string gLabel0;
@@ -423,67 +401,33 @@ typedef OFX::PointsOverlayDescriptorV2<TestPoints> TestPointsDescriptorV2;
 
 typedef std::vector<double> V;
 
-// A host session: the effect, its interact created through the entry point, and the pen, focus and
-// draw actions, at time 0, with a pixel scale of 1 unless set.
+// A host session (SxMock::InteractSession) of TestPoints, with point0 and the animated point1, and its draw action
+// with OpenGL or the DrawSuite (drawSuite).
 class Session
+    : public SxMock::InteractSession
 {
 public:
     Session(const std::string& id,
             OfxPluginEntryPoint* entry,
             bool drawSuite)
-        : _id(id)
-        , _mock(&_host)
-        , _interact(_mock)
-        , _entry(entry)
+        : SxMock::InteractSession(id, entry)
         , _drawSuite(drawSuite)
     {
-        SxMock::currentHost() = &_host;
         gSetCalls.clear();
         gShownTimes.clear();
         gStyleTimes.clear();
-        _mock.addParam("point0", kOfxParamTypeDouble2D, V{100., 50.});
+        effect().addParam("point0", kOfxParamTypeDouble2D, V{100., 50.});
         // keys at 0 and 1, and it moves by (10, 5) from one to the other
-        SxMock::Param& point1 = _mock.addParam("point1", kOfxParamTypeDouble2D, V{200., 80.});
+        SxMock::Param& point1 = effect().addParam("point1", kOfxParamTypeDouble2D, V{200., 80.});
         point1.keys = V{0., 1.};
         point1.rate = V{10., 5.};
-        _effect.reset( new TestEffect( _mock.handle() ) );
-        _created = ( _entry(kOfxActionCreateInstance, _interact.handle(), NULL, NULL) == kOfxStatOK );
-        check(_created, _id, "the interact is created");
-    }
-
-    ~Session()
-    {
-        if (_created) {
-            _entry(kOfxActionDestroyInstance, _interact.handle(), NULL, NULL);
-        }
-        _effect.reset();
-        SxMock::currentHost() = NULL;
-    }
-
-    Session(const Session&) = delete;
-    Session& operator=(const Session&) = delete;
-
-    // the kOfxInteractPropPixelScale of the next actions
-    void setPixelScale(double x, double y) { _pixelScale = OfxPointD{x, y}; }
-
-    OfxStatus down(double x, double y) { return pen(kOfxInteractActionPenDown, x, y); }
-    OfxStatus motion(double x, double y) { return pen(kOfxInteractActionPenMotion, x, y); }
-    OfxStatus up(double x, double y) { return pen(kOfxInteractActionPenUp, x, y); }
-
-    void loseFocus()
-    {
-        if (!_created) {
-            return;
-        }
-        SxMock::Props in = args();
-        const OfxStatus st = _entry(kOfxInteractActionLoseFocus, _interact.handle(), in.handle(), NULL);
-        check(st == kOfxStatOK || st == kOfxStatReplyDefault, _id, "loseFocus returns OK or ReplyDefault");
+        create();
     }
 
     // the log of one draw action, which must be trapped
     std::string draw()
     {
-        if (!_created) {
+        if ( !created() ) {
             return std::string();
         }
         SxMock::Props in = args();
@@ -491,70 +435,14 @@ public:
             in.p[kOfxInteractPropDrawContext] = { (void*)&gDrawContext };
         }
         gLog.clear();
-        const OfxStatus st = _entry(kOfxInteractActionDraw, _interact.handle(), in.handle(), NULL);
-        check(st == kOfxStatOK, _id, "the draw action is trapped (it drew)");
+        const OfxStatus st = call(kOfxInteractActionDraw, in);
+        check(st == kOfxStatOK, id(), "the draw action is trapped (it drew)");
 
         return gLog;
     }
 
-    // set the value of param, as the user would
-    void setValue(const std::string& param, double x, double y) { _mock.params.params.find(param)->second->value = V{x, y}; }
-
-    // the value of param (component c)
-    double value(const std::string& param, int c) const { return _mock.params.params.find(param)->second->value[c]; }
-
-    int writes() const { return (int)_host.writes.size(); }
-
-    // the number of writes of param
-    int writes(const std::string& param) const
-    {
-        int n = 0;
-        for (size_t k = 0; k < _host.writes.size(); ++k) {
-            n += (_host.writes[k].param == param);
-        }
-
-        return n;
-    }
-
 private:
-    SxMock::Props args() const
-    {
-        SxMock::Props in;
-        in.d[kOfxPropTime] = { 0. };
-        in.d[kOfxImageEffectPropRenderScale] = { 1., 1. };
-        in.d[kOfxInteractPropPixelScale] = { _pixelScale.x, _pixelScale.y };
-        in.d[kOfxInteractPropBackgroundColour] = { 0., 0., 0. };
-
-        return in;
-    }
-
-    OfxStatus pen(const char* action,
-                  double x,
-                  double y)
-    {
-        if (!_created) {
-            return kOfxStatFailed;
-        }
-        SxMock::Props in = args();
-        in.d[kOfxInteractPropPenPosition] = { x, y };
-        in.i[kOfxInteractPropPenViewportPosition] = { (int)x, (int)y };
-        in.d[kOfxInteractPropPenPressure] = { 1. };
-
-        const OfxStatus st = _entry(action, _interact.handle(), in.handle(), NULL);
-        check(st == kOfxStatOK || st == kOfxStatReplyDefault, _id, (std::string(action) + " returns OK or ReplyDefault").c_str());
-
-        return st;
-    }
-
-    std::string _id;
-    SxMock::Host _host;
-    SxMock::Effect _mock;
-    SxMock::Interact _interact;
-    std::unique_ptr<TestEffect> _effect;
-    OfxPluginEntryPoint* _entry;
     bool _drawSuite;
-    bool _created = false;
-    OfxPointD _pixelScale = OfxPointD{1., 1.};
 };
 
 void
@@ -1324,7 +1212,7 @@ transformDraw(const char* id,
     mock.addParam(kParamTransformInteractOpen, kOfxParamTypeBoolean, V{1.});
     gLog.clear();
     {
-        TestEffect effect( mock.handle() );
+        SxMock::OverlayEffect effect( mock.handle() );
         const bool created = ( entry(kOfxActionCreateInstance, interact.handle(), NULL, NULL) == kOfxStatOK );
         check(created, id, "the interact is created");
         if (created) {
@@ -1420,7 +1308,5 @@ main()
     }
     testTransformPath();
 
-    std::printf("points draw: %d checks, %d failed\n", gChecks, gFailures);
-
-    return gFailures ? 1 : 0;
+    return SxCheck::summary("points draw");
 }

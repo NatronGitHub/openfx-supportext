@@ -26,23 +26,13 @@
 #include <unistd.h> // close
 #endif
 
+#include "SxCheck.h"
+
 #include "ofxsFileOpen.h"
 
 namespace {
 
-int gChecks = 0;
-int gFailures = 0;
-
-void
-check(bool ok,
-      const char* what)
-{
-    ++gChecks;
-    if (!ok) {
-        ++gFailures;
-        std::printf("FAIL: %s\n", what);
-    }
-}
+using SxCheck::check;
 
 // write contents to the file at the UTF-8 path, in binary mode
 bool
@@ -130,7 +120,5 @@ main()
 
     check(OFX::remove_utf8(name) == 0 && OFX::remove_utf8(emptyName) == 0, "the UTF-8 names are removed");
     check(!OFX::exists_utf8(name) && !OFX::exists_utf8(emptyName), "the removed names don't exist");
-    std::printf("file open: %d checks, %d failed\n", gChecks, gFailures);
-
-    return gFailures ? 1 : 0;
+    return SxCheck::summary("file open");
 }

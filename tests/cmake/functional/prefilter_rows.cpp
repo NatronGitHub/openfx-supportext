@@ -39,22 +39,18 @@
 #include <vector>
 
 #include "MockHost.h"
+#include "SxCheck.h"
 
 #include "ofxsFilter.h"
 
 namespace {
-
-int gChecks = 0;
-int gFailures = 0;
 
 void
 check(bool ok,
       const char* what,
       double v)
 {
-    ++gChecks;
-    if (!ok) {
-        ++gFailures;
+    if ( !SxCheck::count(ok) ) {
         std::printf("FAIL: %s (%.17g)\n", what, v);
     }
 }
@@ -92,17 +88,8 @@ struct Source
         for (int i = 0; i < w * h && !opaque; ++i) {
             data[i] = (float)(2. * rnd(&state) - 0.5);
         }
-        props.p[kOfxImagePropData] = { (void*)&data[0] };
-        props.i[kOfxImagePropRowBytes] = { (int)(w * sizeof(float)) };
-        props.d[kOfxImagePropPixelAspectRatio] = { 1. };
-        props.s[kOfxImageEffectPropComponents] = { kOfxImageComponentAlpha };
-        props.s[kOfxImageEffectPropPixelDepth] = { kOfxBitDepthFloat };
-        props.s[kOfxImageEffectPropPreMultiplication] = { kOfxImagePreMultiplied };
-        props.i[kOfxImagePropRegionOfDefinition] = { 0, 0, w, h };
-        props.i[kOfxImagePropBounds] = { 0, 0, w, h };
-        props.s[kOfxImagePropField] = { kOfxImageFieldNone };
-        props.s[kOfxImagePropUniqueIdentifier] = { "source" };
-        props.d[kOfxImageEffectPropRenderScale] = { 1., 1. };
+        SxMock::setImageProps(props, data.data(), OfxRectI{ 0, 0, w, h }, OfxRectI{ 0, 0, w, h },
+                              kOfxImageComponentAlpha, kOfxBitDepthFloat, kOfxImagePreMultiplied, "source");
         image.reset( new OFX::Image( props.handle() ) );
     }
 };
@@ -543,7 +530,5 @@ main()
     testNotKernel<OFX::eFilterImpulse>(src, "Impulse is the nearest pixel on the row's line");
     testNotKernel<OFX::eFilterBox>(src, "Box is ofxsFilterInterpolate2DSuper");
 
-    std::printf("prefilter rows: %d checks, %d failed\n", gChecks, gFailures);
-
-    return gFailures ? 1 : 0;
+    return SxCheck::summary("prefilter rows");
 }

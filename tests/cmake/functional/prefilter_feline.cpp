@@ -43,13 +43,15 @@
 #include <vector>
 
 #include "MockHost.h"
+#include "SxCheck.h"
 
 #include "ofxsFilter.h"
 
 namespace {
 
-int gChecks = 0;
-int gFailures = 0;
+using SxCheck::gChecks;
+using SxCheck::gFailures;
+
 double gWorstRatio = 0.; // of the quality checks
 
 const double kPi = 3.14159265358979323846;
@@ -87,17 +89,8 @@ struct Source
                 p[3] = (float)v;
             }
         }
-        props.p[kOfxImagePropData] = { (void*)&data[0] };
-        props.i[kOfxImagePropRowBytes] = { (int)(N * 4 * sizeof(float)) };
-        props.d[kOfxImagePropPixelAspectRatio] = { 1. };
-        props.s[kOfxImageEffectPropComponents] = { kOfxImageComponentRGBA };
-        props.s[kOfxImageEffectPropPixelDepth] = { kOfxBitDepthFloat };
-        props.s[kOfxImageEffectPropPreMultiplication] = { kOfxImagePreMultiplied };
-        props.i[kOfxImagePropRegionOfDefinition] = { 0, 0, N, N };
-        props.i[kOfxImagePropBounds] = { 0, 0, N, N };
-        props.s[kOfxImagePropField] = { kOfxImageFieldNone };
-        props.s[kOfxImagePropUniqueIdentifier] = { "source" };
-        props.d[kOfxImageEffectPropRenderScale] = { 1., 1. };
+        SxMock::setImageProps(props, data.data(), OfxRectI{ 0, 0, N, N }, OfxRectI{ 0, 0, N, N },
+                              kOfxImageComponentRGBA, kOfxBitDepthFloat, kOfxImagePreMultiplied, "source");
         img.reset( new OFX::Image( props.handle() ) );
     }
 
@@ -818,7 +811,5 @@ main()
     testAffine(src);
     testLazySplit(src);
     testContinuity(src);
-    std::printf("prefilter feline: %d checks, %d failed\n", gChecks, gFailures);
-
-    return gFailures ? 1 : 0;
+    return SxCheck::summary("prefilter feline");
 }

@@ -25,14 +25,12 @@
 #include <vector>
 
 #include "MockHost.h"
+#include "SxCheck.h"
 
 #include "ofxsFormatResolution.h"
 #include "ofxsGenerator.h"
 
 namespace {
-
-int gChecks = 0;
-int gFailures = 0;
 
 typedef std::vector<double> V;
 
@@ -41,9 +39,7 @@ check(bool ok,
       const char* what,
       int value)
 {
-    ++gChecks;
-    if (!ok) {
-        ++gFailures;
+    if ( !SxCheck::count(ok) ) {
         std::printf("FAIL: %s (value %d)\n", what, value);
     }
 }
@@ -218,7 +214,5 @@ main()
               "checkComponents: an unknown Output Bit Depth is not checked", value);
     }
 
-    std::printf("generator choices: %d checks, %d failed\n", gChecks, gFailures);
-
-    return gFailures ? 1 : 0;
+    return SxCheck::summary("generator choices");
 }

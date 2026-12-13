@@ -23,23 +23,19 @@
 #include <vector>
 
 #include "MockHost.h"
+#include "SxCheck.h"
 
 #include "ofxsFilter.h"
 #include "ofxsMatrix2D.h"
 
 namespace {
 
-int gChecks = 0;
-int gFailures = 0;
-
 void
 check(bool ok,
       const char* what,
       double v)
 {
-    ++gChecks;
-    if (!ok) {
-        ++gFailures;
+    if ( !SxCheck::count(ok) ) {
         std::printf("FAIL: %s (%.17g)\n", what, v);
     }
 }
@@ -70,17 +66,8 @@ struct Source
         for (int i = 0; i < kW * kH; ++i) {
             data[i] = (float)(i + 1);
         }
-        props.p[kOfxImagePropData] = { (void*)&data[0] };
-        props.i[kOfxImagePropRowBytes] = { (int)(kW * sizeof(float)) };
-        props.d[kOfxImagePropPixelAspectRatio] = { 16. / 15. };
-        props.s[kOfxImageEffectPropComponents] = { kOfxImageComponentAlpha };
-        props.s[kOfxImageEffectPropPixelDepth] = { kOfxBitDepthFloat };
-        props.s[kOfxImageEffectPropPreMultiplication] = { kOfxImagePreMultiplied };
-        props.i[kOfxImagePropRegionOfDefinition] = { 0, 0, kW, kH };
-        props.i[kOfxImagePropBounds] = { 0, 0, kW, kH };
-        props.s[kOfxImagePropField] = { kOfxImageFieldNone };
-        props.s[kOfxImagePropUniqueIdentifier] = { "source" };
-        props.d[kOfxImageEffectPropRenderScale] = { 1., 1. };
+        SxMock::setImageProps(props, data.data(), OfxRectI{ 0, 0, kW, kH }, OfxRectI{ 0, 0, kW, kH },
+                              kOfxImageComponentAlpha, kOfxBitDepthFloat, kOfxImagePreMultiplied, "source", 16. / 15.);
         image.reset( new OFX::Image( props.handle() ) );
     }
 };
@@ -205,7 +192,5 @@ main()
     testRotation<OFX::eFilterImpulse>(src, formatCentre, exactFormatCentre, "Impulse, Transform's rotation about the format centre at PAR 16/15");
     testRotation<OFX::eFilterBox>(src, formatCentre, exactFormatCentre, "Box, Transform's rotation about the format centre at PAR 16/15");
 
-    std::printf("filter ties: %d checks, %d failed\n", gChecks, gFailures);
-
-    return gFailures ? 1 : 0;
+    return SxCheck::summary("filter ties");
 }

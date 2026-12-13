@@ -52,27 +52,24 @@
 #include <cfloat>
 #include <cmath>
 #include <cstdio>
-#include <cstring>
 #include <memory>
 #include <vector>
 
 #include "MockHost.h"
+#include "SxCheck.h"
 #include "ofxsMaskMix.h"
 #include "ofxsRGBAProcessing.h"
 
 namespace {
 
-int gChecks = 0;
-int gFailures = 0;
+using SxCheck::sameBits;
 
 void
 check(bool ok,
       const char* what,
       double v)
 {
-    ++gChecks;
-    if (!ok) {
-        ++gFailures;
+    if ( !SxCheck::count(ok) ) {
         std::printf("FAIL: %s (%.9g)\n", what, v);
     }
 }
@@ -353,13 +350,6 @@ rawWeight(float m,
     return ( fringe ? OFX::ofxsMaskFringe(m, invert) : (invert ? 1.f - m : m) ) * mix;
 }
 
-bool
-sameBits(float a,
-         float b)
-{
-    return std::memcmp( &a, &b, sizeof(float) ) == 0;
-}
-
 // An Alpha mask image of the fake host: one row with the given samples
 template <class PIX>
 struct MaskRow
@@ -372,18 +362,9 @@ struct MaskRow
         : data(samples)
     {
         const int w = (int)data.size();
-        props.p[kOfxImagePropData] = { (void*)&data[0] };
-        props.i[kOfxImagePropRowBytes] = { (int)(w * sizeof(PIX)) };
-        props.d[kOfxImagePropPixelAspectRatio] = { 1. };
-        props.s[kOfxImageEffectPropComponents] = { kOfxImageComponentAlpha };
-        props.s[kOfxImageEffectPropPixelDepth] = { (sizeof(PIX) == 4) ? kOfxBitDepthFloat : (sizeof(PIX) == 2) ? kOfxBitDepthShort
-                                                   : kOfxBitDepthByte };
-        props.s[kOfxImageEffectPropPreMultiplication] = { kOfxImageOpaque };
-        props.i[kOfxImagePropRegionOfDefinition] = { 0, 0, w, 1 };
-        props.i[kOfxImagePropBounds] = { 0, 0, w, 1 };
-        props.s[kOfxImagePropField] = { kOfxImageFieldNone };
-        props.s[kOfxImagePropUniqueIdentifier] = { "mask" };
-        props.d[kOfxImageEffectPropRenderScale] = { 1., 1. };
+        const char* depth = (sizeof(PIX) == 4) ? kOfxBitDepthFloat : (sizeof(PIX) == 2) ? kOfxBitDepthShort : kOfxBitDepthByte;
+        SxMock::setImageProps(props, data.data(), OfxRectI{ 0, 0, w, 1 }, OfxRectI{ 0, 0, w, 1 }, kOfxImageComponentAlpha, depth,
+                              kOfxImageOpaque, "mask");
         image.reset( new OFX::Image( props.handle() ) );
     }
 };
@@ -817,7 +798,5 @@ main()
     checkMixClamp();
     checkMixInfinite();
     checkMaskMixWeight();
-    std::printf("mask fringe, premult invert, channels, mask clamp, mix clamp, mask mix weight: %d checks, %d failed\n", gChecks, gFailures);
-
-    return gFailures ? 1 : 0;
+    return SxCheck::summary("mask fringe, premult invert, channels, mask clamp, mix clamp, mask mix weight");
 }

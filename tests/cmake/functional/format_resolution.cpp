@@ -19,14 +19,12 @@
 #include <vector>
 
 #include "MockHost.h"
+#include "SxCheck.h"
 
 #include "ofxsFormatResolution.h"
 #include "ofxsMacros.h" // OVERRIDE
 
 namespace {
-
-int gChecks = 0;
-int gFailures = 0;
 
 typedef std::vector<double> V;
 
@@ -35,9 +33,7 @@ check(bool ok,
       const char* what,
       int value)
 {
-    ++gChecks;
-    if (!ok) {
-        ++gFailures;
+    if ( !SxCheck::count(ok) ) {
         std::printf("FAIL: %s (value %d)\n", what, value);
     }
 }
@@ -132,7 +128,5 @@ main()
         }
     }
     SxMock::currentHost() = NULL;
-    std::printf("format resolution: %d checks, %d failed\n", gChecks, gFailures);
-
-    return gFailures ? 1 : 0;
+    return SxCheck::summary("format resolution");
 }

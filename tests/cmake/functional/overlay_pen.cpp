@@ -48,7 +48,8 @@
 #include <memory>
 #include <string>
 
-#include "MockHost.h"
+#include "MockInteract.h"
+#include "SxCheck.h"
 
 #include "ofxsPositionInteract.h"
 #include "ofxsRamp.h"
@@ -58,31 +59,7 @@
 
 namespace {
 
-int gChecks = 0;
-int gFailures = 0;
-
-void
-check(bool ok,
-      const std::string& id,
-      const char* what)
-{
-    ++gChecks;
-    if (!ok) {
-        ++gFailures;
-        std::printf("FAIL %s: %s\n", id.c_str(), what);
-    }
-}
-
-// the effect the overlays belong to (it never renders)
-class TestEffect
-    : public OFX::ImageEffect
-{
-public:
-    explicit TestEffect(OfxImageEffectHandle handle) : OFX::ImageEffect(handle) {}
-
-private:
-    void render(const OFX::RenderArguments&) OVERRIDE {}
-};
+using SxCheck::check;
 
 struct PositionParamName
 {
@@ -172,9 +149,10 @@ trackerParams(SxMock::Effect& e,
     e.addParam(kNatronOfxParamStringSublabelName, kOfxParamTypeString);
 }
 
-// A host session: the effect, its interact created through the entry point, and the pen
-// actions, each with a pixel scale of 1 at time 0.
+// A host session (SxMock::InteractSession) of an overlay whose params addParams adds, with Interactive Update
+// interactive and the x offset dx.
 class Session
+    : public SxMock::InteractSession
 {
 public:
     Session(const std::string& id,
@@ -182,137 +160,34 @@ public:
             void (*addParams)(SxMock::Effect&, bool, double),
             bool interactive,
             double dx)
-        : _id(id)
-        , _mock(&_host)
-        , _interact(_mock)
-        , _entry(entry)
+        : SxMock::InteractSession(id, entry)
     {
-        SxMock::currentHost() = &_host;
-        addParams(_mock, interactive, dx);
-        _effect.reset( new TestEffect( _mock.handle() ) );
-        _created = ( _entry(kOfxActionCreateInstance, _interact.handle(), NULL, NULL) == kOfxStatOK );
-        check(_created, _id, "the interact is created");
+        addParams(effect(), interactive, dx);
+        create();
     }
-
-    ~Session()
-    {
-        if (_created) {
-            _entry(kOfxActionDestroyInstance, _interact.handle(), NULL, NULL);
-        }
-        _effect.reset();
-        SxMock::currentHost() = NULL;
-    }
-
-    Session(const Session&) = delete;
-    Session& operator=(const Session&) = delete;
-
-    // the action's status: kOfxStatOK if the overlay trapped it, kOfxStatReplyDefault if not; any
-    // other status (an exception in the overlay, or a call the fake host lacks, which the Support
-    // entry point turns into an error status) fails a check, so that a case that expects no
-    // write can't pass because the action failed
-    OfxStatus down(double x, double y, double pressure = 1.) { return pen(kOfxInteractActionPenDown, x, y, pressure); }
-    OfxStatus motion(double x, double y, double pressure = 1.) { return pen(kOfxInteractActionPenMotion, x, y, pressure); }
-    OfxStatus up(double x, double y, double pressure = 1.) { return pen(kOfxInteractActionPenUp, x, y, pressure); }
 
     // a pen motion during which the host refuses the first param write: the overlay's setValue
     // throws OFX::Exception::Suite, so the action must fail with the host's status
     void motionRefused(double x, double y)
     {
-        _host.refusedWrites = 1;
-        const OfxStatus st = pen(kOfxInteractActionPenMotion, x, y, 1., true);
-        check(st == kOfxStatFailed && _host.refusedWrites == 0, _id, "the refused write fails the penMotion");
-        _host.refusedWrites = 0;
-    }
-
-    // a key press or release (kOfxInteractActionKeyDown or kOfxInteractActionKeyUp), e.g. of
-    // kOfxKey_Control_L: Support and the overlays track the modifiers from these
-    OfxStatus key(const char* action, int keySymbol)
-    {
-        if (!_created) {
-            check(false, _id, (std::string(action) + ": no interact").c_str());
-
-            return kOfxStatFailed;
-        }
-        SxMock::Props in;
-        in.d[kOfxPropTime] = { 0. };
-        in.d[kOfxImageEffectPropRenderScale] = { 1., 1. };
-        in.i[kOfxPropKeySym] = { keySymbol };
-        in.s[kOfxPropKeyString] = { "" };
-
-        const OfxStatus st = _entry(action, _interact.handle(), in.handle(), NULL);
-        check(st == kOfxStatOK || st == kOfxStatReplyDefault, _id, (std::string(action) + " returns OK or ReplyDefault").c_str());
-
-        return st;
+        host().refusedWrites = 1;
+        const OfxStatus st = pen(kOfxInteractActionPenMotion, x, y, 1., false);
+        check(st == kOfxStatFailed && host().refusedWrites == 0, id(), "the refused write fails the penMotion");
+        host().refusedWrites = 0;
     }
 
     // a draw action, through the V1 entry: this program has no OpenGL context
     OfxStatus draw()
     {
-        if (!_created) {
-            check(false, _id, "draw: no interact");
+        if ( !created() ) {
+            check(false, id(), "draw: no interact");
 
             return kOfxStatFailed;
         }
-        SxMock::Props in;
-        in.d[kOfxPropTime] = { 0. };
-        in.d[kOfxImageEffectPropRenderScale] = { 1., 1. };
-        in.d[kOfxInteractPropPixelScale] = { 1., 1. };
-        in.d[kOfxInteractPropBackgroundColour] = { 0., 0., 0. };
+        SxMock::Props in = args();
 
-        return _entry(kOfxInteractActionDraw, _interact.handle(), in.handle(), NULL);
+        return call(kOfxInteractActionDraw, in);
     }
-
-    int writes() const { return (int)_host.writes.size(); }
-
-    int writes(const std::string& param) const
-    {
-        int n = 0;
-        for (size_t k = 0; k < _host.writes.size(); ++k) {
-            n += (_host.writes[k].param == param);
-        }
-
-        return n;
-    }
-
-    // the param's current value (component c)
-    double value(const std::string& param, int c = 0) const { return _mock.params.params.find(param)->second->value[c]; }
-
-private:
-    OfxStatus pen(const char* action,
-                  double x,
-                  double y,
-                  double pressure,
-                  bool refused = false)
-    {
-        if (!_created) {
-            check(false, _id, (std::string(action) + ": no interact").c_str());
-
-            return kOfxStatFailed; // (the interact props may point to a deleted interact)
-        }
-        SxMock::Props in;
-        in.d[kOfxPropTime] = { 0. };
-        in.d[kOfxImageEffectPropRenderScale] = { 1., 1. };
-        in.d[kOfxInteractPropPixelScale] = { 1., 1. };
-        in.d[kOfxInteractPropBackgroundColour] = { 0., 0., 0. };
-        in.d[kOfxInteractPropPenPosition] = { x, y };
-        in.i[kOfxInteractPropPenViewportPosition] = { (int)x, (int)y };
-        in.d[kOfxInteractPropPenPressure] = { pressure };
-
-        const OfxStatus st = _entry(action, _interact.handle(), in.handle(), NULL);
-        if (!refused) {
-            check(st == kOfxStatOK || st == kOfxStatReplyDefault, _id, (std::string(action) + " returns OK or ReplyDefault").c_str());
-        }
-
-        return st;
-    }
-
-    std::string _id;
-    SxMock::Host _host;
-    SxMock::Effect _mock;
-    SxMock::Interact _interact;
-    std::unique_ptr<TestEffect> _effect;
-    OfxPluginEntryPoint* _entry;
-    bool _created = false;
 };
 
 std::string
@@ -889,7 +764,5 @@ main()
     testRampOldParams( OFX::RampOverlayDescriptorOldParams().getMainEntry() );
     testRampOwnParams( OwnParamsRampOverlayDescriptor().getMainEntry() );
 
-    std::printf("overlay pen: %d checks, %d failed\n", gChecks, gFailures);
-
-    return gFailures ? 1 : 0;
+    return SxCheck::summary("overlay pen");
 }
