@@ -362,18 +362,9 @@ struct MaskRow
         : data(samples)
     {
         const int w = (int)data.size();
-        props.p[kOfxImagePropData] = { (void*)&data[0] };
-        props.i[kOfxImagePropRowBytes] = { (int)(w * sizeof(PIX)) };
-        props.d[kOfxImagePropPixelAspectRatio] = { 1. };
-        props.s[kOfxImageEffectPropComponents] = { kOfxImageComponentAlpha };
-        props.s[kOfxImageEffectPropPixelDepth] = { (sizeof(PIX) == 4) ? kOfxBitDepthFloat : (sizeof(PIX) == 2) ? kOfxBitDepthShort
-                                                   : kOfxBitDepthByte };
-        props.s[kOfxImageEffectPropPreMultiplication] = { kOfxImageOpaque };
-        props.i[kOfxImagePropRegionOfDefinition] = { 0, 0, w, 1 };
-        props.i[kOfxImagePropBounds] = { 0, 0, w, 1 };
-        props.s[kOfxImagePropField] = { kOfxImageFieldNone };
-        props.s[kOfxImagePropUniqueIdentifier] = { "mask" };
-        props.d[kOfxImageEffectPropRenderScale] = { 1., 1. };
+        const char* depth = (sizeof(PIX) == 4) ? kOfxBitDepthFloat : (sizeof(PIX) == 2) ? kOfxBitDepthShort : kOfxBitDepthByte;
+        SxMock::setImageProps(props, data.data(), OfxRectI{ 0, 0, w, 1 }, OfxRectI{ 0, 0, w, 1 }, kOfxImageComponentAlpha, depth,
+                              kOfxImageOpaque, "mask");
         image.reset( new OFX::Image( props.handle() ) );
     }
 };

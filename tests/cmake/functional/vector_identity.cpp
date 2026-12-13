@@ -50,17 +50,8 @@ struct Image
                 data[i] = s[(i / 37) % 4];
             }
         }
-        props.p[kOfxImagePropData] = { static_cast<void*>( data.data() ) };
-        props.i[kOfxImagePropRowBytes] = { static_cast<int>( (b.x2 - b.x1) * 4 * sizeof(float) ) };
-        props.d[kOfxImagePropPixelAspectRatio] = { 1. };
-        props.s[kOfxImageEffectPropComponents] = { kOfxImageComponentRGBA };
-        props.s[kOfxImageEffectPropPixelDepth] = { kOfxBitDepthFloat };
-        props.s[kOfxImageEffectPropPreMultiplication] = { kOfxImagePreMultiplied };
-        props.i[kOfxImagePropRegionOfDefinition] = { b.x1, b.y1, b.x2, b.y2 };
-        props.i[kOfxImagePropBounds] = { b.x1, b.y1, b.x2, b.y2 };
-        props.s[kOfxImagePropField] = { kOfxImageFieldNone };
-        props.s[kOfxImagePropUniqueIdentifier] = { "image" };
-        props.d[kOfxImageEffectPropRenderScale] = { 1., 1. };
+        SxMock::setImageProps(props, data.data(), b, b,
+                              kOfxImageComponentRGBA, kOfxBitDepthFloat, kOfxImagePreMultiplied, "image");
         image.reset( new OFX::Image( props.handle() ) );
     }
 };

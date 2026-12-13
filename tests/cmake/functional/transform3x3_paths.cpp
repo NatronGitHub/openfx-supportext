@@ -280,17 +280,8 @@ struct TestImage
                 data[( (size_t)(10 - b.y1) * (b.x2 - b.x1) + (4 - b.x1) ) * nc] = NAN;
             }
         }
-        props.p[kOfxImagePropData] = { (void*)&data[0] };
-        props.i[kOfxImagePropRowBytes] = { (int)( (b.x2 - b.x1) * nc * sizeof(PIX) ) };
-        props.d[kOfxImagePropPixelAspectRatio] = { 1. };
-        props.s[kOfxImageEffectPropComponents] = { nc == 1 ? kOfxImageComponentAlpha : kOfxImageComponentRGBA };
-        props.s[kOfxImageEffectPropPixelDepth] = { depthOf<PIX>() };
-        props.s[kOfxImageEffectPropPreMultiplication] = { kOfxImagePreMultiplied };
-        props.i[kOfxImagePropRegionOfDefinition] = { b.x1, b.y1, b.x2, b.y2 };
-        props.i[kOfxImagePropBounds] = { b.x1, b.y1, b.x2, b.y2 };
-        props.s[kOfxImagePropField] = { kOfxImageFieldNone };
-        props.s[kOfxImagePropUniqueIdentifier] = { "image" };
-        props.d[kOfxImageEffectPropRenderScale] = { 1., 1. };
+        SxMock::setImageProps(props, data.data(), b, b, (nc == 1) ? kOfxImageComponentAlpha : kOfxImageComponentRGBA, depthOf<PIX>(),
+                              kOfxImagePreMultiplied, "image");
         image.reset( new OFX::Image( props.handle() ) );
     }
 };

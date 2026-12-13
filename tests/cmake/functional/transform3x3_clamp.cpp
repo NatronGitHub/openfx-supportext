@@ -127,17 +127,8 @@ struct Source
                 value( x, y, &data[( static_cast<size_t>(y - y1) * w + (x - x1) ) * 4] );
             }
         }
-        props.p[kOfxImagePropData] = { (void*)&data[0] };
-        props.i[kOfxImagePropRowBytes] = { static_cast<int>(w * 4 * sizeof(float)) };
-        props.d[kOfxImagePropPixelAspectRatio] = { 1. };
-        props.s[kOfxImageEffectPropComponents] = { kOfxImageComponentRGBA };
-        props.s[kOfxImageEffectPropPixelDepth] = { kOfxBitDepthFloat };
-        props.s[kOfxImageEffectPropPreMultiplication] = { kOfxImagePreMultiplied };
-        props.i[kOfxImagePropRegionOfDefinition] = { x1, y1, x2, y2 };
-        props.i[kOfxImagePropBounds] = { x1, y1, x2, y2 };
-        props.s[kOfxImagePropField] = { kOfxImageFieldNone };
-        props.s[kOfxImagePropUniqueIdentifier] = { "source" };
-        props.d[kOfxImageEffectPropRenderScale] = { 1., 1. };
+        SxMock::setImageProps(props, data.data(), OfxRectI{ x1, y1, x2, y2 }, OfxRectI{ x1, y1, x2, y2 },
+                              kOfxImageComponentRGBA, kOfxBitDepthFloat, kOfxImagePreMultiplied, "source");
         image.reset( new OFX::Image( props.handle() ) );
     }
 };

@@ -66,17 +66,8 @@ struct Source
         for (int i = 0; i < kW * kH; ++i) {
             data[i] = (float)(i + 1);
         }
-        props.p[kOfxImagePropData] = { (void*)&data[0] };
-        props.i[kOfxImagePropRowBytes] = { (int)(kW * sizeof(float)) };
-        props.d[kOfxImagePropPixelAspectRatio] = { 16. / 15. };
-        props.s[kOfxImageEffectPropComponents] = { kOfxImageComponentAlpha };
-        props.s[kOfxImageEffectPropPixelDepth] = { kOfxBitDepthFloat };
-        props.s[kOfxImageEffectPropPreMultiplication] = { kOfxImagePreMultiplied };
-        props.i[kOfxImagePropRegionOfDefinition] = { 0, 0, kW, kH };
-        props.i[kOfxImagePropBounds] = { 0, 0, kW, kH };
-        props.s[kOfxImagePropField] = { kOfxImageFieldNone };
-        props.s[kOfxImagePropUniqueIdentifier] = { "source" };
-        props.d[kOfxImageEffectPropRenderScale] = { 1., 1. };
+        SxMock::setImageProps(props, data.data(), OfxRectI{ 0, 0, kW, kH }, OfxRectI{ 0, 0, kW, kH },
+                              kOfxImageComponentAlpha, kOfxBitDepthFloat, kOfxImagePreMultiplied, "source", 16. / 15.);
         image.reset( new OFX::Image( props.handle() ) );
     }
 };

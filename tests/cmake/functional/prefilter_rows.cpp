@@ -88,17 +88,8 @@ struct Source
         for (int i = 0; i < w * h && !opaque; ++i) {
             data[i] = (float)(2. * rnd(&state) - 0.5);
         }
-        props.p[kOfxImagePropData] = { (void*)&data[0] };
-        props.i[kOfxImagePropRowBytes] = { (int)(w * sizeof(float)) };
-        props.d[kOfxImagePropPixelAspectRatio] = { 1. };
-        props.s[kOfxImageEffectPropComponents] = { kOfxImageComponentAlpha };
-        props.s[kOfxImageEffectPropPixelDepth] = { kOfxBitDepthFloat };
-        props.s[kOfxImageEffectPropPreMultiplication] = { kOfxImagePreMultiplied };
-        props.i[kOfxImagePropRegionOfDefinition] = { 0, 0, w, h };
-        props.i[kOfxImagePropBounds] = { 0, 0, w, h };
-        props.s[kOfxImagePropField] = { kOfxImageFieldNone };
-        props.s[kOfxImagePropUniqueIdentifier] = { "source" };
-        props.d[kOfxImageEffectPropRenderScale] = { 1., 1. };
+        SxMock::setImageProps(props, data.data(), OfxRectI{ 0, 0, w, h }, OfxRectI{ 0, 0, w, h },
+                              kOfxImageComponentAlpha, kOfxBitDepthFloat, kOfxImagePreMultiplied, "source");
         image.reset( new OFX::Image( props.handle() ) );
     }
 };
