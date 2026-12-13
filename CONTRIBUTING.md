@@ -119,12 +119,11 @@ ctest --test-dir /tmp/sx-tests -R regression_ --output-on-failure  # oldpolicy: 
   ```
 
   CI also renders a few of them with their choice params as StrChoice params,
-  with a hostDemo built from openfx master (its `--strchoice` option), from
-  this checkout:
+  with the hostDemo that the smoke test installed (its `--strchoice` option),
+  from this checkout:
 
   ```sh
-  HOSTDEMO=<openfx master build>/HostSupport/examples/hostDemo \
-    .github/tools/strchoice-renders.sh <install dir>
+  HOSTDEMO=<install dir>/bin/hostDemo .github/tools/strchoice-renders.sh <install dir>
   ```
 - `tools/` has the maintainer tools that the plug-in repositories run from
   their SupportExt submodule (such as `tools/released_versions.py`, which
