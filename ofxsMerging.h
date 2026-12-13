@@ -915,15 +915,15 @@ template <typename PIX>
 inline PIX
 mergeDoubleToPIX(double v)
 {
-    if (std::numeric_limits<PIX>::is_integer) {
+    if constexpr (std::numeric_limits<PIX>::is_integer) {
         const PIX lo = std::numeric_limits<PIX>::lowest();
         const PIX hi = (std::numeric_limits<PIX>::max)();
 
         // std::round, not PIX(v + 0.5): v + 0.5 rounds up in double for v just below 0.5
         return (v > lo) ? ( (v < hi) ? PIX( std::round(v) ) : hi ) : lo;
+    } else {
+        return roundFromDouble<PIX>(v);
     }
-
-    return roundFromDouble<PIX>(v);
 }
 
 template <typename PIX, typename Limit, typename... T>
