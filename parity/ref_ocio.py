@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # ***** BEGIN LICENSE BLOCK *****
 # This file is part of openfx-supportext <https://github.com/NatronGitHub/openfx-supportext>,
-# (C) 2018-2027 The Natron developers
+# (C) 2018-2026 The Natron developers
 #
 # openfx-supportext is free software: you can redistribute it and/or modify
 # it under the terms of the GNU General Public License as published by
