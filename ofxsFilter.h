@@ -2888,6 +2888,64 @@ ofxsFilterRowsTaps(double f,
     return ofxsFilterTapsNormalise(i1, n, sum, blackOutside, b1, b2, r1, r2, taps);
 }
 
+// The part of ofxsFilterInterpolate2DRows() of one column (or row) along the row: the samples at base + index[j] * step,
+// weighted by ka * k[j] (skipped where that is 0), added to acc in order, and with clamp their range to vmin and vmax;
+// with checkBlack, the taps outside the bounds (index < 0) set *black instead. Whether a sample was read. The sums run
+// in local copies, for the compilers: with the caller's arrays in the loop, GCC 13 (x86-64) spilled half of each pixel
+// to the stack and read it back whole, a store-forwarding stall at every tap.
+template <class PIX, int nComponents, bool clamp, bool checkBlack>
+inline bool
+ofxsFilterRowsColumnSum(const char* base,
+                        std::ptrdiff_t step,
+                        double ka,
+                        const double* k,
+                        const int* index,
+                        int n,
+                        double* acc,
+                        double* vmin,
+                        double* vmax,
+                        bool* black)
+{
+    double a[nComponents];
+    double lo[nComponents];
+    double hi[nComponents];
+    for (int c = 0; c < nComponents; ++c) {
+        a[c] = acc[c];
+        lo[c] = clamp ? vmin[c] : 0.;
+        hi[c] = clamp ? vmax[c] : 0.;
+    }
+    bool read = false;
+    for (int j = 0; j < n; ++j) {
+        const double w = ka * k[j];
+        if (w == 0.) {
+            continue;
+        }
+        if ( checkBlack && (index[j] < 0) ) {
+            *black = true; // outside the bounds: a zero sample
+
+            continue;
+        }
+        read = true;
+        const PIX* p = (const PIX*)(base + index[j] * step);
+        for (int c = 0; c < nComponents; ++c) {
+            a[c] += w * p[c];
+            if (clamp) {
+                lo[c] = (std::min)(lo[c], (double)p[c]);
+                hi[c] = (std::max)(hi[c], (double)p[c]);
+            }
+        }
+    }
+    for (int c = 0; c < nComponents; ++c) {
+        acc[c] = a[c];
+        if (clamp) {
+            vmin[c] = lo[c];
+            vmax[c] = hi[c];
+        }
+    }
+
+    return read;
+}
+
 // Interpolation along the rows of the output, as the reference's Transform and Card3D do it (measured with
 // the image of one white pixel through 70 affine transforms: the weights below are its, to 5 decimals; in
 // perspective the reference sizes the filter of the other axis in a way that was not found, see
@@ -2987,6 +3045,7 @@ ofxsFilterInterpolate2DRows(double fx,
     }
     const char* data = (const char*)srcImg->getPixelData();
     const std::ptrdiff_t rowBytes = srcImg->getRowBytes();
+    constexpr std::ptrdiff_t pixelBytes = nComponents * sizeof(PIX);
     // Deringing: the range clamp of each pass
     const bool perPass = clamp && (clampMode == FilterClampEnum::eFilterClampNegative);
     if (perPass || clipNegative) {
@@ -3101,28 +3160,28 @@ ofxsFilterInterpolate2DRows(double fx,
         if (have < 0) {
             continue;
         }
-        for (int j = 0; j < tc.n; ++j) {
-            const double w = ta.k[i] * tc.k[j];
-            if (w == 0.) {
-                continue;
-            }
-            const int xi = rows ? ta.index[i] : tc.index[j];
-            const int yi = rows ? tc.index[j] : ta.index[i];
-            if ( (xi < 0) || (yi < 0) ) {
-                black = true; // outside the bounds: a zero sample
-
-                continue;
-            }
-            any = true;
-            const PIX* p = (const PIX*)(data + yi * rowBytes) + xi * nComponents;
-            for (int c = 0; c < nComponents; ++c) {
-                acc[c] += w * p[c];
-                if (clamp) {
-                    vmin[c] = (std::min)(vmin[c], (double)p[c]);
-                    vmax[c] = (std::max)(vmax[c], (double)p[c]);
+        const double ka = ta.k[i];
+        const int ia = ta.index[i];
+        if (ia < 0) {
+            // a black column (or row): a zero sample wherever the weight is not 0
+            for (int j = 0; j < tc.n; ++j) {
+                if (ka * tc.k[j] != 0.) {
+                    black = true;
+                    break;
                 }
             }
+            continue;
         }
+        // the tap j of the column (or row) is at base + tc.index[j] * step
+        const char* const base = rows ? data + (std::ptrdiff_t)ia * pixelBytes : data + ia * rowBytes;
+        const std::ptrdiff_t step = rows ? rowBytes : pixelBytes;
+        const double* const kc = tc.k;
+        const int* const ic = tc.index;
+        const int nc = tc.n;
+        const bool read = tc.black ?
+                          ofxsFilterRowsColumnSum<PIX, nComponents, clamp, true>(base, step, ka, kc, ic, nc, acc, vmin, vmax, &black) :
+                          ofxsFilterRowsColumnSum<PIX, nComponents, clamp, false>(base, step, ka, kc, ic, nc, acc, vmin, vmax, &black);
+        any = any || read;
     }
     for (int c = 0; c < nComponents; ++c) {
         double I = any ? acc[c] : 0.;
