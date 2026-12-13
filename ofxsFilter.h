@@ -487,6 +487,29 @@ ofxsFilterDescribeParamsInterpolate2D(OFX::ImageEffectDescriptor &desc,
     }
 } // ofxsFilterDescribeParamsInterpolate2D
 
+// The Black Outside of a render of src, whose effect's own Black Outside is blackOutside. A host that folds transforms
+// into the source image (kFnOfxPropMatrix2D) and their edge handling (kNatronOfxImageEffectHostPropSupportsTransformEdges)
+// gives the setting of the folded effect closest to the source that has Black Outside or Extend Edges on, which
+// replaces blackOutside; Extend Edges is Black Outside off (the filters repeat the source's edge pixels). None (nothing
+// folded, no src, or another host): blackOutside.
+inline bool
+ofxsFoldedBlackOutside(const OFX::Image* src,
+                       bool blackOutside)
+{
+#ifdef OFXS_SUPPORT_HAS_TRANSFORM_EDGES
+    if ( src && OFX::getImageEffectHostDescription()->supportsTransformEdges ) {
+        const OFX::TransformEdgesEnum folded = src->getTransformEdges();
+        if (folded != OFX::eTransformEdgesNone) {
+            return folded == OFX::eTransformEdgesBlackOutside;
+        }
+    }
+#else
+    (void)src;
+#endif
+
+    return blackOutside;
+}
+
 // The Downscale Filtering choice (kParamFilterDownscale), for the plug-ins whose render uses
 // ofxsFilterInterpolate2DPrefilter(): define it right after ofxsFilterDescribeParamsInterpolate2D() (after
 // Black Outside), so that the parameters that Nuke also has keep its order (Nuke has no such knob).

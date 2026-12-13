@@ -418,18 +418,9 @@ Transform3x3Plugin::setupAndProcess(Transform3x3ProcessorBase &processor,
         if (_blackOutside) {
             _blackOutside->getValueAtTime(time, blackOutside);
         }
-#ifdef OFXS_SUPPORT_HAS_TRANSFORM_EDGES
-        // the edge handling of the transforms that the host folded into the source image's (kFnOfxPropMatrix2D), on a
-        // host that folds it (kNatronOfxImageEffectHostPropSupportsTransformEdges): the setting of the folded effect
-        // closest to the source that has Black Outside or Extend Edges on, which replaces this effect's own (the fold is
-        // not exact, see getTransform). Extend Edges renders as Black Outside off: the filters repeat the source's edge
-        // pixels. None (nothing folded, or a host without the flag): this effect's own settings.
-        const TransformEdgesEnum folded =
-            getImageEffectHostDescription()->supportsTransformEdges ? src->getTransformEdges() : eTransformEdgesNone;
-        if (folded != eTransformEdgesNone) {
-            blackOutside = (folded == eTransformEdgesBlackOutside);
-        }
-#endif
+        // the edge handling of the transforms that the host folded into the source image replaces this effect's own
+        // (the fold is not exact, see getTransform)
+        blackOutside = ofxsFoldedBlackOutside(src.get(), blackOutside);
         if (_masked && _mix) {
             _mix->getValueAtTime(time, mix);
         }

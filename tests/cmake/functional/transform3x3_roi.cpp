@@ -44,7 +44,8 @@
 //
 // The edge handling of folded transforms (openfx-supportext#350, testGetTransformEdges and testTransformEdges): what
 // getTransform gives and reports for each edge setting, and the render of a source image that carries a folded edge
-// value, on hosts with and without the flag, also against the chain rendered node by node.
+// value, on hosts with and without the flag, also against the chain rendered node by node; and the shared
+// ofxsFoldedBlackOutside on its own (testFoldedBlackOutside).
 //
 // Box under a perspective that the host concatenates from upstream (openfx-supportext#386, testBoxFoldedPerspective):
 // Box integrates the bounding box of the output pixel's projected corners, so a tile rendered from the source that the
@@ -3585,6 +3586,43 @@ testFieldedSupportRoI()
     OFX::Private::gEffectSuite = savedEffectSuite;
 }
 
+#ifdef OFXS_SUPPORT_HAS_TRANSFORM_EDGES
+// ofxsFoldedBlackOutside (the Black Outside of a render, which Transform3x3 and the plug-ins that fold their own
+// transforms share): on a host with the flag, a folded Black Outside or Extend Edges on the source image replaces the
+// effect's own setting; with nothing folded, no property, no image, or a host without the flag, the effect's own
+void
+testFoldedBlackOutside()
+{
+    const OfxRectI b = { 0, 0, 1, 1 };
+    const double identity[9] = { 1, 0, 0, 0, 1, 0, 0, 0, 1 };
+    // edges: -1 no property, 0 none, 1 Black Outside, 2 Extend Edges
+    for (int edges = -1; edges <= 2; ++edges) {
+        RenderImage img( b, [](int, int) { return 0.f; } );
+        SxMock::setImageTransform(img.props, identity, edges);
+        const OFX::Image image( img.props.handle() );
+        for (int flag = 0; flag < 2; ++flag) {
+            SxMock::setSupportsTransformEdges(flag != 0);
+            for (int own = 0; own < 2; ++own) {
+                const bool expected = (flag && (edges == 1)) ? true : (flag && (edges == 2)) ? false : (own != 0);
+                const bool got = OFX::ofxsFoldedBlackOutside(&image, own != 0);
+                ++gChecks;
+                if (got != expected) {
+                    ++gFailures;
+                    std::printf("FAIL ofxsFoldedBlackOutside: edges %d, host %s the flag, own %d: %d, expected %d\n", edges,
+                                flag ? "with" : "without", own, (int)got, (int)expected);
+                }
+                ++gChecks;
+                if (OFX::ofxsFoldedBlackOutside(nullptr, own != 0) != (own != 0)) {
+                    ++gFailures;
+                    std::printf("FAIL ofxsFoldedBlackOutside: no image, own %d\n", own);
+                }
+            }
+        }
+    }
+    SxMock::setSupportsTransformEdges(false);
+}
+#endif
+
 } // namespace
 
 int
@@ -3608,6 +3646,7 @@ main()
     testGetTransformDirBlur();
     testDirBlurClampIdentity();
 #ifdef OFXS_SUPPORT_HAS_TRANSFORM_EDGES
+    testFoldedBlackOutside();
     testFoldDirBlur();
     testTransformEdges();
     testBoxFoldedPerspective();
