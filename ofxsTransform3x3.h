@@ -176,7 +176,10 @@ protected:
     {
         std::vector<OFX::Matrix3x3> invtransform; // in pixel coordinates, from the output to the source
         std::vector<double> invtransformalpha; // their weights (empty: uniform)
-        double motionblur; // the motion blur quality (0 for a single transform)
+        double motionblur = 0.; // the motion blur quality (0 for a single transform)
+        // with a single transform, the time it is taken at: the render's time, or the shutter's start when every sample
+        // over the shutter gives the same transform (getInverseTransforms)
+        double transformTime = 0.;
     };
 
     RenderInverseTransforms getRenderInverseTransforms(double time, int view, const OfxPointD& renderScale, bool fielded,

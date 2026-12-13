@@ -27,7 +27,7 @@
 
 #include <memory>
 #include <cmath>
-#include <cfloat> // FLT_MIN
+#include <cfloat> // FLT_MIN, DBL_MAX
 #include <algorithm>
 #include <iterator> // std::back_inserter
 #include <vector>
@@ -62,8 +62,6 @@
 #endif
 
 using namespace OFX;
-
-#define SCALE_MAX 10000.
 
 #define CIRCLE_RADIUS_BASE 30.
 #define CIRCLE_RADIUS_MIN 15.
@@ -127,7 +125,8 @@ ofxsTransformDescribeParams(ImageEffectDescriptor &desc,
         param->setDoubleType(eDoubleTypeScale);
         //param->setDimensionLabels("w","h");
         param->setDefault(1, 1);
-        param->setRange(-SCALE_MAX, -SCALE_MAX, SCALE_MAX, SCALE_MAX);
+        // no hard range, as in the reference host (#422); set explicitly, as Mix's, for hosts with another default
+        param->setRange(-DBL_MAX, -DBL_MAX, DBL_MAX, DBL_MAX);
         param->setDisplayRange(0.1, 0.1, 10, 10);
         param->setIncrement(0.01);
         param->setLayoutHint(eLayoutHintNoNewLine, 1);

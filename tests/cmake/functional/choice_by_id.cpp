@@ -15,11 +15,13 @@
 // - its animation (kOfxParamPropAnimates): Filter, Downscale Filtering, Shutter Offset and Skew Order animate, the
 //   others don't.
 // Ramp Type and Skew Order are also described with their old names (type, skewOrder), which Ramp, Transform, GodRays
-// and others still use. It also checks that Format, whose options the host fills, stays a Choice param.
+// and others still use. It also checks that Format, whose options the host fills, stays a Choice param, and that
+// Transform's Scale has no hard range (#422).
 // Why: projects restore these params by option ID once they are StrChoice params, and by index before: the IDs, their
 // order, the defaults and the animation must be those of the Choice params that the released versions saved.
 //
 // Prints one line per failed check, and exits with 0 if all passed.
+#include <cfloat>
 #include <cstring>
 #include <memory>
 #include <string>
@@ -190,6 +192,17 @@ testProfile(const HostProfile& profile)
     checkByID(mock, { kParamGeneratorOutputComponents, { "RGBA", "RGB", "Alpha" }, 1, false });
     checkByID(mock, { kParamGeneratorOutputBitDepth, { "32f", "8u" }, 0, false });
     checkChoice(mock, kParamGeneratorFormat);
+    // not a choice: Transform's Scale, which this test describes anyway, has no hard range, as in the reference host
+    // (#422), with the display range [0.1, 10], under its new and its old name
+    for (SxMock::Effect* m : { &mock, &oldMock }) {
+        const char* const name = (m == &mock) ? kParamTransformScale : kParamTransformScaleOld;
+        const auto& d = m->params.params[name]->props.d;
+        check( (d.at(kOfxParamPropMin) == std::vector<double>{ -DBL_MAX, -DBL_MAX }) &&
+               (d.at(kOfxParamPropMax) == std::vector<double>{ DBL_MAX, DBL_MAX }) &&
+               (d.at(kOfxParamPropDisplayMin) == std::vector<double>{ 0.1, 0.1 }) &&
+               (d.at(kOfxParamPropDisplayMax) == std::vector<double>{ 10., 10. }),
+               std::string(gProfile->what) + ", " + name + ": no hard range, display range [0.1, 10]" );
+    }
 }
 } // namespace
 

@@ -158,8 +158,9 @@ add_subdirectory(otherdir)
 #      describe, openfx-misc#534, and its render: the source's edge pixels repeat, also in tiles from the RoI and with
 #      motion blur), and the edge handling of folded transforms (what
 #      getTransform reports, and the render of a folded edge value, #350), and the draft getTransform of directional
-#      blur at its Amount, and its fold with a rotation (#364); also built as functional_transform3x3_roi_sanitize,
-#      see below;
+#      blur at its Amount, and its fold with a rotation (#364), and motion blur over a shutter that doesn't contain the
+#      current time, with a transform that is the identity only at that time (its render, isIdentity, RoI and RoD,
+#      #419); also built as functional_transform3x3_roi_sanitize, see below;
 #    - generator_choices: GeneratorPlugin's RoD and clip preferences with Extent and Output Components values
 #      that are not options (#327); also built as functional_generator_choices_sanitize;
 #    - matrix_rotation: ofxsMatrix2D.h's rotations are exact at the multiples of 90 degrees, also about
@@ -233,7 +234,8 @@ add_subdirectory(otherdir)
 #      Offset, By, Ramp Type, Skew Order, Extent, Output Components, Output Bit Depth; Ramp Type and Skew Order also
 #      with their old names) are StrChoice params only on a host with StrChoice and the restore property (and
 #      StrChoice animation, for those that animate), Choice params elsewhere (OFX 1.4 hosts), with the released
-#      option IDs, defaults and animation on every host; Format stays a Choice param.
+#      option IDs, defaults and animation on every host; Format stays a Choice param; Transform's Scale
+#      has no hard range.
 sx_test_program(functional_overlay_pen overlay_pen.cpp)
 supportext_add_sources(functional_overlay_pen COMPONENTS POSITION_INTERACT TRANSFORM_INTERACT
                        RECTANGLE_INTERACT RAMP TRACKING)

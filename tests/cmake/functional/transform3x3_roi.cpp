@@ -58,6 +58,10 @@
 // matrix of the render at the Amount, and the identity at Amount 0, with the edge handling reported, and the fold of a
 // directional blur and a rotation against the chain rendered node by node.
 //
+// Motion blur over a shutter that doesn't contain the current time (openfx-supportext#419,
+// testShutterOffTimeIdentity): a transform that is the identity at the current time but the same translation over the
+// whole shutter renders translated, and the isIdentity action, the RoI and the RoD (with Extend Edges) agree.
+//
 // Prints one line per failed check, and exits with 0 if all passed.
 #include <algorithm>
 #include <array>
@@ -100,9 +104,10 @@ public:
 
     OFX::Matrix3x3 inverse;
     double velocity = 0.; // the inverse transform's translation in x per frame (0: not animated)
-    bool identity = false; // what isIdentity(time) says
+    double offTimeShift = 0.; // the inverse transform's translation in x at every time but 0 (a step at time 0)
+    bool identity = false; // what isIdentity(time) says at time 0, and at every time without offTimeShift
 
-    bool isIdentity(double /*time*/) OVERRIDE { return identity; }
+    bool isIdentity(double time) OVERRIDE { return identity && ( (time == 0.) || (offTimeShift == 0.) ); }
 
     // setExactRoDMargins(true), for the RoD check of an unknown filter
     void exactRoDMargins() { setExactRoDMargins(true); }
@@ -141,6 +146,9 @@ private:
             H.m[5] *= amount;
         }
         H.m[2] += velocity * time;
+        if (time != 0.) {
+            H.m[2] += offTimeShift;
+        }
         if (invert) {
             // the forward transform, which the RoD action asks for
             return H.inverse(invtransform);
@@ -2969,6 +2977,141 @@ testDirBlurClampIdentity()
 #endif
 }
 
+// Motion blur over a shutter that doesn't contain the current time (#419): a Shutter Custom Offset of 1 and a shutter
+// of 0.5, with a transform that is the identity at time 0 (isIdentity(0)) and the same translation by 3 in x over the
+// whole shutter, so that the render keeps one transform, the one at the shutter's start. In a new version (the Deringing
+// param, whose pass-through at the identity is the one that went wrong), the render is the translated source, not the
+// source passed through; the isIdentity action says no identity; the RoI is the translated one; and with Extend Edges on
+// and Black Outside off, the RoD covers the source RoD as well as its translated image, as for any transform that is not
+// the identity. The controls, which the fix doesn't change: a transform that is the identity over the shutter too passes
+// the source through, bit for bit, and its RoD is the source RoD.
+void
+testShutterOffTimeIdentity()
+{
+    static OfxImageEffectSuiteV1 es = *OFX::Private::gEffectSuite;
+    es.clipGetRegionOfDefinition = clipGetRegionOfDefinition;
+    es.clipGetImage = clipGetImage;
+    es.abort = neverAbort;
+    OfxImageEffectSuiteV1* const savedEffectSuite = OFX::Private::gEffectSuite;
+    OFX::Private::gEffectSuite = &es;
+    const OfxRectD savedSrcRoD = gSrcRoD;
+    gSrcRoD = { 0., 0., 40., 30. };
+    const OfxRectI srcB = { 0, 0, 40, 30 };
+    const double shift = 3.;
+    for (const bool moved : { true, false }) {
+        const char* const id = moved ? "identity at time, translated over the shutter" : "identity over the shutter";
+        Instance in(false, true, (int)eShutterOffsetCustom, /*extendEdges=*/1);
+        in.mock.addParam(kParamFilterDeringing, kOfxParamTypeBoolean, V{0.});
+        in.mock.params.params[kParamShutterCustomOffset]->value[0] = 1.;
+        in.mock.params.params[kParamFilterType]->value[0] = (double)OFX::eFilterImpulse;
+        in.setBool(kParamFilterBlackOutside, false);
+        in.setDownscale(OFX::eFilterDownscaleSupersampling);
+        in.construct(false, true);
+        in.plugin->inverse.setIdentity();
+        in.plugin->identity = true;
+        in.plugin->offTimeShift = moved ? shift : 0.;
+
+        // the isIdentity action
+        OFX::IsIdentityArguments iargs;
+        iargs.time = 0.;
+        iargs.renderScale.x = iargs.renderScale.y = 1.;
+        iargs.renderWindow = { 0, 0, 30, 30 };
+        iargs.fieldToRender = OFX::eFieldNone;
+#ifdef OFX_EXTENSIONS_NUKE
+        iargs.view = 0;
+#endif
+        iargs.isThumbnailRender = false;
+        OFX::Clip* identityClip = NULL;
+        double identityTime = 0.;
+#ifdef OFX_EXTENSIONS_NUKE
+        int identityView = 0;
+        std::string identityPlane;
+        const bool identity = static_cast<OFX::ImageEffect&>(*in.plugin).isIdentity(iargs, identityClip, identityTime,
+                                                                                  identityView, identityPlane);
+#else
+        const bool identity = static_cast<OFX::ImageEffect&>(*in.plugin).isIdentity(iargs, identityClip, identityTime);
+#endif
+        ++gChecks;
+        if (moved && identity) {
+            ++gFailures;
+            std::printf("FAIL shutter off time, %s: the isIdentity action says identity\n", id);
+        }
+
+        // the RoI of the window (0, 0)-(30, 30): from x = 3 (the source pixels the render reads), with the translation
+        OFX::RegionsOfInterestArguments rargs;
+        rargs.time = 0.;
+        rargs.renderScale.x = rargs.renderScale.y = 1.;
+        rargs.regionOfInterest = { 0., 0., 30., 30. };
+#ifdef OFX_EXTENSIONS_NUKE
+        rargs.view = 0;
+#endif
+        rargs.isThumbnailRender = false;
+        RoISetter setter;
+        in.plugin->getRegionsOfInterest(rargs, setter);
+        const double dx = moved ? shift : 0.;
+        ++gChecks;
+        if ( !setter.set || (setter.roi.x1 > dx) || (setter.roi.x2 < 30. + dx) ) {
+            ++gFailures;
+            std::printf("FAIL shutter off time, %s: source RoI (%g, %g)-(%g, %g) misses x in [%g, %g]\n", id, setter.roi.x1,
+                        setter.roi.y1, setter.roi.x2, setter.roi.y2, dx, 30. + dx);
+        }
+
+        // the RoD, with Extend Edges: the source RoD and its translated image
+        OFX::RegionOfDefinitionArguments dargs;
+        dargs.time = 0.;
+        dargs.renderScale.x = dargs.renderScale.y = 1.;
+#ifdef OFX_EXTENSIONS_NUKE
+        dargs.view = 0;
+#endif
+        dargs.isThumbnailRender = false;
+        OfxRectD rod = { 0., 0., 0., 0. };
+        const bool hasRoD = in.plugin->getRegionOfDefinition(dargs, rod);
+        const OfxRectD expectedRoD = { -dx, 0., 40., 30. };
+        ++gChecks;
+        if ( !hasRoD || !sameRect(rod, expectedRoD) ) {
+            ++gFailures;
+            std::printf("FAIL shutter off time, %s, Extend Edges: RoD (%g, %g)-(%g, %g), expected (%g, %g)-(%g, %g)\n", id,
+                        rod.x1, rod.y1, rod.x2, rod.y2, expectedRoD.x1, expectedRoD.y1, expectedRoD.x2, expectedRoD.y2);
+        }
+
+        // the render of the window (0, 0)-(30, 30), Impulse: the source at (x + 3, y), or the source itself
+        RenderImageOf<float> src( srcB, [](int x, int y) { return x + 100 * y; } );
+        const OfxRectI win = { 0, 0, 30, 30 };
+        RenderImageOf<float> dst( win, [](int, int) { return -1; } );
+        gImages[in.mock.clips[kOfxImageEffectOutputClipName].get()] = &dst.props;
+        gImages[in.mock.clips[kOfxImageEffectSimpleSourceClipName].get()] = &src.props;
+        OFX::RenderArguments args = OFX::RenderArguments();
+        args.time = 0.;
+        args.renderScale.x = args.renderScale.y = 1.;
+        args.renderWindow = win;
+        args.fieldToRender = OFX::eFieldNone;
+        args.renderQualityDraft = false;
+        OfxStatus status = kOfxStatOK;
+        try {
+            static_cast<OFX::ImageEffect&>(*in.plugin).render(args);
+        } catch (const OFX::Exception::Suite& e) {
+            status = e.status();
+        }
+        gImages.clear();
+        int differ = 0;
+        for (int y = win.y1; y < win.y2; ++y) {
+            for (int x = win.x1; x < win.x2; ++x) {
+                for (int ch = 0; ch < 4; ++ch) {
+                    differ += ( dst.at(win, x, y, ch) != src.at(srcB, x + (int)dx, y, ch) );
+                }
+            }
+        }
+        ++gChecks;
+        if ( (status != kOfxStatOK) || differ ) {
+            ++gFailures;
+            std::printf("FAIL shutter off time, %s: render %s, %d values differ from the source at (x + %g, y)\n", id,
+                        OFX::mapStatusToString(status), differ, dx);
+        }
+    }
+    gSrcRoD = savedSrcRoD;
+    OFX::Private::gEffectSuite = savedEffectSuite;
+}
+
 // The getTransform action (the host's concatenation of the transforms) of an instance with the inverse transform H, for
 // every edge setting (Extend Edges without the param, unchecked or checked; Black Outside; at the identity), in draft and
 // non-draft renders, and with motion blur:
@@ -3645,6 +3788,7 @@ main()
     testExtendEdgesRender();
     testGetTransformDirBlur();
     testDirBlurClampIdentity();
+    testShutterOffTimeIdentity();
 #ifdef OFXS_SUPPORT_HAS_TRANSFORM_EDGES
     testFoldedBlackOutside();
     testFoldDirBlur();

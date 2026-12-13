@@ -259,6 +259,7 @@ Transform3x3Plugin::getRenderInverseTransforms(double time,
                                                double dstpixelAspectRatio) const
 {
     RenderInverseTransforms ret;
+    ret.transformTime = time;
     std::vector<Matrix3x3>& invtransform = ret.invtransform;
     std::vector<double>& invtransformalpha = ret.invtransformalpha;
     size_t invtransformsizealloc = 0;
@@ -304,6 +305,12 @@ Transform3x3Plugin::getRenderInverseTransforms(double time,
         _shuttercustomoffset->getValueAtTime(time, shuttercustomoffset);
 
         invtransformsize = getInverseTransforms(time, view, renderScale, fielded, srcpixelAspectRatio, dstpixelAspectRatio, invert, shutter, shutteroffset, shuttercustomoffset, &invtransform.front(), invtransformsizealloc);
+        if (invtransformsize == 1) {
+            // the one transform kept is the one at the shutter's start (range.min), which need not be time (#419)
+            OfxRangeD range;
+            shutterRange(time, shutter, shutteroffset, shuttercustomoffset, &range);
+            ret.transformTime = range.min;
+        }
     } else if (directionalBlur && (motionblur != 0.)) {
         invtransformsizealloc = kTransform3x3MotionBlurCount;
         invtransform.resize(invtransformsizealloc);
@@ -451,10 +458,13 @@ Transform3x3Plugin::setupAndProcess(Transform3x3ProcessorBase &processor,
         invtransformalpha.swap(transforms.invtransformalpha);
         invtransformsize = invtransform.size();
         // eFilterClampNegative (the Deringing param's presence) at the identity, as isIdentity and getTransform see it
-        // (a directional blur of Amount 0, or isIdentity(time)), without blur and between clips of the same PAR: the
-        // source passes through, whatever the filter, Clamp and Deringing (Transform3x3Processor::passesThrough), also
-        // where the inverse transform in pixels differs from the identity by rounding (e.g. at PAR 0.91)
-        passThrough = _deringing && (motionblur == 0.) && ( getRegionBlurParams(time).amountNone || isIdentity(time) ) &&
+        // (a directional blur of Amount 0, or isIdentity at the time of the transform rendered: with motion blur, a
+        // shutter whose samples all give the same transform renders the one at its start, #419), without blur and between
+        // clips of the same PAR: the source passes through, whatever the filter, Clamp and Deringing
+        // (Transform3x3Processor::passesThrough), also where the inverse transform in pixels differs from the identity by
+        // rounding (e.g. at PAR 0.91)
+        passThrough = _deringing && (motionblur == 0.) &&
+                      ( getRegionBlurParams(time).amountNone || isIdentity(transforms.transformTime) ) &&
                       ( src->getPixelAspectRatio() == _dstClip->getPixelAspectRatio() );
 #ifdef OFX_EXTENSIONS_NUKE
         // compose with the input transform
@@ -857,7 +867,9 @@ Transform3x3Plugin::getRegionOfDefinition(const RegionOfDefinitionArguments &arg
     RegionBlurParams blur = getRegionBlurParams(time);
     blur.invert = !blur.invert; // only for getRegionOfDefinition
 
-    bool identity = isIdentity(args.time);
+    // with a shutter motion blur, the render's transforms are those over the shutter, which need not contain time: the
+    // identity at time is not the render's (#419)
+    const bool identity = !blur.shutterBlurred() && isIdentity(args.time);
 
     // set rod from srcRoD
 #ifdef OFX_EXTENSIONS_NUKE
@@ -868,9 +880,9 @@ Transform3x3Plugin::getRegionOfDefinition(const RegionOfDefinitionArguments &arg
 
     // If identity do not expand for black outside, otherwise we would never be able to have identity.
     // We want the RoD to be the same as the src RoD when we are identity. With a shutter motion
-    // blur, transformRegion returns the blurred RoD even then, which the render fills like any other
-    // transform (with directional blur, it returns the source RoD at identity).
-    const bool expandForBlackOutside = ( !identity || blur.shutterBlurred() );
+    // blur, transformRegion returns the blurred RoD even when the transform is the identity at time, which the render
+    // fills like any other transform (with directional blur, it returns the source RoD at identity).
+    const bool expandForBlackOutside = !identity;
     bool blackOutside = false;
     if (_blackOutside) {
         _blackOutside->getValueAtTime(time, blackOutside);
