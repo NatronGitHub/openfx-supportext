@@ -1366,15 +1366,14 @@ Transform3x3Plugin::renderInternalForBitDepth(const RenderArguments &args)
         interpolateRow = &transform3x3InterpolateRow<PIX, nComponents, F>;
         twoPassRows = transform3x3TwoPassRowsOf<PIX, nComponents, F>();
     });
-    // a Filter value outside FilterEnum (a corrupt project, a buggy host): fail, rather than leave the output
-    // unwritten (#306)
-    ofxsRenderFailsUnless(*this, known, "Unknown filter");
+    // a Filter value outside FilterEnum (a corrupt project, a buggy host) fails the render, rather than leave the
+    // output unwritten (#306), and so do the Downscale Filtering and Shutter Offset values below: one
+    // ofxsRenderFailsUnless call at the end, so that a render clears the persistent message once
     bool knownDownscale = true;
     if (!args.renderQualityDraft) {
         getDownscale(time, &knownDownscale);
     }
     // the same for a Downscale Filtering value outside FilterDownscaleEnum (draft renders are Supersampling)
-    ofxsRenderFailsUnless(*this, knownDownscale, "Unknown downscale filtering");
     // the Shutter Offset is read only with a shutter and motion blur, without directional blur (the condition of
     // getRenderInverseTransforms()): an unknown value fails the render only then, so that a value that isn't
     // used doesn't stop a render that was well defined (#327)
@@ -1393,8 +1392,12 @@ Transform3x3Plugin::renderInternalForBitDepth(const RenderArguments &args)
             shutterOffsetOf(_shutteroffset, time, &knownShutterOffset);
         }
     }
-    // a Shutter Offset value outside ShutterOffsetEnum: fail, as for the filter (#327)
-    ofxsRenderFailsUnless(*this, knownShutterOffset, "Unknown shutter offset");
+    // a Shutter Offset value outside ShutterOffsetEnum: fail, as for the filter (#327); the first unknown value
+    // gives the message
+    const char* unknown = !known ? "Unknown filter" :
+                          !knownDownscale ? "Unknown downscale filtering" :
+                          !knownShutterOffset ? "Unknown shutter offset" : nullptr;
+    ofxsRenderFailsUnless(*this, unknown == nullptr, unknown);
     Processor fred(*this, filter, interpolateRow, twoPassRows, _masked, ofxsFilterClampsRange(clamp, deringing, clampMode));
     fred.setFilterClamp( clampMode, ofxsFilterClipsNegative(clamp, clampMode) );
     setupAndProcess(fred, args);
