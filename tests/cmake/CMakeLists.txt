@@ -59,9 +59,9 @@ add_subdirectory(functional)
 # later CMake prints "SKIPPED: <why>", only right before its return(): ctest reports a test that
 # prints it as skipped, even if it fails afterwards.
 # oldpolicy declares cmake_minimum_required(VERSION 3.1), which CMake 4 rejects (policy versions
-# below 3.5 were removed): it runs with this CMake if it is 3.x, else with SX_CMAKE3. The Linux CI
-# job installs CMake 3.31 for it and sets SX_REQUIRE_CMAKE3, so that it runs, or fails, whatever
-# the runner's CMake (#275); elsewhere, without a CMake 3, it is disabled.
+# below 3.5 were removed): it runs with this CMake if it is 3.x, else with SX_CMAKE3. The Linux and
+# macOS CI jobs install CMake 3.31 for it and set SX_REQUIRE_CMAKE3, so that it runs, or fails,
+# whatever the runner's CMake (#275); elsewhere, without a CMake 3, it is disabled.
 set(SX_CMAKE3 "" CACHE FILEPATH "a CMake 3.x executable for regression_oldpolicy, if this CMake is 4 or later")
 option(SX_REQUIRE_CMAKE3 "make regression_oldpolicy fail, instead of disabling it, without a CMake 3.x" OFF)
 # SX_REQUIRE_VECTOR_KERNEL (CI's GCC and clang jobs): functional_vector_identity fails if its vector build has

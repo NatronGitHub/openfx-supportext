@@ -1,7 +1,7 @@
 name: Extended builds
 
 # Extra variants that are not run per push or pull request, plus the per-PR
-# macOS build and the Windows MSYS2 UCRT64 build (the per-PR Windows build is MSVC):
+# Linux and macOS builds and the Windows MSYS2 UCRT64 build (the per-PR Windows build is MSVC):
 # C++20 (RB-2.6 Qt6
 # builds and RB-2.7) and C++23. Weekly on Saturday at 03:17 UTC, or on demand.
 # The build key (NatronGitHub/Natron#2156): weekly-inputs, then Natron's read-only
@@ -35,6 +35,17 @@ jobs:
       name: Windows (MSYS2 UCRT64)
       os: windows-2022
       shell: 'msys2 {0}'
+
+  # the per-PR Linux build, weekly too: the CMake helper tests (the unload, sanitize and
+  # regression_oldpolicy tests included) and the openfx-misc smoke tests, so that a week with no
+  # push still runs them against openfx master and openfx-misc master
+  # (named as ci.yml's job, so that it restores the ccache directory of the pushes)
+  # Rolling: apt on ubuntu-24.04, openfx master and openfx-misc master
+  linux:
+    uses: ./.github/workflows/build-one.yml
+    with:
+      name: Ubuntu 24.04 (GCC)
+      os: ubuntu-24.04
 
   # the per-PR macOS build (also run per PR, after Linux and Windows)
   # Rolling: the runner's Xcode, openfx master and openfx-misc master

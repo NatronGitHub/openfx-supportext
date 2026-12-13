@@ -1,13 +1,13 @@
 name: Build (one platform)
 
 # Reusable: the per-platform build used by ci.yml (per push / pull request: Linux,
-# macOS) and extended.yml (weekly: macOS, Windows MSYS2 UCRT64). Compiles every
+# macOS) and extended.yml (weekly: Linux, macOS, Windows MSYS2 UCRT64). Compiles every
 # SupportExt source file with CMake and Ninja (the top-level CMakeLists.txt compile check) in
 # C++17 with warnings as errors, against
 # openfx master, runs the CMake helper tests, then (Linux, macOS) builds openfx-misc with this
 # SupportExt and renders all its plug-ins with hostDemo (openfx-misc's
 # smoketest.sh), then again with hostDemo as an OFX 1.4-only host (--ofx14), and renders a few
-# with their choice params as StrChoice params (hostDemo --strchoice, built from openfx master).
+# with their choice params as StrChoice params (the same hostDemo, with --strchoice).
 # Linux and Windows (MSYS2) compile through ccache, kept between runs by actions/cache.
 
 on:
@@ -126,10 +126,11 @@ jobs:
         # unloaded by dlclose; not on Windows)
         run: |
           set -eo pipefail
-          # Linux: CMake 3.31 from PyPI for regression_oldpolicy (CMake 4 rejects its 3.1
+          # Linux and macOS: CMake 3.31 from PyPI for regression_oldpolicy (CMake 4 rejects its 3.1
           # policies), used (SX_CMAKE3) only when the runner's CMake is 4, so that the test runs
           # whatever the runner's CMake; there, a missing CMake 3 makes that test fail
-          # (SX_REQUIRE_CMAKE3) instead of disabling it (#275)
+          # (SX_REQUIRE_CMAKE3) instead of disabling it (#275). Not on Windows (the weekly
+          # MSYS2 job): nothing installs a CMake 3 there, and the test is disabled
           # Linux and macOS: openfx's plugin-unload-test must exist, else the configure fails,
           # instead of the unload tests being left out (SX_REQUIRE_UNLOAD_TEST, #287)
           # Linux (GCC) and macOS (clang): functional_vector_identity's vector build must have the float RGBA
@@ -139,7 +140,7 @@ jobs:
             unload=(-DSX_REQUIRE_UNLOAD_TEST=ON -DSX_REQUIRE_VECTOR_KERNEL=ON)
           fi
           cmake3=()
-          if [ "$RUNNER_OS" = Linux ]; then
+          if [ "$RUNNER_OS" = Linux ] || [ "$RUNNER_OS" = macOS ]; then
             cmake3=(-DSX_REQUIRE_CMAKE3=ON)
             if python3 -m venv "$RUNNER_TEMP/cmake3" && "$RUNNER_TEMP/cmake3/bin/pip" install -q 'cmake==3.31.*'; then
               cmake3+=("-DSX_CMAKE3=$RUNNER_TEMP/cmake3/bin/cmake")
@@ -153,11 +154,20 @@ jobs:
           n="$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 4)"
           CMAKE_BUILD_PARALLEL_LEVEL="$n" \
             ctest --test-dir "$RUNNER_TEMP/supportext-cmake-tests" -R functional_ -j "$n" --output-on-failure --no-tests=error
+      - name: Rows against the reference host
+        # functional_rows_reference's largest difference per scene, from which its twins are set (just above the
+        # largest over the CI platforms): printed here, since ctest shows a passing test's output only on failure
+        if: ${{ !cancelled() && steps.functional.outcome != 'skipped' }}
+        run: |
+          set -eo pipefail
+          # (MSYS2: RUNNER_TEMP is a Windows path)
+          tmp=$(cygpath -u "$RUNNER_TEMP" 2>/dev/null || echo "$RUNNER_TEMP")
+          "$tmp/supportext-cmake-tests/functional/functional_rows_reference"
       - name: CMake helper, regression tests
         # regression_*: past failures with consumer-created imported targets and old (3.1)
         # policies, separate projects that are configured and generated only (oldpolicy, which
-        # needs a CMake 3, runs with the CMake 3.31 that the functional step installs on Linux;
-        # with CMake 4 and no CMake 3, as on macOS and on the weekly MSYS2 job, it is disabled).
+        # needs a CMake 3, runs with the CMake 3.31 that the functional step installs on Linux and
+        # macOS; with CMake 4 and no CMake 3, as on the weekly MSYS2 job, it is disabled).
         # Also runs when the functional tests failed, so that a failure reports both kinds.
         if: ${{ !cancelled() && steps.functional.outcome != 'skipped' }}
         run: |
@@ -203,19 +213,15 @@ jobs:
       - name: Render choice params as StrChoice params (hostDemo --strchoice)
         # On a host that restores Choice params as StrChoice params (Natron), the params that
         # SupportExt defines with defineChoiceParamByID() are StrChoice params, set by option ID.
-        # hostDemo --strchoice is such a host (openfx 5053a492 or later; openfx-misc's pinned
-        # openfx, 84ef5fb6, is older: once it is 5053a492 or later, its installed hostDemo can be
-        # used instead of this build): build it from the openfx master checkout above, and render
-        # Transform (Filter), Constant (Extent, Output Components), Ramp (Ramp Type) and Invert
-        # (By) with an option set by ID, which must render as the same option set by index
-        # without --strchoice (.github/tools/strchoice-renders.sh). The plug-ins are not rebuilt.
+        # hostDemo --strchoice is such a host (openfx 5053a492 or later, which openfx-misc's pinned
+        # openfx is): with the hostDemo that the smoke test installed, render Transform (Filter),
+        # Constant (Extent, Output Components), Ramp (Ramp Type) and Invert (By) with an option set
+        # by ID, which must render as the same option set by index without --strchoice
+        # (.github/tools/strchoice-renders.sh). Neither the plug-ins nor hostDemo are rebuilt.
         if: runner.os != 'Windows'
         run: |
           set -eo pipefail
-          echo "hostDemo from openfx $(git -C openfx rev-parse HEAD)"
-          cmake -S openfx -B "$RUNNER_TEMP/openfx-hostdemo" -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_EXAMPLE_HOSTS=ON
-          cmake --build "$RUNNER_TEMP/openfx-hostdemo" --target hostDemo --parallel "$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 4)"
-          HOSTDEMO="$RUNNER_TEMP/openfx-hostdemo/HostSupport/examples/hostDemo" \
+          HOSTDEMO="$RUNNER_TEMP/openfx-misc-install/bin/hostDemo" \
             .github/tools/strchoice-renders.sh "$RUNNER_TEMP/openfx-misc-install"
       - name: ccache statistics
         if: ${{ !cancelled() && steps.ccache.outcome == 'success' }}

@@ -14,9 +14,11 @@
 //   16/15;
 // R and G every 5 pixels (every pixel at the edges and with Impulse), and B (the white pixel's response) at every pixel of each window: where the reference's
 // B is not listed, it is 0.
-// The edge scenes are expected to fail at 1e-5 (kCutScenes, each a strict expected failure: it fails the test if it
-// passes), and each is checked with a count of the pixels allowed past 1e-5, and a looser bound on them: with Black
-// Outside, the reference cuts its edge, black from 0.5 + s output pixels beyond the image of the source's edge, s the
+// The scenes that differ from the reference where it is known to are strict expected failures at 1e-5 (each fails the
+// test if it passes), and each keeps a passing twin, a looser bound: the Mitchell scenes (kMitchellScenes), the tie
+// column of the scale scenes (kTieScenes), and the edge scenes (kCutScenes), whose twins are a count of the pixels
+// allowed past 1e-5 (kMitchellTolerance with Mitchell) and a looser bound on them: with Black Outside, the reference
+// cuts its edge, black from 0.5 + s output pixels beyond the image of the source's edge, s the
 // scale (the output pixels that overlap the image of the source grown by one source pixel are rendered, the others
 // black), which Rows does not reproduce: it renders the whole fade, as Exact does (see ofxsFilterInterpolate2DRows).
 //
@@ -26,6 +28,7 @@
 // Prints one line per failed check and the largest difference, and exits with 0 if all passed.
 #include <algorithm>
 #include <cmath>
+#include <cstddef>
 #include <cstdio>
 #include <cstring>
 #include <memory>
@@ -68,17 +71,51 @@ constexpr double kTolerance = 1e-5;
 // (doc/filtering.md, "What still differs"). Along x (45 entries per pixel), the taps of the output column X are on
 // ties only where X = 1 (mod 7): in the windows, the column 15 (source x 15.2, taps 13.5, 31.5 and 58.5 entries
 // away). Along y (35 entries per pixel), no tap is on a tie. So only the samples of that column (the white pixel's:
-// the ramps are sampled at the columns 11, 16 and 21) are compared within kTieTolerance: measured up to 2.4e-3
-// with Cubic and 1.02e-2 with Sinc4, and 1.5e-2 leaves a margin. Every other sample is within kTolerance.
+// the ramps are sampled at the columns 11, 16 and 21) differ: in each scale scene, that column is a strict expected
+// failure at kTolerance, and its twin is its bound in kTieScenes. Every other sample is within kTolerance.
 constexpr double kTieInverseScaleX = 1.4285714285714286; // the scale scenes' H[0], 1 / 0.7
 constexpr double kTieInverseOffsetX = -6.9428571428571431; // their H[2], which puts the column 15 on the ties
 constexpr int kTieColumn = 15;
-constexpr double kTieTolerance = 1.5e-2;
 // The reference reads its Mitchell table with B = C = 0.33 (0.89 at 0, 0.055 at one pixel); Rows reads the
 // Mitchell-Netravali cubic with B = C = 1 / 3, as the other Mitchell options do (8 / 9 and 1 / 18). That is a
-// rounding of the reference's constant, not a feature, so the Mitchell scenes are compared within
-// kMitchellTolerance: measured up to 1.3e-3 (rotate30/Mitchell, on the white pixel), and 2e-3 leaves a margin.
-constexpr double kMitchellTolerance = 2e-3;
+// rounding of the reference's constant, not a feature, so each Mitchell scene is a strict expected failure at
+// kTolerance, and its twin is its bound in kMitchellScenes. kMitchellTolerance, the largest of them, is the tolerance
+// past which edge/Mitchell's pixels are counted (kCutScenes).
+constexpr double kMitchellTolerance = 1.4e-3;
+// The twins of the Mitchell scenes (their largest difference) and of the tie column of the scale scenes: each bound
+// is set just above the larger deviation measured on macOS arm64 (Apple clang) and Linux x86-64 (GCC), given in the
+// comment, so that a regression of any scene fails. A Mitchell or scale scene that isn't listed fails the test.
+struct KnownScene
+{
+    const char* name;
+    double beyond; // the largest difference allowed
+};
+const KnownScene kMitchellScenes[] = {
+    { "rotate30/Mitchell", 1.4e-3 }, // measured 1.305e-3, on the white pixel
+    { "translate/Mitchell", 6.5e-4 }, // 6.047e-4
+    { "scale/Mitchell", 5.7e-4 }, // 5.336e-4
+};
+const KnownScene kTieScenes[] = {
+    { "scale/cubic", 2.5e-3 }, // 2.379e-3
+    { "scale/Mitchell", 3.3e-3 }, // 3.138e-3
+    { "scale/Lanczos4", 4.3e-3 }, // 4.096e-3
+    { "scale/Lanczos6", 5.8e-3 }, // 5.475e-3
+    { "scale/Sinc4", 1.1e-2 }, // 1.022e-2
+};
+
+// the twin of the scene name in table, or NULL
+template <std::size_t N>
+const KnownScene*
+findScene(const KnownScene (&table)[N], const char* name)
+{
+    for (const KnownScene& k : table) {
+        if (std::strcmp(k.name, name) == 0) {
+            return &k;
+        }
+    }
+
+    return NULL;
+}
 // The scenes whose windows hold pixels that the reference's cut leaves black (see above), where Rows renders the fade:
 // each is expected to fail at its standard tolerance (strict: passing fails the test, the cut would then no longer
 // differ), and, as some of its compared pixels pass, it keeps a passing twin: at most `pixels` pixels past it, each
@@ -91,7 +128,7 @@ struct CutScene
     double beyond; // the largest difference allowed on them
 };
 const CutScene kCutScenes[] = {
-    { "edge/Mitchell", 4, 7.5e-3 }, // measured: 4 pixels, up to 7.26e-3 (Mitchell's tolerance is 2e-3)
+    { "edge/Mitchell", 4, 7.5e-3 }, // measured: 4 pixels, up to 7.26e-3 (Mitchell's tolerance is 1.4e-3)
     { "edge/Lanczos4", 4, 6.5e-3 }, // 4 pixels, up to 6.04e-3
     { "edge/rotate30/scale0.25/cubic", 4, 8e-4 }, // 4 pixels, up to 7.28e-4
     { "edge/rotate45/scale0.1/cubic", 4, 1.7e-5 }, // 4 pixels, up to 1.6e-5
@@ -204,7 +241,9 @@ main()
         } else {
             worstOther = (std::max)(worstOther, sceneWorst);
         }
-        const double tolerance = (sc.filter == OFX::eFilterMitchell) ? kMitchellTolerance : kTolerance;
+        const bool mitchell = sc.filter == OFX::eFilterMitchell;
+        const double tolerance = mitchell ? kMitchellTolerance : kTolerance;
+        std::printf("rows reference: %s: %.4g from the reference (%.4g in the tie column)\n", sc.name, sceneWorst, tieWorst);
         ++checks;
         if (cut) {
             // the expected failure, strict, and its twin: the pixels past the tolerance, counted and bounded
@@ -220,14 +259,43 @@ main()
                             tolerance, sceneWorst);
             }
             ++checks;
-            if ( !(past <= cut->pixels) || !(sceneWorst <= cut->beyond) || !(tieWorst <= kTieTolerance) ) {
+            if ( !(past <= cut->pixels) || !(sceneWorst <= cut->beyond) ) {
                 ++failures;
                 std::printf("FAIL %s: %d pixels past %g (allowed %d), up to %.3g (allowed %g)\n", sc.name, past, tolerance, cut->pixels,
                             sceneWorst, cut->beyond);
             }
-        } else if ( !(sceneWorst <= tolerance) || !(tieWorst <= kTieTolerance) ) {
+        } else if (mitchell) {
+            // the expected failure, strict: the reference's rounded constant makes it differ; and its twin
+            const KnownScene* known = findScene(kMitchellScenes, sc.name);
+            if (sceneWorst <= kTolerance) {
+                ++failures;
+                std::printf("FAIL %s: expected to differ from the reference's Mitchell (B = C = 0.33), but within %g (%.3g)\n",
+                            sc.name, kTolerance, sceneWorst);
+            }
+            ++checks;
+            if ( !known || !(sceneWorst <= known->beyond) ) {
+                ++failures;
+                std::printf("FAIL %s: %.4g from the reference (allowed %g)\n", sc.name, sceneWorst, known ? known->beyond : 0.);
+            }
+        } else if ( !(sceneWorst <= kTolerance) ) {
             ++failures;
-            std::printf("FAIL %s: %.3g from the reference (%.3g in the tie column)\n", sc.name, sceneWorst, tieWorst);
+            std::printf("FAIL %s: %.3g from the reference (allowed %g)\n", sc.name, sceneWorst, kTolerance);
+        }
+        if (ties) {
+            // the tie column: the expected failure, strict, and its twin
+            const KnownScene* known = findScene(kTieScenes, sc.name);
+            ++checks;
+            if (tieWorst <= kTolerance) {
+                ++failures;
+                std::printf("FAIL %s: expected to differ from the reference in the tie column, but within %g (%.3g)\n",
+                            sc.name, kTolerance, tieWorst);
+            }
+            ++checks;
+            if ( !known || !(tieWorst <= known->beyond) ) {
+                ++failures;
+                std::printf("FAIL %s: %.4g from the reference in the tie column (allowed %g)\n", sc.name, tieWorst,
+                            known ? known->beyond : 0.);
+            }
         }
     }
     std::printf("rows reference: %zu scenes, %zu samples, largest difference %.3g\n",

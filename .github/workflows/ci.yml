@@ -39,7 +39,7 @@ on:
       - '**/.gitignore'
       - gpl-header-c.txt
       - 'tests/cmake/tools/**'
-  # on demand, for any branch: Linux and Windows
+  # on demand, for any branch: every job but macOS
   workflow_dispatch:
 
 # Cancel superseded runs (but never tag builds)
@@ -176,6 +176,11 @@ jobs:
             echo "$t:"
             "$RUNNER_TEMP/supportext-cmake-tests/functional/$t" | grep -E "NaN signs only|checks,"
           done
+      - name: Rows against the reference host
+        # functional_rows_reference's largest difference per scene, from which its twins are set (just above the
+        # largest over the CI platforms): printed here, since ctest shows a passing test's output only on failure
+        if: ${{ !cancelled() }}
+        run: '"$RUNNER_TEMP/supportext-cmake-tests/functional/functional_rows_reference"'
       - name: ccache statistics
         if: ${{ !cancelled() && steps.ccache.outcome == 'success' }}
         run: ccache -s
@@ -262,7 +267,7 @@ jobs:
         # (#322; without a build type, MSVC builds Debug: /Od /RTC1). Without the unload tests
         # (openfx has no plugin-unload-test on Windows) and the _contract builds (not defined
         # with MSVC). regression_oldpolicy is disabled if the runner's CMake is 4 (no CMake 3
-        # is installed here; the Linux job runs it).
+        # is installed here; the Linux and macOS jobs run it).
         run: |
           cmake -S tests/cmake -B "$env:RUNNER_TEMP/supportext-cmake-tests" -G Ninja -DOPENFX_DIR="$PWD/openfx" `
             -DCMAKE_CXX_COMPILER=cl -DCMAKE_BUILD_TYPE=Release
@@ -270,6 +275,13 @@ jobs:
           # the tests run in parallel; the ones that build share the build tree and take turns (RESOURCE_LOCK)
           $env:CMAKE_BUILD_PARALLEL_LEVEL = "$env:NUMBER_OF_PROCESSORS"
           ctest --test-dir "$env:RUNNER_TEMP/supportext-cmake-tests" -R functional_ -j $env:NUMBER_OF_PROCESSORS --output-on-failure --no-tests=error
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Rows against the reference host
+        # as build-one.yml's step of the same name
+        if: ${{ !cancelled() && steps.functional.outcome != 'skipped' }}
+        shell: pwsh
+        run: |
+          & "$env:RUNNER_TEMP/supportext-cmake-tests/functional/functional_rows_reference.exe"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: CMake helper, regression tests
         # as build-one.yml's step of the same name; also runs when the functional tests failed

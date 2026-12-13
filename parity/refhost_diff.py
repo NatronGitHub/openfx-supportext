@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # ***** BEGIN LICENSE BLOCK *****
 # This file is part of openfx-supportext <https://github.com/NatronGitHub/openfx-supportext>,
-# (C) 2018-2027 The Natron developers
+# (C) 2018-2026 The Natron developers
 #
 # openfx-supportext is free software: you can redistribute it and/or modify
 # it under the terms of the GNU General Public License as published by
@@ -73,7 +73,6 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import make_tiles  # pylint: disable=wrong-import-position
 import ref_ocio  # pylint: disable=wrong-import-position
 import refhost  # pylint: disable=wrong-import-position
-from refhost import RefhostError  # pylint: disable=wrong-import-position
 
 
 def read_text(path):
@@ -586,7 +585,7 @@ def ref_ocio_config(args):
             args.ocio, os.path.join(args.work, 'ocio', 'config.ocio')
         )
     except (OSError, ValueError) as e:
-        raise RefhostError('the OCIO configuration: %s' % e) from e
+        raise refhost.RefhostError('the OCIO configuration: %s' % e) from e
 
 
 def cut_tiles(args):
@@ -609,7 +608,7 @@ def cut_tiles(args):
                 oiiotool=oiiotool,
             )
         except (OSError, ValueError) as e:
-            raise RefhostError(
+            raise refhost.RefhostError(
                 'the tiles of %s: %s' % (entry['node'], e)
             ) from e
     return tiles_dir
@@ -734,7 +733,7 @@ def run_checked(args, mode, nodes, frames, log, check_nodes=None):
     """run_loader(), raising RefhostError when the reference run fails."""
     rc = run_loader(args, mode, nodes, frames, log, check_nodes)
     if rc != 0:
-        raise RefhostError(
+        raise refhost.RefhostError(
             'the reference %s run failed (exit %d), see %s'
             % (mode, rc, os.path.join(args.work, log))
         )
@@ -780,7 +779,7 @@ def bake_curves(text, curves, path='the script'):
     for name, body in curves.items():
         blocks = {n: (a, b) for n, a, b in roto_blocks(text)}
         if name not in blocks:
-            raise RefhostError('no Roto %s in %s' % (name, path))
+            raise refhost.RefhostError('no Roto %s in %s' % (name, path))
         a, b = blocks[name]
         block = text[a:b]
         if re.search(r'^\s*curves \{', block, re.M):
@@ -812,7 +811,7 @@ def bake(args, frames):
     saved = None
     if args.non_commercial:
         if not args.nknc:
-            raise RefhostError('--non-commercial --steps bake needs --nknc')
+            raise refhost.RefhostError('--non-commercial --steps bake needs --nknc')
         run_checked(args, 'save', [], frames, 'save.log')
         saved = checks(os.path.join(args.work, 'save.log'))
         print('loaded .nk: %s' % json.dumps(saved))
@@ -848,7 +847,7 @@ def bake(args, frames):
         and (v.get('error') or isinstance(v.get('rgba'), str))
     ]
     if bad:
-        raise RefhostError(
+        raise refhost.RefhostError(
             'the opened script fails its checks: %s' % ', '.join(bad)
         )
     return saved, opened
@@ -875,7 +874,7 @@ def load(path, width, height):
     buf = oiio.ImageBuf(path)
     pixels = buf.get_pixels(oiio.FLOAT)
     if buf.has_error or pixels is None:
-        raise RefhostError('%s: %s' % (path, buf.geterror()))
+        raise refhost.RefhostError('%s: %s' % (path, buf.geterror()))
     spec = buf.spec()
     data = np.asarray(pixels).reshape(spec.height, spec.width, -1)
     names = list(spec.channelnames)
@@ -1234,7 +1233,7 @@ def main():
     steps = args.steps.split(',')
     try:
         sys.exit(1 if run_steps(args, steps, nodes, frames, args.test) else 0)
-    except RefhostError as e:
+    except refhost.RefhostError as e:
         sys.exit('refhost_diff.py: %s' % e)
 
 

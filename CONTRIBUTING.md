@@ -89,7 +89,7 @@ git clone https://github.com/NatronGitHub/openfx.git /tmp/openfx && O=/tmp/openf
 cmake -S . -B /tmp/sx-check -G Ninja -DOPENFX_DIR=$O && cmake --build /tmp/sx-check -j4
 cmake -S tests/cmake -B /tmp/sx-tests -G Ninja -DOPENFX_DIR=$O
 CMAKE_BUILD_PARALLEL_LEVEL=4 ctest --test-dir /tmp/sx-tests -R functional_ --output-on-failure
-ctest --test-dir /tmp/sx-tests -R regression_ --output-on-failure  # oldpolicy is disabled with CMake 4
+ctest --test-dir /tmp/sx-tests -R regression_ --output-on-failure  # oldpolicy: with CMake 4, only with -DSX_CMAKE3=<a CMake 3.x>
 ```
 
 - A changed header must compile on its own, with every extension enabled.
@@ -103,15 +103,19 @@ ctest --test-dir /tmp/sx-tests -R regression_ --output-on-failure  # oldpolicy i
   ```
 - Search the consumers (openfx-misc, openfx-io, openfx-arena and openfx-gmic,
   at a fresh `origin/master`) for every symbol you change.
-- CI (`ci.yml`) runs Linux and MSVC on ready pull requests, then macOS once
-  they pass; drafts run none, and neither do pull requests that change only
-  `doc/`, Markdown files or `LICENSE` (tests-only ones do run it).
-  Maintainers can also start it on demand
-  (`gh workflow run ci.yml --ref <branch>`), which runs Linux and MSVC only.
+- CI (`ci.yml`) runs Linux, MSVC, an arm64 Linux job (GCC 14, the CMake
+  helper tests only, informative) and the unit tests of `parity/` and `tools/`
+  on ready pull requests, then macOS once Linux and MSVC pass; drafts run
+  none, and neither do pull requests that change only `doc/`, Markdown files,
+  `LICENSE`, the `.gitignore` files, the license header template or
+  `tests/cmake/tools/` (tests-only ones do run it). A pull request labelled
+  `ci:skip` runs only MSVC. Maintainers can also start it on demand
+  (`gh workflow run ci.yml --ref <branch>`), which runs every job but macOS.
   MSVC compile-checks and runs the functional and regression tests; Linux and
   macOS also build openfx-misc with the branch and render its plug-ins.
-  `extended.yml` runs weekly. To check rendered output and OFX 1.4 hosts
-  locally, from an openfx-misc clone with its submodules:
+  `extended.yml` runs weekly: the Linux and macOS builds, Windows with MSYS2
+  UCRT64, and compile checks in C++20 and C++23. To check rendered output and
+  OFX 1.4 hosts locally, from an openfx-misc clone with its submodules:
 
   ```sh
   .github/tools/smoketest.sh --supportext <this checkout> --build <build dir> <install dir>
@@ -119,12 +123,11 @@ ctest --test-dir /tmp/sx-tests -R regression_ --output-on-failure  # oldpolicy i
   ```
 
   CI also renders a few of them with their choice params as StrChoice params,
-  with a hostDemo built from openfx master (its `--strchoice` option), from
-  this checkout:
+  with the hostDemo that the smoke test installed (its `--strchoice` option),
+  from this checkout:
 
   ```sh
-  HOSTDEMO=<openfx master build>/HostSupport/examples/hostDemo \
-    .github/tools/strchoice-renders.sh <install dir>
+  HOSTDEMO=<install dir>/bin/hostDemo .github/tools/strchoice-renders.sh <install dir>
   ```
 - `tools/` has the maintainer tools that the plug-in repositories run from
   their SupportExt submodule (such as `tools/released_versions.py`, which
@@ -133,6 +136,11 @@ ctest --test-dir /tmp/sx-tests -R regression_ --output-on-failure  # oldpolicy i
   everything repository-specific from the caller's configuration, and have
   their unit tests next to them (`python3 -I tools/test_<tool>.py`), which
   `ci.yml` runs.
+- `parity/` has the Natron-independent tools of the parity tests against a
+  reference host ([parity/README.md](parity/README.md)). Their unit tests run
+  without the reference host, and `ci.yml` runs them:
+  `python3 -I parity/test_nk.py` and `python3 -I parity/test_refhost_diff.py`
+  (the latter needs numpy for one of its tests).
 - Check the OpenFX specification before writing or reviewing code that uses
   the OFX API: the `include/` headers and `Documentation/sources/Reference/`
   of [AcademySoftwareFoundation/openfx](https://github.com/AcademySoftwareFoundation/openfx),
