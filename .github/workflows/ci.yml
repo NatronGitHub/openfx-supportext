@@ -39,7 +39,7 @@ on:
       - '**/.gitignore'
       - gpl-header-c.txt
       - 'tests/cmake/tools/**'
-  # on demand, for any branch: Linux and Windows
+  # on demand, for any branch: every job but macOS
   workflow_dispatch:
 
 # Cancel superseded runs (but never tag builds)

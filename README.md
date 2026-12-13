@@ -32,8 +32,10 @@ Parity tools
 ------------
 
 [parity/](parity/README.md) has small, Natron-independent tools for parity
-tests against a reference host: cutting large images into tiles, an OCIO
-copy the reference host accepts, and SeNoise's histogram. The plug-in
+tests against a reference host: the writer of reference-host scripts from OFX
+nodes (`nk.py`), the reference side of a node-by-node comparison
+(`refhost_diff.py`), cutting large images into tiles, an OCIO copy the
+reference host accepts, and SeNoise's histogram. The plug-in
 repositories call them through their SupportExt submodule
 (`SupportExt/parity/`). They are not part of any CMake component.
 
