@@ -66,14 +66,23 @@
 #endif
 
 namespace OFX {
-/** @brief Define the checkboxes of a channel selector, on one line: R, G, B, and A unless alpha is false (for
-   an effect that never changes alpha). They are all checked by default, so that a plug-in that adds them to
-   an existing version keeps its output. Their names are Natron's (kNatronOfxParamProcess*), which it shows
-   in its channel selector; a plug-in that defines its own kParamProcess* macros keeps them. */
+/** @brief The A checkbox of a channel selector (ofxsProcessDescribeParams): none (an effect that never changes
+   alpha), checked by default, or unchecked by default (a plug-in whose A was unchecked by default). */
+enum class ProcessAlphaEnum
+{
+    eProcessAlphaNone,
+    eProcessAlphaChecked,
+    eProcessAlphaUnchecked,
+};
+
+/** @brief Define the checkboxes of a channel selector, on one line: R, G, B, and A as alpha says. R, G and B are
+   checked by default, so that a plug-in that adds them to an existing version keeps its output. Their names are
+   Natron's (kNatronOfxParamProcess*), which it shows in its channel selector; a plug-in that defines its own
+   kParamProcess* macros keeps them. */
 inline void
 ofxsProcessDescribeParams(ImageEffectDescriptor &desc,
                           PageParamDescriptor *page,
-                          bool alpha = true)
+                          ProcessAlphaEnum alpha)
 {
     const struct {
         const char* name;
@@ -85,12 +94,12 @@ ofxsProcessDescribeParams(ImageEffectDescriptor &desc,
         { kOfxsParamProcessB, kOfxsParamProcessBLabel, kOfxsParamProcessBHint },
         { kOfxsParamProcessA, kOfxsParamProcessALabel, kOfxsParamProcessAHint },
     };
-    const int n = alpha ? 4 : 3;
+    const int n = (alpha == ProcessAlphaEnum::eProcessAlphaNone) ? 3 : 4;
     for (int i = 0; i < n; ++i) {
         BooleanParamDescriptor* param = desc.defineBooleanParam(params[i].name);
         param->setLabel(params[i].label);
         param->setHint(params[i].hint);
-        param->setDefault(true);
+        param->setDefault( (i < 3) || (alpha == ProcessAlphaEnum::eProcessAlphaChecked) );
 #ifdef OFX_EXTENSIONS_NUKE
         if (i < n - 1) {
             param->setLayoutHint(eLayoutHintNoNewLine, 1);
@@ -100,6 +109,15 @@ ofxsProcessDescribeParams(ImageEffectDescriptor &desc,
             page->addChild(*param);
         }
     }
+}
+
+/** @brief The same, with A unless alpha is false (for an effect that never changes alpha), all checked by default. */
+inline void
+ofxsProcessDescribeParams(ImageEffectDescriptor &desc,
+                          PageParamDescriptor *page,
+                          bool alpha = true)
+{
+    ofxsProcessDescribeParams(desc, page, alpha ? ProcessAlphaEnum::eProcessAlphaChecked : ProcessAlphaEnum::eProcessAlphaNone);
 }
 
 /** @brief The channels to process of a channel selector (ofxsProcessDescribeParams). */
