@@ -71,7 +71,7 @@ private:
             PIX *dstPix = (PIX *) _dstImg->getPixelAddress(procWindow.x1, y);
             for (int x = procWindow.x1; x < procWindow.x2; x++) {
                 const PIX* maskPix = _maskImg ? (const PIX*)_maskImg->getPixelAddress(x, y) : nullptr;
-                const PIX v = (PIX)( maskPix ? (float)maskPix[_maskIndex] : 0.f );
+                const PIX v = maskPix ? maskPix[_maskIndex] : PIX(0);
                 for (int c = 0; c < n; ++c) {
                     dstPix[c] = v;
                 }
