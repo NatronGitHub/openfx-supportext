@@ -135,8 +135,8 @@ add_subdirectory(otherdir)
 #      the best Exact's RMS from a brute-force EWA for unaligned footprints. Header-only, as prefilter_roi;
 #    - prefilter_rows: Downscale Filtering's Rows computes its definition (within 1e-6), its table (Mitchell
 #      with B = C = 1/3, the sinc-based filters corrected), sends a tie to the lower entry, reads no pixel
-#      beyond the reach of the RoI action, and widens its filters beyond 16 as the reference does. Header-only,
-#      as prefilter_roi;
+#      beyond the reach of the RoI action, widens its filters beyond 16 as the reference does, and in
+#      perspective has the reference's width across four measured rows. Header-only, as prefilter_roi;
 #    - rows_reference: Rows renders as the reference host's Transform on its renders of ramps and one white pixel
 #      (rows_reference.inc: translations, scales, skews, rotations, every filter, the edges of pictures scaled down,
 #      also rotated, and the pixel aspect ratio 16/15), through transform3x3InterpolateRow, within 1e-5, but within

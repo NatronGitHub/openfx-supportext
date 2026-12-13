@@ -74,6 +74,8 @@ protected:
     FilterClampEnum _clampMode; // the range clamp's neighbourhood (setFilterClamp)
     bool _clipNegative; // eFilterClampNegative's Clamp: the output is set to 0 where negative (setFilterClamp)
     bool _passThrough; // eFilterClampNegative at the identity: the source passes through (setPassThrough)
+    bool _rowsFormat; // setRowsFormat was called
+    OfxRectI _rowsFormatBox; // the output format in pixels (Rows in perspective)
 
 public:
 
@@ -103,7 +105,18 @@ public:
         , _clampMode(FilterClampEnum::eFilterClampSourceRange)
         , _clipNegative(false)
         , _passThrough(false)
+        , _rowsFormat(false)
+        , _rowsFormatBox{0, 0, 0, 0}
     {
+    }
+
+    // The output format in pixels of the render, for Downscale Filtering's Rows in perspective: the reference sizes
+    // its filter across a row from the ends of the row, which the format cuts when the output passes it
+    // (ofxsFilterRowsCrossOfRow). Without it the output is taken to fit the format.
+    void setRowsFormat(const OfxRectI& format)
+    {
+        _rowsFormat = (format.x1 < format.x2) && (format.y1 < format.y2);
+        _rowsFormatBox = format;
     }
 
     // The plug-in's mode (FilterClampEnum, ofxsFilter.h): eFilterClampSourceRange by default (the released plug-in
@@ -226,6 +239,8 @@ struct Transform3x3Sampling
     bool feline = false; // with prefilter: Feline (ofxsFilterInterpolate2DFeline) instead
     OfxsFilterFelineGaussCache* felineCache = NULL; // Feline's Gaussian, kept by the caller (one per thread), or NULL
     bool rows = false; // along the rows of the output (ofxsFilterInterpolate2DRows) instead of all the above
+    bool rowsFormat = false; // with rows: format is set (setRowsFormat)
+    OfxRectI format = {0, 0, 0, 0}; // the output format in pixels: Rows in perspective depends on it (ofxsFilterRowsCrossOfRow)
     bool none = false; // without prefilter: ofxsFilterInterpolate2D at every scale (None), instead of supersampling
     // clamp's neighbourhood (FilterClampEnum): eFilterClampNegative's Deringing is separable in Exact and Rows
     FilterClampEnum clampMode = FilterClampEnum::eFilterClampSourceRange;
@@ -267,11 +282,12 @@ transform3x3Interpolate(const Transform3x3Sampling& s,
                         double fx,
                         double fy,
                         const double J[4],
-                        float* pix)
+                        float* pix,
+                        const OfxsFilterRowsCross* cross = NULL)
 {
     if (s.rows) {
         ofxsFilterInterpolate2DRows<PIX, nComponents, filter, clamp>(fx, fy, J[0], J[1], J[2], J[3], s.srcImg, s.blackOutside, pix, s.clampMode,
-                                                                     s.clipNegative);
+                                                                     s.clipNegative, cross);
     } else if constexpr (filter == eFilterImpulse) {
         ofxsFilterInterpolate2D<PIX, nComponents, filter, clamp>(fx, fy, s.srcImg, s.blackOutside, pix);
     } else if (s.none) {
@@ -325,6 +341,10 @@ transform3x3InterpolateRow(const Transform3x3Sampling& s,
     // the source that a host fetches for a tile, whatever the RoI action can see (a transform that the host concatenates
     // from upstream). An affine H keeps the linearized footprint, which is then exact.
     const bool boxCorners = (filter == eFilterBox) && !s.none;
+    // Rows in perspective: the widths across this row (ofxsFilterRowsCrossOfRow)
+    OfxsFilterRowsCross rowCross;
+    const OfxsFilterRowsCross* cross = ( s.rows && s.srcImg &&
+                                         ofxsFilterRowsCrossOfRow(H, y, s.srcImg->getRegionOfDefinition(), s.rowsFormat, s.format, &rowCross) ) ? &rowCross : NULL;
     for (int x = x1; x < x2; ++x, pixels += nComponents) {
         double fx, fy, J[4];
         bool ok = s.srcImg && ofxsFilterTransformPixel(H, x, y, jacobianBounds, jacobianBlackOutside, &fx, &fy, J);
@@ -341,12 +361,12 @@ transform3x3InterpolateRow(const Transform3x3Sampling& s,
             }
         } else if constexpr ( ofxsFilterUsesClamp(filter) ) {
             if (s.clamp) {
-                transform3x3Interpolate<PIX, nComponents, filter, true>(s, fx, fy, J, pixels);
+                transform3x3Interpolate<PIX, nComponents, filter, true>(s, fx, fy, J, pixels, cross);
             } else {
-                transform3x3Interpolate<PIX, nComponents, filter, false>(s, fx, fy, J, pixels);
+                transform3x3Interpolate<PIX, nComponents, filter, false>(s, fx, fy, J, pixels, cross);
             }
         } else if ( !boxCorners || !ofxsFilterInterpolate2DBoxCorners<PIX, nComponents>(H, x, y, fx, fy, J, s.srcImg, s.blackOutside, pixels) ) {
-            transform3x3Interpolate<PIX, nComponents, filter, false>(s, fx, fy, J, pixels);
+            transform3x3Interpolate<PIX, nComponents, filter, false>(s, fx, fy, J, pixels, cross);
         }
     }
 }
@@ -955,6 +975,8 @@ private:
         s.clampMode = _clampMode;
         s.clipNegative = _clipNegative;
         s.edgeGrows = _edgeGrows;
+        s.rowsFormat = _rowsFormat;
+        s.format = _rowsFormatBox;
 
         return s;
     }

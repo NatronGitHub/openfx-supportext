@@ -530,6 +530,30 @@ options, all eight neighbours get a part.
   width 1, 2 R + 1/64 − ½ source pixels. Either way the render is that of the
   source padded with black. The reference cuts its edge instead (see "What
   still differs"), which Rows does not reproduce.
+- In perspective (a corner pin, a card), when the row follows the rows of the
+  source, the width across the row is not |Jyy| at each pixel: it is a
+  straight line per source column between the widths of the two ends of the
+  output row (`ofxsFilterRowsCrossOfRow`, once per output row):
+  - the row is the strip [y, y + 1] of the output; pL and pR are the pixels of
+    the lowest and highest x of its part inside the source RoD grown by one
+    pixel. When the reference's output box (the image of that grown RoD)
+    passes the format on the right, both are kept inside the format;
+  - wL and wR are |Jyy| at the centres of pL and pR;
+  - the reference filters a buffer of source columns [A, B]: A is
+    round(u(pL) − 2 max(1, dL)) − 1 and B is round(u(pR) + 2 max(1, dR)) + 1,
+    with u the source x at a pixel centre and dL, dR the source step between
+    two output pixels at each end;
+  - the source column c has the width wL + (wR − wL) (c − O) / (B − A),
+    kept between wL and wR and clamped as the others, O being the first
+    column of the buffer that exists: A, the first column of the source RoD,
+    or the first column that the output cut at the format needs, whichever
+    is greatest.
+
+  Rows without perspective, rows that follow the columns of the source, and
+  rows for which this is not defined (behind the camera at one end) keep
+  |Jyy| at each pixel. The plug-in gives the project format
+  (`Transform3x3ProcessorBase::setRowsFormat`); without it the output is
+  taken to fit the format.
 - Impulse is the nearest pixel along the row, then, in its column, the
   nearest pixel on the line. Box is supersampled where the image is scaled
   down, as with Supersampling, Exact and Feline (the reference has no Box).
@@ -577,29 +601,22 @@ differs because of its B and C (below).
   (0.89 at 0, 0.055 at one pixel), a rounding of the Mitchell–Netravali ⅓,
   which Rows uses. On the renders of `functional_rows_reference`, Mitchell
   differs by up to 1.3e-3 (a white pixel rotated by 30°).
-- **Perspective.** The positions and the filter along the row match the
-  reference. The filter across the row is centred on the line, but it does not
-  read the table with round(64 / |Jyy|) entries per pixel. Measured on single
-  white pixels in each source column: with perspective and a rotation, it reads
-  1 or 2 entries more where the image shrinks toward its far side (in 80 % of
-  the samples), and 1 or 2 fewer where it grows (in 70 %). That is a width 1 to
-  6 % below or above |Jyy|, which can change from one source column to the next
-  within an output pixel. A perspective along y only (a trapezoid) matches.
-  Every affine transform matches |Jyy|, rotations, skews and magnification
-  along the row included, so the rule involves the perspective terms. With a
-  dot in every source column, the width follows |Jyy| where the line crosses
-  each column, times a factor of the transform: 0.96 to 1.07 for four corner
-  pins, and up to 2 where a strong perspective magnifies the row. No rule tried
-  gives it: |Jyy| or det J / |Jxx| at the pixel, at a corner or edge of it, at
-  a neighbour, held over blocks of 2 to 64 pixels or at a fixed row or column,
-  or where the line crosses the column; the speed of the line across the
-  column; the distance to the lines of the next or the previous row;
-  differences of the positions over one pixel; the forward transform's
-  derivatives at the sample or at the source pixel; and |Jyy| times a power of
-  the homogeneous coordinate. Rows uses |Jyy| at the pixel. On a hard-edged
-  checker shrunk in perspective (openfx-misc's "CornerPin2D shrink, checker"),
-  the largest difference is 0.037 (0.059 with Exact); on a ramp with four
-  corner pins, 2.5e-3.
+- **Perspective.** The widths across a row follow the reference's rule (above),
+  found with one white source pixel at a time through its corner pin (some 200
+  rows of 30 matrices: keystones in x, in y and both, with shear, rotation and
+  translation, sources with and without a black border, output boxes inside
+  and past the format), the filter across the row fitted to each output
+  column. The rule gives the measured entries per pixel in every source
+  column for about 60 % of the rows, and in all but one column for 80 %.
+  What is left: a width one entry apart in some columns (the rounding of A),
+  a source cropped on its left with an output past the format, rows that
+  enter the source through its bottom far to the right, and rows that follow
+  the columns of the source in perspective, which were not measured and keep
+  |Jyy| at each pixel. On a hard-edged checker through four corner pins,
+  with Cubic and Black Outside, 92 to 97 % of the pixels inside the picture
+  are within 1e-4 of the reference with the rule, and 20 to 62 % with |Jyy|
+  at each pixel; the others are isolated pixels, at most 0.03 away. `functional_prefilter_rows` checks four
+  measured rows.
 - **Near a tie, with non-square pixels.** Rotated by 75° with the pixel aspect
   ratio 16/15, the reference's sample along the source column is 1.5e-4 to
   1.7e-4 pixel further than Rows' (the same offset at every pixel). A tap
@@ -926,7 +943,9 @@ margin:
   is at most max(√(min(wx, wy)² + ρ²), 2 (√(wx² + wy²) + ρ) / 17). The lazy render
   reads the same taps.
 - **Rows**: reach(wx) + reach(wy) − R, with the widths of Exact's bound but
-  clamped to 64, where
+  clamped to 64 (in perspective, the bound over each output row's whole part
+  in the image of the source, `ofxsFilterRowsWidthsRegion`: the width across
+  a row comes from the row's two ends, which a tile may not hold), where
   reach(w) = (64 R + ½) / round(64 / w) is how far the taps of a filter
   widened by w reach in its table (`ofxsFilterRowsReach`, which the taps use
   too), at most 64 R + ½. The table rounds the width up by as much as 50 %

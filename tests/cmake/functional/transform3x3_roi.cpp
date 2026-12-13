@@ -305,6 +305,9 @@ rowsReach(int R,
     return (R * 64. + 0.5) / std::floor(64. / w + 0.5);
 }
 
+// the source RoD that the clip gives (gSrcRoD, below)
+OfxRectD clipSrcRoD();
+
 // The expected margin (canonical, each side), from the spec of getPrefilterRoIExpansion (see its
 // comment in ofxsTransform3x3.cpp). The pixel coordinates are written out here, not taken from
 // ofxsMatCanonicalToPixel: x_pixel = x * rs.x / PAR, y_pixel = y * rs.y, times 0.5 for a field. The
@@ -339,8 +342,14 @@ expectedMargin(const Case& c)
                                 H(2, 0) / kxd, H(2, 1) / ky, H(2, 2));
         // the output pixels whose centres are in the RoI
         const OfxRectD px = { std::floor(c.roi.x1 * kxd), std::floor(c.roi.y1 * ky), std::ceil(c.roi.x2 * kxd), std::ceil(c.roi.y2 * ky) };
+        // Rows in perspective: the widths over each row's whole part in the image of the source RoD (in source pixels,
+        // rounded out), since the width across a row comes from the row's two ends (ofxsFilterRowsWidthsRegion)
+        const OfxRectD srcRoD = clipSrcRoD();
+        const OfxRectI srcPixels = { (int)std::floor(srcRoD.x1 * kxs), (int)std::floor(srcRoD.y1 * ky),
+                                     (int)std::ceil(srcRoD.x2 * kxs), (int)std::ceil(srcRoD.y2 * ky) };
+        const OfxRectD region = c.rows ? OFX::ofxsFilterRowsWidthsRegion(Hp, px, srcPixels) : px;
         // the widths of Rows and Exact stop at 64, Feline's at 16
-        const OfxPointD w = OFX::ofxsFilterPrefilterWidthsBound(Hp, px, (c.rows || !c.fast) ? 64. : 16.);
+        const OfxPointD w = OFX::ofxsFilterPrefilterWidthsBound(Hp, region, (c.rows || !c.fast) ? 64. : 16.);
         // source pixels beyond R: the exact prefilter's R (w - 1), or Feline's reach less R
         double ex = R * (w.x - 1.);
         double ey = R * (w.y - 1.);
@@ -617,6 +626,12 @@ clearPersistentMessage(void*)
 
 // the source RoD of the RoD check of an unknown filter, and of the Extend Edges checks
 OfxRectD gSrcRoD = { 0., 0., 4., 4. };
+
+OfxRectD
+clipSrcRoD()
+{
+    return gSrcRoD;
+}
 
 OfxStatus
 clipGetRegionOfDefinition(OfxImageClipHandle,
