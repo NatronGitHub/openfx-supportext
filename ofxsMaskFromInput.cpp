@@ -123,20 +123,7 @@ SelectedOption
 getSelectedOption(const ChoiceParam& param,
                   double time)
 {
-    SelectedOption r;
-    const int i = param.getValueAtTime(time);
-    if ( (i < 0) || ( i >= param.getNOptions() ) ) {
-        return r;
-    }
-#ifdef OFX_EXTENSIONS_NATRON
-    param.getEnum(i, r.option);
-#endif
-    if ( r.option.empty() ) {
-        param.getOption(i, r.option);
-        r.byLabel = true;
-    }
-
-    return r;
+    return getChoiceOption( param, param.getValueAtTime(time) );
 }
 
 bool
