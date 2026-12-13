@@ -158,8 +158,9 @@ add_subdirectory(otherdir)
 #      describe, openfx-misc#534, and its render: the source's edge pixels repeat, also in tiles from the RoI and with
 #      motion blur), and the edge handling of folded transforms (what
 #      getTransform reports, and the render of a folded edge value, #350), and the draft getTransform of directional
-#      blur at its Amount, and its fold with a rotation (#364); also built as functional_transform3x3_roi_sanitize,
-#      see below;
+#      blur at its Amount, and its fold with a rotation (#364), and motion blur over a shutter that doesn't contain the
+#      current time, with a transform that is the identity only at that time (its render, isIdentity, RoI and RoD,
+#      #419); also built as functional_transform3x3_roi_sanitize, see below;
 #    - generator_choices: GeneratorPlugin's RoD and clip preferences with Extent and Output Components values
 #      that are not options (#327); also built as functional_generator_choices_sanitize;
 #    - matrix_rotation: ofxsMatrix2D.h's rotations are exact at the multiples of 90 degrees, also about
