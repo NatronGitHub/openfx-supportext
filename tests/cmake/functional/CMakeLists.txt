@@ -234,7 +234,8 @@ add_subdirectory(otherdir)
 #      Offset, By, Ramp Type, Skew Order, Extent, Output Components, Output Bit Depth; Ramp Type and Skew Order also
 #      with their old names) are StrChoice params only on a host with StrChoice and the restore property (and
 #      StrChoice animation, for those that animate), Choice params elsewhere (OFX 1.4 hosts), with the released
-#      option IDs, defaults and animation on every host; Format stays a Choice param.
+#      option IDs, defaults and animation on every host; Format stays a Choice param; Transform's Scale
+#      has no hard range.
 sx_test_program(functional_overlay_pen overlay_pen.cpp)
 supportext_add_sources(functional_overlay_pen COMPONENTS POSITION_INTERACT TRANSFORM_INTERACT
                        RECTANGLE_INTERACT RAMP TRACKING)
