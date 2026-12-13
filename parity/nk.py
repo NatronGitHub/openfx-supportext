@@ -419,7 +419,7 @@ PREMULT = '{c}*max(a, 0)'
 ALPHA_CLAMP = 'max(a, 0)'
 
 
-def premult_group(ctx, node, res, clamp_black=False):
+def premult_group(ctx, node, res, clamp_black=False, premult_colour=True):
     """Rebuilds a colour node with the plug-in's (un)premult on as a group.
 
     The group has an Expression dividing the colour by the alpha, the node on
@@ -434,6 +434,9 @@ def premult_group(ctx, node, res, clamp_black=False):
         clamp_black: clamp the colour at 0 before the premult, as the plug-in's
             clamp black does (for the nodes whose reference counterpart has no
             such clamp).
+        premult_colour: multiply the colour by the new alpha; False for a
+            node whose new alpha is a matte, which the plug-in writes over an
+            unpremultiplied colour (HSVTool's Output Alpha).
 
     Returns:
         res unchanged when the node does not unpremultiply, else the group's
@@ -460,7 +463,9 @@ def premult_group(ctx, node, res, clamp_black=False):
     g.add('op', cls, inner, ['unpremult'])
     premult = {
         'expr%d' % i: (
-            '"%s"' % PREMULT.format(c='max(%s, 0)' % c if clamp_black else c)
+            '"%s"' % (PREMULT if premult_colour else '{c}').format(
+                c='max(%s, 0)' % c if clamp_black else c
+            )
         )
         for i, c in enumerate('rgb')
     }
@@ -484,10 +489,15 @@ def premult_group(ctx, node, res, clamp_black=False):
     rows = rows[:-1] + [
         '(un)premult as the plug-in: an Expression dividing the colour by the'
         ' alpha (above FLT_EPSILON), the node on %s without unpremult, an'
-        ' Expression multiplying the colour by the new alpha and clamping the'
+        ' Expression %s and clamping the'
         ' alpha at 0, as the plug-in\'s premult does (the reference\'s own'
         ' unpremult skips alphas above 1 and never processes the alpha)'
-        % knobs.get('channels', 'rgb')
+        % (
+            knobs.get('channels', 'rgb'),
+            'multiplying the colour by the new alpha'
+            if premult_colour
+            else 'leaving the colour unpremultiplied under the new alpha',
+        )
     ]
     rows += last
     return ('GroupBody', dict({'_g': g}, **mask), inmap, rows)
@@ -1566,16 +1576,37 @@ def conv_merge_planes(ctx, node, res):
     return ('GroupBody', dict({'_g': g}, **mask), inmap, rows)
 
 
+# HSVTool's Output Alpha options, as the reference HSVTool's knobs: Source
+# is output none, the others a Conversion (hue is its default), as in
+# openfx-misc's reference cases (tests/nuke/cases/HSVTool.py)
+HSV_OUTPUT_ALPHA = {
+    'source': ('output', 'none'),
+    'hue': ('Conversion', 'hue'),
+    'saturation': ('Conversion', 'saturation'),
+    'brightness': ('Conversion', 'brightness'),
+    'minhuesaturation': ('Conversion', 'min(hue,sat)'),
+    'minhuebrightness': ('Conversion', 'min(hue,brt)'),
+    'minsaturationbrightness': ('Conversion', 'min(sat,brt)'),
+    'min': ('Conversion', 'all'),
+}
+
+
 def conv_hsvtool(ctx, node):
     """HSVTool: the reference's HSVTool has the same controls.
 
-    The same hue, saturation and brightness controls.
+    The same hue, saturation and brightness controls, Set Saturation and Set
+    Brightness, and the Output Alpha (HSV_OUTPUT_ALPHA), whose coefficient
+    also weights the adjustments, in the reference and from the plug-in's
+    version 2. Version 1 weights them by min(all).
     """
-    refused = [
-        n
-        for n in ('enableRectangle', 'setSaturation', 'setBrightness')
-        if ctx.v(node, n)
-    ]
+    refused = ['enableRectangle'] if ctx.v(node, 'enableRectangle') else []
+    output_alpha = ctx.opt(node, 'outputAlpha') or 'hue'
+    if output_alpha not in HSV_OUTPUT_ALPHA:
+        refused.append('outputAlpha %s' % output_alpha)
+    # Output Alpha's Invert has no reference counterpart; no effect with
+    # Source (HSVTool.cpp)
+    if output_alpha != 'source' and ctx.v(node, 'outputAlphaInvert'):
+        refused.append('outputAlphaInvert')
     if refused:
         raise ValueError(
             'HSVTool %s not converted: %s' % (', '.join(refused), node)
@@ -1600,6 +1631,15 @@ def conv_hsvtool(ctx, node):
         'brightness': ctx.scalar(node, 'brightnessAdjustment'),
         'brtrolloffrange': ctx.scalar(node, 'brightnessRangeRolloff'),
     }
+    set_sat = bool(ctx.v(node, 'setSaturation'))
+    set_brt = bool(ctx.v(node, 'setBrightness'))
+    if set_sat:
+        knobs['setsaturation'] = 'true'
+    if set_brt:
+        knobs['setbrightness'] = 'true'
+    alpha_knob, alpha_value = HSV_OUTPUT_ALPHA[output_alpha]
+    if output_alpha != 'hue':
+        knobs[alpha_knob] = tcl_quote(alpha_value)
     for nat in (
         'hueRotationGain',
         'saturationAdjustmentGain',
@@ -1622,26 +1662,50 @@ def conv_hsvtool(ctx, node):
             raise ValueError('HSVTool premult on an RGBA layer: %s' % node)
         premult = False
     rows = [
-        'hue range %s, rotation %s; saturation range %s, adjustment %s;'
-        ' brightness range %s, adjustment %s; rolloffs 0; clamp black %s (%s);'
-        ' output alpha "%s" is not written (an RGB plane has no alpha)'
+        'hue range %s, rotation %s, rolloff %s; saturation range %s,'
+        ' adjustment %s%s, rolloff %s; brightness range %s, adjustment %s%s,'
+        ' rolloff %s; clamp black %s (%s); output alpha %s -> %s %s'
         % (
             hr,
             ctx.v(node, 'hueRotation'),
+            ctx.v(node, 'hueRangeRolloff'),
             sr,
             ctx.v(node, 'saturationAdjustment'),
+            ' (set)' if set_sat else '',
+            ctx.v(node, 'saturationRangeRolloff'),
             br,
             ctx.v(node, 'brightnessAdjustment'),
+            ' (set)' if set_brt else '',
+            ctx.v(node, 'brightnessRangeRolloff'),
             clamp,
             (
                 'the premult Expression clamps the colour at 0'
                 if clamp and premult
                 else 'the reference does not clamp'
             ),
-            ctx.opt(node, 'outputAlpha'),
+            output_alpha,
+            alpha_knob,
+            alpha_value,
         ),
         'approximate (HSV conversion)',
     ]
+    if ctx.version(node) < 2:
+        # HSVTool.cpp: weightByOutputAlpha and clampBrightness from version 2
+        rows.insert(
+            1,
+            'version 1: the adjustments are weighted by min(all), the'
+            ' reference\'s by the Output Alpha coefficient: approximate in the'
+            ' rolloffs'
+            + (
+                '; a brightness offset is not clamped at 0, the reference\'s'
+                ' is'
+                if not set_brt and (
+                    ctx.animated(node, 'brightnessAdjustment')
+                    or (ctx.v(node, 'brightnessAdjustment') or 0) < 0
+                )
+                else ''
+            ),
+        )
     if premult:
         knobs['unpremult'] = 'rgba.alpha'
     return premult_group(
@@ -1649,6 +1713,8 @@ def conv_hsvtool(ctx, node):
         node,
         ('HSVTool', knobs, {0: 'Source', 'mask': 'Mask'}, rows),
         clamp_black=clamp,
+        # HSVTool.cpp: only premultiplies its output with Output Alpha Source
+        premult_colour=(output_alpha == 'source'),
     )
 
 

@@ -614,7 +614,8 @@ DEFAULTS = {
         setSaturation=[False], brightnessRange=[0.0, 1.0],
         brightnessAdjustment=[0.0], brightnessAdjustmentGain=[1.0],
         brightnessRangeRolloff=[0.0], setBrightness=[False],
-        clampBlack=[False], outputAlpha=('option', 'hue')),
+        clampBlack=[False], outputAlpha=('option', 'hue'),
+        outputAlphaInvert=[False]),
         ('Source', 'Mask')),
     'net.sf.openfx.Clamp': (2, 'Clamp', dict(
         MASK_MIX, **PREMULT, minimum=rgba(0.0), minimumEnable=[True],
@@ -749,6 +750,83 @@ class ParametersKeptTest(unittest.TestCase):
             at_defaults(plugin, black_outside=[False])
         with self.assertRaisesRegex(ValueError, 'GodRays clamp'):
             at_defaults(plugin, clamp=[True])
+
+    def test_hsvtool_output_alpha(self):
+        # each Output Alpha option, as the reference cases of openfx-misc
+        # set the reference HSVTool (tests/nuke/cases/HSVTool.py)
+        plugin = 'net.sf.openfx.HSVToolPlugin'
+        expected = {
+            'source': ('output', 'none'),
+            'hue': None,
+            'saturation': ('Conversion', 'saturation'),
+            'brightness': ('Conversion', 'brightness'),
+            'minhuesaturation': ('Conversion', '"min(hue,sat)"'),
+            'minhuebrightness': ('Conversion', '"min(hue,brt)"'),
+            'minsaturationbrightness': ('Conversion', '"min(sat,brt)"'),
+            'min': ('Conversion', 'all'),
+        }
+        for option, knob in sorted(expected.items()):
+            with self.subTest(option=option):
+                cls, knobs, _, rows = at_defaults(
+                    plugin, outputAlpha=('option', option))
+                self.assertEqual(cls, 'HSVTool')
+                self.assertNotIn('output', set(knobs) - {knob and knob[0]})
+                self.assertNotIn(
+                    'Conversion', set(knobs) - {knob and knob[0]})
+                if knob:
+                    self.assertEqual(knobs[knob[0]], knob[1])
+                self.assertIn('output alpha %s -> ' % option, rows[0])
+        # with premult, the plug-in premultiplies only with Source: with a
+        # matte alpha, the colour stays unpremultiplied
+        for option, expr in (('source', '"r*max(a, 0)"'), ('hue', '"r"')):
+            knobs = at_defaults(plugin, premult=[True],
+                                outputAlpha=('option', option))[1]
+            premult = [kn for n, _, kn, _ in knobs['_g'].nodes
+                       if n == 'premult']
+            self.assertEqual(premult[0]['expr0'], expr)
+        with self.assertRaisesRegex(
+                ValueError, 'HSVTool outputAlphaInvert not converted'):
+            at_defaults(plugin, outputAlphaInvert=[True])
+        # no effect with Source: converted
+        self.assertEqual(at_defaults(
+            plugin, outputAlphaInvert=[True],
+            outputAlpha=('option', 'source'))[0], 'HSVTool')
+
+    def test_hsvtool_component_masks(self):
+        # a connected HMask, SMask or BMask input (version 2) has no
+        # reference input: the mapping row says so
+        plugin = 'net.sf.openfx.HSVToolPlugin'
+        _, _, base, _ = DEFAULTS[plugin]
+        for lab in ('HMask', 'SMask', 'BMask'):
+            with self.subTest(input=lab):
+                nodes = {'Src': ('host.Read', {}, {}),
+                         'M': ('host.Read', {}, {}),
+                         'N': (plugin, base, {'Source': 'Src', lab: 'M'})}
+                ctx = with_reads(DefaultsCtx(nodes, {'N': 2}, {}))
+                _, conv, _ = nk.emit(ctx, ['M', 'Src', 'N'])
+                self.assertIn('input %s (M) not connected in the reference'
+                              % lab, conv['N'][3])
+
+    def test_hsvtool_set_and_version_1(self):
+        plugin = 'net.sf.openfx.HSVToolPlugin'
+        knobs, _, rows = at_defaults(
+            plugin, setSaturation=[True], setBrightness=[True],
+            saturationRangeRolloff=[0.2])[1:]
+        self.assertEqual(knobs['setsaturation'], 'true')
+        self.assertEqual(knobs['setbrightness'], 'true')
+        self.assertIn('adjustment 0.0 (set), rolloff 0.2', rows[0])
+        self.assertNotIn('version 1', ' '.join(rows))
+        # version 1: weighted by min(all), its brightness offset unclamped
+        _, _, base, _ = DEFAULTS[plugin]
+        for params, unclamped in (({}, False),
+                                  ({'brightnessAdjustment': [-0.2]}, True)):
+            ctx = DefaultsCtx(
+                {'N': (plugin, dict(base, clampBlack=[True], **params), {})},
+                {'N': 1}, {})
+            rows = nk.convert(ctx, 'N')[3]
+            self.assertIn('version 1: the adjustments are weighted by'
+                          ' min(all)', rows[1])
+            self.assertEqual('not clamped at 0' in rows[1], unclamped)
 
     def test_cimg_noise_mix_and_premult(self):
         plugin = 'net.sf.cimg.CImgNoise'
