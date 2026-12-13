@@ -2864,6 +2864,16 @@ ofxsFilterRowsKernel(int entry)
     return (std::abs(entry) <= RN) ? ofxsFilterRowsTable<filter>()[entry] : 0.;
 }
 
+// The entry offset of Rows' taps at n entries per pixel at the source coordinate f: the tap of the pixel i reads the
+// table entry i * n + ofxsFilterRowsEntryOffset(f, n), the nearest to its distance (i + 0.5 - f) * n, a tie going to
+// the lower entry (ofxsFilterRowsTaps). One function, so that every user rounds it the same way.
+inline double
+ofxsFilterRowsEntryOffset(double f,
+                          int n)
+{
+    return std::ceil(n * 0.5 - 0.5 - f * n);
+}
+
 // The taps of ofxsFilterInterpolate2DRows() along one axis, as ofxsFilterPrefilterTaps() but for the table:
 // the kernel widened by w (clamped by the caller, see ofxsFilterPrefilterClampWidth) at the source coordinate
 // f, on the pixels whose centre is within ofxsFilterRowsReach() of f. Some of the weights may be 0.
@@ -2885,11 +2895,21 @@ ofxsFilterRowsTaps(double f,
     const int n = (std::min)( ofxsFloorToPixel(f - 0.5 + reach) - i1 + 1, OfxsFilterRowsTaps<filter>::capacity );
     const double* table = ofxsFilterRowsTable<filter>();
     double sum = 0.;
+    // The entry of the pixel i is the nearest to its distance (i + 0.5 - f) * entries; a tie (a tap exactly half an
+    // entry away) goes to the lower entry, as the reference does: ceil((i + 0.5 - f) * entries - 0.5), that is
+    // i * entries + q, with q = ceil(entries / 2 - 0.5 - f * entries) computed once for all the taps
+    // (ofxsFilterRowsEntryOffset). In exact arithmetic the same entries; in double, the taps on a tie read the same entry
+    // as the reference, where the distance of each tap, rounded on its own, can land a few ulps on either side of the tie.
+    const double q = ofxsFilterRowsEntryOffset(f, entries);
+    const double e0 = (double)i1 * entries + q; // the entry of the first tap, within RN + entries of 0
+    if ( !(std::abs(e0) <= 2 * RN) ) {
+        // f too large (beyond about 1e14) for the entries to be computed: no tap (taps->n is 0)
+        return ofxsFilterTapsNormalise(i1, 0, 0., blackOutside, b1, b2, r1, r2, taps);
+    }
+    const int e = (int)e0;
     for (int i = 0; i < n; ++i) {
-        // the nearest entry; a tie (a tap exactly half an entry away) goes to the lower entry, as the reference
-        // does on the exact ties of a scale by 0.4 about x = 16 (taps 6.5 and 19.5 entries away)
-        const double entry = std::ceil( (i1 + i + 0.5 - f) * entries - 0.5 );
-        taps->k[i] = (std::abs(entry) <= RN) ? table[(int)entry] : 0.;
+        const int entry = e + i * entries;
+        taps->k[i] = (std::abs(entry) <= RN) ? table[entry] : 0.;
         sum += taps->k[i];
     }
 

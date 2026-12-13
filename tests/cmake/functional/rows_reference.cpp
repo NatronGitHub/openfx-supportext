@@ -3,8 +3,8 @@
 //
 // What it checks: the per-pixel render of Transform3x3 with Rows (transform3x3InterpolateRow, Black Outside, no
 // Clamp) of a 32 x 32 float RGBA source, R and G ramps and one white pixel in B, against the reference's values in
-// rows_reference.inc, written once from the reference host, within 1e-5 (but the white pixel's column of the scale
-// scenes whose taps are on ties in exact arithmetic, see kTieColumn, and Mitchell, see kMitchellTolerance):
+// rows_reference.inc, written once from the reference host, within 1e-5 (but Mitchell, see kMitchellTolerance),
+// the taps on ties of the scale scenes included (see kTolerance):
 // - a translation, a scale by 0.7 and 0.55 off the pixel grid, a skew, and rotations by 30 and 75 degrees (the rows of
 //   the output follow the rows, then the columns of the source), with Cubic;
 // - the rotation by 30 degrees with every filter of the reference (Impulse, Bilinear, Cubic, Keys, Simon, Rifman,
@@ -15,8 +15,8 @@
 // R and G every 5 pixels (every pixel at the edges and with Impulse), and B (the white pixel's response) at every pixel of each window: where the reference's
 // B is not listed, it is 0.
 // The scenes that differ from the reference where it is known to are strict expected failures at 1e-5 (each fails the
-// test if it passes), and each keeps a passing twin, a looser bound: the Mitchell scenes (kMitchellScenes), the tie
-// column of the scale scenes (kTieScenes), and the edge scenes (kCutScenes), whose twins are a count of the pixels
+// test if it passes), and each keeps a passing twin, a looser bound: the Mitchell scenes (kMitchellScenes), and the
+// edge scenes (kCutScenes), whose twins are a count of the pixels
 // allowed past 1e-5 (kMitchellTolerance with Mitchell) and a looser bound on them: with Black Outside, the reference
 // cuts its edge, black from 0.5 + s output pixels beyond the image of the source's edge, s the
 // scale (the output pixels that overlap the image of the source grown by one source pixel are rendered, the others
@@ -67,24 +67,19 @@ constexpr double kTolerance = 1e-5;
 // The scale scenes (a scale by 0.7 and 0.55 about (16.2, 15.9), the inverse transform x' = (10 / 7) x - 6.942857,
 // y' = (20 / 11) y - 13.009091) put some taps on a tie of the table in exact arithmetic, half an entry from two
 // entries, but a few ulps off it in double. The reference rounds each tap's distance to single precision, which
-// lands it on the tie, and reads the lower entry; Rows computes the distance in double and reads the nearest entry
-// (doc/filtering.md, "What still differs"). Along x (45 entries per pixel), the taps of the output column X are on
-// ties only where X = 1 (mod 7): in the windows, the column 15 (source x 15.2, taps 13.5, 31.5 and 58.5 entries
-// away). Along y (35 entries per pixel), no tap is on a tie. So only the samples of that column (the white pixel's:
-// the ramps are sampled at the columns 11, 16 and 21) differ: in each scale scene, that column is a strict expected
-// failure at kTolerance, and its twin is its bound in kTieScenes. Every other sample is within kTolerance.
-constexpr double kTieInverseScaleX = 1.4285714285714286; // the scale scenes' H[0], 1 / 0.7
-constexpr double kTieInverseOffsetX = -6.9428571428571431; // their H[2], which puts the column 15 on the ties
-constexpr int kTieColumn = 15;
+// lands it on the tie, and reads the lower entry; Rows computes the entries once for all the taps of a filter (see
+// ofxsFilterRowsTaps), which lands them on the same entries. Along x (45 entries per pixel), the taps of the output
+// column X are on ties only where X = 1 (mod 7): in the windows, the column 15 (source x 15.2, taps 13.5, 31.5 and
+// 58.5 entries away), whose white-pixel samples used to differ by up to 1e-2 when each tap was rounded on its own.
 // The reference reads its Mitchell table with B = C = 0.33 (0.89 at 0, 0.055 at one pixel); Rows reads the
 // Mitchell-Netravali cubic with B = C = 1 / 3, as the other Mitchell options do (8 / 9 and 1 / 18). That is a
 // rounding of the reference's constant, not a feature, so each Mitchell scene is a strict expected failure at
 // kTolerance, and its twin is its bound in kMitchellScenes. kMitchellTolerance, the largest of them, is the tolerance
 // past which edge/Mitchell's pixels are counted (kCutScenes).
 constexpr double kMitchellTolerance = 1.4e-3;
-// The twins of the Mitchell scenes (their largest difference) and of the tie column of the scale scenes: each bound
-// is set just above the larger deviation measured on macOS arm64 (Apple clang) and Linux x86-64 (GCC), given in the
-// comment, so that a regression of any scene fails. A Mitchell or scale scene that isn't listed fails the test.
+// The twins of the Mitchell scenes (their largest difference): each bound is set just above the larger deviation
+// measured on macOS arm64 (Apple clang) and Linux x86-64 (GCC), given in the comment, so that a regression of any
+// scene fails. A Mitchell scene that isn't listed fails the test.
 struct KnownScene
 {
     const char* name;
@@ -94,13 +89,6 @@ const KnownScene kMitchellScenes[] = {
     { "rotate30/Mitchell", 1.4e-3 }, // measured 1.305e-3, on the white pixel
     { "translate/Mitchell", 6.5e-4 }, // 6.047e-4
     { "scale/Mitchell", 5.7e-4 }, // 5.336e-4
-};
-const KnownScene kTieScenes[] = {
-    { "scale/cubic", 2.5e-3 }, // 2.379e-3
-    { "scale/Mitchell", 3.3e-3 }, // 3.138e-3
-    { "scale/Lanczos4", 4.3e-3 }, // 4.096e-3
-    { "scale/Lanczos6", 5.8e-3 }, // 5.475e-3
-    { "scale/Sinc4", 1.1e-2 }, // 1.022e-2
 };
 
 // the twin of the scene name in table, or NULL
@@ -178,8 +166,8 @@ main()
     int checks = 0;
     int failures = 0;
     double worst = 0.;
-    double worstMitchell = 0.; // outside the tie column
-    double worstOther = 0.; // the other filters, outside the tie column
+    double worstMitchell = 0.;
+    double worstOther = 0.; // the other filters
     for (const RowsReferenceScene& sc : kRowsReferenceScenes) {
         const Source src(sc.par);
         const OFX::Matrix3x3 H(sc.H[0], sc.H[1], sc.H[2], sc.H[3], sc.H[4], sc.H[5], sc.H[6], sc.H[7], sc.H[8]);
@@ -209,10 +197,8 @@ main()
         }
         // the listed samples, and B = 0 at the other pixels
         std::vector<bool> listedB( (size_t)w * (y2 - y1), false );
-        const bool ties = sc.H[0] == kTieInverseScaleX && sc.H[1] == 0. && sc.H[2] == kTieInverseOffsetX;
         double sceneWorst = 0.;
-        double tieWorst = 0.; // the samples of kTieColumn in the scale scenes
-        std::vector<double> pixelWorst( (size_t)w * (y2 - y1), 0. ); // outside the tie column
+        std::vector<double> pixelWorst( (size_t)w * (y2 - y1), 0. );
         for (int i = sc.first; i < sc.first + sc.n; ++i) {
             const RowsReferenceSample& r = kRowsReferenceSamples[i];
             const size_t p = (size_t)(r.y - y1) * w + (r.x - x1);
@@ -220,12 +206,8 @@ main()
                 listedB[p] = true;
             }
             const double d = std::abs(out[p * 4 + r.c] - r.v);
-            if (ties && r.x == kTieColumn) {
-                tieWorst = (std::max)(tieWorst, d);
-            } else {
-                sceneWorst = (std::max)(sceneWorst, d);
-                pixelWorst[p] = (std::max)(pixelWorst[p], d);
-            }
+            sceneWorst = (std::max)(sceneWorst, d);
+            pixelWorst[p] = (std::max)(pixelWorst[p], d);
         }
         for (size_t p = 0; p < listedB.size(); ++p) {
             if (!listedB[p]) {
@@ -233,7 +215,7 @@ main()
                 pixelWorst[p] = (std::max)( pixelWorst[p], (double)std::abs(out[p * 4 + 2]) );
             }
         }
-        worst = (std::max)( worst, (std::max)(sceneWorst, tieWorst) );
+        worst = (std::max)(worst, sceneWorst);
         if (cut) {
             // (the cut scenes are bounded by their own twins)
         } else if (sc.filter == OFX::eFilterMitchell) {
@@ -243,7 +225,7 @@ main()
         }
         const bool mitchell = sc.filter == OFX::eFilterMitchell;
         const double tolerance = mitchell ? kMitchellTolerance : kTolerance;
-        std::printf("rows reference: %s: %.4g from the reference (%.4g in the tie column)\n", sc.name, sceneWorst, tieWorst);
+        std::printf("rows reference: %s: %.4g from the reference\n", sc.name, sceneWorst);
         ++checks;
         if (cut) {
             // the expected failure, strict, and its twin: the pixels past the tolerance, counted and bounded
@@ -281,27 +263,11 @@ main()
             ++failures;
             std::printf("FAIL %s: %.3g from the reference (allowed %g)\n", sc.name, sceneWorst, kTolerance);
         }
-        if (ties) {
-            // the tie column: the expected failure, strict, and its twin
-            const KnownScene* known = findScene(kTieScenes, sc.name);
-            ++checks;
-            if (tieWorst <= kTolerance) {
-                ++failures;
-                std::printf("FAIL %s: expected to differ from the reference in the tie column, but within %g (%.3g)\n",
-                            sc.name, kTolerance, tieWorst);
-            }
-            ++checks;
-            if ( !known || !(tieWorst <= known->beyond) ) {
-                ++failures;
-                std::printf("FAIL %s: %.4g from the reference in the tie column (allowed %g)\n", sc.name, tieWorst,
-                            known ? known->beyond : 0.);
-            }
-        }
     }
     std::printf("rows reference: %zu scenes, %zu samples, largest difference %.3g\n",
                 sizeof(kRowsReferenceScenes) / sizeof(kRowsReferenceScenes[0]),
                 sizeof(kRowsReferenceSamples) / sizeof(kRowsReferenceSamples[0]), worst);
-    std::printf("rows reference: outside the tie column, Mitchell within %.3g (tolerance %g), the other filters within %.3g "
+    std::printf("rows reference: Mitchell within %.3g (tolerance %g), the other filters within %.3g "
                 "(tolerance %g)\n", worstMitchell, kMitchellTolerance, worstOther, kTolerance);
     std::printf("rows reference: %d checks, %d failed\n", checks, failures);
 
