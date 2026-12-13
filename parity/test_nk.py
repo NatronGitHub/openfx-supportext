@@ -485,5 +485,217 @@ class MappingTableTest(unittest.TestCase):
         self.assertTrue(table[-1].endswith('| exact | {diff:Grade1} |'))
 
 
+# The plug-ins at their defaults (openfx-misc and openfx-io master, the latest
+# major of each), in a 640x480 project: the normalised defaults (centres,
+# rectangles, corners) are given in canonical coordinates. A choice is the
+# plug-in's option ID, from the context's opt(). Each row is (major version,
+# the reference node class, parameters, input labels); the context connects
+# each input to a Read of its own.
+W, H = 640.0, 480.0
+COLOUR = 'uk.co.thefoundry.OfxImagePlaneColour'
+MASK_MIX = {'mix': [1.0], 'maskInvert': [False]}
+PREMULT = {'premult': [False], 'premultChannel': ('option', 'a')}
+
+
+def rgba(*v):
+    """An RGBA parameter: one value for all four, or four values."""
+    return list(v) * 4 if len(v) == 1 else list(v)
+
+
+TRANSFORM_2D = {  # ofxsTransformInteract, Transform3x3
+    'translate': [0.0, 0.0],
+    'rotate': [0.0],
+    'scale': [1.0, 1.0],
+    'skewX': [0.0],
+    'skewY': [0.0],
+    'skewOrder': ('option', 'XY'),
+    'center': [W / 2, H / 2],
+    'invert': [False],
+    'filter': ('option', 'cubic'),
+    'clamp': [False],
+    'black_outside': [True],
+}
+TONE_RANGES = [  # ColorCorrect's default shadow and highlight curves
+    [(0.0, 1.0, 'horizontal', 0, 0), (0.09, 0.0, 'horizontal', 0, 0)],
+    [(0.5, 0.0, 'horizontal', 0, 0), (1.0, 1.0, 'horizontal', 0, 0)],
+]
+IDENTITY = [(0.0, 0.0, 'linear', 1.0, 1.0), (1.0, 1.0, 'linear', 1.0, 1.0)]
+DEFAULTS = {
+    'net.sf.openfx.MergePlugin': (3, 'Merge2', dict(
+        MASK_MIX, operation=('option', 'over'), screenAlpha=[False],
+        bbox=('option', 'union'),
+        **{p + c: [True] for p in ('AChannels', 'BChannels', 'OutputChannels')
+           for c in 'RGBA'}), ('A', 'B', 'Mask')),
+    'net.sf.openfx.GradePlugin': (3, 'Grade', dict(
+        MASK_MIX, **PREMULT, blackPoint=rgba(0.0), whitePoint=rgba(1.0),
+        black=rgba(0.0), white=rgba(1.0), multiply=rgba(1.0),
+        offset=rgba(0.0), gamma=rgba(1.0), reverse=[False],
+        clampBlack=[True], clampWhite=[False]), ('Source', 'Mask')),
+    'net.sf.openfx.ColorCorrectPlugin': (3, 'ColorCorrect', dict(
+        MASK_MIX, **PREMULT, range=[0.0, 1.0], clampBlack=[False],
+        clampWhite=[False],
+        **{r + n: rgba(0.0 if n == 'Offset' else 1.0)
+           for r in ('Master', 'Shadows', 'Midtones', 'Highlights')
+           for n in ('Saturation', 'Contrast', 'Gamma', 'Gain', 'Offset')}),
+        ('Source', 'Mask')),
+    'net.sf.cimg.CImgBlur': (5, 'GroupBody', dict(
+        MASK_MIX, **PREMULT, size=[0.0, 0.0], boundary=('option', 'black'),
+        filter=('option', 'firgaussian'), cropToFormat=[True]),
+        ('Source', 'Mask')),
+    'net.sf.cimg.CImgDilate': (3, 'Dilate', dict(MASK_MIX, size=[0, 0]),
+                               ('Source', 'Mask')),
+    'net.sf.cimg.CImgNoise': (3, 'Expression', dict(
+        MASK_MIX, **PREMULT, premultInvert=[False], sigma=[0.01],
+        type=('option', 'gaussian')), ('Source', 'Mask')),
+    'net.sf.openfx.TransformPlugin': (2, 'Transform', dict(
+        TRANSFORM_2D, downscaleFiltering=('option', 'exact'),
+        motionBlur=[0.0], shutter=[0.5], shutterOffset=('option', 'start'),
+        transformAmount=[1.0]), ('Source',)),
+    'net.sf.openfx.CornerPinPlugin': (2, 'CornerPin2D', dict(
+        filter=('option', 'cubic'), black_outside=[True],
+        **{'%s%d' % (s, i + 1): [x * W, y * H] for s in ('to', 'from')
+           for i, (x, y) in enumerate(((0, 0), (1, 0), (1, 1), (0, 1)))},
+        **{'enable%d' % i: [True] for i in range(1, 5)}), ('Source',)),
+    'net.sf.openfx.CropPlugin': (2, 'Crop', {
+        'bottomLeft': [0.0, 0.0], 'size': [W, H], 'softness': [0.0],
+        'reformat': [False], 'intersect': [False], 'blackOutside': [True],
+    }, ('Source',)),
+    'net.sf.openfx.Ramp': (3, 'Ramp', dict(
+        MASK_MIX, point0=[100.0, 100.0], point1=[100.0, 200.0],
+        type=('option', 'linear'), color0=rgba(0.0), color1=rgba(1.0)),
+        ('Source', 'Mask')),
+    'net.sf.openfx.Radial': (3, 'Radial', {
+        'bottomLeft': [0.0, 0.0], 'size': [W, H], 'softness': [1.0],
+        'plinear': [False], 'falloff': ('option', 'smooth'),
+        'color0': rgba(0.0), 'color1': rgba(1.0),
+    }, ('Source',)),
+    'net.sf.openfx.ConstantPlugin': (1, 'Constant', {
+        'color': rgba(0.0), 'size': [W, H]}, ()),
+    'net.sf.openfx.ShufflePlugin': (4, 'Shuffle2', {
+        'output' + c: ('option', 'B.%s.%s' % (COLOUR, c)) for c in 'RGBA'
+    }, ('A', 'B')),
+    'net.sf.openfx.Premult': (2, 'Premult', {}, ('Source',)),
+    'net.sf.openfx.Invert': (2, 'Invert', dict(MASK_MIX, clamp=[False]),
+                             ('Source', 'Mask')),
+    'fr.inria.openfx.OCIOLookTransform': (1, 'OCIOLookTransform', {
+        # the config's reference role, and its first look
+        'ocioInputSpace': ['linear'], 'ocioOutputSpace': ['linear'],
+        'singleLook': [True], 'lookChoice': ('option', 'look1'),
+        'lookCombination': [''], 'direction': ('option', 'forward'),
+        'premult': [False], 'mix': [1.0],
+    }, ('Source', 'Mask')),
+    'net.sf.openfx.ColorLookupPlugin': (2, 'ColorLookup', dict(
+        MASK_MIX, premult=[False]), ('Source', 'Mask')),
+    'net.sf.openfx.TrackerPM': (1, 'Tracker4', {}, ('Source',)),
+    'net.sf.openfx.HSVToolPlugin': (2, 'HSVTool', dict(
+        **PREMULT, srcColor=[0.0] * 3, dstColor=[0.0] * 3,
+        enableRectangle=[False], hueRange=[0.0, 360.0], hueRotation=[0.0],
+        hueRotationGain=[1.0], hueRangeRolloff=[0.0],
+        saturationRange=[0.0, 1.0], saturationAdjustment=[0.0],
+        saturationAdjustmentGain=[1.0], saturationRangeRolloff=[0.0],
+        setSaturation=[False], brightnessRange=[0.0, 1.0],
+        brightnessAdjustment=[0.0], brightnessAdjustmentGain=[1.0],
+        brightnessRangeRolloff=[0.0], setBrightness=[False],
+        clampBlack=[False], outputAlpha=('option', 'hue')),
+        ('Source', 'Mask')),
+    'net.sf.openfx.Clamp': (2, 'Clamp', dict(
+        MASK_MIX, **PREMULT, minimum=rgba(0.0), minimumEnable=[True],
+        maximum=rgba(1.0), maximumEnable=[True], minClampTo=rgba(0.0),
+        minClampToEnable=[False], maxClampTo=rgba(1.0),
+        maxClampToEnable=[False]), ('Source', 'Mask')),
+    'net.sf.openfx.MultiplyPlugin': (2, 'Multiply', dict(
+        MASK_MIX, **PREMULT, value=rgba(1.0)), ('Source', 'Mask')),
+    'net.sf.openfx.GodRays': (2, 'GodRays', dict(
+        TRANSFORM_2D, **MASK_MIX, fromColor=rgba(1.0), toColor=rgba(1.0),
+        gamma=rgba(1.0), steps=[5], max=[False]), ('Source', 'Mask')),
+    'net.sf.openfx.LensDistortion': (5, 'LensDistortion', {
+        'model': ('option', 'nuke'), 'outputMode': ('option', 'Image'),
+        'direction': ('option', 'Undistort'), 'k1': [0.0], 'k2': [0.0],
+        'center': [0.0, 0.0], 'anamorphicSqueeze': [1.0],
+        'asymmetricDistortion': [0.0, 0.0], 'filter': ('option', 'cubic'),
+    }, ('Source',)),
+    'net.sf.openfx.SeNoise': (1, 'GroupBody', {
+        'noiseType': ('option', 'fbm'), 'noiseColored': [False],
+        'noiseSize': [350.0, 350.0], 'noiseZ': [0.0], 'noiseZSlope': [0.0],
+        'fbmOctaves': [6], 'fbmLacunarity': [2.0], 'fbmGain': [0.5],
+        'XRotate': [27.0], 'YRotate': [27.0], 'mix': [1.0],
+        'replace': [False], 'rampType': ('option', 'none'),
+        'rampColor1': rgba(1.0), 'transformTranslate': [0.0, 0.0],
+        'transformRotate': [0.0], 'transformScale': [1.0, 1.0],
+        'transformSkewX': [0.0], 'transformSkewY': [0.0],
+        'transformCenter': [W / 2, H / 2], 'transformAmount': [1.0],
+    }, ()),
+    'net.sf.openfx.Solid': (1, 'Constant', {'color': [0.0] * 3}, ()),
+    'net.sf.openfx.switchPlugin': (1, 'Switch', {'which': [0]}, ('0', '1')),
+}
+CURVES = {
+    'net.sf.openfx.ColorCorrectPlugin': {'toneRanges': TONE_RANGES},
+    'net.sf.openfx.ColorLookupPlugin': {'lookupTable': [IDENTITY] * 5},
+}
+
+
+class DefaultsCtx(DictCtx):
+    """DictCtx with plug-in versions, saved curves and the colour plane."""
+
+    def __init__(self, nodes, versions, curves):
+        super().__init__(nodes)
+        self.versions, self.saved_curves = versions, curves
+
+    def version(self, node):
+        return self.versions.get(node, 1)
+
+    def curves(self, node, name):
+        return self.saved_curves.get(node, {}).get(name)
+
+    def layer(self, plane):
+        return 'rgba' if plane in (None, COLOUR) else plane
+
+
+def balanced(text):
+    """True if the braces of the .nk text are balanced."""
+    depth = 0
+    for c in text:
+        depth += {'{': 1, '}': -1}.get(c, 0)
+        if depth < 0:
+            return False
+    return depth == 0
+
+
+class ConvertersAtDefaultsTest(unittest.TestCase):
+    """Every converter, on its plug-in at its defaults.
+
+    The node converts to the row's reference class, its rows are text, its .nk
+    braces balance, the mapping table has its row, and every parameter that
+    the converter reads is in the table.
+    """
+
+    def test_every_converter_has_defaults(self):
+        self.assertEqual(set(DEFAULTS), set(nk.CONVERTERS))
+
+    def test_defaults(self):
+        for plugin, (version, ref_cls, params, labels) in sorted(
+                DEFAULTS.items()):
+            with self.subTest(plugin=plugin):
+                inputs = {lab: 'Src%d' % i for i, lab in enumerate(labels)}
+                nodes = {src: ('host.Read', {}, {}) for src in inputs.values()}
+                nodes['N'] = (plugin, params, inputs)
+                ctx = with_reads(DefaultsCtx(nodes, {'N': version},
+                                             {'N': CURVES.get(plugin, {})}))
+                order = sorted(inputs.values()) + ['N']
+                text, conv, order = nk.emit(ctx, order)
+                cls, knobs, _, rows = conv['N']
+                self.assertEqual(cls, ref_cls)
+                self.assertIsInstance(knobs, dict)
+                self.assertTrue(all(isinstance(r, str) and r for r in rows))
+                self.assertGreaterEqual(len(rows), 2)
+                self.assertTrue(balanced(text), text)
+                self.assertTrue(text.endswith('set NN [stack 0]\n'))
+                # every parameter that the converter reads is in the table
+                self.assertLessEqual(ctx.used.get('N', set()),
+                                     set(params) | set(CURVES.get(plugin, {})))
+                table = nk.mapping_table(ctx, conv, order)
+                self.assertIn('| N | %s |' % plugin, table)
+
+
 if __name__ == '__main__':
     unittest.main()
