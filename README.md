@@ -56,9 +56,14 @@ cells along x, y, z and w (0: aperiodic): each lattice coordinate is taken modul
 the hash, so the noise repeats after a period along that axis, and only along it (bit for bit where
 the shifted coordinate is exact in double, else within the rounding of that coordinate). fbm and
 turbulence loop with it only if the lacunarity is an integer, and a lattice that the plug-in rotates
-hides the period. The reference host's Noise repeats every 16 cells along z when unrotated
-(measured), so a converted graph that relies on that loop uses the periods (0, 0, 16); only the
-period is reproduced, not the reference's values:
+hides the period. A period along z that is a multiple of 16 (32 in 4D) also adds z to the hash
+instead of hashing it, so that z neighbours take consecutive gradients (anticorrelated in 3D), and the
+noise also repeats every 16 (32) cells. In 3D, that is the lattice of the reference host's Noise,
+which repeats every 16 cells along z when unrotated, with its statistics (3D std 0.229, z
+correlation -0.28, against 0.258 and -0.025 for the hashed lattice; measured): a converted graph
+uses the periods (0, 0, 16). Every other period keeps the hashed lattice and its statistics.
+
+The functions:
 
 - `hash32(v, seed)`: the lowbias32 hash of `v ^ seed`;
 - `noise<dIn, dOut>(in, out, seed, period)`: the gradient noise at a point of 1 to 4
