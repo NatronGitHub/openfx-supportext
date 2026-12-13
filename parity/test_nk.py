@@ -23,6 +23,7 @@ parameter values, given per node, with no host behind them.
 """
 
 import os
+import re
 import sys
 import unittest
 
@@ -695,6 +696,176 @@ class ConvertersAtDefaultsTest(unittest.TestCase):
                                      set(params) | set(CURVES.get(plugin, {})))
                 table = nk.mapping_table(ctx, conv, order)
                 self.assertIn('| N | %s |' % plugin, table)
+
+
+def at_defaults(plugin, **params):
+    """The conversion of a lone plug-in at its defaults, params changed."""
+    version, _, base, _ = DEFAULTS[plugin]
+    ctx = DefaultsCtx({'N': (plugin, dict(base, **params), {})},
+                      {'N': version}, {})
+    return nk.convert(ctx, 'N')
+
+
+class ParametersKeptTest(unittest.TestCase):
+    """Parameters that a converter once left out: kept, or refused."""
+
+    def test_godrays_translate(self):
+        plugin = 'net.sf.openfx.GodRays'
+        self.assertNotIn('translate', at_defaults(plugin)[1])
+        knobs = at_defaults(plugin, translate=[3.0, -2.0])[1]
+        self.assertEqual(knobs['translate'], '{3 -2}')
+        self.assertEqual(list(knobs)[:2], ['channels', 'translate'])
+
+    def test_godrays_version_1(self):
+        # version 1: Black Outside off by default, converted as before, with
+        # a row for the frame edges; refused by name from version 2
+        plugin = 'net.sf.openfx.GodRays'
+        _, _, base, _ = DEFAULTS[plugin]
+        v1 = dict(base, black_outside=[False])
+        ctx = DefaultsCtx({'N': (plugin, v1, {})}, {'N': 1}, {})
+        cls, _, _, rows = nk.convert(ctx, 'N')
+        self.assertEqual(cls, 'GodRays')
+        self.assertIn('version 1: approximate at the frame edges', rows[1])
+        self.assertEqual(rows[-1], 'approximate (sampling)')
+        self.assertNotIn('frame edges', ' '.join(at_defaults(plugin)[3]))
+        with self.assertRaisesRegex(ValueError, 'GodRays black_outside'):
+            at_defaults(plugin, black_outside=[False])
+        with self.assertRaisesRegex(ValueError, 'GodRays clamp'):
+            at_defaults(plugin, clamp=[True])
+
+    def test_cimg_noise_mix_and_premult(self):
+        plugin = 'net.sf.cimg.CImgNoise'
+        self.assertNotIn('mix', at_defaults(plugin)[1])
+        self.assertEqual(at_defaults(plugin, mix=[0.5])[1]['mix'], '0.5')
+        cls, knobs = at_defaults(plugin, premult=[True], mix=[0.5])[:2]
+        self.assertEqual(cls, 'GroupBody')
+        self.assertEqual(
+            [(n, c) for n, c, _, _ in knobs['_g'].nodes],
+            [('unpremult', 'Expression'), ('op', 'Expression'),
+             ('premult', 'Expression'), ('mix', 'Merge2')],
+        )
+        with self.assertRaisesRegex(ValueError, 'CImgNoise premult on r: N'):
+            at_defaults(plugin, premult=[True],
+                        premultChannel=('option', 'r'))
+
+    def test_cimg_noise_mask(self):
+        plugin = 'net.sf.cimg.CImgNoise'
+        version, _, base, _ = DEFAULTS[plugin]
+        ctx = DefaultsCtx({'N': (plugin, dict(base, maskInvert=[True]), {})},
+                          {'N': version}, {})
+        ctx.masks = {'N': 'A'}
+        knobs = nk.convert(ctx, 'N')[1]
+        self.assertEqual(knobs['maskChannelInput'], 'rgba.alpha')
+        self.assertEqual(knobs['invert_mask'], 'true')
+
+
+# One other option for each choice parameter of the table
+OFF_CHOICES = {
+    ('fr.inria.openfx.OCIOLookTransform', 'direction'): 'inverse',
+    ('fr.inria.openfx.OCIOLookTransform', 'lookChoice'): 'look2',
+    ('net.sf.cimg.CImgBlur', 'boundary'): 'nearest',
+    ('net.sf.cimg.CImgBlur', 'filter'): 'box',
+    ('net.sf.cimg.CImgNoise', 'type'): 'uniform',
+    ('net.sf.openfx.CornerPinPlugin', 'filter'): 'impulse',
+    ('net.sf.openfx.GodRays', 'filter'): 'impulse',
+    ('net.sf.openfx.HSVToolPlugin', 'outputAlpha'): 'saturation',
+    ('net.sf.openfx.LensDistortion', 'direction'): 'Distort',
+    ('net.sf.openfx.LensDistortion', 'filter'): 'impulse',
+    ('net.sf.openfx.LensDistortion', 'model'): 'pfbarrel',
+    ('net.sf.openfx.LensDistortion', 'outputMode'): 'STMap',
+    ('net.sf.openfx.MergePlugin', 'bbox'): 'intersection',
+    ('net.sf.openfx.MergePlugin', 'operation'): 'plus',
+    ('net.sf.openfx.Radial', 'falloff'): 'linear',
+    ('net.sf.openfx.Ramp', 'type'): 'smooth',
+    ('net.sf.openfx.SeNoise', 'noiseType'): 'turbulence',
+    ('net.sf.openfx.SeNoise', 'rampType'): 'linear',
+    ('net.sf.openfx.ShufflePlugin', 'outputA'): 'A.%s.A' % COLOUR,
+    ('net.sf.openfx.ShufflePlugin', 'outputB'): 'B.%s.R' % COLOUR,
+    ('net.sf.openfx.ShufflePlugin', 'outputG'): 'B.%s.R' % COLOUR,
+    ('net.sf.openfx.ShufflePlugin', 'outputR'): 'B.%s.G' % COLOUR,
+    ('net.sf.openfx.TransformPlugin', 'filter'): 'impulse',
+}
+
+
+def off_default(plugin, name, values):
+    """The values moved off a default: booleans flipped, numbers and strings
+    changed, a choice set to its OFF_CHOICES option (None if it has none)."""
+    if isinstance(values, tuple):
+        option = OFF_CHOICES.get((plugin, name))
+        return None if option is None else ('option', option)
+    return [
+        (not v) if isinstance(v, bool)
+        else v + 1 if isinstance(v, int)
+        else v + 0.5 if isinstance(v, float)
+        else v + 'X'
+        for v in values
+    ]
+
+
+def plain(text):
+    """Text without case, spaces or punctuation, to find a name in it."""
+    return re.sub(r'\W', '', text.lower())
+
+
+# The parameters of the table that do not change a conversion on their own,
+# and why: (plug-in, parameter), or the parameter for every plug-in
+IGNORED = {
+    'maskInvert': 'only with a mask (MaskTest, test_cimg_noise_mask)',
+    'premultChannel': 'only with premult on',
+    'premultInvert': 'only with premult on',
+    'skewOrder': 'only with a skew',
+    'shutter': 'only with motion blur',
+    ('net.sf.openfx.TransformPlugin', 'shutterOffset'):
+        'only with motion blur',
+    ('net.sf.openfx.TransformPlugin', 'downscaleFiltering'):
+        'only when the transform scales down',
+    ('fr.inria.openfx.OCIOLookTransform', 'lookCombination'):
+        'ignored with a single look (singleLook on)',
+}
+
+
+class OffDefaultsTest(unittest.TestCase):
+    """Each parameter of the DEFAULTS table, moved off its default.
+
+    Booleans, numbers and strings are moved by off_default(), choices to
+    their OFF_CHOICES option; IGNORED lists the parameters left out, with
+    why. A moved parameter changes the .nk text, or the mapping rows that
+    name it (a known difference), or the converter refuses it with an error
+    that names it. Parameters that are not in the table are not checked.
+    """
+
+    @staticmethod
+    def emit(plugin, params):
+        """The .nk text and the mapping rows of the plug-in with params."""
+        version, _, _, labels = DEFAULTS[plugin]
+        inputs = {lab: 'Src%d' % i for i, lab in enumerate(labels)}
+        nodes = {src: ('host.Read', {}, {}) for src in inputs.values()}
+        nodes['N'] = (plugin, params, inputs)
+        ctx = with_reads(DefaultsCtx(nodes, {'N': version},
+                                     {'N': CURVES.get(plugin, {})}))
+        text, conv, _ = nk.emit(ctx, sorted(inputs.values()) + ['N'])
+        return text, ' '.join(conv['N'][3]), ctx.used.get('N', set())
+
+    def test_off_defaults(self):
+        for plugin, (_, _, params, _) in sorted(DEFAULTS.items()):
+            text, rows, _ = self.emit(plugin, params)
+            for name in sorted(params):
+                if name in IGNORED or (plugin, name) in IGNORED:
+                    continue
+                values = off_default(plugin, name, params[name])
+                self.assertIsNotNone(
+                    values, 'no OFF_CHOICES option: %s %s' % (plugin, name))
+                with self.subTest(plugin=plugin, parameter=name):
+                    try:
+                        text2, rows2, _ = self.emit(
+                            plugin, dict(params, **{name: values}))
+                    except ValueError as e:
+                        self.assertIn(plain(name), plain(str(e)))
+                        continue
+                    self.assertTrue(
+                        text2 != text
+                        or (rows2 != rows and plain(name) in plain(rows2)),
+                        'ignored: %s' % name)
 
 
 if __name__ == '__main__':

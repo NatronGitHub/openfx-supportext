@@ -137,7 +137,7 @@ CANONICAL_XY = {
         'translate',
         'center',
     },  # for the coming DirBlur converter
-    'net.sf.openfx.GodRays': {'center'},  # GodRays has no translate
+    'net.sf.openfx.GodRays': {'translate', 'center'},
     'net.sf.openfx.CornerPinPlugin': {
         '%s%d' % (s, i) for s in ('to', 'from') for i in range(1, 5)
     },
@@ -834,6 +834,22 @@ def conv_noise(ctx, node):
         raise ValueError(
             'CImgNoise type %s: %s' % (ctx.opt(node, 'type'), node)
         )
+    # CImg's premult (ofxsPremult): the noise is added to the colour divided
+    # by the alpha, and multiplied by the (new) alpha after it, as the colour
+    # nodes do (premult_group); nothing to do on the alpha alone, as in Blur
+    premult = bool(ctx.v(node, 'premult')) and ch != 'alpha'
+    if premult and (
+        ctx.opt(node, 'premultChannel') not in (None, 'a', 'A')
+        or ctx.v(node, 'premultInvert')
+    ):
+        raise ValueError(
+            'CImgNoise premult on %s%s: %s'
+            % (
+                ctx.opt(node, 'premultChannel'),
+                ' inverted' if ctx.v(node, 'premultInvert') else '',
+                node,
+            )
+        )
     # one pair of random seeds per channel: CImg draws each channel
     # independently
     expr = (
@@ -847,13 +863,25 @@ def conv_noise(ctx, node):
         )
         for i, c in enumerate(chans)
     }
+    if premult:
+        knobs['unpremult'] = 'rgba.alpha'
+    mix_knob(ctx, node, knobs)
+    mask_knobs(ctx, node, knobs)
     rows = [
         '%s noise, sigma %s, on %s -> Expression with Gaussian noise of the'
         ' same sigma (Box-Muller on random(), independent in each channel); the'
-        ' random values differ' % (ctx.opt(node, 'type'), sigma, ch),
+        ' random values differ%s'
+        % (
+            ctx.opt(node, 'type'),
+            sigma,
+            ch,
+            '; mix %s' % knobs['mix'] if 'mix' in knobs else '',
+        ),
         'approximate (random)',
     ]
-    return ('Expression', knobs, {0: 'Source', 'mask': 'Mask'}, rows)
+    return premult_group(
+        ctx, node, ('Expression', knobs, {0: 'Source', 'mask': 'Mask'}, rows)
+    )
 
 
 def conv_transform(ctx, node):
@@ -1059,7 +1087,10 @@ def conv_ramp(ctx, node):
             ' to p1)' % (c0, c0)
         )
     else:
-        raise ValueError('Ramp with two non-zero colours: %s' % node)
+        raise ValueError(
+            'Ramp with two non-zero colours, color0 %s and color1 %s: %s'
+            % (c0, c1, node)
+        )
     rows = [
         'p0 %s, p1 %s, type %s; %s; the points shifted by -0.5 pixel (the'
         ' plug-in samples the ramp at the pixel centres, the reference at the'
@@ -1321,7 +1352,7 @@ def conv_ocio_look(ctx, node):
         ctx.v(node, 'singleLook') is None and ctx.v(node, 'lookCombination')
     ):
         raise ValueError(
-            'OCIOLookTransform look combination %r: %s'
+            'OCIOLookTransform singleLook off, look combination %r: %s'
             % (ctx.v(node, 'lookCombination'), node)
         )
     ctx.used.setdefault(node, set()).add(
@@ -1502,10 +1533,15 @@ def conv_hsvtool(ctx, node):
 
     The same hue, saturation and brightness controls.
     """
-    if ctx.v(node, 'enableRectangle') or any(
-        ctx.v(node, n) for n in ('setSaturation', 'setBrightness')
-    ):
-        raise ValueError('HSVTool options not converted: %s' % node)
+    refused = [
+        n
+        for n in ('enableRectangle', 'setSaturation', 'setBrightness')
+        if ctx.v(node, n)
+    ]
+    if refused:
+        raise ValueError(
+            'HSVTool %s not converted: %s' % (', '.join(refused), node)
+        )
     hr = [ctx.v(node, 'hueRange', d) for d in range(2)]
     sr = [ctx.v(node, 'saturationRange', d) for d in range(2)]
     br = [ctx.v(node, 'brightnessRange', d) for d in range(2)]
@@ -1656,10 +1692,28 @@ def conv_multiply(ctx, node):
 
 def conv_godrays(ctx, node):
     """Converts a net.sf.openfx.GodRays node (see the module docstring)."""
-    if ctx.v(node, 'skewX') or ctx.v(node, 'skewY') or ctx.v(node, 'invert'):
-        raise ValueError('GodRays skew/invert: %s' % node)
-    knobs = {
-        'channels': ctx.process_channels(node, 'rgba'),
+    refused = [n for n in ('skewX', 'skewY', 'invert') if ctx.v(node, n)]
+    # the filter's clamp and black outside, off their version 2 defaults: the
+    # reference GodRays has its own sampling, without them. Version 1 (Black
+    # Outside off by default) converts as before, approximate at the edges.
+    major = ctx.version(node)
+    black_outside = ctx.v(node, 'black_outside')
+    if major >= 2:
+        if ctx.v(node, 'clamp'):
+            refused.append('clamp')
+        if black_outside is not None and not black_outside:
+            refused.append('black_outside')
+    if refused:
+        raise ValueError(
+            'GodRays %s not converted: %s' % (', '.join(refused), node)
+        )
+    knobs = {'channels': ctx.process_channels(node, 'rgba')}
+    if any(
+        ctx.animated(node, 'translate', d) or ctx.v(node, 'translate', d)
+        for d in range(2)
+    ):
+        knobs['translate'] = ctx.vec(node, 'translate', 2)
+    knobs.update({
         'rotate': ctx.scalar(node, 'rotate'),
         'scale': ctx.vec(node, 'scale', 2),
         'center': ctx.vec(node, 'center', 2),
@@ -1677,14 +1731,19 @@ def conv_godrays(ctx, node):
         ),
         'steps': ctx.scalar(node, 'steps'),
         'max': fmt(bool(ctx.v(node, 'max'))),
-    }
+    })
     mix_knob(ctx, node, knobs)
     mask_knobs(ctx, node, knobs)
     rows = [
-        'same parameters (rotate, scale %s, center, from colour %s, to colour'
+        'same parameters (%srotate, scale %s, center, from colour %s, to colour'
         ' %s, gamma, steps %s, max %s); plug-in filter %s, the reference has'
         ' its own sampling'
         % (
+            (
+                'translate %s, ' % knobs['translate']
+                if 'translate' in knobs
+                else ''
+            ),
             knobs['scale'],
             knobs['from_color'],
             knobs['to_color'],
@@ -1694,6 +1753,12 @@ def conv_godrays(ctx, node):
         ),
         'approximate (sampling)',
     ]
+    if major < 2 and not black_outside:
+        rows.insert(
+            1,
+            'version 1: approximate at the frame edges (no black outside: the'
+            ' plug-in repeats the edge pixels, the reference is black there)',
+        )
     return ('GodRays', knobs, {0: 'Source', 'mask': 'Mask'}, rows)
 
 
@@ -1702,11 +1767,15 @@ def conv_lensdistortion(ctx, node):
 
     See the module docstring.
     """
-    if (
-        ctx.opt(node, 'model') != 'nuke'
-        or ctx.opt(node, 'outputMode') != 'Image'
-    ):
-        raise ValueError('LensDistortion model: %s' % node)
+    refused = [
+        '%s %s' % (name, ctx.opt(node, name))
+        for name, default in (('model', 'nuke'), ('outputMode', 'Image'))
+        if ctx.opt(node, name) != default
+    ]
+    if refused:
+        raise ValueError(
+            'LensDistortion %s not converted: %s' % (', '.join(refused), node)
+        )
     squeeze = ctx.v(node, 'anamorphicSqueeze')
     asym = [ctx.v(node, 'asymmetricDistortion', d) for d in range(2)]
     knobs = {
@@ -1894,7 +1963,14 @@ def conv_senoise(ctx, node):
     """
     noise_type = ctx.opt(node, 'noiseType')
     if noise_type not in ('fbm', 'turbulence') or ctx.v(node, 'noiseColored'):
-        raise ValueError('SeNoise type: %s' % node)
+        raise ValueError(
+            'SeNoise type %s%s: %s'
+            % (
+                noise_type,
+                ', noiseColored' if ctx.v(node, 'noiseColored') else '',
+                node,
+            )
+        )
     refused = [lab for lab in ('Source', 'Mask') if ctx.inputs(node).get(lab)]
     for name, default in (
         ('mix', 1),
@@ -1913,7 +1989,7 @@ def conv_senoise(ctx, node):
     if ctx.opt(node, 'rampType') not in (None, 'none') or any(
         ctx.v(node, 'rampColor1', d) not in (None, 1) for d in range(4)
     ):
-        refused.append('ramp')
+        refused.append('ramp (rampType, rampColor1)')
     for name in ('XRotate', 'YRotate'):
         # within 1 degree of a lattice axis, where the amplitude ratio no longer
         # holds
