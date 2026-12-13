@@ -1540,6 +1540,8 @@ describeInContextAddPlaneChoice(ImageEffectDescriptor &desc,
     }
     ChoiceParamDescriptor *ret;
     {
+        // a Choice param, not defineChoiceParamByID(): buildChannelMenus() resets its options at run time, and
+        // getPlaneNeeded() reads the selected option by name (getChoiceOption()), not by index
         ChoiceParamDescriptor *param = desc.defineChoiceParam(name);
         param->setLabel(label);
         param->setHint(hint);
@@ -1614,6 +1616,8 @@ describeInContextAddPlaneChannelChoice(ImageEffectDescriptor &desc,
     
     ChoiceParamDescriptor *ret;
     {
+        // a Choice param, not defineChoiceParamByID(): buildChannelMenus() resets its options at run time, and
+        // getPlaneNeeded() reads the selected option by name (getChoiceOption()), not by index
         ChoiceParamDescriptor *param = desc.defineChoiceParam(name);
         param->setLabel(label);
         desc.addClipPreferencesSlaveParam(*param);

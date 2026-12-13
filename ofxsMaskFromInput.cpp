@@ -279,6 +279,8 @@ describeInContextAddInputChannelChoice(ImageEffectDescriptor& desc,
                                        const std::string& inputName,
                                        InputChannelMenu menu)
 {
+    // a Choice param, not defineChoiceParamByID(): with the input's layers, updateInputChannelMenu() resets its
+    // options at run time, and getInputChannel() reads the selected option by name (getSelectedOption()), not by index
     ChoiceParamDescriptor* param = desc.defineChoiceParam(name);
     param->setLabel(label);
     param->setHint(hint);
