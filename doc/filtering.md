@@ -546,11 +546,12 @@ cut near the corners from an opaque card rotated by 15°, 30° and 45° and
 scaled by 0.5, 0.25 and 0.1 (every output pixel). The test
 `functional_rows_reference` compares Rows with 30 of these renders (ramps and
 a white pixel, every filter, the edges and corners, and the pixel aspect ratio
-16/15), within 1e-5, but within 1.5e-2 for the samples of the one column of
+16/15), within 1e-5, but within 1.1e-2 for the samples of the one column of
 its scales by 0.7 and 0.55 whose taps are on ties in exact arithmetic, and
-within 2e-3 with Mitchell (below); its edge scenes differ where the reference
-cuts the edge (below), and are compared with a count of pixels allowed past
-those tolerances.
+within 1.4e-3 with Mitchell (below): each such scene has its own bound, just
+above its measured difference, and is also an expected failure at 1e-5; its
+edge scenes differ where the reference cuts the edge (below), and
+are compared with a count of pixels allowed past those tolerances.
 
 **What each rule explains.** Each rule is needed to match the reference host
 on the compatibility cases of openfx-misc. The table gives the largest

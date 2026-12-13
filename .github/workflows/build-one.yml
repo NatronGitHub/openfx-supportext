@@ -154,6 +154,15 @@ jobs:
           n="$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 4)"
           CMAKE_BUILD_PARALLEL_LEVEL="$n" \
             ctest --test-dir "$RUNNER_TEMP/supportext-cmake-tests" -R functional_ -j "$n" --output-on-failure --no-tests=error
+      - name: Rows against the reference host
+        # functional_rows_reference's largest difference per scene, from which its twins are set (just above the
+        # largest over the CI platforms): printed here, since ctest shows a passing test's output only on failure
+        if: ${{ !cancelled() && steps.functional.outcome != 'skipped' }}
+        run: |
+          set -eo pipefail
+          # (MSYS2: RUNNER_TEMP is a Windows path)
+          tmp=$(cygpath -u "$RUNNER_TEMP" 2>/dev/null || echo "$RUNNER_TEMP")
+          "$tmp/supportext-cmake-tests/functional/functional_rows_reference"
       - name: CMake helper, regression tests
         # regression_*: past failures with consumer-created imported targets and old (3.1)
         # policies, separate projects that are configured and generated only (oldpolicy, which
