@@ -44,6 +44,13 @@
 // - ofxsMaskMixWeight (#405) is the weight that ofxsMaskMixPix applies, bit for bit, on float, 8-bit and 16-bit masks
 //   (outside [0, 1], NaN, +-inf, no mask pixel, no mask image), with and without a mask, Invert Mask and Fringe, for
 //   Mix below 0, above 1, NaN and +-inf, and both clamps; and a few of its weights by value.
+// - the premult alpha (PremultAlphaEnum, #414): with ePremultAlphaInput and (un)premult on, ofxsPremult and the
+//   ofxsPremult*Pix functions premultiply by the input alpha and output it unchanged, as the reference host
+//   measured on the issue's values (Multiply 0.5 and Add 0.25 of every channel, A included, on (0.4, 0.3, 0.2, 0.5));
+//   an alpha of 0 or no source pixel gives black; with premultInvert, by 1 - the input alpha; an image without alpha
+//   premultiplies by 1, and an Alpha image keeps its input; 8-bit samples too; without (un)premult, and with
+//   ePremultAlphaProcessed (the default), the former results, bit for bit; ofxsPremultAlphaFromMajor picks it from
+//   a first major version on.
 // Why: the plug-ins pass these values at every pixel, and their defaults (Fringe, Invert and the mask clamp off, all
 // channels) must keep the output of the existing projects.
 //
@@ -783,6 +790,135 @@ checkMixInfinite()
     check( (dst[0] == inf) && (dst[1] == -inf), "ofxsMaskMixPix without a source: an infinity stays infinite", dst[0] );
 }
 
+
+// the premult alpha (#414): the reference host leaves the (un)premult channel out of the operation, and premultiplies
+// by the input alpha: out.rgb = op(c / a) * a, out.a = a
+void
+checkPremultAlphaInput()
+{
+    using OFX::PremultAlphaEnum;
+    using OFX::ofxsPremult;
+    using OFX::ofxsUnPremult;
+    const PremultAlphaEnum processed = PremultAlphaEnum::ePremultAlphaProcessed;
+    const PremultAlphaEnum input = PremultAlphaEnum::ePremultAlphaInput;
+    const float src[4] = { 0.4f, 0.3f, 0.2f, 0.5f };
+    float unp[4];
+    ofxsUnPremult<float, 4, 1>(src, unp, true, 3);
+    // the operation on every channel, A included: Multiply 0.5 and Add 0.25
+    const float multiplied[4] = { unp[0] * 0.5f, unp[1] * 0.5f, unp[2] * 0.5f, unp[3] * 0.5f };
+    const float added[4] = { unp[0] + 0.25f, unp[1] + 0.25f, unp[2] + 0.25f, unp[3] + 0.25f };
+    const struct { const char* what; const float* tmp; float input[4]; float processed[4]; } cases[] = {
+        { "Multiply 0.5", multiplied, { 0.2f, 0.15f, 0.1f, 0.5f }, { 0.1f, 0.075f, 0.05f, 0.25f } },
+        { "Add 0.25", added, { 0.525f, 0.425f, 0.325f, 0.5f }, { 0.7875f, 0.6375f, 0.4875f, 0.75f } },
+    };
+    for (const auto& k : cases) {
+        float out[4];
+        ofxsPremult<float, 4, 1>(k.tmp, src, out, true, 3, false, input);
+        bool ok = (out[3] == 0.5f);
+        for (int c = 0; c < 3; ++c) {
+            ok = ok && closeTo(out[c], k.input[c]);
+        }
+        check(ok, k.what, out[0]);
+        // the former result (by the processed alpha), bit for bit
+        float former[4], fromProcessed[4];
+        ofxsPremult<float, 4, 1>(k.tmp, former, true, 3);
+        ofxsPremult<float, 4, 1>(k.tmp, src, fromProcessed, true, 3, false, processed);
+        ok = true;
+        for (int c = 0; c < 4; ++c) {
+            ok = ok && sameBits(fromProcessed[c], former[c]) && closeTo(former[c], k.processed[c]);
+        }
+        check(ok, "ePremultAlphaProcessed: the former result, by the processed alpha", former[3]);
+        // without (un)premult: the processed values, as before
+        ofxsPremult<float, 4, 1>(k.tmp, src, out, false, 3, false, input);
+        check(sameBits(out[3], k.tmp[3]) && sameBits(out[0], k.tmp[0]), "ePremultAlphaInput without (un)premult: the processed values", out[3]);
+
+        // through the ofxsPremult*Pix functions (Mix 1, no mask)
+        float pix[4];
+        OFX::ofxsPremultPix<float, 4, 1>(k.tmp, true, 3, false, input, src, pix);
+        ok = (pix[3] == 0.5f);
+        float mm[4], m[4];
+        OFX::ofxsPremultMaskMixPix<float, 4, 1, true>(k.tmp, true, 3, false, 0, 0, src, false, NULL, 1.f, false, mm, false,
+                                                      OFX::MaskClampEnum::eMaskClampNone, OFX::MixClampEnum::eMixClamp, input);
+        OFX::ofxsPremultMixPix<float, 4, 1>(k.tmp, true, 3, src, 1.f, m, false, OFX::MixClampEnum::eMixClamp, input);
+        for (int c = 0; c < 4; ++c) {
+            ok = ok && closeTo(pix[c], k.input[c]) && sameBits(mm[c], pix[c]) && sameBits(m[c], pix[c]);
+        }
+        check(ok, "ofxsPremultPix, ofxsPremultMaskMixPix, ofxsPremultMixPix: ePremultAlphaInput", pix[0]);
+        // their default: the former result
+        OFX::ofxsPremultMaskMixPix<float, 4, 1, true>(k.tmp, true, 3, false, 0, 0, src, false, NULL, 1.f, false, mm, false);
+        OFX::ofxsPremultMixPix<float, 4, 1>(k.tmp, true, 3, src, 1.f, m);
+        OFX::ofxsPremultPix<float, 4, 1>(k.tmp, true, 3, pix);
+        ok = true;
+        for (int c = 0; c < 4; ++c) {
+            ok = ok && sameBits(mm[c], former[c]) && sameBits(m[c], former[c]) && sameBits(pix[c], former[c]);
+        }
+        check(ok, "ofxsPremult*Pix default: the former result, bit for bit", mm[3]);
+        // Mix 0.5 with the source: alpha is that of the source, the colour half way
+        OFX::ofxsPremultMixPix<float, 4, 1>(k.tmp, true, 3, src, 0.5f, m, false, OFX::MixClampEnum::eMixClamp, input);
+        check(closeTo(m[0], 0.5 * (k.input[0] + src[0])) && (m[3] == 0.5f), "ofxsPremultMixPix, Mix 0.5, ePremultAlphaInput", m[0]);
+    }
+
+    // an alpha of 0 gives black and keeps alpha 0, whatever the operation does to alpha; no source pixel gives black
+    {
+        const float zero[4] = { 0.3f, 0.3f, 0.3f, 0.f };
+        float u[4];
+        ofxsUnPremult<float, 4, 1>(zero, u, true, 3);
+        const float tmp[4] = { u[0] + 0.25f, u[1] + 0.25f, u[2] + 0.25f, u[3] + 0.25f };
+        float out[4];
+        ofxsPremult<float, 4, 1>(tmp, zero, out, true, 3, false, input);
+        check( (out[0] == 0.f) && (out[1] == 0.f) && (out[2] == 0.f) && (out[3] == 0.f), "ePremultAlphaInput, alpha 0: black", out[0] );
+        const float none[4] = { 0.f, 0.f, 0.f, 0.5f };
+        ofxsPremult<float, 4, 1>(none, (const float*)NULL, out, true, 3, false, input);
+        check( (out[0] == 0.f) && (out[3] == 0.f), "ePremultAlphaInput, no source pixel: black", out[3] );
+    }
+    // premultInvert: by 1 - the input alpha, alpha unchanged
+    {
+        const float s[4] = { 0.16f, 0.04f, 0.36f, 0.6f };
+        float u[4];
+        ofxsUnPremult<float, 4, 1>(s, u, true, 3, true);
+        const float tmp[4] = { u[0] * 0.5f, u[1] * 0.5f, u[2] * 0.5f, u[3] * 0.5f };
+        float out[4];
+        ofxsPremult<float, 4, 1>(tmp, s, out, true, 3, true, input);
+        check(closeTo(out[0], 0.08) && closeTo(out[1], 0.02) && closeTo(out[2], 0.18) && (out[3] == 0.6f),
+              "ePremultAlphaInput, premultInvert: by 1 - the input alpha", out[0]);
+    }
+    // 8-bit samples: (102, 76, 52, 128) multiplied by 0.5 keeps alpha 128 and halves the colour
+    {
+        const unsigned char s[4] = { 102, 76, 52, 128 };
+        float u[4];
+        ofxsUnPremult<unsigned char, 4, 255>(s, u, true, 3);
+        const float tmp[4] = { u[0] * 0.5f, u[1] * 0.5f, u[2] * 0.5f, u[3] * 0.5f };
+        unsigned char out[4];
+        OFX::ofxsPremultMaskMixPix<unsigned char, 4, 255, true>(tmp, true, 3, false, 0, 0, s, false, NULL, 1.f, false, out, false,
+                                                                OFX::MaskClampEnum::eMaskClampNone, OFX::MixClampEnum::eMixClamp, input);
+        check( (out[0] == 51) && (out[1] == 38) && (out[2] == 26) && (out[3] == 128), "ePremultAlphaInput, 8-bit", out[2] );
+    }
+    // an RGB image premultiplies by 1, even if the operation changed its (implicit) alpha; an Alpha image keeps its input
+    {
+        const float rgb[3] = { 0.4f, 0.3f, 0.2f };
+        const float tmp[4] = { 0.2f, 0.15f, 0.1f, 0.5f };
+        float out[3];
+        ofxsPremult<float, 3, 1>(tmp, rgb, out, true, 3, false, input);
+        check( (out[0] == 0.2f) && (out[1] == 0.15f) && (out[2] == 0.1f), "ePremultAlphaInput, RGB: by 1", out[0] );
+        const float a[1] = { 0.5f };
+        float outA[1];
+        ofxsPremult<float, 1, 1>(tmp, a, outA, true, 3, false, input);
+        check(outA[0] == 0.5f, "ePremultAlphaInput, Alpha: the input alpha", outA[0]);
+    }
+    // a negative input alpha is kept, and gives a signed 0 colour
+    {
+        const float s[4] = { 0.4f, -0.3f, 0.2f, -0.5f };
+        const float tmp[4] = { 0.8f, -0.6f, 0.4f, 1.f };
+        float out[4];
+        ofxsPremult<float, 4, 1>(tmp, s, out, true, 3, false, input);
+        check( sameBits(out[0], 0.f) && sameBits(out[1], -0.f) && (out[3] == -0.5f), "ePremultAlphaInput, alpha < 0: signed 0, alpha kept", out[3] );
+    }
+    // the per-major opt-in, also at compile time
+    static_assert(OFX::ofxsPremultAlphaFromMajor(3, 4) == processed, "ofxsPremultAlphaFromMajor: before the first major");
+    static_assert(OFX::ofxsPremultAlphaFromMajor(4, 4) == input, "ofxsPremultAlphaFromMajor: from the first major");
+    check(OFX::ofxsPremultAlphaFromMajor(5, 4) == input, "ofxsPremultAlphaFromMajor: after the first major", 5);
+}
+
 } // namespace
 
 int
@@ -798,5 +934,6 @@ main()
     checkMixClamp();
     checkMixInfinite();
     checkMaskMixWeight();
-    return SxCheck::summary("mask fringe, premult invert, channels, mask clamp, mix clamp, mask mix weight");
+    checkPremultAlphaInput();
+    return SxCheck::summary("mask fringe, premult invert, channels, mask clamp, mix clamp, mask mix weight, premult alpha");
 }

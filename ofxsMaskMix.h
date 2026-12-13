@@ -249,6 +249,30 @@ ofxsMaskClampFromMajor(unsigned int major,
     return (major >= firstClampedMajor) ? MaskClampEnum::eMaskClampWeight : MaskClampEnum::eMaskClampNone;
 }
 
+/// What the premult step (ofxsPremult and the ofxsPremult*Pix functions) multiplies the colour by where (un)premult is
+/// on (openfx-supportext#414). The (un)premult channel is alpha (premultChannel is not implemented, and ignored), or
+/// 1 - alpha with premultInvert. With ePremultAlphaProcessed (the default everywhere), it is the processed alpha, which
+/// the operation may have changed, and the output alpha is that processed alpha. With ePremultAlphaInput, as the
+/// reference host: the operation leaves the (un)premult channel out, out.rgb = op(c / a) * a and out.a = a, where a is
+/// the input alpha (1 for an image without alpha). It changes the rendered output where the operation changes alpha,
+/// so a plug-in chooses it by its version, as the mask clamp (ofxsPremultAlphaFromMajor). Without (un)premult, both
+/// give the processed alpha. A class enum, for the same reason as MaskClampEnum.
+enum class PremultAlphaEnum
+{
+    ePremultAlphaProcessed = 0, // premultiply by the processed alpha, and output it
+    ePremultAlphaInput, // as the reference host: premultiply by the input alpha, and output it unchanged
+};
+
+/// The premult alpha of a plug-in instance whose major version is major, for a plug-in whose first major version that
+/// premultiplies by the input alpha is firstInputMajor: ePremultAlphaInput from that major version on,
+/// ePremultAlphaProcessed before it (the rule of ofxsMaskClampFromMajor).
+constexpr PremultAlphaEnum
+ofxsPremultAlphaFromMajor(unsigned int major,
+                          unsigned int firstInputMajor)
+{
+    return (major >= firstInputMajor) ? PremultAlphaEnum::ePremultAlphaInput : PremultAlphaEnum::ePremultAlphaProcessed;
+}
+
 /// What the mixing functions (ofxsMixPix, ofxsMaskMixPix and the functions that call them) do with a Mix outside
 /// [0, 1]. The Mix param has no hard range (ofxsMixDescribeParams), as in the reference host, which clamps Mix in the
 /// render, most of its nodes to [0, 1]. Its hard range was [0, 1], so a saved project has a Mix outside it only from a
@@ -588,6 +612,39 @@ ofxsPremult(const float unpPix[4],
     }
 }
 
+// ofxsPremult, which multiplies by the alpha that premultAlpha says (PremultAlphaEnum). srcPix is the pixel that
+// ofxsUnPremult unpremultiplied into the pixel that unpPix is processed from (NULL where there is none). With
+// ePremultAlphaInput and premult on, the colour of unpPix is premultiplied by the input alpha of srcPix (1 for an
+// image without alpha, 0 without a source pixel: black), or by 1 - that alpha with premultInvert, and the output alpha
+// (the only channel of an Alpha image) is that of srcPix, unchanged; alpha <= 0 gives a signed 0, as ofxsPremult.
+// Otherwise it is ofxsPremult, bit for bit.
+template <class PIX, int nComponents, int maxValue>
+void
+ofxsPremult(const float unpPix[4],
+            const PIX *srcPix,
+            float *tmpPix,
+            bool premult,
+            int premultChannel,
+            bool premultInvert,
+            PremultAlphaEnum premultAlpha)
+{
+    if ( !premult || (premultAlpha == PremultAlphaEnum::ePremultAlphaProcessed) ) {
+        ofxsPremult<PIX, nComponents, maxValue>(unpPix, tmpPix, premult, premultChannel, premultInvert);
+
+        return;
+    }
+    float pix[4];
+    ofxsToRGBA<PIX, nComponents, maxValue>(srcPix, pix); // pix[3] is the input alpha
+    for (int c = 0; c < 3; ++c) {
+        pix[c] = unpPix[c];
+    }
+    ofxsPremult<PIX, nComponents, maxValue>(pix, tmpPix, premult, premultChannel, premultInvert);
+    if ( srcPix && ( (nComponents == 1) || (nComponents == 4) ) ) {
+        // the input alpha, unchanged (ofxsPremult clamps it to [0, FLT_MAX])
+        tmpPix[nComponents - 1] = (float)srcPix[nComponents - 1];
+    }
+}
+
 // tmpPix is not normalized, it is within [0,maxValue] (but is allowed to be outside of this range)
 template <class PIX, int nComponents, int maxValue>
 void
@@ -613,6 +670,26 @@ ofxsPremultPix(const float unpPix[4], //!< interpolated unpremultiplied pixel
 
     // unpPix is in [0..1]
     ofxsPremult<PIX, nComponents, maxValue>(unpPix, tmpPix, premult, premultChannel, premultInvert);
+    // tmpPix is in [0..maxValue]
+    ofxsPix<PIX, nComponents, maxValue>(tmpPix, dstPix);
+}
+
+// ofxsPremultPix, premultiplied as premultAlpha says (ofxsPremult with srcPix, the pixel that ofxsUnPremult
+// unpremultiplied)
+template <class PIX, int nComponents, int maxValue>
+void
+ofxsPremultPix(const float unpPix[4], //!< interpolated unpremultiplied pixel
+               bool premult,
+               int premultChannel,
+               bool premultInvert, //!< (un)premult by 1 - alpha (ofxsPremult)
+               PremultAlphaEnum premultAlpha, //!< the alpha to premultiply by (PremultAlphaEnum)
+               const PIX *srcPix, //!< the source pixel that unpPix was unpremultiplied from
+               PIX *dstPix) //!< destination pixel
+{
+    float tmpPix[nComponents];
+
+    // unpPix is in [0..1]
+    ofxsPremult<PIX, nComponents, maxValue>(unpPix, srcPix, tmpPix, premult, premultChannel, premultInvert, premultAlpha);
     // tmpPix is in [0..maxValue]
     ofxsPix<PIX, nComponents, maxValue>(tmpPix, dstPix);
 }
@@ -850,13 +927,14 @@ ofxsPremultMaskMixPix(const float unpPix[4], //!< interpolated unpremultiplied p
                       PIX *dstPix, //!< destination pixel
                       bool maskFringe, //!< apply the effect only at the edge of the mask (ofxsMaskFringe)
                       MaskClampEnum maskClamp = MaskClampEnum::eMaskClampNone, //!< clamp the weight of the mask (ofxsMaskClampedWeight)
-                      MixClampEnum mixClamp = MixClampEnum::eMixClamp) //!< what a Mix outside [0, 1] does
+                      MixClampEnum mixClamp = MixClampEnum::eMixClamp, //!< what a Mix outside [0, 1] does
+                      PremultAlphaEnum premultAlpha = PremultAlphaEnum::ePremultAlphaProcessed) //!< the alpha to premultiply by (srcPix's with ePremultAlphaInput)
 {
     assert(!domask || !maskImg || maskImg->getPixelComponents() == ePixelComponentAlpha);
     float tmpPix[nComponents];
 
     // unpPix is in [0..1]
-    ofxsPremult<PIX, nComponents, maxValue>(unpPix, tmpPix, premult, premultChannel, premultInvert);
+    ofxsPremult<PIX, nComponents, maxValue>(unpPix, srcPix, tmpPix, premult, premultChannel, premultInvert, premultAlpha);
     // tmpPix is in [0..maxValue]
     ofxsMaskMixPix<PIX, nComponents, maxValue, masked>(tmpPix, x, y, srcPix, domask, maskImg, mix, maskInvert, dstPix, maskFringe, maskClamp,
                                                        mixClamp);
@@ -891,12 +969,13 @@ ofxsPremultMixPix(const float unpPix[4], //!< interpolated unpremultiplied pixel
                   float mix, //!< mix factor between the output and bkImg
                   PIX *dstPix, //!< destination pixel
                   bool premultInvert = false, //!< (un)premult by 1 - alpha (ofxsPremult)
-                  MixClampEnum mixClamp = MixClampEnum::eMixClamp) //!< what a Mix outside [0, 1] does
+                  MixClampEnum mixClamp = MixClampEnum::eMixClamp, //!< what a Mix outside [0, 1] does
+                  PremultAlphaEnum premultAlpha = PremultAlphaEnum::ePremultAlphaProcessed) //!< the alpha to premultiply by (srcPix's with ePremultAlphaInput)
 {
     float tmpPix[nComponents];
 
     // unpPix is in [0..1]
-    ofxsPremult<PIX, nComponents, maxValue>(unpPix, tmpPix, premult, premultChannel, premultInvert);
+    ofxsPremult<PIX, nComponents, maxValue>(unpPix, srcPix, tmpPix, premult, premultChannel, premultInvert, premultAlpha);
     // tmpPix is in [0..maxValue]
     ofxsMixPix<PIX, nComponents, maxValue>(tmpPix, srcPix, mix, dstPix, mixClamp);
 }
