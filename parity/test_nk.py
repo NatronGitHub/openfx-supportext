@@ -23,6 +23,7 @@ parameter values, given per node, with no host behind them.
 """
 
 import os
+import re
 import sys
 import unittest
 
@@ -137,7 +138,7 @@ TRANSFORM = {
     'skewX': [0.0],
     'skewY': [0.0],
     'skewOrder': ('option', 'XY'),
-    'filter': ('option', 'Cubic'),
+    'filter': ('option', 'cubic'),
     'clamp': [False],
     'invert': [False],
     'motionBlur': [0.0],
@@ -154,6 +155,23 @@ def transform_ctx(par=1.0, **params):
 
 
 class TransformTest(unittest.TestCase):
+
+    def test_filters(self):
+        # the plug-in's option IDs (ofxsFilter.h) and the reference's names
+        expected = {
+            'impulse': 'impulse', 'bilinear': 'linear', 'cubic': 'cubic',
+            'keys': 'Keys', 'simon': 'Simon', 'rifman': 'Rifman',
+            'mitchell': 'Mitchell', 'parzen': 'Parzen', 'notch': 'notch',
+            'lanczos4': 'Lanczos4', 'lanczos6': 'Lanczos6', 'sinc4': 'Sinc4',
+        }
+        for fid, name in expected.items():
+            with self.subTest(filter=fid):
+                ctx = transform_ctx(filter=('option', fid))
+                self.assertEqual(
+                    nk.conv_transform(ctx, 'Transform1')[1]['filter'], name)
+        with self.assertRaisesRegex(ValueError, 'filter box not converted'):
+            nk.conv_transform(transform_ctx(filter=('option', 'box')),
+                              'Transform1')
 
     def test_center_x_in_pixels(self):
         # 320 canonical is 300 pixels at a pixel aspect ratio of 16/15
@@ -483,6 +501,485 @@ class MappingTableTest(unittest.TestCase):
         start = '| Grade1 | net.sf.openfx.GradePlugin | Grade |'
         self.assertTrue(table[-1].startswith(start))
         self.assertTrue(table[-1].endswith('| exact | {diff:Grade1} |'))
+
+
+# The plug-ins at their defaults (openfx-misc and openfx-io master, the latest
+# major of each), in a 640x480 project: the normalised defaults (centres,
+# rectangles, corners) are given in canonical coordinates. A choice is the
+# plug-in's option ID, from the context's opt(). Each row is (major version,
+# the reference node class, parameters, input labels); the context connects
+# each input to a Read of its own.
+W, H = 640.0, 480.0
+COLOUR = 'uk.co.thefoundry.OfxImagePlaneColour'
+MASK_MIX = {'mix': [1.0], 'maskInvert': [False]}
+PREMULT = {'premult': [False], 'premultChannel': ('option', 'a')}
+
+
+def rgba(*v):
+    """An RGBA parameter: one value for all four, or four values."""
+    return list(v) * 4 if len(v) == 1 else list(v)
+
+
+TRANSFORM_2D = {  # ofxsTransformInteract, Transform3x3
+    'translate': [0.0, 0.0],
+    'rotate': [0.0],
+    'scale': [1.0, 1.0],
+    'skewX': [0.0],
+    'skewY': [0.0],
+    'skewOrder': ('option', 'XY'),
+    'center': [W / 2, H / 2],
+    'invert': [False],
+    'filter': ('option', 'cubic'),
+    'clamp': [False],
+    'black_outside': [True],
+}
+TONE_RANGES = [  # ColorCorrect's default shadow and highlight curves
+    [(0.0, 1.0, 'horizontal', 0, 0), (0.09, 0.0, 'horizontal', 0, 0)],
+    [(0.5, 0.0, 'horizontal', 0, 0), (1.0, 1.0, 'horizontal', 0, 0)],
+]
+IDENTITY = [(0.0, 0.0, 'linear', 1.0, 1.0), (1.0, 1.0, 'linear', 1.0, 1.0)]
+DEFAULTS = {
+    'net.sf.openfx.MergePlugin': (3, 'Merge2', dict(
+        MASK_MIX, operation=('option', 'over'), screenAlpha=[False],
+        bbox=('option', 'union'),
+        **{p + c: [True] for p in ('AChannels', 'BChannels', 'OutputChannels')
+           for c in 'RGBA'}), ('A', 'B', 'Mask')),
+    'net.sf.openfx.GradePlugin': (3, 'Grade', dict(
+        MASK_MIX, **PREMULT, blackPoint=rgba(0.0), whitePoint=rgba(1.0),
+        black=rgba(0.0), white=rgba(1.0), multiply=rgba(1.0),
+        offset=rgba(0.0), gamma=rgba(1.0), reverse=[False],
+        clampBlack=[True], clampWhite=[False]), ('Source', 'Mask')),
+    'net.sf.openfx.ColorCorrectPlugin': (3, 'ColorCorrect', dict(
+        MASK_MIX, **PREMULT, range=[0.0, 1.0], clampBlack=[False],
+        clampWhite=[False],
+        **{r + n: rgba(0.0 if n == 'Offset' else 1.0)
+           for r in ('Master', 'Shadows', 'Midtones', 'Highlights')
+           for n in ('Saturation', 'Contrast', 'Gamma', 'Gain', 'Offset')}),
+        ('Source', 'Mask')),
+    'net.sf.cimg.CImgBlur': (5, 'GroupBody', dict(
+        MASK_MIX, **PREMULT, size=[0.0, 0.0], boundary=('option', 'black'),
+        filter=('option', 'firgaussian'), cropToFormat=[True]),
+        ('Source', 'Mask')),
+    'net.sf.cimg.CImgDilate': (3, 'Dilate', dict(MASK_MIX, size=[0, 0]),
+                               ('Source', 'Mask')),
+    'net.sf.cimg.CImgNoise': (3, 'Expression', dict(
+        MASK_MIX, **PREMULT, premultInvert=[False], sigma=[0.01],
+        type=('option', 'gaussian')), ('Source', 'Mask')),
+    'net.sf.openfx.TransformPlugin': (2, 'Transform', dict(
+        TRANSFORM_2D, downscaleFiltering=('option', 'exact'),
+        motionBlur=[0.0], shutter=[0.5], shutterOffset=('option', 'start'),
+        transformAmount=[1.0]), ('Source',)),
+    'net.sf.openfx.CornerPinPlugin': (2, 'CornerPin2D', dict(
+        filter=('option', 'cubic'), black_outside=[True],
+        **{'%s%d' % (s, i + 1): [x * W, y * H] for s in ('to', 'from')
+           for i, (x, y) in enumerate(((0, 0), (1, 0), (1, 1), (0, 1)))},
+        **{'enable%d' % i: [True] for i in range(1, 5)}), ('Source',)),
+    'net.sf.openfx.CropPlugin': (2, 'Crop', {
+        'bottomLeft': [0.0, 0.0], 'size': [W, H], 'softness': [0.0],
+        'reformat': [False], 'intersect': [False], 'blackOutside': [True],
+    }, ('Source',)),
+    'net.sf.openfx.Ramp': (3, 'Ramp', dict(
+        MASK_MIX, point0=[100.0, 100.0], point1=[100.0, 200.0],
+        type=('option', 'linear'), color0=rgba(0.0), color1=rgba(1.0)),
+        ('Source', 'Mask')),
+    'net.sf.openfx.Radial': (3, 'Radial', {
+        'bottomLeft': [0.0, 0.0], 'size': [W, H], 'softness': [1.0],
+        'plinear': [False], 'falloff': ('option', 'smooth'),
+        'color0': rgba(0.0), 'color1': rgba(1.0),
+    }, ('Source',)),
+    'net.sf.openfx.ConstantPlugin': (1, 'Constant', {
+        'color': rgba(0.0), 'size': [W, H]}, ()),
+    'net.sf.openfx.ShufflePlugin': (4, 'Shuffle2', {
+        'output' + c: ('option', 'B.%s.%s' % (COLOUR, c)) for c in 'RGBA'
+    }, ('A', 'B')),
+    'net.sf.openfx.Premult': (2, 'Premult', {}, ('Source',)),
+    'net.sf.openfx.Invert': (2, 'Invert', dict(MASK_MIX, clamp=[False]),
+                             ('Source', 'Mask')),
+    'fr.inria.openfx.OCIOLookTransform': (1, 'OCIOLookTransform', {
+        # the config's reference role, and its first look
+        'ocioInputSpace': ['linear'], 'ocioOutputSpace': ['linear'],
+        'singleLook': [True], 'lookChoice': ('option', 'look1'),
+        'lookCombination': [''], 'direction': ('option', 'forward'),
+        'premult': [False], 'mix': [1.0],
+    }, ('Source', 'Mask')),
+    'net.sf.openfx.ColorLookupPlugin': (2, 'ColorLookup', dict(
+        MASK_MIX, premult=[False]), ('Source', 'Mask')),
+    'net.sf.openfx.TrackerPM': (1, 'Tracker4', {}, ('Source',)),
+    'net.sf.openfx.HSVToolPlugin': (2, 'HSVTool', dict(
+        **PREMULT, srcColor=[0.0] * 3, dstColor=[0.0] * 3,
+        enableRectangle=[False], hueRange=[0.0, 360.0], hueRotation=[0.0],
+        hueRotationGain=[1.0], hueRangeRolloff=[0.0],
+        saturationRange=[0.0, 1.0], saturationAdjustment=[0.0],
+        saturationAdjustmentGain=[1.0], saturationRangeRolloff=[0.0],
+        setSaturation=[False], brightnessRange=[0.0, 1.0],
+        brightnessAdjustment=[0.0], brightnessAdjustmentGain=[1.0],
+        brightnessRangeRolloff=[0.0], setBrightness=[False],
+        clampBlack=[False], outputAlpha=('option', 'hue'),
+        outputAlphaInvert=[False]),
+        ('Source', 'Mask')),
+    'net.sf.openfx.Clamp': (2, 'Clamp', dict(
+        MASK_MIX, **PREMULT, minimum=rgba(0.0), minimumEnable=[True],
+        maximum=rgba(1.0), maximumEnable=[True], minClampTo=rgba(0.0),
+        minClampToEnable=[False], maxClampTo=rgba(1.0),
+        maxClampToEnable=[False]), ('Source', 'Mask')),
+    'net.sf.openfx.MultiplyPlugin': (2, 'Multiply', dict(
+        MASK_MIX, **PREMULT, value=rgba(1.0)), ('Source', 'Mask')),
+    'net.sf.openfx.GodRays': (2, 'GodRays', dict(
+        TRANSFORM_2D, **MASK_MIX, fromColor=rgba(1.0), toColor=rgba(1.0),
+        gamma=rgba(1.0), steps=[5], max=[False]), ('Source', 'Mask')),
+    'net.sf.openfx.LensDistortion': (5, 'LensDistortion', {
+        'model': ('option', 'nuke'), 'outputMode': ('option', 'Image'),
+        'direction': ('option', 'Undistort'), 'k1': [0.0], 'k2': [0.0],
+        'center': [0.0, 0.0], 'anamorphicSqueeze': [1.0],
+        'asymmetricDistortion': [0.0, 0.0], 'filter': ('option', 'cubic'),
+    }, ('Source',)),
+    'net.sf.openfx.SeNoise': (1, 'GroupBody', {
+        'noiseType': ('option', 'fbm'), 'noiseColored': [False],
+        'noiseSize': [350.0, 350.0], 'noiseZ': [0.0], 'noiseZSlope': [0.0],
+        'fbmOctaves': [6], 'fbmLacunarity': [2.0], 'fbmGain': [0.5],
+        'XRotate': [27.0], 'YRotate': [27.0], 'mix': [1.0],
+        'replace': [False], 'rampType': ('option', 'none'),
+        'rampColor1': rgba(1.0), 'transformTranslate': [0.0, 0.0],
+        'transformRotate': [0.0], 'transformScale': [1.0, 1.0],
+        'transformSkewX': [0.0], 'transformSkewY': [0.0],
+        'transformCenter': [W / 2, H / 2], 'transformAmount': [1.0],
+    }, ()),
+    'net.sf.openfx.Solid': (1, 'Constant', {'color': [0.0] * 3}, ()),
+    'net.sf.openfx.switchPlugin': (1, 'Switch', {'which': [0]}, ('0', '1')),
+}
+CURVES = {
+    'net.sf.openfx.ColorCorrectPlugin': {'toneRanges': TONE_RANGES},
+    'net.sf.openfx.ColorLookupPlugin': {'lookupTable': [IDENTITY] * 5},
+}
+
+
+class DefaultsCtx(DictCtx):
+    """DictCtx with plug-in versions, saved curves and the colour plane."""
+
+    def __init__(self, nodes, versions, curves):
+        super().__init__(nodes)
+        self.versions, self.saved_curves = versions, curves
+
+    def version(self, node):
+        return self.versions.get(node, 1)
+
+    def curves(self, node, name):
+        return self.saved_curves.get(node, {}).get(name)
+
+    def layer(self, plane):
+        return 'rgba' if plane in (None, COLOUR) else plane
+
+
+def balanced(text):
+    """True if the braces of the .nk text are balanced."""
+    depth = 0
+    for c in text:
+        depth += {'{': 1, '}': -1}.get(c, 0)
+        if depth < 0:
+            return False
+    return depth == 0
+
+
+class ConvertersAtDefaultsTest(unittest.TestCase):
+    """Every converter, on its plug-in at its defaults.
+
+    The node converts to the row's reference class, its rows are text, its .nk
+    braces balance, the mapping table has its row, and every parameter that
+    the converter reads is in the table.
+    """
+
+    def test_every_converter_has_defaults(self):
+        self.assertEqual(set(DEFAULTS), set(nk.CONVERTERS))
+
+    def test_defaults(self):
+        for plugin, (version, ref_cls, params, labels) in sorted(
+                DEFAULTS.items()):
+            with self.subTest(plugin=plugin):
+                inputs = {lab: 'Src%d' % i for i, lab in enumerate(labels)}
+                nodes = {src: ('host.Read', {}, {}) for src in inputs.values()}
+                nodes['N'] = (plugin, params, inputs)
+                ctx = with_reads(DefaultsCtx(nodes, {'N': version},
+                                             {'N': CURVES.get(plugin, {})}))
+                order = sorted(inputs.values()) + ['N']
+                text, conv, order = nk.emit(ctx, order)
+                cls, knobs, _, rows = conv['N']
+                self.assertEqual(cls, ref_cls)
+                self.assertIsInstance(knobs, dict)
+                self.assertTrue(all(isinstance(r, str) and r for r in rows))
+                self.assertGreaterEqual(len(rows), 2)
+                self.assertTrue(balanced(text), text)
+                self.assertTrue(text.endswith('set NN [stack 0]\n'))
+                # every parameter that the converter reads is in the table
+                self.assertLessEqual(ctx.used.get('N', set()),
+                                     set(params) | set(CURVES.get(plugin, {})))
+                table = nk.mapping_table(ctx, conv, order)
+                self.assertIn('| N | %s |' % plugin, table)
+
+
+def at_defaults(plugin, **params):
+    """The conversion of a lone plug-in at its defaults, params changed."""
+    version, _, base, _ = DEFAULTS[plugin]
+    ctx = DefaultsCtx({'N': (plugin, dict(base, **params), {})},
+                      {'N': version}, {})
+    return nk.convert(ctx, 'N')
+
+
+class ParametersKeptTest(unittest.TestCase):
+    """Parameters that a converter once left out: kept, or refused."""
+
+    def test_godrays_translate(self):
+        plugin = 'net.sf.openfx.GodRays'
+        self.assertNotIn('translate', at_defaults(plugin)[1])
+        knobs = at_defaults(plugin, translate=[3.0, -2.0])[1]
+        self.assertEqual(knobs['translate'], '{3 -2}')
+        self.assertEqual(list(knobs)[:2], ['channels', 'translate'])
+
+    def test_godrays_version_1(self):
+        # version 1: Black Outside off by default, converted as before, with
+        # a row for the frame edges; refused by name from version 2
+        plugin = 'net.sf.openfx.GodRays'
+        _, _, base, _ = DEFAULTS[plugin]
+        v1 = dict(base, black_outside=[False])
+        ctx = DefaultsCtx({'N': (plugin, v1, {})}, {'N': 1}, {})
+        cls, _, _, rows = nk.convert(ctx, 'N')
+        self.assertEqual(cls, 'GodRays')
+        self.assertIn('version 1: approximate at the frame edges', rows[1])
+        self.assertEqual(rows[-1], 'approximate (sampling)')
+        self.assertNotIn('frame edges', ' '.join(at_defaults(plugin)[3]))
+        with self.assertRaisesRegex(ValueError, 'GodRays black_outside'):
+            at_defaults(plugin, black_outside=[False])
+        with self.assertRaisesRegex(ValueError, 'GodRays clamp'):
+            at_defaults(plugin, clamp=[True])
+
+    def test_hsvtool_output_alpha(self):
+        # each Output Alpha option, as the reference cases of openfx-misc
+        # set the reference HSVTool (tests/nuke/cases/HSVTool.py)
+        plugin = 'net.sf.openfx.HSVToolPlugin'
+        expected = {
+            'source': ('output', 'none'),
+            'hue': None,
+            'saturation': ('Conversion', 'saturation'),
+            'brightness': ('Conversion', 'brightness'),
+            'minhuesaturation': ('Conversion', '"min(hue,sat)"'),
+            'minhuebrightness': ('Conversion', '"min(hue,brt)"'),
+            'minsaturationbrightness': ('Conversion', '"min(sat,brt)"'),
+            'min': ('Conversion', 'all'),
+        }
+        for option, knob in sorted(expected.items()):
+            with self.subTest(option=option):
+                cls, knobs, _, rows = at_defaults(
+                    plugin, outputAlpha=('option', option))
+                self.assertEqual(cls, 'HSVTool')
+                self.assertNotIn('output', set(knobs) - {knob and knob[0]})
+                self.assertNotIn(
+                    'Conversion', set(knobs) - {knob and knob[0]})
+                if knob:
+                    self.assertEqual(knobs[knob[0]], knob[1])
+                self.assertIn('output alpha %s -> ' % option, rows[0])
+        # with premult, the plug-in premultiplies only with Source: with a
+        # matte alpha, the colour stays unpremultiplied
+        for option, expr in (('source', '"r*max(a, 0)"'), ('hue', '"r"')):
+            knobs = at_defaults(plugin, premult=[True],
+                                outputAlpha=('option', option))[1]
+            premult = [kn for n, _, kn, _ in knobs['_g'].nodes
+                       if n == 'premult']
+            self.assertEqual(premult[0]['expr0'], expr)
+        with self.assertRaisesRegex(
+                ValueError, 'HSVTool outputAlphaInvert not converted'):
+            at_defaults(plugin, outputAlphaInvert=[True])
+        # no effect with Source: converted
+        self.assertEqual(at_defaults(
+            plugin, outputAlphaInvert=[True],
+            outputAlpha=('option', 'source'))[0], 'HSVTool')
+
+    def test_hsvtool_component_masks(self):
+        # a connected HMask, SMask or BMask input (version 2) has no
+        # reference input: the mapping row says so
+        plugin = 'net.sf.openfx.HSVToolPlugin'
+        _, _, base, _ = DEFAULTS[plugin]
+        for lab in ('HMask', 'SMask', 'BMask'):
+            with self.subTest(input=lab):
+                nodes = {'Src': ('host.Read', {}, {}),
+                         'M': ('host.Read', {}, {}),
+                         'N': (plugin, base, {'Source': 'Src', lab: 'M'})}
+                ctx = with_reads(DefaultsCtx(nodes, {'N': 2}, {}))
+                _, conv, _ = nk.emit(ctx, ['M', 'Src', 'N'])
+                self.assertIn('input %s (M) not connected in the reference'
+                              % lab, conv['N'][3])
+
+    def test_hsvtool_set_and_version_1(self):
+        plugin = 'net.sf.openfx.HSVToolPlugin'
+        knobs, _, rows = at_defaults(
+            plugin, setSaturation=[True], setBrightness=[True],
+            saturationRangeRolloff=[0.2])[1:]
+        self.assertEqual(knobs['setsaturation'], 'true')
+        self.assertEqual(knobs['setbrightness'], 'true')
+        self.assertIn('adjustment 0.0 (set), rolloff 0.2', rows[0])
+        self.assertNotIn('version 1', ' '.join(rows))
+        # version 1: weighted by min(all), its brightness offset unclamped
+        _, _, base, _ = DEFAULTS[plugin]
+        for params, unclamped in (({}, False),
+                                  ({'brightnessAdjustment': [-0.2]}, True)):
+            ctx = DefaultsCtx(
+                {'N': (plugin, dict(base, clampBlack=[True], **params), {})},
+                {'N': 1}, {})
+            rows = nk.convert(ctx, 'N')[3]
+            self.assertIn('version 1: the adjustments are weighted by'
+                          ' min(all)', rows[1])
+            self.assertEqual('not clamped at 0' in rows[1], unclamped)
+
+    def test_cimg_noise_mix_and_premult(self):
+        plugin = 'net.sf.cimg.CImgNoise'
+        self.assertNotIn('mix', at_defaults(plugin)[1])
+        self.assertEqual(at_defaults(plugin, mix=[0.5])[1]['mix'], '0.5')
+        cls, knobs = at_defaults(plugin, premult=[True], mix=[0.5])[:2]
+        self.assertEqual(cls, 'GroupBody')
+        self.assertEqual(
+            [(n, c) for n, c, _, _ in knobs['_g'].nodes],
+            [('unpremult', 'Expression'), ('op', 'Expression'),
+             ('premult', 'Expression'), ('mix', 'Merge2')],
+        )
+        with self.assertRaisesRegex(ValueError, 'CImgNoise premult on r: N'):
+            at_defaults(plugin, premult=[True],
+                        premultChannel=('option', 'r'))
+
+    def test_cimg_noise_mask(self):
+        plugin = 'net.sf.cimg.CImgNoise'
+        version, _, base, _ = DEFAULTS[plugin]
+        ctx = DefaultsCtx({'N': (plugin, dict(base, maskInvert=[True]), {})},
+                          {'N': version}, {})
+        ctx.masks = {'N': 'A'}
+        knobs = nk.convert(ctx, 'N')[1]
+        self.assertEqual(knobs['maskChannelInput'], 'rgba.alpha')
+        self.assertEqual(knobs['invert_mask'], 'true')
+
+
+# One other option for each choice parameter of the table
+OFF_CHOICES = {
+    ('fr.inria.openfx.OCIOLookTransform', 'direction'): 'inverse',
+    ('fr.inria.openfx.OCIOLookTransform', 'lookChoice'): 'look2',
+    ('net.sf.cimg.CImgBlur', 'boundary'): 'nearest',
+    ('net.sf.cimg.CImgBlur', 'filter'): 'box',
+    ('net.sf.cimg.CImgNoise', 'type'): 'uniform',
+    ('net.sf.openfx.CornerPinPlugin', 'filter'): 'impulse',
+    ('net.sf.openfx.GodRays', 'filter'): 'impulse',
+    ('net.sf.openfx.HSVToolPlugin', 'outputAlpha'): 'saturation',
+    ('net.sf.openfx.LensDistortion', 'direction'): 'Distort',
+    ('net.sf.openfx.LensDistortion', 'filter'): 'impulse',
+    ('net.sf.openfx.LensDistortion', 'model'): 'pfbarrel',
+    ('net.sf.openfx.LensDistortion', 'outputMode'): 'STMap',
+    ('net.sf.openfx.MergePlugin', 'bbox'): 'intersection',
+    ('net.sf.openfx.MergePlugin', 'operation'): 'plus',
+    ('net.sf.openfx.Radial', 'falloff'): 'linear',
+    ('net.sf.openfx.Ramp', 'type'): 'smooth',
+    ('net.sf.openfx.SeNoise', 'noiseType'): 'turbulence',
+    ('net.sf.openfx.SeNoise', 'rampType'): 'linear',
+    ('net.sf.openfx.ShufflePlugin', 'outputA'): 'A.%s.A' % COLOUR,
+    ('net.sf.openfx.ShufflePlugin', 'outputB'): 'B.%s.R' % COLOUR,
+    ('net.sf.openfx.ShufflePlugin', 'outputG'): 'B.%s.R' % COLOUR,
+    ('net.sf.openfx.ShufflePlugin', 'outputR'): 'B.%s.G' % COLOUR,
+    ('net.sf.openfx.TransformPlugin', 'filter'): 'impulse',
+}
+
+
+def off_default(plugin, name, values):
+    """The values moved off a default: booleans flipped, numbers and strings
+    changed, a choice set to its OFF_CHOICES option (None if it has none)."""
+    if isinstance(values, tuple):
+        option = OFF_CHOICES.get((plugin, name))
+        return None if option is None else ('option', option)
+    return [
+        (not v) if isinstance(v, bool)
+        else v + 1 if isinstance(v, int)
+        else v + 0.5 if isinstance(v, float)
+        else v + 'X'
+        for v in values
+    ]
+
+
+def plain(text):
+    """Text without case, spaces or punctuation, to find a name in it."""
+    return re.sub(r'\W', '', text.lower())
+
+
+# The parameters of the table that do not change a conversion on their own,
+# and why: (plug-in, parameter), or the parameter for every plug-in
+IGNORED = {
+    'maskInvert': 'only with a mask (MaskTest, test_cimg_noise_mask)',
+    'premultChannel': 'only with premult on',
+    'premultInvert': 'only with premult on',
+    'skewOrder': 'only with a skew',
+    'shutter': 'only with motion blur',
+    ('net.sf.openfx.TransformPlugin', 'shutterOffset'):
+        'only with motion blur',
+    ('net.sf.openfx.TransformPlugin', 'downscaleFiltering'):
+        'only when the transform scales down',
+    ('fr.inria.openfx.OCIOLookTransform', 'lookCombination'):
+        'ignored with a single look (singleLook on)',
+}
+
+
+class OffDefaultsTest(unittest.TestCase):
+    """Each parameter of the DEFAULTS table, moved off its default.
+
+    Booleans, numbers and strings are moved by off_default(), choices to
+    their OFF_CHOICES option; IGNORED lists the parameters left out, with
+    why. A moved parameter changes the .nk text, or the mapping rows that
+    name it (a known difference), or the converter refuses it with an error
+    that names it. Parameters that are not in the table are not checked.
+    """
+
+    @staticmethod
+    def emit(plugin, params):
+        """The .nk text and the mapping rows of the plug-in with params."""
+        version, _, _, labels = DEFAULTS[plugin]
+        inputs = {lab: 'Src%d' % i for i, lab in enumerate(labels)}
+        nodes = {src: ('host.Read', {}, {}) for src in inputs.values()}
+        nodes['N'] = (plugin, params, inputs)
+        ctx = with_reads(DefaultsCtx(nodes, {'N': version},
+                                     {'N': CURVES.get(plugin, {})}))
+        text, conv, _ = nk.emit(ctx, sorted(inputs.values()) + ['N'])
+        return text, ' '.join(conv['N'][3]), ctx.used.get('N', set())
+
+    def test_off_defaults(self):
+        for plugin, (_, _, params, _) in sorted(DEFAULTS.items()):
+            text, rows, _ = self.emit(plugin, params)
+            for name in sorted(params):
+                if name in IGNORED or (plugin, name) in IGNORED:
+                    continue
+                values = off_default(plugin, name, params[name])
+                self.assertIsNotNone(
+                    values, 'no OFF_CHOICES option: %s %s' % (plugin, name))
+                with self.subTest(plugin=plugin, parameter=name):
+                    try:
+                        text2, rows2, _ = self.emit(
+                            plugin, dict(params, **{name: values}))
+                    except ValueError as e:
+                        self.assertIn(plain(name), plain(str(e)))
+                        continue
+                    self.assertTrue(
+                        text2 != text
+                        or (rows2 != rows and plain(name) in plain(rows2)),
+                        'ignored: %s' % name)
+
+
+class FilterNamesTest(unittest.TestCase):
+    """The filter of CornerPin and LensDistortion, by its reference name."""
+
+    def test_cornerpin(self):
+        plugin = 'net.sf.openfx.CornerPinPlugin'
+        for fid, name in nk.REF_FILTERS.items():
+            with self.subTest(filter=fid):
+                knobs = at_defaults(plugin, filter=('option', fid))[1]
+                self.assertEqual(knobs['filter'], name)
+        with self.assertRaisesRegex(ValueError, 'filter box not converted'):
+            at_defaults(plugin, filter=('option', 'box'))
+
+    def test_lensdistortion_default_only(self):
+        plugin = 'net.sf.openfx.LensDistortion'
+        self.assertEqual(at_defaults(plugin)[1]['filter'], 'cubic')
+        with self.assertRaisesRegex(ValueError, 'filter keys not converted'):
+            at_defaults(plugin, filter=('option', 'keys'))
 
 
 if __name__ == '__main__':

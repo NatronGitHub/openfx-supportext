@@ -11,6 +11,7 @@ place.
 Usage:
 
     released_versions.py CONFIG [TAG] > tests/released-versions.txt
+    released_versions.py --help
 
 CONFIG is a JSON file of the calling repository (the repository is the git
 work tree that contains it). TAG is the release tag; by default, the newest
@@ -20,8 +21,9 @@ betas, <tag_prefix>X.Y.Z-*, are not releases). The tag must be fetched.
 The output is a line "# release TAG DATE" (the commit date of the tag), the
 "header" lines of CONFIG, then one line "identifier major" per plug-in, sorted.
 
-CONFIG has "tag_prefix", and "make" or one CMake section, or both "make" and
-one CMake section. A release whose tree has every Makefile of "make" is read
+CONFIG has "tag_prefix", and "make" or one CMake section ("cmake_target",
+"cmake_plugin_function" or "cmake_sources"), or both "make" and one CMake
+section. A release whose tree has every Makefile of "make" is read
 from them, any other release from the CMake section; a tree with only some of
 the Makefiles is an error. The keys, which are all required unless a default
 is given:
@@ -30,7 +32,10 @@ is given:
   the "# release" line.
 - "make": the releases built with make:
   - "makefiles" (list of paths): the Makefiles, whose PLUGINOBJECTS are the
-    objects of the release build;
+    objects of the release build. A word $(NAME) or ${NAME} of PLUGINOBJECTS
+    is the value of NAME, which the Makefile assigns once, with "=" or ":=",
+    outside its conditionals, to words without a variable. This is not a
+    Makefile interpreter: that is all the expansion there is;
   - "conditions" (object, default none): for each Makefile conditional line
     (ifeq, ifneq, ifdef, ifndef), without its spaces and its comment, whether
     the release build had it on (true or false).
@@ -53,6 +58,17 @@ is given:
   The sources are the .cpp files directly in the directory of each call, which
   is the word after its DIR keyword or else its first word, and the .cpp files
   after its SOURCES keyword.
+- "cmake_sources": every .cpp file of the tree that a CMake file names, for a
+  file that lists the plug-in sources in variables of its own (such as
+  openfx-io's set(_io_src_OCIO ...)):
+  - "file" (path): the CMake file;
+  - "exclude" (list of directories, default none): the directories whose
+    files are left out, such as tests/.
+  Each word that ends with .cpp, in any command but message(), is a path
+  relative to the directory of the file, whatever if() it is under: the
+  release build is taken to have every option on. ${CMAKE_CURRENT_SOURCE_DIR}/
+  at its start is that directory; a word with any other variable is left out
+  (a generated file, or one outside the tree).
 
 The sources are read at the tag (git show), without building them. In them,
 each mRegisterPluginFactoryInstance(p) and the declaration of p,
@@ -62,10 +78,12 @@ whose identifier and major are literals or macros (#define in the source or in
 the headers of the repository that it includes). Registrations inside
 "#ifdef DEBUG" blocks (debug builds only) are left out.
 
-It never guesses about the plug-ins. It stops with an error on:
+It never guesses about the plug-ins, except that "cmake_sources" takes every
+option of the release build as on. It stops with an error on:
 - a Makefile or CMake construct that it does not follow: a PLUGINOBJECTS
-  assignment other than "=" and "+=", a variable in PLUGINOBJECTS or in the
-  sources, "else ifeq", text after else or endif, unbalanced conditionals or
+  assignment other than "=" and "+=", a variable in PLUGINOBJECTS other than
+  those above, a variable in the sources of the other CMake sections,
+  "else ifeq", text after else or endif, unbalanced conditionals or
   parentheses, a list() operation on SOURCES other than
   APPEND, a source command in a function(), macro(), foreach() or while()
   body, any other command that names SOURCES (or a quoted "SOURCES"), a
@@ -74,7 +92,10 @@ It never guesses about the plug-ins. It stops with an error on:
   a quoted word, and sources of the target other than ${SOURCES} and its
   object libraries (target_sources() on the target or on a linked object
   library);
-- sources under a Makefile or CMake condition that is not in CONFIG;
+- sources under a Makefile or CMake condition that is not in CONFIG
+  ("cmake_sources" reads no condition);
+- a .cpp file of the CMake sources that is neither in the tree nor in a
+  submodule;
 - a declaration that it cannot evaluate, a macro with two different
   definitions, or a registration under "#if 0", in the #else of "#ifndef
   DEBUG", or under a condition on DEBUG other than "#ifdef DEBUG", "#if
@@ -104,13 +125,17 @@ PROG = "released_versions.py"
 SCHEMA = {
     None: {"tag_prefix": (str, True), "header": (list, False),
            "make": (dict, False), "cmake_target": (dict, False),
-           "cmake_plugin_function": (dict, False)},
+           "cmake_plugin_function": (dict, False),
+           "cmake_sources": (dict, False)},
     "make": {"makefiles": (list, True), "conditions": (dict, False)},
     "cmake_target": {"file": (str, True), "target": (str, True),
                      "conditions": (dict, False)},
     "cmake_plugin_function": {"file": (str, True), "function": (str, True),
                               "skip": (str, False), "dirs": (list, False)},
+    "cmake_sources": {"file": (str, True), "exclude": (list, False)},
 }
+# the sections that read the sources of a CMake release
+CMAKE_SECTIONS = ("cmake_target", "cmake_plugin_function", "cmake_sources")
 TYPE_NAMES = {str: "a string", list: "a list", dict: "an object"}
 # the CMake commands whose bodies do not run where they are written, and the
 # commands that end them
@@ -166,18 +191,18 @@ def check_config(config, name):
         name: the configuration file, for the messages.
     """
     check_section(config, None, name)
-    for section in ("make", "cmake_target", "cmake_plugin_function"):
+    for section in ("make",) + CMAKE_SECTIONS:
         if section in config:
             check_section(config[section], section,
                           "%s: %s" % (name, section))
     if "make" in config and not config["make"]["makefiles"]:
         fail("%s: make: 'makefiles' is empty" % name)
-    if "cmake_target" in config and "cmake_plugin_function" in config:
-        fail("%s: both 'cmake_target' and 'cmake_plugin_function'" % name)
-    if not any(s in config
-               for s in ("make", "cmake_target", "cmake_plugin_function")):
-        fail("%s: no 'make', 'cmake_target' or 'cmake_plugin_function'"
-             % name)
+    cmake = [s for s in CMAKE_SECTIONS if s in config]
+    if len(cmake) > 1:
+        fail("%s: both %r and %r" % (name, cmake[0], cmake[1]))
+    if "make" not in config and not cmake:
+        fail("%s: no 'make', 'cmake_target', 'cmake_plugin_function' or"
+             " 'cmake_sources'" % name)
 
 
 class Repo:
@@ -298,6 +323,11 @@ def makefile_lines(text):
 def makefile_sources(repo, tag, cpp, makefile, conditions):
     """Returns the .cpp files of the PLUGINOBJECTS that a Makefile builds.
 
+    A word $(NAME) or ${NAME} of PLUGINOBJECTS is the value of NAME, which
+    must be assigned once in the Makefile, with "=" or ":=", outside the
+    conditionals, to words without a variable. That is all the expansion
+    there is: no other variable, function or reference form.
+
     Exits with an error on a construct that it does not follow (see the
     module docstring), on PLUGINOBJECTS under a condition that is not in
     conditions, or on an object that matches several .cpp files.
@@ -312,7 +342,9 @@ def makefile_sources(repo, tag, cpp, makefile, conditions):
     Returns:
         The paths in cpp that PLUGINOBJECTS lists.
     """
-    stems = []
+    objs = []  # (where, word) of PLUGINOBJECTS
+    # {variable: [(where, operator, whether under a conditional, words)]}
+    assigned = {}
     stack = []  # whether each open conditional is on (None: unknown)
     for n, line in makefile_lines(repo.show(tag, makefile)):
         where = "%s:%s:%d" % (tag, makefile, n)
@@ -335,18 +367,37 @@ def makefile_sources(repo, tag, cpp, makefile, conditions):
             if not m:
                 fail("%s: a PLUGINOBJECTS assignment other than = and +="
                      % where)
-            objs = m.group(2).split()
-            if any("$" in w for w in objs):
-                fail("%s: a variable in PLUGINOBJECTS" % where)
             if None in stack:
                 fail("%s: PLUGINOBJECTS under a condition that is not in"
                      " the configuration" % where)
             if all(stack):
                 if m.group(1) == "=":
-                    stems = []
-                stems += [w[:-2] for w in objs if w.endswith(".o")]
+                    objs = []
+                objs += [(where, w) for w in m.group(2).split()]
+        else:
+            m = re.match(r"\s*([A-Za-z_]\w*)\s*(:?=|\+=|\?=|!=)(.*)$", line)
+            if m:
+                assigned.setdefault(m.group(1), []).append(
+                    (where, m.group(2), bool(stack), m.group(3).split()))
     if stack:
         fail("%s:%s: a conditional without endif" % (tag, makefile))
+    stems = []
+    for where, w in objs:
+        if "$" in w:
+            # PLUGINOBJECTS is expanded when it is used, after the whole
+            # Makefile is read: NAME may be assigned after this line
+            m = re.fullmatch(r"\$(?:\((\w+)\)|\{(\w+)\})", w)
+            name = (m.group(1) or m.group(2)) if m else None
+            defs = assigned.get(name, [])
+            if (not name or len(defs) != 1 or defs[0][1] not in ("=", ":=")
+                    or defs[0][2] or any("$" in v for v in defs[0][3])):
+                fail("%s: the variable %s in PLUGINOBJECTS is not assigned"
+                     " once, with = or :=, outside the conditionals, to"
+                     " words without a variable" % (where, w))
+            words = defs[0][3]
+        else:
+            words = [w]
+        stems += [v[:-2] for v in words if v.endswith(".o")]
     by_stem = {}
     for f in cpp:
         by_stem.setdefault(posixpath.basename(f)[:-4], []).append(f)
@@ -627,6 +678,54 @@ def cmake_function_sources(repo, tag, cpp, conf):
                    for d in dirs)]
 
 
+def cmake_named_sources(repo, tag, tree, conf):
+    """Returns the .cpp files of the tree that a CMake file names.
+
+    Every word of the file's commands (but message()) that ends with .cpp,
+    its quotes removed, is a path relative to the directory of the file,
+    whatever if() it is under: the release build is taken to have every
+    option on. ${CMAKE_CURRENT_SOURCE_DIR}/ at the start of a word is that
+    directory; a word with any other variable is left out (a generated file,
+    or one outside the tree). Exits with an error on a word without a
+    variable that is neither in the tree nor in a submodule.
+
+    Args:
+        repo: the repository.
+        tag: the release tag.
+        tree: the files of the tree at tag.
+        conf: the "cmake_sources" configuration.
+
+    Returns:
+        The .cpp files of the tree that the file names, outside the
+        directories of "exclude".
+    """
+    path = conf["file"]
+    top = posixpath.dirname(path)
+    exclude = [d.rstrip("/") + "/" for d in conf.get("exclude", [])]
+    cpp = []
+    for n, cmd, args, _ in cmake_commands(repo.show(tag, path),
+                                          "%s:%s" % (tag, path)):
+        if cmd == "message":
+            continue
+        for w in args:
+            # cmake_commands() keeps a quoted argument whole, quotes included
+            w = w[1:-1] if w[:1] == '"' else w
+            if not w.endswith(".cpp"):
+                continue
+            if w.startswith("${CMAKE_CURRENT_SOURCE_DIR}/"):
+                w = w[len("${CMAKE_CURRENT_SOURCE_DIR}/"):]
+            if "$" in w:
+                continue
+            f = posixpath.normpath(posixpath.join(top, w))
+            if any(f.startswith(d) for d in exclude):
+                continue
+            if f in tree:
+                cpp.append(f)
+            elif not any(f.startswith(d + "/") for d in tree):
+                fail("%s:%s:%d: %s is not in the tree" % (tag, path, n, f))
+    return cpp
+
+
 class Source:
     """A source file at the tag, with its #defines and its includes' #defines.
 
@@ -815,6 +914,9 @@ def plugins(repo, tag, config):
     elif "cmake_plugin_function" in config:
         sources = cmake_function_sources(repo, tag, cpp,
                                          config["cmake_plugin_function"])
+    elif "cmake_sources" in config:
+        sources = cmake_named_sources(repo, tag, tree,
+                                      config["cmake_sources"])
     else:
         fail("%s: none of the Makefiles of the configuration, and no CMake"
              " section" % tag)
@@ -902,8 +1004,11 @@ def main(argv):
     Args:
         argv: the command-line arguments, without the program name.
     """
+    if argv in (["-h"], ["--help"]):
+        print(__doc__.strip())
+        return
     if not 1 <= len(argv) <= 2 or any(a.startswith("-") for a in argv):
-        fail("usage: released_versions.py CONFIG [TAG]")
+        fail("usage: released_versions.py CONFIG [TAG]; --help for the details")
     try:
         with open(argv[0], encoding="utf-8") as f:
             config = json.load(f)

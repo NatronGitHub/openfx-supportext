@@ -47,7 +47,8 @@ curve format, its node names) reaches nk.py through it. The context provides:
   value_script(node, name, dim, scale, offset), scalar(node, name, dim),
   vec(node, name, n, scale), process_channels(node, default): the effective
   values of the plug-in's parameters (the context applies the pixel aspect
-  ratio: x of the canonical 2D parameters of CANONICAL_XY is in pixels);
+  ratio: x of the canonical 2D parameters of CANONICAL_XY is in pixels); opt()
+  gives a choice as the plug-in's option ID (such as 'cubic'), not its label;
 - inputs(node): {input label: source node}; input_slots(node): [(index, label,
   source or None)]; the labels are the plug-in's clip names;
 - plugin(node), saved_plugin(node): the plug-in ID (as rendered, and as
@@ -137,7 +138,7 @@ CANONICAL_XY = {
         'translate',
         'center',
     },  # for the coming DirBlur converter
-    'net.sf.openfx.GodRays': {'center'},  # GodRays has no translate
+    'net.sf.openfx.GodRays': {'translate', 'center'},
     'net.sf.openfx.CornerPinPlugin': {
         '%s%d' % (s, i) for s in ('to', 'from') for i in range(1, 5)
     },
@@ -150,6 +151,43 @@ CANONICAL_XY = {
         'transformCenter',
     },
 }
+
+
+# The reference host's names of the plug-ins' filters (the option IDs of
+# SupportExt's ofxsFilter.h), for its Transform and CornerPin2D, as the
+# reference cases of openfx-misc name them (tests/nuke/cases/Transform.py and
+# CornerPin.py); the reference has no box filter there.
+REF_FILTERS = {
+    'impulse': 'impulse',
+    'bilinear': 'linear',
+    'cubic': 'cubic',
+    'keys': 'Keys',
+    'simon': 'Simon',
+    'rifman': 'Rifman',
+    'mitchell': 'Mitchell',
+    'parzen': 'Parzen',
+    'notch': 'notch',
+    'lanczos4': 'Lanczos4',
+    'lanczos6': 'Lanczos6',
+    'sinc4': 'Sinc4',
+}
+
+
+# The reference LensDistortion's filter names are not in any reference case:
+# only the plug-in's default filter, which has the same name, is converted.
+REF_LENS_FILTERS = {'cubic': 'cubic'}
+
+
+def ref_filter(ctx, node, names=REF_FILTERS):
+    """The reference name of the plug-in's filter.
+
+    Raises:
+        ValueError: the filter has no reference counterpart in names.
+    """
+    f = ctx.opt(node, 'filter')
+    if f not in names:
+        raise ValueError('filter %s not converted: %s' % (f, node))
+    return names[f]
 
 
 def mask_knobs(ctx, node, knobs):
@@ -381,7 +419,7 @@ PREMULT = '{c}*max(a, 0)'
 ALPHA_CLAMP = 'max(a, 0)'
 
 
-def premult_group(ctx, node, res, clamp_black=False):
+def premult_group(ctx, node, res, clamp_black=False, premult_colour=True):
     """Rebuilds a colour node with the plug-in's (un)premult on as a group.
 
     The group has an Expression dividing the colour by the alpha, the node on
@@ -396,6 +434,9 @@ def premult_group(ctx, node, res, clamp_black=False):
         clamp_black: clamp the colour at 0 before the premult, as the plug-in's
             clamp black does (for the nodes whose reference counterpart has no
             such clamp).
+        premult_colour: multiply the colour by the new alpha; False for a
+            node whose new alpha is a matte, which the plug-in writes over an
+            unpremultiplied colour (HSVTool's Output Alpha).
 
     Returns:
         res unchanged when the node does not unpremultiply, else the group's
@@ -422,7 +463,9 @@ def premult_group(ctx, node, res, clamp_black=False):
     g.add('op', cls, inner, ['unpremult'])
     premult = {
         'expr%d' % i: (
-            '"%s"' % PREMULT.format(c='max(%s, 0)' % c if clamp_black else c)
+            '"%s"' % (PREMULT if premult_colour else '{c}').format(
+                c='max(%s, 0)' % c if clamp_black else c
+            )
         )
         for i, c in enumerate('rgb')
     }
@@ -446,10 +489,15 @@ def premult_group(ctx, node, res, clamp_black=False):
     rows = rows[:-1] + [
         '(un)premult as the plug-in: an Expression dividing the colour by the'
         ' alpha (above FLT_EPSILON), the node on %s without unpremult, an'
-        ' Expression multiplying the colour by the new alpha and clamping the'
+        ' Expression %s and clamping the'
         ' alpha at 0, as the plug-in\'s premult does (the reference\'s own'
         ' unpremult skips alphas above 1 and never processes the alpha)'
-        % knobs.get('channels', 'rgb')
+        % (
+            knobs.get('channels', 'rgb'),
+            'multiplying the colour by the new alpha'
+            if premult_colour
+            else 'leaving the colour unpremultiplied under the new alpha',
+        )
     ]
     rows += last
     return ('GroupBody', dict({'_g': g}, **mask), inmap, rows)
@@ -834,6 +882,22 @@ def conv_noise(ctx, node):
         raise ValueError(
             'CImgNoise type %s: %s' % (ctx.opt(node, 'type'), node)
         )
+    # CImg's premult (ofxsPremult): the noise is added to the colour divided
+    # by the alpha, and multiplied by the (new) alpha after it, as the colour
+    # nodes do (premult_group); nothing to do on the alpha alone, as in Blur
+    premult = bool(ctx.v(node, 'premult')) and ch != 'alpha'
+    if premult and (
+        ctx.opt(node, 'premultChannel') not in (None, 'a', 'A')
+        or ctx.v(node, 'premultInvert')
+    ):
+        raise ValueError(
+            'CImgNoise premult on %s%s: %s'
+            % (
+                ctx.opt(node, 'premultChannel'),
+                ' inverted' if ctx.v(node, 'premultInvert') else '',
+                node,
+            )
+        )
     # one pair of random seeds per channel: CImg draws each channel
     # independently
     expr = (
@@ -847,13 +911,25 @@ def conv_noise(ctx, node):
         )
         for i, c in enumerate(chans)
     }
+    if premult:
+        knobs['unpremult'] = 'rgba.alpha'
+    mix_knob(ctx, node, knobs)
+    mask_knobs(ctx, node, knobs)
     rows = [
         '%s noise, sigma %s, on %s -> Expression with Gaussian noise of the'
         ' same sigma (Box-Muller on random(), independent in each channel); the'
-        ' random values differ' % (ctx.opt(node, 'type'), sigma, ch),
+        ' random values differ%s'
+        % (
+            ctx.opt(node, 'type'),
+            sigma,
+            ch,
+            '; mix %s' % knobs['mix'] if 'mix' in knobs else '',
+        ),
         'approximate (random)',
     ]
-    return ('Expression', knobs, {0: 'Source', 'mask': 'Mask'}, rows)
+    return premult_group(
+        ctx, node, ('Expression', knobs, {0: 'Source', 'mask': 'Mask'}, rows)
+    )
 
 
 def conv_transform(ctx, node):
@@ -869,7 +945,7 @@ def conv_transform(ctx, node):
         'skewY': ctx.scalar(node, 'skewY'),
         'skew_order': ctx.opt(node, 'skewOrder'),
         'center': ctx.vec(node, 'center', 2),
-        'filter': ctx.opt(node, 'filter'),
+        'filter': ref_filter(ctx, node),
         'clamp': fmt(bool(ctx.v(node, 'clamp'))),
         'black_outside': fmt(bool(ctx.v(node, 'black_outside'))),
     }
@@ -995,7 +1071,7 @@ def conv_cornerpin(ctx, node):
         knobs['to%d' % i] = ctx.vec(node, 'to%d' % i, 2)
         knobs['enable%d' % i] = fmt(bool(ctx.v(node, 'enable%d' % i)))
         knobs['from%d' % i] = ctx.vec(node, 'from%d' % i, 2)
-    knobs['filter'] = ctx.opt(node, 'filter')
+    knobs['filter'] = ref_filter(ctx, node)
     knobs['black_outside'] = fmt(bool(ctx.v(node, 'black_outside')))
     rows = [
         'to/from/enable 1-4 (only point 1 enabled: a translation), filter %s'
@@ -1059,7 +1135,10 @@ def conv_ramp(ctx, node):
             ' to p1)' % (c0, c0)
         )
     else:
-        raise ValueError('Ramp with two non-zero colours: %s' % node)
+        raise ValueError(
+            'Ramp with two non-zero colours, color0 %s and color1 %s: %s'
+            % (c0, c1, node)
+        )
     rows = [
         'p0 %s, p1 %s, type %s; %s; the points shifted by -0.5 pixel (the'
         ' plug-in samples the ramp at the pixel centres, the reference at the'
@@ -1321,7 +1400,7 @@ def conv_ocio_look(ctx, node):
         ctx.v(node, 'singleLook') is None and ctx.v(node, 'lookCombination')
     ):
         raise ValueError(
-            'OCIOLookTransform look combination %r: %s'
+            'OCIOLookTransform singleLook off, look combination %r: %s'
             % (ctx.v(node, 'lookCombination'), node)
         )
     ctx.used.setdefault(node, set()).add(
@@ -1497,15 +1576,41 @@ def conv_merge_planes(ctx, node, res):
     return ('GroupBody', dict({'_g': g}, **mask), inmap, rows)
 
 
+# HSVTool's Output Alpha options, as the reference HSVTool's knobs: Source
+# is output none, the others a Conversion (hue is its default), as in
+# openfx-misc's reference cases (tests/nuke/cases/HSVTool.py)
+HSV_OUTPUT_ALPHA = {
+    'source': ('output', 'none'),
+    'hue': ('Conversion', 'hue'),
+    'saturation': ('Conversion', 'saturation'),
+    'brightness': ('Conversion', 'brightness'),
+    'minhuesaturation': ('Conversion', 'min(hue,sat)'),
+    'minhuebrightness': ('Conversion', 'min(hue,brt)'),
+    'minsaturationbrightness': ('Conversion', 'min(sat,brt)'),
+    'min': ('Conversion', 'all'),
+}
+
+
 def conv_hsvtool(ctx, node):
     """HSVTool: the reference's HSVTool has the same controls.
 
-    The same hue, saturation and brightness controls.
+    The same hue, saturation and brightness controls, Set Saturation and Set
+    Brightness, and the Output Alpha (HSV_OUTPUT_ALPHA), whose coefficient
+    also weights the adjustments, in the reference and from the plug-in's
+    version 2. Version 1 weights them by min(all).
     """
-    if ctx.v(node, 'enableRectangle') or any(
-        ctx.v(node, n) for n in ('setSaturation', 'setBrightness')
-    ):
-        raise ValueError('HSVTool options not converted: %s' % node)
+    refused = ['enableRectangle'] if ctx.v(node, 'enableRectangle') else []
+    output_alpha = ctx.opt(node, 'outputAlpha') or 'hue'
+    if output_alpha not in HSV_OUTPUT_ALPHA:
+        refused.append('outputAlpha %s' % output_alpha)
+    # Output Alpha's Invert has no reference counterpart; no effect with
+    # Source (HSVTool.cpp)
+    if output_alpha != 'source' and ctx.v(node, 'outputAlphaInvert'):
+        refused.append('outputAlphaInvert')
+    if refused:
+        raise ValueError(
+            'HSVTool %s not converted: %s' % (', '.join(refused), node)
+        )
     hr = [ctx.v(node, 'hueRange', d) for d in range(2)]
     sr = [ctx.v(node, 'saturationRange', d) for d in range(2)]
     br = [ctx.v(node, 'brightnessRange', d) for d in range(2)]
@@ -1526,6 +1631,15 @@ def conv_hsvtool(ctx, node):
         'brightness': ctx.scalar(node, 'brightnessAdjustment'),
         'brtrolloffrange': ctx.scalar(node, 'brightnessRangeRolloff'),
     }
+    set_sat = bool(ctx.v(node, 'setSaturation'))
+    set_brt = bool(ctx.v(node, 'setBrightness'))
+    if set_sat:
+        knobs['setsaturation'] = 'true'
+    if set_brt:
+        knobs['setbrightness'] = 'true'
+    alpha_knob, alpha_value = HSV_OUTPUT_ALPHA[output_alpha]
+    if output_alpha != 'hue':
+        knobs[alpha_knob] = tcl_quote(alpha_value)
     for nat in (
         'hueRotationGain',
         'saturationAdjustmentGain',
@@ -1548,26 +1662,50 @@ def conv_hsvtool(ctx, node):
             raise ValueError('HSVTool premult on an RGBA layer: %s' % node)
         premult = False
     rows = [
-        'hue range %s, rotation %s; saturation range %s, adjustment %s;'
-        ' brightness range %s, adjustment %s; rolloffs 0; clamp black %s (%s);'
-        ' output alpha "%s" is not written (an RGB plane has no alpha)'
+        'hue range %s, rotation %s, rolloff %s; saturation range %s,'
+        ' adjustment %s%s, rolloff %s; brightness range %s, adjustment %s%s,'
+        ' rolloff %s; clamp black %s (%s); output alpha %s -> %s %s'
         % (
             hr,
             ctx.v(node, 'hueRotation'),
+            ctx.v(node, 'hueRangeRolloff'),
             sr,
             ctx.v(node, 'saturationAdjustment'),
+            ' (set)' if set_sat else '',
+            ctx.v(node, 'saturationRangeRolloff'),
             br,
             ctx.v(node, 'brightnessAdjustment'),
+            ' (set)' if set_brt else '',
+            ctx.v(node, 'brightnessRangeRolloff'),
             clamp,
             (
                 'the premult Expression clamps the colour at 0'
                 if clamp and premult
                 else 'the reference does not clamp'
             ),
-            ctx.opt(node, 'outputAlpha'),
+            output_alpha,
+            alpha_knob,
+            alpha_value,
         ),
         'approximate (HSV conversion)',
     ]
+    if ctx.version(node) < 2:
+        # HSVTool.cpp: weightByOutputAlpha and clampBrightness from version 2
+        rows.insert(
+            1,
+            'version 1: the adjustments are weighted by min(all), the'
+            ' reference\'s by the Output Alpha coefficient: approximate in the'
+            ' rolloffs'
+            + (
+                '; a brightness offset is not clamped at 0, the reference\'s'
+                ' is'
+                if not set_brt and (
+                    ctx.animated(node, 'brightnessAdjustment')
+                    or (ctx.v(node, 'brightnessAdjustment') or 0) < 0
+                )
+                else ''
+            ),
+        )
     if premult:
         knobs['unpremult'] = 'rgba.alpha'
     return premult_group(
@@ -1575,6 +1713,8 @@ def conv_hsvtool(ctx, node):
         node,
         ('HSVTool', knobs, {0: 'Source', 'mask': 'Mask'}, rows),
         clamp_black=clamp,
+        # HSVTool.cpp: only premultiplies its output with Output Alpha Source
+        premult_colour=(output_alpha == 'source'),
     )
 
 
@@ -1656,10 +1796,28 @@ def conv_multiply(ctx, node):
 
 def conv_godrays(ctx, node):
     """Converts a net.sf.openfx.GodRays node (see the module docstring)."""
-    if ctx.v(node, 'skewX') or ctx.v(node, 'skewY') or ctx.v(node, 'invert'):
-        raise ValueError('GodRays skew/invert: %s' % node)
-    knobs = {
-        'channels': ctx.process_channels(node, 'rgba'),
+    refused = [n for n in ('skewX', 'skewY', 'invert') if ctx.v(node, n)]
+    # the filter's clamp and black outside, off their version 2 defaults: the
+    # reference GodRays has its own sampling, without them. Version 1 (Black
+    # Outside off by default) converts as before, approximate at the edges.
+    major = ctx.version(node)
+    black_outside = ctx.v(node, 'black_outside')
+    if major >= 2:
+        if ctx.v(node, 'clamp'):
+            refused.append('clamp')
+        if black_outside is not None and not black_outside:
+            refused.append('black_outside')
+    if refused:
+        raise ValueError(
+            'GodRays %s not converted: %s' % (', '.join(refused), node)
+        )
+    knobs = {'channels': ctx.process_channels(node, 'rgba')}
+    if any(
+        ctx.animated(node, 'translate', d) or ctx.v(node, 'translate', d)
+        for d in range(2)
+    ):
+        knobs['translate'] = ctx.vec(node, 'translate', 2)
+    knobs.update({
         'rotate': ctx.scalar(node, 'rotate'),
         'scale': ctx.vec(node, 'scale', 2),
         'center': ctx.vec(node, 'center', 2),
@@ -1677,14 +1835,19 @@ def conv_godrays(ctx, node):
         ),
         'steps': ctx.scalar(node, 'steps'),
         'max': fmt(bool(ctx.v(node, 'max'))),
-    }
+    })
     mix_knob(ctx, node, knobs)
     mask_knobs(ctx, node, knobs)
     rows = [
-        'same parameters (rotate, scale %s, center, from colour %s, to colour'
+        'same parameters (%srotate, scale %s, center, from colour %s, to colour'
         ' %s, gamma, steps %s, max %s); plug-in filter %s, the reference has'
         ' its own sampling'
         % (
+            (
+                'translate %s, ' % knobs['translate']
+                if 'translate' in knobs
+                else ''
+            ),
             knobs['scale'],
             knobs['from_color'],
             knobs['to_color'],
@@ -1694,6 +1857,12 @@ def conv_godrays(ctx, node):
         ),
         'approximate (sampling)',
     ]
+    if major < 2 and not black_outside:
+        rows.insert(
+            1,
+            'version 1: approximate at the frame edges (no black outside: the'
+            ' plug-in repeats the edge pixels, the reference is black there)',
+        )
     return ('GodRays', knobs, {0: 'Source', 'mask': 'Mask'}, rows)
 
 
@@ -1702,11 +1871,15 @@ def conv_lensdistortion(ctx, node):
 
     See the module docstring.
     """
-    if (
-        ctx.opt(node, 'model') != 'nuke'
-        or ctx.opt(node, 'outputMode') != 'Image'
-    ):
-        raise ValueError('LensDistortion model: %s' % node)
+    refused = [
+        '%s %s' % (name, ctx.opt(node, name))
+        for name, default in (('model', 'nuke'), ('outputMode', 'Image'))
+        if ctx.opt(node, name) != default
+    ]
+    if refused:
+        raise ValueError(
+            'LensDistortion %s not converted: %s' % (', '.join(refused), node)
+        )
     squeeze = ctx.v(node, 'anamorphicSqueeze')
     asym = [ctx.v(node, 'asymmetricDistortion', d) for d in range(2)]
     knobs = {
@@ -1719,7 +1892,7 @@ def conv_lensdistortion(ctx, node):
         'anamorphicSqueeze': fmt(squeeze),
         'asymmetricDistortion': '{%s %s}' % tuple(map(fmt, asym)),
         'invertDistortion': fmt(ctx.opt(node, 'direction') != 'Distort'),
-        'filter': ctx.opt(node, 'filter'),
+        'filter': ref_filter(ctx, node, REF_LENS_FILTERS),
     }
     rows = [
         'the plug-in\'s model named after the reference host: k1 ->'
@@ -1894,7 +2067,14 @@ def conv_senoise(ctx, node):
     """
     noise_type = ctx.opt(node, 'noiseType')
     if noise_type not in ('fbm', 'turbulence') or ctx.v(node, 'noiseColored'):
-        raise ValueError('SeNoise type: %s' % node)
+        raise ValueError(
+            'SeNoise type %s%s: %s'
+            % (
+                noise_type,
+                ', noiseColored' if ctx.v(node, 'noiseColored') else '',
+                node,
+            )
+        )
     refused = [lab for lab in ('Source', 'Mask') if ctx.inputs(node).get(lab)]
     for name, default in (
         ('mix', 1),
@@ -1913,7 +2093,7 @@ def conv_senoise(ctx, node):
     if ctx.opt(node, 'rampType') not in (None, 'none') or any(
         ctx.v(node, 'rampColor1', d) not in (None, 1) for d in range(4)
     ):
-        refused.append('ramp')
+        refused.append('ramp (rampType, rampColor1)')
     for name in ('XRotate', 'YRotate'):
         # within 1 degree of a lattice axis, where the amplitude ratio no longer
         # holds

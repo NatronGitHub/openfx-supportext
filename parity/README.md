@@ -221,7 +221,12 @@ more:
 
 ## Tests
 
-`test_nk.py` tests `nk.py` with a context made of dictionaries: the pixel
+`test_nk.py` tests `nk.py` with a context made of dictionaries: every
+converter on its plug-in at its defaults (a table of the defaults of the
+latest majors, in a 640x480 project, with the reference node class of each),
+and each parameter of that table moved off its default, a choice to one other
+option, except a few listed with their reasons (it changes the script or a
+mapping row that names it, or the converter refuses it by name), the pixel
 coordinates of the canonical 2D parameters, the SeNoise lookup, and the text
 and layout of a script with a node registered by the caller and a
 placeholder, the formatting and quoting of the values, masks, planes and the

@@ -188,6 +188,20 @@ class EndToEndTest(unittest.TestCase):
         self.assertEqual(rc, 0, err)
         self.assertEqual(self.body(out), ["org.test.A 2", "org.test.V 4"])
 
+    def test_cmake_sources(self):
+        c = self.config(cmake_sources={"file": "CMakeLists.txt"})
+        del c["cmake_target"]
+        # every .cpp file named, whatever if() it is under: B too
+        rc, out, err = self.run_tool(c, "Natron-1.1.0")
+        self.assertEqual(rc, 0, err)
+        self.assertEqual(self.body(out), ["# bundles Bundle", "org.test.A 2",
+                                          "org.test.B 1", "org.test.V 4"])
+        c["cmake_sources"]["exclude"] = ["B"]
+        rc, out, err = self.run_tool(c, "Natron-1.1.0")
+        self.assertEqual(rc, 0, err)
+        self.assertEqual(self.body(out), ["# bundles Bundle", "org.test.A 2",
+                                          "org.test.V 4"])
+
     def test_some_makefiles_missing(self):
         c = self.config(make={"makefiles": ["Bundle/Makefile", "X/Makefile"]})
         self.assert_fails(c, "Natron-1.0.0", "Makefiles of the configuration"
@@ -207,6 +221,10 @@ class EndToEndTest(unittest.TestCase):
         rc, _, err = self.run_tool(self.config(), "Natron-1.0.0", "x")
         self.assertEqual(rc, 1)
         self.assertIn("usage", err)
+        p = subprocess.run((sys.executable, "-I", TOOL, "--help"),
+                           capture_output=True, text=True, check=False)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertIn("Makefile interpreter", p.stdout)
         self.assert_fails(self.config(), "Natron-9.9.9", "no tag Natron-9.9.9")
 
     def test_bad_config(self):
@@ -228,6 +246,10 @@ class EndToEndTest(unittest.TestCase):
             (self.config(cmake_plugin_function={"file": "f",
                                                 "function": "g"}),
              "both 'cmake_target' and 'cmake_plugin_function'"),
+            (self.config(cmake_sources={"file": "f"}),
+             "both 'cmake_target' and 'cmake_sources'"),
+            (self.config(cmake_sources={"file": "f", "exclude": "tests"}),
+             "'exclude' is not a list"),
             ({"tag_prefix": "Natron-"}, "no 'make', 'cmake_target'"),
         ]
         for config, message in cases:
@@ -252,6 +274,14 @@ class MakefileTest(unittest.TestCase):
         self.assertEqual(self.sources(text, {"ifeq($(X),ON)": False}),
                          ["A/A.cpp", "C/C.cpp"])
 
+    def test_variable(self):
+        # the value of the variable when PLUGINOBJECTS is used, after the
+        # whole Makefile; "$(X)" and "${X}"; .o words only
+        self.assertEqual(self.sources(
+            "PLUGINOBJECTS = A.o $(OBJS) ${MORE}\n"
+            "OBJS = B.o sub.o\nMORE := C.o lib.a\n"),
+            ["A/A.cpp", "B/B.cpp", "C/C.cpp"])
+
     def test_assignment_replaces(self):
         self.assertEqual(self.sources("PLUGINOBJECTS = A.o\n"
                                       "PLUGINOBJECTS = B.o\n"), ["B/B.cpp"])
@@ -266,7 +296,16 @@ class MakefileTest(unittest.TestCase):
                 ("override PLUGINOBJECTS = A.o\n",
                  "a PLUGINOBJECTS assignment"),
                 ("PLUGINOBJECTS = A.o \\\n  $(MORE)\n",
-                 "M:1: a variable in PLUGINOBJECTS"),
+                 "M:1: the variable $(MORE) in PLUGINOBJECTS is not"),
+                ("PLUGINOBJECTS = $(O)\nO = A.o\nO += B.o\n",
+                 "M:1: the variable $(O) in PLUGINOBJECTS is not"),
+                ("PLUGINOBJECTS = $(O)\nO ?= A.o\n", "the variable $(O)"),
+                ("PLUGINOBJECTS = $(O)\nO = $(P)\nP = A.o\n",
+                 "the variable $(O)"),
+                ("PLUGINOBJECTS = $(O)\n" + cond + "O = A.o\nendif\n",
+                 "the variable $(O)"),
+                ("PLUGINOBJECTS = $(O).o $(subst x,y,A.o)\nO = A\n",
+                 "the variable $(O).o"),
                 (cond + "PLUGINOBJECTS = A.o\n", "without endif"),
                 ("endif\n", "M:1: endif without a conditional"),
                 ("ifeq ($(Y),ON)\nPLUGINOBJECTS = A.o\nendif\n",
@@ -379,6 +418,39 @@ class CMakeTargetTest(unittest.TestCase):
                 with self.assertRaises(SystemExit) as e:
                     self.sources(text)
                 self.assertIn(message, str(e.exception))
+
+
+class CMakeSourcesTest(unittest.TestCase):
+    """cmake_named_sources()."""
+
+    TREE = ["A/A.cpp", "B/B.cpp", "C/C.cpp", "D/D.cpp", "E/E.cpp", "sub",
+            "tests/T.cpp", "top/A/A.cpp"]
+
+    def sources(self, text, path="C", exclude=None):
+        """Returns the .cpp files that the CMake text names."""
+        conf = {"file": path, "exclude": exclude or ["tests/"]}
+        return rv.cmake_named_sources(FakeRepo({path: text}), "tag",
+                                      self.TREE, conf)
+
+    def test_named(self):
+        text = ("if(X)\n  set(_src_a A/A.cpp)\nelse()\n"
+                "  set(_src_a \"B/B.cpp\")\nendif()\n"
+                "target_sources(T PRIVATE ${_src_a} C/C.cpp"
+                " ${CMAKE_CURRENT_SOURCE_DIR}/D/D.cpp\n"
+                "  ${OTHER}/E/E.cpp sub/s.cpp tests/T.cpp)\n"
+                "# E/E.cpp\nmessage(STATUS \"E/E.cpp X/X.cpp\")\n"
+                "file(WRITE x.cpp.new \"\")\n")
+        self.assertEqual(self.sources(text), ["A/A.cpp", "B/B.cpp", "C/C.cpp",
+                                              "D/D.cpp"])
+
+    def test_relative_to_the_file(self):
+        self.assertEqual(self.sources("set(S A/A.cpp)\n", path="top/C"),
+                         ["top/A/A.cpp"])
+
+    def test_not_in_tree(self):
+        with self.assertRaises(SystemExit) as e:
+            self.sources("set(S A/A.cpp)\nset(S X/X.cpp)\n")
+        self.assertIn("tag:C:2: X/X.cpp is not in the tree", str(e.exception))
 
 
 class CMakeFunctionTest(unittest.TestCase):
