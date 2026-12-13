@@ -13,7 +13,10 @@
 //   in double, so that a finite exact result stays finite (Geometric, Hard Light, Overlay, Average, Screen, Hypot,
 //   Atop, Matte, Disjoint Over), and a NaN input stays NaN;
 // - 8-bit and 16-bit merges compile and give the rounded results of the formulas, clamped to the range (no int
-//   overflow, no wrapping): 0, mid and maximum values, through mergePixel.
+//   overflow, no wrapping): 0, mid and maximum values, through mergePixel;
+// - the helpers of the plug-ins that compute on MergeLimit: operator< (the larger weight of M is the larger, so that
+//   std::max and OFX::luminance's Maximum work; a strict weak ordering), mergeLimitValue(), and mergeLimitDot(), bit
+//   for bit the sum written out.
 // Why: an infinite value is a valid result, which the operator that receives it must not clamp; a NaN is the
 // responsibility of the operator that would make it.
 //
@@ -22,6 +25,7 @@
 #include <cmath>
 #include <cstdio>
 
+#include "ofxsLut.h" // OFX::luminance
 #include "ofxsMerging.h"
 
 namespace {
@@ -286,6 +290,58 @@ checkHSL()
         check( std::isnan(dst[c]) ? 1.f : 0.f, 0.f, "HSL Luminosity: an infinite input gives no NaN" );
     }
 }
+
+void
+checkLimitHelpers()
+{
+    using namespace OFX::MergeImages2D;
+    const MergeLimit M(inf);
+    check( (M < M + M) ? 1.f : 0.f, 1.f, "MergeLimit: M < 2 M" );
+    check( (M < MergeLimit(1e300)) ? 1.f : 0.f, 0.f, "MergeLimit: M is not < 1e300" );
+    check( (MergeLimit(1.) < MergeLimit(2.)) ? 1.f : 0.f, 1.f, "MergeLimit: 1 < 2" );
+    check( (MergeLimit(2.) < MergeLimit(2.)) ? 1.f : 0.f, 0.f, "MergeLimit: 2 is not < 2" );
+    // a strict weak ordering on finite coefficients: irreflexive, asymmetric and transitive on these values
+    {
+        const MergeLimit v[] = { M + M, M, M - M + 1., MergeLimit(-3.), MergeLimit(0.) - M, M * M, MergeLimit(0.) - M * M };
+        bool ok = true;
+        for (const MergeLimit& a : v) {
+            ok = ok && !(a < a);
+            for (const MergeLimit& b : v) {
+                ok = ok && !( (a < b) && (b < a) );
+                for (const MergeLimit& c : v) {
+                    ok = ok && ( !( (a < b) && (b < c) ) || (a < c) );
+                }
+            }
+        }
+        check(ok ? 1.f : 0.f, 1.f, "MergeLimit: operator< is a strict weak ordering");
+    }
+    check( (float)mergeLimitValue( (std::max)(M, M + M) - M ), inf, "MergeLimit: std::max(M, 2 M) is 2 M" );
+    check( (float)mergeLimitValue( (std::max)(M - M + 0.5, MergeLimit(0.25)) ), 0.5f, "MergeLimit: std::max of finite limits" );
+    check( (float)mergeLimitValue( OFX::luminance(M, MergeLimit(-inf), MergeLimit(0.5), OFX::eLuminanceMathMaximum) ), inf,
+           "MergeLimit: OFX::luminance Maximum" );
+    check( (float)mergeLimitValue(2.5), 2.5f, "mergeLimitValue of a double" );
+    check( (float)mergeLimitValue(M - M + 1.), 1.f, "mergeLimitValue of a MergeLimit: M - M + 1 is 1" );
+    // mergeLimitDot, bit for bit the sum written out (also the sign of a zero)
+    const double rows[][2][4] = {
+        { { 0., 1., 1., 0.5 }, { inf, inf, -inf, 0.25 } }, // 0 * inf ignored, inf - inf cancels
+        { { 1., 2., -1., 0. }, { inf, -inf, 0.5, inf } }, // the larger weight wins: -inf
+        { { -1., 0., 1., 1. }, { 0., inf, inf, -inf } }, // -0 + 0 * inf + inf - inf
+        { { 0.1, 0.7, 0.2, 3. }, { inf, inf, inf, -inf } },
+    };
+    for (const auto& r : rows) {
+        const double written = ( MergeLimit(r[0][0]) * r[1][0] + MergeLimit(r[0][1]) * r[1][1] + MergeLimit(r[0][2]) * r[1][2] +
+                                 MergeLimit(r[0][3]) * r[1][3] ).value();
+        const double dot = mergeLimitDot(r[0], r[1]);
+        ++gChecks;
+        if ( !( (dot == written) && ( std::signbit(dot) == std::signbit(written) ) ) ) {
+            ++gFailures;
+            std::printf("FAIL: mergeLimitDot (%.17g, expected %.17g)\n", dot, written);
+        }
+    }
+    const float mf[3] = { 0.f, 1.f, 1.f };
+    const float pf[3] = { inf, inf, -inf };
+    check( (float)mergeLimitDot(mf, pf), 0.f, "mergeLimitDot on floats: 0 inf + inf - inf is 0" );
+}
 } // namespace
 
 int
@@ -296,6 +352,7 @@ main()
     checkHSL();
     checkHugeFinite();
     checkInteger();
+    checkLimitHelpers();
     std::printf("merge infinite: %d checks, %d failed\n", gChecks, gFailures);
 
     return gFailures ? 1 : 0;

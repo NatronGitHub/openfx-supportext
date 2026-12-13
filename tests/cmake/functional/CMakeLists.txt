@@ -210,7 +210,8 @@ add_subdirectory(otherdir)
 #      that ofxsMaskMixPix applies, bit for bit, for every mask, Mix and clamp (#405). Header-only, as prefilter_roi;
 #    - merge_infinite: the Merge operators of ofxsMerging.h keep an infinite input (Plus of inf is inf), and
 #      give the limit of their formula where it would make a NaN (inf - inf, inf * 0, inf / inf), each
-#      infinity being the same huge value; the HSL modes give no NaN. Header-only, as mask_fringe_premult_invert;
+#      infinity being the same huge value; the HSL modes give no NaN; MergeLimit's operator<, mergeLimitValue()
+#      and mergeLimitDot(), which the colour plug-ins use. Header-only, as mask_fringe_premult_invert;
 #    - transform3x3_paths: Transform3x3Plugin's render gives the per-pixel interpolation of its kernel,
 #      mixed and masked by ofxsMaskMix, bit for bit, on every depth, masked, with Mix and motion blur (the
 #      row driver, #303), and for the transforms that take the pixel copy (#313) or the two passes (#314);
