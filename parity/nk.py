@@ -47,7 +47,8 @@ curve format, its node names) reaches nk.py through it. The context provides:
   value_script(node, name, dim, scale, offset), scalar(node, name, dim),
   vec(node, name, n, scale), process_channels(node, default): the effective
   values of the plug-in's parameters (the context applies the pixel aspect
-  ratio: x of the canonical 2D parameters of CANONICAL_XY is in pixels);
+  ratio: x of the canonical 2D parameters of CANONICAL_XY is in pixels); opt()
+  gives a choice as the plug-in's option ID (such as 'cubic'), not its label;
 - inputs(node): {input label: source node}; input_slots(node): [(index, label,
   source or None)]; the labels are the plug-in's clip names;
 - plugin(node), saved_plugin(node): the plug-in ID (as rendered, and as
@@ -150,6 +151,43 @@ CANONICAL_XY = {
         'transformCenter',
     },
 }
+
+
+# The reference host's names of the plug-ins' filters (the option IDs of
+# SupportExt's ofxsFilter.h), for its Transform and CornerPin2D, as the
+# reference cases of openfx-misc name them (tests/nuke/cases/Transform.py and
+# CornerPin.py); the reference has no box filter there.
+REF_FILTERS = {
+    'impulse': 'impulse',
+    'bilinear': 'linear',
+    'cubic': 'cubic',
+    'keys': 'Keys',
+    'simon': 'Simon',
+    'rifman': 'Rifman',
+    'mitchell': 'Mitchell',
+    'parzen': 'Parzen',
+    'notch': 'notch',
+    'lanczos4': 'Lanczos4',
+    'lanczos6': 'Lanczos6',
+    'sinc4': 'Sinc4',
+}
+
+
+# The reference LensDistortion's filter names are not in any reference case:
+# only the plug-in's default filter, which has the same name, is converted.
+REF_LENS_FILTERS = {'cubic': 'cubic'}
+
+
+def ref_filter(ctx, node, names=REF_FILTERS):
+    """The reference name of the plug-in's filter.
+
+    Raises:
+        ValueError: the filter has no reference counterpart in names.
+    """
+    f = ctx.opt(node, 'filter')
+    if f not in names:
+        raise ValueError('filter %s not converted: %s' % (f, node))
+    return names[f]
 
 
 def mask_knobs(ctx, node, knobs):
@@ -897,7 +935,7 @@ def conv_transform(ctx, node):
         'skewY': ctx.scalar(node, 'skewY'),
         'skew_order': ctx.opt(node, 'skewOrder'),
         'center': ctx.vec(node, 'center', 2),
-        'filter': ctx.opt(node, 'filter'),
+        'filter': ref_filter(ctx, node),
         'clamp': fmt(bool(ctx.v(node, 'clamp'))),
         'black_outside': fmt(bool(ctx.v(node, 'black_outside'))),
     }
@@ -1023,7 +1061,7 @@ def conv_cornerpin(ctx, node):
         knobs['to%d' % i] = ctx.vec(node, 'to%d' % i, 2)
         knobs['enable%d' % i] = fmt(bool(ctx.v(node, 'enable%d' % i)))
         knobs['from%d' % i] = ctx.vec(node, 'from%d' % i, 2)
-    knobs['filter'] = ctx.opt(node, 'filter')
+    knobs['filter'] = ref_filter(ctx, node)
     knobs['black_outside'] = fmt(bool(ctx.v(node, 'black_outside')))
     rows = [
         'to/from/enable 1-4 (only point 1 enabled: a translation), filter %s'
@@ -1788,7 +1826,7 @@ def conv_lensdistortion(ctx, node):
         'anamorphicSqueeze': fmt(squeeze),
         'asymmetricDistortion': '{%s %s}' % tuple(map(fmt, asym)),
         'invertDistortion': fmt(ctx.opt(node, 'direction') != 'Distort'),
-        'filter': ctx.opt(node, 'filter'),
+        'filter': ref_filter(ctx, node, REF_LENS_FILTERS),
     }
     rows = [
         'the plug-in\'s model named after the reference host: k1 ->'

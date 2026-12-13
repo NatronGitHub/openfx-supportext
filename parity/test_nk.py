@@ -138,7 +138,7 @@ TRANSFORM = {
     'skewX': [0.0],
     'skewY': [0.0],
     'skewOrder': ('option', 'XY'),
-    'filter': ('option', 'Cubic'),
+    'filter': ('option', 'cubic'),
     'clamp': [False],
     'invert': [False],
     'motionBlur': [0.0],
@@ -155,6 +155,23 @@ def transform_ctx(par=1.0, **params):
 
 
 class TransformTest(unittest.TestCase):
+
+    def test_filters(self):
+        # the plug-in's option IDs (ofxsFilter.h) and the reference's names
+        expected = {
+            'impulse': 'impulse', 'bilinear': 'linear', 'cubic': 'cubic',
+            'keys': 'Keys', 'simon': 'Simon', 'rifman': 'Rifman',
+            'mitchell': 'Mitchell', 'parzen': 'Parzen', 'notch': 'notch',
+            'lanczos4': 'Lanczos4', 'lanczos6': 'Lanczos6', 'sinc4': 'Sinc4',
+        }
+        for fid, name in expected.items():
+            with self.subTest(filter=fid):
+                ctx = transform_ctx(filter=('option', fid))
+                self.assertEqual(
+                    nk.conv_transform(ctx, 'Transform1')[1]['filter'], name)
+        with self.assertRaisesRegex(ValueError, 'filter box not converted'):
+            nk.conv_transform(transform_ctx(filter=('option', 'box')),
+                              'Transform1')
 
     def test_center_x_in_pixels(self):
         # 320 canonical is 300 pixels at a pixel aspect ratio of 16/15
@@ -866,6 +883,25 @@ class OffDefaultsTest(unittest.TestCase):
                         text2 != text
                         or (rows2 != rows and plain(name) in plain(rows2)),
                         'ignored: %s' % name)
+
+
+class FilterNamesTest(unittest.TestCase):
+    """The filter of CornerPin and LensDistortion, by its reference name."""
+
+    def test_cornerpin(self):
+        plugin = 'net.sf.openfx.CornerPinPlugin'
+        for fid, name in nk.REF_FILTERS.items():
+            with self.subTest(filter=fid):
+                knobs = at_defaults(plugin, filter=('option', fid))[1]
+                self.assertEqual(knobs['filter'], name)
+        with self.assertRaisesRegex(ValueError, 'filter box not converted'):
+            at_defaults(plugin, filter=('option', 'box'))
+
+    def test_lensdistortion_default_only(self):
+        plugin = 'net.sf.openfx.LensDistortion'
+        self.assertEqual(at_defaults(plugin)[1]['filter'], 'cubic')
+        with self.assertRaisesRegex(ValueError, 'filter keys not converted'):
+            at_defaults(plugin, filter=('option', 'keys'))
 
 
 if __name__ == '__main__':
