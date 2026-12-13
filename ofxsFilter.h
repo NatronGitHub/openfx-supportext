@@ -159,6 +159,15 @@ ofxsFilterIsValid(int filter)
     return ofxsChoiceToEnum(filter, eFilterSinc4).has_value();
 }
 
+// Whether a filter is a kernel filter (Bilinear and the ones after it): Impulse and Box are not, and every
+// kernel or prefilter path sends them to ofxsFilterInterpolate2DSuper() or gives them no taps. A constant
+// expression (if constexpr).
+constexpr bool
+ofxsFilterIsKernel(FilterEnum filter)
+{
+    return (filter != eFilterImpulse) && (filter != eFilterBox);
+}
+
 // Which filters a Filter parameter lists (ofxsFilterDescribeParamsInterpolate2D): the sinc-based ones
 // are appended to the list of the plug-ins that render them.
 enum FilterSetEnum
@@ -2693,7 +2702,7 @@ ofxsFilterInterpolate2DPrefilter(double fx,
                                  float *tmpPix, //!< destination pixel in float format
                                  FilterClampEnum clampMode = FilterClampEnum::eFilterClampSourceRange) //!< clamp's neighbourhood
 {
-    if ( (filter == eFilterImpulse) || (filter == eFilterBox) || !srcImg || !srcImg->getPixelData() ) {
+    if ( !ofxsFilterIsKernel(filter) || !srcImg || !srcImg->getPixelData() ) {
         ofxsFilterInterpolate2DSuper<PIX, nComponents, filter, clamp>(fx, fy, Jxx, Jxy, Jyx, Jyy, srcImg, blackOutside, tmpPix);
 
         return;
@@ -3772,7 +3781,7 @@ ofxsFilterInterpolate2DFeline(double fx,
                               FilterClampEnum clampMode = FilterClampEnum::eFilterClampSourceRange)
 {
     OfxsFilterFelineFootprint fp;
-    if ( (filter == eFilterImpulse) || (filter == eFilterBox) || !srcImg || !srcImg->getPixelData() ||
+    if ( !ofxsFilterIsKernel(filter) || !srcImg || !srcImg->getPixelData() ||
          !ofxsFilterFelineFootprint(filter, Jxx, Jxy, Jyx, Jyy, &fp) ) {
         ofxsFilterInterpolate2DPrefilter<PIX, nComponents, filter, clamp>(fx, fy, Jxx, Jxy, Jyx, Jyy, srcImg, blackOutside, tmpPix);
 
@@ -4159,7 +4168,7 @@ public:
         , _line1(0)
         , _line2(0)
     {
-        assert( ofxsFilterPrefilterIsSeparable(H) && srcImg->getPixelData() && (filter != eFilterImpulse) && (filter != eFilterBox) );
+        assert( ofxsFilterPrefilterIsSeparable(H) && srcImg->getPixelData() && ofxsFilterIsKernel(filter) );
         assert( (downscale == eFilterDownscaleExact) || (downscale == eFilterDownscaleFeline) );
         // the taps along x of each position on a line (from fx and its derivatives, which depend on the
         // output x only, or y only when swapped), without the Black Outside coupling: where it applies,
@@ -4576,7 +4585,7 @@ public:
         , _edgeRule()
         , _edge( blackOutside && ofxsFilterEdgeBox(H, _rod, filter, eFilterDownscaleFeline, edgeGrows, &_edgeRule) )
     {
-        assert( ofxsFilterIsAffine(H) && srcImg->getPixelData() && (filter != eFilterImpulse) && (filter != eFilterBox) );
+        assert( ofxsFilterIsAffine(H) && srcImg->getPixelData() && ofxsFilterIsKernel(filter) );
         double fx, fy;
         ofxsFilterTransformPixel(H, window.x1, window.y1, kAll, false, &fx, &fy, _J);
         if ( (window.x1 >= window.x2) || (window.y1 >= window.y2) ||
@@ -4685,7 +4694,7 @@ private:
         bool rendered = false;
         if ( !ofxsFilterDispatch<eFilterSetSinc>(_filter, _clamp, [&](auto f, auto c) {
             constexpr FilterEnum kFilter = decltype(f)::value;
-            if constexpr ( (kFilter != eFilterImpulse) && (kFilter != eFilterBox) ) {
+            if constexpr ( ofxsFilterIsKernel(kFilter) ) {
                 renderRows<kFilter, decltype(c)::value>(x1, x2, y1, y2, region, out);
                 rendered = true;
             }
