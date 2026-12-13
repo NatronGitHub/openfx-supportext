@@ -27,7 +27,7 @@
 //   and Box the supersampling ofxsFilterInterpolate2DSuper (as Exact and Feline do), bit for bit;
 // - in perspective, the widths across a row (ofxsFilterRowsCrossOfRow) against the entries per pixel that the
 //   reference reads in each source column, for four measured rows of three corner pins, and that the interpolation
-//   and the render of Transform3x3 (transform3x3InterpolateRow) use them.
+//   and the render of Transform3x3 (transform3x3InterpolateRow) use them (#410).
 //
 // Why: Rows must compute its definition, which is what the reference host's Transform computes (measured: see
 // doc/filtering.md), and the host must be asked for every pixel it reads. Its tap arrays are sized per filter for
