@@ -2390,10 +2390,18 @@ ofxsFilterTapsNormalise(int i1,
     if ( (n <= 0) || (sum == 0.) ) {
         return false;
     }
-    for (int i = 0; i < n; ++i) {
-        taps->index[i] = ofxsFilterPrefilterTapIndex(i1 + i, blackOutside, b1, b2, r1, r2);
-        taps->black |= (taps->index[i] < 0);
-        taps->k[i] /= sum;
+    if ( (b1 <= i1) && ( (long long)i1 + n <= b2 ) ) {
+        // every tap in the bounds: its own pixel (ofxsFilterPrefilterTapIndex), with or without Black Outside
+        for (int i = 0; i < n; ++i) {
+            taps->index[i] = i1 - b1 + i;
+            taps->k[i] /= sum;
+        }
+    } else {
+        for (int i = 0; i < n; ++i) {
+            taps->index[i] = ofxsFilterPrefilterTapIndex(i1 + i, blackOutside, b1, b2, r1, r2);
+            taps->black |= (taps->index[i] < 0);
+            taps->k[i] /= sum;
+        }
     }
 
     return true;
