@@ -174,8 +174,8 @@ add_subdirectory(otherdir)
 #      bit, and 1 for a PAR that is not > 0. Header-only, as prefilter_roi;
 #    - noise: ofxsNoise.h's hash and gradient noise give their recorded values, the 1D and 2D gradients have the
 #      reference's distributions, the noise is within its bounds, continuous, not periodic along z (at 16 or
-#      32) unless NoiseZ::periodic selects the former lattice (period 16 in 3D, 32 in 4D, values unchanged), and 0
-#      at the lattice points, fbm and turbulence with 1 octave are the noise and its absolute value, and
+#      32), and 0 at the lattice points, a NoisePeriod repeats it bit for bit (on exact grid points) along its axis only (fbm and
+#      turbulence with an integer lacunarity), fbm and turbulence with 1 octave are the noise and its absolute value, and
 #      nyquistOctaves stops after the first octave at or past the Nyquist limit. Header-only, as prefilter_roi;
 #    - lut_exact: ofxsLut.h's unclamped sRGB functions, hueOf and the exact BT.709 Y'PbPr matrix give the
 #      standards' values, and the clamped sRGB functions are unchanged;
