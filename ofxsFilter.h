@@ -4358,9 +4358,9 @@ struct OfxsFilterFelineGaussCache
     OfxsFilterFelineGauss g;
 };
 
-// The discrete Gaussian of variance v (ofxsFilterFelineGaussCompute), from cache if it has it (and then kept
-// there), or computed if cache is NULL
-inline void
+// The discrete Gaussian of variance v (ofxsFilterFelineGaussCompute): the one in cache if it has it, else computed
+// into cache (and kept there), or into g if cache is NULL. Returns where it is, in cache or g, without copying it.
+inline const OfxsFilterFelineGauss&
 ofxsFilterFelineGauss(double v,
                       OfxsFilterFelineGaussCache* cache,
                       OfxsFilterFelineGauss* g)
@@ -4368,13 +4368,14 @@ ofxsFilterFelineGauss(double v,
     if (!cache) {
         ofxsFilterFelineGaussCompute(v, g);
 
-        return;
+        return *g;
     }
     if (v != cache->v) {
         ofxsFilterFelineGaussCompute(v, &cache->g);
         cache->v = v;
     }
-    *g = cache->g;
+
+    return cache->g;
 }
 
 // The probes of a footprint of prefilter radii R1 >= R2 >= 0 (in units of the Gaussian of radius 1: R =
@@ -4548,8 +4549,8 @@ ofxsFilterFelineAxisTaps(FilterEnum filter,
     OfxsFilterFelineLine line;
     ofxsFilterFelineLine( ofxsFilterFelineRadius( (std::max)(w, wOther) ), ofxsFilterFelineRadius( (std::min)(w, wOther) ),
                           ofxsFilterFelineRecon(filter), &line );
-    OfxsFilterFelineGauss g;
-    ofxsFilterFelineGauss(line.variance, cache, &g);
+    OfxsFilterFelineGauss own;
+    const OfxsFilterFelineGauss& g = ofxsFilterFelineGauss(line.variance, cache, &own);
     if ( !(w > wOther) ) {
         line.n = 1;
         line.t[0] = 0.;
@@ -4783,8 +4784,8 @@ ofxsFilterInterpolate2DFeline(double fx,
 
         return;
     }
-    OfxsFilterFelineGauss g;
-    ofxsFilterFelineGauss(fp.line.variance, cache, &g);
+    OfxsFilterFelineGauss own;
+    const OfxsFilterFelineGauss& g = ofxsFilterFelineGauss(fp.line.variance, cache, &own);
     OfxsFilterFelineLine probe; // a single probe
     probe.n = 1;
     probe.t[0] = 0.;
@@ -5570,7 +5571,7 @@ public:
              !ofxsFilterFelineFootprint(filter, _J[0], _J[1], _J[2], _J[3], &_fp) ) {
             return;
         }
-        ofxsFilterFelineGauss(_fp.line.variance, &_gauss, &_g);
+        ofxsFilterFelineGaussCompute(_fp.line.variance, &_g);
         const double t = std::abs(_fp.line.t[_fp.line.n - 1]);
         // the margins of a tile's region, each side: the probes, the interpolation's taps, one pixel for the
         // rounding
