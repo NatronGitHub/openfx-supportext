@@ -2762,8 +2762,6 @@ ofxsFilterPrefilterSum(const OfxsFilterPrefilterTaps& tx,
     // black (a zero sample): their offset in a row is -1, and their row has no pointer
     const char* data = (const char*)srcImg->getPixelData();
     const std::ptrdiff_t rowBytes = srcImg->getRowBytes();
-    const PIX* rows[kOfxsFilterPrefilterMaxTaps];
-    int offsets[kOfxsFilterPrefilterMaxTaps];
     if ( clamp && (clampMode == FilterClampEnum::eFilterClampNegative) ) {
         // Deringing: the rows, each clamped to its taps, then the column of row results, clamped to their range (a
         // black row is a zero result)
@@ -2795,12 +2793,6 @@ ofxsFilterPrefilterSum(const OfxsFilterPrefilterTaps& tx,
         return;
     }
     const bool black = tx.black || ty.black;
-    for (int j = 0; j < ny; ++j) {
-        rows[j] = (ty.index[j] >= 0) ? (const PIX*)(data + ty.index[j] * rowBytes) : NULL;
-    }
-    for (int i = 0; i < nx; ++i) {
-        offsets[i] = (tx.index[i] >= 0) ? tx.index[i] * nComponents : -1;
-    }
     double acc[nComponents];
     double vmin[nComponents];
     double vmax[nComponents];
@@ -2815,7 +2807,7 @@ ofxsFilterPrefilterSum(const OfxsFilterPrefilterTaps& tx,
         // pixels in each row
         any = true;
         for (int j = 0; j < ny; ++j) {
-            const PIX* p = rows[j] + offsets[0];
+            const PIX* p = (const PIX*)(data + ty.index[j] * rowBytes) + tx.index[0] * nComponents;
             // two partial sums (even and odd taps), to break the dependency chain of the additions
             double r0[nComponents];
             double r1[nComponents];
@@ -2848,6 +2840,14 @@ ofxsFilterPrefilterSum(const OfxsFilterPrefilterTaps& tx,
             }
         }
     } else {
+        const PIX* rows[kOfxsFilterPrefilterMaxTaps];
+        int offsets[kOfxsFilterPrefilterMaxTaps];
+        for (int j = 0; j < ny; ++j) {
+            rows[j] = (ty.index[j] >= 0) ? (const PIX*)(data + ty.index[j] * rowBytes) : NULL;
+        }
+        for (int i = 0; i < nx; ++i) {
+            offsets[i] = (tx.index[i] >= 0) ? tx.index[i] * nComponents : -1;
+        }
         for (int j = 0; j < ny; ++j) {
             const PIX* row = rows[j];
             if (!row) {
