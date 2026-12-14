@@ -28,6 +28,9 @@
 // - Feline reach: Feline reads the source only within ofxsFilterPrefilterFelineReach of the samples, by which
 //   getPrefilterRoIExpansion widens the RoI with Feline: the output of a window is the same when the source
 //   is cropped to the window's footprint widened by the reach (and not when it is cropped to half of it).
+// - taps inside bounds: where all the taps of an axis are inside the image bounds, they are its pixels, also with
+//   Black Outside where the bounds extend beyond the RoD (ofxsFilterTapsNormalise's shortcut against
+//   ofxsFilterPrefilterTapIndex, the indices that ofxsFilterPrefilterSum's fast path assumes);
 // - snap: a rotation by a multiple of 90 degrees built from cos and sin (cos(pi/2) is 6.1e-17, not 0),
 //   once ofxsMatSnapNegligible sets its negligible entries to 0 as Transform3x3 does, is the matrix
 //   with exact zeros, takes the two-pass render, and renders bit for bit as that matrix per pixel.
@@ -755,6 +758,47 @@ wideFootprint(const TestImage& src,
     }
 }
 
+// Inside the bounds, the taps are the pixels themselves whatever the RoD and Black Outside: ofxsFilterTapsNormalise's
+// shortcut there gives the source pixel (ofxsFilterPrefilterTapIndex) of every tap, and no black tap, also where the
+// bounds extend beyond the RoD. These are the indices that ofxsFilterPrefilterSum's fast path assumes.
+void
+testTapsInsideBounds()
+{
+    std::mt19937 g(7);
+    std::uniform_int_distribution<int> u(-60, 60);
+    int failed = 0;
+    for (int n = 0; n < 20000; ++n) {
+        const int b1 = u(g);
+        const int b2 = b1 + 1 + (u(g) + 60);
+        const int r1 = u(g);
+        const int r2 = r1 + 1 + (u(g) + 60);
+        const bool blackOutside = (n % 2 == 0);
+        const int i1 = u(g);
+        const int count = 1 + (int)( g() % 64 );
+        OFX::OfxsFilterPrefilterTaps taps;
+        for (int i = 0; i < count; ++i) {
+            taps.k[i] = 1.;
+        }
+        OFX::ofxsFilterTapsNormalise(i1, count, (double)count, blackOutside, b1, b2, r1, r2, &taps);
+        bool black = false;
+        bool same = true;
+        for (int i = 0; i < count; ++i) {
+            const int index = OFX::ofxsFilterPrefilterTapIndex(i1 + i, blackOutside, b1, b2, r1, r2);
+            black |= (index < 0);
+            same = same && (taps.index[i] == index);
+        }
+        ++gChecks;
+        if ( !same || (taps.black != black) ) {
+            ++gFailures;
+            if (++failed < 10) {
+                std::printf("FAIL taps inside bounds/%d: bounds [%d, %d), RoD [%d, %d), Black Outside %d, taps %d + %d\n",
+                            n, b1, b2, r1, r2, (int)blackOutside, i1, count);
+            }
+        }
+    }
+    std::printf("taps inside bounds: 20000 cases\n");
+}
+
 void
 testWideFootprint()
 {
@@ -848,6 +892,7 @@ main()
     testSeparable(true);
     testSeparable(false, true);
     testFelineReach();
+    testTapsInsideBounds();
     testWideFootprint();
     testSnap();
     return SxCheck::summary("prefilter roi");

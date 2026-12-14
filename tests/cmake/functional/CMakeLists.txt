@@ -126,7 +126,8 @@ add_subdirectory(otherdir)
 #    - prefilter_roi: the Prefilter Downscaling RoI bound and the clamp of the taps the host
 #      didn't fetch (#281), the two-pass render of the scale-only and 90-degree transforms (bit
 #      for bit the per-pixel one, with the filter's taps and with Feline's), Feline's RoI reach, Exact's
-#      widths beyond 16 (a scale by 1/40 gets its full width), and the snap of the rotations by
+#      widths beyond 16 (a scale by 1/40 gets its full width), the taps inside the bounds (the source pixels
+#      themselves, with or without Black Outside), and the snap of the rotations by
 #      multiples of 90 degrees built from cos and sin to the exact matrices (#291).
 #      ofxsFilter.h is header-only: no component, only the Support library. prefilter_roi_contract
 #      is the same program built with -O2 and floating-point contraction (#290, see below);
