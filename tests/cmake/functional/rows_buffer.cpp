@@ -1,0 +1,392 @@
+// functional_rows_buffer: Rows' row buffer (OfxsFilterRowsRow, used where Transform3x3Sampling::rowsScratch is set)
+// renders the pixels of Rows per pixel (ofxsFilterInterpolate2DRows), but for float rounding, through
+// transform3x3InterpolateRow on the fake host of common/MockHost.h.
+//
+// What it checks, on a float RGBA source with values outside [0, 1] and a few NaNs, with Bilinear, Cubic and Lanczos4
+// without and with Black Outside, Clamp (eFilterClampSourceRange), and the eFilterClampNegative modes: Clamp,
+// Deringing, and both; and with Lanczos6 (whose radius is the table's) and Mitchell (its own table) in a few of these
+// modes (Mode::few: without and with Black Outside, Clamp with it, and Deringing and Clamp with it):
+// - affine transforms (a downscale by 3, a rotation by 20 degrees with a downscale by 2, a rotation by 70 degrees, whose
+//   rows follow the source columns, and an upscale by 2): in the passes of eFilterClampNegative, the buffer gives the
+//   per-pixel render bit for bit (the same sums in the same order); otherwise ofxsFilterInterpolate2DRows weighs each
+//   pixel by the product of its two weights and the buffer weighs each column's sum, so a few values (at most
+//   kOrderDiffer of them) may differ by the rounding of a float (at most kOrderUlps FLT_EPSILON, relative beyond 1);
+// - perspectives: a downscale by 3 with a mild perspective, held to the bounds of affine transforms; and a keystone with
+//   a horizon (in the few modes only), where the buffer draws the row's line once per row and the per-pixel render
+//   draws it from each pixel, so the rounding of where it crosses a column can move a tap to the next table entry,
+//   near the horizon: at most kPerspDiffer of the values differ, by at most kPerspMax;
+// - in every case, a NaN on one side only is a failure;
+// - with Cubic, in every mode: the arrays of the buffer kept from row to row (as Transform3x3Processor keeps them)
+//   give the pixels of arrays made for each row; tiles (segments of the rows of 51 to 64 pixels, starting anywhere)
+//   give the pixels of the whole rows; and rows rendered by 4 threads at once (each with its own arrays) give the
+//   single-threaded pixels, bit for bit.
+// NaNs are compared as equal to NaNs.
+//
+// Why: the buffer renders every Rows pixel of Transform3x3Plugin but those of motion blur (per pixel), and must give
+// the per-pixel render, but for float rounding.
+//
+// Prints one line per case and mode, one per failed check, and exits with 0 if all passed.
+#include <algorithm>
+#include <cfloat>
+#include <cmath>
+#include <cstdio>
+#include <cstring>
+#include <memory>
+#include <thread>
+#include <vector>
+
+#include "MockHost.h"
+
+#include "ofxsFilter.h"
+#include "ofxsTransform3x3Processor.h"
+
+using OFX::Matrix3x3;
+
+namespace {
+
+int g_failures = 0;
+
+// The bounds, each just above the largest difference measured on these cases with GCC 13 on x86-64 and Apple clang on
+// arm64: in affine transforms, at most kOrderDiffer of the values may differ by the order of the sums (measured
+// 1.2e-4 and 1.3e-4 of them, by at most 6e-8 on values up to 1.5), each by at most kOrderUlps FLT_EPSILON (relative
+// beyond 1); in the keystone, at most kPerspDiffer of the values may differ (3.5e-4 and 4.1e-4), by at most kPerspMax
+// (6.35e-3 on both, near its horizon).
+constexpr double kOrderDiffer = 2e-4;
+constexpr double kOrderUlps = 2;
+constexpr double kPerspDiffer = 5e-4;
+constexpr double kPerspMax = 7e-3;
+
+double
+rnd(unsigned int* state)
+{
+    *state = *state * 1664525u + 1013904223u;
+
+    return (*state >> 8) / 16777216.;
+}
+
+struct Source
+{
+    int w, h;
+    std::vector<float> data;
+    SxMock::Props props;
+    std::unique_ptr<OFX::Image> image;
+
+    Source(int w_, int h_)
+        : w(w_), h(h_), data( (size_t)w_ * h_ * 4 )
+    {
+        // rings, a checker, noise and a ramp, in about [-0.5, 1.5]
+        unsigned int state = 12345u;
+        for (int y = 0; y < h; ++y) {
+            for (int x = 0; x < w; ++x) {
+                float* p = &data[( (size_t)y * w + x ) * 4];
+                const double r = std::sqrt( (x - 128.) * (x - 128.) + (y - 100.) * (y - 100.) );
+                p[0] = (float)( 0.5 + std::sin(r * 0.4) );
+                p[1] = (float)( (x ^ y) & 8 ? 1.5 : -0.5 );
+                p[2] = (float)rnd(&state);
+                p[3] = (float)( 0.25 + 0.5 * x / w );
+            }
+        }
+        // a NaN pixel, and a 3 x 3 block of NaNs in one component
+        data[( (size_t)60 * w + 70 ) * 4 + 0] = NAN;
+        for (int y = 150; y < 153; ++y) {
+            for (int x = 180; x < 183; ++x) {
+                data[( (size_t)y * w + x ) * 4 + 2] = NAN;
+            }
+        }
+        SxMock::setImageProps(props, data.data(), OfxRectI{ 0, 0, w, h }, OfxRectI{ 0, 0, w, h },
+                              kOfxImageComponentRGBA, kOfxBitDepthFloat, kOfxImagePreMultiplied, "source");
+        image.reset( new OFX::Image( props.handle() ) );
+    }
+};
+
+Matrix3x3
+mul(const Matrix3x3& a,
+    const Matrix3x3& b)
+{
+    Matrix3x3 r;
+    for (int i = 0; i < 3; ++i) {
+        for (int j = 0; j < 3; ++j) {
+            double s = 0.;
+            for (int k = 0; k < 3; ++k) {
+                s += a(i, k) * b(k, j);
+            }
+            r(i, j) = s;
+        }
+    }
+
+    return r;
+}
+
+// the homography that maps the unit square's corners (0,0) (1,0) (1,1) (0,1) to q
+Matrix3x3
+squareToQuad(const double q[8])
+{
+    const double x0 = q[0], y0 = q[1], x1 = q[2], y1 = q[3], x2 = q[4], y2 = q[5], x3 = q[6], y3 = q[7];
+    const double dx1 = x1 - x2, dx2 = x3 - x2, dy1 = y1 - y2, dy2 = y3 - y2;
+    const double sx = x0 - x1 + x2 - x3, sy = y0 - y1 + y2 - y3;
+    const double d = dx1 * dy2 - dx2 * dy1;
+    const double g = (sx * dy2 - dx2 * sy) / d, hh = (dx1 * sy - sx * dy1) / d;
+
+    return Matrix3x3(x1 - x0 + g * x1, x3 - x0 + hh * x3, x0,
+                     y1 - y0 + g * y1, y3 - y0 + hh * y3, y0,
+                     g, hh, 1.);
+}
+
+Matrix3x3
+rotation(double degrees,
+         double scale,
+         double size)
+{
+    // about the centre of a size x size output, onto the centre of the 256-pixel source
+    const double a = degrees * OFXS_PI / 180.;
+    const Matrix3x3 T1(1., 0., 128., 0., 1., 128., 0., 0., 1.);
+    const Matrix3x3 R(std::cos(a), -std::sin(a), 0., std::sin(a), std::cos(a), 0., 0., 0., 1.);
+    const Matrix3x3 S(scale, 0., 0., 0., scale, 0., 0., 0., 1.);
+    const Matrix3x3 T0(1., 0., -size / 2., 0., 1., -size / 2., 0., 0., 1.);
+
+    return mul( mul( mul(T1, R), S ), T0 );
+}
+
+struct Case
+{
+    const char* name;
+    Matrix3x3 H; // output to source, in pixels
+    int ow, oh;
+    // a horizon in the output, near which the row's line rounds differently (the perspective bounds); checked in the
+    // modes Mode::few only (its pixels near the horizon are slow per pixel)
+    bool horizon = false;
+};
+
+std::vector<Case>
+cases()
+{
+    std::vector<Case> c;
+    c.push_back( { "scale 1/3", Matrix3x3(3., 0., 0.3, 0., 3., 0.7, 0., 0., 1.), 86, 86 } );
+    c.push_back( { "rotation 20, scale 1/2", rotation(20., 2., 128.), 128, 128 } );
+    c.push_back( { "rotation 70, scale 1/1.5", rotation(70., 1.5, 170.), 170, 170 } );
+    c.push_back( { "upscale 2", Matrix3x3(0.5, 0., 0.25, 0., 0.5, 0., 0., 0., 1.), 256, 128 } );
+    {
+        const double q[8] = { 5., 2., 251., 10., 253., 250., 7., 254. };
+        const Matrix3x3 S(1. / 86., 0., 0., 0., 1. / 86., 0., 0., 0., 1.);
+        c.push_back( { "perspective 1/3", mul(squareToQuad(q), S), 86, 86 } );
+    }
+    {
+        // a keystone whose horizon is in the output
+        const double k[9] = { 0.8255638645163346, 0.020639096612908338, -5.035939573549639, -0.23371092638547672, 1.324361916184368,
+                              -3.895182106424612, -0.013409992808071619, -0.002308456934537244, 1.0 };
+        const double s = 2.;
+        c.push_back( { "keystone", Matrix3x3(k[0], k[1], k[2] * s, k[3], k[4], k[5] * s, k[6] / s, k[7] / s, k[8]), 128, 128, true } );
+    }
+
+    return c;
+}
+
+struct Mode
+{
+    const char* name;
+    bool blackOutside;
+    bool clamp;
+    OFX::FilterClampEnum clampMode;
+    bool clipNegative;
+    bool few; // one of the few modes of Lanczos6, Mitchell and the keystone
+};
+
+const Mode kModes[] = {
+    { "plain", false, false, OFX::FilterClampEnum::eFilterClampSourceRange, false, true },
+    { "Black Outside", true, false, OFX::FilterClampEnum::eFilterClampSourceRange, false, true },
+    { "Clamp", false, true, OFX::FilterClampEnum::eFilterClampSourceRange, false, false },
+    { "Clamp, Black Outside", true, true, OFX::FilterClampEnum::eFilterClampSourceRange, false, true },
+    { "Clamp (eFilterClampNegative)", false, false, OFX::FilterClampEnum::eFilterClampNegative, true, false },
+    { "Deringing", false, true, OFX::FilterClampEnum::eFilterClampNegative, false, false },
+    { "Deringing, Black Outside", true, true, OFX::FilterClampEnum::eFilterClampNegative, false, false },
+    { "Deringing and Clamp", false, true, OFX::FilterClampEnum::eFilterClampNegative, true, false },
+    { "Deringing and Clamp, Black Outside", true, true, OFX::FilterClampEnum::eFilterClampNegative, true, true },
+};
+
+typedef void (*RowFn)(const OFX::Transform3x3Sampling&, const Matrix3x3&, int, int, int, float*);
+
+OFX::Transform3x3Sampling
+sampling(const Source& src,
+         const Mode& m)
+{
+    OFX::Transform3x3Sampling s = { src.image.get(), src.image->getBounds(), m.blackOutside, true, m.clamp, false };
+    s.rows = true;
+    s.clampMode = m.clampMode;
+    s.clipNegative = m.clipNegative;
+
+    return s;
+}
+
+// How a render gets its row buffer's arrays
+enum class Arrays
+{
+    eNone, // per pixel
+    eKept, // kept from row to row (the sampling's own, if it has some)
+    ePerRow, // made for each row
+};
+
+// the rows [y1, y2) of the output, whole (tile 0) or in segments of 51 to 64 pixels that start anywhere
+void
+render(RowFn fn,
+       const OFX::Transform3x3Sampling& s0,
+       Arrays arrays,
+       const Case& c,
+       int y1,
+       int y2,
+       std::vector<float>* out,
+       int tile = 0)
+{
+    OFX::OfxsFilterRowsScratch kept;
+    OFX::Transform3x3Sampling s = s0;
+    if (arrays != Arrays::eKept) {
+        s.rowsScratch = nullptr;
+    } else if (!s.rowsScratch) {
+        s.rowsScratch = &kept;
+    }
+    for (int y = y1; y < y2; ++y) {
+        OFX::OfxsFilterRowsScratch perRow;
+        if (arrays == Arrays::ePerRow) {
+            s.rowsScratch = &perRow;
+        }
+        float* row = out->data() + (size_t)y * c.ow * 4;
+        if (tile <= 0) {
+            fn(s, c.H, y, 0, c.ow, row);
+        } else {
+            int x = 0;
+            int t = tile - (y % 7);
+            while (x < c.ow) {
+                const int x2 = (std::min)(c.ow, x + t);
+                fn(s, c.H, y, x, x2, row + (size_t)x * 4);
+                x = x2;
+                t = (t == tile) ? tile - 13 : tile;
+            }
+        }
+    }
+}
+
+bool
+same(float a,
+     float b)
+{
+    return ( std::memcmp( &a, &b, sizeof(float) ) == 0 ) || ( std::isnan(a) && std::isnan(b) );
+}
+
+bool
+same(const std::vector<float>& a,
+     const std::vector<float>& b)
+{
+    for (size_t i = 0; i < a.size(); ++i) {
+        if ( !same(a[i], b[i]) ) {
+            return false;
+        }
+    }
+
+    return true;
+}
+
+template <OFX::FilterEnum filter>
+void
+check(const char* fname,
+      const Source& src,
+      bool allModes, // else the modes Mode::few only
+      bool orders) // also the arrays made for each row, tiles and threads
+{
+    const RowFn fn = &OFX::transform3x3InterpolateRow<float, 4, filter>;
+    for (const Case& c : cases()) {
+        for (const Mode& m : kModes) {
+            if ( !m.few && (!allModes || c.horizon) ) {
+                continue;
+            }
+            const size_t n = (size_t)c.ow * c.oh * 4;
+            const OFX::Transform3x3Sampling s = sampling(src, m);
+            std::vector<float> ref(n), buf(n);
+            render(fn, s, Arrays::eNone, c, 0, c.oh, &ref);
+            render(fn, s, Arrays::eKept, c, 0, c.oh, &buf);
+            // the passes of eFilterClampNegative: the same sums in the same order
+            const bool passes = (m.clampMode == OFX::FilterClampEnum::eFilterClampNegative) &&
+                                ( m.clipNegative || (m.clamp && OFX::ofxsFilterUsesClamp(filter)) );
+            long differ = 0;
+            long beyondOrder = 0; // values that differ by more than the rounding of the order of the sums
+            long nanOneSide = 0; // values that are NaN on one side only: always a failure
+            double maxDiff = 0.;
+            for (size_t i = 0; i < n; ++i) {
+                if ( std::isnan(ref[i]) != std::isnan(buf[i]) ) {
+                    ++nanOneSide;
+                }
+                if ( !same(ref[i], buf[i]) ) {
+                    if ( !( std::abs(ref[i] - buf[i]) <= kOrderUlps * FLT_EPSILON * (std::max)(1.f, std::abs(ref[i]) ) ) ) {
+                        ++beyondOrder;
+                    }
+                    ++differ;
+                    maxDiff = (std::max)( maxDiff, (double)std::abs(ref[i] - buf[i]) );
+                }
+            }
+            const bool ok = (nanOneSide == 0) &&
+                            ( c.horizon ? ( (differ <= kPerspDiffer * n) && (maxDiff <= kPerspMax) ) :
+                              passes ? (differ == 0) : ( (differ <= kOrderDiffer * n) && (beyondOrder == 0) ) );
+            std::printf("%s, %s, %s: %ld of %zu values differ, by up to %g (%ld NaN on one side)\n", fname, c.name, m.name, differ, n,
+                        maxDiff, nanOneSide);
+            std::fflush(stdout);
+            if (!ok) {
+                std::printf("FAIL %s, %s, %s: the buffer differs from the per-pixel render beyond the bounds\n", fname, c.name, m.name);
+                ++g_failures;
+            }
+            if (!orders) {
+                continue;
+            }
+            std::vector<float> perRow(n), tiled(n), threaded(n);
+            render(fn, s, Arrays::ePerRow, c, 0, c.oh, &perRow);
+            if ( !same(perRow, buf) ) {
+                std::printf("FAIL %s, %s, %s: the arrays kept from row to row give other pixels\n", fname, c.name, m.name);
+                ++g_failures;
+            }
+            render(fn, s, Arrays::eKept, c, 0, c.oh, &tiled, 64);
+            if ( !same(tiled, buf) ) {
+                std::printf("FAIL %s, %s, %s: tiles differ from whole rows\n", fname, c.name, m.name);
+                ++g_failures;
+            }
+            {
+                std::vector<std::thread> threads;
+                for (int t = 0; t < 4; ++t) {
+                    // interleaved bands of 3 rows, so that each thread's arrays go from row to row with gaps
+                    threads.emplace_back([&, t]() {
+                        OFX::OfxsFilterRowsScratch scratch;
+                        OFX::Transform3x3Sampling st = s;
+                        st.rowsScratch = &scratch;
+                        for (int y = 3 * t; y < c.oh; y += 12) {
+                            render( fn, st, Arrays::eKept, c, y, (std::min)(y + 3, c.oh), &threaded );
+                        }
+                    });
+                }
+                for (std::thread& th : threads) {
+                    th.join();
+                }
+            }
+            if ( !same(threaded, buf) ) {
+                std::printf("FAIL %s, %s, %s: 4 threads differ from one\n", fname, c.name, m.name);
+                ++g_failures;
+            }
+        }
+    }
+}
+
+} // namespace
+
+int
+main()
+{
+    SxMock::install();
+    SxMock::Host host;
+    SxMock::currentHost() = &host;
+    const Source src(256, 256);
+    check<OFX::eFilterBilinear>("Bilinear", src, true, false);
+    check<OFX::eFilterCubic>("Cubic", src, true, true);
+    check<OFX::eFilterLanczos4>("Lanczos4", src, true, false);
+    check<OFX::eFilterLanczos6>("Lanczos6", src, false, false);
+    check<OFX::eFilterMitchell>("Mitchell", src, false, false);
+    if (g_failures == 0) {
+        std::printf("functional_rows_buffer: all passed\n");
+    }
+
+    return g_failures ? 1 : 0;
+}

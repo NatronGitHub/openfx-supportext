@@ -143,9 +143,24 @@ Each gives the per-pixel interpolation's result.
    transform with motion blur (each sample is a transform; when the samples
    are all the same, the render is the single-transform one above).
 
-With Downscale Filtering Rows, the render is the pixel copy or per pixel
-(`ofxsFilterInterpolate2DRows`). It doesn't take the two passes or the lazy
-Feline.
+With Downscale Filtering Rows, the render is the pixel copy or the row
+buffer (`OfxsFilterRowsRow`): along each output row, the filter across the
+row of each source column (or row) that the row reads is computed once and
+kept for the next pixels, which then only filter along the row. With motion
+blur (one pixel per call), Rows renders per pixel
+(`ofxsFilterInterpolate2DRows`), as the row buffer does where a pixel's step
+along the row is wider than 64 source pixels (near the horizon of a
+perspective). The row buffer weighs each column's sum where the per-pixel
+render weighs each pixel, and draws the row's line once per row where the
+per-pixel render draws it from each pixel. So a transform with motion blur
+and the same transform without it may differ by float rounding: a few
+values by a unit in the last place, and near a horizon, where the rounding
+of the line moves a tap to the next table entry, a few by up to 6.4e-3
+(measured). Affine transforms in the passes of eFilterClampNegative (Clamp,
+and Deringing with the filters that it clamps) render the same, bit for bit;
+with the filters that Deringing doesn't clamp, such as Bilinear and Cubic, Deringing
+alone renders as the plain filter, within float rounding. Rows doesn't take the two passes
+or the lazy Feline.
 
 Downscale Filtering
 -------------------
@@ -677,12 +692,25 @@ per pixel at 16, and about 25 times the time with Lanczos6 in a
 single-threaded benchmark of Exact), and where the source RoI grows from 93 to 382 source pixels
 on each side with Lanczos6 (the host clips it to the source's RoD). The tap arrays, on the stack, are sized
 per filter (`ofxsFilterRowsMaxTaps`, 387 for Lanczos6), and the taps are
-bounded by their size. Without a slope (a scale), every source column (or row) has
-the same taps, so Rows computes them once per output pixel.
+bounded by their size. That is the cost per pixel. The row buffer, which
+renders Rows outside motion blur, filters each source column (or row) that a
+row reads across the row once per output row, (2 reach(wc) + 1) taps, and
+each pixel then reads (2 reach(wa) + 1) of those results. The weights of the
+taps across the row depend only on the entries per pixel and the phase of
+the first tap's entry, so they are tabulated once per render thread. Where
+the row has no slope (an axis-aligned scale), the columns share their taps,
+and are computed together, a few ahead of the pixel. On one thread, from a
+1024 × 1024 float RGBA source, the row buffer renders Lanczos4 in 9.2 ms
+where the per-pixel render takes 35 ms (a downscale by 3 with a mild
+perspective), 4.9 against 18 ms (a downscale by 3), 13 against 46 ms (a
+rotation by 20 degrees with a downscale by 2) and 65 against 159 ms (an
+upscale by 2), with Apple clang on arm64.
 
 The tests `functional_prefilter_rows` (the table, the ties, the definition,
 the reach, the edge's reach and the cap), `functional_rows_reference` (the
-renders of the reference host) and `functional_transform3x3_paths` (Rows' render paths,
+renders of the reference host), `functional_rows_buffer` (the row buffer
+against the per-pixel render, in every mode, in tiles and with threads) and
+`functional_transform3x3_paths` (Rows' render paths,
 its RoD, its whole fade with Black Outside, and tiles rendered from their RoI)
 check Rows.
 

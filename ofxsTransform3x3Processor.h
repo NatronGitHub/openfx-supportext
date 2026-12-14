@@ -30,6 +30,7 @@
 #include <climits>
 #include <cmath>
 #include <cstdint> // std::uint32_t
+#include <optional>
 #include <type_traits>
 #include <vector>
 
@@ -231,6 +232,9 @@ struct Transform3x3Sampling
     FilterClampEnum clampMode = FilterClampEnum::eFilterClampSourceRange;
     // eFilterClampNegative's Clamp: Rows sets its first pass to 0 where negative (the caller clips the output)
     bool clipNegative = false;
+    // Rows' row buffer, kept by the caller (one per thread): with it, Rows renders a row through OfxsFilterRowsRow (the
+    // filter across the row once per source column); without it (motion blur, one pixel per call), per pixel
+    OfxsFilterRowsScratch* rowsScratch = nullptr;
     bool edgeGrows = true; // with Black Outside, the edge grows where scaled down (OfxsFilterEdge::grows)
     // Supersampling, Exact, Feline and Rows with Black Outside: the antialiased edge of the inverse transform that
     // transform3x3InterpolateRow is called with (transform3x3EdgeCutOf), computed once by the caller, or NULL: computed
@@ -267,8 +271,16 @@ transform3x3Interpolate(const Transform3x3Sampling& s,
                         double fx,
                         double fy,
                         const double J[4],
-                        float* pix)
+                        float* pix,
+                        OfxsFilterRowsRow<PIX, nComponents, filter>* rowsRow = nullptr) // Rows' row buffer, or nullptr
 {
+    if constexpr (ofxsFilterRadius(filter) > 0) {
+        if (rowsRow) {
+            rowsRow->interpolate(fx, fy, J, pix);
+
+            return;
+        }
+    }
     if (s.rows) {
         ofxsFilterInterpolate2DRows<PIX, nComponents, filter, clamp>(fx, fy, J[0], J[1], J[2], J[3], s.srcImg, s.blackOutside, pix, s.clampMode,
                                                                      s.clipNegative);
@@ -325,6 +337,16 @@ transform3x3InterpolateRow(const Transform3x3Sampling& s,
     // the source that a host fetches for a tile, whatever the RoI action can see (a transform that the host concatenates
     // from upstream). An affine H keeps the linearized footprint, which is then exact.
     const bool boxCorners = (filter == eFilterBox) && !s.none;
+    // Rows' row buffer: the filter across the row of each source column, once per row (OfxsFilterRowsRow)
+    std::optional< OfxsFilterRowsRow<PIX, nComponents, filter> > rowsRowStore;
+    OfxsFilterRowsRow<PIX, nComponents, filter>* rowsRow = nullptr;
+    if constexpr (ofxsFilterRadius(filter) > 0) {
+        if ( s.rows && s.rowsScratch && s.srcImg && s.srcImg->getPixelData() ) {
+            rowsRowStore.emplace(H, y, s.srcImg, s.blackOutside, s.clamp && ofxsFilterUsesClamp(filter), s.clampMode, s.clipNegative,
+                                 s.rowsScratch);
+            rowsRow = &*rowsRowStore;
+        }
+    }
     for (int x = x1; x < x2; ++x, pixels += nComponents) {
         double fx, fy, J[4];
         bool ok = s.srcImg && ofxsFilterTransformPixel(H, x, y, jacobianBounds, jacobianBlackOutside, &fx, &fy, J);
@@ -341,12 +363,12 @@ transform3x3InterpolateRow(const Transform3x3Sampling& s,
             }
         } else if constexpr ( ofxsFilterUsesClamp(filter) ) {
             if (s.clamp) {
-                transform3x3Interpolate<PIX, nComponents, filter, true>(s, fx, fy, J, pixels);
+                transform3x3Interpolate<PIX, nComponents, filter, true>(s, fx, fy, J, pixels, rowsRow);
             } else {
-                transform3x3Interpolate<PIX, nComponents, filter, false>(s, fx, fy, J, pixels);
+                transform3x3Interpolate<PIX, nComponents, filter, false>(s, fx, fy, J, pixels, rowsRow);
             }
         } else if ( !boxCorners || !ofxsFilterInterpolate2DBoxCorners<PIX, nComponents>(H, x, y, fx, fy, J, s.srcImg, s.blackOutside, pixels) ) {
-            transform3x3Interpolate<PIX, nComponents, filter, false>(s, fx, fy, J, pixels);
+            transform3x3Interpolate<PIX, nComponents, filter, false>(s, fx, fy, J, pixels, rowsRow);
         }
     }
 }
@@ -1117,8 +1139,10 @@ private:
     {
         const OFX::Matrix3x3 & H = _invtransform[0];
         OfxsFilterFelineGaussCache felineCache; // this thread's
+        OfxsFilterRowsScratch rowsScratch; // this thread's
         Transform3x3Sampling s = sampling();
         s.felineCache = &felineCache;
+        s.rowsScratch = &rowsScratch;
         const Transform3x3EdgeCut edgeCut = transform3x3EdgeCutOf(s, H, _filter); // once, not per row
         s.edgeCut = &edgeCut;
         std::vector<float> pixels = rowBuffer(procWindow);

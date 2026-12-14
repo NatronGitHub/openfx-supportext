@@ -354,6 +354,10 @@ reference(const OFX::Image* src,
                                     OFX::ofxsFilterClampsRange(r.clamp, r.deringing, r.clampMode) && OFX::ofxsFilterUsesClamp(r.filter),
                                     r.prefilter && r.feline };
     s.rows = r.rows;
+    // Rows through its row buffer, as the render without motion blur (functional_rows_buffer compares it with Rows per
+    // pixel)
+    OFX::OfxsFilterRowsScratch rowsScratch;
+    s.rowsScratch = &rowsScratch;
     s.none = r.none;
     s.clampMode = r.clampMode;
     const bool clip = OFX::ofxsFilterClipsNegative(r.clamp, r.clampMode);

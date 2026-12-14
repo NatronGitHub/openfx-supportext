@@ -144,6 +144,9 @@ add_subdirectory(otherdir)
 #      the scale scenes whose taps are on a tie in exact arithmetic and a few ulps off it in double included; the
 #      Mitchell scenes (the reference's B = C = 0.33) and the edges that the reference cuts are strict expected
 #      failures at 1e-5, each with a twin bound per scene (see rows_reference.cpp);
+#    - rows_buffer: Rows' row buffer (OfxsFilterRowsRow) renders as Rows per pixel, through
+#      transform3x3InterpolateRow: within a few float ulps for affine transforms (the column sums come first), within
+#      the rounding of the row's line in perspective, in tiles as in whole rows, and with threads as without;
 #    - transform3x3_clamp: Clamp's eFilterClampNegative renders as the reference host's Transform's Clamp (#367), on
 #      its renders of steps with negative values and values above 1 (transform3x3_clamp_parity.h, written by
 #      tests/cmake/tools/clamp_parity_header.py), with Rows within 1e-6 at every pixel, and the other options as
@@ -346,6 +349,12 @@ target_link_libraries(functional_prefilter_rows PRIVATE openfx::Support)
 sx_test_program(functional_rows_reference rows_reference.cpp)
 target_include_directories(functional_rows_reference PRIVATE "${SX_SUPPORTEXT_DIR}")
 target_link_libraries(functional_rows_reference PRIVATE openfx::Support)
+sx_test_program(functional_rows_buffer rows_buffer.cpp)
+target_include_directories(functional_rows_buffer PRIVATE "${SX_SUPPORTEXT_DIR}")
+target_link_libraries(functional_rows_buffer PRIVATE openfx::Support)
+find_package(Threads REQUIRED)
+target_link_libraries(functional_rows_buffer PRIVATE Threads::Threads)
+sx_test_optimise(functional_rows_buffer)
 sx_test_program(functional_transform3x3_clamp transform3x3_clamp.cpp)
 target_include_directories(functional_transform3x3_clamp PRIVATE "${SX_SUPPORTEXT_DIR}")
 target_link_libraries(functional_transform3x3_clamp PRIVATE openfx::Support)
