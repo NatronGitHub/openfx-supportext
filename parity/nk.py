@@ -150,6 +150,13 @@ CANONICAL_XY = {
         'transformTranslate',
         'transformCenter',
     },
+    'net.sf.openfx.NoisePlugin': {
+        'noiseSize',
+        'transformTranslate',
+        'transformCenter',
+        'p0',
+        'p1',
+    },
 }
 
 
@@ -2230,6 +2237,216 @@ def conv_senoise(ctx, node):
     )
 
 
+# The z period of NoiseOFX that gives the reference Noise's lattice: with x and
+# y 0, a positive multiple of 16 selects SupportExt's periodic z lattice
+# (ofxsNoise.h), which repeats every 16 cells along z, as the reference's does,
+# with its statistics. NoiseOFX's default, 0, is its aperiodic hashed lattice,
+# which has more contrast at the same size.
+NOISE_REF_Z_PERIOD = 16
+
+
+# The colour plane's ID in the options of NoiseOFX's mask menus, which name a
+# channel '<plane ID>.<channel>' on hosts with the multiplane suites, and 'r',
+# 'g', 'b' or 'a' on the others (SupportExt's ofxsMaskFromInput)
+COLOUR_PLANE = 'uk.co.thefoundry.OfxImagePlaneColour'
+
+
+def noise_mask_channel(ctx, node, name):
+    """The reference channel of one of NoiseOFX's mask menus, or None.
+
+    Args:
+        ctx: the context.
+        node: the NoiseOFX node.
+        name: the menu, maskChannelMask or maskChannelInput.
+
+    Returns:
+        The channel, such as 'rgba.alpha', or None for the option none.
+
+    Raises:
+        ValueError: the channel is in another layer than the colour plane.
+    """
+    option = ctx.opt(node, name)
+    if option in (None, 'none'):
+        return None
+    prefix = COLOUR_PLANE + '.'
+    channel = option[len(prefix) :] if option.startswith(prefix) else option
+    if channel.upper() not in NK_CHANNEL:
+        raise ValueError(
+            'NoiseOFX %s %s not converted: %s' % (name, option, node)
+        )
+    return 'rgba.' + NK_CHANNEL[channel.upper()]
+
+
+def noise_premult(ctx, node):
+    """The reference's premult channels from premultR to premultA, or None."""
+    chans = ''.join(c for c in 'RGBA' if ctx.v(node, 'premult' + c))
+    if not chans:
+        return None
+    named = {'RGBA': 'rgba', 'RGB': 'rgb', 'A': 'alpha'}
+    if chans in named:
+        return named[chans]
+    return '{%s}' % ' '.join('rgba.' + NK_CHANNEL[c] for c in chans)
+
+
+def noise_period_row(period):
+    """The mapping row of NoiseOFX's Period (x, y, z), which has no knob."""
+    px, py, pz = period
+    if px == 0 and py == 0 and pz > 0 and pz % NOISE_REF_Z_PERIOD == 0:
+        return (
+            'period %s: the reference\'s lattice, which repeats every 16 cells'
+            ' along z' % (period,)
+        )
+    row = (
+        'period %s: the reference has no period, and its lattice is the'
+        ' plug-in\'s at period (0, 0, 16); this one is another lattice'
+        % (period,)
+    )
+    if period == (0, 0, 0):
+        row += ', which has about 10 % more contrast at size 50'
+    return row
+
+
+def noise_rows(knobs, period, mask_rows):
+    """The mapping rows of a NoiseOFX node converted to the knobs."""
+    rows = [
+        '%(type)s, size %(size)s (noiseSize: the plug-in\'s size is its area),'
+        ' z %(zoffset)s, octaves %(octaves)s, Nyquist %(nyquist)s, lacunarity'
+        ' %(lacunarity)s, gain %(gain)s, gamma %(gamma)s, x/y rotate'
+        ' %(xrotate)s %(yrotate)s, transform: the same values' % knobs,
+        noise_period_row(period),
+    ]
+    values = dict(
+        {'premult': 'none', 'color': '1'},
+        **knobs,
+        mask=''.join('; ' + r for r in mask_rows),
+    )
+    if 'ramp' in knobs:
+        values['colour'] = (
+            'ramp %(ramp)s from color0 %(color0)s at p0 %(p0)s to color'
+            ' %(color)s at p1 %(p1)s' % values
+        )
+    else:
+        values['colour'] = 'color %(color)s' % values
+    rows.append(
+        'output %(output)s, premult %(premult)s, clip to %(cliptype)s, replace'
+        ' %(replace)s, invert %(invert)s, opacity %(opacity)s,'
+        ' %(colour)s%(mask)s' % values
+    )
+    return rows
+
+
+def conv_noiseofx(ctx, node):
+    """Converts NoiseOFX (net.sf.openfx.NoisePlugin): the reference's Noise.
+
+    Each knob takes the value of the plug-in's parameter of the same name,
+    with these exceptions: the transform's parameters have the prefix
+    transform, Mask Invert is invert_mask, and the noise size is noiseSize,
+    since NoiseOFX's size is its generated area, as in the other generators.
+    The reference takes the size, the translation, the centre and the ramp's
+    points in pixels (their x is divided by the pixel aspect ratio,
+    CANONICAL_XY), but applies Rotate and the skews in canonical coordinates,
+    as NoiseOFX does (measured on a format of pixel aspect ratio 2): they are
+    written unchanged.
+    The reference has no Period: its lattice is NoiseOFX's with a z period
+    that is a positive multiple of NOISE_REF_Z_PERIOD (x and y 0), and another
+    Period is a row of the mapping table. The pattern itself differs (another
+    gradient hash), so the conversion is approximate: the same statistics, not
+    the same pixels.
+
+    Raises:
+        ValueError: an Extent other than Default (the reference has no area),
+            a mask channel in another layer than the colour plane, or a mask
+            on a node that reads or writes another plane than the colour
+            plane (plane_wrap() would take the mask knobs off the Noise).
+    """
+    extent = ctx.opt(node, 'extent')
+    if extent not in (None, 'default'):
+        raise ValueError(
+            'NoiseOFX extent %s not converted (the reference\'s Noise has no'
+            ' area): %s' % (extent, node)
+        )
+    knobs = {'output': ctx.process_channels(node, 'rgba')}
+    premult = noise_premult(ctx, node)
+    if premult:
+        knobs['premult'] = premult
+    knobs.update({
+        'cliptype': ctx.opt(node, 'cliptype'),
+        'replace': fmt(bool(ctx.v(node, 'replace'))),
+        'invert': fmt(bool(ctx.v(node, 'invert'))),
+        'opacity': ctx.scalar(node, 'opacity'),
+    })
+    mask_rows = []
+    if ctx.inputs(node).get('Mask'):
+        mask = noise_mask_channel(ctx, node, 'maskChannelMask') or 'none'
+        knobs['maskChannelMask'] = mask
+        mask_rows.append('mask channel %s of the Mask input' % mask)
+    from_source = noise_mask_channel(ctx, node, 'maskChannelInput')
+    if from_source:
+        knobs['maskChannelInput'] = from_source
+        mask_rows.append(
+            'mask channel %s of Source (the Mask input not used)' % from_source
+        )
+    if mask_rows:
+        planes = [ctx.plane(node, 'Source'), ctx.plane(node, None)]
+        if not all(is_colour(ctx, plane) for plane in planes):
+            raise ValueError(
+                'NoiseOFX mask with planes %s (Source, output): %s'
+                % (planes, node)
+            )
+        if ctx.v(node, 'maskInvert'):
+            knobs['invert_mask'] = 'true'
+            mask_rows.append('inverted')
+    if mask_rows and ctx.v(node, 'inject'):
+        # without a mask, neither writes anything into mask.a
+        knobs['inject'] = 'true'
+        mask_rows.append('inject: the mask is also written into mask.a')
+    if ctx.v(node, 'transformScaleUniform'):
+        scale = ctx.scalar(node, 'transformScale')
+    else:
+        scale = ctx.vec(node, 'transformScale', 2)
+    knobs.update({
+        'type': 'fBm' if ctx.opt(node, 'type') == 'fbm' else 'turbulence',
+        'size': ctx.vec(node, 'noiseSize', 2),
+        'zoffset': ctx.scalar(node, 'zoffset'),
+        'octaves': ctx.scalar(node, 'octaves'),
+        'nyquist': fmt(bool(ctx.v(node, 'nyquist'))),
+        'lacunarity': ctx.scalar(node, 'lacunarity'),
+        'gain': ctx.scalar(node, 'gain'),
+        'gamma': ctx.scalar(node, 'gamma'),
+        'translate': ctx.vec(node, 'transformTranslate', 2),
+        'rotate': ctx.scalar(node, 'transformRotate'),
+        'scale': scale,
+        'skewX': ctx.scalar(node, 'transformSkewX'),
+        'skewY': ctx.scalar(node, 'transformSkewY'),
+        'skew_order': ctx.opt(node, 'transformSkewOrder'),
+        'center': ctx.vec(node, 'transformCenter', 2),
+        'invert_matrix': fmt(bool(ctx.v(node, 'invertMatrix'))),
+        'xrotate': ctx.scalar(node, 'xrotate'),
+        'yrotate': ctx.scalar(node, 'yrotate'),
+    })
+    colour = rgba4(ctx, node, 'color', 1.0)
+    if colour is not None:
+        knobs['color'] = colour
+    ramp = ctx.opt(node, 'ramp')
+    if ramp not in (None, 'none'):
+        knobs.update({
+            'ramp': ramp,
+            'p1': ctx.vec(node, 'p1', 2),
+            'color0': rgba4(ctx, node, 'color0', 0.0) or '0',
+            'p0': ctx.vec(node, 'p0', 2),
+        })
+    period = tuple(int(ctx.v(node, 'period', d)) for d in range(3))
+    rows = noise_rows(knobs, period, mask_rows)
+    rows.append(
+        'approximate (another gradient hash: the same statistics, not the same'
+        ' pattern)'
+    )
+    # the reference's Noise applies its own mask input, input 1, even in the
+    # free edition's terminal mode (measured on the reference host), so the
+    # Mask is input 1, not emit()'s 'mask' input and its Keymix group
+    return ('Noise', knobs, {0: 'Source', 1: 'Mask'}, rows)
+
+
 def conv_solid(ctx, node):
     """Converts a net.sf.openfx.Solid node (see the module docstring)."""
     c = [ctx.v(node, 'color', d) for d in range(3)]
@@ -2713,6 +2930,7 @@ CONVERTERS = {
     'net.sf.openfx.GodRays': conv_godrays,
     'net.sf.openfx.LensDistortion': conv_lensdistortion,
     'net.sf.openfx.SeNoise': conv_senoise,
+    'net.sf.openfx.NoisePlugin': conv_noiseofx,
     'net.sf.openfx.Solid': conv_solid,
     'net.sf.openfx.switchPlugin': conv_switch,
 }

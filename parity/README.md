@@ -221,21 +221,22 @@ more:
 
 ## Tests
 
-`test_nk.py` tests `nk.py` with a context made of dictionaries: every
-converter on its plug-in at its defaults (a table of the defaults of the
-latest majors, in a 640x480 project, with the reference node class of each),
-and each parameter of that table moved off its default, a choice to one other
-option, except a few listed with their reasons (it changes the script or a
-mapping row that names it, or the converter refuses it by name), the pixel
-coordinates of the canonical 2D parameters, the SeNoise lookup, and the text
-and layout of a script with a node registered by the caller and a
+`test_nk.py` tests `nk.py` with a context made of dictionaries: every converter
+on its plug-in at its defaults (a table of the defaults of the latest majors,
+in a 640x480 project, with the reference node class of each), and each
+parameter of that table moved off its default, a choice to one other option,
+except a few listed with their reasons (it changes the script or a mapping row
+that names it, or the converter refuses it by name), the pixel coordinates of
+the canonical 2D parameters, the SeNoise lookup, NoiseOFX's noise size, pixel
+aspect ratio, Period, Inject, mask wiring, and mask and premult channels, and
+the text and layout of a script with a node registered by the caller and a
 placeholder, the formatting and quoting of the values, masks, planes and the
 mapping table. `test_refhost_diff.py` tests the parts of `refhost_diff.py` and
 `refhost.py` that need no reference host: the script parsers, the bake of the
 Roto curves, the summaries of the differences, the measured column of
 `MAPPING.md` and the runner, with a fake `$REFHOST_RUN`; its check of the
-differences of one frame needs numpy and is skipped without it. Both need
-only the standard library, and SupportExt's CI runs them:
+differences of one frame needs numpy and is skipped without it. Both need only
+the standard library, and SupportExt's CI runs them:
 
     python3 -I parity/test_nk.py
     python3 -I parity/test_refhost_diff.py

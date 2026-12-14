@@ -644,6 +644,26 @@ DEFAULTS = {
         'transformSkewX': [0.0], 'transformSkewY': [0.0],
         'transformCenter': [W / 2, H / 2], 'transformAmount': [1.0],
     }, ()),
+    'net.sf.openfx.NoisePlugin': (1, 'Noise', {
+        **{'premult' + c: [False] for c in 'RGBA'},
+        'cliptype': ('option', 'format'), 'replace': [False],
+        'invert': [False], 'opacity': [1.0],
+        'maskChannelMask': ('option', 'a'),
+        'maskChannelInput': ('option', 'none'), 'maskInvert': [False],
+        'inject': [False], 'type': ('option', 'fbm'),
+        'noiseSize': [350.0, 350.0],
+        'zoffset': [0.0], 'period': [0, 0, 0], 'octaves': [10],
+        'nyquist': [True], 'lacunarity': [2.0], 'gain': [0.5],
+        'gamma': [0.5], 'transformTranslate': [0.0, 0.0],
+        'transformRotate': [0.0], 'transformScale': [1.0, 1.0],
+        'transformScaleUniform': [False], 'transformSkewX': [0.0],
+        'transformSkewY': [0.0], 'transformSkewOrder': ('option', 'XY'),
+        'transformCenter': [0.0, 0.0], 'invertMatrix': [False],
+        'xrotate': [30.0], 'yrotate': [30.0],
+        'extent': ('option', 'default'), 'ramp': ('option', 'none'),
+        'color': rgba(1.0), 'p1': [100.0, 400.0], 'color0': rgba(0.0),
+        'p0': [100.0, 100.0],
+    }, ('Source', 'Mask')),
     'net.sf.openfx.Solid': (1, 'Constant', {'color': [0.0] * 3}, ()),
     'net.sf.openfx.switchPlugin': (1, 'Switch', {'which': [0]}, ('0', '1')),
 }
@@ -871,6 +891,13 @@ OFF_CHOICES = {
     ('net.sf.openfx.MergePlugin', 'bbox'): 'intersection',
     ('net.sf.openfx.MergePlugin', 'operation'): 'plus',
     ('net.sf.openfx.Radial', 'falloff'): 'linear',
+    ('net.sf.openfx.NoisePlugin', 'cliptype'): 'bbox',
+    ('net.sf.openfx.NoisePlugin', 'extent'): 'size',
+    ('net.sf.openfx.NoisePlugin', 'maskChannelInput'): 'a',
+    ('net.sf.openfx.NoisePlugin', 'maskChannelMask'): 'r',
+    ('net.sf.openfx.NoisePlugin', 'ramp'): 'linear',
+    ('net.sf.openfx.NoisePlugin', 'transformSkewOrder'): 'YX',
+    ('net.sf.openfx.NoisePlugin', 'type'): 'turbulence',
     ('net.sf.openfx.Ramp', 'type'): 'smooth',
     ('net.sf.openfx.SeNoise', 'noiseType'): 'turbulence',
     ('net.sf.openfx.SeNoise', 'rampType'): 'linear',
@@ -914,6 +941,11 @@ IGNORED = {
         'only with motion blur',
     ('net.sf.openfx.TransformPlugin', 'downscaleFiltering'):
         'only when the transform scales down',
+    ('net.sf.openfx.NoisePlugin', 'transformScaleUniform'):
+        'only with a non-uniform scale',
+    ('net.sf.openfx.NoisePlugin', 'color0'): 'only with a ramp',
+    ('net.sf.openfx.NoisePlugin', 'p0'): 'only with a ramp',
+    ('net.sf.openfx.NoisePlugin', 'p1'): 'only with a ramp',
     ('fr.inria.openfx.OCIOLookTransform', 'lookCombination'):
         'ignored with a single look (singleLook on)',
 }
@@ -961,6 +993,141 @@ class OffDefaultsTest(unittest.TestCase):
                         text2 != text
                         or (rows2 != rows and plain(name) in plain(rows2)),
                         'ignored: %s' % name)
+
+
+NOISE = 'net.sf.openfx.NoisePlugin'
+
+
+def noise_conv(par=1.0, inputs=None, **params):
+    """The context and conversion of a NoiseOFX at its defaults, changed.
+
+    inputs maps NoiseOFX's input labels to their sources (host Reads).
+    """
+    inputs = inputs or {}
+    _, _, base, _ = DEFAULTS[NOISE]
+    nodes = {src: ('host.Read', {}, {}) for src in inputs.values()}
+    nodes['N'] = (NOISE, dict(base, **params), inputs)
+    ctx = DefaultsCtx(nodes, {'N': 1}, {})
+    ctx.par = par
+    return ctx, nk.convert(ctx, 'N')
+
+
+class NoiseOFXTest(unittest.TestCase):
+    """NoiseOFX: its noise size, its Period, its mask and premult channels."""
+
+    def test_size_is_the_noise_size(self):
+        # the reference's size is noiseSize, x in pixels (120 canonical is 60
+        # pixels at a pixel aspect ratio of 2); NoiseOFX's size, its area, is
+        # not read
+        ctx, (cls, knobs, _, rows) = noise_conv(2.0, noiseSize=[120.0, 50.0])
+        self.assertEqual(cls, 'Noise')
+        self.assertEqual(knobs['size'], '{60 50}')
+        self.assertNotIn('size', ctx.used['N'])
+        self.assertIn('size {60 50} (noiseSize', rows[0])
+
+    def test_pixel_aspect(self):
+        # x of the points, the translation and the centre in pixels; the
+        # reference applies Rotate and the skews in canonical coordinates,
+        # as NoiseOFX does: unchanged
+        knobs, _, rows = noise_conv(
+            2.0, ramp=('option', 'linear'), p0=[20.0, 30.0],
+            p1=[100.0, 40.0], transformTranslate=[10.0, 3.0],
+            transformCenter=[8.0, 6.0], transformSkewX=[1.0],
+            transformSkewY=[0.25], transformRotate=[30.0])[1][1:]
+        self.assertEqual(knobs['p0'], '{10 30}')
+        self.assertEqual(knobs['p1'], '{50 40}')
+        self.assertEqual(knobs['translate'], '{5 3}')
+        self.assertEqual(knobs['center'], '{4 6}')
+        self.assertEqual((knobs['skewX'], knobs['skewY'], knobs['rotate']),
+                         ('1', '0.25', '30'))
+        self.assertEqual(rows[-1], 'approximate (another gradient hash: the'
+                         ' same statistics, not the same pattern)')
+        self.assertNotIn('pixel aspect', ' '.join(rows))
+
+    def test_period(self):
+        for period in ([0, 0, 16], [0, 0, 32], [0, 0, 48]):
+            with self.subTest(period=period):
+                rows = noise_conv(period=period)[1][3]
+                self.assertIn(": the reference's lattice", rows[1])
+        for period, contrast in (([0, 0, 0], True), ([0, 0, 8], False),
+                                 ([4, 0, 16], False)):
+            with self.subTest(period=period):
+                rows = noise_conv(period=period)[1][3]
+                self.assertIn(': the reference has no period', rows[1])
+                self.assertEqual('more contrast' in rows[1], contrast)
+
+    def test_mask_channels(self):
+        mask = {'Mask': 'M'}
+        for option, channel in (('r', 'rgba.red'),
+                                (nk.COLOUR_PLANE + '.G', 'rgba.green'),
+                                ('none', 'none')):
+            with self.subTest(option=option):
+                knobs = noise_conv(inputs=mask, maskChannelMask=(
+                    'option', option))[1][1]
+                self.assertEqual(knobs['maskChannelMask'], channel)
+        # without the Mask input: no mask channel
+        self.assertNotIn('maskChannelMask', noise_conv()[1][1])
+        knobs = noise_conv(maskChannelInput=('option', 'a'),
+                           maskInvert=[True])[1][1]
+        self.assertEqual(knobs['maskChannelInput'], 'rgba.alpha')
+        self.assertEqual(knobs['invert_mask'], 'true')
+        with self.assertRaisesRegex(
+                ValueError, 'maskChannelMask Backward.Motion.U not converted'):
+            noise_conv(inputs=mask, maskChannelMask=(
+                'option', 'Backward.Motion.U'))
+
+    def test_mask_on_another_plane_refused(self):
+        # plane_wrap() would take invert_mask off the Noise: refused
+        _, _, base, _ = DEFAULTS[NOISE]
+        for label in ('Source', None):
+            with self.subTest(plane=label):
+                nodes = {'M': ('host.Read', {}, {}),
+                         'N': (NOISE, dict(base, maskInvert=[True]),
+                               {'Mask': 'M'})}
+                ctx = DefaultsCtx(nodes, {'N': 1}, {})
+                ctx.planes = {('N', label): 'depth'}
+                with self.assertRaisesRegex(
+                        ValueError, 'NoiseOFX mask with planes'):
+                    nk.convert(ctx, 'N')
+
+    def test_inject(self):
+        knobs, _, rows = noise_conv(inputs={'Mask': 'M'},
+                                    inject=[True])[1][1:]
+        self.assertEqual(knobs['inject'], 'true')
+        self.assertIn('inject', rows[2])
+        # without a mask, nothing is written into mask.a: no inject
+        self.assertNotIn('inject', noise_conv(inject=[True])[1][1])
+        self.assertNotIn('inject', noise_conv()[1][1])
+
+    def test_premult_channels(self):
+        for chans, value in (('RGBA', 'rgba'), ('RGB', 'rgb'), ('A', 'alpha'),
+                             ('RG', '{rgba.red rgba.green}')):
+            with self.subTest(premult=chans):
+                params = {'premult' + c: [True] for c in chans}
+                self.assertEqual(noise_conv(**params)[1][1]['premult'], value)
+        self.assertNotIn('premult', noise_conv()[1][1])
+
+    def test_uniform_scale(self):
+        knobs = noise_conv(transformScale=[2.0, 0.5],
+                           transformScaleUniform=[True])[1][1]
+        self.assertEqual(knobs['scale'], '2')
+
+    def test_mask_wiring(self):
+        # the Mask is the reference Noise's input 1, which it applies itself,
+        # in the free edition too: "inputs 2", no Keymix group
+        _, _, base, _ = DEFAULTS[NOISE]
+        for inputs, pushes in (({'Source': 'S', 'Mask': 'M'},
+                                'push $NM\npush $NS\n'),
+                               ({'Mask': 'M'}, 'push $NM\npush 0\n')):
+            with self.subTest(inputs=sorted(inputs)):
+                nodes = {src: ('host.Read', {}, {}) for src in inputs.values()}
+                nodes['N'] = (NOISE, base, inputs)
+                ctx = with_reads(DefaultsCtx(nodes, {'N': 1}, {}))
+                ctx.non_commercial = True
+                text = nk.emit(ctx, sorted(inputs.values()) + ['N'])[0]
+                self.assertIn(pushes + 'Noise {\n inputs 2\n', text)
+                self.assertNotIn('Group', text)
+                self.assertNotIn('Keymix', text)
 
 
 class FilterNamesTest(unittest.TestCase):
