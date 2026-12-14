@@ -48,6 +48,9 @@
 //   eMixClampNone; and isIdentity, the RoD and the RoI decide on the clamped Mix; ofxsMaskMixDescribeParams gives Mix
 //   no hard range (-DBL_MAX to DBL_MAX) and the display range [0, 1];
 // - a transform whose corners overflow (a huge Skew): the RoD is the infinite region, the source RoI bounded;
+// - negative row bytes, which OFX allows (testFlippedRows): a source whose rows are in reverse order in memory
+//   renders as the same source stored in order, bit for bit, with every filter and Downscale Filtering, in float and
+//   byte RGBA;
 // - Rows, Exact and Feline with Black Outside: the RoD contains every output pixel that is not 0 (testRowsRoD), for
 //   pictures scaled down, a rotation and a perspective; a tile rendered from the source RoI that the plug-in asks for
 //   equals the tile rendered from the whole source (testRowsTiles); Rows' whole fade, also with Clamp and Deringing,
@@ -758,6 +761,61 @@ testWideClip(Instance* inst[2])
     check<float>(*inst[1], t, r, src, mask, "random", NULL, NULL, win);
     std::printf("wide rows: Clamp (eFilterClampNegative), masked with Mix 0.6, rows of %d pixels: %s\n", win.x2 - win.x1,
                 (gFailures == failures) ? "as the reference" : "FAILED");
+}
+
+// Negative row bytes: src, its rows in reverse order in memory, against src in order (the filters step from tap to tap
+// in memory, ofxsFilterTapAddresses), with every filter and Downscale Filtering, with and without Black Outside
+template <class PIX>
+void
+testFlippedRowsOf(Instance* inst[2])
+{
+    TestImage<PIX> src(kSrcB, 4, eSamplesRandom);
+    TestImage<PIX> flipped(kSrcB, 4, eSamplesRandom);
+    TestImage<PIX> mask(kSrcB, 1, eSamplesRandom, 777);
+    const size_t row = (size_t)(kSrcB.x2 - kSrcB.x1) * 4;
+    const int h = kSrcB.y2 - kSrcB.y1;
+    for (int j = 0; j < h; ++j) {
+        std::copy( src.data.begin() + j * row, src.data.begin() + (j + 1) * row, flipped.data.begin() + (h - 1 - j) * row );
+    }
+    flipped.props.p[kOfxImagePropData] = { &flipped.data[(h - 1) * row] };
+    flipped.props.i[kOfxImagePropRowBytes] = { -(int)(row * sizeof(PIX)) };
+    flipped.image.reset( new OFX::Image( flipped.props.handle() ) );
+    const double c = std::cos(0.3), s = std::sin(0.3);
+    const Transform transforms[] = {
+        { "rotation, downscale", affine(2.3 * c, -2.3 * s, 4., 2.3 * s, 2.3 * c, -3.), false },
+        { "rotation, upscale", affine(0.6 * c, 0.6 * s, 10., -0.6 * s, 0.6 * c, 8.), false },
+    };
+    const int failures = gFailures;
+    for (const Transform& t : transforms) {
+        for (int filter = OFX::eFilterImpulse; filter <= OFX::eFilterSinc4; ++filter) {
+            for (int k = 0; k < 10; ++k) {
+                const int d = k / 2; // Supersampling, Exact, Feline, Rows, None
+                Render r = { (OFX::FilterEnum)filter, true, (k & 1) != 0, (d == 1) || (d == 2), d == 2, false, false };
+                r.rows = d == 3;
+                r.none = d == 4;
+                TestImage<PIX> a(kWin, 4, eSamplesZero);
+                TestImage<PIX> b(kWin, 4, eSamplesZero);
+                renderPlugin<PIX>(*inst[0], t.H, r, src, mask, a);
+                renderPlugin<PIX>(*inst[0], t.H, r, flipped, mask, b);
+                gImages.clear();
+                ++gChecks;
+                if ( std::memcmp( a.data.data(), b.data.data(), a.data.size() * sizeof(PIX) ) != 0 ) {
+                    ++gFailures;
+                    std::printf("FAIL %s, depth %d: filter %d, Black Outside %d, Prefilter %d, Feline %d, Rows %d, None %d: the source "
+                                "with negative row bytes renders differently\n", t.name, (int)sizeof(PIX), filter, (int)r.blackOutside,
+                                (int)r.prefilter, (int)r.feline, (int)r.rows, (int)r.none);
+                }
+            }
+        }
+    }
+    std::printf("negative row bytes, depth %d: %s\n", (int)sizeof(PIX), (gFailures == failures) ? "as the rows in order" : "FAILED");
+}
+
+void
+testFlippedRows(Instance* inst[2])
+{
+    testFlippedRowsOf<float>(inst);
+    testFlippedRowsOf<unsigned char>(inst);
 }
 
 // #292: the affine transforms that Feline renders lazily (OfxsFilterFelineLazy, where it is cheaper), about
@@ -3026,6 +3084,7 @@ main()
     testIsotropic(inst);
     testFelineAffine(inst);
     testWideClip(inst);
+    testFlippedRows(inst);
     testFringe(options);
     testMaskClamp(options);
     testChannels(options);

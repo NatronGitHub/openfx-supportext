@@ -1375,14 +1375,15 @@ OFXS_CUBIC2D(ofxsFilterNotch);
 #undef OFXS_APPLY4
 
 #ifdef OFXS_FILTER_HAS_D4
-// The 4 samples of a float RGBA pixel (NULL: outside the image, zeros) as one vector
+// The 4 samples of a float RGBA pixel as one vector
 inline OfxsFilterD4
 ofxsFilterLoadD4(const float* p)
 {
-    return p ? OfxsFilterD4{ p[0], p[1], p[2], p[3] } : OfxsFilterD4{ 0., 0., 0., 0. };
+    return OfxsFilterD4{ p[0], p[1], p[2], p[3] };
 }
 #endif
 
+// Component c of p, or 0 if p is NULL (public since Natron 2.5.0; no longer used here)
 template <class PIX>
 PIX
 ofxsGetPixComp(const PIX* p,
@@ -1428,24 +1429,142 @@ ofxsNearestPixel(double v)
     m ## x = (std::max)( srcImg->getBounds().x1, (std::min)(m ## x, srcImg->getBounds().x2 - 1) ); \
     m ## y = (std::max)( srcImg->getBounds().y1, (std::min)(m ## y, srcImg->getBounds().y2 - 1) )
 
-#define OFXS_GETPIX(i, j) PIX * P ## i ## j = (PIX *)srcImg->getPixelAddress(i ## x, j ## y)
-
-#define OFXS_GETI(i, j)   const double I ## i ## j = ofxsGetPixComp(P ## i ## j, c)
-
-#define OFXS_GETPIX4(i)  OFXS_GETPIX(i, p); OFXS_GETPIX(i, c); OFXS_GETPIX(i, n); OFXS_GETPIX(i, a);
-
-#define OFXS_GETI4(i)    OFXS_GETI(i, p); OFXS_GETI(i, c); OFXS_GETI(i, n); OFXS_GETI(i, a);
-
-// the 4 channels of a float RGBA tap at once (OfxsFilterD4)
-#define OFXS_GETV(i, j)   const OfxsFilterD4 I ## i ## j = ofxsFilterLoadD4(P ## i ## j)
-
-#define OFXS_GETV4(i)    OFXS_GETV(i, p); OFXS_GETV(i, c); OFXS_GETV(i, n); OFXS_GETV(i, a);
-
-
+// The 16 taps of ofxsFilterBC2D() and ofxsFilterKeys2D() ... ofxsFilterNotch2D(), the first index along x
 #define OFXS_I44         Ipp, Icp, Inp, Iap, \
     Ipc, Icc, Inc, Iac, \
     Ipn, Icn, Inn, Ian, \
     Ipa, Ica, Ina, Iaa
+
+// The addresses P[j][i] of the N x N taps (tx[i], ty[j]) of srcImg, whose pixels are nComponents PIX; tx and ty each
+// go up by 1 from tap to tap, or stay where they are clamped to the bounds. False if no tap is inside the image. A tap
+// outside the image (or in an image without pixels) points to a black pixel, so that none is NULL; taps all inside
+// follow from the first, without a bounds check per tap. Inlined (as are ofxsFilterLinearCubic2D() and
+// ofxsFilterBC2D(), so that the taps stay in registers), getPixelAddress() first and the taps compared as int: each
+// was measured faster with clang.
+template <class PIX, int nComponents, int N>
+ALWAYS_INLINE
+bool
+ofxsFilterTapAddresses(const OFX::Image* srcImg,
+                       const int (&tx)[N],
+                       const int (&ty)[N],
+                       const PIX* (&P)[N][N])
+{
+    assert(srcImg->getPixelComponentCount() == nComponents);
+    for (int i = 0; i + 1 < N; ++i) {
+        assert(tx[i + 1] - tx[i] == 0 || tx[i + 1] - tx[i] == 1);
+        assert(ty[i + 1] - ty[i] == 0 || ty[i + 1] - ty[i] == 1);
+    }
+    static constexpr PIX black[nComponents] = {};
+    const PIX* first = (const PIX*)srcImg->getPixelAddress(tx[0], ty[0]); // NULL outside the bounds or without pixels
+    const OfxRectI& b = srcImg->getBounds();
+
+    // (the first and the last taps inside: their differences don't overflow)
+    if ( first && (tx[N - 1] < b.x2) && (ty[N - 1] < b.y2) &&
+         (tx[N - 1] - tx[0] == N - 1) && (ty[N - 1] - ty[0] == N - 1) ) {
+        for (int j = 0; j < N; ++j) {
+            // (row bytes may be negative)
+            const PIX* r = (const PIX*)( (const char*)first + j * (std::ptrdiff_t)srcImg->getRowBytes() );
+            for (int i = 0; i < N; ++i) {
+                P[j][i] = r + i * nComponents;
+            }
+        }
+
+        return true;
+    }
+    bool any = false;
+    for (int j = 0; j < N; ++j) {
+        for (int i = 0; i < N; ++i) {
+            const PIX* p = (const PIX*)srcImg->getPixelAddress(tx[i], ty[j]);
+            any = any || p;
+            P[j][i] = p ? p : black;
+        }
+    }
+
+    return any;
+}
+
+// Component c of the tap p as a double; with T = OfxsFilterD4, the 4 components of a float RGBA tap at once
+template <class T, class PIX>
+inline T
+ofxsFilterTap(const PIX* p,
+              int c)
+{
+#ifdef OFXS_FILTER_HAS_D4
+    if constexpr ( std::is_same<T, OfxsFilterD4>::value ) {
+        return ofxsFilterLoadD4(p);
+    } else
+#endif
+    {
+        return p[c];
+    }
+}
+
+// Bilinear or Cubic on the 2 x 2 taps P of ofxsFilterTapAddresses(), at (dx, dy) from the first: component c, or with
+// T = OfxsFilterD4 the 4 components at once
+template <FilterEnum filter, class T, class PIX>
+ALWAYS_INLINE
+T
+ofxsFilterLinearCubic2D(const PIX* const (&P)[2][2],
+                        int c,
+                        double dx,
+                        double dy,
+                        bool clamp)
+{
+    const T Icc = ofxsFilterTap<T>(P[0][0], c);
+    const T Inc = ofxsFilterTap<T>(P[0][1], c);
+    const T Icn = ofxsFilterTap<T>(P[1][0], c);
+    const T Inn = ofxsFilterTap<T>(P[1][1], c);
+
+    if constexpr (filter == eFilterBilinear) {
+        return ofxsFilterLinear(ofxsFilterLinear(Icc, Inc, dx), ofxsFilterLinear(Icn, Inn, dx), dy);
+    } else if constexpr (filter == eFilterCubic) {
+        return ofxsFilterCubic(ofxsFilterCubic(Icc, Inc, dx, clamp), ofxsFilterCubic(Icn, Inn, dx, clamp), dy, clamp);
+    } else {
+        assert(false); // ofxsFilterInterpolate2D() instantiates it for every filter, but calls it for these only
+
+        return T();
+    }
+}
+
+// The (B, C) cubic filter (Keys ... Notch) on the 4 x 4 taps P of ofxsFilterTapAddresses(), at (dx, dy) from the
+// second: component c, or with T = OfxsFilterD4 the 4 components at once. Parzen and Notch, whose weights are not
+// negative, are never clamped.
+template <FilterEnum filter, class T, class PIX>
+ALWAYS_INLINE
+T
+ofxsFilterBC2D(const PIX* const (&P)[4][4],
+               int c,
+               double dx,
+               double dy,
+               bool clamp)
+{
+    const T Ipp = ofxsFilterTap<T>(P[0][0], c), Icp = ofxsFilterTap<T>(P[0][1], c);
+    const T Inp = ofxsFilterTap<T>(P[0][2], c), Iap = ofxsFilterTap<T>(P[0][3], c);
+    const T Ipc = ofxsFilterTap<T>(P[1][0], c), Icc = ofxsFilterTap<T>(P[1][1], c);
+    const T Inc = ofxsFilterTap<T>(P[1][2], c), Iac = ofxsFilterTap<T>(P[1][3], c);
+    const T Ipn = ofxsFilterTap<T>(P[2][0], c), Icn = ofxsFilterTap<T>(P[2][1], c);
+    const T Inn = ofxsFilterTap<T>(P[2][2], c), Ian = ofxsFilterTap<T>(P[2][3], c);
+    const T Ipa = ofxsFilterTap<T>(P[3][0], c), Ica = ofxsFilterTap<T>(P[3][1], c);
+    const T Ina = ofxsFilterTap<T>(P[3][2], c), Iaa = ofxsFilterTap<T>(P[3][3], c);
+
+    if constexpr (filter == eFilterKeys) {
+        return ofxsFilterKeys2D(OFXS_I44, dx, dy, clamp);
+    } else if constexpr (filter == eFilterSimon) {
+        return ofxsFilterSimon2D(OFXS_I44, dx, dy, clamp);
+    } else if constexpr (filter == eFilterRifman) {
+        return ofxsFilterRifman2D(OFXS_I44, dx, dy, clamp);
+    } else if constexpr (filter == eFilterMitchell) {
+        return ofxsFilterMitchell2D(OFXS_I44, dx, dy, clamp);
+    } else if constexpr (filter == eFilterParzen) {
+        return ofxsFilterParzen2D(OFXS_I44, dx, dy, false);
+    } else if constexpr (filter == eFilterNotch) {
+        return ofxsFilterNotch2D(OFXS_I44, dx, dy, false);
+    } else {
+        assert(false); // ofxsFilterInterpolate2D() instantiates it for every filter, but calls it for these only
+
+        return T();
+    }
+}
 
 // One axis of ofxsFilterInterpolate2DSinc() at the source coordinate f, on an axis of the bounds [lo, hi): the
 // 2R taps (c - R + 1 ... c + R, c the pixel whose centre is at or before f), clamped to the bounds without Black
@@ -1503,13 +1622,7 @@ ofxsFilterInterpolate2DSinc(double fx,
     ofxsFilterSincAxis<filter>(fx, bounds.x1, bounds.x2, blackOutside, tx, wx);
     ofxsFilterSincAxis<filter>(fy, bounds.y1, bounds.y2, blackOutside, ty, wy);
     const PIX* P[N][N];
-    bool any = false;
-    for (int j = 0; j < N; ++j) {
-        for (int i = 0; i < N; ++i) {
-            P[j][i] = (const PIX*)srcImg->getPixelAddress(tx[i], ty[j]);
-            any = any || P[j][i];
-        }
-    }
+    const bool any = ofxsFilterTapAddresses<PIX, nComponents>(srcImg, tx, ty, P);
     if (!any) {
         for (int c = 0; c < nComponents; ++c) {
             tmpPix[c] = 0;
@@ -1550,10 +1663,10 @@ ofxsFilterInterpolate2DSinc(double fx,
         for (int j = 0; j < N; ++j) {
             double I = 0.;
             for (int i = 0; i < N; ++i) {
-                I += wx[i] * ofxsGetPixComp(P[j][i], c);
+                I += wx[i] * P[j][i][c];
             }
             if (clamp) {
-                I = ofxsFilterClampVal(I, ofxsGetPixComp(P[j][R - 1], c), ofxsGetPixComp(P[j][R], c));
+                I = ofxsFilterClampVal(I, P[j][R - 1][c], P[j][R][c]);
             }
             row[j] = I;
         }
@@ -1605,7 +1718,7 @@ ofxsFilterInterpolate2D(double fx,
         if (!blackOutside) {
             OFXS_CLAMPXY(m);
         }
-        OFXS_GETPIX(m, m);
+        const PIX* Pmm = (const PIX*)srcImg->getPixelAddress(mx, my);
         if (Pmm) {
             for (int c = 0; c < nComponents; ++c) {
                 tmpPix[c] = Pmm[c];
@@ -1634,50 +1747,26 @@ ofxsFilterInterpolate2D(double fx,
         const double dx = (std::max)( 0., (std::min)(fx - 0.5 - cx, 1.) );
         const double dy = (std::max)( 0., (std::min)(fy - 0.5 - cy, 1.) );
 
-        OFXS_GETPIX(c, c); OFXS_GETPIX(n, c); OFXS_GETPIX(c, n); OFXS_GETPIX(n, n);
-#ifdef OFXS_FILTER_HAS_D4
-        if constexpr ( std::is_same<PIX, float>::value && (nComponents == 4) ) {
-            // float RGBA: the 4 channels at once (OfxsFilterD4), the same arithmetic per channel
-            if (Pcc || Pnc || Pcn || Pnn) {
-                OFXS_GETV(c, c); OFXS_GETV(n, c); OFXS_GETV(c, n); OFXS_GETV(n, n);
-                OfxsFilterD4 I;
-                if constexpr (filter == eFilterBilinear) {
-                    I = ofxsFilterLinear(ofxsFilterLinear(Icc, Inc, dx), ofxsFilterLinear(Icn, Inn, dx), dy);
-                } else {
-                    I = ofxsFilterCubic(ofxsFilterCubic(Icc, Inc, dx, clamp), ofxsFilterCubic(Icn, Inn, dx, clamp), dy, clamp);
-                }
-                for (int c = 0; c < 4; ++c) {
-                    tmpPix[c] = (float)I[c];
-                }
-            } else {
-                for (int c = 0; c < nComponents; ++c) {
-                    tmpPix[c] = 0;
-                }
-                inside = false;
-            }
-            break;
-        }
-#endif
-        if (Pcc || Pnc || Pcn || Pnn) {
-            for (int c = 0; c < nComponents; ++c) {
-                OFXS_GETI(c, c); OFXS_GETI(n, c); OFXS_GETI(c, n); OFXS_GETI(n, n);
-                if (filter == eFilterBilinear) {
-                    double Ic = ofxsFilterLinear(Icc, Inc, dx);
-                    double In = ofxsFilterLinear(Icn, Inn, dx);
-                    tmpPix[c] = (float)ofxsFilterLinear(Ic, In, dy);
-                } else if (filter == eFilterCubic) {
-                    double Ic = ofxsFilterCubic(Icc, Inc, dx, clamp);
-                    double In = ofxsFilterCubic(Icn, Inn, dx, clamp);
-                    tmpPix[c] = (float)ofxsFilterCubic(Ic, In, dy, clamp);
-                } else {
-                    assert(0);
-                }
-            }
-        } else {
+        const PIX* P[2][2];
+        if ( !ofxsFilterTapAddresses<PIX, nComponents>(srcImg, { cx, nx }, { cy, ny }, P) ) {
             for (int c = 0; c < nComponents; ++c) {
                 tmpPix[c] = 0;
             }
             inside = false;
+            break;
+        }
+#ifdef OFXS_FILTER_HAS_D4
+        if constexpr ( std::is_same<PIX, float>::value && (nComponents == 4) ) {
+            // float RGBA: the 4 channels at once (OfxsFilterD4), the same arithmetic per channel
+            const OfxsFilterD4 I = ofxsFilterLinearCubic2D<filter, OfxsFilterD4>(P, 0, dx, dy, clamp);
+            for (int c = 0; c < 4; ++c) {
+                tmpPix[c] = (float)I[c];
+            }
+            break;
+        }
+#endif
+        for (int c = 0; c < nComponents; ++c) {
+            tmpPix[c] = (float)ofxsFilterLinearCubic2D<filter, double>(P, c, dx, dy, clamp);
         }
         break;
     }
@@ -1707,72 +1796,26 @@ ofxsFilterInterpolate2D(double fx,
         const double dx = (std::max)( 0., (std::min)(fx - 0.5 - cx, 1.) );
         const double dy = (std::max)( 0., (std::min)(fy - 0.5 - cy, 1.) );
 
-        OFXS_GETPIX4(p); OFXS_GETPIX4(c); OFXS_GETPIX4(n); OFXS_GETPIX4(a);
-#ifdef OFXS_FILTER_HAS_D4
-        if constexpr ( std::is_same<PIX, float>::value && (nComponents == 4) ) {
-            // float RGBA: the 4 channels at once (OfxsFilterD4), the same arithmetic per channel
-            if (Ppp || Pcp || Pnp || Pap || Ppc || Pcc || Pnc || Pac || Ppn || Pcn || Pnn || Pan || Ppa || Pca || Pna || Paa) {
-                OFXS_GETV4(p); OFXS_GETV4(c); OFXS_GETV4(n); OFXS_GETV4(a);
-                OfxsFilterD4 I;
-                if constexpr (filter == eFilterKeys) {
-                    I = ofxsFilterKeys2D(OFXS_I44, dx, dy, clamp);
-                } else if constexpr (filter == eFilterSimon) {
-                    I = ofxsFilterSimon2D(OFXS_I44, dx, dy, clamp);
-                } else if constexpr (filter == eFilterRifman) {
-                    I = ofxsFilterRifman2D(OFXS_I44, dx, dy, clamp);
-                } else if constexpr (filter == eFilterMitchell) {
-                    I = ofxsFilterMitchell2D(OFXS_I44, dx, dy, clamp);
-                } else if constexpr (filter == eFilterParzen) {
-                    I = ofxsFilterParzen2D(OFXS_I44, dx, dy, false);
-                } else {
-                    I = ofxsFilterNotch2D(OFXS_I44, dx, dy, false);
-                }
-                for (int c = 0; c < 4; ++c) {
-                    tmpPix[c] = (float)I[c];
-                }
-            } else {
-                for (int c = 0; c < nComponents; ++c) {
-                    tmpPix[c] = 0;
-                }
-                inside = false;
-            }
-            break;
-        }
-#endif
-        if (Ppp || Pcp || Pnp || Pap || Ppc || Pcc || Pnc || Pac || Ppn || Pcn || Pnn || Pan || Ppa || Pca || Pna || Paa) {
-            for (int c = 0; c < nComponents; ++c) {
-                //double Ipp = get(Ppp,c);, etc.
-                OFXS_GETI4(p); OFXS_GETI4(c); OFXS_GETI4(n); OFXS_GETI4(a);
-                double I = 0.;
-                switch (filter) {
-                case eFilterKeys:
-                    I = ofxsFilterKeys2D(OFXS_I44, dx, dy, clamp);
-                    break;
-                case eFilterSimon:
-                    I = ofxsFilterSimon2D(OFXS_I44, dx, dy, clamp);
-                    break;
-                case eFilterRifman:
-                    I = ofxsFilterRifman2D(OFXS_I44, dx, dy, clamp);
-                    break;
-                case eFilterMitchell:
-                    I = ofxsFilterMitchell2D(OFXS_I44, dx, dy, clamp);
-                    break;
-                case eFilterParzen:
-                    I = ofxsFilterParzen2D(OFXS_I44, dx, dy, false);
-                    break;
-                case eFilterNotch:
-                    I = ofxsFilterNotch2D(OFXS_I44, dx, dy, false);
-                    break;
-                default:
-                    assert(0);
-                }
-                tmpPix[c] = (float)I;
-            }
-        } else {
+        const PIX* P[4][4];
+        if ( !ofxsFilterTapAddresses<PIX, nComponents>(srcImg, { px, cx, nx, ax }, { py, cy, ny, ay }, P) ) {
             for (int c = 0; c < nComponents; ++c) {
                 tmpPix[c] = 0;
             }
             inside = false;
+            break;
+        }
+#ifdef OFXS_FILTER_HAS_D4
+        if constexpr ( std::is_same<PIX, float>::value && (nComponents == 4) ) {
+            // float RGBA: the 4 channels at once (OfxsFilterD4), the same arithmetic per channel
+            const OfxsFilterD4 I = ofxsFilterBC2D<filter, OfxsFilterD4>(P, 0, dx, dy, clamp);
+            for (int c = 0; c < 4; ++c) {
+                tmpPix[c] = (float)I[c];
+            }
+            break;
+        }
+#endif
+        for (int c = 0; c < nComponents; ++c) {
+            tmpPix[c] = (float)ofxsFilterBC2D<filter, double>(P, c, dx, dy, clamp);
         }
         break;
     }
@@ -6080,12 +6123,6 @@ private:
 };
 
 #undef OFXS_CLAMPXY
-#undef OFXS_GETPIX
-#undef OFXS_GETI
-#undef OFXS_GETPIX4
-#undef OFXS_GETI4
-#undef OFXS_GETV
-#undef OFXS_GETV4
 #undef OFXS_I44
 
 
