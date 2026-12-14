@@ -36,11 +36,21 @@
  * repeat; 0 (the default) is aperiodic, the lattice above, bit for bit. fbm and
  * turbulence loop with the same period only if the lacunarity is an integer (octave i moves by
  * P lacunarity^i cells, a multiple of P only then). A lattice that the caller rotates (a plug-in's
- * rotation, which mixes the axes) hides the period. The statistics are those of the lattice above.
- * Conversion note: the reference host's Noise repeats every 16 cells along z when its lattice is not
- * rotated (measured: at zoffset + 16, within 5e-6, and not at + 8 or + 16.5; its default rotation
- * hides it), so a converted graph that relies on that loop uses the periods (0, 0, 16). Only the
- * period is reproduced, not the reference's values.
+ * rotation, which mixes the axes) hides the period.
+ * A period along x, y or w keeps the statistics of the lattice above, and so does a period along z
+ * that is not a multiple of the gradient table's size (16 entries in 3D, 32 in 4D). A period along z
+ * that is a multiple of it (3D and 4D) also changes the lattice along z: z, in [0, P), is left out
+ * of the hash chain and added to the hash of the other coordinates, not hashed again, so the corners
+ * next to each other along z take consecutive table entries, the wrap included, and the noise also
+ * repeats every 16 (32 in 4D) cells. Consecutive entries of the 3D table are negatively correlated
+ * (their mean dot product is -0.31, against 2 for an entry with itself), so z neighbours partly
+ * cancel. Measured: the 3D std is 0.229 (kurtosis 2.92) and the correlation of noise(p) and
+ * noise(p + (0, 0, 1)) is -0.28; in 4D the std is 0.279. In 3D this is the reference host's lattice:
+ * its Noise repeats every 16 cells along z when its lattice is not rotated (measured: at zoffset + 16,
+ * within 5e-6, and not at + 8 or + 16.5; its default rotation hides it), with these statistics, so a
+ * converted graph uses the periods (0, 0, 16). With any other period along z, the corners on each
+ * side of the wrap could not take consecutive entries, and the statistics would change in that cell,
+ * so those periods keep the hashed lattice.
  * The API has the shape of SeExpr's noise functions (SeNoise): the input and output dimensions are
  * template parameters, and the vectors are arrays of double.
  *
@@ -135,14 +145,24 @@ inline constexpr double kGradients4[32][4] = {
 
 // The gradient of the lattice point p (32-bit two's complement coordinates, already taken modulo the
 // periods): the chained hash of its coordinates, from the last to the first, starting from seed.
+// With zTablePeriodic (a period along z that is a multiple of the table's size), in 3D and 4D, z
+// (p[2], in [0, P)) is left out of the chain and added to the hash, not hashed again (see the header
+// comment); the 1D and 2D noises ignore it.
 template <int dIn>
 inline const double*
 gradient(const int64_t* p,
-         uint32_t seed)
+         uint32_t seed,
+         bool zTablePeriodic)
 {
+    const bool zAdded = dIn >= 3 && zTablePeriodic;
     uint32_t h = seed;
     for (int k = dIn - 1; k >= 0; --k) {
-        h = hash32(static_cast<uint32_t>(p[k]), h);
+        if (k != 2 || !zAdded) {
+            h = hash32(static_cast<uint32_t>(p[k]), h);
+        }
+    }
+    if (zAdded) {
+        h += static_cast<uint32_t>(p[2]);
     }
     if (dIn == 1) {
         return &kGradients1[h & 7U];
@@ -194,6 +214,8 @@ noise1(const double* p,
     // the dot products of the corner gradients with the offsets from the corners; bit k of c is
     // the corner's offset along axis k
     double v[1 << dIn];
+    const int zTable = (dIn == 4) ? 32 : 16; // the size of the gradient table (3D and 4D)
+    const bool zTablePeriodic = period.cells[2] > 0 && period.cells[2] % zTable == 0;
     for (int c = 0; c < (1 << dIn); ++c) {
         for (int k = 0; k < dIn; ++k) {
             corner[k] = cell[k] + ( (c >> k) & 1 );
@@ -202,7 +224,7 @@ noise1(const double* p,
                 corner[k] = ( (corner[k] % P) + P ) % P; // floor modulo
             }
         }
-        const double* g = gradient<dIn>(corner, seed);
+        const double* g = gradient<dIn>(corner, seed, zTablePeriodic);
         double dot = 0.;
         for (int k = 0; k < dIn; ++k) {
             const double d = t[k] - ( (c >> k) & 1 );
