@@ -267,11 +267,18 @@ jobs:
         # (#322; without a build type, MSVC builds Debug: /Od /RTC1). Without the unload tests
         # (openfx has no plugin-unload-test on Windows) and the _contract builds (not defined
         # with MSVC). regression_oldpolicy is disabled if the runner's CMake is 4 (no CMake 3
-        # is installed here; the Linux and macOS jobs run it).
+        # is installed here; the Linux and macOS jobs run it). With OFX_X86_64_V2 (openfx's
+        # cmake/OpenFX.cmake), /arch:SSE4.2, as the Windows x86-64 plug-ins (x86-64-v2,
+        # NatronGitHub/Natron#2949): every C and C++ compile of the tree (ninja -t commands: the test
+        # targets, the SupportExt sources in them, openfx's) must have it; none is left out.
         run: |
           cmake -S tests/cmake -B "$env:RUNNER_TEMP/supportext-cmake-tests" -G Ninja -DOPENFX_DIR="$PWD/openfx" `
-            -DCMAKE_CXX_COMPILER=cl -DCMAKE_BUILD_TYPE=Release
+            -DCMAKE_CXX_COMPILER=cl -DCMAKE_BUILD_TYPE=Release -DOFX_X86_64_V2=ON
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $cmds = @(ninja -C "$env:RUNNER_TEMP/supportext-cmake-tests" -t commands | Where-Object { $_ -match '\.(c|cpp)( |$)' })
+          $v2 = @($cmds | Where-Object { $_.Contains('/arch:SSE4.2') })
+          echo "/arch:SSE4.2 in $($v2.Count) of the $($cmds.Count) C and C++ compiles"
+          if ($cmds.Count -eq 0 -or $v2.Count -ne $cmds.Count) { echo "::error::OFX_X86_64_V2: a compile lacks /arch:SSE4.2"; exit 1 }
           # the tests run in parallel; the ones that build share the build tree and take turns (RESOURCE_LOCK)
           $env:CMAKE_BUILD_PARALLEL_LEVEL = "$env:NUMBER_OF_PROCESSORS"
           ctest --test-dir "$env:RUNNER_TEMP/supportext-cmake-tests" -R functional_ -j $env:NUMBER_OF_PROCESSORS --output-on-failure --no-tests=error

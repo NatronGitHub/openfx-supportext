@@ -32,6 +32,9 @@ function(sx_test_module NAME)
   # Support/Plugins/include (ofxsProcessing.H...) is not in openfx::Support's usage requirements
   target_include_directories(${NAME} PRIVATE "${OPENFX_DIR}/Support/Plugins/include")
   target_link_options(${NAME} PRIVATE ${SX_NO_UNDEFINED})
+  # the plug-ins' options (openfx's ofx_target_optflag: OFX_OPTFLAG, and with OFX_X86_64_V2 on, the
+  # x86-64-v2 flag), so that the SupportExt sources in the test targets are built as in the plug-ins
+  ofx_target_optflag(${NAME})
   sx_test_warnings(${NAME})
   add_test(NAME ${NAME} COMMAND "${CMAKE_COMMAND}" --build "${CMAKE_BINARY_DIR}" --target ${NAME})
   # (a fixture: sx_test_unload's test of the module runs after it)
@@ -80,6 +83,7 @@ endfunction()
 function(sx_test_program NAME)
   add_executable(${NAME} ${ARGN})
   target_include_directories(${NAME} PRIVATE "${OPENFX_DIR}/Support/Library" "${SX_COMMON_DIR}")
+  ofx_target_optflag(${NAME})
   sx_test_warnings(${NAME})
   add_test(NAME ${NAME}_build COMMAND "${CMAKE_COMMAND}" --build "${CMAKE_BINARY_DIR}" --target ${NAME})
   set_tests_properties(${NAME}_build PROPERTIES RESOURCE_LOCK sx_build_tree FIXTURES_SETUP ${NAME})
