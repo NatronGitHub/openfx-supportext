@@ -9,9 +9,10 @@
 //   at 0 and 1 / 18 at one pixel), and the sinc-based filters corrected so that the entries one pixel apart sum to
 //   1, on the entry within half a pixel of the sample (-32 < entry <= 32) only;
 // - the taps (ofxsFilterRowsTaps): they sum to 1, a tap exactly half an entry away reads the lower entry (a
-//   filter widened by 1 / 0.7 at a source position between two pixels), a tap just off a tie (3e-14 entry, in
-//   double) reads its nearest entry, and they stay within the reach that Transform3x3Plugin::getPrefilterRoIExpansion
-//   adds to the source RoI (ofxsFilterRowsReach), and that the antialiased edge of Black Outside takes
+//   filter widened by 1 / 0.7 at a source position between two pixels), a tap on a tie in exact arithmetic and
+//   3e-14 entry off it in double reads the entry of the tie, as the reference host does, and they stay within the
+//   reach that Transform3x3Plugin::getPrefilterRoIExpansion adds to the source RoI (ofxsFilterRowsReach), and that
+//   the antialiased edge of Black Outside takes
 //   (ofxsFilterEdgeReach, half a pixel less), for 8000 derivatives,
 //   among them the widths that the table rounds up the most (by 14 to 16, and by 42 to 46, one entry per pixel),
 //   widths beyond the cap, and rows at nearly 45 degrees;
@@ -151,9 +152,11 @@ naiveTaps(OFX::FilterEnum filter,
     *first = (int)std::floor(f) - kNaiveReach;
     k->assign(kNaiveTaps, 0.);
     double sum = 0.;
+    // the nearest entry to the distance (i + 0.5 - f) * entries, a tie to the lower entry: i * entries + q, with q
+    // rounded once for all the taps, as the reference host does
+    const double q = std::ceil(entries * 0.5 - 0.5 - f * entries);
     for (int i = 0; i < kNaiveTaps; ++i) {
-        // the nearest entry, a tie to the lower entry
-        const double entry = std::ceil( (*first + i + 0.5 - f) * entries - 0.5 );
+        const double entry = (double)(*first + i) * entries + q;
         if (std::abs(entry) <= 4. * kN) {
             (*k)[i] = tableKernel(filter, (int)entry);
             sum += (*k)[i];
@@ -487,24 +490,24 @@ main()
         }
     }
 
-    // a tap just off a tie reads its nearest entry: the distances are computed in double, not rounded to a tie
-    // first. 15.2 is 15.1999999999999993 in double, so with 45 entries per pixel (a scale by 0.7) the taps of the
-    // pixels 14, 15 and 16 are -31.5, 13.5 and 58.5 entries away plus about 3e-14, and read the entries -31, 14
-    // and 59 (Cubic, normalised). The reference host rounds these distances to single precision, onto the ties,
-    // and reads -32, 13 and 58 (doc/filtering.md, "What still differs")
+    // a tap on a tie in exact arithmetic, a few ulps off it in double, reads the entry of the exact tie: the entries
+    // come from one rounding for all the taps, not from each tap's distance. 15.2 is 15.1999999999999993 in double, so
+    // with 45 entries per pixel (a scale by 0.7) the taps of the pixels 14, 15 and 16 are -31.5, 13.5 and 58.5
+    // entries away plus about 3e-14, and read the entries -32, 13 and 58 (Cubic, normalised), as the reference host
+    // does, which rounds these distances to single precision, onto the ties
     {
         const double f = 15.2;
         OFX::OfxsFilterRowsTaps<OFX::eFilterCubic> t;
         const bool ok = OFX::ofxsFilterRowsTaps<OFX::eFilterCubic>(f, 1. / 0.7, true, 0, kW, 0, kW, &t);
         check(ok, "the taps near a tie", 0);
         if (ok) {
-            const double e[3] = { OFX::ofxsFilterRowsKernel<OFX::eFilterCubic>(-31), OFX::ofxsFilterRowsKernel<OFX::eFilterCubic>(14),
-                                  OFX::ofxsFilterRowsKernel<OFX::eFilterCubic>(59) };
+            const double e[3] = { OFX::ofxsFilterRowsKernel<OFX::eFilterCubic>(-32), OFX::ofxsFilterRowsKernel<OFX::eFilterCubic>(13),
+                                  OFX::ofxsFilterRowsKernel<OFX::eFilterCubic>(58) };
             const double sum = e[0] + e[1] + e[2];
             for (int i = 0; i < t.n; ++i) {
                 const int p = t.first + i;
                 const double expected = (p >= 14 && p <= 16) ? e[p - 14] / sum : 0.;
-                check(std::abs(t.k[i] - expected) <= 1e-15, "a tap just off a tie reads its nearest entry", t.k[i] - expected);
+                check(std::abs(t.k[i] - expected) <= 1e-15, "a tap just off a tie reads the entry of the tie", t.k[i] - expected);
             }
         }
     }

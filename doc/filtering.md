@@ -143,9 +143,24 @@ Each gives the per-pixel interpolation's result.
    transform with motion blur (each sample is a transform; when the samples
    are all the same, the render is the single-transform one above).
 
-With Downscale Filtering Rows, the render is the pixel copy or per pixel
-(`ofxsFilterInterpolate2DRows`). It doesn't take the two passes or the lazy
-Feline.
+With Downscale Filtering Rows, the render is the pixel copy or the row
+buffer (`OfxsFilterRowsRow`): along each output row, the filter across the
+row of each source column (or row) that the row reads is computed once and
+kept for the next pixels, which then only filter along the row. With motion
+blur (one pixel per call), Rows renders per pixel
+(`ofxsFilterInterpolate2DRows`), as the row buffer does where a pixel's step
+along the row is wider than 64 source pixels (near the horizon of a
+perspective). The row buffer weighs each column's sum where the per-pixel
+render weighs each pixel, and draws the row's line once per row where the
+per-pixel render draws it from each pixel. So a transform with motion blur
+and the same transform without it may differ by float rounding: a few
+values by a unit in the last place, and near a horizon, where the rounding
+of the line moves a tap to the next table entry, a few by up to 6.4e-3
+(measured). Affine transforms in the passes of eFilterClampNegative (Clamp,
+and Deringing with the filters that it clamps) render the same, bit for bit;
+with the filters that Deringing doesn't clamp, such as Bilinear and Cubic, Deringing
+alone renders as the plain filter, within float rounding. Rows doesn't take the two passes
+or the lazy Feline.
 
 Downscale Filtering
 -------------------
@@ -506,13 +521,15 @@ options, all eight neighbours get a part.
   downscales of 64, 96 and 128 the reference rounds half up, where Rows
   rounds half down (no single rule fits every tie); near ties at a few
   scales differ by up to 1.2e-2 on a high-contrast step; and taps within
-  single precision of a tie (on it in exact arithmetic, as with scales by
-  0.7, or nearly, as with rotations by 45° scaled down) read their nearest
-  entry in Rows, where the reference rounds them onto the tie (up to 4.2e-2
-  on a checker, see "Taps on a tie, in single precision" below). The tap i,
-  at the signed distance d = i + 0.5 − c from its filter's centre c, reads the
-  entry ⌈d E − ½⌉, computed in double: the nearest entry, and at a tie the
-  lower one, toward −∞ (−23 for −22.5, 22 for 22.5).
+  single precision of a tie but off it in exact arithmetic (as with rotations
+  by 45° scaled down) read their nearest entry in Rows, where the reference
+  rounds them onto the tie (see "Taps near a tie, in single precision"
+  below). The tap of the pixel i, at the signed distance d = i + 0.5 − c from
+  its filter's centre c, reads the entry ⌈d E − ½⌉: the nearest entry, and at
+  a tie the lower one, toward −∞ (−23 for −22.5, 22 for 22.5). Rows computes
+  it as i E + ⌈E / 2 − ½ − c E⌉, computed once for all the taps, so
+  that taps on a tie in exact arithmetic (as with scales by 0.7), a few ulps
+  off it in double, read the entry of the tie, as the reference does.
 - The table of Mitchell is the Mitchell–Netravali cubic of B = C = ⅓, as in
   the other options (8/9 at 0, 1/18 at one pixel).
 - The truncated kernels of Lanczos4, Lanczos6 and Sinc4 do not sum to 1 over
@@ -546,9 +563,9 @@ cut near the corners from an opaque card rotated by 15°, 30° and 45° and
 scaled by 0.5, 0.25 and 0.1 (every output pixel). The test
 `functional_rows_reference` compares Rows with 30 of these renders (ramps and
 a white pixel, every filter, the edges and corners, and the pixel aspect ratio
-16/15), within 1e-5, but within 1.1e-2 for the samples of the one column of
-its scales by 0.7 and 0.55 whose taps are on ties in exact arithmetic, and
-within 1.4e-3 with Mitchell (below): each such scene has its own bound, just
+16/15), within 1e-5, the column of its scales by 0.7 and 0.55 whose taps are
+on ties in exact arithmetic included, but within 1.4e-3 with Mitchell
+(below): each such scene has its own bound, just
 above its measured difference, and is also an expected failure at 1e-5; its
 edge scenes differ where the reference cuts the edge (below), and
 are compared with a count of pixels allowed past those tolerances.
@@ -609,20 +626,20 @@ differs because of its B and C (below).
   or the ratio by small amounts does not explain it. Without scaling, with
   square pixels, and at 15°, 30°, 45° and 60° with 16/15, every pixel
   matches.
-- **Taps on a tie, in single precision.** The reference rounds each tap's
+- **Taps near a tie, in single precision.** The reference rounds each tap's
   distance in entries to single precision before it rounds it to an entry, so
   a tap within about 1e-7 (relative) of a tie is on it and reads the lower
-  entry. Rows computes the distance in double and reads the nearest entry.
-  They differ where taps come that close to a tie, as where a scale puts them
-  on ties in exact arithmetic: scaled by 0.7 about x = 16.2, the output column
-  15 is at 15.2, and its taps are 13.5 entries (and 31.5 and 58.5) from its
-  centre plus about 3e-14 in double, where the reference reads 13 and Rows 14.
-  Measured on the scales by 0.7 and 0.55 of `functional_rows_reference`: up to
-  2.4e-3 with Cubic and 1.0e-2 with Sinc4 on a white pixel; at the same
-  scales, up to 6.8e-4 with Cubic and 2.8e-3 with Sinc4 on ramps, and up to
-  4.2e-2 on a hard-edged checker of contrast 1.75. Rotations by 45° scaled
-  down change too, where taps come within single precision of a tie: on the
-  reference's renders of an opaque 32 × 32 card with ramps (Cubic), up to
+  entry. Rows rounds once for all the taps of a filter, in double (the rules,
+  above). Where a scale puts taps on ties in exact arithmetic, both read the
+  entry of the tie: scaled by 0.7 about x = 16.2, the output column 15 is at
+  15.2, and its taps are 13.5 entries (and 31.5 and 58.5) from its centre
+  plus about 3e-14 in double, and both read 13 (and −32 and 58); on the
+  scales by 0.7 and 0.55 of `functional_rows_reference`, that column is
+  within 1e-8 of the reference (Mitchell: its own difference, above). Taps
+  within single precision of a tie but off it in exact arithmetic read their
+  nearest entry in Rows, the tie's lower entry in the reference. Rotations by
+  45° scaled down have such taps: on the reference's renders of an opaque
+  32 × 32 card with ramps (Cubic), up to
   8.0e-3 at the scale 0.5 (10 pixels) and 5.8e-3 at 0.25 (7 pixels), which the
   single-precision rule matched to 1.2e-7. Rotations by 15° and 30° scaled by
   0.5 and 0.25, and the scales whose taps are not on ties, do not change;
@@ -652,7 +669,7 @@ differs because of its B and C (below).
   pixels differ, by up to 1.0e-2; at 15° and 0.25, 10 pixels (4.0e-3); at
   15° and 0.1, 2 pixels (1.1e-3); at 30° and 0.5, 14 pixels (4.6e-4); at 45°
   and 0.5, 10 pixels (8.0e-3), and at 45° and 0.25, 7 pixels (5.8e-3), the
-  taps that single precision puts on a tie (taps on a tie, above). At 30°
+  taps that single precision puts on a tie (taps near a tie, above). At 30°
   and 0.25, at 45° and 0.1 and at 30° and 0.1, every pixel matches (on the
   pixels that the reference renders, see the cut of the edge above). A
   constant bias of 0.01 entry on both axes fits all of these renders, but not
@@ -675,12 +692,25 @@ per pixel at 16, and about 25 times the time with Lanczos6 in a
 single-threaded benchmark of Exact), and where the source RoI grows from 93 to 382 source pixels
 on each side with Lanczos6 (the host clips it to the source's RoD). The tap arrays, on the stack, are sized
 per filter (`ofxsFilterRowsMaxTaps`, 387 for Lanczos6), and the taps are
-bounded by their size. Without a slope (a scale), every source column (or row) has
-the same taps, so Rows computes them once per output pixel.
+bounded by their size. That is the cost per pixel. The row buffer, which
+renders Rows outside motion blur, filters each source column (or row) that a
+row reads across the row once per output row, (2 reach(wc) + 1) taps, and
+each pixel then reads (2 reach(wa) + 1) of those results. The weights of the
+taps across the row depend only on the entries per pixel and the phase of
+the first tap's entry, so they are tabulated once per render thread. Where
+the row has no slope (an axis-aligned scale), the columns share their taps,
+and are computed together, a few ahead of the pixel. On one thread, from a
+1024 × 1024 float RGBA source, the row buffer renders Lanczos4 in 9.2 ms
+where the per-pixel render takes 35 ms (a downscale by 3 with a mild
+perspective), 4.9 against 18 ms (a downscale by 3), 13 against 46 ms (a
+rotation by 20 degrees with a downscale by 2) and 65 against 159 ms (an
+upscale by 2), with Apple clang on arm64.
 
 The tests `functional_prefilter_rows` (the table, the ties, the definition,
 the reach, the edge's reach and the cap), `functional_rows_reference` (the
-renders of the reference host) and `functional_transform3x3_paths` (Rows' render paths,
+renders of the reference host), `functional_rows_buffer` (the row buffer
+against the per-pixel render, in every mode, in tiles and with threads) and
+`functional_transform3x3_paths` (Rows' render paths,
 its RoD, its whole fade with Black Outside, and tiles rendered from their RoI)
 check Rows.
 
