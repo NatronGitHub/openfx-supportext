@@ -4326,25 +4326,42 @@ ofxsFilterFelineGaussCompute(double v,
 
         return;
     }
-    g->N = (std::min)( (int)std::ceil( 4. * std::sqrt(v) ), (int)OfxsFilterFelineGauss::kMaxN );
-    const double q = 0.25 * v * v; // (v / 2)^2
-    double first = std::exp(-v); // exp(-v) (v / 2)^n / n!
-    double sum = 0.;
-    for (int n = 0; n <= g->N; ++n) {
-        if (n > 0) {
-            first *= 0.5 * v / n;
-        }
-        // I_n(v) exp(-v) = sum_j first (v / 2)^(2 j) / (j! (j + n)! / n!)
-        double term = first;
-        double s = 0.;
-        for (int j = 1; term > 1e-18 * s || j < 2; ++j) {
-            s += term;
-            term *= q / ( (double)j * (j + n) );
-        }
-        g->k[g->N + n] = g->k[g->N - n] = s;
-        sum += (n == 0) ? s : 2. * s;
+    if (v < 1e-30) {
+        // I_1(v) / I_0(v) = v / 2 within rounding, and I_2 / I_0 = v^2 / 8 is below it: the closed form, where the
+        // recurrence below would overflow (its 2 n / v)
+        g->N = 1;
+        g->k[0] = 0.5 * v / (1. + v);
+        g->k[1] = 1. / (1. + v);
+        g->k[2] = g->k[0];
+
+        return;
     }
-    for (int i = 0; i <= 2 * g->N; ++i) {
+    const int N = (std::min)( (int)std::ceil( 4. * std::sqrt(v) ), (int)OfxsFilterFelineGauss::kMaxN );
+    g->N = N;
+    // The weights are normalised over |n| <= N, so only the ratios I_n(v) / I_0(v) matter. They come from
+    // Miller's backward recurrence I_(n-1) = I_(n+1) + (2 n / v) I_n, which is stable for I_n, started at
+    // I_(M+1) = 0, I_M = 1, with M beyond N by enough that the start's error is below rounding: with
+    // M = N + 4 + 2 sqrt(v), the weights are those of the power series of I_n within 1e-15 for v from 1e-300 to
+    // 40 (functional_filter_dispatch). From v = 1e-30 up, the largest value, I_0 / I_M, is below 1e185.
+    const int M = N + 4 + (int)std::ceil( 2. * std::sqrt(v) );
+    const double s2 = 2. / v;
+    double next = 0.; // I_(n+1)
+    double cur = 1.; // I_n
+    for (int n = M; n > 0; --n) {
+        if (n <= N) {
+            g->k[N + n] = cur;
+        }
+        const double prev = next + (n * s2) * cur;
+        next = cur;
+        cur = prev;
+    }
+    g->k[N] = cur;
+    double sum = cur;
+    for (int n = 1; n <= N; ++n) {
+        g->k[N - n] = g->k[N + n];
+        sum += 2. * g->k[N + n];
+    }
+    for (int i = 0; i <= 2 * N; ++i) {
         g->k[i] /= sum;
     }
 }

@@ -28,7 +28,9 @@
 //   within 1e-15 of the normalised ofxsFilterKernel at 999 positions d, and exactly 1 and 0 at d = 0 and 1;
 // - Exact's widened sinc taps (ofxsFilterPrefilterTaps), whose sines are rotated from tap to tap: within 1e-15
 //   of the normalised ofxsFilterKernel for widths 1 to 64, and exactly 0 at the nonzero integer distances
-//   (#317), so that an axis that is not scaled down copies its pixels at a pixel centre.
+//   (#317), so that an axis that is not scaled down copies its pixels at a pixel centre;
+// - Feline's discrete Gaussian (ofxsFilterFelineGaussCompute, a backward recurrence), within 1e-15 of the
+//   normalised power series of the Bessel functions for variances from 1e-300 to 40, finite, summing to 1.
 // Why: these come out of the render tests' tolerances; a weight that drifts, or an exact zero that is lost,
 // changes rendered pixels without failing them.
 //
@@ -281,6 +283,52 @@ testPrefilterSincTaps()
     check(copy, "prefilter sinc taps: width 1 at a pixel centre is the pixel", filter, false);
 }
 
+// Feline's discrete Gaussian against the normalised power series exp(-v) I_n(v), I_n(v) = sum_k (v/2)^(2k+n) / (k!
+// (k+n)!), for variances from 1e-300 to 40
+void
+testFelineGauss()
+{
+    double worst = 0.;
+    bool finite = true;
+    double worstSum = 0.;
+    // 1e-300 ... 1 by decades, then the range where N grows to its cap (39.06, N = 25) and the cap's 40
+    const double large[] = { 2., 5., 10., 20., 30., 38., 39.06, 40. };
+    const int nLarge = (int)( sizeof(large) / sizeof(large[0]) );
+    for (int i = 0; i < 301 + nLarge; ++i) {
+        const double v = (i < 301) ? std::pow(10., -300. + i) : large[i - 301];
+        OFX::OfxsFilterFelineGauss g;
+        OFX::ofxsFilterFelineGaussCompute(v, &g);
+        const int N = g.N;
+        double ref[2 * OFX::OfxsFilterFelineGauss::kMaxN + 1];
+        double refSum = 0.;
+        for (int n = 0; n <= N; ++n) {
+            // the series, its first term (v/2)^n / n! computed as a product, so that it underflows only to 0
+            double t = 1.;
+            for (int m = 1; m <= n; ++m) {
+                t *= (v / 2.) / m;
+            }
+            double In = 0.;
+            for (int k = 0; k < 200 && t > 0.; ++k) {
+                In += t;
+                t *= (v / 2.) * (v / 2.) / ( (k + 1.) * (k + 1. + n) );
+            }
+            ref[N + n] = In;
+            ref[N - n] = In;
+            refSum += (n == 0) ? In : 2. * In;
+        }
+        double sum = 0.;
+        for (int k = 0; k <= 2 * N; ++k) {
+            finite = finite && std::isfinite(g.k[k]);
+            worst = (std::max)( worst, std::abs(g.k[k] - ref[k] / refSum) );
+            sum += g.k[k];
+        }
+        worstSum = (std::max)( worstSum, std::abs(sum - 1.) );
+    }
+    check(finite, "Feline Gaussian: finite", 0, false);
+    check(worst <= 1e-15, "Feline Gaussian: within 1e-15 of the series", 0, false);
+    check(worstSum <= 1e-15, "Feline Gaussian: sums to 1", 0, false);
+    std::printf("Feline Gaussian: %.2g from the series\n", worst);
+}
 } // namespace
 
 int
@@ -310,5 +358,6 @@ main()
     testPrefilterSincTaps<OFX::eFilterLanczos4>();
     testPrefilterSincTaps<OFX::eFilterLanczos6>();
     testPrefilterSincTaps<OFX::eFilterSinc4>();
+    testFelineGauss();
     return SxCheck::summary("filter dispatch");
 }
