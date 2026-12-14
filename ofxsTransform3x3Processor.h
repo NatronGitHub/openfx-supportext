@@ -347,9 +347,14 @@ transform3x3InterpolateRow(const Transform3x3Sampling& s,
             rowsRow = &*rowsRowStore;
         }
     }
+    // None and Impulse, except under Rows, don't use the derivatives: the source position only, without their four
+    // divisions
+    const bool positionOnly = !s.rows && ( s.none || (filter == eFilterImpulse) );
     for (int x = x1; x < x2; ++x, pixels += nComponents) {
-        double fx, fy, J[4];
-        bool ok = s.srcImg && ofxsFilterTransformPixel(H, x, y, jacobianBounds, jacobianBlackOutside, &fx, &fy, J);
+        double fx, fy, J[4] = { 0., 0., 0., 0. };
+        OFX::Point3D t;
+        bool ok = s.srcImg && ( positionOnly ? ofxsFilterTransformCentre(H, x, y, &fx, &fy, &t) :
+                                ofxsFilterTransformPixel(H, x, y, jacobianBounds, jacobianBlackOutside, &fx, &fy, J) );
         if ( ok && edgeCut && !ofxsFilterEdgeCovers(rule, x, y, fx, fy, J) ) {
             // beyond the edge: black where it is scaled down (the widened filter gives 0), else the plain filter, as before
             // the edge; Rows keeps its own filter there, with the derivatives (along the rotated row), as at every pixel

@@ -4184,6 +4184,29 @@ ofxsFilterInterpolate2DPrefilterOf(FilterEnum filter,
     }
 }
 
+// The source position (fx, fy) of the centre of the output pixel (x, y) for the inverse transform H (in pixel
+// coordinates, from the output to the source), and its homogeneous coordinates t, without the derivatives
+// (ofxsFilterTransformPixel, which computes them from t): false where the point is at infinity or behind the camera
+// (z <= 0).
+inline bool
+ofxsFilterTransformCentre(const OFX::Matrix3x3& H,
+                          int x,
+                          int y,
+                          double* fx,
+                          double* fy,
+                          OFX::Point3D* t)
+{
+    // the coordinates of the center of the pixel
+    *t = H * OFX::Point3D( (double)x + 0.5, (double)y + 0.5, 1. );
+    if (t->z <= 0.) {
+        return false;
+    }
+    *fx = t->x / t->z;
+    *fy = t->y / t->z;
+
+    return true;
+}
+
 // The source position (fx, fy) of the centre of the output pixel (x, y) for the inverse transform H (in
 // pixel coordinates, from the output to the source), and the derivatives J = (dfx/dx, dfx/dy, dfy/dx,
 // dfy/dy) that ofxsFilterInterpolate2DPrefilter() and ofxsFilterInterpolate2DSuper() take, as
@@ -4203,14 +4226,10 @@ ofxsFilterTransformPixel(const OFX::Matrix3x3& H,
                          double* fy,
                          double J[4])
 {
-    // the coordinates of the center of the pixel
-    const OFX::Point3D p( (double)x + 0.5, (double)y + 0.5, 1. );
-    const OFX::Point3D t = H * p;
-    if (t.z <= 0.) {
+    OFX::Point3D t;
+    if ( !ofxsFilterTransformCentre(H, x, y, fx, fy, &t) ) {
         return false;
     }
-    *fx = t.z != 0 ? t.x / t.z : t.x;
-    *fy = t.z != 0 ? t.y / t.z : t.y;
     bool xinside = (bounds.x1 <= *fx + 0.5 && *fx - 0.5 < bounds.x2);
     bool yinside = (bounds.y1 <= *fy + 0.5 && *fy - 0.5 < bounds.y2);
     if ( blackOutside && !(xinside && yinside) ) {
