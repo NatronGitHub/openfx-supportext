@@ -15,6 +15,11 @@
 # Rule). Set those definitions on <target>, as for the plug-in's own sources (or
 # link openfx::Support, whose usage requirements carry them).
 #
+# They are compiled with <target>'s compile options too. A plug-in of openfx's add_ofx_plugin()
+# (cmake/OpenFX.cmake) has OFX_OPTFLAG and, with OFX_X86_64_V2 on, the x86-64-v2 flag
+# (-march=x86-64-v2, or /arch:SSE4.2 with MSVC); give them to another target, such as a static
+# library linked into plug-ins, with openfx's ofx_target_optflag(<target>).
+#
 # Components (dependencies are added automatically):
 #   THREADS             ofxsThreadSuite.cpp (links Threads::Threads)
 #   FILEOPEN            ofxsFileOpen.cpp

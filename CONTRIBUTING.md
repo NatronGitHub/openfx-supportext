@@ -92,6 +92,12 @@ CMAKE_BUILD_PARALLEL_LEVEL=4 ctest --test-dir /tmp/sx-tests -R functional_ --out
 ctest --test-dir /tmp/sx-tests -R regression_ --output-on-failure  # oldpolicy: with CMake 4, only with -DSX_CMAKE3=<a CMake 3.x>
 ```
 
+`tests/cmake` compiles its functional test targets with openfx's
+`ofx_target_optflag()`, as the plug-ins are: `-DOFX_X86_64_V2=ON` builds them
+for x86-64-v2, as the Windows CI jobs do (it does nothing on other
+architectures). The option needs openfx 5a88d911 or later; an older openfx
+ignores it, and CMake only warns that the variable is unused.
+
 - A changed header must compile on its own, with every extension enabled.
   The compile check does this for every header; a quicker check of one
   header:

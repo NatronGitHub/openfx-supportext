@@ -149,7 +149,23 @@ jobs:
               echo "::error::installing CMake 3.31 for regression_oldpolicy failed"
             fi
           fi
-          cmake -S tests/cmake -B "$RUNNER_TEMP/supportext-cmake-tests" -G Ninja -DOPENFX_DIR="$PWD/openfx" "${unload[@]}" "${cmake3[@]}"
+          # Windows x86-64 (MSYS2 UCRT64): with OFX_X86_64_V2 (openfx's cmake/OpenFX.cmake), -march=x86-64-v2,
+          # as the Windows x86-64 plug-ins (NatronGitHub/Natron#2949): every C and C++ compile of the tree
+          # (ninja -t commands: the test targets, the SupportExt sources in them, openfx's) must have it; none
+          # is left out. MSYS2's ninja is a native Windows program that writes CRLF lines: the CRs are removed,
+          # since GNU grep's $ doesn't match before one
+          v2=()
+          if [ "$RUNNER_OS" = Windows ] && [ "$RUNNER_ARCH" = X64 ]; then
+            v2=(-DOFX_X86_64_V2=ON)
+          fi
+          cmake -S tests/cmake -B "$RUNNER_TEMP/supportext-cmake-tests" -G Ninja -DOPENFX_DIR="$PWD/openfx" "${unload[@]}" "${cmake3[@]}" "${v2[@]}"
+          if [ "${#v2[@]}" -gt 0 ]; then
+            cmds=$(ninja -C "$RUNNER_TEMP/supportext-cmake-tests" -t commands | tr -d '\r' | grep -E '\.(c|cpp)( |$)' || true)
+            all=$(grep -c . <<<"$cmds" || true)
+            v2n=$(grep -c -- '-march=x86-64-v2' <<<"$cmds" || true)
+            echo "-march=x86-64-v2 in $v2n of the $all C and C++ compiles"
+            [ "$all" -gt 0 ] && [ "$v2n" = "$all" ] || { echo "::error::OFX_X86_64_V2: a compile lacks -march=x86-64-v2"; exit 1; }
+          fi
           # the tests run in parallel; the ones that build share the build tree and take turns (RESOURCE_LOCK)
           n="$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 4)"
           CMAKE_BUILD_PARALLEL_LEVEL="$n" \

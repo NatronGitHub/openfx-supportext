@@ -27,7 +27,8 @@ permissions:
 jobs:
   # the Windows MSYS2 UCRT64 build (the toolchain of openfx-io and openfx-arena): the
   # compile checks and the CMake consumer tests of build-one.yml (the openfx-misc smoke
-  # test is Linux and macOS only), weekly (the per-PR Windows build is MSVC)
+  # test is Linux and macOS only), weekly (the per-PR Windows build is MSVC); the tests are built
+  # for x86-64-v2 (OFX_X86_64_V2), as the Windows plug-ins
   # Rolling: MSYS2 (setup-msys2, updated), openfx master
   windows-ucrt64:
     uses: ./.github/workflows/build-one.yml

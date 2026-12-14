@@ -28,6 +28,16 @@ directories to `<target>`, and links the libraries they need. The header of
 option, what is linked, and the rules for calls from another directory than
 the target's.
 
+The SupportExt sources are compiled with `<target>`'s compile options. With
+openfx's `OFX_X86_64_V2` option on (off by default), an x86-64 plug-in of
+`add_ofx_plugin()` is built for x86-64-v2 (`-march=x86-64-v2`, or
+`/arch:SSE4.2` with MSVC), its SupportExt sources included; another target,
+such as a static library linked into plug-ins, gets the flag with openfx's
+`ofx_target_optflag(<target>)`. SupportExt has no option of its own. The
+option needs openfx 5a88d911 or later: an older openfx (the plug-in
+repositories pin it as a submodule) ignores it, and CMake only warns that the
+variable is unused.
+
 Parity tools
 ------------
 
