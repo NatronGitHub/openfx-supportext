@@ -847,29 +847,34 @@ Gaussian of each axis's own width) the gap was 2 to 24 times, with a jump of
 up to 0.07 where the footprint stops being aligned; the probe line everywhere
 keeps Feline continuous. For aligned transforms, Exact is the better choice.
 
-**Speed** (64 × 64 windows of a 4096² source): the Feline render the processor
-takes (two passes, lazy or per pixel, by the cost rule), the per-pixel and the
-lazy renders forced, and Exact with three filters.
+**Speed** (64 × 64 windows about the centre of a 4096² source, Apple clang
+-O3): the Feline render the processor takes with Cubic (two passes, lazy or per
+pixel, by the cost rule), the per-pixel and the lazy renders forced, and Exact
+per pixel with three filters. The perspective is the rotated 30°, uniform 1/4
+footprint at the window's centre, with a scale that changes by about 10 %
+across the window.
 
 | Footprint | Feline (path) | Feline per pixel | Feline lazy | Exact Cubic | Exact Keys | Exact Lanczos6 |
 |---|---|---|---|---|---|---|
-| skew 1 at 1/4 | 412 (lazy) | 467 | 401 | 68 | 230 | 675 |
-| rotated 45°, 4:1 | 120 (lazy) | 427 | 121 | 51 | 112 | 354 |
-| rotated 45°, 8:1 | 243 (lazy) | 806 | 246 | 100 | 275 | 902 |
-| rotated 45°, 16:1 | 555 (lazy) | 1304 | 550 | 241 | 946 | 2882 |
-| rotated 30°, 8:2 | 388 (lazy) | 704 | 374 | 113 | 255 | 852 |
-| rotated 30°, 16:4 | 1236 (lazy) | 1468 | 1235 | 245 | 1040 | 3002 |
-| perspective | 606 (per pixel) | 595 | — | 115 | 363 | 1055 |
-| scale 1/8, 1/2 | 48 (two passes) | 292 | — | 62 | 165 | 573 |
-| rotated 30°, uniform 1/2 | 77 (lazy) | 131 | 77 | 36 | 67 | 235 |
-| rotated 30°, uniform 1/4 | 211 (per pixel) | 211 | 266 | 59 | 154 | 521 |
-| rotated 30°, uniform 1/8 | 455 (per pixel) | 443 | 1026 | 152 | 537 | 1522 |
-| rotated 30°, uniform 1/16 | 1547 (per pixel) | 1543 | 4166 | 570 | 2382 | 5757 |
-| rotated 30°, uniform 1/32 | 2145 (per pixel) | 2151 | 2167 | 1159 | 2851 | 6769 |
+| skew 1 at 1/4 | 258 (lazy) | 300 | 259 | 72 | 182 | 421 |
+| rotated 45°, 4:1 | 99 (lazy) | 203 | 96 | 46 | 105 | 207 |
+| rotated 45°, 8:1 | 173 (lazy) | 347 | 173 | 97 | 251 | 548 |
+| rotated 45°, 16:1 | 369 (lazy) | 745 | 385 | 232 | 852 | 1994 |
+| rotated 30°, 8:2 | 287 (lazy) | 381 | 270 | 86 | 244 | 568 |
+| rotated 30°, 16:4 | 915 (lazy) | 1131 | 922 | 216 | 884 | 2369 |
+| perspective | 385 (per pixel) | 385 | — | 63 | 154 | 317 |
+| scale 1/8, 1/2 | 53 (two passes) | 274 | — | 56 | 149 | 326 |
+| rotated 30°, uniform 1/2 | 65 (lazy) | 108 | 66 | 29 | 65 | 131 |
+| rotated 30°, uniform 1/4 | 185 (per pixel) | 184 | 206 | 60 | 145 | 309 |
+| rotated 30°, uniform 1/8 | 392 (per pixel) | 392 | 808 | 136 | 445 | 1052 |
+| rotated 30°, uniform 1/16 | 1339 (per pixel) | 1266 | 3431 | 427 | 2227 | 5084 |
+| rotated 30°, uniform 1/32 | 2256 (per pixel) | 2290 | — | 2766 | 9278 | 21609 |
 
-The cost rule takes the faster path in every case. Feline costs 2 to 6 times
-Exact with Cubic (less in two passes), within a factor of 2 of Exact with Keys,
-and less than Exact with Lanczos6.
+The cost rule takes the faster path in every case. Feline costs 1.6 to 6
+times Exact with Cubic (about as much in two passes, and less at 1/32, where
+Exact's widths go past Feline's cap), at most 2.5 times Exact with Keys (1.4
+times except in perspective), and less than Exact with Lanczos6 except in
+perspective (1.2 times).
 
 **Rejected: a Gaussian pyramid.** For heavy uniform downscales, a
 mip-map-like pyramid (discrete Gaussian of variance ¾ and halving per level,

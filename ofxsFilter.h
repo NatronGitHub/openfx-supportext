@@ -2898,8 +2898,8 @@ ofxsFilterPrefilterSum(const OfxsFilterPrefilterTaps& tx,
 // Cost: (2 R wx) (2 R wy) taps per output pixel, R the filter radius (ofxsFilterRadius: 1 for Bilinear and
 // Cubic, 2 for the bicubic filters, Lanczos4 and Sinc4, 3 for Lanczos6): about a pass of that filter over
 // the source at full resolution. That is cheap for Cubic and heavy for Lanczos6 at a big downscale: for
-// example, a single-threaded 1920x1080 float RGBA output at scale 1/10 took about 0.4 s with Cubic, 4 s
-// with Lanczos6 and 1.3 s supersampled (Apple M5 Pro, 2026). Transform3x3 renders the scale-only and
+// example, a single-threaded 1920x1080 float RGBA output at scale 1/10 takes about 0.4 s with Cubic, 3.3 s
+// with Lanczos6 and 0.9 s supersampled (Apple M5 Pro, 2026). Transform3x3 renders the scale-only and
 // 90-degree transforms with OfxsFilterPrefilterSeparable instead, which gives the same result with about
 // 2 R wy wx + 2 R wx taps per output pixel.
 // Without downscaling it costs nothing more: this is ofxsFilterInterpolate2D(), and Transform3x3 widens
