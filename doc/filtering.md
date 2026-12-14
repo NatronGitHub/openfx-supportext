@@ -101,8 +101,9 @@ Transform3x3 list the last three only with `eFilterSetSinc`.
 - **Exact zeros:** the weights at nonzero integer offsets are exactly 0.0 and
   the centre's exactly 1.0. The sinc-based weights are set exactly there,
   rather than taken from sin(πk)/(πk) in double (`ofxsFilterSinc`,
-  `ofxsFilterSincWeights`). This is what lets the copy path include these
-  filters.
+  `ofxsFilterSincWeights`, and Exact's widened taps,
+  `ofxsFilterPrefilterSincWeights`). This is what lets the copy path include
+  these filters.
 
 The render paths
 ----------------

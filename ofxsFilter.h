@@ -2493,6 +2493,103 @@ ofxsFilterTapsNormalise(int i1,
     return true;
 }
 
+// The weights of a sinc-based filter (Lanczos4, Lanczos6, Sinc4) widened by w at the source coordinate f, into k for
+// the n taps from the pixel i1, and their sum: ofxsFilterKernel(filter, x) at x = (i1 + i + 0.5 - f) / w, up to the
+// rounding. The angles at the taps, pi x of the sinc and pi x / R of the Lanczos window, step by pi / w and
+// pi / (R w) from one tap to the next, so that each tap's sines are its neighbour's rotated (ofxsFilterRotate): an
+// axis costs two cosines and two sines rather than one or two sines per tap, most of Exact's time with these
+// filters (#427). The rotations start from the tap nearest the position, where the sines are nearly 0 and the kernel
+// divides them by x; each one rounds, and the normalised weights stay within 1e-15 of ofxsFilterKernel's
+// (functional_filter_dispatch). At an integer x the weight is exactly 1 or 0, as ofxsFilterSinc gives it (#317).
+template <FilterEnum filter>
+double
+ofxsFilterPrefilterSincWeights(double f,
+                               double w,
+                               int i1,
+                               int n,
+                               double* k)
+{
+    if (n <= 0) {
+        return 0.;
+    }
+    constexpr bool lanczos = (filter != eFilterSinc4);
+    constexpr int R = ofxsFilterSincRadius(filter);
+    // the weight of the tap i, from the sines of its angles
+    auto weight = [&](int i,
+                      double sSinc,
+                      double sWin) {
+        const double x = (i1 + i + 0.5 - f) / w;
+        double v = 0.;
+        if ( x == std::floor(x) ) {
+            v = (x == 0.) ? 1. : 0.;
+        } else if (std::abs(x) < R) {
+            const double px = OFXS_PI * x;
+            v = lanczos ? (R * sSinc * sWin) / (px * px) : sSinc / px;
+        }
+        k[i] = v;
+
+        return v;
+    };
+    const int nearest = (std::max)( 0, (std::min)( ofxsFloorToPixel(f - i1), n - 1 ) );
+    const double x0 = (i1 + nearest + 0.5 - f) / w;
+    // the angles at the nearest tap, and the step from one tap to the next. With Lanczos, the sinc's are R times the
+    // window's, R - 1 rotations of them; Sinc4 has no window, and its window terms are unused.
+    double cSinc0 = 0.;
+    double sSinc0 = 0.;
+    double cSincStep = 0.;
+    double sSincStep = 0.;
+    double cWin0 = 0.;
+    double sWin0 = 0.;
+    double cWinStep = 0.;
+    double sWinStep = 0.;
+    if (lanczos) {
+        cWin0 = std::cos(OFXS_PI * x0 / R);
+        sWin0 = std::sin(OFXS_PI * x0 / R);
+        cWinStep = std::cos(OFXS_PI / (R * w));
+        sWinStep = std::sin(OFXS_PI / (R * w));
+        cSinc0 = cWin0;
+        sSinc0 = sWin0;
+        cSincStep = cWinStep;
+        sSincStep = sWinStep;
+        for (int r = 1; r < R; ++r) {
+            ofxsFilterRotate(cWin0, sWin0, &cSinc0, &sSinc0);
+            ofxsFilterRotate(cWinStep, sWinStep, &cSincStep, &sSincStep);
+        }
+    } else {
+        cSinc0 = std::cos(OFXS_PI * x0);
+        sSinc0 = std::sin(OFXS_PI * x0);
+        cSincStep = std::cos(OFXS_PI / w);
+        sSincStep = std::sin(OFXS_PI / w);
+    }
+    double sum = 0.;
+    // up from the nearest tap
+    double cSinc = cSinc0;
+    double sSinc = sSinc0;
+    double cWin = cWin0;
+    double sWin = sWin0;
+    for (int i = nearest; i < n; ++i) {
+        sum += weight(i, sSinc, sWin);
+        ofxsFilterRotate(cSincStep, sSincStep, &cSinc, &sSinc);
+        if (lanczos) {
+            ofxsFilterRotate(cWinStep, sWinStep, &cWin, &sWin);
+        }
+    }
+    // down from it
+    cSinc = cSinc0;
+    sSinc = sSinc0;
+    cWin = cWin0;
+    sWin = sWin0;
+    for (int i = nearest - 1; i >= 0; --i) {
+        ofxsFilterRotate(cSincStep, -sSincStep, &cSinc, &sSinc);
+        if (lanczos) {
+            ofxsFilterRotate(cWinStep, -sWinStep, &cWin, &sWin);
+        }
+        sum += weight(i, sSinc, sWin);
+    }
+
+    return sum;
+}
+
 // The taps of the kernel widened by w (clamped, see ofxsFilterPrefilterClampWidth) at the source
 // coordinate f along one axis: the pixels whose centre (i + 0.5) is within radius * w of f. The source
 // image has the bounds [b1, b2) and the RoD [r1, r2) along that axis. The taps are clamped to the bounds
@@ -2515,9 +2612,13 @@ ofxsFilterPrefilterTaps(double f,
     const int i1 = ofxsFloorToPixel(f - 0.5 - radius * w) + 1;
     const int n = (std::min)( ofxsFloorToPixel(f - 0.5 + radius * w) - i1 + 1, OfxsFilterPrefilterTaps::capacity );
     double sum = 0.;
-    for (int i = 0; i < n; ++i) {
-        taps->k[i] = ofxsFilterKernel(filter, (i1 + i + 0.5 - f) / w);
-        sum += taps->k[i];
+    if constexpr ( (filter == eFilterLanczos4) || (filter == eFilterLanczos6) || (filter == eFilterSinc4) ) {
+        sum = ofxsFilterPrefilterSincWeights<filter>(f, w, i1, n, taps->k);
+    } else {
+        for (int i = 0; i < n; ++i) {
+            taps->k[i] = ofxsFilterKernel(filter, (i1 + i + 0.5 - f) / w);
+            sum += taps->k[i];
+        }
     }
 
     return ofxsFilterTapsNormalise(i1, n, sum, blackOutside, b1, b2, r1, r2, taps);

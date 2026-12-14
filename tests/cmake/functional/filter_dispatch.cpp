@@ -24,8 +24,11 @@
 // weights; a wrong weight that is exact at d = 0 and 1 passes every render test but prefilter_feline's.
 //
 // And the weights that are computed faster than from their formula (#427), against that formula:
-// - ofxsFilterSincWeights (the plain interpolation), from one sine and cosine per axis: within 1e-15 of the
-//   normalised ofxsFilterKernel at 999 positions d, and exactly 1 and 0 at d = 0 and 1.
+// - ofxsFilterSincWeights (the plain interpolation), from one sine and cosine per axis:
+//   within 1e-15 of the normalised ofxsFilterKernel at 999 positions d, and exactly 1 and 0 at d = 0 and 1;
+// - Exact's widened sinc taps (ofxsFilterPrefilterTaps), whose sines are rotated from tap to tap: within 1e-15
+//   of the normalised ofxsFilterKernel for widths 1 to 64, and exactly 0 at the nonzero integer distances
+//   (#317), so that an axis that is not scaled down copies its pixels at a pixel centre.
 // Why: these come out of the render tests' tolerances; a weight that drifts, or an exact zero that is lost,
 // changes rendered pixels without failing them.
 //
@@ -233,6 +236,51 @@ testSincWeights()
     check(exact, "sinc weights: exactly 1 and 0 at d = 0 and 1", filter, false);
 }
 
+// Exact's widened sinc taps against the normalised kernel, and exact zeros at the integer distances
+template <OFX::FilterEnum filter>
+void
+testPrefilterSincTaps()
+{
+    double worst = 0.;
+    bool zeros = true;
+    for (double w : { 1., 1.25, 2., 3., 4., 7.3, 16., 64. }) {
+        for (int i = 0; i < 200; ++i) {
+            // pixel centres (every tenth position), where the distances are integers at integer widths
+            const double f = 100.5 + ( (i % 10 == 0) ? i / 10 : i * 0.0137 );
+            OFX::OfxsFilterPrefilterTaps taps;
+            if ( !OFX::ofxsFilterPrefilterTaps<filter>(f, w, false, -10000, 10000, -10000, 10000, &taps) ) {
+                check(false, "prefilter sinc taps: no tap", filter, false);
+                continue;
+            }
+            double x[OFX::OfxsFilterPrefilterTaps::capacity];
+            for (int k = 0; k < taps.n; ++k) {
+                x[k] = (taps.first + k + 0.5 - f) / w;
+            }
+            double sum = 0.;
+            for (int k = 0; k < taps.n; ++k) {
+                sum += OFX::ofxsFilterKernel(filter, x[k]);
+            }
+            for (int k = 0; k < taps.n; ++k) {
+                const double r = OFX::ofxsFilterKernel(filter, x[k]) / sum;
+                worst = (std::max)( worst, std::abs(taps.k[k] - r) );
+                if ( (x[k] != 0.) && ( x[k] == std::floor(x[k]) ) ) {
+                    zeros = zeros && (taps.k[k] == 0.);
+                }
+            }
+        }
+    }
+    check(worst <= 1e-15, "prefilter sinc taps: within 1e-15 of the kernel", filter, false);
+    check(zeros, "prefilter sinc taps: exactly 0 at the nonzero integer distances", filter, false);
+    // an axis that is not scaled down, at a pixel centre: the pixel itself
+    OFX::OfxsFilterPrefilterTaps taps;
+    OFX::ofxsFilterPrefilterTaps<filter>(10.5, 1., false, 0, 64, 0, 64, &taps);
+    bool copy = true;
+    for (int k = 0; k < taps.n; ++k) {
+        copy = copy && ( taps.k[k] == ( (taps.first + k == 10) ? 1. : 0. ) );
+    }
+    check(copy, "prefilter sinc taps: width 1 at a pixel centre is the pixel", filter, false);
+}
+
 } // namespace
 
 int
@@ -259,5 +307,8 @@ main()
     testSincWeights<OFX::eFilterLanczos4>();
     testSincWeights<OFX::eFilterLanczos6>();
     testSincWeights<OFX::eFilterSinc4>();
+    testPrefilterSincTaps<OFX::eFilterLanczos4>();
+    testPrefilterSincTaps<OFX::eFilterLanczos6>();
+    testPrefilterSincTaps<OFX::eFilterSinc4>();
     return SxCheck::summary("filter dispatch");
 }
