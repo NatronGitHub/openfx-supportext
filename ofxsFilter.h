@@ -935,22 +935,106 @@ ofxsFilterKernel(FilterEnum filter,
     return 0.;
 }
 
+// The rotation of the unit vector (c, s) = (cos a, sin a) by the angle of (dc, ds): (cos(a + d), sin(a + d)), the
+// angle-addition formulas
+inline void
+ofxsFilterRotate(double dc,
+                 double ds,
+                 double* c,
+                 double* s)
+{
+    const double s1 = *s * dc + *c * ds;
+    *c = *c * dc - *s * ds;
+    *s = s1;
+}
+
+// cos(m pi / R) and sin(m pi / R) for the radii R = 2 and 3 of the sinc-based filters and any integer m: exact
+// constants, so that the window's sine at each tap adds one rounding, not those of a cos and sin of m pi / R
+constexpr double
+ofxsFilterCosPiOver(int m,
+                    int R)
+{
+    constexpr double kCos2[4] = { 1., 0., -1., 0. };
+    constexpr double kCos3[6] = { 1., 0.5, -0.5, -1., -0.5, 0.5 };
+    const int i = ( (m % (2 * R)) + 2 * R ) % (2 * R);
+
+    return (R == 2) ? kCos2[i] : kCos3[i];
+}
+
+constexpr double
+ofxsFilterSinPiOver(int m,
+                    int R)
+{
+    constexpr double h = 0.86602540378443864676; // sqrt(3) / 2
+    constexpr double kSin2[4] = { 0., 1., 0., -1. };
+    constexpr double kSin3[6] = { 0., h, h, 0., -h, -h };
+    const int i = ( (m % (2 * R)) + 2 * R ) % (2 * R);
+
+    return (R == 2) ? kSin2[i] : kSin3[i];
+}
+
 // The 2R weights of a sinc-based filter (R = ofxsFilterSincRadius(filter)) at the taps c-R+1 ... c+R,
 // for a sample at c + d (0 <= d <= 1, in pixels from the centre of the tap c). The truncated kernels do
 // not sum to 1: the weights are divided by their sum, as in ofxsFilterInterpolate2DPrefilter(), so that a
 // constant image is unchanged. This is continuous and symmetric in d, and at an integer position (d = 0 or
-// 1) the weights are exactly 1 and 0 (no change without movement, ofxsFilterSinc).
+// 1) the weights are exactly 1 and 0 (no change without movement, as ofxsFilterSinc).
+// The weights at 1 - d are those at d in the reverse order: they are computed at e = min(d, 1 - d), where the taps
+// are at the distances x = e + m, m = R - 1 - k, from the sample. Their sines follow from those of e (#427): sin(pi x)
+// is (-1)^m sin(pi e), and the Lanczos window's sin(pi x / R) is sin(pi e / R + m pi / R), so that an axis costs one
+// sine and cosine instead of 2R or 4R sines; the tap at x = e, where the kernel divides the sines by x, gets them
+// directly.
 template <FilterEnum filter>
 void
 ofxsFilterSincWeights(double d,
                       double w[2 * ofxsFilterSincRadius(filter)])
 {
     constexpr int R = ofxsFilterSincRadius(filter);
-    double sum = 0.;
+    static_assert( (R == 2) || (R == 3), "ofxsFilterCosPiOver and ofxsFilterSinPiOver know the radii 2 and 3" );
+    constexpr bool lanczos = (filter != eFilterSinc4);
+    // the weights at d > 1/2 are those at 1 - d reversed: at e <= 1/2 the tap nearest the sample is at x = e, where
+    // the kernel divides its sines by x and they are computed directly, not stepped to
+    const bool mirror = (d > 0.5);
+    const double e = mirror ? 1. - d : d;
+    if (e == 0.) {
+        // at a tap
+        for (int k = 0; k < 2 * R; ++k) {
+            w[k] = 0.;
+        }
+        w[mirror ? R : R - 1] = 1.;
 
+        return;
+    }
+    // sin(pi e), and with Lanczos the window's angle a = pi e / R: sin(pi e) = sin(R a)
+    double ca = 1.;
+    double sa = 0.;
+    double s = 0.;
+    if (lanczos) {
+        ca = std::cos(OFXS_PI * e / R);
+        sa = std::sin(OFXS_PI * e / R);
+        double c = ca;
+        s = sa;
+        for (int r = 1; r < R; ++r) {
+            ofxsFilterRotate(ca, sa, &c, &s);
+        }
+    } else {
+        s = std::sin(OFXS_PI * e);
+    }
+    double sum = 0.;
     for (int k = 0; k < 2 * R; ++k) {
-        w[k] = ofxsFilterKernel(filter, d - (k - (R - 1)));
-        sum += w[k];
+        const int m = R - 1 - k;
+        const double x = e + m;
+        const double px = OFXS_PI * x;
+        const double sx = (m % 2 == 0) ? s : -s; // sin(pi x)
+        double v = 0.;
+        if (lanczos) {
+            const double sxR = sa * ofxsFilterCosPiOver(m, R) + ca * ofxsFilterSinPiOver(m, R); // sin(pi x / R)
+            // px * px doesn't underflow: e is 0 (above) or a pixel coordinate's fraction, at least 2^-53
+            v = (R * sx * sxR) / (px * px);
+        } else {
+            v = sx / px;
+        }
+        w[mirror ? 2 * R - 1 - k : k] = v;
+        sum += v;
     }
     // sum > 0: the two nearest taps have weights > 0.6 and the others sum to more than -0.4
     for (int k = 0; k < 2 * R; ++k) {

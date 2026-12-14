@@ -23,7 +23,14 @@
 // Why: since both renders call it, transform3x3_paths, which compares them bit for bit, no longer checks its
 // weights; a wrong weight that is exact at d = 0 and 1 passes every render test but prefilter_feline's.
 //
+// And the weights that are computed faster than from their formula (#427), against that formula:
+// - ofxsFilterSincWeights (the plain interpolation), from one sine and cosine per axis: within 1e-15 of the
+//   normalised ofxsFilterKernel at 999 positions d, and exactly 1 and 0 at d = 0 and 1.
+// Why: these come out of the render tests' tolerances; a weight that drifts, or an exact zero that is lost,
+// changes rendered pixels without failing them.
+//
 // Prints one line per failed check, and exits with 0 if all passed.
+#include <algorithm>
 #include <climits>
 #include <cmath>
 #include <cstdio>
@@ -175,6 +182,57 @@ testSincAxis()
         check(ok, "sinc axis: the taps clamped to the int range", filter, true);
     }
 }
+
+// the weights from ofxsFilterKernel at the distances x[k], normalised
+template <int n>
+void
+kernelWeights(OFX::FilterEnum filter,
+              const double* x,
+              double* w)
+{
+    double sum = 0.;
+    for (int k = 0; k < n; ++k) {
+        w[k] = OFX::ofxsFilterKernel(filter, x[k]);
+        sum += w[k];
+    }
+    for (int k = 0; k < n; ++k) {
+        w[k] /= sum;
+    }
+}
+
+// ofxsFilterSincWeights against the normalised kernel, and exact at d = 0 and 1
+template <OFX::FilterEnum filter>
+void
+testSincWeights()
+{
+    constexpr int R = OFX::ofxsFilterSincRadius(filter);
+    double worst = 0.;
+    for (int i = 1; i < 1000; ++i) {
+        const double d = i / 1000.;
+        double w[2 * R];
+        OFX::ofxsFilterSincWeights<filter>(d, w);
+        double x[2 * R];
+        for (int k = 0; k < 2 * R; ++k) {
+            x[k] = d - (k - (R - 1));
+        }
+        double ref[2 * R];
+        kernelWeights<2 * R>(filter, x, ref);
+        for (int k = 0; k < 2 * R; ++k) {
+            worst = (std::max)( worst, std::abs(w[k] - ref[k]) );
+        }
+    }
+    check(worst <= 1e-15, "sinc weights: within 1e-15 of the kernel", filter, false);
+    bool exact = true;
+    for (double d : { 0., 1. }) {
+        double w[2 * R];
+        OFX::ofxsFilterSincWeights<filter>(d, w);
+        for (int k = 0; k < 2 * R; ++k) {
+            exact = exact && ( w[k] == ( (k == R - 1 + (int)d) ? 1. : 0. ) );
+        }
+    }
+    check(exact, "sinc weights: exactly 1 and 0 at d = 0 and 1", filter, false);
+}
+
 } // namespace
 
 int
@@ -198,5 +256,8 @@ main()
     testSincAxis<OFX::eFilterLanczos4>();
     testSincAxis<OFX::eFilterLanczos6>();
     testSincAxis<OFX::eFilterSinc4>();
+    testSincWeights<OFX::eFilterLanczos4>();
+    testSincWeights<OFX::eFilterLanczos6>();
+    testSincWeights<OFX::eFilterSinc4>();
     return SxCheck::summary("filter dispatch");
 }

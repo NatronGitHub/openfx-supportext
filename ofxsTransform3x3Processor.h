@@ -375,7 +375,7 @@ transform3x3InterpolateRow(const Transform3x3Sampling& s,
 
 // The filters whose interpolation at a source pixel centre (dx = dy = 0 in ofxsFilterInterpolate2D) gives
 // that pixel, bit for bit, if the samples it reads are finite and none is -0: I = Ic + 0 * (...), the
-// neighbours' weights are exactly 0 (#313; for the sinc-based filters since #317, see ofxsFilterSinc). Not the
+// neighbours' weights are exactly 0 (#313; for the sinc-based filters since #317, see ofxsFilterSincWeights). Not the
 // smoothing filters (Mitchell, Parzen, Notch average the centre with its neighbours), nor Box (an area).
 constexpr bool
 transform3x3FilterCopiesPixels(FilterEnum filter)

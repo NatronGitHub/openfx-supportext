@@ -173,8 +173,9 @@ add_subdirectory(otherdir)
 #      with the same options as prefilter_roi_contract, since the compiler's merging of sin and cos into
 #      one sincos call is what could change the output;
 #    - filter_dispatch: ofxsFilterDispatch() selects the filter and Clamp of the plug-ins' former
-#      switches, for both filter sets (#303), and ofxsFilterSincAxis() gives the closed-form sinc
-#      weights and the clamped taps. Header-only, as prefilter_roi;
+#      switches, for both filter sets (#303), ofxsFilterSincAxis() gives the closed-form sinc
+#      weights and the clamped taps, and the weights computed faster than from their formula (#427) are
+#      within 1e-15 of it, with its exact zeros. Header-only, as prefilter_roi;
 #    - choice_to_enum: ofxsChoiceToEnum() converts a Choice value to an enum only if it is one of its options,
 #      and returns no value otherwise (#327); ofxsChoiceToEnumForRender() and ofxsRenderFailsUnless() fail the
 #      render with a persistent message on an unknown value, and clear it on a known one (#348). Header-only;
