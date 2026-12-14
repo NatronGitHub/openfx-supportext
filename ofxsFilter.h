@@ -4466,6 +4466,16 @@ ofxsFilterFelineLine(double R1,
     }
 }
 
+// A source coordinate of Feline's probes, clamped to +-2^30: so far beyond any image's bounds, it renders the same
+// (the edge pixels, or black), and the pixel offsets of its taps stay in the int range (ES.103)
+inline double
+ofxsFilterFelineCoordinate(double p)
+{
+    constexpr double kFar = 1073741824.; // 2^30
+
+    return (std::max)( -kFar, (std::min)(p, kFar) );
+}
+
 // The weights of the chosen filter's interpolation at the coordinate p along one axis: the taps i1 .. i1 + 2 R
 // - 1 (R the filter's radius), ofxsFilterKernel at their distances, normalised
 inline int
@@ -4502,6 +4512,7 @@ ofxsFilterFelineTaps(FilterEnum filter,
                      int r2,
                      OfxsFilterPrefilterTaps* taps)
 {
+    f = ofxsFilterFelineCoordinate(f);
     const int R = ofxsFilterRadius(filter);
     const int N = g.N;
     const int i1 = ofxsFloorToPixel(f + line.t[0] - 0.5) - R + 1 - N;
@@ -4692,8 +4703,8 @@ ofxsFilterFelineProbeClamped(double px,
     const int N = g.N;
     double wx[2 * 3];
     double wy[2 * 3];
-    const int x1 = ofxsFilterFelineInterpTaps(filter, px, wx);
-    const int y1 = ofxsFilterFelineInterpTaps(filter, py, wy);
+    const int x1 = ofxsFilterFelineInterpTaps(filter, ofxsFilterFelineCoordinate(px), wx);
+    const int y1 = ofxsFilterFelineInterpTaps(filter, ofxsFilterFelineCoordinate(py), wy);
     const int n = 2 * R;
     const char* data = (const char*)srcImg->getPixelData();
     const std::ptrdiff_t rowBytes = srcImg->getRowBytes();
@@ -4749,6 +4760,145 @@ ofxsFilterFelineProbeClamped(double px,
     return true;
 }
 
+// The taps of a footprint's probes (ofxsFilterFelineFootprint) along one source axis: probe k reads the n = 2 R + 2 N
+// pixels from first[k] with the weights k[k], the chosen filter's interpolation at its coordinate merged with the
+// Gaussian (ofxsFilterFelineTaps for one probe)
+struct OfxsFilterFelineProbeTaps
+{
+    static constexpr int kMaxTaps = 2 * ofxsFilterSincRadius(eFilterLanczos6) + 2 * OfxsFilterFelineGauss::kMaxN;
+    int n;
+    int first[OfxsFilterFelineLine::kMax];
+    double k[OfxsFilterFelineLine::kMax][kMaxTaps];
+};
+
+// The taps of the probes along the axis of the source coordinate f, the probes at f + line.t[k] u
+template <FilterEnum filter>
+void
+ofxsFilterFelineProbeTaps(double f,
+                          double u,
+                          const OfxsFilterFelineLine& line,
+                          const OfxsFilterFelineGauss& g,
+                          OfxsFilterFelineProbeTaps* taps)
+{
+    constexpr int R = ofxsFilterRadius(filter);
+    const int N = g.N;
+    taps->n = 2 * R + 2 * N;
+    for (int p = 0; p < line.n; ++p) {
+        double w[2 * ofxsFilterSincRadius(eFilterLanczos6)]; // the largest radius
+        taps->first[p] = ofxsFilterFelineInterpTaps(filter, ofxsFilterFelineCoordinate(f + line.t[p] * u), w) - N;
+        // k = w * g: k[i] = sum_j w[j] g[i - j], j ascending, as ofxsFilterFelineTaps sums them
+        double* k = taps->k[p];
+        for (int i = 0; i < taps->n; ++i) {
+            double s = 0.;
+            for (int j = (std::max)(0, i - 2 * N); j <= (std::min)(2 * R - 1, i); ++j) {
+                s += w[j] * g.k[i - j];
+            }
+            k[i] = s;
+        }
+    }
+}
+
+// The probes of line, with the taps tx and ty (ofxsFilterFelineProbeTaps), summed with their weights on the
+// source, into v: each probe sum_j ty[j] sum_i tx[i] S(i, j), the source pixels as Feline's taps read them
+// (ofxsFilterPrefilterTapIndex, a black tap a zero sample), looked up once for all the probes, which read
+// mostly the same pixels.
+template <class PIX, int nComponents>
+void
+ofxsFilterFelineProbesSum(const OfxsFilterFelineLine& line,
+                          const OfxsFilterFelineProbeTaps& tx,
+                          const OfxsFilterFelineProbeTaps& ty,
+                          const OFX::Image* srcImg,
+                          bool blackOutside,
+                          double* v)
+{
+    // The probes are within T1 = sqrt(R1^2 + rho^2) of the sample (ofxsFilterFelineLine): R1 <= sqrt(16^2 - 1),
+    // the prefilter radius at the cap (ofxsFilterFelineRadius at kOfxsFilterFelineMaxWidth), and rho <= 1.95, the
+    // largest reconstruction (Notch's ofxsFilterFelineRecon), so T1 < 16.1 and their first taps are at most
+    // 2 T1 + 1 < 2 * 17 apart, plus a probe's taps. A change to those constants must keep the assert below.
+    constexpr int kSpan = 2 * 17 + OfxsFilterFelineProbeTaps::kMaxTaps;
+    const OfxRectI& b = srcImg->getBounds();
+    const OfxRectI& rod = srcImg->getRegionOfDefinition();
+    const int n = tx.n;
+    int x0 = tx.first[0];
+    int x1 = tx.first[0];
+    int y0 = ty.first[0];
+    int y1 = ty.first[0];
+    for (int p = 1; p < line.n; ++p) {
+        x0 = (std::min)(x0, tx.first[p]);
+        x1 = (std::max)(x1, tx.first[p]);
+        y0 = (std::min)(y0, ty.first[p]);
+        y1 = (std::max)(y1, ty.first[p]);
+    }
+    const int W = x1 + n - x0;
+    assert(W <= kSpan && y1 + n - y0 <= kSpan);
+    int cols[kSpan];
+    for (int i = 0; i < W; ++i) {
+        cols[i] = ofxsFilterPrefilterTapIndex(x0 + i, blackOutside, b.x1, b.x2, rod.x1, rod.x2) * nComponents;
+    }
+    const bool inside = (b.x1 <= x0) && (x0 + W <= b.x2); // no column clamped or black
+    const char* data = (const char*)srcImg->getPixelData();
+    const std::ptrdiff_t rowBytes = srcImg->getRowBytes();
+    for (int c = 0; c < nComponents; ++c) {
+        v[c] = 0.;
+    }
+    const PIX* rows[kSpan];
+    for (int j = 0; j < y1 + n - y0; ++j) {
+        const int row = ofxsFilterPrefilterTapIndex(y0 + j, blackOutside, b.y1, b.y2, rod.y1, rod.y2);
+        rows[j] = (row >= 0) ? (const PIX*)(data + (std::ptrdiff_t)row * rowBytes) : NULL;
+    }
+    for (int p = 0; p < line.n; ++p) {
+        const int ox = tx.first[p] - x0;
+        const int oy = ty.first[p] - y0;
+        const double* kx = tx.k[p];
+        const double* ky = ty.k[p];
+        double a[nComponents];
+        for (int c = 0; c < nComponents; ++c) {
+            a[c] = 0.;
+        }
+        for (int j = 0; j < n; ++j) {
+            const PIX* src = rows[oy + j];
+            if (!src) {
+                continue;
+            }
+            double s0[nComponents];
+            double s1[nComponents];
+            for (int c = 0; c < nComponents; ++c) {
+                s0[c] = 0.;
+                s1[c] = 0.;
+            }
+            if (inside) {
+                const PIX* q = src + cols[ox];
+                int i = 0;
+                for (; i + 1 < n; i += 2) {
+                    for (int c = 0; c < nComponents; ++c) {
+                        s0[c] += kx[i] * q[i * nComponents + c];
+                        s1[c] += kx[i + 1] * q[(i + 1) * nComponents + c];
+                    }
+                }
+                if (i < n) {
+                    for (int c = 0; c < nComponents; ++c) {
+                        s0[c] += kx[i] * q[i * nComponents + c];
+                    }
+                }
+            } else {
+                for (int i = 0; i < n; ++i) {
+                    if (cols[ox + i] >= 0) {
+                        for (int c = 0; c < nComponents; ++c) {
+                            s0[c] += kx[i] * src[cols[ox + i] + c];
+                        }
+                    }
+                }
+            }
+            for (int c = 0; c < nComponents; ++c) {
+                a[c] += ky[j] * (s0[c] + s1[c]);
+            }
+        }
+        for (int c = 0; c < nComponents; ++c) {
+            v[c] += line.w[p] * a[c];
+        }
+    }
+}
+
 // Feline at the source position (fx, fy) with the derivatives J (see ofxsFilterInterpolate2DPrefilter):
 // - not scaled down (both singular values of J at most 1), Impulse and Box: the chosen filter's per-pixel
 //   prefilter, which then interpolates;
@@ -4757,8 +4907,8 @@ ofxsFilterFelineProbeClamped(double px,
 //   (ofxsFilterPrefilterSum), so that OfxsFilterPrefilterSeparable renders it in two passes with the same taps;
 // - otherwise the probes of the footprint, summed with their weights: each the chosen filter's interpolation of
 //   the source filtered by the probes' Gaussian, its taps along each axis merged with the Gaussian's
-//   (ofxsFilterFelineTaps). With Clamp and a kernel with negative weights, each probe's interpolation clamps,
-//   on the filtered source (ofxsFilterFelineProbeClamped). The Gaussian stages have nonnegative weights: they
+//   (ofxsFilterFelineProbeTaps, ofxsFilterFelineProbesSum). With Clamp and a kernel with negative weights, each
+//   probe's interpolation clamps, on the filtered source (ofxsFilterFelineProbeClamped). The Gaussian stages have nonnegative weights: they
 //   need no Clamp (#304).
 // With clampMode eFilterClampNegative (clamp is then Deringing), a probe whose interpolation is NaN stays NaN.
 template <class PIX, int nComponents, FilterEnum filter, bool clamp>
@@ -4782,12 +4932,12 @@ ofxsFilterInterpolate2DFeline(double fx,
 
         return;
     }
-    const OfxRectI& bounds = srcImg->getBounds();
-    const OfxRectI& rod = srcImg->getRegionOfDefinition();
     const bool clampProbes = clamp && ofxsFilterUsesClamp(filter);
-    OfxsFilterPrefilterTaps tx;
-    OfxsFilterPrefilterTaps ty;
     if (fp.aligned && !clampProbes) {
+        const OfxRectI& bounds = srcImg->getBounds();
+        const OfxRectI& rod = srcImg->getRegionOfDefinition();
+        OfxsFilterPrefilterTaps tx;
+        OfxsFilterPrefilterTaps ty;
         const double wx = ofxsFilterPrefilterWidth(Jxx, Jxy);
         const double wy = ofxsFilterPrefilterWidth(Jyx, Jyy);
         if ( !ofxsFilterFelineAxisTaps(filter, fx, wx, wy, blackOutside, bounds.x1, bounds.x2, rod.x1, rod.x2, &tx, cache) ||
@@ -4802,36 +4952,25 @@ ofxsFilterInterpolate2DFeline(double fx,
     }
     OfxsFilterFelineGauss own;
     const OfxsFilterFelineGauss& g = ofxsFilterFelineGauss(fp.line.variance, cache, &own);
-    OfxsFilterFelineLine probe; // a single probe
-    probe.n = 1;
-    probe.t[0] = 0.;
-    probe.w[0] = 1.;
     double acc[nComponents];
-    for (int k = 0; k < nComponents; ++k) {
-        acc[k] = 0.;
-    }
-    for (int p = 0; p < fp.line.n; ++p) {
-        const double px = fx + fp.line.t[p] * fp.ux;
-        const double py = fy + fp.line.t[p] * fp.uy;
-        double v[nComponents];
-        if (clampProbes) {
-            if ( !ofxsFilterFelineProbeClamped<PIX, nComponents, filter>( px, py, g, srcImg, blackOutside, v,
-                                                                   clampMode == FilterClampEnum::eFilterClampNegative ) ) {
-                continue;
-            }
-        } else {
-            if ( !ofxsFilterFelineTaps(filter, px, probe, g, blackOutside, bounds.x1, bounds.x2, rod.x1, rod.x2, &tx) ||
-                 !ofxsFilterFelineTaps(filter, py, probe, g, blackOutside, bounds.y1, bounds.y2, rod.y1, rod.y2, &ty) ) {
-                continue; // no tap (e.g. near the int range limits): a zero sample
-            }
-            float f[nComponents];
-            ofxsFilterPrefilterSum<PIX, nComponents, false>(tx, ty, srcImg, f);
-            for (int k = 0; k < nComponents; ++k) {
-                v[k] = f[k];
-            }
-        }
+    if (!clampProbes) {
+        OfxsFilterFelineProbeTaps tapsX;
+        OfxsFilterFelineProbeTaps tapsY;
+        ofxsFilterFelineProbeTaps<filter>(fx, fp.ux, fp.line, g, &tapsX);
+        ofxsFilterFelineProbeTaps<filter>(fy, fp.uy, fp.line, g, &tapsY);
+        ofxsFilterFelineProbesSum<PIX, nComponents>(fp.line, tapsX, tapsY, srcImg, blackOutside, acc);
+    } else {
         for (int k = 0; k < nComponents; ++k) {
-            acc[k] += fp.line.w[p] * v[k];
+            acc[k] = 0.;
+        }
+        for (int p = 0; p < fp.line.n; ++p) {
+            double v[nComponents];
+            if ( ofxsFilterFelineProbeClamped<PIX, nComponents, filter>( fx + fp.line.t[p] * fp.ux, fy + fp.line.t[p] * fp.uy, g, srcImg,
+                                                                         blackOutside, v, clampMode == FilterClampEnum::eFilterClampNegative ) ) {
+                for (int k = 0; k < nComponents; ++k) {
+                    acc[k] += fp.line.w[p] * v[k];
+                }
+            }
         }
     }
     for (int k = 0; k < nComponents; ++k) {
