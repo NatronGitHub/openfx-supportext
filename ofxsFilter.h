@@ -4484,7 +4484,26 @@ ofxsFilterFelineInterpTaps(FilterEnum filter,
                            double* w)
 {
     const int R = ofxsFilterRadius(filter);
-    const int i1 = ofxsFloorToPixel(p - 0.5) - R + 1;
+    const int c = ofxsFloorToPixel(p - 0.5);
+    const int i1 = c - R + 1;
+    // the sinc-based filters' weights, already normalised, from one sine and cosine (ofxsFilterSincWeights)
+    const double d = (std::max)( 0., (std::min)(p - 0.5 - c, 1.) );
+    switch (filter) {
+    case eFilterLanczos4:
+        ofxsFilterSincWeights<eFilterLanczos4>(d, w);
+
+        return i1;
+    case eFilterLanczos6:
+        ofxsFilterSincWeights<eFilterLanczos6>(d, w);
+
+        return i1;
+    case eFilterSinc4:
+        ofxsFilterSincWeights<eFilterSinc4>(d, w);
+
+        return i1;
+    default:
+        break;
+    }
     double s = 0.;
     for (int k = 0; k < 2 * R; ++k) {
         w[k] = ofxsFilterKernel(filter, i1 + k + 0.5 - p);
