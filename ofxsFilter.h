@@ -4659,10 +4659,9 @@ ofxsFilterFelineInterpolate(int R,
 // the Gaussian g, into v. The filtered source F is computed on the 2R x 2R taps of the interpolation, in two
 // passes (rows, then columns), the source pixels as Feline's taps read them (ofxsFilterPrefilterTapIndex). False if no
 // source row is read. keepNaN: see ofxsFilterFelineInterpolate.
-template <class PIX, int nComponents>
+template <class PIX, int nComponents, FilterEnum filter>
 bool
-ofxsFilterFelineProbeClamped(FilterEnum filter,
-                             double px,
+ofxsFilterFelineProbeClamped(double px,
                              double py,
                              const OfxsFilterFelineGauss& g,
                              const OFX::Image* srcImg,
@@ -4799,7 +4798,7 @@ ofxsFilterInterpolate2DFeline(double fx,
         const double py = fy + fp.line.t[p] * fp.uy;
         double v[nComponents];
         if (clampProbes) {
-            if ( !ofxsFilterFelineProbeClamped<PIX, nComponents>( filter, px, py, g, srcImg, blackOutside, v,
+            if ( !ofxsFilterFelineProbeClamped<PIX, nComponents, filter>( px, py, g, srcImg, blackOutside, v,
                                                                    clampMode == FilterClampEnum::eFilterClampNegative ) ) {
                 continue;
             }
