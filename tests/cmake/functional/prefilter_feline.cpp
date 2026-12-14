@@ -660,8 +660,8 @@ testAffine(const Source& src)
         }
         std::printf("affine %-28s: lazy() %d with Cubic; from per pixel %.2g, from the definition %.2g\n", k.id, (int)lazy, worstPixel, worstNaive);
         if (k.lazyCubic >= 0) {
-            // the cost rule's choice, where the speed table settles it (4:1: lazy 121 ns against 427 per pixel;
-            // uniform 1/4: per pixel 211 against 266 lazy): a change to the rule must be a visible decision
+            // the cost rule's choice, where the speed table settles it (4:1: lazy 96 ns against 203 per pixel;
+            // uniform 1/4: per pixel 184 against 206 lazy): a change to the rule must be a visible decision
             ++gChecks;
             if ( (int)lazy != k.lazyCubic ) {
                 ++gFailures;

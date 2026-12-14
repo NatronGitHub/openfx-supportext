@@ -126,7 +126,8 @@ add_subdirectory(otherdir)
 #    - prefilter_roi: the Prefilter Downscaling RoI bound and the clamp of the taps the host
 #      didn't fetch (#281), the two-pass render of the scale-only and 90-degree transforms (bit
 #      for bit the per-pixel one, with the filter's taps and with Feline's), Feline's RoI reach, Exact's
-#      widths beyond 16 (a scale by 1/40 gets its full width), and the snap of the rotations by
+#      widths beyond 16 (a scale by 1/40 gets its full width), the taps inside the bounds (the source pixels
+#      themselves, with or without Black Outside), and the snap of the rotations by
 #      multiples of 90 degrees built from cos and sin to the exact matrices (#291).
 #      ofxsFilter.h is header-only: no component, only the Support library. prefilter_roi_contract
 #      is the same program built with -O2 and floating-point contraction (#290, see below);
@@ -173,8 +174,9 @@ add_subdirectory(otherdir)
 #      with the same options as prefilter_roi_contract, since the compiler's merging of sin and cos into
 #      one sincos call is what could change the output;
 #    - filter_dispatch: ofxsFilterDispatch() selects the filter and Clamp of the plug-ins' former
-#      switches, for both filter sets (#303), and ofxsFilterSincAxis() gives the closed-form sinc
-#      weights and the clamped taps. Header-only, as prefilter_roi;
+#      switches, for both filter sets (#303), ofxsFilterSincAxis() gives the closed-form sinc
+#      weights and the clamped taps, and the weights computed faster than from their formula (#427) are
+#      within 1e-15 of it, with its exact zeros. Header-only, as prefilter_roi;
 #    - choice_to_enum: ofxsChoiceToEnum() converts a Choice value to an enum only if it is one of its options,
 #      and returns no value otherwise (#327); ofxsChoiceToEnumForRender() and ofxsRenderFailsUnless() fail the
 #      render with a persistent message on an unknown value, and clear it on a known one (#348). Header-only;

@@ -23,7 +23,19 @@
 // Why: since both renders call it, transform3x3_paths, which compares them bit for bit, no longer checks its
 // weights; a wrong weight that is exact at d = 0 and 1 passes every render test but prefilter_feline's.
 //
+// And the weights that are computed faster than from their formula (#427), against that formula:
+// - ofxsFilterSincWeights (the plain interpolation), from one sine and cosine per axis:
+//   within 1e-15 of the normalised ofxsFilterKernel at 999 positions d, and exactly 1 and 0 at d = 0 and 1;
+// - Exact's widened sinc taps (ofxsFilterPrefilterTaps), whose sines are rotated from tap to tap: within 1e-15
+//   of the normalised ofxsFilterKernel for widths 1 to 64, and exactly 0 at the nonzero integer distances
+//   (#317), so that an axis that is not scaled down copies its pixels at a pixel centre;
+// - Feline's discrete Gaussian (ofxsFilterFelineGaussCompute, a backward recurrence), within 1e-15 of the
+//   normalised power series of the Bessel functions for variances from 1e-300 to 40, finite, summing to 1.
+// Why: these come out of the render tests' tolerances; a weight that drifts, or an exact zero that is lost,
+// changes rendered pixels without failing them.
+//
 // Prints one line per failed check, and exits with 0 if all passed.
+#include <algorithm>
 #include <climits>
 #include <cmath>
 #include <cstdio>
@@ -175,6 +187,148 @@ testSincAxis()
         check(ok, "sinc axis: the taps clamped to the int range", filter, true);
     }
 }
+
+// the weights from ofxsFilterKernel at the distances x[k], normalised
+template <int n>
+void
+kernelWeights(OFX::FilterEnum filter,
+              const double* x,
+              double* w)
+{
+    double sum = 0.;
+    for (int k = 0; k < n; ++k) {
+        w[k] = OFX::ofxsFilterKernel(filter, x[k]);
+        sum += w[k];
+    }
+    for (int k = 0; k < n; ++k) {
+        w[k] /= sum;
+    }
+}
+
+// ofxsFilterSincWeights against the normalised kernel, and exact at d = 0 and 1
+template <OFX::FilterEnum filter>
+void
+testSincWeights()
+{
+    constexpr int R = OFX::ofxsFilterSincRadius(filter);
+    double worst = 0.;
+    for (int i = 1; i < 1000; ++i) {
+        const double d = i / 1000.;
+        double w[2 * R];
+        OFX::ofxsFilterSincWeights<filter>(d, w);
+        double x[2 * R];
+        for (int k = 0; k < 2 * R; ++k) {
+            x[k] = d - (k - (R - 1));
+        }
+        double ref[2 * R];
+        kernelWeights<2 * R>(filter, x, ref);
+        for (int k = 0; k < 2 * R; ++k) {
+            worst = (std::max)( worst, std::abs(w[k] - ref[k]) );
+        }
+    }
+    check(worst <= 1e-15, "sinc weights: within 1e-15 of the kernel", filter, false);
+    bool exact = true;
+    for (double d : { 0., 1. }) {
+        double w[2 * R];
+        OFX::ofxsFilterSincWeights<filter>(d, w);
+        for (int k = 0; k < 2 * R; ++k) {
+            exact = exact && ( w[k] == ( (k == R - 1 + (int)d) ? 1. : 0. ) );
+        }
+    }
+    check(exact, "sinc weights: exactly 1 and 0 at d = 0 and 1", filter, false);
+}
+
+// Exact's widened sinc taps against the normalised kernel, and exact zeros at the integer distances
+template <OFX::FilterEnum filter>
+void
+testPrefilterSincTaps()
+{
+    double worst = 0.;
+    bool zeros = true;
+    for (double w : { 1., 1.25, 2., 3., 4., 7.3, 16., 64. }) {
+        for (int i = 0; i < 200; ++i) {
+            // pixel centres (every tenth position), where the distances are integers at integer widths
+            const double f = 100.5 + ( (i % 10 == 0) ? i / 10 : i * 0.0137 );
+            OFX::OfxsFilterPrefilterTaps taps;
+            if ( !OFX::ofxsFilterPrefilterTaps<filter>(f, w, false, -10000, 10000, -10000, 10000, &taps) ) {
+                check(false, "prefilter sinc taps: no tap", filter, false);
+                continue;
+            }
+            double x[OFX::OfxsFilterPrefilterTaps::capacity];
+            for (int k = 0; k < taps.n; ++k) {
+                x[k] = (taps.first + k + 0.5 - f) / w;
+            }
+            double sum = 0.;
+            for (int k = 0; k < taps.n; ++k) {
+                sum += OFX::ofxsFilterKernel(filter, x[k]);
+            }
+            for (int k = 0; k < taps.n; ++k) {
+                const double r = OFX::ofxsFilterKernel(filter, x[k]) / sum;
+                worst = (std::max)( worst, std::abs(taps.k[k] - r) );
+                if ( (x[k] != 0.) && ( x[k] == std::floor(x[k]) ) ) {
+                    zeros = zeros && (taps.k[k] == 0.);
+                }
+            }
+        }
+    }
+    check(worst <= 1e-15, "prefilter sinc taps: within 1e-15 of the kernel", filter, false);
+    check(zeros, "prefilter sinc taps: exactly 0 at the nonzero integer distances", filter, false);
+    // an axis that is not scaled down, at a pixel centre: the pixel itself
+    OFX::OfxsFilterPrefilterTaps taps;
+    OFX::ofxsFilterPrefilterTaps<filter>(10.5, 1., false, 0, 64, 0, 64, &taps);
+    bool copy = true;
+    for (int k = 0; k < taps.n; ++k) {
+        copy = copy && ( taps.k[k] == ( (taps.first + k == 10) ? 1. : 0. ) );
+    }
+    check(copy, "prefilter sinc taps: width 1 at a pixel centre is the pixel", filter, false);
+}
+
+// Feline's discrete Gaussian against the normalised power series exp(-v) I_n(v), I_n(v) = sum_k (v/2)^(2k+n) / (k!
+// (k+n)!), for variances from 1e-300 to 40
+void
+testFelineGauss()
+{
+    double worst = 0.;
+    bool finite = true;
+    double worstSum = 0.;
+    // 1e-300 ... 1 by decades, then the range where N grows to its cap (39.06, N = 25) and the cap's 40
+    const double large[] = { 2., 5., 10., 20., 30., 38., 39.06, 40. };
+    const int nLarge = (int)( sizeof(large) / sizeof(large[0]) );
+    for (int i = 0; i < 301 + nLarge; ++i) {
+        const double v = (i < 301) ? std::pow(10., -300. + i) : large[i - 301];
+        OFX::OfxsFilterFelineGauss g;
+        OFX::ofxsFilterFelineGaussCompute(v, &g);
+        const int N = g.N;
+        double ref[2 * OFX::OfxsFilterFelineGauss::kMaxN + 1];
+        double refSum = 0.;
+        for (int n = 0; n <= N; ++n) {
+            // the series, its first term (v/2)^n / n! computed as a product, so that it underflows only to 0
+            double t = 1.;
+            for (int m = 1; m <= n; ++m) {
+                t *= (v / 2.) / m;
+            }
+            double In = 0.;
+            for (int k = 0; k < 200 && t > 0.; ++k) {
+                In += t;
+                t *= (v / 2.) * (v / 2.) / ( (k + 1.) * (k + 1. + n) );
+            }
+            ref[N + n] = In;
+            ref[N - n] = In;
+            refSum += (n == 0) ? In : 2. * In;
+        }
+        double sum = 0.;
+        for (int k = 0; k <= 2 * N; ++k) {
+            finite = finite && std::isfinite(g.k[k]);
+            worst = (std::max)( worst, std::abs(g.k[k] - ref[k] / refSum) );
+            sum += g.k[k];
+        }
+        worstSum = (std::max)( worstSum, std::abs(sum - 1.) );
+    }
+    check(finite, "Feline Gaussian: finite", 0, false);
+    check(worst <= 1e-15, "Feline Gaussian: within 1e-15 of the series", 0, false);
+    check(worstSum <= 1e-15, "Feline Gaussian: sums to 1", 0, false);
+    std::printf("Feline Gaussian: %.2g from the series\n", worst);
+}
 } // namespace
 
 int
@@ -198,5 +352,12 @@ main()
     testSincAxis<OFX::eFilterLanczos4>();
     testSincAxis<OFX::eFilterLanczos6>();
     testSincAxis<OFX::eFilterSinc4>();
+    testSincWeights<OFX::eFilterLanczos4>();
+    testSincWeights<OFX::eFilterLanczos6>();
+    testSincWeights<OFX::eFilterSinc4>();
+    testPrefilterSincTaps<OFX::eFilterLanczos4>();
+    testPrefilterSincTaps<OFX::eFilterLanczos6>();
+    testPrefilterSincTaps<OFX::eFilterSinc4>();
+    testFelineGauss();
     return SxCheck::summary("filter dispatch");
 }
