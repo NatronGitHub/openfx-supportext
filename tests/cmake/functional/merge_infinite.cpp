@@ -13,7 +13,20 @@
 //   in double, so that a finite exact result stays finite (Geometric, Hard Light, Overlay, Average, Screen, Hypot,
 //   Atop, Matte, Disjoint Over), and a NaN input stays NaN;
 // - 8-bit and 16-bit merges compile and give the rounded results of the formulas, clamped to the range (no int
-//   overflow, no wrapping): 0, mid and maximum values, through mergePixel;
+//   overflow, no wrapping): 0, mid and maximum values, through mergePixel; and mergePixels() gives mergePixel()'s
+//   result on 8-bit and 16-bit rows, in place too;
+// - the fast path (issue #441): on ordinary inputs (below kMergeOrdinaryLimit), mergePixel() and the operators give
+//   the plain formula, in float, also with ordinaryInputs (no test), and a huge input keeps the double computation;
+//   mergePixels() gives mergePixel()'s result on every pixel of rows without a non-finite value, with one at the
+//   start, the middle or the end of a block, and in place (dst = B or A): an infinity keeps its limit, a NaN input
+//   stays NaN, a huge input keeps its double computation, and the operators computed in float (Over, Under, Atop,
+//   Matte, Out, Stencil, XOR, Color Dodge, Color Burn, Freeze, Geometric) are within 4 ulp of the largest product of
+//   their double formula on random ordinary inputs;
+// - the output check (mergeChecksOutputs()): the operators that compute their plain formula on every float input
+//   recompute exactly a pixel whose result is not finite, per pixel and per row, in place too: a float overflow of
+//   huge finite inputs (Average, Screen, Multiply) gives the double result, inf - inf its limit, and the masked
+//   alpha, which keeps the input test, its double computation; a signaling NaN input stays NaN in rows (Screen,
+//   Hard Light, Overlay);
 // - the helpers of the plug-ins that compute on MergeLimit: operator< (the larger weight of M is the larger, so that
 //   std::max and OFX::luminance's Maximum work; a strict weak ordering), mergeLimitValue(), and mergeLimitDot(), bit
 //   for bit the sum written out.
@@ -21,9 +34,14 @@
 // responsibility of the operator that would make it.
 //
 // Prints one line per failed check, and exits with 0 if all passed.
+#include <algorithm>
 #include <cfloat>
 #include <cmath>
+#include <cstdint>
 #include <cstdio>
+#include <cstring>
+#include <limits>
+#include <vector>
 
 #include "ofxsLut.h" // OFX::luminance
 #include "ofxsMerging.h"
@@ -342,6 +360,342 @@ checkLimitHelpers()
     const float pf[3] = { inf, inf, -inf };
     check( (float)mergeLimitDot(mf, pf), 0.f, "mergeLimitDot on floats: 0 inf + inf - inf is 0" );
 }
+
+// the bits of v and expected are equal, or both are NaN
+void
+checkSame(float v,
+          float expected,
+          const char* what)
+{
+    ++gChecks;
+    if ( !( (std::memcmp(&v, &expected, sizeof v) == 0) || ( std::isnan(v) && std::isnan(expected) ) ) ) {
+        ++gFailures;
+        std::printf("FAIL: %s (%.9g, expected %.9g)\n", what, v, expected);
+    }
+}
+
+// mergePixels() on a row of n RGBA pixels against mergePixel() on each pixel, out of place and in place (dst = B,
+// dst = A)
+template <OFX::MergeImages2D::MergingFunctionEnum f>
+void
+checkRow(bool alphaMasking,
+         const std::vector<float>& A,
+         const std::vector<float>& B,
+         const char* what)
+{
+    using namespace OFX::MergeImages2D;
+    const std::size_t n = A.size() / 4;
+    std::vector<float> a(n), b(n), expected(4 * n), row(4 * n);
+    for (std::size_t i = 0; i < n; ++i) {
+        a[i] = A[4 * i + 3];
+        b[i] = B[4 * i + 3];
+        mergePixel<f, float, 4, 1>(alphaMasking, &A[4 * i], a[i], &B[4 * i], b[i], &expected[4 * i]);
+    }
+    mergePixels<f, float, 4, 1>(alphaMasking, A.data(), a.data(), B.data(), b.data(), row.data(), n);
+    std::vector<float> inPlace = B;
+    mergePixels<f, float, 4, 1>(alphaMasking, A.data(), a.data(), inPlace.data(), b.data(), inPlace.data(), n);
+    std::vector<float> inPlaceA = A;
+    mergePixels<f, float, 4, 1>(alphaMasking, inPlaceA.data(), a.data(), B.data(), b.data(), inPlaceA.data(), n);
+    int differ = 0, differInPlace = 0, differInPlaceA = 0;
+    for (std::size_t k = 0; k < 4 * n; ++k) {
+        differ += (std::memcmp(&row[k], &expected[k], sizeof(float)) != 0);
+        differInPlace += (std::memcmp(&inPlace[k], &expected[k], sizeof(float)) != 0);
+        differInPlaceA += (std::memcmp(&inPlaceA[k], &expected[k], sizeof(float)) != 0);
+    }
+    check( (float)differ, 0.f, what );
+    check( (float)differInPlace, 0.f, what );
+    check( (float)differInPlaceA, 0.f, what );
+}
+
+template <OFX::MergeImages2D::MergingFunctionEnum f>
+void
+checkRows(const std::vector<float>& A,
+          const std::vector<float>& B,
+          const char* what)
+{
+    checkRow<f>(false, A, B, what);
+    checkRow<f>(true, A, B, what);
+}
+
+// The float plain path against the double formula (Natron 2.5.0's computation) of each operator that computes in
+// float, on random ordinary inputs: premultiplied colours, and wide colours in [-2, 2], alphas in [0, 1]. The
+// result is within a few ulp of the largest product of the formula (here 4 ulp), the precision criterion, which
+// a float formula that drifts further fails. The operators kept in double are not checked here.
+float
+ulpOf(double v)
+{
+    const float f = (float)std::fabs(v);
+
+    return std::nextafter(f, INFINITY) - f;
+}
+
+void
+checkDeviation(const char* what,
+               float v,
+               double exact,
+               double largest)
+{
+    ++gChecks;
+    const double tolerance = 4. * ulpOf( (std::max)( largest, std::fabs(exact) ) );
+    if ( !(std::fabs( (double)v - exact ) <= tolerance) ) {
+        ++gFailures;
+        std::printf("FAIL: %s: float %.9g, double %.17g, tolerance %.3g\n", what, v, exact, tolerance);
+    }
+}
+
+void
+checkFloatDeviation()
+{
+    using namespace OFX::MergeImages2D;
+    unsigned state = 12345u;
+    const auto uniform = [&state] { // in [0, 1)
+        state = state * 1664525u + 1013904223u;
+
+        return float(state >> 8) / 16777216.f;
+    };
+    for (int i = 0; i < 4000; ++i) {
+        const bool wide = (i % 2) == 1;
+        const float a = uniform(), b = uniform();
+        const float A = wide ? 4.f * uniform() - 2.f : a * 1.2f * uniform();
+        const float B = wide ? 4.f * uniform() - 2.f : b * 1.2f * uniform();
+        const double Ad = A, Bd = B, ad = a, bd = b;
+        const double Ab = std::fabs(Ad), Bb = std::fabs(Bd);
+        checkDeviation( "deviation: over", overFunc<float, 1>(A, B, a, b), Ad + Bd * (1 - ad), (std::max)(Ab, Bb) );
+        checkDeviation( "deviation: under", underFunc<float, 1>(A, B, a, b), Ad * (1 - bd) + Bd, (std::max)(Ab, Bb) );
+        checkDeviation( "deviation: atop", atopFunc<float, 1>(A, B, a, b), Ad * bd + Bd * (1 - ad),
+                        (std::max)(Ab, Bb) );
+        checkDeviation( "deviation: matte", matteFunc<float, 1>(A, B, a, b), Ad * ad + Bd * (1 - ad),
+                        (std::max)(Ab, Bb) );
+        checkDeviation( "deviation: out", outFunc<float, 1>(A, B, a, b), Ad * (1 - bd), Ab );
+        checkDeviation( "deviation: stencil", stencilFunc<float, 1>(A, B, a, b), Bd * (1 - ad), Bb );
+        checkDeviation( "deviation: xor", xorFunc<float, 1>(A, B, a, b), Ad * (1 - bd) + Bd * (1 - ad),
+                        (std::max)(Ab, Bb) );
+        if (A < 1) {
+            const double q = Bd / (1 - Ad);
+            checkDeviation( "deviation: color-dodge", colorDodgeFunc<float, 1>(A, B), (std::min)(1., q),
+                            (std::max)( Bb, (std::min)(1., std::fabs(q)) ) );
+        }
+        if (A > 0) {
+            const double q = (std::min)(1., (1 - Bd) / Ad);
+            checkDeviation( "deviation: color-burn", colorBurnFunc<float, 1>(A, B), 1 - q,
+                            (std::max)( 1., std::fabs(q) ) );
+        }
+        if (B > 0) {
+            const double q = std::sqrt( (std::max)(0., 1 - Ad) ) / Bd;
+            checkDeviation( "deviation: freeze", freezeFunc<float, 1>(A, B), (std::max)(0., 1 - q),
+                            (std::max)(1., q) );
+        }
+        if (Ad + Bd != 0) {
+            checkDeviation( "deviation: geometric", geometricFunc<float>(A, B), 2 * Ad * Bd / (Ad + Bd),
+                            (std::max)( std::fabs(2 * Ad * Bd), std::fabs(Ad + Bd) ) );
+        }
+    }
+}
+
+void
+checkFastPath()
+{
+    using namespace OFX::MergeImages2D;
+    // ordinary inputs: the plain formulas, with and without the test of the inputs
+    const float A = 0.75f, B = 0.375f, a = 0.5f, b = 0.25f;
+    checkSame( overFunc<float, 1>(A, B, a, b), A + B * (1 - a / 1.f), "fast path: over is its formula" );
+    // in float on ordinary inputs, and in double (Natron 2.5.0's computation) on a huge one: values where they differ
+    const float third = 1.f / 3, Bo = 0.3f, H = 3e20f;
+    checkSame( overFunc<float, 1>(0.25f, Bo, third, b), 0.25f + Bo * (1 - third / 1.f), "fast path: over in float" );
+    check( float( 0.25f + Bo * (1 - third / 1.f) != float( 0.25f + Bo * (1 - third / 1.) ) ), 1.f,
+           "fast path: the float and double formulas differ there" );
+    checkSame( overFunc<float, 1>(0.25f, H, third, b), float( 0.25f + H * (1 - third / 1.) ),
+               "over of a huge input: in double" );
+    check( float( 0.25f + H * (1 - third / 1.f) != float( 0.25f + H * (1 - third / 1.) ) ), 1.f,
+           "over of a huge input: the float and double formulas differ there" );
+    checkSame( (overFunc<float, 1, true>(A, B, a, b)), overFunc<float, 1>(A, B, a, b),
+               "fast path: over with ordinaryInputs" );
+    checkSame( (screenFunc<float, 1, true>(A, B)), screenFunc<float, 1>(A, B),
+               "fast path: screen with ordinaryInputs" );
+    checkSame( (multiplyFunc<float, 1, true>(-A, B)), (float)(-A * B), "fast path: multiply with ordinaryInputs" );
+    checkSame( (mergeAlphaUnion<float, 1, true>(a, b)), mergeAlphaUnion<float, 1>(a, b),
+               "fast path: alpha a + b - ab with ordinaryInputs" );
+    // the limit of the fast path: 1e18 is not ordinary, just below it is
+    check( mergeIsOrdinary(std::nextafter(kMergeOrdinaryLimit, 0.f), -0.5f) ? 1.f : 0.f, 1.f,
+           "fast path: just below 1e18 is ordinary" );
+    check( mergeIsOrdinary(kMergeOrdinaryLimit) ? 1.f : 0.f, 0.f, "fast path: 1e18 is not ordinary" );
+    check( mergeIsOrdinary(NAN) || mergeIsOrdinary(-inf) ? 1.f : 0.f, 0.f, "fast path: NaN and inf are not ordinary" );
+    const float values[] = { 0.f, -1e18f, std::nextafter(1e18f, 0.f), inf, NAN };
+    const bool expected[] = { true, false, true, false, false };
+    for (int i = 0; i < 5; ++i) {
+        check( mergeAreOrdinary(&values[i], 1) == expected[i] ? 1.f : 0.f, 1.f,
+               "fast path: mergeAreOrdinary on one value" );
+    }
+
+    // rows of 200 RGBA pixels (more than three blocks of mergePixels())
+    const std::size_t n = 200;
+    std::vector<float> rowA(4 * n), rowB(4 * n);
+    for (std::size_t k = 0; k < 4 * n; ++k) {
+        rowA[k] = 1.5f * float( (k * 37) % 101 ) / 100.f - 0.25f; // -0.25 to 1.25
+        rowB[k] = 1.5f * float( (k * 53) % 97 ) / 96.f - 0.25f;
+    }
+    checkRows<eMergeOver>(rowA, rowB, "rows: over, ordinary");
+    checkRows<eMergePlus>(rowA, rowB, "rows: plus, ordinary");
+    checkRows<eMergeMultiply>(rowA, rowB, "rows: multiply, ordinary");
+    checkRows<eMergeScreen>(rowA, rowB, "rows: screen, ordinary");
+    checkRows<eMergeDivide>(rowA, rowB, "rows: divide, ordinary");
+    checkRows<eMergeSoftLight>(rowA, rowB, "rows: soft-light, ordinary");
+    checkRows<eMergeHue>(rowA, rowB, "rows: hue, ordinary");
+    // non-finite and huge values at the start of the row, in the middle of a block, at the end of the row
+    std::vector<float> dirtyA = rowA, dirtyB = rowB;
+    dirtyA[0] = inf; dirtyB[0] = -inf;                   // plus: inf - inf, whose limit is 0
+    dirtyA[4 * 100 + 1] = NAN;                           // stays NaN
+    dirtyA[4 * 101 + 2] = 2.f; dirtyB[4 * 101 + 2] = -3.4e38f; // screen: computed in double, 3.4e38
+    dirtyB[4 * (n - 1) + 3] = inf;                       // an infinite alpha, the last value of the row
+    dirtyA[4 * 150] = -inf; dirtyB[4 * 150] = inf;       // freeze: its limit, 1
+    checkRows<eMergeOver>(dirtyA, dirtyB, "rows: over, with non-finite values");
+    checkRows<eMergePlus>(dirtyA, dirtyB, "rows: plus, with non-finite values");
+    checkRows<eMergeMultiply>(dirtyA, dirtyB, "rows: multiply, with non-finite values");
+    checkRows<eMergeScreen>(dirtyA, dirtyB, "rows: screen, with non-finite values");
+    checkRows<eMergeDivide>(dirtyA, dirtyB, "rows: divide, with non-finite values");
+    checkRows<eMergeSoftLight>(dirtyA, dirtyB, "rows: soft-light, with non-finite values");
+    checkRows<eMergeHue>(dirtyA, dirtyB, "rows: hue, with non-finite values");
+    checkRows<eMergeFreeze>(dirtyA, dirtyB, "rows: freeze, with non-finite values");
+    checkRows<eMergeCopy>(dirtyA, dirtyB, "rows: copy, with non-finite values");
+    // the values themselves
+    std::vector<float> alphaA(n), alphaB(n), d(4 * n);
+    for (std::size_t i = 0; i < n; ++i) {
+        alphaA[i] = dirtyA[4 * i + 3];
+        alphaB[i] = dirtyB[4 * i + 3];
+    }
+    mergePixels<eMergePlus, float, 4, 1>(false, dirtyA.data(), alphaA.data(), dirtyB.data(), alphaB.data(),
+                                         d.data(), n);
+    check( d[0], 0.f, "rows: plus of inf and -inf is 0 (the limit)" );
+    check( std::isnan(d[4 * 100 + 1]) ? 1.f : 0.f, 1.f, "rows: plus of a NaN stays NaN" );
+    check( d[4 * (n - 1) + 3], inf, "rows: plus of an infinite alpha is inf" );
+    checkSame( d[4 * 100], rowA[4 * 100] + rowB[4 * 100], "rows: plus next to a NaN is the plain formula" );
+    mergePixels<eMergeScreen, float, 4, 1>(false, dirtyA.data(), alphaA.data(), dirtyB.data(), alphaB.data(),
+                                           d.data(), n);
+    check( d[4 * 101 + 2], screenFunc<float, 1>(2.f, -3.4e38f), "rows: screen of a huge value is computed in double" );
+    check( std::isfinite(d[4 * 101 + 2]) ? 1.f : 0.f, 1.f, "rows: screen(2, -3.4e38) is finite" );
+    mergePixels<eMergeFreeze, float, 4, 1>(false, dirtyA.data(), alphaA.data(), dirtyB.data(), alphaB.data(),
+                                           d.data(), n);
+    check( d[4 * 150], 1.f, "rows: freeze of -inf over inf is 1 (the limit)" );
+}
+// mergePixels() on 8-bit and 16-bit rows compiles and gives mergePixel()'s result on every pixel, masked or not, out
+// of place and in place (dst = B)
+template <OFX::MergeImages2D::MergingFunctionEnum f, typename PIX, int maxValue>
+void
+checkIntegerRow(const char* what)
+{
+    using namespace OFX::MergeImages2D;
+    const std::size_t n = 150;
+    std::vector<PIX> A(4 * n), B(4 * n), a(n), b(n);
+    for (std::size_t k = 0; k < 4 * n; ++k) {
+        A[k] = PIX( (k * 37) % (maxValue + 1) );
+        B[k] = PIX( (k * 53 + 11) % (maxValue + 1) );
+    }
+    A[0] = 0; B[0] = maxValue; A[1] = maxValue; B[1] = maxValue; // the ends of the range
+    for (std::size_t i = 0; i < n; ++i) {
+        a[i] = A[4 * i + 3];
+        b[i] = B[4 * i + 3];
+    }
+    for (bool masking : { false, true }) {
+        std::vector<PIX> rows(4 * n), pixels(4 * n), inPlace = B;
+        mergePixels<f, PIX, 4, maxValue>(masking, A.data(), a.data(), B.data(), b.data(), rows.data(), n);
+        mergePixels<f, PIX, 4, maxValue>(masking, A.data(), a.data(), inPlace.data(), b.data(), inPlace.data(), n);
+        for (std::size_t i = 0; i < n; ++i) {
+            mergePixel<f, PIX, 4, maxValue>(masking, &A[4 * i], a[i], &B[4 * i], b[i], &pixels[4 * i]);
+        }
+        check( (rows == pixels) ? 1.f : 0.f, 1.f, what );
+        check( (inPlace == pixels) ? 1.f : 0.f, 1.f, what );
+    }
+}
+
+void
+checkIntegerRows()
+{
+    using namespace OFX::MergeImages2D;
+    checkIntegerRow<eMergePlus, unsigned char, 255>("8-bit rows: plus, as mergePixel");
+    checkIntegerRow<eMergeOver, unsigned char, 255>("8-bit rows: over, as mergePixel");
+    checkIntegerRow<eMergeScreen, unsigned char, 255>("8-bit rows: screen, as mergePixel");
+    checkIntegerRow<eMergeHardLight, unsigned char, 255>("8-bit rows: hard-light, as mergePixel");
+    checkIntegerRow<eMergePlus, unsigned short, 65535>("16-bit rows: plus, as mergePixel");
+    checkIntegerRow<eMergeMultiply, unsigned short, 65535>("16-bit rows: multiply, as mergePixel");
+    checkIntegerRow<eMergeOverlay, unsigned short, 65535>("16-bit rows: overlay, as mergePixel");
+    checkIntegerRow<eMergeHue, unsigned short, 65535>("16-bit rows: hue, as mergePixel");
+}
+// the output check (mergeChecksOutputs()): an operator that computes its plain formula on every input recomputes
+// exactly a pixel whose result is not finite, per pixel and per row, also in place
+void
+checkOutputCheck()
+{
+    using namespace OFX::MergeImages2D;
+    const float inf = std::numeric_limits<float>::infinity();
+    check( (mergeChecksOutputs(eMergePlus) && mergeChecksOutputs(eMergeScreen) && !mergeChecksOutputs(eMergeOver) &&
+            !mergeChecksOutputs(eMergeCopy) ) ? 1.f : 0.f, 1.f,
+           "output check: plus and screen check their outputs, over its inputs, copy neither" );
+    // per pixel: the plain formula overflows in float (inf), the exact one does not
+    const float A[4] = { 3e38f, 2.f, inf, 0.5f }, B[4] = { 3e38f, -3.4e38f, -inf, 0.25f };
+    float d[4];
+    mergePixel<eMergeAverage, float, 4, 1>(false, A, A[3], B, B[3], d);
+    check( d[0], 3e38f, "output check: average(3e38, 3e38) is 3e38, per pixel" );
+    check( d[2], 0.f, "output check: average(inf, -inf) is 0 (the limit), per pixel" );
+    checkSame( d[3], 0.375f, "output check: average of the other channel of that pixel" );
+    mergePixel<eMergeScreen, float, 4, 1>(false, A, A[3], B, B[3], d);
+    check( d[1], screenFunc<float, 1>(2.f, -3.4e38f), "output check: screen(2, -3.4e38), per pixel" );
+    float inPlace[4] = { B[0], B[1], B[2], B[3] };
+    mergePixel<eMergeScreen, float, 4, 1>(false, A, A[3], inPlace, B[3], inPlace);
+    check( inPlace[1], screenFunc<float, 1>(2.f, -3.4e38f), "output check: screen(2, -3.4e38), per pixel in place" );
+    const float mA[4] = { 0.5f, 0.5f, 0.5f, 1.f }, mB[4] = { 0.5f, 0.5f, 0.5f, 1e18f };
+    mergePixel<eMergePlus, float, 4, 1>(true, mA, mA[3], mB, mB[3], d);
+    check( d[3], mergeAlphaUnion<float, 1>(1.f, 1e18f), "output check: the masked alpha keeps its input test" );
+    // per row, out of place and in place (dst = B, dst = A): blocks with huge values whose plain results overflow
+    const std::size_t n = 150;
+    std::vector<float> rowA(4 * n), rowB(4 * n);
+    for (std::size_t k = 0; k < 4 * n; ++k) {
+        rowA[k] = float( (k * 37) % 101 ) / 100.f;
+        rowB[k] = float( (k * 53) % 97 ) / 96.f;
+    }
+    rowA[4 * 3] = 3e38f; rowB[4 * 3] = 3e38f;              // average, multiply: overflow in float
+    rowA[4 * 70 + 1] = 2.f; rowB[4 * 70 + 1] = -3.4e38f;   // screen: overflow in float
+    rowA[4 * 149 + 2] = inf; rowB[4 * 149 + 2] = -inf;     // inf - inf, the last pixel of the row
+    checkRows<eMergeAverage>(rowA, rowB, "output check: rows of average, with overflows");
+    checkRows<eMergeScreen>(rowA, rowB, "output check: rows of screen, with overflows");
+    checkRows<eMergeMultiply>(rowA, rowB, "output check: rows of multiply, with overflows");
+    checkRows<eMergePlus>(rowA, rowB, "output check: rows of plus, with overflows");
+    std::vector<float> alphaA(n), alphaB(n), row(4 * n), rowInPlace = rowB;
+    for (std::size_t i = 0; i < n; ++i) {
+        alphaA[i] = rowA[4 * i + 3];
+        alphaB[i] = rowB[4 * i + 3];
+    }
+    mergePixels<eMergeAverage, float, 4, 1>(false, rowA.data(), alphaA.data(), rowB.data(), alphaB.data(), row.data(), n);
+    check( row[4 * 3], 3e38f, "output check: average(3e38, 3e38) is 3e38, per row" );
+    check( row[4 * 149 + 2], 0.f, "output check: average(inf, -inf) is 0, per row" );
+    mergePixels<eMergeAverage, float, 4, 1>(false, rowA.data(), alphaA.data(), rowInPlace.data(), alphaB.data(),
+                                            rowInPlace.data(), n);
+    check( rowInPlace[4 * 3], 3e38f, "output check: average(3e38, 3e38) is 3e38, per row in place" );
+    check( rowInPlace[4 * 149 + 2], 0.f, "output check: average(inf, -inf) is 0, per row in place" );
+    // a signaling NaN input gives a NaN, per row too, where the vectorized selects of screen (and so of hard-light
+    // and overlay) could take it as a number
+    const std::uint32_t sNaNBits[2] = { 0x7f800001u, 0xff800abcu };
+    std::vector<float> sA(4 * n, 0x1.e9998cp-1f), sB(4 * n, 0.5f);
+    for (std::size_t k = 0; k < 4 * n; ++k) {
+        sB[k] = (k % 2) ? 1.5f : 0.5f;    // both branches of screen's select
+        sA[k] = (k % 3) ? 0x1.e9998cp-1f : 1.25f;
+    }
+    std::memcpy(&sB[4 * 91], &sNaNBits[0], 4);
+    std::memcpy(&sB[4 * 91 + 1], &sNaNBits[1], 4);
+    std::memcpy(&sA[4 * 130 + 2], &sNaNBits[0], 4);
+    std::memcpy(&sA[4 * 131 + 1], &sNaNBits[1], 4);
+    checkRows<eMergeScreen>(sA, sB, "output check: rows of screen, with signaling NaNs");
+    checkRows<eMergeHardLight>(sA, sB, "output check: rows of hard-light, with signaling NaNs");
+    checkRows<eMergeOverlay>(sA, sB, "output check: rows of overlay, with signaling NaNs");
+    std::vector<float> sa(n), sb(n), sRow(4 * n);
+    for (std::size_t i = 0; i < n; ++i) {
+        sa[i] = sA[4 * i + 3];
+        sb[i] = sB[4 * i + 3];
+    }
+    mergePixels<eMergeHardLight, float, 4, 1>(false, sA.data(), sa.data(), sB.data(), sb.data(), sRow.data(), n);
+    check( (std::isnan(sRow[4 * 91]) && std::isnan(sRow[4 * 91 + 1]) && std::isnan(sRow[4 * 130 + 2]) &&
+            std::isnan(sRow[4 * 131 + 1])) ? 1.f : 0.f, 1.f,
+           "output check: hard-light of a signaling NaN is NaN, per row" );
+}
 } // namespace
 
 int
@@ -352,7 +706,11 @@ main()
     checkHSL();
     checkHugeFinite();
     checkInteger();
+    checkIntegerRows();
     checkLimitHelpers();
+    checkFastPath();
+    checkFloatDeviation();
+    checkOutputCheck();
     std::printf("merge infinite: %d checks, %d failed\n", gChecks, gFailures);
 
     return gFailures ? 1 : 0;
