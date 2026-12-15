@@ -21,11 +21,11 @@
 //   (within 1e-12); turbulence is >= 0, and the sum of the weighted |noise| at random points;
 // - the periods, bit for bit at points of the 1/8 grid (where p - floor(p) is exact, so no rounding
 //   can differ): 2^32 along each axis, and no period 16 or 32 along z, at 8 points;
-// - with a NoisePeriod: in 1D to 4D, a period P along one axis repeats the noise bit for bit at +P, +2P
-//   and -P along it (points of the 1/8 grid), the other axes don't repeat, and the noise stays continuous
-//   across the wrap; every period 0 is the aperiodic noise and a period on an axis beyond the dimension is
-//   ignored, bit for bit; fbm and turbulence with an integer lacunarity loop with the period, and with
-//   lacunarity 2.5 they don't;
+// - with a NoisePeriod: in 1D to 4D, a period P along one axis repeats the noise bit for bit at +P,
+//   +2P, -P and +-6e12 P along it (points of the 1/8 grid), the other axes don't repeat, and the noise
+//   stays continuous across the wrap; every period 0 is the aperiodic noise and a period on an axis
+//   beyond the dimension is ignored, bit for bit; fbm and turbulence with an integer lacunarity loop
+//   with the period, and with lacunarity 2.5 they don't;
 // - a period along z that is a multiple of the table's size (16 in 3D, 32 in 4D) gives the former
 //   periodic lattice, z added to the hash and not hashed again (SupportExt 6f3fa1c's NoiseZ::periodic,
 //   the reference host's lattice in 3D): at the period 16 in 3D and 32 in 4D, its golden and 64
@@ -354,7 +354,9 @@ checkPeriodDim(const double (&points)[8][4])
             int sameOther = 0, nOther = 0;
             for (const auto& e : points) {
                 const double n = noise1<dIn>(e, 0, period);
-                const double shifts[3] = { (double)P, 2. * P, -(double)P };
+                // also by a huge number of periods (cells about +-1e14, where the wrap takes most of the
+                // cell's bits), both ways
+                const double shifts[5] = { (double)P, 2. * P, -(double)P, 6e12 * P, -6e12 * P };
                 for (double d : shifts) {
                     double b[4] = { e[0], e[1], e[2], e[3] };
                     b[k] += d;
@@ -549,8 +551,14 @@ checkGradients()
     int n2[3][3] = {};       // [x + 1][y + 1]
     int other = 0;
     for (int i = 0; i < count; ++i) {
-        const int64_t p[2] = { i - count / 2, 3 * i - count };
-        const double g1 = *OFX::Noise::detail::gradient<1>(p, 0, false);
+        // the hashes of the lattice points x = i - count / 2 in 1D and (x, y = 3 i - count) in 2D (seed
+        // 0): those of the corners of a cell whose two coordinates along each axis are the same
+        const uint32_t x = static_cast<uint32_t>(i - count / 2), y = static_cast<uint32_t>(3 * i - count);
+        const uint32_t lattice1[1][2] = { { x, x } }, lattice2[2][2] = { { x, x }, { y, y } };
+        uint32_t h1[2], h2[4];
+        OFX::Noise::detail::cornerHashes<1>(lattice1, 0, false, h1);
+        OFX::Noise::detail::cornerHashes<2>(lattice2, 0, false, h2);
+        const double g1 = *OFX::Noise::detail::gradient<1>(h1[0]);
         if (g1 == 2.) {
             ++n1[0];
         } else if (g1 == -2.) {
@@ -560,7 +568,7 @@ checkGradients()
         } else {
             ++other;
         }
-        const double* g2 = OFX::Noise::detail::gradient<2>(p, 0, false);
+        const double* g2 = OFX::Noise::detail::gradient<2>(h2[0]);
         const bool unit = (g2[0] == 0. || std::fabs(g2[0]) == 1.) && (g2[1] == 0. || std::fabs(g2[1]) == 1.) &&
                           !(g2[0] == 0. && g2[1] == 0.);
         if (unit) {
