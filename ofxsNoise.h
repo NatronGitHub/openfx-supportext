@@ -79,6 +79,7 @@
 
 #include <cassert>
 #include <cmath>
+#include <iterator> // std::size
 #include <stdint.h> // uint32_t, int64_t
 
 namespace OFX {
@@ -114,7 +115,7 @@ struct NoisePeriod
 namespace detail {
 // The gradients of the 1D noise: +-2 (3/8 each) and 0 (1/4), twice the x component of a uniform
 // choice of kGradients2, as the reference's 1D noise (measured).
-inline constexpr double kGradients1[8] = { 2, -2, 2, -2, 2, -2, 0, 0 };
+inline constexpr double kGradients1[8][1] = { { 2 }, { -2 }, { 2 }, { -2 }, { 2 }, { -2 }, { 0 }, { 0 } };
 
 // The gradients of the 2D noise: the 8 vectors (+-1, +-1), (+-1, 0) and (0, +-1), equally often, as
 // the reference's 2D noise (measured).
@@ -143,44 +144,77 @@ inline constexpr double kGradients4[32][4] = {
     { -1, 1, 1, 0 }, { -1, 1, -1, 0 }, { -1, -1, 1, 0 }, { -1, -1, -1, 0 },
 };
 
-// The gradient of the lattice point p (32-bit two's complement coordinates, already taken modulo the
-// periods): the chained hash of its coordinates, from the last to the first, starting from seed.
-// With zTablePeriodic (a period along z that is a multiple of the table's size), in 3D and 4D, z
-// (p[2], in [0, P)) is left out of the chain and added to the hash, not hashed again (see the header
-// comment); the 1D and 2D noises ignore it.
+// The chained hashes of the 2^dIn corners of a lattice cell. lattice[k][b] is the coordinate along
+// axis k (32-bit two's complement, already taken modulo the period) of the corners whose bit k is b;
+// the hash of corner c is the chained hash of its coordinates, from the last axis to the first,
+// starting from seed. With zAdded (a period along z that is a multiple of the table's size, 3D and
+// 4D), z is left out of the chain and added to the hash, not hashed again (see the header comment).
+// The corners that share their coordinates along the axes k to dIn - 1 share the chain down to axis
+// k, so each axis k hashes once for each distinct chain: 2 + 4 + ... + 2^dIn hashes in all (one level
+// fewer with zAdded).
 template <int dIn>
-inline const double*
-gradient(const int64_t* p,
-         uint32_t seed,
-         bool zTablePeriodic)
+inline void
+cornerHashes(const uint32_t (&lattice)[dIn][2],
+             uint32_t seed,
+             bool zAdded,
+             uint32_t (&h)[1 << dIn])
 {
-    const bool zAdded = dIn >= 3 && zTablePeriodic;
-    uint32_t h = seed;
+    // after axis k, h[j] is the chain of the corners whose bits along the hashed axes, from k up, are
+    // the bits of j; in place, from the last j, as h[j >> 1] (the chain above k) is read before it is
+    // overwritten
+    h[0] = seed;
+    int chains = 1;
     for (int k = dIn - 1; k >= 0; --k) {
-        if (k != 2 || !zAdded) {
-            h = hash32(static_cast<uint32_t>(p[k]), h);
+        if (k == 2 && zAdded) {
+            continue;
+        }
+        for (int j = 2 * chains - 1; j >= 0; --j) {
+            h[j] = hash32(lattice[k][j & 1], h[j >> 1]);
+        }
+        chains *= 2;
+    }
+    if constexpr (dIn >= 3) {
+        if (zAdded) {
+            // the chain of corner c is h[c without its bit 2]: spread from the last c, as above
+            for (int c = (1 << dIn) - 1; c >= 0; --c) {
+                h[c] = h[( (c >> 3) << 2 ) | (c & 3)] + lattice[2][(c >> 2) & 1];
+            }
         }
     }
-    if (zAdded) {
-        h += static_cast<uint32_t>(p[2]);
-    }
-    if (dIn == 1) {
-        return &kGradients1[h & 7U];
-    }
-    if (dIn == 2) {
-        return kGradients2[h & 7U];
-    }
-    if (dIn == 4) {
-        return kGradients4[h & 31U];
-    }
-
-    return kGradients3[h & 15U];
 }
 
-// No period is negative (see NoisePeriod).
-inline void
-assertPeriod(const NoisePeriod& period)
+// The gradient table of the dIn-dimensional noise (its size is a power of 2).
+template <int dIn>
+constexpr const auto&
+gradientTable()
 {
+    if constexpr (dIn == 1) {
+        return kGradients1;
+    } else if constexpr (dIn == 2) {
+        return kGradients2;
+    } else if constexpr (dIn == 3) {
+        return kGradients3;
+    } else {
+        return kGradients4;
+    }
+}
+
+// The gradient of the lattice point whose hash is h (see cornerHashes()).
+template <int dIn>
+inline const double*
+gradient(uint32_t h)
+{
+    return gradientTable<dIn>()[h % std::size( gradientTable<dIn>() )];
+}
+
+// The checks of the arguments of noise(), fbm() and turbulence(): the dimensions are in range, and
+// no period is negative (see NoisePeriod).
+template <int dIn, int dOut>
+inline void
+checkArguments(const NoisePeriod& period)
+{
+    static_assert(dIn >= 1 && dIn <= 4, "ofxsNoise: dIn is 1 to 4");
+    static_assert(dOut >= 1 && dOut <= 3, "ofxsNoise: dOut is 1 to 3");
     for (int k = 0; k < 4; ++k) {
         assert(period.cells[k] >= 0);
     }
@@ -201,44 +235,49 @@ noise1(const double* p,
        uint32_t seed,
        const NoisePeriod& period)
 {
-    double t[dIn], f[dIn];
-    int64_t cell[dIn], corner[dIn];
+    double offsets[dIn][2]; // the offsets from the cell's two corners along each axis: t and t - 1
+    uint32_t lattice[dIn][2]; // the cell's two coordinates along each axis (see cornerHashes())
     for (int k = 0; k < dIn; ++k) {
         if ( !(std::fabs(p[k]) < kMaxCoord) ) {
             return 0.; // also NaN
         }
         const double cellFloor = std::floor(p[k]);
-        cell[k] = static_cast<int64_t>(cellFloor);
-        t[k] = p[k] - cellFloor;
+        offsets[k][0] = p[k] - cellFloor;
+        offsets[k][1] = offsets[k][0] - 1.;
+        int64_t cell = static_cast<int64_t>(cellFloor);
+        int64_t next = cell + 1;
+        const int64_t P = period.cells[k];
+        if (P > 0) {
+            cell %= P; // floor modulo
+            if (cell < 0) {
+                cell += P;
+            }
+            next = (cell + 1 == P) ? 0 : cell + 1;
+        }
+        lattice[k][0] = static_cast<uint32_t>(cell);
+        lattice[k][1] = static_cast<uint32_t>(next);
     }
+    const int zTable = static_cast<int>( std::size( gradientTable<dIn>() ) ); // 16 in 3D, 32 in 4D
+    const bool zAdded = dIn >= 3 && period.cells[2] > 0 && period.cells[2] % zTable == 0;
+    uint32_t h[1 << dIn];
+    cornerHashes<dIn>(lattice, seed, zAdded, h);
     // the dot products of the corner gradients with the offsets from the corners; bit k of c is
     // the corner's offset along axis k
     double v[1 << dIn];
-    const int zTable = (dIn == 4) ? 32 : 16; // the size of the gradient table (3D and 4D)
-    const bool zTablePeriodic = period.cells[2] > 0 && period.cells[2] % zTable == 0;
     for (int c = 0; c < (1 << dIn); ++c) {
-        for (int k = 0; k < dIn; ++k) {
-            corner[k] = cell[k] + ( (c >> k) & 1 );
-            const int64_t P = period.cells[k];
-            if (P > 0) {
-                corner[k] = ( (corner[k] % P) + P ) % P; // floor modulo
-            }
-        }
-        const double* g = gradient<dIn>(corner, seed, zTablePeriodic);
+        const double* g = gradient<dIn>(h[c]);
         double dot = 0.;
         for (int k = 0; k < dIn; ++k) {
-            const double d = t[k] - ( (c >> k) & 1 );
+            const double d = offsets[k][(c >> k) & 1];
             dot = (k == 0) ? (g[0] * d) : (dot + g[k] * d);
         }
         v[c] = dot;
     }
     // blended with the fade along x, then y, then z, then w
     for (int k = 0; k < dIn; ++k) {
-        f[k] = fade(t[k]);
-    }
-    for (int k = 0; k < dIn; ++k) {
+        const double f = fade(offsets[k][0]);
         for (int c = 0; c < ( 1 << (dIn - 1 - k) ); ++c) {
-            v[c] = v[2 * c] + f[k] * (v[2 * c + 1] - v[2 * c]);
+            v[c] = v[2 * c] + f * (v[2 * c + 1] - v[2 * c]);
         }
     }
 
@@ -275,10 +314,21 @@ fractalSum(const double* in,
         }
         for (int j = 0; j < dOut; ++j) {
             const double n = noise1<dIn>( p, componentSeed(seed, j), period );
-            out[j] += amplitude * (absolute ? std::fabs(n) : n);
+            // an octave of 0 adds nothing, also where a huge gain made the amplitude infinite (inf * 0
+            // is NaN)
+            if (n != 0.) {
+                out[j] += amplitude * (absolute ? std::fabs(n) : n);
+            }
         }
         amplitude *= gain;
         frequency *= lacunarity;
+    }
+    // a sum of infinite octaves of opposite signs (inf - inf) has no limit: 0, as noise() is never NaN
+    // either; so is a sum with a NaN gain
+    for (int j = 0; j < dOut; ++j) {
+        if ( std::isnan(out[j]) ) {
+            out[j] = 0.;
+        }
     }
 }
 } // namespace detail
@@ -306,16 +356,16 @@ noise(const double* in,
       uint32_t seed = 0,
       const NoisePeriod& period = NoisePeriod())
 {
-    static_assert(dIn >= 1 && dIn <= 4, "noise: dIn is 1 to 4");
-    static_assert(dOut >= 1 && dOut <= 3, "noise: dOut is 1 to 3");
-    detail::assertPeriod(period);
+    detail::checkArguments<dIn, dOut>(period);
     for (int j = 0; j < dOut; ++j) {
         out[j] = detail::noise1<dIn>( in, detail::componentSeed(seed, j), period );
     }
 }
 
 // Fractional Brownian motion: the sum over the octaves i = 0 .. octaves - 1 of gain^i times the noise
-// at in * lacunarity^i (Perlin 1985). 0 octaves give 0.
+// at in * lacunarity^i (Perlin 1985). 0 octaves give 0. Never NaN: where a huge gain makes gain^i
+// infinite, an octave whose noise is 0 adds nothing, and the sum of infinite octaves of opposite signs
+// is 0; with a NaN gain, the sum is 0 where an octave after the first is not 0.
 template <int dIn, int dOut>
 inline void
 fbm(const double* in,
@@ -326,13 +376,12 @@ fbm(const double* in,
     uint32_t seed = 0,
     const NoisePeriod& period = NoisePeriod())
 {
-    static_assert(dIn >= 1 && dIn <= 4, "fbm: dIn is 1 to 4");
-    static_assert(dOut >= 1 && dOut <= 3, "fbm: dOut is 1 to 3");
-    detail::assertPeriod(period);
+    detail::checkArguments<dIn, dOut>(period);
     detail::fractalSum<dIn, dOut, false>(in, out, octaves, lacunarity, gain, seed, period);
 }
 
-// Turbulence: the same sum as fbm(), of the absolute values of the noises (Perlin 1985).
+// Turbulence: the same sum as fbm(), of the absolute values of the noises (Perlin 1985), also never
+// NaN.
 template <int dIn, int dOut>
 inline void
 turbulence(const double* in,
@@ -343,9 +392,7 @@ turbulence(const double* in,
            uint32_t seed = 0,
            const NoisePeriod& period = NoisePeriod())
 {
-    static_assert(dIn >= 1 && dIn <= 4, "turbulence: dIn is 1 to 4");
-    static_assert(dOut >= 1 && dOut <= 3, "turbulence: dOut is 1 to 3");
-    detail::assertPeriod(period);
+    detail::checkArguments<dIn, dOut>(period);
     detail::fractalSum<dIn, dOut, true>(in, out, octaves, lacunarity, gain, seed, period);
 }
 

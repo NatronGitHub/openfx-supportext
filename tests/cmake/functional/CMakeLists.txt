@@ -187,8 +187,9 @@ add_subdirectory(otherdir)
 #      32), and 0 at the lattice points, a NoisePeriod repeats it bit for bit (on exact grid points) along its
 #      axis only (fbm and turbulence with an integer lacunarity), a period along z that is a multiple of 16 (32
 #      in 4D) gives the former periodic lattice (its recorded values and its statistics) and any other one the
-#      hashed lattice, fbm and turbulence with 1 octave are the noise and its absolute value, and
-#      nyquistOctaves stops after the first octave at or past the Nyquist limit. Header-only, as prefilter_roi;
+#      hashed lattice, fbm and turbulence with 1 octave are the noise and its absolute value, they are never
+#      NaN with a huge or NaN gain, and nyquistOctaves stops after the first octave at or past the Nyquist
+#      limit. Header-only, as prefilter_roi;
 #    - lut_exact: ofxsLut.h's unclamped sRGB functions, hueOf and the exact BT.709 Y'PbPr matrix give the
 #      standards' values, and the clamped sRGB functions are unchanged;
 #    - file_open: read_file_utf8() (FILEOPEN) reads a file with a UTF-8 name byte for byte, an empty file as empty,
