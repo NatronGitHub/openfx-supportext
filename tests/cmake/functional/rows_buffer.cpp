@@ -7,10 +7,12 @@
 // Deringing, and both; and with Lanczos6 (whose radius is the table's) and Mitchell (its own table) in a few of these
 // modes (Mode::few: without and with Black Outside, Clamp with it, and Deringing and Clamp with it):
 // - affine transforms (a downscale by 3, a rotation by 20 degrees with a downscale by 2, a rotation by 70 degrees, whose
-//   rows follow the source columns, and an upscale by 2): in the passes of eFilterClampNegative, the buffer gives the
-//   per-pixel render bit for bit (the same sums in the same order); otherwise ofxsFilterInterpolate2DRows weighs each
-//   pixel by the product of its two weights and the buffer weighs each column's sum, so a few values (at most
-//   kOrderDiffer of them) may differ by the rounding of a float (at most kOrderUlps FLT_EPSILON, relative beyond 1);
+//   rows follow the source columns, and an upscale by 2): ofxsFilterInterpolate2DRows weighs each pixel by the product
+//   of its two weights and the buffer weighs each column's sum, so a few values (at most kOrderDiffer of them) may
+//   differ by the rounding of a float (at most kOrderUlps FLT_EPSILON, relative beyond 1). The passes of
+//   eFilterClampNegative do the same sums in the same order, but the compiler may fuse a multiply and an add into one
+//   FMA in one render and not in the other (GCC does by default with AVX2, -march=x86-64-v3), so they are held to the
+//   same bounds rather than bit for bit;
 // - perspectives: a downscale by 3 with a mild perspective, held to the bounds of affine transforms; and a keystone with
 //   a horizon (in the few modes only), where the buffer draws the row's line once per row and the per-pixel render
 //   draws it from each pixel, so the rounding of where it crosses a column can move a tap to the next table entry,
@@ -47,10 +49,11 @@ namespace {
 int g_failures = 0;
 
 // The bounds, each just above the largest difference measured on these cases with GCC 13 on x86-64 and Apple clang on
-// arm64: in affine transforms, at most kOrderDiffer of the values may differ by the order of the sums (measured
-// 1.2e-4 and 1.3e-4 of them, by at most 6e-8 on values up to 1.5), each by at most kOrderUlps FLT_EPSILON (relative
-// beyond 1); in the keystone, at most kPerspDiffer of the values may differ (3.5e-4 and 4.1e-4), by at most kPerspMax
-// (6.35e-3 on both, near its horizon).
+// arm64. In affine transforms, at most kOrderDiffer of the values may differ, each by at most kOrderUlps FLT_EPSILON
+// (relative beyond 1): measured, 1.2e-4 and 1.3e-4 of the values by the order of the sums, by at most 6e-8 on values
+// up to 1.5. The passes of eFilterClampNegative differ only with GCC at -march=x86-64-v3, by its fused multiply-adds:
+// 4.6e-5 of the values, by at most 3e-8. In the keystone, at most kPerspDiffer of the values may differ (3.5e-4 and
+// 4.1e-4), by at most kPerspMax (6.35e-3 on both, near its horizon).
 constexpr double kOrderDiffer = 2e-4;
 constexpr double kOrderUlps = 2;
 constexpr double kPerspDiffer = 5e-4;
@@ -302,9 +305,6 @@ check(const char* fname,
             std::vector<float> ref(n), buf(n);
             render(fn, s, Arrays::eNone, c, 0, c.oh, &ref);
             render(fn, s, Arrays::eKept, c, 0, c.oh, &buf);
-            // the passes of eFilterClampNegative: the same sums in the same order
-            const bool passes = (m.clampMode == OFX::FilterClampEnum::eFilterClampNegative) &&
-                                ( m.clipNegative || (m.clamp && OFX::ofxsFilterUsesClamp(filter)) );
             long differ = 0;
             long beyondOrder = 0; // values that differ by more than the rounding of the order of the sums
             long nanOneSide = 0; // values that are NaN on one side only: always a failure
@@ -323,7 +323,7 @@ check(const char* fname,
             }
             const bool ok = (nanOneSide == 0) &&
                             ( c.horizon ? ( (differ <= kPerspDiffer * n) && (maxDiff <= kPerspMax) ) :
-                              passes ? (differ == 0) : ( (differ <= kOrderDiffer * n) && (beyondOrder == 0) ) );
+                              ( (differ <= kOrderDiffer * n) && (beyondOrder == 0) ) );
             std::printf("%s, %s, %s: %ld of %zu values differ, by up to %g (%ld NaN on one side)\n", fname, c.name, m.name, differ, n,
                         maxDiff, nanOneSide);
             std::fflush(stdout);
