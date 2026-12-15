@@ -19,6 +19,10 @@
 // - fbm and turbulence with 1 octave are the noise and its absolute value, bit for bit (also where
 //   the noise is negative), and 0 with 0 octaves; with 2 octaves, the sum of the two weighted noises
 //   (within 1e-12); turbulence is >= 0, and the sum of the weighted |noise| at random points;
+// - with a huge gain (an octave's amplitude infinite), fbm and turbulence are never NaN: 0 at a lattice
+//   point, the finite octaves where the infinite ones are 0, and 0 where infinite octaves have opposite
+//   signs (https://github.com/NatronGitHub/openfx-supportext/issues/429); with a NaN gain, 0 where an
+//   octave after the first is not 0;
 // - the periods, bit for bit at points of the 1/8 grid (where p - floor(p) is exact, so no rounding
 //   can differ): 2^32 along each axis, and no period 16 or 32 along z, at 8 points;
 // - with a NoisePeriod: in 1D to 4D, a period P along one axis repeats the noise bit for bit at +P,
@@ -699,6 +703,50 @@ checkFractal()
     check(noise1<3>(p, 1) != n, "a seed gives another noise", noise1<3>(p, 1), n);
 }
 
+// A huge gain: the amplitude of octave i, gain^i, is infinite from octave 2 on, and fbm and turbulence
+// are never NaN (inf * 0 and inf - inf were): an octave of 0 adds nothing, and infinite octaves of
+// opposite signs give 0. A NaN gain gives 0 where an octave after the first is not 0.
+void
+checkFractalOverflow()
+{
+    const double huge = 1e300; // octave 2: 1e600, infinite
+    const double origin[3] = { 0., 0., 0. }; // every octave is at a lattice point: 0
+    double f, t;
+    OFX::Noise::fbm<3, 1>(origin, &f, 3, 2., huge);
+    OFX::Noise::turbulence<3, 1>(origin, &t, 3, 2., huge);
+    check(f == 0. && t == 0., "huge gain: 0 at a lattice point", f, t);
+    // octaves 1 and 2 at lattice points (1, 1, 1) and (2, 2, 2): octave 0 alone
+    const double half[3] = { 0.5, 0.5, 0.5 };
+    OFX::Noise::fbm<3, 1>(half, &f, 3, 2., huge);
+    check(f == noise1<3>(half) && f != 0., "huge gain: infinite octaves of 0 add nothing", f, noise1<3>(half));
+    // octaves 2 and 3 (at 4 p and 8 p) infinite: +-inf with the same sign, 0 with opposite signs
+    std::mt19937 rng(11);
+    std::uniform_real_distribution<double> coord(-10., 10.);
+    int opposite = 0, nans = 0;
+    for (int i = 0; i < 1000; ++i) {
+        const double r[3] = { coord(rng), coord(rng), coord(rng) };
+        const double r4[3] = { 4. * r[0], 4. * r[1], 4. * r[2] }, r8[3] = { 8. * r[0], 8. * r[1], 8. * r[2] };
+        const double n2 = noise1<3>(r4), n3 = noise1<3>(r8);
+        OFX::Noise::fbm<3, 1>(r, &f, 4, 2., huge);
+        const double expected = (n2 * n3 < 0.) ? 0. : (n2 + n3 > 0.) ? HUGE_VAL : -HUGE_VAL;
+        opposite += (n2 * n3 < 0.);
+        check(f == expected, "huge gain: fbm is +-inf, or 0 for infinite octaves of opposite signs", f, expected);
+        for (const double g : { huge, -huge }) { // with -huge, the signs of the infinite octaves alternate
+            OFX::Noise::fbm<3, 1>(r, &f, 4, 2., g);
+            OFX::Noise::turbulence<3, 1>(r, &t, 4, 2., g);
+            nans += std::isnan(f) + std::isnan(t);
+        }
+    }
+    check(opposite > 100, "huge gain: infinite octaves of opposite signs happen", opposite, 100);
+    // a NaN gain: the octaves from 1 on are NaN, and the sum is 0 (off the lattice)
+    const double nan = std::numeric_limits<double>::quiet_NaN();
+    const double q[3] = { 0.3, 0.7, 0.1 };
+    OFX::Noise::fbm<3, 1>(q, &f, 3, 2., nan);
+    OFX::Noise::turbulence<3, 1>(q, &t, 3, 2., nan);
+    check(f == 0. && t == 0., "NaN gain: fbm and turbulence are 0", f, t);
+    check(nans == 0, "huge gain: fbm and turbulence are never NaN", nans, 0);
+}
+
 void
 checkPeriods()
 {
@@ -770,6 +818,7 @@ main()
     checkRangeAndContinuity<3>(rng);
     checkRangeAndContinuity<4>(rng);
     checkFractal();
+    checkFractalOverflow();
     checkPeriods();
     checkNyquist();
     std::printf("functional_noise: %d checks, %d failed\n", gChecks, gFailures);

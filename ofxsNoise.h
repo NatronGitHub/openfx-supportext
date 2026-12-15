@@ -311,10 +311,21 @@ fractalSum(const double* in,
         }
         for (int j = 0; j < dOut; ++j) {
             const double n = noise1<dIn>( p, componentSeed(seed, j), period );
-            out[j] += amplitude * (absolute ? std::fabs(n) : n);
+            // an octave of 0 adds nothing, also where a huge gain made the amplitude infinite (inf * 0
+            // is NaN)
+            if (n != 0.) {
+                out[j] += amplitude * (absolute ? std::fabs(n) : n);
+            }
         }
         amplitude *= gain;
         frequency *= lacunarity;
+    }
+    // a sum of infinite octaves of opposite signs (inf - inf) has no limit: 0, as noise() is never NaN
+    // either; so is a sum with a NaN gain
+    for (int j = 0; j < dOut; ++j) {
+        if ( std::isnan(out[j]) ) {
+            out[j] = 0.;
+        }
     }
 }
 } // namespace detail
@@ -351,7 +362,9 @@ noise(const double* in,
 }
 
 // Fractional Brownian motion: the sum over the octaves i = 0 .. octaves - 1 of gain^i times the noise
-// at in * lacunarity^i (Perlin 1985). 0 octaves give 0.
+// at in * lacunarity^i (Perlin 1985). 0 octaves give 0. Never NaN: where a huge gain makes gain^i
+// infinite, an octave whose noise is 0 adds nothing, and the sum of infinite octaves of opposite signs
+// is 0; with a NaN gain, the sum is 0 where an octave after the first is not 0.
 template <int dIn, int dOut>
 inline void
 fbm(const double* in,
@@ -368,7 +381,8 @@ fbm(const double* in,
     detail::fractalSum<dIn, dOut, false>(in, out, octaves, lacunarity, gain, seed, period);
 }
 
-// Turbulence: the same sum as fbm(), of the absolute values of the noises (Perlin 1985).
+// Turbulence: the same sum as fbm(), of the absolute values of the noises (Perlin 1985), also never
+// NaN.
 template <int dIn, int dOut>
 inline void
 turbulence(const double* in,
