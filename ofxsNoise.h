@@ -231,14 +231,15 @@ noise1(const double* p,
        uint32_t seed,
        const NoisePeriod& period)
 {
-    double t[dIn], f[dIn];
+    double offsets[dIn][2]; // the offsets from the cell's two corners along each axis: t and t - 1
     uint32_t lattice[dIn][2]; // the cell's two coordinates along each axis (see cornerHashes())
     for (int k = 0; k < dIn; ++k) {
         if ( !(std::fabs(p[k]) < kMaxCoord) ) {
             return 0.; // also NaN
         }
         const double cellFloor = std::floor(p[k]);
-        t[k] = p[k] - cellFloor;
+        offsets[k][0] = p[k] - cellFloor;
+        offsets[k][1] = offsets[k][0] - 1.;
         int64_t cell = static_cast<int64_t>(cellFloor);
         int64_t next = cell + 1;
         const int64_t P = period.cells[k];
@@ -263,18 +264,16 @@ noise1(const double* p,
         const double* g = gradient<dIn>(h[c]);
         double dot = 0.;
         for (int k = 0; k < dIn; ++k) {
-            const double d = t[k] - ( (c >> k) & 1 );
+            const double d = offsets[k][(c >> k) & 1];
             dot = (k == 0) ? (g[0] * d) : (dot + g[k] * d);
         }
         v[c] = dot;
     }
     // blended with the fade along x, then y, then z, then w
     for (int k = 0; k < dIn; ++k) {
-        f[k] = fade(t[k]);
-    }
-    for (int k = 0; k < dIn; ++k) {
+        const double f = fade(offsets[k][0]);
         for (int c = 0; c < ( 1 << (dIn - 1 - k) ); ++c) {
-            v[c] = v[2 * c] + f[k] * (v[2 * c + 1] - v[2 * c]);
+            v[c] = v[2 * c] + f * (v[2 * c + 1] - v[2 * c]);
         }
     }
 
