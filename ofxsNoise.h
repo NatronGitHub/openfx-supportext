@@ -207,10 +207,14 @@ gradient(uint32_t h)
     return gradientTable<dIn>()[h % std::size( gradientTable<dIn>() )];
 }
 
-// No period is negative (see NoisePeriod).
+// The checks of the arguments of noise(), fbm() and turbulence(): the dimensions are in range, and
+// no period is negative (see NoisePeriod).
+template <int dIn, int dOut>
 inline void
-assertPeriod(const NoisePeriod& period)
+checkArguments(const NoisePeriod& period)
 {
+    static_assert(dIn >= 1 && dIn <= 4, "ofxsNoise: dIn is 1 to 4");
+    static_assert(dOut >= 1 && dOut <= 3, "ofxsNoise: dOut is 1 to 3");
     for (int k = 0; k < 4; ++k) {
         assert(period.cells[k] >= 0);
     }
@@ -352,9 +356,7 @@ noise(const double* in,
       uint32_t seed = 0,
       const NoisePeriod& period = NoisePeriod())
 {
-    static_assert(dIn >= 1 && dIn <= 4, "noise: dIn is 1 to 4");
-    static_assert(dOut >= 1 && dOut <= 3, "noise: dOut is 1 to 3");
-    detail::assertPeriod(period);
+    detail::checkArguments<dIn, dOut>(period);
     for (int j = 0; j < dOut; ++j) {
         out[j] = detail::noise1<dIn>( in, detail::componentSeed(seed, j), period );
     }
@@ -374,9 +376,7 @@ fbm(const double* in,
     uint32_t seed = 0,
     const NoisePeriod& period = NoisePeriod())
 {
-    static_assert(dIn >= 1 && dIn <= 4, "fbm: dIn is 1 to 4");
-    static_assert(dOut >= 1 && dOut <= 3, "fbm: dOut is 1 to 3");
-    detail::assertPeriod(period);
+    detail::checkArguments<dIn, dOut>(period);
     detail::fractalSum<dIn, dOut, false>(in, out, octaves, lacunarity, gain, seed, period);
 }
 
@@ -392,9 +392,7 @@ turbulence(const double* in,
            uint32_t seed = 0,
            const NoisePeriod& period = NoisePeriod())
 {
-    static_assert(dIn >= 1 && dIn <= 4, "turbulence: dIn is 1 to 4");
-    static_assert(dOut >= 1 && dOut <= 3, "turbulence: dOut is 1 to 3");
-    detail::assertPeriod(period);
+    detail::checkArguments<dIn, dOut>(period);
     detail::fractalSum<dIn, dOut, true>(in, out, octaves, lacunarity, gain, seed, period);
 }
 
