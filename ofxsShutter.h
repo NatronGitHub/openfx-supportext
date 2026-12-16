@@ -19,45 +19,12 @@
  * ***** END LICENSE BLOCK ***** */
 
 /*
- * OFX Shutter parameter support
+ * Renamed ofxsTime.h: this forward lasts until openfx-misc's TimeBlur includes ofxsTime.h, then it is removed.
  */
 
 #ifndef openfx_supportext_ofxsShutter_h
 #define openfx_supportext_ofxsShutter_h
 
-#include <memory>
+#include "ofxsTime.h"
 
-#include "ofxsImageEffect.h"
-#include "ofxsMacros.h"
-
-
-#define kParamShutter "shutter"
-#define kParamShutterLabel "Shutter"
-#define kParamShutterHint "Controls how long (in frames) the shutter should remain open."
-
-#define kParamShutterOffset "shutterOffset"
-#define kParamShutterOffsetLabel "Shutter Offset"
-#define kParamShutterOffsetHint "Controls when the shutter should be open/closed. Ignored if there is no motion blur (i.e. shutter=0 or motionBlur=0)."
-#define kParamShutterOffsetOptionCentered "Centered", "Centers the shutter around the frame (from t-shutter/2 to t+shutter/2)", "centered"
-#define kParamShutterOffsetOptionStart "Start", "Open the shutter at the frame (from t to t+shutter)", "start"
-#define kParamShutterOffsetOptionEnd "End", "Close the shutter at the frame (from t-shutter to t)", "end"
-#define kParamShutterOffsetOptionCustom "Custom", "Open the shutter at t+shuttercustomoffset (from t+shuttercustomoffset to t+shuttercustomoffset+shutter)", "custom"
-
-enum ShutterOffsetEnum
-{
-    eShutterOffsetCentered,
-    eShutterOffsetStart,
-    eShutterOffsetEnd,
-    eShutterOffsetCustom
-};
-
-
-#define kParamShutterCustomOffset "shutterCustomOffset"
-#define kParamShutterCustomOffsetLabel "Custom Offset"
-#define kParamShutterCustomOffsetHint "When custom is selected, the shutter is open at current time plus this offset (in frames). Ignored if there is no motion blur (i.e. shutter=0 or motionBlur=0)."
-
-namespace OFX {
-void shutterDescribeInContext(OFX::ImageEffectDescriptor &desc, OFX::ContextEnum context, OFX::PageParamDescriptor* page);
-void shutterRange(double time, double shutter, ShutterOffsetEnum shutteroffset, double shuttercustomoffset, OfxRangeD* range);
-}
 #endif /* defined(openfx_supportext_ofxsShutter_h) */

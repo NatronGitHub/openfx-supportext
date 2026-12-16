@@ -25,7 +25,7 @@
 #   FILEOPEN            ofxsFileOpen.cpp
 #   LUT                 ofxsLut.cpp
 #   MULTIPLANE          ofxsMultiPlane.cpp ofxsMaskFromInput.cpp
-#   SHUTTER             ofxsShutter.cpp
+#   SHUTTER             ofxsShutter.cpp (the shutter functions of ofxsTime.h)
 #   TRANSFORM3X3        ofxsTransform3x3.cpp ofxsTransform3x3Describe.cpp, Transform3x3Plugin, its render
 #                       and its describe helpers (+ SHUTTER; adds /bigobj with MSVC, -Wa,-mbig-obj with
 #                       MinGW GCC)

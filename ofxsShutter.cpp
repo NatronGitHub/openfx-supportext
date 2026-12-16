@@ -22,7 +22,7 @@
  * OFX Shutter parameter support
  */
 
-#include "ofxsShutter.h"
+#include "ofxsTime.h"
 
 #include "ofxsChoiceToEnum.h" // the check of defineChoiceParamByID()
 

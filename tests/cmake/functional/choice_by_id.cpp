@@ -34,7 +34,7 @@
 #include "ofxsGenerator.h"
 #include "ofxsMaskMix.h"
 #include "ofxsRamp.h"
-#include "ofxsShutter.h"
+#include "ofxsTime.h"
 #include "ofxsTransformInteract.h"
 
 namespace {
