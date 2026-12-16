@@ -31,7 +31,9 @@ existing projects in all four repositories.
   `ofxsMerging.h`, `ofxsCopier.h`, `ofxsImageBlenderMasked.h`,
   `ofxsLut.{h,cpp}` (colour LUTs, luminance), `ofxsNonFinite.h`,
   `ofxsRGBAProcessing.h`, `ofxsCurves.h`, `ofxsNoise.h` (gradient noise, fBm,
-  turbulence, and the rotated plane that an image samples the noise on).
+  turbulence, and the rotated plane that an image samples the noise on),
+  `ofxsGrainFit` (grain parameter fitting, no OFX dependency; its numpy twin
+  `parity/grainfit.py` changes with it).
 - **Plug-in scaffolding**: `ofxsGenerator`, `ofxsMultiPlane`,
   `ofxsMaskFromInput` and `ofxsInjectProcessor.h` (the Mask From Input menu
   and Inject), `ofxsMultiView.h`, `ofxsCoords.h`, `ofxsFormatResolution.h`,
@@ -148,7 +150,10 @@ ignores it, and CMake only warns that the variable is unused.
   reference host ([parity/README.md](parity/README.md)). Their unit tests run
   without the reference host, and `ci.yml` runs them:
   `python3 -I parity/test_nk.py` and `python3 -I parity/test_refhost_diff.py`
-  (the latter needs numpy for one of its tests).
+  (the latter needs numpy for one of its tests). `parity/test_grainfit.py`
+  also checks that `grainfit.py` gives the C++ results when `GRAINFIT_CPP`
+  names the `functional_grain_fit` test program, as ctest's
+  `functional_grain_fit_twin` does.
 - Check the OpenFX specification before writing or reviewing code that uses
   the OFX API: the `include/` headers and `Documentation/sources/Reference/`
   of [AcademySoftwareFoundation/openfx](https://github.com/AcademySoftwareFoundation/openfx),
