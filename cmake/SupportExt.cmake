@@ -47,6 +47,7 @@
 #   OPENMP              ofxsOpenMP.cpp, OFX::ofxsPinOpenMPRuntime() of ofxsThreadSuite.h
 #                       (links ${CMAKE_DL_LIBS});
 #                       compiled with <target>'s OpenMP flags, a no-op without OpenMP
+#   GRAINFIT            ofxsGrainFit.cpp (grain parameter fitting, OFX::GrainFit; no OFX dependency)
 # Options:
 #   ALL     every component above, plus OPENGL (not OSMESA)
 #   OPENGL  the OpenGL loader: glad/glad.cpp ofxsOGLUtilities.cpp, plus EGL, which
@@ -221,7 +222,7 @@ function(supportext_add_sources TARGET)
   # (see above for the imported targets it links).
   set(_components THREADS FILEOPEN LUT MULTIPLANE SHUTTER TRANSFORM3X3 TEXT OVERLAY
       POSITION_INTERACT TRANSFORM_INTERACT RECTANGLE_INTERACT GENERATOR RAMP TRACKING
-      OGL_FUNCTIONS EGL OPENMP)
+      OGL_FUNCTIONS EGL OPENMP GRAINFIT)
   set(_internal GLAD OPENGL OSMESA)
   set(_THREADS_SOURCES            ofxsThreadSuite.cpp)
   set(_FILEOPEN_SOURCES           ofxsFileOpen.cpp)
@@ -251,6 +252,7 @@ function(supportext_add_sources TARGET)
   set(_EGL_SOURCES                glad/gladegl.cpp)
   set(_OSMESA_SOURCES             ofxsOGLFunctions_mesa.cpp)
   set(_OPENMP_SOURCES             ofxsOpenMP.cpp)
+  set(_GRAINFIT_SOURCES           ofxsGrainFit.cpp)
   # components that call OpenGL, or use dlopen (glad, EGL)
   set(_gl_components TEXT OVERLAY POSITION_INTERACT TRANSFORM_INTERACT RECTANGLE_INTERACT
       GENERATOR RAMP TRACKING GLAD OGL_FUNCTIONS OPENGL)
