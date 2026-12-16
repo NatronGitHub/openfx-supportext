@@ -1326,8 +1326,8 @@ testMixClamp(Instance& in)
     std::printf("Mix clamp: eMixClamp, eMixClampWeight and eMixClampNone, their render, isIdentity, RoD and RoI\n");
 }
 
-// A transform so large that the source's corners overflow (Skew has no hard range; Scale's, +-10000, keeps them
-// finite): Skew X DBL_MAX, then a rotation by 45 degrees, gives a corner of the 40 x 30 source at +-inf; a
+// A transform so large that the source's corners overflow (Skew and Scale have no hard range, as in the reference
+// host): Skew X DBL_MAX, then a rotation by 45 degrees, gives a corner of the 40 x 30 source at +-inf; a
 // perspective whose homogeneous coordinate overflows gives corners at +-inf and NaN; and diag(1e300, 1, 1e-300) gives
 // finite corners whose image position (x / z) overflows. The RoD is then the infinite region, and the source RoI
 // (the inverse transform) the bounded one that an infinite region gives, never NaN or inf.
