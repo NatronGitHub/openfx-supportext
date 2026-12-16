@@ -63,8 +63,8 @@ enum class InputChannelMenu
 // The OFX plane string of the color layer.
 const std::string& getColorPlaneString();
 
-// The component index of RGBA channel rgbaIndex (0 to 3) in an image with these components (Alpha, RGB or
-// RGBA), or -1 if it has no such channel.
+// The component index of RGBA channel rgbaIndex (0 to 3) in an image with these components (Alpha, RGB, RGBA, or XY,
+// whose R and G are X and Y), or -1 if it has no such channel.
 int getColorChannelComponentIndex(PixelComponentEnum components, int rgbaIndex);
 
 // The layers that a channel option of the multiplane suites can name: the color layer, the hard-coded ones,

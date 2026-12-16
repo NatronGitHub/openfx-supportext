@@ -38,7 +38,7 @@ class DictCtx:
     ('option', label) for a choice; inputs maps an input label to its source.
     masks maps a node to its mask channel, planes (node, input label or None)
     to a plane, which is its own reference layer; par is the pixel aspect
-    ratio, which the context applies to CANONICAL_XY.
+    ratio, which the context applies to canonical_xy().
     """
 
     def __init__(
@@ -60,7 +60,7 @@ class DictCtx:
         return self.nodes[node][1].get(name)
 
     def _scale(self, node, name, dim):
-        canonical = nk.CANONICAL_XY.get(self.plugin(node), ())
+        canonical = nk.canonical_xy(self.plugin(node), self.version(node))
         return 1.0 / self.par if dim == 0 and name in canonical else 1.0
 
     def v(self, node, name, dim=0):
@@ -363,6 +363,30 @@ class FormatTest(unittest.TestCase):
         ctx = DictCtx({'a b': ('host.Unknown', {}, {})})
         with self.assertRaises(ValueError):
             nk.emit(ctx, ['a b'])
+
+
+class CanonicalXYTest(unittest.TestCase):
+    """canonical_xy() takes the entry of the plug-in's major, else its ID's."""
+
+    def test_by_major(self):
+        dirblur = 'net.sf.openfx.DirBlur'
+        self.assertEqual(nk.canonical_xy(dirblur, 1), {'translate', 'center'})
+        # DirBlur 2 has other parameters, which version 1's must not scale
+        self.assertEqual(nk.canonical_xy(dirblur, 2), frozenset())
+        transform = 'net.sf.openfx.TransformPlugin'
+        for major in (1, 2):
+            self.assertEqual(
+                nk.canonical_xy(transform, major), {'translate', 'center'}
+            )
+        self.assertEqual(nk.canonical_xy('host.Unknown', 1), frozenset())
+
+    def test_context_by_major(self):
+        nodes = {'D': ('net.sf.openfx.DirBlur', {'center': [4.0, 6.0]}, {})}
+        for major, x in ((1, 2.0), (2, 4.0)):
+            ctx = DefaultsCtx(nodes, {'D': major}, {})
+            ctx.par = 2.0
+            self.assertEqual(ctx.v('D', 'center', 0), x)
+            self.assertEqual(ctx.v('D', 'center', 1), 6.0)
 
 
 class MaskTest(unittest.TestCase):

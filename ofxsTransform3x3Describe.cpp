@@ -292,7 +292,7 @@ Transform3x3DescribeInContextEnd(ImageEffectDescriptor &desc,
     if (masked) {
         // GENERIC (MASKED)
         //
-        ofxsMaskMixDescribeParams(desc, page, maskFringe);
+        ofxsMaskMixDescribeParams(desc, page, maskFringe, options.mixClamp);
     }
 } // Transform3x3DescribeInContextEnd
 } // namespace OFX

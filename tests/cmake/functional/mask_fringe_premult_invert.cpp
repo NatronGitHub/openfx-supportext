@@ -28,8 +28,9 @@
 //   eMaskClampNone clamped to [0, 1], bit for bit (so unchanged for a mask in [0, 1]); and without it (the default)
 //   ofxsMaskMixPix gives the former raw weights, bit for bit, also outside [0, 1];
 // - ofxsMaskClampFromMajor gives eMaskClampWeight from the first major version with the clamp on, and eMaskClampNone
-//   before it, also at compile time;
-// - the Mix clamp (MixClampEnum): Mix is clamped to [0, 1] by default (the Mix param has no hard range); with
+//   before it, also at compile time; ofxsMixClampFromMajor gives eMixClampWeight and eMixClamp the same way, at compile
+//   time;
+// - the Mix clamp (MixClampEnum): Mix is clamped to [0, 1] by default (a host may not enforce its hard range); with
 //   eMixClampWeight and a mask, a Mix below 0 is 0 and a Mix above 1 multiplies the mask value, then the weight is
 //   clamped to [0, 1] (as the reference host's masked Transform renders it: with a mask of 0.25, a Mix of 2 gives
 //   0.5, and with a mask of 0.0625, Mix 11 gives 0.6875); Mix is extrapolated without bound with eMixClampNone (as the
@@ -485,6 +486,10 @@ checkMaskClamp()
 // ofxsMaskClampFromMajor at the boundaries of a first major version 3, also as a constant expression
 static_assert(OFX::ofxsMaskClampFromMajor(3, 3) == OFX::MaskClampEnum::eMaskClampWeight, "the first major version clamps");
 static_assert(OFX::ofxsMaskClampFromMajor(2, 3) == OFX::MaskClampEnum::eMaskClampNone, "the major version before doesn't");
+// ofxsMixClampFromMajor, the same way
+static_assert(OFX::ofxsMixClampFromMajor(3, 3) == OFX::MixClampEnum::eMixClampWeight, "the first major version weights Mix");
+static_assert(OFX::ofxsMixClampFromMajor(4, 3) == OFX::MixClampEnum::eMixClampWeight, "and the next ones");
+static_assert(OFX::ofxsMixClampFromMajor(2, 3) == OFX::MixClampEnum::eMixClamp, "the major version before clamps Mix");
 
 void
 checkMaskClampFromMajor()

@@ -621,6 +621,32 @@ interactRedraw(OfxInteractHandle)
     return kOfxStatOK;
 }
 
+/// The host's suite fetch (OFX::Private::gHost, which OFX::fetchSuite uses): the suites that install() sets, in
+/// their version 1, and no other. A test that needs another suite sets its own gHost after install().
+inline const void*
+fetchSuite(OfxPropertySetHandle /*host*/,
+           const char* name,
+           int version)
+{
+    if (version != 1) {
+        return NULL;
+    }
+    if (std::strcmp(name, kOfxPropertySuite) == 0) {
+        return OFX::Private::gPropSuite;
+    }
+    if (std::strcmp(name, kOfxParameterSuite) == 0) {
+        return OFX::Private::gParamSuite;
+    }
+    if (std::strcmp(name, kOfxImageEffectSuite) == 0) {
+        return OFX::Private::gEffectSuite;
+    }
+    if (std::strcmp(name, kOfxInteractSuite) == 0) {
+        return OFX::Private::gInteractSuite;
+    }
+
+    return NULL;
+}
+
 /// Install the suites in the Support library's globals (once per program).
 inline void
 install()
@@ -678,6 +704,8 @@ install()
     OFX::Private::gParamSuite = &prs;
     OFX::Private::gEffectSuite = &es;
     OFX::Private::gInteractSuite = &is;
+    static OfxHost host = { NULL, fetchSuite };
+    OFX::Private::gHost = &host;
     OFX::gHostDescriptionHasInit = true;
 }
 

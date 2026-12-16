@@ -125,7 +125,7 @@ ofxsTransformDescribeParams(ImageEffectDescriptor &desc,
         param->setDoubleType(eDoubleTypeScale);
         //param->setDimensionLabels("w","h");
         param->setDefault(1, 1);
-        // no hard range, as in the reference host (#422); set explicitly, as Mix's, for hosts with another default
+        // no hard range, as in the reference host (#422); set explicitly, for hosts with another default
         param->setRange(-DBL_MAX, -DBL_MAX, DBL_MAX, DBL_MAX);
         param->setDisplayRange(0.1, 0.1, 10, 10);
         param->setIncrement(0.01);

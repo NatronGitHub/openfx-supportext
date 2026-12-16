@@ -60,6 +60,11 @@
 #define kParamGeneratorRangeLabel "Frame Range"
 #define kParamGeneratorRangeHint "Time domain."
 
+#define kParamGeneratorRangeFromSource "frameRangeFromSource"
+#define kParamGeneratorRangeFromSourceLabel "From Source"
+#define kParamGeneratorRangeFromSourceHint "Take the Frame Range from the Source input, and keep it up to date: 1-1 " \
+    "if there is no Source input or it is not connected. Unchecking it keeps the current Frame Range values."
+
 enum GeneratorExtentEnum
 {
     eGeneratorExtentFormat = 0,
@@ -67,6 +72,31 @@ enum GeneratorExtentEnum
     eGeneratorExtentProject,
     eGeneratorExtentDefault,
 };
+
+/// The default of the From Source checkbox, next to Frame Range (general context only, where the plug-in gives its time
+/// domain: kOfxImageEffectActionGetTimeDomain). Checked, Frame Range is disabled, the time domain is the connected
+/// Source's frame range, or 1-1 without it (the reference host's generators without an input, and its Constant by
+/// default), and Frame Range shows it, updated when Source changes; unchecked, the time domain is Frame Range, as in
+/// Natron 2.5.0. A plug-in's major versions released unchecked keep that default, so that their projects keep their
+/// frames; from its first major version with the reference host's default, kFirstReferenceMajor, it is checked:
+/// ofxsGeneratorFrameRangeFromMajor(majorVersion, kFirstReferenceMajor) in describeInContext
+/// (generatorDescribeInContext or generatorDescribeFrameRange). A plug-in whose current major version is not in an
+/// official release changes it in place, without a minor version bump: its kFirstReferenceMajor is that current major.
+/// A class enum, as MaskClampEnum.
+enum class GeneratorFrameRangeEnum
+{
+    eGeneratorFrameRangeParam = 0, // From Source unchecked by default: the Frame Range values
+    eGeneratorFrameRangeFromSource, // checked by default: the Source's frame range, 1-1 without it
+};
+
+/// The default of From Source of a plug-in major version: checked from firstReferenceMajor on.
+constexpr GeneratorFrameRangeEnum
+ofxsGeneratorFrameRangeFromMajor(unsigned int major,
+                                 unsigned int firstReferenceMajor)
+{
+    return (major >= firstReferenceMajor) ? GeneratorFrameRangeEnum::eGeneratorFrameRangeFromSource :
+           GeneratorFrameRangeEnum::eGeneratorFrameRangeParam;
+}
 
 #define kParamGeneratorFormat kNatronParamFormatChoice
 #define kParamGeneratorFormatLabel "Format"
@@ -108,6 +138,8 @@ protected:
     OFX::ChoiceParam *_outputComponents;
     OFX::ChoiceParam *_outputBitDepth;
     OFX::Int2DParam  *_range;
+    OFX::BooleanParam *_rangeFromSource;
+    OFX::Clip *_rangeSrcClip; // the Source clip that From Source reads, if the plug-in defines one
     OFX::PushButtonParam *_recenter;
     bool _useOutputComponentsAndDepth;
 
@@ -127,7 +159,8 @@ public:
 
 protected:
 
-    // Override to return the source clip if there's any.
+    // Override to return the source clip if there's any: when it is connected, Center centres the rectangle on its RoD.
+    // From Source doesn't use it: it reads the clip named Source whenever the plug-in defines one.
     virtual OFX::Clip* getSrcClip() const { return 0; }
 
     void checkComponents(OFX::BitDepthEnum dstBitDepth, OFX::PixelComponentEnum dstComponents);
@@ -136,6 +169,10 @@ protected:
 
     // A derived plug-in that handles its own params calls this one for the others.
     virtual void changedParam(const OFX::InstanceChangedArgs &args, const std::string &paramName) OVERRIDE;
+
+    // A derived plug-in that handles clip changes itself calls this one too: it updates Frame Range from the Source
+    // with From Source.
+    virtual void changedClip(const OFX::InstanceChangedArgs &args, const std::string &clipName) OVERRIDE;
 
 private:
 
@@ -151,8 +188,17 @@ private:
         return getRegionOfDefinition(args.time, rod);
     }
 
-    /* override the time domain action, only for the general context */
+    /* override the time domain action, only for the general context: Frame Range, or with From Source the Source's
+       frame range (1-1 without it) */
     virtual bool getTimeDomain(OfxRangeD &range) OVERRIDE FINAL;
+
+    // the frame range that From Source gives, both to the time domain and to Frame Range: the whole frames that
+    // contain the connected Source's range, within int (NaN gives 1), else 1-1
+    OfxRangeI sourceFrameRange() const;
+
+    // with From Source, writes the Source's frame range into Frame Range if it differs (in kOfxActionInstanceChanged
+    // only, in one edit block)
+    void updateFrameRangeFromSource();
 
 
     void updateParamsVisibility();
@@ -253,16 +299,18 @@ void generatorDescribeInContext(PageParamDescriptor *page,
                                 PixelComponentEnum defaultComponents, // either RGBA, RGB, XY or Alpha
                                 bool useOutputComponentsAndDepth,
                                 ContextEnum context,
-                                bool reformat = true);
+                                bool reformat = true,
+                                GeneratorFrameRangeEnum frameRangeDefault = GeneratorFrameRangeEnum::eGeneratorFrameRangeParam);
 
 /// Extent, Center, Reformat (Natron), Format and the custom format size and PAR.
 void generatorDescribeFormat(PageParamDescriptor *page, OFX::ImageEffectDescriptor &desc,
                              GeneratorExtentEnum defaultType, bool reformat = true);
 /// Bottom Left, Size, Interactive Update and the hidden HiDPI parameter (the area overlay).
 void generatorDescribeArea(PageParamDescriptor *page, OFX::ImageEffectDescriptor &desc);
-/// Frame Range (general context only).
+/// Frame Range and From Source, on one line (general context only), From Source's default given by frameRangeDefault.
 void generatorDescribeFrameRange(PageParamDescriptor *page, OFX::ImageEffectDescriptor &desc,
-                                 ContextEnum context);
+                                 ContextEnum context,
+                                 GeneratorFrameRangeEnum frameRangeDefault = GeneratorFrameRangeEnum::eGeneratorFrameRangeParam);
 /// Output Components and Output Bit Depth (with the components and depths the host supports).
 void generatorDescribeOutputComponents(PageParamDescriptor *page, OFX::ImageEffectDescriptor &desc,
                                        OFX::ClipDescriptor &dstClip,

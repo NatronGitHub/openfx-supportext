@@ -167,7 +167,9 @@ add_subdirectory(otherdir)
 #      current time, with a transform that is the identity only at that time (its render, isIdentity, RoI and RoD,
 #      #419); also built as functional_transform3x3_roi_sanitize, see below;
 #    - generator_choices: GeneratorPlugin's RoD and clip preferences with Extent and Output Components values
-#      that are not options (#327); also built as functional_generator_choices_sanitize;
+#      that are not options (#327), and its From Source checkbox, which disables Frame Range and keeps it at the
+#      Source's range, 1-1 without one, its time domain included, in the general and generator contexts (#425);
+#      also built as functional_generator_choices_sanitize;
 #    - matrix_rotation: ofxsMatrix2D.h's rotations are exact at the multiples of 90 degrees, also about
 #      a centre as Transform builds them, translation included, and bit for bit unchanged at every other
 #      angle, as a released plug-in renders them (#296). Also built as functional_matrix_rotation_contract,
@@ -379,7 +381,8 @@ supportext_add_sources(functional_transform3x3_roi COMPONENTS TRANSFORM3X3)
 # - functional_transform3x3_roi_sanitize: the render, RoI and RoD with an unknown Filter (#306), Downscale
 #   Filtering (#312) or Shutter Offset;
 # - functional_overlay_pen_sanitize: the Ramp overlay with an unknown Type;
-# - functional_generator_choices_sanitize: the generator's RoD with an unknown Extent.
+# - functional_generator_choices_sanitize: the generator's RoD with an unknown Extent; also with
+#   -fsanitize=float-cast-overflow, for From Source's conversion of an infinite Source range to int.
 # With Clang and GCC (both have -fsanitize=enum), so that the Linux job gates them; not on Windows (MSVC and
 # clang-cl have no such option, and MinGW GCC no UBSan runtime).
 sx_test_program(functional_generator_choices generator_choices.cpp)
@@ -396,6 +399,9 @@ if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU" AND NOT WIN32)
     target_compile_options(${_t} PRIVATE -fsanitize=enum -fno-sanitize-recover=enum)
     target_link_options(${_t} PRIVATE -fsanitize=enum)
   endforeach()
+  target_compile_options(functional_generator_choices_sanitize PRIVATE
+                         -fsanitize=float-cast-overflow -fno-sanitize-recover=float-cast-overflow)
+  target_link_options(functional_generator_choices_sanitize PRIVATE -fsanitize=float-cast-overflow)
 endif()
 sx_test_program(functional_matrix_rotation matrix_rotation.cpp)
 target_include_directories(functional_matrix_rotation PRIVATE "${SX_SUPPORTEXT_DIR}")

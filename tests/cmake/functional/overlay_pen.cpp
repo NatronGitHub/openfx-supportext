@@ -23,7 +23,9 @@
 //   count the refused one again (#310). The circle drag sets Scale from the drag's start, so
 //   that a pass through the center, where Scale is 0, recovers when the pen moves out (#311).
 //   On a rotated, scaled and skewed transform, the Scale handles are picked where they are
-//   drawn, and drag along their own axes (#319).
+//   drawn, and drag along their own axes (#319). A Control drag of the center, which moves Center by the pen's
+//   motion divided by Scale and compensates Translate, keeps Center and Translate finite with a Scale X near DBL_MAX,
+//   which Scale's unbounded range allows (#435).
 // The tracker doesn't round (its params are written unrounded), so it has no sub-pixel cases.
 // A Ramp Type value that is not an option disables the overlay, as None (#327; also built with -fsanitize=enum).
 // RampInteractHelper also works with a plug-in's own params (RampInteractParams: other names, another None option,
@@ -43,6 +45,7 @@
 // then gets the pen actions with their inArgs.
 //
 // Prints one line per failed check, and exits with 0 if all passed.
+#include <cfloat>
 #include <cmath>
 #include <cstdio>
 #include <memory>
@@ -408,6 +411,52 @@ oldTransformParamsTranslated(SxMock::Effect& e,
     e.params.params[kParamTransformTranslateOld]->value[1] = 4.;
 }
 
+// oldTransformParams with Scale (d, 1)
+void
+oldTransformParamsScaleX(SxMock::Effect& e,
+                         bool interactive,
+                         double d)
+{
+    oldTransformParams(e, interactive, d);
+    e.params.params[kParamTransformScaleOld]->value[0] = d;
+    e.params.params[kParamTransformScaleOld]->value[1] = 1.;
+}
+
+// A Control drag of the center (a pivot) moves Center by the pen's motion divided by Scale (and unrotated, unskewed),
+// and compensates Translate with the inverse of that map, about the pen's motion. Matrix3x3::inverse refuses the map
+// beyond a Scale of about 4.5e307 (1 / DBL_MIN: its determinant is below DBL_MIN), and Translate is then unchanged;
+// below, Center and Translate stay finite too (Scale X DBL_MAX and -DBL_MAX, where Translate stays (0, 0); 1e307,
+// 1e300)
+void
+testTransformCenterHugeScale()
+{
+    const struct { double sx; const char* name; } cases[] = {
+        { DBL_MAX, "DBL_MAX" }, { -DBL_MAX, "-DBL_MAX" }, { 1e307, "1e307" }, { 1e300, "1e300" },
+    };
+    for (const auto& c : cases) {
+        const double sx = c.sx;
+        const std::string id = std::string("transform/center_pivot/ctrl/scale_x_") + c.name;
+        Session t(id, OFX::TransformOverlayDescriptorOldParamsV2().getMainEntry(), oldTransformParamsScaleX, true, sx);
+        t.key(kOfxInteractActionKeyDown, kOfxKey_Control_L);
+        check(t.down(101., 100.) == kOfxStatOK, id, "the first penDown is on the center point (trapped)");
+        t.motion(111., 100.);
+        t.motion(111., 120.);
+        t.up(111., 120.);
+        t.key(kOfxInteractActionKeyUp, kOfxKey_Control_L);
+        bool finite = true;
+        for (const char* name : { kParamTransformCenterOld, kParamTransformTranslateOld }) {
+            for (int dim = 0; dim < 2; ++dim) {
+                finite = finite && std::isfinite( t.value(name, dim) );
+            }
+        }
+        check(finite, id, "Center and Translate stay finite");
+        if (std::fabs(sx) == DBL_MAX) {
+            check(t.value(kParamTransformTranslateOld, 0) == 0. && t.value(kParamTransformTranslateOld, 1) == 0., id,
+                  "the inverse is refused: Translate is unchanged");
+        }
+    }
+}
+
 void
 testTransformCenterNotPivot()
 {
@@ -758,6 +807,7 @@ main()
     testTransformPressureOnlyOffGrid( OFX::TransformOverlayDescriptor().getMainEntry() );
     testTransformRefusedWrite( OFX::TransformOverlayDescriptor().getMainEntry() );
     testTransformCenterNotPivot();
+    testTransformCenterHugeScale();
     testTransformCircleDrag( OFX::TransformOverlayDescriptor().getMainEntry() );
     testTransformRotatedScaledSkewed( OFX::TransformOverlayDescriptor().getMainEntry() );
     testRampUnknownType( OFX::RampOverlayDescriptor().getMainEntry() );

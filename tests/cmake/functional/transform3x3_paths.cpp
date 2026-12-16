@@ -45,8 +45,9 @@
 //   (their blend is that of ofxsMaskMixPix, or ofxsPremultMaskMixPix, with the same flag);
 // - the Mix clamp (setMixClamp): Mix 2 and -1 render as Mix 1 and 0 with eMixClamp (the default) and with
 //   eMixClampWeight without a mask (with one, Mix 2 times the mask is clamped to [0, 1]), and unclamped with
-//   eMixClampNone; and isIdentity, the RoD and the RoI decide on the clamped Mix; ofxsMaskMixDescribeParams gives Mix
-//   no hard range (-DBL_MAX to DBL_MAX) and the display range [0, 1];
+//   eMixClampNone; and isIdentity, the RoD and the RoI decide on the clamped Mix; Mix's hard range is [0, 1] with
+//   eMixClamp (the default), [0, DBL_MAX] with eMixClampWeight and unbounded with eMixClampNone, three distinct ranges,
+//   its display range [0, 1] (ofxsMixDescribeParams, ofxsMaskMixDescribeParams, Transform3x3DescribeOptions);
 // - a transform whose corners overflow (a huge Skew): the RoD is the infinite region, the source RoI bounded;
 // - negative row bytes, which OFX allows (testFlippedRows): a source whose rows are in reverse order in memory
 //   renders as the same source stored in order, bit for bit, with every filter and Downscale Filtering, in float and
@@ -1325,8 +1326,8 @@ testMixClamp(Instance& in)
     std::printf("Mix clamp: eMixClamp, eMixClampWeight and eMixClampNone, their render, isIdentity, RoD and RoI\n");
 }
 
-// A transform so large that the source's corners overflow (Skew has no hard range; Scale's, +-10000, keeps them
-// finite): Skew X DBL_MAX, then a rotation by 45 degrees, gives a corner of the 40 x 30 source at +-inf; a
+// A transform so large that the source's corners overflow (Skew and Scale have no hard range, as in the reference
+// host): Skew X DBL_MAX, then a rotation by 45 degrees, gives a corner of the 40 x 30 source at +-inf; a
 // perspective whose homogeneous coordinate overflows gives corners at +-inf and NaN; and diag(1e300, 1, 1e-300) gives
 // finite corners whose image position (x / z) overflows. The RoD is then the infinite region, and the source RoI
 // (the inverse transform) the bounded one that an infinite region gives, never NaN or inf.
@@ -2703,8 +2704,7 @@ testIdentityDeringing(Instance& in,
 }
 
 // The opt-in params: Transform3x3DescribeInContextEnd, ofxsMaskMixDescribeParams and ofxsMaskDescribeParams define
-// Fringe, and ofxsPremultDescribeParams Invert, only when asked; and ofxsMaskMixDescribeParams's Mix has no hard
-// range
+// Fringe, and ofxsPremultDescribeParams Invert, only when asked; and Mix's hard range follows the MixClampEnum
 void
 testDescribeOptIn()
 {
@@ -2731,15 +2731,57 @@ testDescribeOptIn()
             ++gFailures;
             std::printf("FAIL describe %d: Fringe is %s\n", k, k == 2 ? "missing" : "defined without being asked for");
         }
-        if (k == 1) {
-            // Mix: no hard range, as in the reference host (set explicitly, for Resolve), and the display range [0, 1]
-            const auto& d = mock.params.params[kParamMix]->props.d;
-            ++gChecks;
-            if ( (d.at(kOfxParamPropMin) != V{ -DBL_MAX }) || (d.at(kOfxParamPropMax) != V{ DBL_MAX }) ||
-                 (d.at(kOfxParamPropDisplayMin) != V{ 0. }) || (d.at(kOfxParamPropDisplayMax) != V{ 1. }) ) {
-                ++gFailures;
-                std::printf("FAIL describe: Mix's range is not unbounded with the display range [0, 1]\n");
-            }
+    }
+    // Mix's hard range follows the MixClampEnum, bounded where the render clamps: [0, 1] with eMixClamp (the default),
+    // [0, DBL_MAX] with eMixClampWeight, unbounded (set explicitly, for Resolve) with eMixClampNone; the display range
+    // [0, 1] in all three. Through ofxsMixDescribeParams, ofxsMaskMixDescribeParams and a masked
+    // Transform3x3DescribeOptions
+    for (int k = 0; k < 9; ++k) {
+        SxMock::Effect mock(NULL);
+        OFX::ImageEffectDescriptor desc( mock.handle() );
+        constexpr OFX::MixClampEnum clamps[] = { OFX::MixClampEnum::eMixClamp, OFX::MixClampEnum::eMixClampWeight,
+                                                 OFX::MixClampEnum::eMixClampNone };
+        const OFX::MixClampEnum mixClamp = clamps[k % 3];
+        if (k < 3) {
+            OFX::ofxsMixDescribeParams(desc, NULL, mixClamp);
+        } else if (k < 6) {
+            OFX::ofxsMaskMixDescribeParams(desc, NULL, false, mixClamp);
+        } else {
+            OFX::Transform3x3DescribeOptions o;
+            o.mixClamp = mixClamp;
+            OFX::Transform3x3DescribeInContextEnd(desc, OFX::eContextFilter, NULL, true,
+                                                  OFX::Transform3x3Plugin::eTransform3x3ParamsTypeMotionBlur, o);
+        }
+        // the expected hard range of each clamp, in the order of clamps
+        constexpr struct { double min, max; const char* name; } ranges[] = {
+            { 0., 1., "[0, 1]" }, { 0., DBL_MAX, "[0, DBL_MAX]" }, { -DBL_MAX, DBL_MAX, "unbounded" },
+        };
+        const auto& r = ranges[k % 3];
+        const auto& d = mock.params.params[kParamMix]->props.d;
+        ++gChecks;
+        if ( (d.at(kOfxParamPropMin) != V{ r.min }) || (d.at(kOfxParamPropMax) != V{ r.max }) ||
+             (d.at(kOfxParamPropDisplayMin) != V{ 0. }) || (d.at(kOfxParamPropDisplayMax) != V{ 1. }) ) {
+            ++gFailures;
+            std::printf("FAIL describe %d: Mix's range is not %s with the display range [0, 1]\n", k, r.name);
+        }
+    }
+    // the defaults: eMixClamp's [0, 1]
+    for (int k = 0; k < 3; ++k) {
+        SxMock::Effect mock(NULL);
+        OFX::ImageEffectDescriptor desc( mock.handle() );
+        if (k == 0) {
+            OFX::ofxsMixDescribeParams(desc, NULL);
+        } else if (k == 1) {
+            OFX::ofxsMaskMixDescribeParams(desc, NULL);
+        } else {
+            OFX::Transform3x3DescribeInContextEnd(desc, OFX::eContextFilter, NULL, true,
+                                                  OFX::Transform3x3Plugin::eTransform3x3ParamsTypeMotionBlur);
+        }
+        const auto& d = mock.params.params[kParamMix]->props.d;
+        ++gChecks;
+        if ( (d.at(kOfxParamPropMin) != V{ 0. }) || (d.at(kOfxParamPropMax) != V{ 1. }) ) {
+            ++gFailures;
+            std::printf("FAIL describe default %d: Mix's hard range is not [0, 1]\n", k);
         }
     }
     // Deringing only with eFilterClampNegative (Transform3x3DescribeOptions, ofxsFilterDescribeParamsInterpolate2D),

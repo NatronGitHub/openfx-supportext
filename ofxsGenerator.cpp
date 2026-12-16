@@ -24,6 +24,7 @@
 
 #include "ofxsGenerator.h"
 
+#include <algorithm>
 #include <cmath>
 #include <cfloat> // DBL_MAX
 #include <cassert>
@@ -104,6 +105,8 @@ GeneratorPlugin::GeneratorPlugin(OfxImageEffectHandle handle,
     , _outputComponents(NULL)
     , _outputBitDepth(NULL)
     , _range(NULL)
+    , _rangeFromSource(NULL)
+    , _rangeSrcClip(NULL)
     , _recenter(NULL)
     , _useOutputComponentsAndDepth(useOutputComponentsAndDepth)
     , _supportsByte(supportsBitDepthByte)
@@ -149,6 +152,21 @@ GeneratorPlugin::GeneratorPlugin(OfxImageEffectHandle handle,
     if (getContext() == eContextGeneral) {
         _range   = fetchInt2DParam(kParamGeneratorRange);
         assert(_range);
+        // From Source, if the plug-in describes it (generatorDescribeFrameRange)
+        if ( paramExists(kParamGeneratorRangeFromSource) ) {
+            // its Enabled state is set by updateParamsVisibility(), through syncPrivateData() below
+            _rangeFromSource = fetchBooleanParam(kParamGeneratorRangeFromSource);
+            // the Source clip, if the plug-in defines one (most generators do, as an optional input), whether or not
+            // getSrcClip() returns it: asking the host first, since fetchClip throws for an unknown clip
+            const OfxImageEffectSuiteV1* suite =
+                static_cast<const OfxImageEffectSuiteV1*>( fetchSuite(kOfxImageEffectSuite, 1, true) );
+            OfxImageClipHandle clip = NULL;
+            OfxPropertySetHandle clipProps = NULL;
+            if ( suite && suite->clipGetHandle &&
+                 (suite->clipGetHandle(getHandle(), kOfxImageEffectSimpleSourceClipName, &clip, &clipProps) == kOfxStatOK) ) {
+                _rangeSrcClip = fetchClip(kOfxImageEffectSimpleSourceClipName);
+            }
+        }
     }
 
     // kOfxImageEffectPropSupportedPixelDepths is not a property of the effect instance
@@ -287,9 +305,15 @@ GeneratorPlugin::getTimeDomain(OfxRangeD &range)
     // this should only be called in the general context, ever!
     if (getContext() == eContextGeneral) {
         assert(_range);
-        // how many frames on the input clip
-        //OfxRangeD srcRange = _srcClip->getFrameRange();
+        if ( _rangeFromSource && _rangeFromSource->getValue() ) {
+            // the Source's live range, not Frame Range, which only shows it: an upstream change that sends no
+            // changedClip is still taken
+            const OfxRangeI r = sourceFrameRange();
+            range.min = r.min;
+            range.max = r.max;
 
+            return true;
+        }
         int min, max;
         _range->getValue(min, max);
         range.min = min;
@@ -299,6 +323,48 @@ GeneratorPlugin::getTimeDomain(OfxRangeD &range)
     }
 
     return false;
+}
+
+OfxRangeI
+GeneratorPlugin::sourceFrameRange() const
+{
+    OfxRangeI range = {1, 1};
+    if ( !_rangeSrcClip || !_rangeSrcClip->isConnected() ) {
+        return range;
+    }
+    const OfxRangeD r = _rangeSrcClip->getFrameRange();
+    // the int frames that contain the range, within int (an infinite range, INT_MIN to INT_MAX in Natron, included);
+    // NaN gives 1
+    const auto toInt = [](double v) {
+        if ( std::isnan(v) ) {
+            return 1;
+        }
+
+        return static_cast<int>( (std::max)( (double)std::numeric_limits<int>::min(),
+                                             (std::min)( v, (double)std::numeric_limits<int>::max() ) ) );
+    };
+    range.min = toInt( std::floor(r.min) );
+    range.max = toInt( std::ceil(r.max) );
+
+    return range;
+}
+
+void
+GeneratorPlugin::updateFrameRangeFromSource()
+{
+    if ( !_rangeFromSource || !_rangeFromSource->getValue() ) {
+        return;
+    }
+    // paramSetValue "should only be called from within a kOfxActionInstanceChanged or interact action" (ofxParam.h):
+    // changedParam and changedClip, never syncPrivateData or getClipPreferences. Only a change is written, in one
+    // edit block, so that an unchanged Source adds no undo step
+    const OfxRangeI r = sourceFrameRange();
+    int oldMin, oldMax;
+    _range->getValue(oldMin, oldMax);
+    if ( (r.min != oldMin) || (r.max != oldMax) ) {
+        EditBlock eb(*this, kParamGeneratorRangeFromSourceLabel, EditBlock::eBeginNow, EditBlock::eHostErrorsIgnore);
+        _range->setValue(r.min, r.max);
+    }
 }
 
 void
@@ -319,6 +385,21 @@ GeneratorPlugin::updateParamsVisibility()
     if (_hiDPI) {
         _hiDPI->setIsSecretAndDisabled(!hasSize);
     }
+    if (_rangeFromSource) {
+        _range->setEnabled( !_rangeFromSource->getValue() );
+    }
+}
+
+void
+GeneratorPlugin::changedClip(const InstanceChangedArgs & /*args*/,
+                             const string &clipName)
+{
+    // The reason is ignored on purpose: Frame Range is derived from Source and disabled while From Source is checked,
+    // so a value saved stale is also updated by the kOfxChangePluginEdited that a host sends after loading a project
+    // (Natron does)
+    if (clipName == kOfxImageEffectSimpleSourceClipName) {
+        updateFrameRangeFromSource();
+    }
 }
 
 void
@@ -327,6 +408,9 @@ GeneratorPlugin::changedParam(const InstanceChangedArgs &args,
 {
     if ( (paramName == kParamGeneratorExtent) && (args.reason == eChangeUserEdit) ) {
         updateParamsVisibility();
+    } else if (paramName == kParamGeneratorRangeFromSource) {
+        _range->setEnabled( !_rangeFromSource->getValue() );
+        updateFrameRangeFromSource();
     } else if (paramName == kParamGeneratorFormat) {
         //the host does not handle the format itself, do it ourselves; a Format value that is not one of its
         //options (a corrupt project, a buggy host or a script, #327) leaves the size and PAR as they are
@@ -860,18 +944,32 @@ generatorDescribeArea(PageParamDescriptor *page,
 void
 generatorDescribeFrameRange(PageParamDescriptor *page,
                             ImageEffectDescriptor &desc,
-                            ContextEnum context)
+                            ContextEnum context,
+                            GeneratorFrameRangeEnum frameRangeDefault)
 {
     // range (general context only)
     if (context == eContextGeneral) {
-        Int2DParamDescriptor *param = desc.defineInt2DParam(kParamGeneratorRange);
-        param->setLabel(kParamGeneratorRangeLabel);
-        param->setHint(kParamGeneratorRangeHint);
-        param->setDefault(1, 1);
-        param->setDimensionLabels("min", "max");
-        param->setAnimates(false); // can not animate, because it defines the time domain
-        if (page) {
-            page->addChild(*param);
+        {
+            Int2DParamDescriptor *param = desc.defineInt2DParam(kParamGeneratorRange);
+            param->setLabel(kParamGeneratorRangeLabel);
+            param->setHint(kParamGeneratorRangeHint);
+            param->setDefault(1, 1);
+            param->setDimensionLabels("min", "max");
+            param->setAnimates(false); // can not animate, because it defines the time domain
+            param->setLayoutHint(eLayoutHintNoNewLine, 1);
+            if (page) {
+                page->addChild(*param);
+            }
+        }
+        {
+            BooleanParamDescriptor *param = desc.defineBooleanParam(kParamGeneratorRangeFromSource);
+            param->setLabel(kParamGeneratorRangeFromSourceLabel);
+            param->setHint(kParamGeneratorRangeFromSourceHint);
+            param->setDefault(frameRangeDefault == GeneratorFrameRangeEnum::eGeneratorFrameRangeFromSource);
+            param->setAnimates(false); // as Frame Range
+            if (page) {
+                page->addChild(*param);
+            }
         }
     }
 } // generatorDescribeFrameRange
@@ -1099,11 +1197,12 @@ generatorDescribeInContext(PageParamDescriptor *page,
                            PixelComponentEnum defaultComponents, // either RGBA, RGB, XY or Alpha
                            bool useOutputComponentsAndDepth,
                            ContextEnum context,
-                           bool reformat)
+                           bool reformat,
+                           GeneratorFrameRangeEnum frameRangeDefault)
 {
     generatorDescribeFormat(page, desc, defaultType, reformat);
     generatorDescribeArea(page, desc);
-    generatorDescribeFrameRange(page, desc, context);
+    generatorDescribeFrameRange(page, desc, context, frameRangeDefault);
     if (useOutputComponentsAndDepth) {
         generatorDescribeOutputComponents(page, desc, dstClip, defaultComponents);
     }
