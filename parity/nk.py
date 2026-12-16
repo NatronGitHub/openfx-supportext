@@ -47,7 +47,7 @@ curve format, its node names) reaches nk.py through it. The context provides:
   value_script(node, name, dim, scale, offset), scalar(node, name, dim),
   vec(node, name, n, scale), process_channels(node, default): the effective
   values of the plug-in's parameters (the context applies the pixel aspect
-  ratio: x of the canonical 2D parameters of CANONICAL_XY is in pixels); opt()
+  ratio: x of the canonical 2D parameters of canonical_xy() is in pixels); opt()
   gives a choice as the plug-in's option ID (such as 'cubic'), not its label;
 - inputs(node): {input label: source node}; input_slots(node): [(index, label,
   source or None)]; the labels are the plug-in's clip names;
@@ -131,13 +131,13 @@ def tcl_quote(text, always=False):
 # The 2D positions and sizes (OFX double types XY and XYAbsolute) that the
 # converters write: OFX gives them in canonical coordinates, the reference host
 # in pixels, so x is divided by the pixel aspect ratio (y is the same in both).
+# Keyed by plug-in ID, or by (plug-in ID, major version) for a plug-in whose
+# majors have different parameters; look them up with canonical_xy().
 CANONICAL_XY = {
     'net.sf.cimg.CImgBlur': {'size'},
     'net.sf.openfx.TransformPlugin': {'translate', 'center'},
-    'net.sf.openfx.DirBlur': {
-        'translate',
-        'center',
-    },  # for the coming DirBlur converter
+    # version 1, built from Transform; version 2 has other parameters
+    ('net.sf.openfx.DirBlur', 1): {'translate', 'center'},
     'net.sf.openfx.GodRays': {'translate', 'center'},
     'net.sf.openfx.CornerPinPlugin': {
         '%s%d' % (s, i) for s in ('to', 'from') for i in range(1, 5)
@@ -158,6 +158,23 @@ CANONICAL_XY = {
         'p1',
     },
 }
+
+
+def canonical_xy(plugin, major):
+    """The canonical 2D parameters of a plug-in major version (CANONICAL_XY).
+
+    Args:
+        plugin: the plug-in ID.
+        major: the plug-in major version.
+
+    Returns:
+        A frozenset of the names of the parameters whose x is divided by the
+        pixel aspect ratio: the entry of (plugin, major), else that of plugin,
+        else an empty one.
+    """
+    return frozenset(
+        CANONICAL_XY.get((plugin, major), CANONICAL_XY.get(plugin, ()))
+    )
 
 
 # The reference host's names of the plug-ins' filters (the option IDs of
