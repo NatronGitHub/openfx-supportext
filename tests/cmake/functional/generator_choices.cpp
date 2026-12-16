@@ -10,17 +10,35 @@
 // - an Output Components or Output Bit Depth value that is not an option (-1, the map's None entry, entries past
 //   it, which the constructor doesn't set, one past the array and far past it) sets no components or depth on the
 //   Output clip (the host's), and the valid ones set theirs (RGBA, Alpha; Float); checkComponents (debug builds)
-//   accepts the Output Components and Bit Depth, refuses others, and doesn't check an unknown value (5, 9).
+//   accepts the Output Components and Bit Depth, refuses others, and doesn't check an unknown value (5, 9);
+// - the time domain and From Source, with From Source unchecked and checked, in the general and the generator
+//   contexts, without a Source input, with a disconnected one and with a connected one: unchecked, it is Frame Range
+//   (Natron 2.5.0's), Source or not, and Frame Range is enabled; checked, it is the connected Source's live frame
+//   range, else 1-1, and Frame Range is disabled; in the generator context the host decides (the action is not
+//   trapped); checking From Source writes the Source's range into Frame Range (once, in an edit block) and disables
+//   it, unchecking enables it; changedClip for Source (a range change, a disconnect, a reconnect) writes the new
+//   values, an unchanged Source or another clip writes nothing; the kOfxChangePluginEdited changedClip that
+//   follows a project load updates a stale Frame Range; a fractional, infinite, INT_MIN..INT_MAX, ±DBL_MAX or NaN
+//   Source range gives the whole frames that contain it, within int (NaN 1-1), the same in the time domain and in
+//   Frame Range; the Source clip is read also when getSrcClip() doesn't return it; ofxsGeneratorFrameRangeFromMajor
+//   checks From Source by default from the first major given on; generatorDescribeFrameRange defines Frame Range and
+//   From Source, with the given default, in the general context only.
 // Why: GeneratorPlugin cast the Extent and Format values to their enums (an unknown Format then wrote a PAR of
 // -1) and indexed its components map with the Output Components value, all undefined outside the options. Also
 // built as functional_generator_choices_sanitize (-fsanitize=enum), which stops at the load of a
-// GeneratorExtentEnum or EParamFormat outside its values.
+// GeneratorExtentEnum or EParamFormat outside its values. The time domain was always Frame Range (1-1 by default), so a
+// generator drawn over a clip reported one frame, where the reference host reports the input's frame range; From Source
+// gives that, and the released versions keep it unchecked, so that their projects keep their frames.
 //
 // Prints one line per failed check, and exits with 0 if all passed.
+#include <cfloat>
+#include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <limits>
 #include <new>
 #include <map>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -48,12 +66,37 @@ class TestGenerator
     : public GeneratorPlugin
 {
 public:
-    explicit TestGenerator(OfxImageEffectHandle handle)
+    // overridesSrcClip: getSrcClip() returns the Source clip (as Radial), else 0 (as CheckerBoard, which has one)
+    TestGenerator(OfxImageEffectHandle handle,
+                  bool hasSource,
+                  bool overridesSrcClip)
         : GeneratorPlugin(handle, true, true, true, true, true)
+        , _srcClip( (hasSource && overridesSrcClip) ? fetchClip(kOfxImageEffectSimpleSourceClipName) : NULL )
     {
     }
 
     bool rod(OfxRectD& r) { return getRegionOfDefinition(0., r); }
+
+    // the time domain action (GeneratorPlugin's is private and final)
+    bool timeDomain(OfxRangeD& r) { return static_cast<OFX::ImageEffect&>(*this).getTimeDomain(r); }
+
+    // the instance changed action for a param edited by the user, or for a clip
+    void paramChanged(const std::string& name)
+    {
+        OFX::InstanceChangedArgs args;
+        args.reason = OFX::eChangeUserEdit;
+        args.time = 0.;
+        changedParam(args, name);
+    }
+
+    void clipChanged(const std::string& name,
+                     OFX::InstanceChangeReason reason = OFX::eChangeUserEdit)
+    {
+        OFX::InstanceChangedArgs args;
+        args.reason = reason;
+        args.time = 0.;
+        changedClip(args, name);
+    }
 
     void clipPreferences(OFX::ClipPreferencesSetter& s) { getClipPreferences(s); }
 
@@ -72,7 +115,19 @@ public:
     }
 
 private:
+    OFX::Clip* getSrcClip() const OVERRIDE { return _srcClip; }
+
     void render(const OFX::RenderArguments& /*args*/) OVERRIDE {}
+
+    OFX::Clip* _srcClip;
+};
+
+// the Source input of the fake host's instance: none (as Constant), or one that is not connected or connected
+enum class Source
+{
+    eNone,
+    eDisconnected,
+    eConnected,
 };
 
 // the fake host's generator instance; extent, outputComponents and outputBitDepth are the values of the Choice params.
@@ -89,10 +144,14 @@ struct Instance
 
     Instance(int extent,
              int outputComponents,
-             int outputBitDepth = 0)
+             int outputBitDepth = 0,
+             Source source = Source::eNone,
+             bool fromSource = false,
+             const char* context = kOfxImageEffectContextGeneral,
+             bool overridesSrcClip = true)
         : mock(NULL)
     {
-        mock.props.s[kOfxImageEffectPropContext] = { kOfxImageEffectContextGeneral };
+        mock.props.s[kOfxImageEffectPropContext] = { context };
         mock.props.d[kOfxImageEffectPropProjectPixelAspectRatio] = { 1. };
         mock.props.d[kOfxImageEffectPropProjectSize] = { 640., 480. };
         mock.props.d[kOfxImageEffectPropProjectOffset] = { 0., 0. };
@@ -100,6 +159,11 @@ struct Instance
         SxMock::Props& out = mock.addClip(kOfxImageEffectOutputClipName);
         out.i[kOfxImageClipPropConnected] = { 0 };
         out.s[kOfxImageEffectPropSupportedComponents] = { kOfxImageComponentRGBA, kOfxImageComponentAlpha };
+        if (source != Source::eNone) {
+            SxMock::Props& src = mock.addClip(kOfxImageEffectSimpleSourceClipName);
+            src.i[kOfxImageClipPropConnected] = { source == Source::eConnected };
+            src.d[kOfxImageEffectPropFrameRange] = { 10., 50. };
+        }
         mock.addParam(kParamGeneratorExtent, kOfxParamTypeChoice, V{(double)extent});
         mock.addParam(kParamGeneratorFormat, kOfxParamTypeChoice, V{0.});
         mock.addParam(kParamGeneratorSize, kOfxParamTypeInteger2D, V{720., 576.});
@@ -110,12 +174,24 @@ struct Instance
         mock.addParam(kParamRectangleInteractInteractive, kOfxParamTypeBoolean, V{0.});
         mock.addParam(kParamGeneratorOutputComponents, kOfxParamTypeChoice, V{(double)outputComponents});
         mock.addParam(kParamGeneratorOutputBitDepth, kOfxParamTypeChoice, V{(double)outputBitDepth});
-        mock.addParam(kParamGeneratorRange, kOfxParamTypeInteger2D, V{1., 1.});
+        // Frame Range and From Source where generatorDescribeFrameRange defines them, the general context
+        if (std::strcmp(context, kOfxImageEffectContextGeneral) == 0) {
+            mock.addParam(kParamGeneratorRange, kOfxParamTypeInteger2D, V{3., 7.});
+            mock.addParam(kParamGeneratorRangeFromSource, kOfxParamTypeBoolean, V{fromSource ? 1. : 0.});
+        }
         std::memset( storage, 0x5a, sizeof(storage) );
-        plugin = new (storage) TestGenerator( mock.handle() );
+        plugin = new (storage) TestGenerator(mock.handle(), source != Source::eNone, overridesSrcClip);
     }
 
     ~Instance() { plugin->~TestGenerator(); }
+
+    // Frame Range's values, and whether it is enabled
+    double range(int dim) const { return mock.params.params.at(kParamGeneratorRange)->value[dim]; }
+
+    bool rangeEnabled() const { return mock.params.params.at(kParamGeneratorRange)->props.i.at(kOfxParamPropEnabled)[0] != 0; }
+
+    // the Source clip's properties
+    SxMock::Props& source() { return *mock.clips.at(kOfxImageEffectSimpleSourceClipName); }
 
     Instance(const Instance&) = delete;
     Instance& operator=(const Instance&) = delete;
@@ -136,6 +212,159 @@ struct Instance
         return out.s.count(prop) ? out.s[prop][0] : std::string("(not set)");
     }
 };
+// paramDefine of the fake host (which has none): the param, in the effect's param set
+OfxStatus
+paramDefine(OfxParamSetHandle paramSet,
+            const char* paramType,
+            const char* name,
+            OfxPropertySetHandle* propertySet)
+{
+    std::unique_ptr<SxMock::Param>& p = reinterpret_cast<SxMock::ParamSet*>(paramSet)->params[name];
+    p.reset(new SxMock::Param);
+    p->name = name;
+    p->type = paramType;
+    *propertySet = p->props.handle();
+
+    return kOfxStatOK;
+}
+
+// generatorDescribeFrameRange defines Frame Range and From Source, with the given default, in the general context only
+void
+testDescribeFrameRange()
+{
+    static OfxParameterSuiteV1 prs = *OFX::Private::gParamSuite;
+    prs.paramDefine = paramDefine;
+    OfxParameterSuiteV1* const saved = OFX::Private::gParamSuite;
+    OFX::Private::gParamSuite = &prs;
+    for (OFX::ContextEnum context : { OFX::eContextGeneral, OFX::eContextGenerator }) {
+        for ( GeneratorFrameRangeEnum frameRangeDefault : { GeneratorFrameRangeEnum::eGeneratorFrameRangeParam,
+                                                            GeneratorFrameRangeEnum::eGeneratorFrameRangeFromSource } ) {
+            SxMock::Effect mock(NULL);
+            OFX::ImageEffectDescriptor desc( mock.handle() );
+            OFX::generatorDescribeFrameRange(NULL, desc, context, frameRangeDefault);
+            const bool general = (context == OFX::eContextGeneral);
+            const auto& params = mock.params.params;
+            check( (params.count(kParamGeneratorRange) != 0) == general && (params.count(kParamGeneratorRangeFromSource) != 0) == general,
+                   general ? "Frame Range and From Source are defined in the general context" :
+                   "Frame Range and From Source are not defined in the generator context", static_cast<int>(frameRangeDefault) );
+            if (general && params.count(kParamGeneratorRangeFromSource)) {
+                const auto& i = params.at(kParamGeneratorRangeFromSource)->props.i;
+                const bool checked = (frameRangeDefault == GeneratorFrameRangeEnum::eGeneratorFrameRangeFromSource);
+                check( i.count(kOfxParamPropDefault) && (i.at(kOfxParamPropDefault)[0] != 0) == checked,
+                       "From Source's default is the one given", static_cast<int>(frameRangeDefault) );
+            }
+        }
+    }
+    OFX::Private::gParamSuite = saved;
+}
+
+// From Source on an instance in the general context with a connected Source of range 10-50 and Frame Range 3-7:
+// checking it writes 10-50 once, in an edit block, and disables Frame Range; changedClip follows the Source; unchecking
+// enables Frame Range, which keeps the values
+void
+testFromSource(SxMock::Host& host)
+{
+    Instance in(eGeneratorExtentDefault, 0, 0, Source::eConnected, false);
+    OfxRangeD r = { 0., 0. };
+    check(in.rangeEnabled() && in.plugin->timeDomain(r) && (r.min == 3.) && (r.max == 7.),
+          "unchecked: Frame Range is enabled and gives the time domain", 0);
+    in.mock.params.params[kParamGeneratorRangeFromSource]->value[0] = 1.;
+    host.writes.clear();
+    const int begun = host.editBlocksBegun, ended = host.editBlocksEnded;
+    in.plugin->paramChanged(kParamGeneratorRangeFromSource);
+    check(!in.rangeEnabled() && (in.range(0) == 10.) && (in.range(1) == 50.) && (host.writes.size() == 1) &&
+          (host.editBlocksBegun == begun + 1) && (host.editBlocksEnded == ended + 1),
+          "checking From Source disables Frame Range and writes the Source's range once, in an edit block", 0);
+    // the same Source again: nothing is written, and no edit block begins
+    host.writes.clear();
+    in.plugin->clipChanged(kOfxImageEffectSimpleSourceClipName);
+    check(host.writes.empty() && (host.editBlocksBegun == begun + 1), "an unchanged Source writes nothing", 0);
+    // an upstream range change without changedClip: the time domain is the live range, Frame Range not yet updated
+    in.source().d[kOfxImageEffectPropFrameRange] = { 20., 30. };
+    check(in.plugin->timeDomain(r) && (r.min == 20.) && (r.max == 30.) && (in.range(0) == 10.),
+          "the time domain is the Source's live range", 0);
+    // another clip's change writes nothing; Source's writes its range
+    in.plugin->clipChanged(kOfxImageEffectOutputClipName);
+    check(host.writes.empty(), "another clip's change writes nothing", 0);
+    in.plugin->clipChanged(kOfxImageEffectSimpleSourceClipName);
+    check( (in.range(0) == 20.) && (in.range(1) == 30.), "changedClip writes the Source's new range", 0 );
+    // disconnected: 1-1, in the time domain and in Frame Range
+    in.source().i[kOfxImageClipPropConnected] = { 0 };
+    in.plugin->clipChanged(kOfxImageEffectSimpleSourceClipName);
+    check(in.plugin->timeDomain(r) && (r.min == 1.) && (r.max == 1.) && (in.range(0) == 1.) && (in.range(1) == 1.),
+          "a disconnected Source gives 1-1", 0);
+    // reconnected to a Source of another range
+    in.source().i[kOfxImageClipPropConnected] = { 1 };
+    in.source().d[kOfxImageEffectPropFrameRange] = { -5., 12. };
+    in.plugin->clipChanged(kOfxImageEffectSimpleSourceClipName);
+    check(in.plugin->timeDomain(r) && (r.min == -5.) && (r.max == 12.) && (in.range(0) == -5.) && (in.range(1) == 12.),
+          "a reconnected Source gives its own range", 0);
+    // unchecked: Frame Range is enabled again and gives the time domain, with the values it shows
+    in.mock.params.params[kParamGeneratorRangeFromSource]->value[0] = 0.;
+    host.writes.clear();
+    in.plugin->paramChanged(kParamGeneratorRangeFromSource);
+    in.source().d[kOfxImageEffectPropFrameRange] = { 100., 200. };
+    in.plugin->clipChanged(kOfxImageEffectSimpleSourceClipName);
+    check(in.rangeEnabled() && host.writes.empty() && in.plugin->timeDomain(r) && (r.min == -5.) && (r.max == 12.),
+          "unchecking enables Frame Range, which then gives the time domain and doesn't follow Source", 0);
+}
+
+// From Source converts the Source's range to whole frames within int, the same in the time domain and in Frame Range
+void
+testSourceRanges()
+{
+    const double inf = std::numeric_limits<double>::infinity();
+    const double nan = std::numeric_limits<double>::quiet_NaN();
+    const double imin = std::numeric_limits<int>::min(), imax = std::numeric_limits<int>::max();
+    struct Case { double min, max, frameMin, frameMax; const char* what; };
+    const Case cases[] = {
+        { 0.5, 10.5, 0., 11., "0.5-10.5 gives the frames that contain it, 0-11" },
+        { -2.25, -1.75, -3., -1., "-2.25..-1.75 gives -3..-1" },
+        { imin, imax, imin, imax, "INT_MIN..INT_MAX (Natron's infinite range) is kept" },
+        { -inf, inf, imin, imax, "-inf..inf gives INT_MIN..INT_MAX" },
+        { -DBL_MAX, DBL_MAX, imin, imax, "-DBL_MAX..DBL_MAX gives INT_MIN..INT_MAX" },
+        { nan, nan, 1., 1., "NaN gives 1-1" },
+    };
+    for (const Case& c : cases) {
+        Instance in(eGeneratorExtentDefault, 0, 0, Source::eConnected, true);
+        in.source().d[kOfxImageEffectPropFrameRange] = { c.min, c.max };
+        OfxRangeD r = { 0., 0. };
+        check(in.plugin->timeDomain(r) && (r.min == c.frameMin) && (r.max == c.frameMax),
+              (std::string("time domain: ") + c.what).c_str(), 0);
+        in.plugin->clipChanged(kOfxImageEffectSimpleSourceClipName);
+        check( (in.range(0) == c.frameMin) && (in.range(1) == c.frameMax), (std::string("Frame Range: ") + c.what).c_str(), 0 );
+    }
+}
+
+// From Source on a project load, with a Frame Range saved stale (3-7) and Source 10-50: the time domain is the
+// Source's at once, and the host's kOfxChangePluginEdited changedClip after the load updates Frame Range, once;
+// From Source reads the Source clip of a plug-in whose getSrcClip() doesn't return it (as CheckerBoard); a generator
+// without a Source clip gives 1-1
+void
+testFromSourceLoadAndClips(SxMock::Host& host)
+{
+    OfxRangeD r = { 0., 0. };
+    for (bool overridesSrcClip : { true, false }) {
+        Instance in(eGeneratorExtentDefault, 0, 0, Source::eConnected, true, kOfxImageEffectContextGeneral, overridesSrcClip);
+        const char* what = overridesSrcClip ? "getSrcClip() is Source" : "getSrcClip() is 0";
+        check(in.plugin->timeDomain(r) && (r.min == 10.) && (r.max == 50.) && (in.range(0) == 3.) && !in.rangeEnabled(),
+              (std::string("load: the Source's time domain with a stale Frame Range, disabled; ") + what).c_str(), 0);
+        host.writes.clear();
+        in.plugin->clipChanged(kOfxImageEffectSimpleSourceClipName, OFX::eChangePluginEdit);
+        check( (in.range(0) == 10.) && (in.range(1) == 50.) && (host.writes.size() == 1),
+               (std::string("load: the kOfxChangePluginEdited changedClip updates Frame Range once; ") + what).c_str(), 0 );
+        host.writes.clear();
+        in.plugin->clipChanged(kOfxImageEffectSimpleSourceClipName, OFX::eChangePluginEdit);
+        check(host.writes.empty(), (std::string("load: a second changedClip writes nothing; ") + what).c_str(), 0);
+    }
+    {
+        Instance in(eGeneratorExtentDefault, 0, 0, Source::eNone, false);
+        in.mock.params.params[kParamGeneratorRangeFromSource]->value[0] = 1.;
+        in.plugin->paramChanged(kParamGeneratorRangeFromSource);
+        check(in.plugin->timeDomain(r) && (r.min == 1.) && (r.max == 1.) && (in.range(0) == 1.) && (in.range(1) == 1.) &&
+              !in.rangeEnabled(), "no Source clip: checking From Source gives 1-1", 0);
+    }
+}
 } // namespace
 
 int
@@ -213,6 +442,42 @@ main()
         check(Instance(eGeneratorExtentDefault, 0, value).plugin->componentsOk(OFX::eBitDepthFloat, OFX::ePixelComponentRGBA),
               "checkComponents: an unknown Output Bit Depth is not checked", value);
     }
+
+    // the time domain: Frame Range (3-7) with From Source unchecked, with it checked the connected Source's frame range
+    // (10-50) or 1-1; always the host's in the generator context
+    for ( const char* context : { kOfxImageEffectContextGeneral, kOfxImageEffectContextGenerator } ) {
+        const bool general = (std::strcmp(context, kOfxImageEffectContextGeneral) == 0);
+        for (bool fromSource : { false, true }) {
+            for (Source source : { Source::eNone, Source::eDisconnected, Source::eConnected }) {
+                Instance in(eGeneratorExtentDefault, 0, 0, source, fromSource, context);
+                OfxRangeD range = { 0., 0. };
+                const bool trapped = in.plugin->timeDomain(range);
+                const std::string what = std::string(general ? "general" : "generator") + " context, From Source " +
+                                         (fromSource ? "checked" : "unchecked") + ", Source " +
+                                         (source == Source::eNone ? "absent" : source == Source::eConnected ? "connected" : "disconnected");
+                if (!general) {
+                    check(!trapped, (what + ": the host's time domain").c_str(), 0);
+                } else if (!fromSource) {
+                    check(trapped && (range.min == 3.) && (range.max == 7.) && in.rangeEnabled(),
+                          (what + ": Frame Range, enabled").c_str(), 0);
+                } else if (source == Source::eConnected) {
+                    check(trapped && (range.min == 10.) && (range.max == 50.) && !in.rangeEnabled(),
+                          (what + ": the Source's frame range, Frame Range disabled").c_str(), 0);
+                } else {
+                    check(trapped && (range.min == 1.) && (range.max == 1.) && !in.rangeEnabled(),
+                          (what + ": 1-1, Frame Range disabled").c_str(), 0);
+                }
+            }
+        }
+    }
+    static_assert(ofxsGeneratorFrameRangeFromMajor(1, 2) == GeneratorFrameRangeEnum::eGeneratorFrameRangeParam &&
+                  ofxsGeneratorFrameRangeFromMajor(2, 2) == GeneratorFrameRangeEnum::eGeneratorFrameRangeFromSource &&
+                  ofxsGeneratorFrameRangeFromMajor(3, 2) == GeneratorFrameRangeEnum::eGeneratorFrameRangeFromSource,
+                  "From Source is checked by default from the first major given on");
+    testFromSource(host);
+    testSourceRanges();
+    testFromSourceLoadAndClips(host);
+    testDescribeFrameRange();
 
     return SxCheck::summary("generator choices");
 }
