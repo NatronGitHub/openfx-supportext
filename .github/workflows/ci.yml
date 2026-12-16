@@ -131,7 +131,7 @@ jobs:
       - name: Install Ubuntu packages
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends libgl-dev libglu1-mesa-dev libegl-dev libexpat1-dev g++-14 ninja-build ccache
+          sudo apt-get install -y --no-install-recommends libgl-dev libglu1-mesa-dev libegl-dev libexpat1-dev g++-14 ninja-build ccache python3-numpy
       - name: Compiler version
         run: g++-14 --version
       - name: ccache

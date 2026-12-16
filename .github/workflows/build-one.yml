@@ -54,7 +54,7 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends libgl-dev libglu1-mesa-dev libegl-dev libexpat1-dev ninja-build ccache
+          sudo apt-get install -y --no-install-recommends libgl-dev libglu1-mesa-dev libegl-dev libexpat1-dev ninja-build ccache python3-numpy
       - name: Ninja (macOS)
         # the CMake generator of every job; installed from Homebrew if the runner image lacks it
         if: runner.os == 'macOS'
