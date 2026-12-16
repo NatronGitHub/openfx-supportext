@@ -91,6 +91,16 @@ The functions:
 The values are frozen to about 1e-15, not bit for bit across platforms: a fused multiply-add,
 which some compilers and processors use, changes their last bits.
 
+`noisePlane(m, z, xRotate, yRotate)` builds the plane of the 3D noise that an image samples. It
+takes the 2D affine matrix `m` from the pixel (x, y) to the noise plane (the plug-in's transform and
+size; its last row is ignored), puts the plane at depth `z`, and turns it about the lattice origin by
+-yRotate degrees about the lattice's y axis, then by -xRotate degrees about its x axis (right-handed
+rotations), so that the image shows the noise turned by X Rotate and Y Rotate. It returns a
+`NoisePlane`, whose `dx`, `dy` and `origin` give the lattice point origin + x dx + y dy of the
+pixel (x, y), which its `point(x, y, p)` computes; its `cellsPerPixel()` is the smaller of |dx| and
+|dy|, the argument of `nyquistOctaves`. NoiseOFX's X Rotate and Y Rotate and SeGrain's version 2 use
+this rotation.
+
 Time domain
 -----------
 

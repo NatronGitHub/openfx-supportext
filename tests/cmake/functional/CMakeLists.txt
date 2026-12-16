@@ -196,6 +196,12 @@ add_subdirectory(otherdir)
 #      hashed lattice, fbm and turbulence with 1 octave are the noise and its absolute value, they are never
 #      NaN with a huge or NaN gain, and nyquistOctaves stops after the first octave at or past the Nyquist
 #      limit. Header-only, as prefilter_roi;
+#    - noise_plane: ofxsNoise.h's noisePlane() gives the rotated noise plane of NoiseOFX, Grain and SeGrain 2
+#      (verbatim copies of their formulas) within 4 ulp, plus, for SeGrain 2, a bound for its sine and cosine at
+#      the quarter turns, over random matrices and angles (prints the largest difference against each); NoisePlane's
+#      point() and cellsPerPixel() give NoiseOFX's values; no rotation keeps the columns bit for bit, the last row
+#      of m is ignored, the quarter turns map the axes exactly, and the rotation keeps the lengths and angles.
+#      Header-only, as prefilter_roi;
 #    - lut_exact: ofxsLut.h's unclamped sRGB functions, hueOf and the exact BT.709 Y'PbPr matrix give the
 #      standards' values, and the clamped sRGB functions are unchanged;
 #    - file_open: read_file_utf8() (FILEOPEN) reads a file with a UTF-8 name byte for byte, an empty file as empty,
@@ -424,6 +430,9 @@ target_include_directories(functional_coords_par PRIVATE "${SX_SUPPORTEXT_DIR}")
 target_link_libraries(functional_coords_par PRIVATE openfx::Support) # (for its include directories)
 sx_test_program(functional_noise noise.cpp)
 target_include_directories(functional_noise PRIVATE "${SX_SUPPORTEXT_DIR}")
+sx_test_program(functional_noise_plane noise_plane.cpp)
+target_include_directories(functional_noise_plane PRIVATE "${SX_SUPPORTEXT_DIR}")
+target_link_libraries(functional_noise_plane PRIVATE openfx::Support) # (for its include directories)
 sx_test_program(functional_lut_exact lut_exact.cpp)
 supportext_add_sources(functional_lut_exact COMPONENTS LUT)
 sx_test_program(functional_file_open file_open.cpp)

@@ -18,7 +18,8 @@
  * ***** END LICENSE BLOCK ***** */
 
 /*
- * Lattice gradient noise and its fractal sums (header only).
+ * Lattice gradient noise, its fractal sums, and the rotated plane that an image samples it on
+ * (header only).
  *
  * The noise is Ken Perlin's gradient noise: "An image synthesizer" (SIGGRAPH 1985) and
  * "Improving noise" (SIGGRAPH 2002), with the cubic fade 3t^2 - 2t^3 of the 1985 paper, and a public
@@ -68,6 +69,10 @@
  *       the same sum of the absolute values of the noises.
  *   int nyquistOctaves(int octaves, double lacunarity, double cellsPerPixel)
  *       how many of the octaves to compute: up to the first one past the Nyquist limit.
+ *   NoisePlane noisePlane(const Matrix3x3& m, double z, double xRotate, double yRotate)
+ *       the plane of the lattice that a 2D image samples (see noisePlane()); its point(x, y, p) is
+ *       the lattice point of the pixel (x, y), and its cellsPerPixel() is the argument of
+ *       nyquistOctaves.
  *
  * Reproducibility: the values are frozen (plug-ins' rendered output depends on them) to about 1e-15,
  * not bit for bit, across compilers and platforms: whether the compiler contracts a * b + c into a
@@ -77,10 +82,13 @@
 #ifndef openfx_supportext_ofxsNoise_h
 #define openfx_supportext_ofxsNoise_h
 
+#include <algorithm> // std::min
 #include <cassert>
 #include <cmath>
 #include <iterator> // std::size
 #include <stdint.h> // uint32_t, int64_t
+
+#include "ofxsMatrix2D.h" // Matrix3x3, ofxsSinCosDegrees (noisePlane)
 
 namespace OFX {
 namespace Noise {
@@ -419,6 +427,79 @@ nyquistOctaves(int octaves,
     }
 
     return count;
+}
+
+// The plane of the 3D noise that a 2D image samples. A plug-in maps the pixel (x, y) to the noise-plane
+// point (u, v) = m (x, y) with a 2D affine matrix m (its transform and its size scaling), puts that plane at
+// depth z, then turns it by -yRotate degrees about the lattice's y axis, then by -xRotate degrees about its
+// x axis:
+//
+//     lattice point of the pixel (x, y) = Rx(-xRotate) Ry(-yRotate) (u, v, z) = origin + x dx + y dy
+//
+// dx, dy and origin are the rotated columns (m00, m10, 0), (m01, m11, 0) and (m02, m12, z). z is passed on
+// its own: the last row of m is ignored (an affine m has (0, 0, 1)), so a matrix that keeps a depth in its
+// (2, 2) entry must pass it as z.
+// The rotations are right-handed (a positive angle turns counter-clockwise, seen from the positive axis),
+// about the lattice origin: z and the translation of m turn with the plane, so with a nonzero z or
+// translation a change of the angles also moves the part of the lattice that the image shows. Turning the
+// sampling plane by -angle in the fixed lattice shows what the unturned plane would show of the lattice
+// turned by +angle, so the image shows the noise turned by X Rotate and Y Rotate.
+// This is the rotation of NoiseOFX's X Rotate and Y Rotate, which SeGrain's version 2 shares (with both
+// angles 45 times the irregularity). The sines and cosines come from ofxsSinCosDegrees, exact at the
+// multiples of 90 degrees.
+struct NoisePlane
+{
+    double dx[3] = { 0., 0., 0. };
+    double dy[3] = { 0., 0., 0. };
+    double origin[3] = { 0., 0., 0. };
+
+    // the lattice point of the pixel (x, y): origin + x dx + y dy, the input of fbm and turbulence
+    void point(double x,
+               double y,
+               double p[3]) const
+    {
+        for (int i = 0; i < 3; ++i) {
+            p[i] = origin[i] + x * dx[i] + y * dy[i];
+        }
+    }
+
+    // the lattice step of one pixel along the pixel axis where it is the smallest, min(|dx|, |dy|): the
+    // cellsPerPixel of nyquistOctaves
+    double cellsPerPixel() const
+    {
+        return (std::min)( std::sqrt(dx[0] * dx[0] + dx[1] * dx[1] + dx[2] * dx[2]),
+                           std::sqrt(dy[0] * dy[0] + dy[1] * dy[1] + dy[2] * dy[2]) );
+    }
+};
+
+// The plane of the pixels: m maps the pixel (x, y) to the noise-plane (u, v), at depth z, turned
+// about the lattice's y axis by -yRotate degrees, then about its x axis by -xRotate degrees.
+inline NoisePlane
+noisePlane(const Matrix3x3& m,
+           double z,
+           double xRotate,
+           double yRotate)
+{
+    double sy, cy, sx, cx;
+    ofxsSinCosDegrees(-yRotate, &sy, &cy);
+    ofxsSinCosDegrees(-xRotate, &sx, &cx);
+    // columns: (m00, m10, 0), (m01, m11, 0), (m02, m12, z)
+    const double col[3][3] = {
+        { m.m[0], m.m[3], 0. }, { m.m[1], m.m[4], 0. }, { m.m[2], m.m[5], z },
+    };
+    NoisePlane p;
+    double* const out[3] = { p.dx, p.dy, p.origin };
+    for (int k = 0; k < 3; ++k) {
+        const double X = col[k][0], Y = col[k][1], Z = col[k][2];
+        // about y, then about x
+        const double X1 = cy * X + sy * Z;
+        const double Z1 = -sy * X + cy * Z;
+        out[k][0] = X1;
+        out[k][1] = cx * Y - sx * Z1;
+        out[k][2] = sx * Y + cx * Z1;
+    }
+
+    return p;
 }
 } // namespace Noise
 } // namespace OFX
