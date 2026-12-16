@@ -58,7 +58,8 @@
 
 #define kParamGeneratorRange "frameRange"
 #define kParamGeneratorRangeLabel "Frame Range"
-#define kParamGeneratorRangeHint "Time domain."
+#define kParamGeneratorRangeHint "Frame range of the output. When From Source is checked, it follows the Source input's " \
+    "frame range and cannot be edited."
 
 #define kParamGeneratorRangeFromSource "frameRangeFromSource"
 #define kParamGeneratorRangeFromSourceLabel "From Source"
