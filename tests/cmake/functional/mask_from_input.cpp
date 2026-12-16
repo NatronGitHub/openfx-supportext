@@ -6,7 +6,8 @@
 //   Inject plane strings; None by its name, or by its label on a host without names;
 // - findChannelOption() finds a channel by its name, or by its label: a color channel is its RGBA index in the color
 //   layer, another layer's channel its index in that layer; a label is not a name; an unknown layer is missing;
-// - getColorChannelComponentIndex(): the RGBA index in RGBA and RGB images, alpha only in Alpha images;
+// - getColorChannelComponentIndex(): the RGBA index in RGBA and RGB images, alpha only in Alpha images, R and G in
+//   XY images (Natron's two-channel images, motion vectors or a UV pass);
 // - the described menu (Factory::describeInContextAddInputChannelChoice()): the literal fixed list (labels, names and
 //   hints) without the multiplane suites; None, the 4 color channels and the 8 channels of the hard-coded layers
 //   without dynamic choices; None and the 4 color channels with them; the hints "<label> of <input>."; default 0,
@@ -19,7 +20,8 @@
 //   menu alone, and does nothing for the other menus or without dynamic choices;
 // - getInputChannel(): None; on the fixed list R, G, B, A of the color layer; a layer that only the input has, by its
 //   name and by its label; a layer that the input lost; the alpha of an RGB input is missing, of a disconnected one
-//   is not; a negative value or an index past the options is missing on both kinds of menus;
+//   is not; the green of an XY input is its Y, its blue missing; a negative value or an index past the options is
+//   missing on both kinds of menus;
 // - InjectProcessor writes the mask component into every component of the output, 0 outside the mask image and
 //   without one, and 0 for a component index past the mask's pixel (in release builds; debug builds assert).
 // Why: these helpers replace the copies in openfx-misc's Copy and HueShift, whose saved projects store the option
@@ -192,6 +194,9 @@ testPureFunctions()
           MP::getColorChannelComponentIndex(ePixelComponentRGBA, 4) == -1 && MP::getColorChannelComponentIndex(ePixelComponentRGBA, -1) == -1 &&
           MP::getColorChannelComponentIndex(OFX::ePixelComponentNone, 0) == -1,
           "the component index of a color channel");
+    check(MP::getColorChannelComponentIndex(OFX::ePixelComponentXY, 0) == 0 && MP::getColorChannelComponentIndex(OFX::ePixelComponentXY, 1) == 1 &&
+          MP::getColorChannelComponentIndex(OFX::ePixelComponentXY, 2) == -1 && MP::getColorChannelComponentIndex(OFX::ePixelComponentXY, 3) == -1,
+          "the component index of a color channel in an XY image: R and G, not B or A");
 }
 
 // a property of the fake host, empty if it is not set
@@ -410,6 +415,11 @@ testMenuAndLookup()
               "lookup: the blue of an RGB input" + by);
         check(isChannel(Instance(labels, n, 4, kOfxImageComponentRGB, true).get(InputChannelMenu::eInputLayers), color, 3),
               "lookup: the alpha of a disconnected input" + by);
+        // an XY input has R and G, not B or A
+        check(isChannel(Instance(labels, n, 2, kNatronOfxImageComponentXY).get(InputChannelMenu::eInputLayers), color, 1),
+              "lookup: the green of an XY input" + by);
+        check(Instance(labels, n, 3, kNatronOfxImageComponentXY).get(InputChannelMenu::eInputLayers).kind == InputChannel::eKindMissing,
+              "lookup: the blue of an XY input is missing" + by);
     }
 
     // the fixed list

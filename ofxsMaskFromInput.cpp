@@ -98,6 +98,11 @@ getColorChannelComponentIndex(PixelComponentEnum components,
         return (0 <= rgbaIndex && rgbaIndex < 3) ? rgbaIndex : -1;
     case ePixelComponentAlpha:
         return (rgbaIndex == 3) ? 0 : -1;
+#ifdef OFX_EXTENSIONS_NATRON
+    case ePixelComponentXY:
+        // R and G are X and Y
+        return (0 <= rgbaIndex && rgbaIndex < 2) ? rgbaIndex : -1;
+#endif
     default:
         return -1;
     }
