@@ -5,8 +5,9 @@ host under test and in a reference host (Foundry's Nuke) and compare the
 pixels: a writer of reference-host scripts from OFX nodes, a node-by-node
 comparison with the reference host, tiles for images too large for the
 reference host's free edition, an OCIO configuration copy that the reference
-host accepts, and SeNoise's histogram against the reference host's Noise. The
-plug-in repositories call them through their `SupportExt` submodule.
+host accepts, SeNoise's histogram against the reference host's Noise, and the
+statistics of a grain with their comparison. The plug-in repositories call
+them through their `SupportExt` submodule.
 
 ## Summary
 
@@ -33,7 +34,10 @@ configuration of
 space or look. A third tool serves a narrower purpose: openfx-io's SeNoise
 and the reference host's Noise have the same parameters but different
 histograms, and `noise_quantiles.py` measures both, which is what a colour
-lookup mapping one onto the other is built from.
+lookup mapping one onto the other is built from. Last, a grain is random, so
+the grain tests compare its statistics rather than its pixels:
+`grainstats.py` measures them and compares two grains within bounds set by
+their sampling errors.
 
 ## Introduction
 
@@ -48,11 +52,11 @@ the Natron-dependent layer: dumping Natron projects, converting Natron's
 built-in nodes and giving `nk.py` its context, rendering with NatronRenderer,
 and finding Natron's bundled OCIO configuration (its `natron_ocio.py`).
 
-The first section below says how a repository calls the tools, the next five
+The first section below says how a repository calls the tools, the next six
 describe them (the script writer, the node-by-node comparison, the tiles, the
-OCIO copy and the noise histograms), then come the requirements and the
-tests, and last, why the Transform3x3 Clamp helpers of `tests/cmake/tools/`
-are not part of this set.
+OCIO copy, the noise histograms and the grain statistics), then come the
+requirements and the tests, and last, why the Transform3x3 Clamp helpers of
+`tests/cmake/tools/` are not part of this set.
 
 ## Calling the tools from a repository
 
@@ -202,6 +206,77 @@ sixteen z slices. The tool prints one JSON entry, with the parameters as its
 key and both noises' values at the same 26 ranks (`ref` and `senoise`). The
 reference host runs through `refhost.py`, as for `refhost_diff.py` above.
 
+## Grain statistics: grainstats.py
+
+`grainstats.py` is a module, not a command. Its input is numpy arrays: the
+grain of one channel, the output minus the input, as `(h, w)` or `(frames, h,
+w)`, and optionally a mask of the pixels to measure, such as those of one
+source level. `grain_statistics(values, lags, mask)` gives, for that channel:
+
+- the histogram: the mean, the standard deviation σ, and the quantiles at
+  `RANKS` of the grain minus its mean, divided by σ;
+- the radial power spectrum, in the rings of `SPECTRUM_BINS` (in cycles per
+  pixel) and normalised to a sum of 1, and its centroid, the mean frequency,
+  which gives the grain size (not measured with a mask, since it needs every
+  pixel);
+- the autocorrelation at each `(dx, dy)` pixel lag, so that the correlation
+  along x and along y are apart;
+- the pixel count and the correlation area, the sum of the squared
+  autocorrelation over the lags up to `area_lag` (32 pixels by default);
+- the standard error of each compared value.
+
+A grain whose σ is below `FLAT` has no grain: all its statistics are 0 but the
+mean. `pair_correlation(first, second)` is the correlation of two grains, two
+frames or two seeds, both minus their means (0 if either is flat); a pair that
+must repeat correlates at least `REPEAT`. `channel_correlation(grain)` gives
+the matrix of the correlations between the channels of an `(h, w, channels)`
+grain.
+
+The standard errors come from the effective number of independent samples,
+the pixel count divided by the correlation area: neighbouring pixels of a
+grain are correlated, so a sample of large grain holds fewer independent
+values than pixels. With several frames, the counts add up. A grain made of
+white noise has an area of 1 square pixel, and the area is never taken below
+that; SeGrain's grain, measured on its noise at sizes 3 to 12 pixels, has
+about 0.31 size². The standard error of the mean uses the sum of the
+autocorrelation instead of its squares. Each measured autocorrelation is
+biased by the mean subtracted from the grain, which makes that sum too small
+on small images and masks, so the lags summed are at most half the measured
+pixels, and the sum is corrected for the bias and kept at least the area:
+gradient noise, which has no power at frequency 0, has a true sum of 0, and
+its mean's error is then that of the area. The standard error of a lag uses
+Bartlett's formula on the measured autocorrelation, and those of the
+spectrum and the centroid the number of frequencies in each ring.
+
+`compare(expected, actual, tolerances)` compares the statistics of one channel
+of two grains, each given as a list of samples (one per seed, say), and
+returns a `Check` per statistic: the value where its difference is largest
+relative to its bound, the difference, the bound, their ratio (infinite
+against a flat side) and whether it passes. The compared values are the mean
+in σ, the logs of σ (the intensity) and of the centroid (the size), the shape
+quantiles, the spectrum (as the L1 distance of the mean spectra, bounded by
+the sum of the errors of its rings) and the lags. `compare_correlation()`
+does the same for a correlation between channels, frames or seeds. Two sets
+of tolerances are given:
+
+- `TOLERANCES`: the bound is the larger of a floor and 4 standard errors of
+  the difference, computed from each sample's effective number of samples.
+  It works with a single sample on each side.
+- `SPREAD_TOLERANCES`: the bound is a floor plus 4 standard errors of the
+  difference, computed from the spread of the samples of each side, which
+  needs several samples.
+
+With `paired=True` and `SPREAD_TOLERANCES`, `compare()` compares each sample
+with the sample of the same rank on the other side (seed s with seed s): the
+difference is the largest over those pairs, and the bound the floor plus the
+number of standard errors times the largest difference between two samples
+of one side. A test replaces the floors and that number with `_replace()`,
+as here for a bound of twice the spread of the seeds:
+
+    tolerances = grainstats.SPREAD_TOLERANCES._replace(
+        floors=dict.fromkeys(grainstats.STATISTICS, 0.), standard_errors=2.)
+    checks = grainstats.compare(expected, actual, tolerances, paired=True)
+
 ## Requirements
 
 The tools need Python 3.8 or later and its standard library. Some steps need
@@ -217,6 +292,7 @@ more:
 - `refhost_diff.py` needs numpy, the OpenImageIO Python module, `idiff` for
   `--idiff-nodes`, the reference host (through `$REFHOST_RUN`), and
   `oiiotool` or Pillow for the tiles.
+- `grainstats.py` needs numpy.
 - `nk.py`, `refhost.py` and `ref_ocio.py` need only the standard library.
 
 ## Tests
@@ -236,10 +312,19 @@ mapping table. `test_refhost_diff.py` tests the parts of `refhost_diff.py` and
 Roto curves, the summaries of the differences, the measured column of
 `MAPPING.md` and the runner, with a fake `$REFHOST_RUN`; its check of the
 differences of one frame needs numpy and is skipped without it. Both need only
-the standard library, and SupportExt's CI runs them:
+the standard library. `test_grainstats.py` tests `grainstats.py` on synthetic
+grain, white noise through a Gaussian filter: two seeds pass, also on small
+images and masks, and a 10 % size change fails with both sets of tolerances
+and paired, a cosine has its known centroid, anisotropic grain has other
+correlations along x and y, a grain correlates with itself at 1 and with
+independent grain near 0, the correlation area of Gaussian grain is its 2π
+s², gradient noise keeps a mean's error, and wrong inputs are refused; it
+needs numpy and is skipped without it.
+SupportExt's CI runs the three:
 
     python3 -I parity/test_nk.py
     python3 -I parity/test_refhost_diff.py
+    python3 -I parity/test_grainstats.py
 
 The reference-host renders themselves are checked by the parity tests that
 call the tools, locally.
