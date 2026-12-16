@@ -199,7 +199,7 @@
 #ifndef NEVER_INLINE
 #if COMPILER(GCC)
 #define NEVER_INLINE __attribute__( (__noinline__) )
-#elif COMPILER(RVCT)
+#elif COMPILER(MSVC) || COMPILER(RVCT)
 #define NEVER_INLINE __declspec(noinline)
 #else
 #define NEVER_INLINE

@@ -80,14 +80,15 @@ roundFromDouble(double v)
     if constexpr ( sizeof(T) > sizeof(float) ) {
         return T(v);
     } else {
-        if (v > FLT_MAX) {
-            return (v >= kOfxsFloatOverflow) ? T(HUGE_VALF) : T(FLT_MAX);
+        // one test for the usual values, so that the loops that convert their results stay fast
+        if ( !(std::fabs(v) > FLT_MAX) ) {
+            return T(v); // in the float range, or NaN
         }
-        if (v < -FLT_MAX) {
-            return (v <= -kOfxsFloatOverflow) ? T(-HUGE_VALF) : T(-FLT_MAX);
+        if (std::fabs(v) >= kOfxsFloatOverflow) {
+            return (v > 0) ? T(HUGE_VALF) : T(-HUGE_VALF);
         }
 
-        return T(v);
+        return (v > 0) ? T(FLT_MAX) : T(-FLT_MAX);
     }
 }
 

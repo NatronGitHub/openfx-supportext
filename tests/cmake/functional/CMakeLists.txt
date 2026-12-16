@@ -224,7 +224,12 @@ add_subdirectory(otherdir)
 #    - merge_infinite: the Merge operators of ofxsMerging.h keep an infinite input (Plus of inf is inf), and
 #      give the limit of their formula where it would make a NaN (inf - inf, inf * 0, inf / inf), each
 #      infinity being the same huge value; the HSL modes give no NaN; MergeLimit's operator<, mergeLimitValue()
-#      and mergeLimitDot(), which the colour plug-ins use. Header-only, as mask_fringe_premult_invert;
+#      and mergeLimitDot(), which the colour plug-ins use; the fast path of ordinary inputs (#441), and
+#      mergePixels() on rows with and without non-finite values, also in place, and on 8-bit and 16-bit rows;
+#      the output check of the operators that compute their plain formula on every input (a non-finite result
+#      recomputed exactly, per pixel, per row and in place; a signaling NaN stays NaN). Header-only, as
+#      mask_fringe_premult_invert, and built with -O2 (see sx_test_optimise below), so that mergePixels()
+#      runs vectorized loops, as in the plug-ins;
 #    - transform3x3_paths: Transform3x3Plugin's render gives the per-pixel interpolation of its kernel,
 #      mixed and masked by ofxsMaskMix, bit for bit, on every depth, masked, with Mix and motion blur (the
 #      row driver, #303), and for the transforms that take the pixel copy (#313) or the two passes (#314);
@@ -334,7 +339,9 @@ if(NOT MSVC)
   sx_vector_identity(functional_vector_identity_contract ${_sx_vector_options} -ffp-contract=fast)
 endif()
 # sx_test_optimise(<target>): -O2 with GCC and clang, for the test programs whose unoptimised build takes minutes
-# (transform3x3_paths: 288 s at -O0, 29 s at -O2, on an Apple M-series Mac; prefilter_feline: 37 s and 5 s), with
+# (transform3x3_paths: 288 s at -O0, 29 s at -O2, on an Apple M-series Mac; prefilter_feline: 37 s and 5 s), and
+# for merge_infinite, whose row checks need the vectorized loops of mergePixels() (at -O0, a vectorized test that
+# takes a signaling NaN for a number, as in screen before its NaN-safe branch, can't happen), with
 # the compiler's default contraction (no -ffp-contract option): clang's within a statement, as at -O0, where
 # transform3x3_paths_contract adds -ffp-contract=fast; GCC, on x86-64 without -mfma, contracts nothing, as at -O0
 # (on arm64, GCC's GNU-mode default fuses across statements at -O2, as the _contract build does). With MSVC, nothing
@@ -423,6 +430,7 @@ target_link_libraries(functional_mask_fringe_premult_invert PRIVATE openfx::Supp
 sx_test_program(functional_merge_infinite merge_infinite.cpp)
 target_include_directories(functional_merge_infinite PRIVATE "${SX_SUPPORTEXT_DIR}")
 target_link_libraries(functional_merge_infinite PRIVATE openfx::Support)
+sx_test_optimise(functional_merge_infinite)
 sx_test_program(functional_mock_host mock_host.cpp)
 target_link_libraries(functional_mock_host PRIVATE openfx::Support)
 sx_test_program(functional_multiplane multiplane.cpp)
