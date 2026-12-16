@@ -91,6 +91,24 @@ The functions:
 The values are frozen to about 1e-15, not bit for bit across platforms: a fused multiply-add,
 which some compilers and processors use, changes their last bits.
 
+Time domain
+-----------
+
+[ofxsTime.h](ofxsTime.h) holds the time helpers: the Shutter params of motion blur (compiled from
+`ofxsShutter.cpp`, the `SHUTTER` component) and, header only,
+`OFX::ofxsTimeDomainUnionOfConnectedClips()`: the time domain of an effect whose image inputs are
+all optional. The spec's default time domain is the union of the frame ranges of the non-optional
+inputs, infinite without one, so a host that follows it gives such an effect an infinite range even
+when a finite input is connected. The effect traps `kOfxImageEffectActionGetTimeDomain` in the
+general context and returns this function's result: the union of the frame ranges of its connected
+image inputs (unconnected ones never count: Natron reports the project's range for them; mask inputs
+are optional too, may cover only part of the frames, and are not passed). As in the spec's default,
+an input that is infinite on a side (a generator) makes the union infinite on that side. When no
+input counts (none connected, or only NaN or empty ranges), the function returns false and the
+effect should return false too, which leaves the time domain to the host. `ofxsFrameIsInfiniteMin()`
+and `ofxsFrameIsInfiniteMax()` tell the infinite ends (`kOfxFlagInfiniteMin` and
+`kOfxFlagInfiniteMax`, or beyond), which an effect that offsets a range keeps as they are.
+
 Contributing
 ------------
 

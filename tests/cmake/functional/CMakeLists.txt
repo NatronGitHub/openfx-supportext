@@ -182,6 +182,10 @@ add_subdirectory(otherdir)
 #    - choice_to_enum: ofxsChoiceToEnum() converts a Choice value to an enum only if it is one of its options,
 #      and returns no value otherwise (#327); ofxsChoiceToEnumForRender() and ofxsRenderFailsUnless() fail the
 #      render with a persistent message on an unknown value, and clear it on a known one (#348). Header-only;
+#    - time_domain_union: ofxsTimeDomainUnionOfConnectedClips() gives the union of the connected clips' frame
+#      ranges, unrounded, skips unconnected and null clips and NaN or empty ranges, is infinite on a side when a
+#      counted clip is, and returns false (range unchanged) when no clip counts; ofxsFrameIsInfiniteMin/Max() tell
+#      the infinite flags (Natron#3010). Header-only;
 #    - coords_par: Coords::parOrOne() and formatToCanonical() give what the plug-ins' copies compute, bit for
 #      bit, and 1 for a PAR that is not > 0. Header-only, as prefilter_roi;
 #    - noise: ofxsNoise.h's hash and gradient noise give their recorded values, the 1D and 2D gradients have the
@@ -412,6 +416,9 @@ target_link_libraries(functional_filter_dispatch PRIVATE openfx::Support)
 sx_test_program(functional_choice_to_enum choice_to_enum.cpp)
 target_include_directories(functional_choice_to_enum PRIVATE "${SX_SUPPORTEXT_DIR}")
 target_link_libraries(functional_choice_to_enum PRIVATE openfx::Support)
+sx_test_program(functional_time_domain_union time_domain_union.cpp)
+target_include_directories(functional_time_domain_union PRIVATE "${SX_SUPPORTEXT_DIR}")
+target_link_libraries(functional_time_domain_union PRIVATE openfx::Support)
 sx_test_program(functional_coords_par coords_par.cpp)
 target_include_directories(functional_coords_par PRIVATE "${SX_SUPPORTEXT_DIR}")
 target_link_libraries(functional_coords_par PRIVATE openfx::Support) # (for its include directories)
