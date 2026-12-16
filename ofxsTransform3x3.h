@@ -356,7 +356,8 @@ OFX::PageParamDescriptor * Transform3x3DescribeInContextBegin(OFX::ImageEffectDe
 // a perspective, the pixels stay transparent). filterClamp (Transform3x3DescribeOptions only) is the mode of Clamp,
 // which also describes Deringing with eFilterClampNegative (FilterClampEnum, ofxsFilter.h): the plug-in's new versions
 // pass ofxsFilterClampFromMajor(majorVersion, kNewMajor), and Transform3x3Plugin renders with the mode that the
-// Deringing param's presence gives.
+// Deringing param's presence gives. mixClamp (Transform3x3DescribeOptions only, masked only) gives Mix its hard range
+// (ofxsMixDescribeParams): pass the MixClampEnum that the instance passes to setMixClamp().
 enum Transform3x3FilteringEnum
 {
     eTransform3x3FilteringCubic = 0, // Impulse to Notch, supersampling when scaling down
@@ -373,6 +374,7 @@ struct Transform3x3DescribeOptions
     bool maskFringe = false;
     bool extendEdges = false;
     FilterClampEnum filterClamp = FilterClampEnum::eFilterClampSourceRange;
+    MixClampEnum mixClamp = MixClampEnum::eMixClamp;
 };
 
 void Transform3x3DescribeInContextEnd(OFX::ImageEffectDescriptor &desc, OFX::ContextEnum context, OFX::PageParamDescriptor* page, bool masked, OFX::Transform3x3Plugin::Transform3x3ParamsTypeEnum paramsType,

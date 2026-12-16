@@ -250,17 +250,19 @@ ofxsMaskClampFromMajor(unsigned int major,
 }
 
 /// What the mixing functions (ofxsMixPix, ofxsMaskMixPix and the functions that call them) do with a Mix outside
-/// [0, 1]. The Mix param has no hard range (ofxsMixDescribeParams), as in the reference host, which clamps Mix in the
-/// render, most of its nodes to [0, 1]. Its hard range was [0, 1], so a saved project has a Mix outside it only from a
-/// host that didn't enforce that range; eMixClamp (the default) renders every Mix in [0, 1] as before, bit for bit.
-/// Where a mask is applied with eMaskClampWeight, the weight (the mask times Mix, Mix first clamped as mixClamp says)
-/// is still clamped to [0, 1] (ofxsMaskClampedWeight), so eMixClampNone doesn't extrapolate there. A NaN Mix is 0 with
-/// eMixClamp and eMixClampWeight (the output is the source); with eMixClampNone the output is 0 (black), except where a
-/// mask is applied with eMaskClampWeight, whose weight is then 0 (the source). A Mix beyond FLT_MAX becomes +-inf in
-/// the float render, where eMixClampNone gives a finite but meaningless result: 0 or +-FLT_MAX, or, where a mask is
-/// applied with eMaskClampWeight, the effect where the mask times Mix is positive and the source elsewhere; eMixClamp
-/// and eMixClampWeight render it as a huge finite Mix. A |Mix| of about 2^24 or more loses the precision of the mix. A
-/// class enum for the same reason as MaskClampEnum.
+/// [0, 1]. The Mix param's hard range follows the same choice (ofxsMixDescribeParams), bounded on each side that the
+/// render clamps: [0, 1] with eMixClamp, as in the released versions, [0, DBL_MAX] with eMixClampWeight, which uses a
+/// Mix above 1 only, and unbounded with eMixClampNone; its display range is [0, 1] in all three. So a plug-in with
+/// eMixClamp has a Mix outside [0, 1] only from a host that doesn't enforce the hard range, and eMixClamp (the default)
+/// renders it as a Mix in [0, 1], as before, bit for bit. Where a mask is applied with eMaskClampWeight, the weight
+/// (the mask times Mix, Mix first clamped as mixClamp says) is still clamped to [0, 1] (ofxsMaskClampedWeight), so
+/// eMixClampNone doesn't extrapolate there. A NaN Mix is 0 with eMixClamp and eMixClampWeight (the output is the
+/// source); with eMixClampNone the output is 0 (black), except where a mask is applied with eMaskClampWeight, whose
+/// weight is then 0 (the source). A Mix beyond FLT_MAX becomes +-inf in the float render, where eMixClampNone gives a
+/// finite but meaningless result: 0 or +-FLT_MAX, or, where a mask is applied with eMaskClampWeight, the effect where
+/// the mask times Mix is positive and the source elsewhere; eMixClamp and eMixClampWeight render it as a huge finite
+/// Mix. A |Mix| of about 2^24 or more loses the precision of the mix. A class enum for the same reason as
+/// MaskClampEnum.
 enum class MixClampEnum
 {
     eMixClamp = 0, // Mix is clamped to [0, 1] (most of the reference host's nodes, its KeyMix among them)
@@ -273,6 +275,16 @@ enum class MixClampEnum
     eMixClampNone, // Mix extrapolates the effect on both sides of [0, 1], without bound (the reference host's
                    // CopyRectangle, at Mix -10 and 11 too); NaN gives black
 };
+
+/// The Mix clamp of a plug-in instance whose major version is major, for a plug-in whose first major version with
+/// eMixClampWeight is firstClampedMajor: eMixClampWeight from that major version on, eMixClamp before it, by the rules
+/// of ofxsMaskClampFromMajor (in describeInContext and createInstance).
+constexpr MixClampEnum
+ofxsMixClampFromMajor(unsigned int major,
+                      unsigned int firstClampedMajor)
+{
+    return (major >= firstClampedMajor) ? MixClampEnum::eMixClampWeight : MixClampEnum::eMixClamp;
+}
 
 /// mix clamped as mixClamp says, where no mask is applied: [0, 1] with eMixClamp and eMixClampWeight, where NaN gives 0;
 /// unchanged with eMixClampNone, NaN included.
@@ -319,7 +331,8 @@ ofxsMaskClampedWeight(float m,
 inline
 void
 ofxsMixDescribeParams(OFX::ImageEffectDescriptor &desc,
-                          OFX::PageParamDescriptor *page)
+                      OFX::PageParamDescriptor *page,
+                      MixClampEnum mixClamp = MixClampEnum::eMixClamp) //!< what the render does with a Mix outside [0, 1]
 {
     // GENERIC (MASKED)
     //
@@ -329,10 +342,20 @@ ofxsMixDescribeParams(OFX::ImageEffectDescriptor &desc,
         param->setHint(kParamMixHint);
         param->setDefault(1.);
         param->setIncrement(0.01);
-        // no hard range, as in the reference host: the render clamps Mix (MixClampEnum). The OFX default, set
-        // explicitly as ofxsGenerator.cpp and openfx-misc do for Resolve; before the display range, which setRange
-        // resets
-        param->setRange(-DBL_MAX, DBL_MAX);
+        // the hard range follows what the render does with Mix (MixClampEnum): bounded on each side that it clamps,
+        // unbounded (DBL_MAX, the OFX default, set explicitly as ofxsGenerator.cpp and openfx-misc do for Resolve) on
+        // each side that it uses. Before the display range, which setting the range resets (kOfxParamPropMin)
+        switch (mixClamp) {
+        case MixClampEnum::eMixClamp:
+            param->setRange(0., 1.);
+            break;
+        case MixClampEnum::eMixClampWeight:
+            param->setRange(0., DBL_MAX); // a Mix below 0 is 0, above 1 it multiplies the mask
+            break;
+        case MixClampEnum::eMixClampNone:
+            param->setRange(-DBL_MAX, DBL_MAX);
+            break;
+        }
         param->setDisplayRange(0., 1.);
         if (page) {
             page->addChild(*param);
@@ -344,12 +367,13 @@ inline
 void
 ofxsMaskMixDescribeParams(OFX::ImageEffectDescriptor &desc,
                           OFX::PageParamDescriptor *page,
-                          bool maskFringe = false) //!< opt-in Fringe (ofxsMaskDescribeParams)
+                          bool maskFringe = false, //!< opt-in Fringe (ofxsMaskDescribeParams)
+                          MixClampEnum mixClamp = MixClampEnum::eMixClamp) //!< Mix's hard range (ofxsMixDescribeParams)
 {
     // GENERIC (MASKED)
     //
     ofxsMaskDescribeParams(desc, page, maskFringe);
-    ofxsMixDescribeParams(desc, page);
+    ofxsMixDescribeParams(desc, page, mixClamp);
 }
 
 
