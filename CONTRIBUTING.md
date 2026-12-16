@@ -20,7 +20,7 @@ existing projects in all four repositories.
 - **Transform3x3** (`ofxsTransform3x3*`): the base class of the 2D-matrix
   plug-ins (Transform, CornerPin, Reformat, Card3D, DirBlur…). Subclasses
   implement `getInverseTransformCanonical()`; the base handles the RoD and RoI,
-  isIdentity, motion blur (`ofxsShutter`), directional blur and masking.
+  isIdentity, motion blur (`ofxsTime.h`, `ofxsShutter.cpp`), directional blur and masking.
   Filters are in `ofxsFilter.h`, matrices in `ofxsMatrix2D.h`.
 - **Overlays**: `ofxsOverlayDraw.h` (one drawing routine for OpenGL V1 and
   DrawSuite V2 overlays; read its header comment), `ofxsTransformInteract`,
@@ -37,7 +37,8 @@ existing projects in all four repositories.
   `ofxsNormalisedDefaults.h`, `ofxsAnalysisScope.h`, `ofxsFileOpen`,
   `ofxsInteractCursor.h`, `ofxsMacros.h`, `ofxsChoiceToEnum.h` (a Choice value
   as an enum, range-checked, and the render that fails on a value that is not
-  an option).
+  an option), `ofxsTime.h` (the shutter of motion blur, and the time domain of
+  an effect whose image inputs are all optional).
 - **OpenGL**: `glad/` is generated; `ofxsOGLFunctions*` (see
   [ofxsOGLFunctions-README.md](ofxsOGLFunctions-README.md)),
   `ofxsOGLTextRenderer`, `ofxsOGLUtilities`.

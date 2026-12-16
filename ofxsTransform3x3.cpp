@@ -65,7 +65,7 @@
 #include "ofxsTransform3x3Processor.h"
 #include "ofxsChoiceToEnum.h"
 #include "ofxsCoords.h"
-#include "ofxsShutter.h"
+#include "ofxsTime.h"
 #include "ofxsRGBAProcessing.h" // ofxsMaskRoDExcludesRenderWindow
 
 // the parameter ranges and default coordinate systems left to Support (DaVinci Resolve clamps params without a range)

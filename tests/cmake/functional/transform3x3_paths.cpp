@@ -104,7 +104,7 @@
 #include "ofxsImageBlenderMasked.h"
 #include "ofxsMaskMix.h"
 #include "ofxsRGBAProcessing.h"
-#include "ofxsShutter.h"
+#include "ofxsTime.h"
 #include "ofxsTransform3x3.h"
 
 namespace {

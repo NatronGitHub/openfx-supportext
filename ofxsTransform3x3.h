@@ -33,7 +33,7 @@
 
 #include "ofxsImageEffect.h"
 #include "ofxsTransform3x3Processor.h"
-#include "ofxsShutter.h"
+#include "ofxsTime.h"
 #include "ofxsMacros.h"
 
 #define kParamTransform3x3Invert "invert"
