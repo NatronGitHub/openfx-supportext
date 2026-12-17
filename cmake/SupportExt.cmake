@@ -29,7 +29,7 @@
 #   TRANSFORM3X3        ofxsTransform3x3.cpp ofxsTransform3x3Describe.cpp, Transform3x3Plugin, its render
 #                       and its describe helpers (+ SHUTTER; adds /bigobj with MSVC, -Wa,-mbig-obj with
 #                       MinGW GCC)
-#   TEXT                ofxsOGLTextRenderer.cpp ofxsOGLFontData.cpp
+#   TEXT                ofxsOGLTextRenderer.cpp ofxsOGLFontData.cpp (ofxsOGLTextRenderer.h)
 #   OVERLAY             no source, for plug-ins whose own code draws text with the
 #                       header-only overlay code (OverlayDraw::bitmapString,
 #                       ofxsPositionInteract.h): links OpenGL::GL (+ TEXT)

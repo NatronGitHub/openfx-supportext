@@ -51,7 +51,27 @@
  * CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
  */
 
-#include "ofxsOGLFontUtils.h"
+// the OpenGL header: ofxsOGLTextRenderer.h has none (its font tables use unsigned char, which GLubyte is)
+#if defined(_WIN32) || defined(__WIN32__) || defined(WIN32)
+// before <windows.h>, as ofxsOverlayDraw.h: no min and max macros, and fewer Windows headers
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h> // for WINGDIAPI and APIENTRY, used by GL/gl.h
+#endif
+#ifdef __APPLE__
+#ifndef GL_SILENCE_DEPRECATION
+#define GL_SILENCE_DEPRECATION // Yes, we are still doing OpenGL 2.1
+#endif
+#include <OpenGL/gl.h>
+#else
+#include <GL/gl.h>
+#endif
+
+#include "ofxsOGLTextRenderer.h"
 #include <cstdlib>
 
 using namespace OFX;
