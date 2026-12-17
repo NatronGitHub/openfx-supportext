@@ -19,6 +19,7 @@
 #   pocketfft/   supportext_pocketfft()'s threading modes, a separate project configured offline
 #                with the unpatched header that this build fetched (functional_pocketfft_modes),
 #                and with one target in both modes, which must fail (functional_pocketfft_mixed)
+#                pocketfft/thread_local.cmake: the fetch's thread_local check (functional_pocketfft_thread_local)
 #   regression/  contrived layouts that reproduced a specific failure of a past version
 #                of the helper (each names the commit it failed with): separate projects,
 #                each a test regression_<name> that configures and generates it.
@@ -80,6 +81,12 @@ foreach(_mode modes mixed)
 endforeach()
 set_tests_properties(functional_pocketfft_mixed PROPERTIES
                      PASS_REGULAR_EXPRESSION "MULTITHREADING OFF, not ON")
+add_test(NAME functional_pocketfft_thread_local
+         COMMAND "${CMAKE_COMMAND}" "-DHEADER=${_sx_pocketfft_dir}/original/pocketfft_hdronly.h"
+                 "-DWORK=${CMAKE_CURRENT_BINARY_DIR}/pocketfft_test/thread_local"
+                 -P "${CMAKE_CURRENT_SOURCE_DIR}/pocketfft/thread_local.cmake")
+set_tests_properties(functional_pocketfft_thread_local PROPERTIES
+                     PASS_REGULAR_EXPRESSION "pocketfft_hdronly.h with one added has thread_local")
 
 # regression/<name>: configured and generated with this CMake (oldpolicy: with a CMake 3, see
 # below), generator and compiler, in a build directory of its own. A test whose layout needs a

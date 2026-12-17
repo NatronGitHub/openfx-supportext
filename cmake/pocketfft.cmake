@@ -10,13 +10,32 @@
 # The fetch downloads the header at the pinned commit (TLS verified), or copies the file named by
 # SUPPORTEXT_POCKETFFT (offline builds), and checks its SHA-256; then it applies the patches of
 # cmake/pocketfft-patches/*.patch, in the order of their names (with git apply), and writes the
-# patched header and its licence notice (the header's first comment). It runs again when the pin or
-# the patches change, from the kept original when it matches the pin. cmake/pocketfft-patches/README.md says how to upgrade pocketfft and add a patch.
+# patched header and its licence notice (the header's first comment), once it has checked that the
+# patched header has no thread_local. It runs again when the pin or the patches change, from the
+# kept original when it matches the pin. cmake/pocketfft-patches/README.md says how to upgrade
+# pocketfft and add a patch.
 
 set(SUPPORTEXT_POCKETFFT_COMMIT 2b80f5e8f323e5c5f5aa8f4f579265d9c364728d)
 set(SUPPORTEXT_POCKETFFT_SHA256 c24d4e4ad1bc3a4b58fe658b90f3675588d5cb73787fb728e439fa1135c1fe5d)
 # as a global property too: the fetch runs from any directory
 set_property(GLOBAL PROPERTY _SUPPORTEXT_POCKETFFT_PIN "${SUPPORTEXT_POCKETFFT_COMMIT};${SUPPORTEXT_POCKETFFT_SHA256}")
+
+# Stops, after removing the directory <work> (if not empty), if the header text <text> (<what>: the
+# pin and the patches) has a thread_local, in either threading mode: macOS never unloads a binary
+# with a thread_local variable (https://github.com/NatronGitHub/openfx-misc/issues/449), so a plug-in
+# bundle would stay loaded. The pin, 2b80f5e8, has none; this keeps an upgrade or a patch from adding
+# one.
+function(_supportext_pocketfft_check_thread_local TEXT WHAT WORK)
+  string(FIND "${TEXT}" "thread_local" _at)
+  if(NOT _at EQUAL -1)
+    if(WORK)
+      file(REMOVE_RECURSE "${WORK}")
+    endif()
+    message(FATAL_ERROR "pocketfft_hdronly.h ${WHAT} has thread_local, so macOS would never unload a "
+      "plug-in that includes it (https://github.com/NatronGitHub/openfx-misc/issues/449): pin a commit "
+      "without it, such as 2b80f5e8, or remove it with a patch in cmake/pocketfft-patches/")
+  endif()
+endfunction()
 
 # Fetches pocketfft into <dir> (include/pocketfft_hdronly.h, LICENSE_pocketfft.txt), from the file
 # <source> if it is not empty, with the patches of the directory <patches>.
@@ -94,8 +113,9 @@ function(_supportext_pocketfft_fetch DIR SOURCE PATCHES)
       endif()
     endforeach()
   endif()
-  # the licence notice: the text between the "/*" and the "*/" of the header's first comment
   file(READ "${_copy}" _text)
+  _supportext_pocketfft_check_thread_local("${_text}" "at ${_commit}, once patched with ${PATCHES}" "${_work}")
+  # the licence notice: the text between the "/*" and the "*/" of the header's first comment
   string(FIND "${_text}" "/*\n" _begin)
   string(FIND "${_text}" "\n*/\n" _end)
   if(NOT _begin EQUAL 0 OR _end LESS 3)
