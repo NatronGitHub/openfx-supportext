@@ -67,7 +67,8 @@
  * - Sizes coarser than 100 sample pixels per noise unit: they are reported as 100 / (pixelsPerSize renderScale).
  * - The irregularity (the fit uses the model's planes), and the sign of a size.
  * - The intensity and the black with a single level: the black is then fixed (FitOptions::fixedBlack, or 0) and
- *   blackFixed says so; likewise the mix with FitOptions::fixedMix or a model without a mix (mixFixed).
+ *   blackFixed says so; likewise the mix with FitOptions::fixedMix or a model without a mix (mixFixed), and the
+ *   blur with FitOptions::identifyBlur false (for a generator that can't render one).
  * - The skew: measured and reported, never fitted.
  * - Levels without grain in a channel (a black area with a black of 0, a clipped highlight) give that channel no
  *   correlation: they weigh nothing in the mix, the autocorrelations and the skew, and count as an amplitude of 0 in
@@ -206,6 +207,9 @@ struct FitOptions
     std::array<double, 2> renderScale = { 1., 1. }; // the sample's, > 0; the sizes are reported at render scale 1
     std::optional<double> fixedBlack; // the black of every channel, e.g. 0 with a single level
     std::optional<double> fixedMix; // a known mix, in [-1, kMixMax]
+    // false fits the grain without a blur: the blur is never identified nor ambiguous, and the sizes are those of the
+    // unblurred fit; blurEvidence is still measured, so that a caller sees the blur that the fit left out
+    bool identifyBlur = true;
 };
 
 // The largest mix that fit() looks up or accepts: at 1, every channel is the luminance and the un-mixing is singular.
@@ -221,8 +225,9 @@ struct Fit
     // over the geometric mean of its render scales), 0 unless identified, NaN with no lag; whether it is identified (at
     // least kBlurIdentifiable pixels and below kBlurSigmaMax, with an evidence of at least kBlurEvidence: the sizes are
     // those of the blurred fit then, else those of the unblurred one); whether it is ambiguous (not identified, with an
-    // evidence of at least kBlurAmbiguous); and the evidence: the drop of the misfit from no blur to the best blur of
-    // at least kBlurIdentifiable, in variances of the estimation noise of a lag correlation
+    // evidence of at least kBlurAmbiguous; both are false with FitOptions::identifyBlur false); and the evidence: the
+    // drop of the misfit from no blur to the best blur of at least kBlurIdentifiable, in variances of the estimation
+    // noise of a lag correlation
     double blurSigma = 0.;
     bool blurIdentified = false;
     bool blurAmbiguous = false;

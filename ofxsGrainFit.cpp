@@ -1328,8 +1328,9 @@ fit(const SampleStats& stats,
         };
         const Blur blur = fitBlur(blurFields(noise), lags);
         result.blurEvidence = blur.evidence;
-        result.blurIdentified = blur.sigma >= kBlurIdentifiable && blur.evidence >= kBlurEvidence && !blur.atTop;
-        result.blurAmbiguous = !result.blurIdentified && blur.evidence >= kBlurAmbiguous;
+        result.blurIdentified = options.identifyBlur && blur.sigma >= kBlurIdentifiable && blur.evidence >= kBlurEvidence &&
+                                !blur.atTop;
+        result.blurAmbiguous = options.identifyBlur && !result.blurIdentified && blur.evidence >= kBlurAmbiguous;
         if (result.blurIdentified) {
             // the fields' variances under the blur, then the mix, the un-mixing and the sizes again, at that blur
             sigma = blur.sigma;
