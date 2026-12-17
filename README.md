@@ -98,8 +98,9 @@ size; its last row is ignored), puts the plane at depth `z`, and turns it about 
 -yRotate degrees about the lattice's y axis, then by -xRotate degrees about its x axis (right-handed
 rotations), so that the image shows the noise turned by X Rotate and Y Rotate. It returns a
 `NoisePlane`, whose `dx`, `dy` and `origin` give the lattice point origin + x dx + y dy of the
-pixel (x, y), which its `point(x, y, p)` computes; its `cellsPerPixel()` is the smaller of |dx| and
-|dy|, the argument of `nyquistOctaves`. NoiseOFX's X Rotate and Y Rotate and SeGrain's version 2 use
+pixel (x, y), which its `point(x, y, p)` computes; its `matrix()` is the same plane as a `Matrix3x3`
+of columns dx, dy and origin; its `cellsPerPixel()` is the smaller of |dx| and |dy|, the argument of
+`nyquistOctaves`. NoiseOFX's X Rotate and Y Rotate and SeGrain's version 2 use
 this rotation.
 
 Sector star

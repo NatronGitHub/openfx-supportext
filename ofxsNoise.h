@@ -71,8 +71,8 @@
  *       how many of the octaves to compute: up to the first one past the Nyquist limit.
  *   NoisePlane noisePlane(const Matrix3x3& m, double z, double xRotate, double yRotate)
  *       the plane of the lattice that a 2D image samples (see noisePlane()); its point(x, y, p) is
- *       the lattice point of the pixel (x, y), and its cellsPerPixel() is the argument of
- *       nyquistOctaves.
+ *       the lattice point of the pixel (x, y), its matrix() the same as a Matrix3x3 of columns
+ *       (dx, dy, origin), and its cellsPerPixel() is the argument of nyquistOctaves.
  *
  * Reproducibility: the values are frozen (plug-ins' rendered output depends on them) to about 1e-15,
  * not bit for bit, across compilers and platforms: whether the compiler contracts a * b + c into a
@@ -88,7 +88,7 @@
 #include <iterator> // std::size
 #include <stdint.h> // uint32_t, int64_t
 
-#include "ofxsMatrix2D.h" // Matrix3x3, ofxsSinCosDegrees (noisePlane)
+#include "ofxsMatrix2D.h" // Matrix3x3, Point3D (NoisePlane::matrix), ofxsSinCosDegrees (noisePlane)
 
 namespace OFX {
 namespace Noise {
@@ -461,6 +461,15 @@ struct NoisePlane
         for (int i = 0; i < 3; ++i) {
             p[i] = origin[i] + x * dx[i] + y * dy[i];
         }
+    }
+
+    // the plane as the matrix of columns (dx, dy, origin), for callers that keep the plane as a Matrix3x3:
+    // matrix() * Point3D(x, y, 1) is point(x, y) up to the order of the sum (a few ulp of its largest term)
+    Matrix3x3 matrix() const
+    {
+        return Matrix3x3( Point3D(dx[0], dx[1], dx[2]),
+                          Point3D(dy[0], dy[1], dy[2]),
+                          Point3D(origin[0], origin[1], origin[2]) );
     }
 
     // the lattice step of one pixel along the pixel axis where it is the smallest, min(|dx|, |dy|): the
