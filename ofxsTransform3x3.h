@@ -185,8 +185,8 @@ protected:
     RenderInverseTransforms getRenderInverseTransforms(double time, int view, const OfxPointD& renderScale, bool fielded,
                                                        double srcpixelAspectRatio, double dstpixelAspectRatio) const;
 
-    // Downscale Filtering at time (kParamFilterDownscale; Supersampling without the param). A value outside
-    // FilterDownscaleEnum gives Exact, and *known false if known is given: the render then fails (#306).
+    // Downscale Filtering at time (kParamFilterDownscale; Supersampling without the param). A value that is not one of
+    // the param's options gives Exact, and *known false if known is given: the render then fails (#306).
     FilterDownscaleEnum getDownscale(double time, bool* known = NULL) const;
 
     // how much the prefilter widens the source RoI of the output region roi, in canonical coordinates, with
@@ -307,6 +307,7 @@ protected:
     OFX::BooleanParam* _blackOutside;
     OFX::BooleanParam* _extendEdges; // NULL if the plug-in has no Extend Edges param (Transform3x3DescribeInContextEnd)
     OFX::ChoiceParam* _downscale; // may be NULL (kParamFilterDownscale, optional: Supersampling)
+    FilterDownscaleSetEnum _downscaleOptions; // the options of _downscale: all, or Exact and Supersampling (by their number)
     OFX::DoubleParam* _motionblur;
     OFX::DoubleParam* _dirBlurAmount; // DirBlur only
     OFX::BooleanParam* _dirBlurCentered; // DirBlur only
@@ -344,10 +345,10 @@ OFX::PageParamDescriptor * Transform3x3DescribeInContextBegin(OFX::ImageEffectDe
 // appended to Filter) and the Downscale Filtering choice (all its options), right after Black Outside, so
 // that the parameters that Nuke also has keep its order. OFX hosts identify parameters by name, so a
 // parameter added in the middle doesn't affect saved projects. downscaleDefault is the choice's default
-// (with eTransform3x3FilteringSincPrefilter only), Supersampling unless given, so that a plug-in that passes nothing
-// renders its projects as before: the new versions of a plug-in pass their default (Exact), the released
-// ones Supersampling. maskFringe (masked only) opts in to the Fringe checkbox of the mask (ofxsMaskDescribeParams), which
-// Transform3x3Plugin then applies. extendEdges opts in to the Extend Edges checkbox (kParamTransform3x3ExtendEdges, off
+// (with eTransform3x3FilteringSincPrefilter only), Exact unless given; a released plug-in version, which filtered with
+// supersampling before the choice, passes Supersampling, so that its projects render as before. maskFringe (masked
+// only) opts in to the Fringe checkbox of the mask (ofxsMaskDescribeParams), which Transform3x3Plugin then applies.
+// extendEdges opts in to the Extend Edges checkbox (kParamTransform3x3ExtendEdges, off
 // by default): when it is checked, Black Outside is off and the transform is not the identity, the RoD is the union of
 // the transformed source RoD and the source RoD, and getTransform gives the transform and reports Extend Edges
 // (TransformArguments::transformEdges) to a host that folds the edge handling of transforms (built with an openfx
@@ -365,12 +366,12 @@ enum Transform3x3FilteringEnum
 };
 
 // The options of Transform3x3DescribeInContextEnd (see above); the defaults keep the previous versions' params, e.g.
-// Transform3x3DescribeOptions o; o.filtering = eTransform3x3FilteringSincPrefilter; o.downscaleDefault =
-// eFilterDownscaleExact; o.filterClamp = ofxsFilterClampFromMajor(majorVersion, 2);
+// Transform3x3DescribeOptions o; o.filtering = eTransform3x3FilteringSincPrefilter; o.downscaleDefault = (majorVersion >= 2)
+// ? eFilterDownscaleExact : eFilterDownscaleSupersampling; o.filterClamp = ofxsFilterClampFromMajor(majorVersion, 2);
 struct Transform3x3DescribeOptions
 {
     Transform3x3FilteringEnum filtering = eTransform3x3FilteringCubic;
-    FilterDownscaleEnum downscaleDefault = eFilterDownscaleSupersampling;
+    FilterDownscaleEnum downscaleDefault = eFilterDownscaleExact;
     bool maskFringe = false;
     bool extendEdges = false;
     FilterClampEnum filterClamp = FilterClampEnum::eFilterClampSourceRange;
@@ -383,7 +384,7 @@ void Transform3x3DescribeInContextEnd(OFX::ImageEffectDescriptor &desc, OFX::Con
 // The same, with the options before filterClamp as arguments
 void Transform3x3DescribeInContextEnd(OFX::ImageEffectDescriptor &desc, OFX::ContextEnum context, OFX::PageParamDescriptor* page, bool masked, OFX::Transform3x3Plugin::Transform3x3ParamsTypeEnum paramsType,
                                       Transform3x3FilteringEnum filtering = eTransform3x3FilteringCubic,
-                                      FilterDownscaleEnum downscaleDefault = eFilterDownscaleSupersampling,
+                                      FilterDownscaleEnum downscaleDefault = eFilterDownscaleExact,
                                       bool maskFringe = false,
                                       bool extendEdges = false);
 } // namespace OFX

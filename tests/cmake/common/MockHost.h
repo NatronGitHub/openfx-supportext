@@ -516,6 +516,11 @@ struct Effect
         p->props.s[kOfxPropName] = { name };
         p->props.i[kOfxParamPropEnabled] = { 1 };
         p->props.i[kOfxParamPropSecret] = { 0 };
+        if (std::string(type) == kOfxParamTypeChoice) {
+            // known, but empty: a host reports the described options on the instance, this mock none unless a test
+            // sets them (Transform3x3Plugin reads their number)
+            p->props.s[kOfxParamPropChoiceOption];
+        }
         if (dimension(type) > 0) {
             // no range limit
             p->props.d[kOfxParamPropMin] = std::vector<double>( dimension(type), -1e300 );
