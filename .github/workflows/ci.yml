@@ -26,9 +26,11 @@ on:
       - '**/.gitignore'
       - gpl-header-c.txt
       - 'tests/cmake/tools/**'
+      - 'tools/glad/**'
   # Changes that no job builds, runs or reads run no CI: the docs (doc/, the Markdown files,
   # LICENSE), the .gitignore files, the license header template, and tests/cmake/tools/ (maintainer
-  # scripts that no job runs: they regenerate a test header that is itself built). Tests-only
+  # scripts that no job runs: they regenerate a test header that is itself built), and tools/glad/
+  # (the glad regeneration, which glad.yml checks; a glad/ change still runs this CI). Tests-only
   # changes still run CI; parity/ and tools/ have their own jobs.
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
@@ -39,6 +41,7 @@ on:
       - '**/.gitignore'
       - gpl-header-c.txt
       - 'tests/cmake/tools/**'
+      - 'tools/glad/**'
   # on demand, for any branch: every job but macOS
   workflow_dispatch:
 

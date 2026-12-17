@@ -1,0 +1,43 @@
+name: glad
+
+# Checks that tools/glad/regenerate.sh reproduces the committed OpenGL loader (glad/glad.h,
+# glad/glad.cpp, glad/KHR/khrplatform.h) byte for byte. Runs only when glad/, tools/glad/ or this
+# workflow changes: on pushes to master and RB-*, on ready (non-draft) pull requests, and on demand.
+
+on:
+  push:
+    branches: [master, 'RB-*']
+    # (the same list as pull_request's)
+    paths:
+      - 'glad/**'
+      - 'tools/glad/**'
+      - .github/workflows/glad.yml
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+    paths:
+      - 'glad/**'
+      - 'tools/glad/**'
+      - .github/workflows/glad.yml
+  workflow_dispatch:
+
+# Cancel superseded runs
+concurrency:
+  # per event too, so that a manual run on master and a push to master don't cancel each other
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}-${{ github.event_name }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    name: Regenerate glad and compare
+    # not on drafts, nor on pull requests labelled ci:skip (the local tier, see ci.yml)
+    if: github.event_name != 'pull_request' || (!github.event.pull_request.draft && !contains(github.event.pull_request.labels.*.name, 'ci:skip'))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Checkout openfx-supportext
+        uses: actions/checkout@v7
+      - name: tools/glad/regenerate.sh --check
+        run: tools/glad/regenerate.sh --check
