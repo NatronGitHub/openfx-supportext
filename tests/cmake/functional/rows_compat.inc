@@ -5598,29 +5598,29 @@ const RowsCompatSample kRowsCompatSamples[] = {
 };
 
 const Residual kResiduals[] = {
-    { "d3c/cubic/47.99/0", 1, 0.00036 }, // near a tie (remains): 1 pixel, up to 0.00034
-    { "card/rotate15/scale0.5/cubic", 20, 0.012 }, // near a tie (remains): 20 pixels, up to 0.0105
-    { "card/rotate15/scale0.25/cubic", 10, 0.0042 }, // near a tie (remains): 10 pixels, up to 0.00397
-    { "card/rotate30/scale0.5/cubic", 14, 0.00048 }, // near a tie (remains): 14 pixels, up to 0.000457
-    { "par/rotate75/cubic", 10, 0.00074 }, // near a tie (remains): 10 pixels, up to 0.000698
-    { "par/rotate75/cubic/checker", 10, 0.023 }, // near a tie (remains): 10 pixels, up to 0.0216
-    { "card/rotate15/scale0.1/cubic", 2, 0.0012 }, // near a tie (remains): 2 pixels, up to 0.00108
-    { "card/rotate30/scale0.1/cubic", 2, 0.14 }, // the cut (remains): 2 pixels, up to 0.128
-    { "card/par/rotate30/scale0.1/cubic", 2, 0.12 }, // the cut (remains): 2 pixels, up to 0.111
-    { "persp/keystone64/cubic", 106, 0.017 }, // the width in perspective: 106 pixels, up to 0.0154
-    { "persp/keystone64/Lanczos4", 178, 0.013 }, // the width in perspective: 178 pixels, up to 0.0124
-    { "persp/keystone64/Mitchell", 178, 0.017 }, // the width in perspective: 178 pixels, up to 0.0156
-    { "persp/mild64/cubic", 41, 0.009 }, // the width in perspective: 41 pixels, up to 0.00852
-    { "persp/mild64/Lanczos4", 71, 0.011 }, // the width in perspective: 71 pixels, up to 0.00953
-    { "persp/mild64/Mitchell", 68, 0.007 }, // the width in perspective: 68 pixels, up to 0.00667
-    { "persp/wide96/cubic", 114, 0.016 }, // the width in perspective: 114 pixels, up to 0.015
-    { "persp/wide96/Lanczos4", 212, 0.018 }, // the width in perspective: 212 pixels, up to 0.0171
-    { "persp/wide96/Mitchell", 207, 0.015 }, // the width in perspective: 207 pixels, up to 0.0134
-    { "persp/keystone64/crop40/cubic", 65, 0.013 }, // the width in perspective: 65 pixels, up to 0.0122
-    { "persp/keystone64/cropL10/cubic", 62, 0.013 }, // the width in perspective: 62 pixels, up to 0.0119
-    { "misc/CornerPin2D four pins", 27, 0.0027 }, // the width in perspective: 27 pixels, up to 0.00254
-    { "misc/CornerPin2D shrink, checker", 18, 0.033 }, // the width in perspective: 18 pixels, up to 0.0309
-    { "trans/card/rotate5/cubic", 2, 0.00046 }, // a translation and a rotation (remains): 2 pixels, up to 0.000433
-    { "misc/Card3D rotate y 20, z 30", 15, 0.0084 }, // Card3D's card: 15 pixels, up to 0.00792
-    { "misc/Card3D skew x 20, rotate z 30", 12, 0.068 }, // Card3D's card: 12 pixels, up to 0.064
+    { "d3c/cubic/47.99/0", 1, 0.00036 }, // near a tie: 1 pixel that no rule explains, up to 0.00034
+    { "card/rotate15/scale0.5/cubic", 20, 0.012 }, // near a tie: 20 pixels that no rule explains, up to 0.0105
+    { "card/rotate15/scale0.25/cubic", 10, 0.0042 }, // near a tie: 10 pixels that no rule explains, up to 0.00397
+    { "card/rotate30/scale0.5/cubic", 14, 0.00048 }, // near a tie: 14 pixels that no rule explains, up to 0.000457
+    { "par/rotate75/cubic", 10, 0.00074 }, // near a tie: 10 pixels that no rule explains, up to 0.000698
+    { "par/rotate75/cubic/checker", 10, 0.023 }, // near a tie: 10 pixels that no rule explains, up to 0.0216
+    { "card/rotate15/scale0.1/cubic", 2, 0.0012 }, // near a tie: 2 pixels that no rule explains, up to 0.00108
+    { "card/rotate30/scale0.1/cubic", 2, 0.14 }, // the cut: 2 pixels that no rule explains, up to 0.128
+    { "card/par/rotate30/scale0.1/cubic", 2, 0.12 }, // the cut: 2 pixels that no rule explains, up to 0.111
+    { "persp/keystone64/cubic", 106, 0.017 }, // the width in perspective: 106 pixels that no rule explains, up to 0.0154
+    { "persp/keystone64/Lanczos4", 178, 0.013 }, // the width in perspective: 178 pixels that no rule explains, up to 0.0124
+    { "persp/keystone64/Mitchell", 178, 0.017 }, // the width in perspective: 178 pixels that no rule explains, up to 0.0156
+    { "persp/mild64/cubic", 41, 0.009 }, // the width in perspective: 41 pixels that no rule explains, up to 0.00852
+    { "persp/mild64/Lanczos4", 71, 0.011 }, // the width in perspective: 71 pixels that no rule explains, up to 0.00953
+    { "persp/mild64/Mitchell", 68, 0.007 }, // the width in perspective: 68 pixels that no rule explains, up to 0.00667
+    { "persp/wide96/cubic", 114, 0.016 }, // the width in perspective: 114 pixels that no rule explains, up to 0.015
+    { "persp/wide96/Lanczos4", 212, 0.018 }, // the width in perspective: 212 pixels that no rule explains, up to 0.0171
+    { "persp/wide96/Mitchell", 207, 0.015 }, // the width in perspective: 207 pixels that no rule explains, up to 0.0134
+    { "persp/keystone64/crop40/cubic", 65, 0.013 }, // the width in perspective: 65 pixels that no rule explains, up to 0.0122
+    { "persp/keystone64/cropL10/cubic", 62, 0.013 }, // the width in perspective: 62 pixels that no rule explains, up to 0.0119
+    { "misc/CornerPin2D four pins", 27, 0.0027 }, // the width in perspective: 27 pixels that no rule explains, up to 0.00254
+    { "misc/CornerPin2D shrink, checker", 18, 0.033 }, // the width in perspective: 18 pixels that no rule explains, up to 0.0309
+    { "trans/card/rotate5/cubic", 2, 0.00046 }, // a translation and a rotation: 2 pixels that no rule explains, up to 0.000433
+    { "misc/Card3D rotate y 20, z 30", 15, 0.0084 }, // Card3D's card: 15 pixels that no rule explains, up to 0.00792
+    { "misc/Card3D skew x 20, rotate z 30", 12, 0.068 }, // Card3D's card: 12 pixels that no rule explains, up to 0.064
 };

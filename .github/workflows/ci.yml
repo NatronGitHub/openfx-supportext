@@ -74,8 +74,9 @@ jobs:
       shell: ${{ matrix.shell }}
 
   # The unit tests of the parity tools (parity/): the .nk writer and the reference-host side of the
-  # comparison, without the reference host, and the grain statistics, run isolated (-I) on the
-  # system Python, with numpy for the diff_row() check and the grain statistics.
+  # comparison, without the reference host, the grain statistics, and the transforms and render
+  # step of rows_compat.py, run isolated (-I) on the system Python, with numpy for the diff_row()
+  # check, the grain statistics and rows_compat.py's transforms.
   parity:
     name: Parity tools (Python unit tests)
     # not on drafts, nor on pull requests labelled ci:skip (only Windows runs then)
@@ -93,6 +94,8 @@ jobs:
         run: python3 -I parity/test_refhost_diff.py -v
       - name: test_grainstats.py
         run: python3 -I parity/test_grainstats.py -v
+      - name: test_rows_compat.py
+        run: python3 -I parity/test_rows_compat.py -v
 
   # The unit tests of the maintainer tools (tools/, such as released_versions.py, which the
   # plug-in repositories run from their SupportExt submodule): Python standard library only,

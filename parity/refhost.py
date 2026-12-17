@@ -21,11 +21,13 @@ $REFHOST_RUN names a program called as `$REFHOST_RUN SCRIPT.py LOG`: it runs
 SCRIPT.py headless in the reference host's Python, writes its output to LOG,
 stops it after $REFHOST_TIMEOUT seconds and exits with the host's status. The
 parity tools that render in the reference host (refhost_diff.py,
-noise_quantiles.py) run their scripts through run().
+noise_quantiles.py, rows_compat.py) run their scripts through run(), or
+through run_checked(), which also checks that the script printed DONE.
 """
 
 import os
 import subprocess
+import sys
 
 
 class RefhostError(RuntimeError):
@@ -77,3 +79,33 @@ def run(script, log, timeout, env=None, stdout=None):
                 % (runner, proc.pid, GRACE)
             ) from None
         return 124
+
+
+def run_checked(script, log, timeout, tool, what):
+    """Runs script in the reference host, and exits unless it printed DONE.
+
+    The script's own output, and the wrapper's, go to log and to stderr.
+
+    Args:
+        script: the Python script to run, which prints DONE at its end.
+        log: the file that gets the reference host's output.
+        timeout: the seconds the reference host may run (see run()).
+        tool: the name of the calling tool, at the start of the message.
+        what: what the script renders, for the message.
+
+    Raises:
+        SystemExit: $REFHOST_RUN is not set, the wrapper ignored SIGTERM, or
+            the run failed (a non-zero status, or no DONE in the log), with a
+            message that names the log.
+    """
+    try:
+        status = run(script, log, timeout, stdout=sys.stderr)
+    except RefhostError as e:
+        sys.exit('%s: %s' % (tool, e))
+    failed = status != 0
+    if not failed:
+        with open(log, encoding='utf-8', errors='replace') as f:
+            failed = 'DONE' not in f.read()
+    if failed:
+        sys.exit('%s: the reference render of %s failed (exit %d), see %s'
+                 % (tool, what, status, log))

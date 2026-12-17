@@ -504,6 +504,16 @@ target_compile_definitions(functional_mask_from_input PRIVATE NDEBUG)
 sx_test_program(functional_transform3x3_paths transform3x3_paths.cpp)
 supportext_add_sources(functional_transform3x3_paths COMPONENTS TRANSFORM3X3)
 sx_test_optimise(functional_transform3x3_paths)
+# The maintainer tools of ../tools, built on demand only (cmake --build <dir> --target <tool>): rows_bench, the speed of
+# Rows and Rows (compat) and a hash of Rows' renders, to compare two versions of the headers; rows_compat_measure, the
+# renders of Rows and Rows (compat) that parity/rows_compat.py compares with the reference host's, for rows_compat.inc
+foreach(tool rows_bench rows_compat_measure)
+  add_executable(${tool} EXCLUDE_FROM_ALL ../tools/${tool}.cpp)
+  target_include_directories(${tool} PRIVATE "${OPENFX_DIR}/Support/Library" "${SX_COMMON_DIR}")
+  ofx_target_optflag(${tool})
+  sx_test_warnings(${tool})
+  supportext_add_sources(${tool} COMPONENTS TRANSFORM3X3)
+endforeach()
 sx_test_program(functional_unconnected_clips unconnected_clips.cpp)
 supportext_add_sources(functional_unconnected_clips COMPONENTS TRACKING TRANSFORM3X3)
 target_compile_options(functional_unconnected_clips PRIVATE $<IF:$<CXX_COMPILER_ID:MSVC>,/UNDEBUG,-UNDEBUG>)

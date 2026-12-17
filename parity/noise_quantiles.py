@@ -220,18 +220,8 @@ def reference_values(args, items):
     with open(script, 'w') as f:
         f.write(REFERENCE_SCRIPT % cfg)
     log = os.path.join(args.work, 'ref_noise.log')
-    try:
-        status = refhost.run(script, log, REFERENCE_TIMEOUT, stdout=sys.stderr)
-    except refhost.RefhostError as e:
-        sys.exit('noise_quantiles.py: %s' % e)
-    failed = status != 0
-    if not failed:
-        with open(log, encoding='utf-8', errors='replace') as f:
-            failed = 'DONE' not in f.read()
-    if failed:
-        sys.exit(
-            'noise_quantiles.py: the reference render failed, see %s' % log
-        )
+    refhost.run_checked(script, log, REFERENCE_TIMEOUT, 'noise_quantiles.py',
+                        'the noise')
     return np.concatenate(
         [
             np.asarray(

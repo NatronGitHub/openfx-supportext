@@ -6,9 +6,10 @@ pixels: a writer of reference-host scripts from OFX nodes, a node-by-node
 comparison with the reference host, tiles for images too large for the
 reference host's free edition, an OCIO configuration copy that the reference
 host accepts, SeNoise's histogram against the reference host's Noise, the
-statistics of a grain with their comparison, and the numpy twin of the grain
-fit of `ofxsGrainFit.h`. The plug-in repositories call them through their
-`SupportExt` submodule.
+statistics of a grain with their comparison, the numpy twin of the grain
+fit of `ofxsGrainFit.h`, and the reference renders of Downscale Filtering's
+Rows (compat). The plug-in repositories call them through their `SupportExt`
+submodule.
 
 ## Summary
 
@@ -35,11 +36,14 @@ configuration of
 space or look. A third tool serves a narrower purpose: openfx-io's SeNoise
 and the reference host's Noise have the same parameters but different
 histograms, and `noise_quantiles.py` measures both, which is what a colour
-lookup mapping one onto the other is built from. Last, a grain is random, so
+lookup mapping one onto the other is built from. Then, a grain is random, so
 the grain tests compare its statistics rather than its pixels:
 `grainstats.py` measures them and compares two grains within bounds set by
 their sampling errors, and `grainfit.py`, the numpy twin of the C++ library
-`ofxsGrainFit.h`, fits a grain generator's parameters to a sample.
+`ofxsGrainFit.h`, fits a grain generator's parameters to a sample. Last,
+`rows_compat.py` serves SupportExt's own tests: it renders the scenes of
+Downscale Filtering's Rows (compat) in the reference host and writes the
+table that the C++ test of that option compares with.
 
 ## Introduction
 
@@ -54,11 +58,12 @@ the Natron-dependent layer: dumping Natron projects, converting Natron's
 built-in nodes and giving `nk.py` its context, rendering with NatronRenderer,
 and finding Natron's bundled OCIO configuration (its `natron_ocio.py`).
 
-The first section below says how a repository calls the tools, the next seven
+The first section below says how a repository calls the tools, the next eight
 describe them (the script writer, the node-by-node comparison, the tiles, the
-OCIO copy, the noise histograms, the grain statistics and the grain fit), then come the
-requirements and the tests, and last, why the Transform3x3 Clamp helpers of
-`tests/cmake/tools/` are not part of this set.
+OCIO copy, the noise histograms, the grain statistics, the grain fit and
+Rows (compat)'s reference renders), then come the requirements and the
+tests, and last, why the Transform3x3 Clamp helpers of `tests/cmake/tools/`
+are not part of this set.
 
 ## Calling the tools from a repository
 
@@ -154,9 +159,11 @@ as Natron-Tests does for Natron:
 The reference host runs through `refhost.py`, which calls the program named by
 `$REFHOST_RUN` as `$REFHOST_RUN SCRIPT.py LOG`: it runs the script in the
 reference host's Python, writes its output to `LOG`, stops it after
-`$REFHOST_TIMEOUT` seconds and exits with the host's status. A step that
-fails raises `RefhostError`; the command reports it and exits with status 1,
-as it does when a reference run or `idiff` fails.
+`$REFHOST_TIMEOUT` seconds and exits with the host's status.
+`noise_quantiles.py` and `rows_compat.py` run their scripts through
+`refhost.run_checked()`, which also fails when the log has no `DONE`. A step
+that fails raises `RefhostError`; the command reports it and exits with status
+1, as it does when a reference run or `idiff` fails.
 
 ## Tiles: make_tiles.py and TiledRead.gizmo
 
@@ -304,6 +311,24 @@ fit, from a sample to the fitted generator's grain, uses `grainfit.py`'s (or
 the C++ `compare()`), which compares what `measure()` gives, level by level,
 as the generator's C++ test does.
 
+## Rows (compat)'s reference renders: rows_compat.py
+
+Downscale Filtering's Rows (compat) reproduces the reference host's Rows, its
+defects included ([doc/filtering.md](../doc/filtering.md)), and
+`functional_rows_compat` checks it against the reference host's own 32-bit
+float renders, stored in `tests/cmake/functional/rows_compat.inc`.
+`rows_compat.py` regenerates that file, from black-box renders only: the
+reference host's own Transform, CornerPin2D and Card3D nodes, driven through
+its Python API, and read back with `Node.sample()` at pixel centres. It runs
+in four steps, each a subcommand described in its docstring: `jobs` writes the
+scenes to render (with openfx-misc's `tests/nuke` cases of those three nodes
+when given), `render` renders them in the reference host through `refhost.py`,
+`scenes` writes the inverse transform and source of each scene for the C++
+tool `rows_compat_measure` of `tests/cmake/tools/`, which renders them with
+Rows and Rows (compat), and `inc` writes the table from the reference values
+and those renders. The table's samples depend on the implementation at the
+time it was written, so it is regenerated after a change to Rows (compat).
+
 ## Requirements
 
 The tools need Python 3.8 or later and its standard library. Some steps need
@@ -320,6 +345,8 @@ more:
   `--idiff-nodes`, the reference host (through `$REFHOST_RUN`), and
   `oiiotool` or Pillow for the tiles.
 - `grainstats.py` and `grainfit.py` need numpy.
+- `rows_compat.py` needs numpy for its `jobs`, `scenes` and `inc` steps, and
+  the reference host (through `$REFHOST_RUN`) for `render`.
 - `nk.py`, `refhost.py` and `ref_ocio.py` need only the standard library.
 
 ## Tests
@@ -337,7 +364,8 @@ placeholder, the formatting and quoting of the values, masks, planes and the
 mapping table. `test_refhost_diff.py` tests the parts of `refhost_diff.py` and
 `refhost.py` that need no reference host: the script parsers, the bake of the
 Roto curves, the summaries of the differences, the measured column of
-`MAPPING.md` and the runner, with a fake `$REFHOST_RUN`; its check of the
+`MAPPING.md` and the runner and its check of `DONE`, with a fake
+`$REFHOST_RUN`; its check of the
 differences of one frame needs numpy and is skipped without it. Both need only
 the standard library. `test_grainstats.py` tests `grainstats.py` on synthetic
 grain, white noise through a Gaussian filter: two seeds pass, also on small
@@ -358,12 +386,21 @@ statistics are `grainstats.py`'s, two seeds compare equal and a 10 % size
 change doesn't; with `GRAINFIT_CPP` naming the C++ test program
 `functional_grain_fit`, it also checks that the twin gives the C++ results on
 that program's samples, within 1e-9 of each statistic's scale. It needs
-numpy and is skipped without it.
-SupportExt's CI runs the four (`test_grainfit.py` with the C++ program):
+numpy and is skipped without it. `test_rows_compat.py` tests the parts of
+`rows_compat.py` that need no reference host: the inverse transforms of the
+Transform (a translation, a scale about a centre, a rotation, on points
+mapped by hand), of four point pairs and of Card3D (its defaults are the
+identity, a turn in its plane is the Transform's rotation, a card twice as
+far is a scale of one half, a tilt keeps the centre and its horizontal line),
+the source expressions against numpy, and the `render` step with a fake
+`$REFHOST_RUN`, which fails on a non-zero status or a log without `DONE`;
+all but the `render` checks need numpy and are skipped without it.
+SupportExt's CI runs the five (`test_grainfit.py` with the C++ program):
 
     python3 -I parity/test_nk.py
     python3 -I parity/test_refhost_diff.py
     python3 -I parity/test_grainstats.py
+    python3 -I parity/test_rows_compat.py
     GRAINFIT_CPP=<functional_grain_fit> python3 -I parity/test_grainfit.py
 
 The reference-host renders themselves are checked by the parity tests that
