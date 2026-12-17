@@ -26,10 +26,13 @@ model on the numpy port of ofxsNoise.h's 2-octave fBm, seeds 134 and 271):
   256 x 256 pixels at the sizes 1.5 and 3.3, per irregularity;
 - section 8.5: the size limit 1 / u0 of each channel's plane along x and
   along y, per irregularity;
-- sections 8.4 and 8.7: the correlation area over the size squared, and the
+- sections 8.4 and 8.8: the correlation area over the size squared, and the
   ratio of compare()'s separable area (grainfit.py) to the 2-D area of
-  grainstats.py, from 1.5 to 12 pixels.
-The accuracy table of section 8.4 and the run times are printed by the C++
+  grainstats.py, from 1.5 to 12 pixels;
+- section 8.6: the blur fit on unblurred grain with plane tables of 1024
+  and 2048 samples a side.
+The accuracy tables of sections 8.4 and 8.6, the evidence of the blurs,
+the round trips under a blur and the run times are printed by the C++
 functional test, tests/cmake/functional/grain_fit.cpp. Needs numpy; takes
 about two minutes.
 """
@@ -97,8 +100,8 @@ def limits():
 
 
 def areas():
-    """Sections 8.4 and 8.7."""
-    print("8.4, 8.7: the correlation area / size^2, and separable / 2-D")
+    """Sections 8.4 and 8.8."""
+    print("8.4, 8.8: the correlation area / size^2, and separable / 2-D")
     for size in (1.5, 3.3, 6., 12.):
         sizes = (size,) * 3
         sample, source = ref.render(sizes, sizes, 0., .6, 512, levels=(.5,))
@@ -113,11 +116,44 @@ def areas():
                                               separable / two_d))
 
 
+def table_samples():
+    """Section 8.6: the blur fit on unblurred grain, with the plane tables
+    of 1024 x 1024 and 2048 x 2048 samples."""
+    print("8.6: unblurred grain of 1.5 and 3 pixels, 512 and 128 pixels,"
+          " per table size: fits with a blur identified or ambiguous,"
+          " largest evidence and size error")
+    for samples in (1024, 2048):
+        identified, ambiguous, total, evidence, error = 0, 0, 0, 0., 0.
+        for irr in (.3, 1.3):
+            for seed in SEEDS:
+                model = gf.Model([gf.plane_stats(ref.field(irr, k, seed),
+                                                 samples) for k in range(3)])
+                for side in (512, 128):
+                    for size in (1.5, 3.):
+                        sizes = (size,) * 3
+                        sample, source = ref.render(sizes, sizes, 0., irr,
+                                                    side, seed)
+                        options = gf.MeasureOptions(max_lag=gf.BLUR_LAGS)
+                        fit = gf.fit(gf.measure(sample, source, options),
+                                     model)
+                        total += 1
+                        identified += fit.blur_identified
+                        ambiguous += fit.blur_ambiguous
+                        evidence = max(evidence, fit.blur_evidence)
+                        error = max(error, float(np.max(np.abs(
+                            np.concatenate((fit.size_x, fit.size_y))
+                            / size - 1.))))
+        print("  %d x %d: identified %d/%d, ambiguous %d/%d, largest evidence"
+              " %.1f, size error %.3f" % (samples, samples, identified, total,
+                                          ambiguous, total, evidence, error))
+
+
 def main():
     noise_std()
     frame_correlations()
     limits()
     areas()
+    table_samples()
 
 
 if __name__ == "__main__":
