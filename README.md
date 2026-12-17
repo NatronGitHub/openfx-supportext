@@ -102,6 +102,22 @@ pixel (x, y), which its `point(x, y, p)` computes; its `cellsPerPixel()` is the 
 |dy|, the argument of `nyquistOctaves`. NoiseOFX's X Rotate and Y Rotate and SeGrain's version 2 use
 this rotation.
 
+Sector star
+-----------
+
+[ofxsSectorStar.h](ofxsSectorStar.h) (header only, namespace `OFX::SectorStar`, no OFX
+dependency) gives the exact mean of a sector star over a pixel's footprint, in double precision: the
+sinusoidal star of ISO 12233:2014 ($m + a\cos(N\theta + \varphi)$ between an inner and an outer
+radius, phase 0 a maximum at θ = 0) or its binary variant, with its own levels inside and outside.
+It is the ground truth for filter comparisons (resampling, Downscale Filtering, blurs) and the
+pixels of a test pattern: `meanOverParallelogram` and `meanOverRow` give an affine view's pixels,
+with an optional aperture, `meanOverPolygon` the mean over any simple polygon, and
+`meanOverBoxHomography` a perspective view's output pixel (the image-space box, not the uniform mean
+over its preimage); `value` and `localFrequency` give the chart and its frequency at a point. The
+means are within 4.3e-12 of a brute-force quadrature (measured; 1.5e-10 within 1.5 pixels of a
+perspective view's vanishing line), and its Python twin is
+`tools/sectorstar.py`; [doc/sector-star.md](doc/sector-star.md) explains the method.
+
 Time domain
 -----------
 

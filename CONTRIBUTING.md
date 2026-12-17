@@ -33,7 +33,9 @@ existing projects in all four repositories.
   `ofxsRGBAProcessing.h`, `ofxsCurves.h`, `ofxsNoise.h` (gradient noise, fBm,
   turbulence, and the rotated plane that an image samples the noise on),
   `ofxsGrainFit` (grain parameter fitting, no OFX dependency; its numpy twin
-  `parity/grainfit.py` changes with it).
+  `parity/grainfit.py` changes with it),
+  `ofxsSectorStar.h` (the exact box-filtered sector star, no OFX dependency;
+  its Python twin `tools/sectorstar.py` changes with it).
 - **Plug-in scaffolding**: `ofxsGenerator`, `ofxsMultiPlane`,
   `ofxsMaskFromInput` and `ofxsInjectProcessor.h` (the Mask From Input menu
   and Inject), `ofxsMultiView.h`, `ofxsCoords.h`, `ofxsFormatResolution.h`,
@@ -182,7 +184,11 @@ ignores it, and CMake only warns that the variable is unused.
   SupportExt's own CI. The tools use the Python standard library only, take
   everything repository-specific from the caller's configuration, and have
   their unit tests next to them (`python3 -I tools/test_<tool>.py`), which
-  `ci.yml` runs.
+  `ci.yml` runs. `tools/sectorstar.py` is the Python twin of
+  `ofxsSectorStar.h`, for analysis scripts; `tools/test_sectorstar.py` also
+  checks that it gives the C++ results when `SECTORSTAR_CPP` names the
+  `functional_sector_star` test program, as ctest's
+  `functional_sector_star_twin` does.
 - `parity/` has the Natron-independent tools of the parity tests against a
   reference host ([parity/README.md](parity/README.md)). Their unit tests run
   without the reference host, and `ci.yml` runs them:
