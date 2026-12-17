@@ -1,4 +1,4 @@
-// functional_choice_to_enum: ofxsChoiceToEnum() (ofxsChoiceToEnum.h, #327) converts a Choice parameter's
+// functional_choice_to_enum: ofxsChoiceToEnum() (ofxsParamHelpers.h, #327) converts a Choice parameter's
 // value to an enum only if it is one of the enum's options, 0 to last; ofxsChoiceToEnumForRender() and
 // ofxsRenderFailsUnless() fail the render on a value that is not an option (#348), on the fake host of
 // common/MockHost.h with a message suite.
@@ -28,7 +28,7 @@
 #include "MockHost.h"
 #include "SxCheck.h"
 
-#include "ofxsChoiceToEnum.h"
+#include "ofxsParamHelpers.h"
 #include "ofxsMacros.h" // OVERRIDE
 
 namespace {

@@ -30,7 +30,7 @@
 #include <cmath> // copysign
 
 #include <ofxsImageEffect.h>
-#include "ofxsChoiceToEnum.h" // the check of defineChoiceParamByID()
+#include "ofxsParamHelpers.h" // the check of defineChoiceParamByID()
 #include "ofxsCoords.h"
 #include "ofxsMacros.h" // ALWAYS_INLINE
 #include "ofxsNonFinite.h"

@@ -63,7 +63,7 @@
 
 #include "ofxsTransform3x3.h"
 #include "ofxsTransform3x3Processor.h"
-#include "ofxsChoiceToEnum.h"
+#include "ofxsParamHelpers.h"
 #include "ofxsCoords.h"
 #include "ofxsTime.h"
 #include "ofxsRGBAProcessing.h" // ofxsMaskRoDExcludesRenderWindow

@@ -25,7 +25,7 @@
 #include "ofxsRamp.h"
 
 #include <cmath>
-#include "ofxsChoiceToEnum.h" // the check of defineChoiceParamByID()
+#include "ofxsParamHelpers.h" // the check of defineChoiceParamByID()
 #include "ofxsCoords.h" // Coords::fround
 
 #ifdef __APPLE__

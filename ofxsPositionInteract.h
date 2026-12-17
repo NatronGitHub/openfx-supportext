@@ -882,7 +882,7 @@ class PointsOverlayDescriptorV2
    position->setLabel(kMyLabel, kMyLabel, kMyLabel);
    position->setHint(kMyHint);
    position->setDoubleType(eDoubleTypeXYAbsolute);
-   // normalised default (ofxsNormalisedDefaults.h; the effect's constructor then calls
+   // normalised default (ofxsParamHelpers.h; the effect's constructor then calls
    // OFX::ofxsDenormaliseUntouchedDefault(*this, *position, true) for hosts that ignore it)
    OFX::ofxsSetDefaultCoordinateSystemNormalised(*position);
    position->setDefault(0.5, 0.5);

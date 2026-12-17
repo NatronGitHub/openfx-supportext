@@ -35,11 +35,11 @@ existing projects in all four repositories.
 - **Plug-in scaffolding**: `ofxsGenerator`, `ofxsMultiPlane`,
   `ofxsMaskFromInput` and `ofxsInjectProcessor.h` (the Mask From Input menu
   and Inject), `ofxsMultiView.h`, `ofxsCoords.h`, `ofxsFormatResolution.h`,
-  `ofxsNormalisedDefaults.h`, `ofxsAnalysisScope.h`, `ofxsFileOpen`,
-  `ofxsMacros.h`, `ofxsChoiceToEnum.h` (a Choice value
-  as an enum, range-checked, and the render that fails on a value that is not
-  an option), `ofxsTime.h` (the shutter of motion blur, and the time domain of
-  an effect whose image inputs are all optional).
+  `ofxsAnalysisScope.h`, `ofxsFileOpen`, `ofxsMacros.h`, `ofxsParamHelpers.h`
+  (a Choice value as an enum, range-checked, and the render that fails on a
+  value that is not an option; normalised defaults on hosts that ignore them),
+  `ofxsTime.h` (the shutter of motion blur, and the time domain of an effect
+  whose image inputs are all optional).
 - **OpenGL**: `glad/` is generated; `ofxsOGLFunctions*` (see
   [ofxsOGLFunctions-README.md](ofxsOGLFunctions-README.md)),
   `ofxsOGLTextRenderer`, `ofxsOGLUtilities`.
@@ -61,7 +61,7 @@ Requirements
   `ParamSetDescriptor::defineChoiceParamByID()`, which the shared choice params
   need (Filter, Downscale Filtering, Shutter Offset, By, Ramp Type, Skew Order,
   Extent, Output Components and Output Bit Depth; checked in
-  ofxsChoiceToEnum.h); each is a compile error with a message naming the
+  ofxsParamHelpers.h); each is a compile error with a message naming the
   commit, without its feature).
 - OFX 1.4 hosts must keep working (the guide's
   [OpenFX specification and ABI](https://natron.readthedocs.io/en/rb-2.6/maintainers/guidelines.html#openfx-specification-and-abi)):

@@ -37,7 +37,7 @@
 #include <vector>
 
 #include "ofxsImageEffect.h"
-#include "ofxsChoiceToEnum.h"
+#include "ofxsParamHelpers.h"
 #include "ofxsMacros.h" // OFXS_PI
 #include "ofxsMatrix2D.h" // Matrix3x3
 

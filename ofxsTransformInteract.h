@@ -30,7 +30,7 @@
 #include "ofxsImageEffect.h"
 #include "ofxsMacros.h"
 #include "ofxsOverlayDraw.h"
-#include "ofxsNormalisedDefaults.h"
+#include "ofxsParamHelpers.h"
 
 #define kParamTransformTranslate "transformTranslate"
 #define kParamTransformTranslateLabel "Translate"
