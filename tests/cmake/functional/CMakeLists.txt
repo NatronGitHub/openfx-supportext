@@ -147,8 +147,8 @@ add_subdirectory(otherdir)
 #      Mitchell scenes (the reference's B = C = 0.33) and the edges that the reference cuts are strict expected
 #      failures at 1e-5, each with a twin bound per scene (see rows_reference.cpp); Rows (compat) renders every scene
 #      within 1e-5;
-#    - rows_compat: Rows (compat) renders as the reference host's Transform and CornerPin2D, defects included, on
-#      its 32-bit float renders (rows_compat.inc), per pixel and through the row buffer, within 1e-5; the scenes it
+#    - rows_compat: Rows (compat) renders as the reference host's Transform and CornerPin2D, and openfx-misc's Card3D
+#      on it, defects included, on its 32-bit float renders (rows_compat.inc), per pixel and through the row buffer, within 1e-5; the scenes it
 #      does not reproduce are strict expected failures at 1e-5, each with a twin bound (see rows_compat.cpp); and the
 #      rules of its defects on their own;
 #    - rows_buffer: Rows' row buffer (OfxsFilterRowsRow) renders as Rows per pixel, through

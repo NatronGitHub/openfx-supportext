@@ -347,11 +347,14 @@ transform3x3InterpolateRowOf(const Transform3x3Sampling& s,
     [[maybe_unused]] OfxsFilterOutputQuad compatQuad = {};
     [[maybe_unused]] OfxRectI compatBox = {0, 0, 0, 0};
     const OfxsFilterRowsCompatRow* compat = nullptr;
-    if constexpr (Traits::perspectiveLine || Traits::cutEdge) {
+    if constexpr (Traits::perspectiveLine || Traits::repeatEdgeX || Traits::cutEdge) {
         if (s.srcImg) {
             const OfxRectI& rod = s.srcImg->getRegionOfDefinition();
             if constexpr (Traits::perspectiveLine) {
                 ofxsFilterRowsCrossOfRow(H, y, rod, s.rowsFormat, s.format, &compatRow.cross);
+            }
+            if constexpr (Traits::repeatEdgeX) {
+                compatRow.repeatAlong = s.blackOutside && ofxsFilterRowsRepeatsEdge(H);
             }
             if constexpr (Traits::cutEdge) {
                 const OfxPointD one = { 1., 1. };

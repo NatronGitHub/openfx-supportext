@@ -1019,7 +1019,13 @@ def conv_transform(ctx, node):
             'approximate (filter sampled exactly, the reference through a'
             ' 1/64-pixel table)'
         )
-    if pure_translation and sub_pixel and ctx.v(node, 'black_outside'):
+    # (Rows (compat) repeats the edge on these as the reference does)
+    if (
+        pure_translation
+        and sub_pixel
+        and ctx.v(node, 'black_outside')
+        and downscale != 'rowsCompat'
+    ):
         rows.append(
             'a sub-pixel translation with black outside: the reference fills'
             ' the 1 or 2 border pixels from the repeated edge (only the'

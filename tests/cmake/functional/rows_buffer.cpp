@@ -18,7 +18,8 @@
 //   draws it from each pixel, so the rounding of where it crosses a column can move a tap to the next table entry,
 //   near the horizon: at most kPerspDiffer of the values differ, by at most kPerspMax;
 // - Rows (compat) (OfxsFilterRowsCompatTraits) in the same cases with Cubic, Lanczos4 and Mitchell, its perspective
-//   widths (the format is the output) and its cut of the edge included: held to the same bounds;
+//   widths (the format is the output) and its cut of the edge included, and a translation and a skew, where it repeats
+//   the edge along the row with Black Outside: held to the same bounds;
 // - in every case, a NaN on one side only is a failure;
 // - with Cubic, in every mode: the arrays of the buffer kept from row to row (as Transform3x3Processor keeps them)
 //   give the pixels of arrays made for each row; tiles (segments of the rows of 51 to 64 pixels, starting anywhere)
@@ -160,6 +161,7 @@ struct Case
     // a horizon in the output, near which the row's line rounds differently (the perspective bounds); checked in the
     // modes Mode::few only (its pixels near the horizon are slow per pixel)
     bool horizon = false;
+    bool compatOnly = false; // checked with Rows (compat) only
 };
 
 std::vector<Case>
@@ -182,6 +184,9 @@ cases()
         const double s = 2.;
         c.push_back( { "keystone", Matrix3x3(k[0], k[1], k[2] * s, k[3], k[4], k[5] * s, k[6] / s, k[7] / s, k[8]), 128, 128, true } );
     }
+    // Rows (compat) repeats the edge along the row of these with Black Outside
+    c.push_back( { "translation 0.3, 0.6", Matrix3x3(1., 0., -0.3, 0., 1., -0.6, 0., 0., 1.), 258, 258, false, true } );
+    c.push_back( { "skew 0.3, 0.15", Matrix3x3(1., -0.3, 40., 0.15, 0.955, -10., 0., 0., 1.), 258, 258, false, true } );
 
     return c;
 }
@@ -304,6 +309,9 @@ check(const char* fname,
 {
     const RowFn fn = &OFX::transform3x3InterpolateRow<float, 4, filter>;
     for (const Case& c : cases()) {
+        if (c.compatOnly && !compat) {
+            continue;
+        }
         for (const Mode& m : kModes) {
             if ( !m.few && (!allModes || c.horizon) ) {
                 continue;

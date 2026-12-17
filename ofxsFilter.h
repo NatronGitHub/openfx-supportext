@@ -3115,6 +3115,9 @@ struct OfxsFilterRowsTraits
     static constexpr bool cutEdge = false;
     // in perspective, the width across a row is a line over the source columns (ofxsFilterRowsCrossOfRow)
     static constexpr bool perspectiveLine = false;
+    // with Black Outside, an affine transform with H(0,0) = 1 that is not a copy (a translation, a skew) repeats the
+    // edge columns of the source along the row (ofxsFilterRowsRepeatsEdge)
+    static constexpr bool repeatEdgeX = false;
 };
 
 // Rows (compat): Rows with the reference host's defects
@@ -3125,6 +3128,7 @@ struct OfxsFilterRowsCompatTraits
     static constexpr bool nextEntryAbove48 = true;
     static constexpr bool cutEdge = true;
     static constexpr bool perspectiveLine = true;
+    static constexpr bool repeatEdgeX = true;
 };
 
 // The B = C of the Mitchell table of Rows (compat): measured, the reference's kernel is 0.89 at 0 and 0.055 at one
@@ -3536,10 +3540,12 @@ struct OfxsFilterRowsCross
 };
 
 // What Rows (compat) knows of an output row beyond its pixels (transform3x3InterpolateRow): with perspectiveLine, the
-// widths across it in perspective. Rows has none.
+// widths across it in perspective; with repeatEdgeX, whether its taps along the row repeat the edge pixels of the
+// source instead of black (Black Outside on a translation, ofxsFilterRowsRepeatsEdge). Rows has none.
 struct OfxsFilterRowsCompatRow
 {
     OfxsFilterRowsCross cross;
+    bool repeatAlong = false;
 };
 
 // The width across a row of the variant Traits of Rows at the source column c (or row): wc, but in perspective
@@ -3558,6 +3564,40 @@ ofxsFilterRowsColumnWidth([[maybe_unused]] const OfxsFilterRowsCompatRow* compat
     }
 
     return wc;
+}
+
+// With Black Outside, whether the taps of the variant Traits of Rows along the row are black beyond the source: they
+// are, but where they repeat its edge (repeatEdgeX, compat->repeatAlong: Rows (compat) on a translation or a skew)
+template <class Traits>
+inline bool
+ofxsFilterRowsBlackAlong(bool blackOutside,
+                         [[maybe_unused]] const OfxsFilterRowsCompatRow* compat)
+{
+    if constexpr (Traits::repeatEdgeX) {
+        return blackOutside && !(compat && compat->repeatAlong);
+    } else {
+        return blackOutside;
+    }
+}
+
+// The column (or source row) where the row's line is crossed for the tap at c along the row: c, but where the taps
+// along the row repeat the edge (blackAlong, from ofxsFilterRowsBlackAlong, differs from blackOutside), the edge
+// column of [b1, b2) that they read, as the reference does
+template <class Traits>
+inline int
+ofxsFilterRowsCrossColumn(int c,
+                          [[maybe_unused]] bool blackAlong,
+                          [[maybe_unused]] bool blackOutside,
+                          [[maybe_unused]] int b1,
+                          [[maybe_unused]] int b2)
+{
+    if constexpr (Traits::repeatEdgeX) {
+        if (blackAlong != blackOutside) {
+            return (std::max)( b1, (std::min)(c, b2 - 1) );
+        }
+    }
+
+    return c;
 }
 
 // Interpolation along the rows of the output, as the reference's Transform and Card3D do it (measured with
@@ -3654,9 +3694,14 @@ ofxsFilterInterpolate2DRows(double fx,
     const int cr1 = rows ? rod.y1 : rod.x1, cr2 = rows ? rod.y2 : rod.x2;
     OfxsFilterRowsTaps<filter> ta;
     OfxsFilterRowsTaps<filter> tc;
-    // Rows (compat): in perspective each column has the width of the row's line (perspectiveLine)
+    // Rows (compat): the taps along the row repeat the source's edge (repeatEdgeX), and in perspective each column has
+    // the width of the row's line (perspectiveLine)
+    const bool blackAlong = ofxsFilterRowsBlackAlong<Traits>(blackOutside, compat);
     const bool perColumn = Traits::perspectiveLine && compat && compat->cross.on && rows;
-    if ( !ofxsFilterRowsTaps<filter, Traits>(fa, wa, blackOutside, ab1, ab2, ar1, ar2, &ta) ) {
+    const auto alongColumn = [&](int c) {
+        return ofxsFilterRowsCrossColumn<Traits>(c, blackAlong, blackOutside, ab1, ab2);
+    };
+    if ( !ofxsFilterRowsTaps<filter, Traits>(fa, wa, blackAlong, ab1, ab2, ar1, ar2, &ta) ) {
         // no tap (e.g. near the int range limits)
         ofxsFilterInterpolate2D<PIX, nComponents, filter, clamp>(fx, fy, srcImg, blackOutside, tmpPix);
 
@@ -3687,7 +3732,7 @@ ofxsFilterInterpolate2DRows(double fx,
             if (ta.k[i] == 0.) {
                 continue;
             }
-            const double f = fc + slope * (ta.first + i + 0.5 - fa);
+            const double f = fc + slope * (alongColumn(ta.first + i) + 0.5 - fa);
             const double wci = ofxsFilterRowsColumnWidth<Traits>(compat, perColumn, ta.first + i, wc);
             if ( (have == 0) || (f != fPrev) || (Traits::perspectiveLine && (wci != wPrev)) ) {
                 fPrev = f;
@@ -3730,7 +3775,7 @@ ofxsFilterInterpolate2DRows(double fx,
         if (ta.k[i] == 0.) {
             continue;
         }
-        const double f = fc + slope * (ta.first + i + 0.5 - fa);
+        const double f = fc + slope * (alongColumn(ta.first + i) + 0.5 - fa);
         const double wci = ofxsFilterRowsColumnWidth<Traits>(compat, perColumn, ta.first + i, wc);
         if ( (have == 0) || (f != fPrev) || (Traits::perspectiveLine && (wci != wPrev)) ) {
             fPrev = f;
@@ -3839,6 +3884,7 @@ public:
             scratch->filter = filter;
             scratch->mitchell033 = Traits::mitchell033;
         }
+        _blackAlong = ofxsFilterRowsBlackAlong<Traits>(blackOutside, compat);
         _perColumn = Traits::perspectiveLine && compat && compat->cross.on;
         for (int a = 0; a < 2; ++a) {
             // (a caller may keep one scratch across renders with another number of components, or without clamp)
@@ -4014,6 +4060,25 @@ private:
                                                                              _clampMode, _clipNegative, _compat);
     }
 
+    // with Black Outside, whether the columns along the row beyond the source are black (else they repeat its edge:
+    // Rows (compat) on a translation or a skew)
+    bool blackAlong() const
+    {
+        if constexpr (Traits::repeatEdgeX) {
+            return _blackAlong;
+        } else {
+            return _blackOutside;
+        }
+    }
+
+    // The column (or source row) where the row's line is crossed for the result of col (ofxsFilterRowsCrossColumn)
+    int crossColumn(bool rows,
+                    int col) const
+    {
+        return rows ? ofxsFilterRowsCrossColumn<Traits>(col, blackAlong(), _blackOutside, _bounds.x1, _bounds.x2) :
+               ofxsFilterRowsCrossColumn<Traits>(col, blackAlong(), _blackOutside, _bounds.y1, _bounds.y2);
+    }
+
     // Rows (compat) in perspective, a row along the source rows: each column has the width of the row's line
     bool perColumn(bool rows) const
     {
@@ -4160,7 +4225,7 @@ private:
                 n = _entries[1].of(w);
             }
         }
-        if ( !columnTaps(rows, cross(rows, col), n, w) ) {
+        if ( !columnTaps(rows, cross( rows, crossColumn(rows, col) ), n, w) ) {
             st.flags[e] = 0;
             for (int c = 0; c < nComponents; ++c) {
                 r[c] = 0.;
@@ -4169,8 +4234,8 @@ private:
             return;
         }
         constexpr std::ptrdiff_t pixelBytes = nComponents * sizeof(PIX);
-        const int index = rows ? ofxsFilterPrefilterTapIndex(col, _blackOutside, _bounds.x1, _bounds.x2, _rod.x1, _rod.x2) :
-                          ofxsFilterPrefilterTapIndex(col, _blackOutside, _bounds.y1, _bounds.y2, _rod.y1, _rod.y2);
+        const int index = rows ? ofxsFilterPrefilterTapIndex(col, blackAlong(), _bounds.x1, _bounds.x2, _rod.x1, _rod.x2) :
+                          ofxsFilterPrefilterTapIndex(col, blackAlong(), _bounds.y1, _bounds.y2, _rod.y1, _rod.y2);
         const std::ptrdiff_t step = rows ? _rowBytes : pixelBytes;
         const char* const base = (index < 0) ? nullptr :
                                  ( rows ? _data + (std::ptrdiff_t)index * pixelBytes : _data + index * _rowBytes ) + _col.shift * step;
@@ -4196,10 +4261,10 @@ private:
     {
         // the columns beyond the source (Black Outside) are computed one by one: the others, [d1, d2], together
         int d1 = c1, d2 = c2;
-        while ( (d1 <= d2) && (ofxsFilterPrefilterTapIndex(d1, _blackOutside, _bounds.x1, _bounds.x2, _rod.x1, _rod.x2) < 0) ) {
+        while ( (d1 <= d2) && (ofxsFilterPrefilterTapIndex(d1, blackAlong(), _bounds.x1, _bounds.x2, _rod.x1, _rod.x2) < 0) ) {
             compute(run, true, d1++, n, w);
         }
-        while ( (d2 >= d1) && (ofxsFilterPrefilterTapIndex(d2, _blackOutside, _bounds.x1, _bounds.x2, _rod.x1, _rod.x2) < 0) ) {
+        while ( (d2 >= d1) && (ofxsFilterPrefilterTapIndex(d2, blackAlong(), _bounds.x1, _bounds.x2, _rod.x1, _rod.x2) < 0) ) {
             compute(run, true, d2--, n, w);
         }
         if (d1 > d2) {
@@ -4228,7 +4293,7 @@ private:
         }
         int* const index = st.index.data();
         for (int i = 0; i < count; ++i) {
-            index[i] = ofxsFilterPrefilterTapIndex(d1 + i, _blackOutside, _bounds.x1, _bounds.x2, _rod.x1, _rod.x2) * nComponents;
+            index[i] = ofxsFilterPrefilterTapIndex(d1 + i, blackAlong(), _bounds.x1, _bounds.x2, _rod.x1, _rod.x2) * nComponents;
         }
         unsigned char flags = 0;
         for (int j = 0; j < _col.n; ++j) {
@@ -4385,6 +4450,7 @@ private:
     const std::ptrdiff_t _rowBytes;
     OfxsFilterRowsScratch* const _scratch;
     const OfxsFilterRowsCompatRow* const _compat; // Rows (compat): the row, or nullptr
+    bool _blackAlong = true; // Rows (compat): blackAlong()
     bool _perColumn = false; // Rows (compat): perColumn()
     Line _lines[2]; // 0: along the source rows, 1: along the source columns
     Run _runs[2]; // the same
@@ -4705,6 +4771,33 @@ ofxsFilterRowsWidthsRegion(const OFX::Matrix3x3& H,
     }
 
     return r;
+}
+
+// Rows (compat) with Black Outside: whether the taps along the output rows repeat the edge pixels of the source instead
+// of black, as the reference does where a step along the output row is one source pixel along x (measured on sub-pixel
+// translations of a card along x, y and both, and on a skew: beyond the source, its edge column repeated along x, black
+// along y; not on scales by 0.9 and 1.2 or a rotation by 5 degrees). H (output to source, in pixels, up to its scale) is
+// affine with H(0,0) = H(2,2), its rows follow the source rows (|H(1,0)| <= |H(0,0)|, as measured: one step along the
+// output row is one source pixel along x, and Rows filters along x first), and it is not a translation by whole pixels (a copy, black beyond the
+// source). Within 1e-9: H is computed (from four pins, through the pixel aspect ratio), and a translation by four pins
+// renders as the Transform's.
+inline bool
+ofxsFilterRowsRepeatsEdge(const OFX::Matrix3x3& H)
+{
+    const double z = H(2,2);
+    if ( !(z != 0.) ) {
+        return false;
+    }
+    const auto at = [&](int i, int j) {
+        return H(i, j) / z;
+    };
+    const auto is = [](double v, double to) {
+        return std::abs(v - to) <= 1e-9;
+    };
+    const bool copy = is(at(0, 1), 0.) && is(at(1, 0), 0.) && is(at(1, 1), 1.) && is( at(0, 2), std::round( at(0, 2) ) ) &&
+                      is( at(1, 2), std::round( at(1, 2) ) );
+
+    return is(at(2, 0), 0.) && is(at(2, 1), 0.) && is(at(0, 0), 1.) && !( std::abs( at(1, 0) ) > 1. ) && !copy;
 }
 
 // ofxsFilterInterpolate2DPrefilter() for a filter and Clamp known at run time: the per-pixel fallback of

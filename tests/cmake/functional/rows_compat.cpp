@@ -4,13 +4,15 @@
 // What it checks:
 // - the render of Transform3x3 with Rows (compat) (transform3x3InterpolateRow, Black Outside, the Clamp of some
 //   scenes), per pixel and through the row buffer (OfxsFilterRowsRow), against the reference's 32-bit float renders in
-//   rows_compat.inc (Transform and CornerPin2D scenes; regenerate it with parity/rows_compat.py),
+//   rows_compat.inc (Transform, CornerPin2D and openfx-misc's Card3D scenes; regenerate it with parity/rows_compat.py),
 //   RGBA, within 1e-5, on scenes that show each of its differences from Rows (doc/filtering.md, "Rows (compat)"):
 //   - Mitchell's table;
 //   - the taps near a tie, rounded to single precision;
 //   - the entries beyond a downscale of 48, per axis;
 //   - the cut of the edge with Black Outside;
 //   - the width across a row in perspective;
+//   - the edge repeated along the row where a step along it is one source pixel (translations, a skew; not a
+//     translation by whole pixels, a scale or a rotation);
 // - the scenes that it does not reproduce (kResiduals in rows_compat.inc, each with its cause): strict expected
 //   failures at 1e-5, each with a passing twin, the pixels allowed past 1e-5 and a bound on them, set just above the
 //   deviation measured on macOS arm64 (Apple clang) and Linux x86-64 (GCC);
@@ -19,7 +21,8 @@
 //   - Mitchell's table;
 //   - the taps near a tie, in single precision;
 //   - the entry of a tap, up to a downscale of 48 and beyond (the next entry, on and off a tie);
-//   - the pixels that the cut renders (a pixel that only touches the grown source is black).
+//   - the pixels that the cut renders (a pixel that only touches the grown source is black);
+//   - the transforms that repeat the edge.
 //
 // Why: Rows (compat) exists to render as the reference does, its defects included; functional_rows_reference checks
 // the scenes that Rows renders as the reference.
@@ -382,6 +385,34 @@ testCut()
           "the cut: the quad, not its box", 0.);
 }
 
+// The transforms whose taps along the row repeat the edge
+void
+testRepeat()
+{
+    const double c = std::cos(5. * OFXS_PI / 180.), s = std::sin(5. * OFXS_PI / 180.);
+    const struct
+    {
+        const char* name;
+        OFX::Matrix3x3 H;
+        bool repeats;
+    } cases[] = {
+        { "a translation along x", OFX::Matrix3x3(1., 0., -0.25, 0., 1., 0., 0., 0., 1.), true },
+        { "a translation along y", OFX::Matrix3x3(1., 0., 0., 0., 1., -0.25, 0., 0., 1.), true },
+        { "a translation by whole pixels", OFX::Matrix3x3(1., 0., -2., 0., 1., 3., 0., 0., 1.), false },
+        { "a translation computed from four pins", OFX::Matrix3x3(1. + 2.2e-15, -1.3e-16, -0.3125, 1.8e-15, 1. + 1.8e-15, -0.59375, 1.3e-16, -5.9e-17, 1.), true },
+        { "a skew", OFX::Matrix3x3(1., -0.3, 4.77, 0.15, 0.955, -1.7145, 0., 0., 1.), true },
+        { "a scale by 0.9", OFX::Matrix3x3(1. / 0.9, 0., -3., 0., 1. / 0.9, -3.3, 0., 0., 1.), false },
+        { "a rotation by 5 degrees", OFX::Matrix3x3(c, s, -2.35, -s, c, 1.5, 0., 0., 1.), false },
+        { "a perspective", OFX::Matrix3x3(1., 0., -0.25, 0., 1., 0., 1e-3, 0., 1.), false },
+        { "a translation along x, H scaled by 2", OFX::Matrix3x3(2., 0., -0.5, 0., 2., 0., 0., 0., 2.), true },
+        { "a translation by whole pixels, H scaled by -1", OFX::Matrix3x3(-1., 0., 2., 0., -1., -3., 0., 0., -1.), false },
+        { "a skew whose rows follow the source columns (|H(1,0)| > 1)", OFX::Matrix3x3(1., 0., 0.5, 1.5, 1., 0., 0., 0., 1.), false },
+    };
+    for (const auto& k : cases) {
+        check(OFX::ofxsFilterRowsRepeatsEdge(k.H) == k.repeats, k.name, k.repeats);
+    }
+}
+
 } // namespace
 
 int
@@ -396,6 +427,7 @@ main()
     testFloatTaps();
     testTie();
     testCut();
+    testRepeat();
     std::printf("rows compat: %zu scenes, %zu samples, %d checks, %d failed\n", sizeof(kRowsCompatScenes) / sizeof(kRowsCompatScenes[0]),
                 sizeof(kRowsCompatSamples) / sizeof(kRowsCompatSamples[0]), gChecks, gFailures);
 

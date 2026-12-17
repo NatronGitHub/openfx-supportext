@@ -190,6 +190,19 @@ class TransformTest(unittest.TestCase):
                 self.assertEqual(
                     any('exact positions' in r for r in rows), noted)
 
+    def test_border_pixels(self):
+        # a sub-pixel translation with black outside: the reference repeats
+        # the edge, as Rows (compat) does, not the other options
+        for option, noted in (('exact', True), ('rows', True),
+                              ('rowsCompat', False)):
+            with self.subTest(downscale=option):
+                ctx = transform_ctx(translate=[0.5, 0.25],
+                                    black_outside=[True],
+                                    downscaleFiltering=('option', option))
+                rows = nk.conv_transform(ctx, 'Transform1')[3]
+                self.assertEqual(
+                    any('border pixels' in r for r in rows), noted)
+
     def test_table_exact_downscale(self):
         # scale 0.5: an offset of 1/64 pixel is half a table entry, off the
         # table
