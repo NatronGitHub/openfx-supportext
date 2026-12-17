@@ -6,7 +6,10 @@
 //   scenes), per pixel and through the row buffer (OfxsFilterRowsRow), against the reference's 32-bit float renders in
 //   rows_compat.inc (Transform and CornerPin2D scenes; regenerate it with parity/rows_compat.py),
 //   RGBA, within 1e-5, on scenes that show each of its differences from Rows (doc/filtering.md, "Rows (compat)"):
-//   - the entries beyond a downscale of 48;
+//   - Mitchell's table;
+//   - the taps near a tie, rounded to single precision;
+//   - the entries beyond a downscale of 48, per axis;
+//   - the cut of the edge with Black Outside;
 // - the scenes that it does not reproduce (kResiduals in rows_compat.inc, each with its cause): strict expected
 //   failures at 1e-5, each with a passing twin, the pixels allowed past 1e-5 and a bound on them, set just above the
 //   deviation measured on macOS arm64 (Apple clang) and Linux x86-64 (GCC);
@@ -14,7 +17,8 @@
 // - the rules on their own:
 //   - Mitchell's table;
 //   - the taps near a tie, in single precision;
-//   - the entry of a tap, up to a downscale of 48 and beyond (the next entry, on and off a tie).
+//   - the entry of a tap, up to a downscale of 48 and beyond (the next entry, on and off a tie);
+//   - the pixels that the cut renders (a pixel that only touches the grown source is black).
 //
 // Why: Rows (compat) exists to render as the reference does, its defects included; functional_rows_reference checks
 // the scenes that Rows renders as the reference.
@@ -344,6 +348,37 @@ testTie()
     }
 }
 
+// The pixels that the cut renders: those that overlap the grown source's image, not those that only touch it
+void
+testCut()
+{
+    // a translation by (0, 0.25) of a source on [8, 40): its grown image is [7, 41] x [7.25, 41.25]
+    const OFX::Matrix3x3 H(1., 0., 0., 0., 1., -0.25, 0., 0., 1.);
+    const OfxRectI rod = { 8, 8, 40, 40 };
+    const OfxPointD one = { 1., 1. };
+    OFX::OfxsFilterOutputQuad quad;
+    check(OFX::ofxsFilterOutputQuadOf(H, rod, one, &quad), "the cut: the image of the grown source", 0.);
+    OfxRectI box;
+    OFX::ofxsFilterRowsCompatBox(quad, &box);
+    check( (box.x1 == 7) && (box.x2 == 41) && (box.y1 == 7) && (box.y2 == 42), "the cut: its box", box.x2 );
+    const struct
+    {
+        int x, y;
+        bool rendered;
+    } pixels[] = { { 7, 20, true }, { 40, 20, true }, { 6, 20, false }, { 41, 20, false }, { 20, 7, true }, { 20, 41, true }, { 20, 42, false },
+                   { 20, 6, false } };
+    for (const auto& p : pixels) {
+        check(OFX::ofxsFilterRowsCompatMeets(quad, box, p.x, p.y) == p.rendered, "the cut: a pixel rendered or black", p.x * 100 + p.y);
+    }
+    // rotated by 45 degrees about (20, 20): a pixel in the box but beyond the quad's corner is black
+    const double c = std::sqrt(0.5);
+    const OFX::Matrix3x3 R(c, c, 20. - 20. * c - 20. * c, -c, c, 20. + 20. * c - 20. * c, 0., 0., 1.);
+    check(OFX::ofxsFilterOutputQuadOf(R, rod, one, &quad), "the cut: the image of a rotated source", 0.);
+    OFX::ofxsFilterRowsCompatBox(quad, &box);
+    check(!OFX::ofxsFilterRowsCompatMeets(quad, box, box.x1, box.y1) && OFX::ofxsFilterRowsCompatMeets(quad, box, 20, 20),
+          "the cut: the quad, not its box", 0.);
+}
+
 } // namespace
 
 int
@@ -357,6 +392,7 @@ main()
     testMitchell();
     testFloatTaps();
     testTie();
+    testCut();
     std::printf("rows compat: %zu scenes, %zu samples, %d checks, %d failed\n", sizeof(kRowsCompatScenes) / sizeof(kRowsCompatScenes[0]),
                 sizeof(kRowsCompatSamples) / sizeof(kRowsCompatSamples[0]), gChecks, gFailures);
 

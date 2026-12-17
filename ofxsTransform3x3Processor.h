@@ -323,7 +323,23 @@ transform3x3InterpolateRowOf(const Transform3x3Sampling& s,
     // the edge (transform3x3EdgeCutOf), from the caller or computed here
     const Transform3x3EdgeCut ownEdge = s.edgeCut ? Transform3x3EdgeCut() : transform3x3EdgeCutOf(s, H, filter);
     const Transform3x3EdgeCut& edge = s.edgeCut ? *s.edgeCut : ownEdge;
-    const bool edgeCut = edge.cut;
+    bool edgeCut = edge.cut;
+    // Rows (compat) with Black Outside: the reference's cut of the edge instead (cutEdge: the pixels that meet the image of
+    // the source grown by one source pixel, ofxsFilterRowsCompatMeets)
+    [[maybe_unused]] bool compatCut = false;
+    [[maybe_unused]] OfxsFilterOutputQuad compatQuad = {};
+    [[maybe_unused]] OfxRectI compatBox = {0, 0, 0, 0};
+    if constexpr (Traits::cutEdge) {
+        if (s.srcImg) {
+            const OfxPointD one = { 1., 1. };
+            compatCut = s.blackOutside && (filter != eFilterBox) &&
+                        ofxsFilterOutputQuadOf(H, s.srcImg->getRegionOfDefinition(), one, &compatQuad);
+            if (compatCut) {
+                ofxsFilterRowsCompatBox(compatQuad, &compatBox);
+                edgeCut = false; // the cut replaces Rows' edge
+            }
+        }
+    }
     const OfxsFilterEdge& rule = edge.rule;
     // Where that box exists, the derivatives are kept outside the source too: the filters reach the image from there,
     // which antialiases its edges. Without a box (a corner of the source behind the camera), the plain filter is kept
@@ -357,6 +373,9 @@ transform3x3InterpolateRowOf(const Transform3x3Sampling& s,
         OFX::Point3D t;
         bool ok = s.srcImg && ( positionOnly ? ofxsFilterTransformCentre(H, x, y, &fx, &fy, &t) :
                                 ofxsFilterTransformPixel(H, x, y, jacobianBounds, jacobianBlackOutside, &fx, &fy, J) );
+        if constexpr (Traits::cutEdge) {
+            ok = ok && ( !compatCut || ofxsFilterRowsCompatMeets(compatQuad, compatBox, x, y) );
+        }
         if ( ok && edgeCut && !ofxsFilterEdgeCovers(rule, x, y, fx, fy, J) ) {
             // beyond the edge: black where it is scaled down (the widened filter gives 0), else the plain filter, as before
             // the edge; Rows keeps its own filter there, with the derivatives (along the rotated row), as at every pixel

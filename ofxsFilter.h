@@ -3110,6 +3110,9 @@ struct OfxsFilterRowsTraits
     // where the width is over 48, every tap reads the entry floor(d) + 1 of its distance d, not the nearest one
     // (ofxsFilterRowsNextEntry)
     static constexpr bool nextEntryAbove48 = false;
+    // with Black Outside, only the output pixels that meet the image of the source grown by one pixel are rendered
+    // (transform3x3InterpolateRow)
+    static constexpr bool cutEdge = false;
 };
 
 // Rows (compat): Rows with the reference host's defects
@@ -3118,6 +3121,7 @@ struct OfxsFilterRowsCompatTraits
     static constexpr bool mitchell033 = true;
     static constexpr bool floatTaps = true;
     static constexpr bool nextEntryAbove48 = true;
+    static constexpr bool cutEdge = true;
 };
 
 // The B = C of the Mitchell table of Rows (compat): measured, the reference's kernel is 0.89 at 0 and 0.055 at one
@@ -4345,6 +4349,19 @@ ofxsFilterOutputQuadOf(const OFX::Matrix3x3& H,
     return true;
 }
 
+// The bounding box of quad's corners
+inline OfxRectD
+ofxsFilterOutputQuadBounds(const OfxsFilterOutputQuad& quad)
+{
+    OfxRectD r = { HUGE_VAL, HUGE_VAL, -HUGE_VAL, -HUGE_VAL };
+    for (int c = 0; c < 4; ++c) {
+        r.x1 = (std::min)(r.x1, quad.x[c]); r.x2 = (std::max)(r.x2, quad.x[c]);
+        r.y1 = (std::min)(r.y1, quad.y[c]); r.y2 = (std::max)(r.y2, quad.y[c]);
+    }
+
+    return r;
+}
+
 // The image of the source RoD grown by grow.x source pixels on each side in x and grow.y in y, in output pixel
 // coordinates: the bounding box of its corners mapped by the inverse of H (ofxsFilterOutputQuadOf, false where it is)
 inline bool
@@ -4366,6 +4383,55 @@ ofxsFilterOutputRect(const OFX::Matrix3x3& H,
     rect->y1 = y1;
     rect->x2 = x2;
     rect->y2 = y2;
+
+    return true;
+}
+
+// Rows (compat) with Black Outside: the output pixels that overlap the bounding box of quad (the image of the source
+// grown by one source pixel, ofxsFilterRowsCompatMeets), those that it reaches into rounded out
+inline void
+ofxsFilterRowsCompatBox(const OfxsFilterOutputQuad& quad,
+                        OfxRectI* box)
+{
+    const OfxRectD b = ofxsFilterOutputQuadBounds(quad);
+    box->x1 = ofxsFloorToPixel(b.x1);
+    box->y1 = ofxsFloorToPixel(b.y1);
+    box->x2 = -ofxsFloorToPixel(-b.x2); // ceil
+    box->y2 = -ofxsFloorToPixel(-b.y2);
+}
+
+// Rows (compat) with Black Outside: whether the output pixel (x, y) is rendered, as the reference renders it: it overlaps
+// the image quad of the source RoD grown by one source pixel on each side (ofxsFilterOutputQuadOf with a grow of 1), by
+// more than an edge (a pixel that only touches it is black, measured on translations by whole pixels along x); the
+// others are black. box: the pixels that overlap the bounding box of quad (ofxsFilterRowsCompatBox). The separating
+// axes of two convex polygons: those of the pixel are the box's, then the quad's edges.
+inline bool
+ofxsFilterRowsCompatMeets(const OfxsFilterOutputQuad& quad,
+                          const OfxRectI& box,
+                          int x,
+                          int y)
+{
+    if ( (x < box.x1) || (x >= box.x2) || (y < box.y1) || (y >= box.y2) ) {
+        return false;
+    }
+    const double cx = x + 0.5, cy = y + 0.5;
+    for (int i = 0; i < 4; ++i) {
+        const int j = (i + 1) & 3;
+        // the normal of the edge from corner i to corner j, and the quad and the pixel projected on it, from the pixel's
+        // centre
+        const double nx = quad.y[i] - quad.y[j];
+        const double ny = quad.x[j] - quad.x[i];
+        const double r = 0.5 * ( std::abs(nx) + std::abs(ny) );
+        double lo = HUGE_VAL, hi = -HUGE_VAL;
+        for (int c = 0; c < 4; ++c) {
+            const double d = nx * (quad.x[c] - cx) + ny * (quad.y[c] - cy);
+            lo = (std::min)(lo, d);
+            hi = (std::max)(hi, d);
+        }
+        if ( (lo >= r) || (hi <= -r) ) {
+            return false;
+        }
+    }
 
     return true;
 }

@@ -145,7 +145,8 @@ add_subdirectory(otherdir)
 #      also rotated, and the pixel aspect ratio 16/15), through transform3x3InterpolateRow, within 1e-5; the column of
 #      the scale scenes whose taps are on a tie in exact arithmetic and a few ulps off it in double included; the
 #      Mitchell scenes (the reference's B = C = 0.33) and the edges that the reference cuts are strict expected
-#      failures at 1e-5, each with a twin bound per scene (see rows_reference.cpp);
+#      failures at 1e-5, each with a twin bound per scene (see rows_reference.cpp); Rows (compat) renders every scene
+#      within 1e-5;
 #    - rows_compat: Rows (compat) renders as the reference host's Transform and CornerPin2D, defects included, on
 #      its 32-bit float renders (rows_compat.inc), per pixel and through the row buffer, within 1e-5; the scenes it
 #      does not reproduce are strict expected failures at 1e-5, each with a twin bound (see rows_compat.cpp); and the

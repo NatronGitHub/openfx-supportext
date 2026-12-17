@@ -17,8 +17,8 @@
 //   a horizon (in the few modes only), where the buffer draws the row's line once per row and the per-pixel render
 //   draws it from each pixel, so the rounding of where it crosses a column can move a tap to the next table entry,
 //   near the horizon: at most kPerspDiffer of the values differ, by at most kPerspMax;
-// - Rows (compat) (OfxsFilterRowsCompatTraits) in the same cases with Cubic, Lanczos4 and Mitchell: held to the
-//   same bounds;
+// - Rows (compat) (OfxsFilterRowsCompatTraits) in the same cases with Cubic, Lanczos4 and Mitchell, its cut of the
+//   edge included: held to the same bounds;
 // - in every case, a NaN on one side only is a failure;
 // - with Cubic, in every mode: the arrays of the buffer kept from row to row (as Transform3x3Processor keeps them)
 //   give the pixels of arrays made for each row; tiles (segments of the rows of 51 to 64 pixels, starting anywhere)
