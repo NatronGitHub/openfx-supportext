@@ -24,7 +24,7 @@
 
 #include "ofxsTime.h"
 
-#include "ofxsChoiceToEnum.h" // the check of defineChoiceParamByID()
+#include "ofxsParamHelpers.h" // the check of defineChoiceParamByID()
 
 using namespace OFX;
 

@@ -29,8 +29,6 @@
 #include <ofxsInteract.h>
 #include <ofxsImageEffect.h>
 #include "ofxsMacros.h"
-#include "ofxsOGLHiDPI.h"
-#include "ofxsInteractCursor.h"
 #include "ofxsOverlayDraw.h"
 
 // a secret parameter used to enable the interact, if it exists

@@ -32,8 +32,6 @@
 #include <ofxsImageEffect.h>
 #include "ofxsMacros.h"
 #include "ofxsOGLTextRenderer.h"
-#include "ofxsOGLHiDPI.h"
-#include "ofxsInteractCursor.h"
 #include "ofxsOverlayDraw.h"
 #include "ofxsCurves.h"
 

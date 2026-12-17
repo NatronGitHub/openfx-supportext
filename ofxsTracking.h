@@ -30,8 +30,6 @@
 #include "ofxNatron.h"
 #endif
 #include "ofxsMacros.h"
-#include "ofxsOGLHiDPI.h"
-#include "ofxsInteractCursor.h"
 #include "ofxsOverlayDraw.h"
 
 #define kParamTrackingCenterPoint "center"

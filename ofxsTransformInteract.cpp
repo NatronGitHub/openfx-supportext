@@ -23,7 +23,6 @@
  */
 
 #include "ofxsTransformInteract.h"
-#include "ofxsOGLHiDPI.h"
 
 #include <memory>
 #include <cmath>
@@ -49,7 +48,7 @@
 #include <GL/gl.h>
 #endif
 
-#include "ofxsChoiceToEnum.h" // the check of defineChoiceParamByID()
+#include "ofxsParamHelpers.h" // the check of defineChoiceParamByID()
 #include "ofxsCoords.h" // Coords::fround
 #include "ofxsMatrix2D.h"
 #include "ofxsTransform3x3.h"

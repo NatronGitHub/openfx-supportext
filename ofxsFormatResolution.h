@@ -29,7 +29,7 @@
 #include <optional>
 
 #include "ofxsParam.h"
-#include "ofxsChoiceToEnum.h"
+#include "ofxsParamHelpers.h"
 
 #define kParamFormatPCVideo        "PC_Video"
 #define kParamFormatPCVideoLabel   "PC_Video 640x480"

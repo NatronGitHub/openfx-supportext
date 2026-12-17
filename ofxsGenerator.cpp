@@ -31,10 +31,9 @@
 #include <limits>
 #include <optional>
 
-#include "ofxsChoiceToEnum.h"
+#include "ofxsParamHelpers.h"
 #include "ofxsFormatResolution.h"
 #include "ofxsCoords.h"
-#include "ofxsNormalisedDefaults.h"
 
 // the parameter ranges and default coordinate systems left to Support (DaVinci Resolve clamps params without a range)
 #ifndef OFXS_SUPPORT_HAS_SPEC_PARAM_DEFAULTS

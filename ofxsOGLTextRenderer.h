@@ -1,7 +1,7 @@
 /* -*- mode: c++; tab-width: 4; indent-tabs-mode: nil; c-basic-offset: 4; -*- */
 /* ***** BEGIN LICENSE BLOCK *****
  * This file is part of openfx-supportext <https://github.com/NatronGitHub/openfx-supportext>,
- * (C) 2018-2021 The Natron Developers
+ * (C) 2018-2026 The Natron Developers
  * (C) 2013-2018 INRIA
  *
  * openfx-supportext is free software: you can redistribute it and/or modify
@@ -48,7 +48,6 @@
 #ifndef openfx_supportext_ofxsOGLTextRenderer_h
 #define openfx_supportext_ofxsOGLTextRenderer_h
 
-
 namespace OFX {
 namespace TextRenderer {
 enum Font
@@ -74,6 +73,26 @@ void bitmapString(const char *string, TextRenderer::Font font = FONT_HELVETICA_1
  **/
 void bitmapString(double x, double y, const char*string, TextRenderer::Font font = FONT_HELVETICA_12);
 } // TextRenderer
+
+// The bitmap fonts drawn by bitmapString (ofxsOGLFontData.cpp)
+typedef struct tagSFG_Font SFG_Font;
+struct tagSFG_Font
+{
+    const char*           Name;         /* The source font name             */
+    int Quantity;                 /* Number of chars in font          */
+    int Height;                   /* Height of the characters         */
+    const unsigned char** Characters; /* The characters mapping (GLubyte, unsigned char in every GL header) */
+    float xorig, yorig;           /* Relative origin of the character */
+};
+
+extern const SFG_Font fgFontFixed8x13;
+extern const SFG_Font fgFontFixed9x15;
+extern const SFG_Font fgFontHelvetica10;
+extern const SFG_Font fgFontHelvetica12;
+extern const SFG_Font fgFontHelvetica18;
+extern const SFG_Font fgFontHelvetica24;
+extern const SFG_Font fgFontTimesRoman10;
+extern const SFG_Font fgFontTimesRoman24;
 } // OFX
 
 

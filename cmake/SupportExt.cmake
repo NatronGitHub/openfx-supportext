@@ -21,7 +21,8 @@
 # library linked into plug-ins, with openfx's ofx_target_optflag(<target>).
 #
 # Components (dependencies are added automatically):
-#   THREADS             ofxsThreadSuite.cpp (links Threads::Threads)
+#   THREADS             ofxsThreadSuite.cpp, OFX::ofxsThreadSuiteCheck() of ofxsThreadSuite.h
+#                       (links Threads::Threads)
 #   FILEOPEN            ofxsFileOpen.cpp
 #   LUT                 ofxsLut.cpp
 #   MULTIPLANE          ofxsMultiPlane.cpp ofxsMaskFromInput.cpp
@@ -29,7 +30,7 @@
 #   TRANSFORM3X3        ofxsTransform3x3.cpp ofxsTransform3x3Describe.cpp, Transform3x3Plugin, its render
 #                       and its describe helpers (+ SHUTTER; adds /bigobj with MSVC, -Wa,-mbig-obj with
 #                       MinGW GCC)
-#   TEXT                ofxsOGLTextRenderer.cpp ofxsOGLFontData.cpp
+#   TEXT                ofxsOGLTextRenderer.cpp ofxsOGLFontData.cpp (ofxsOGLTextRenderer.h)
 #   OVERLAY             no source, for plug-ins whose own code draws text with the
 #                       header-only overlay code (OverlayDraw::bitmapString,
 #                       ofxsPositionInteract.h): links OpenGL::GL (+ TEXT)
@@ -43,7 +44,8 @@
 #   OGL_FUNCTIONS       ofxsOGLFunctions_gl.cpp (the GL_GPU function table, + glad)
 #   EGL                 glad/gladegl.cpp, the EGL loader (links ${CMAKE_DL_LIBS}); it is
 #                       an empty file on Windows, Cygwin, macOS and Haiku
-#   OPENMP              ofxsOpenMP.cpp, OFX::ofxsPinOpenMPRuntime() (links ${CMAKE_DL_LIBS});
+#   OPENMP              ofxsOpenMP.cpp, OFX::ofxsPinOpenMPRuntime() of ofxsThreadSuite.h
+#                       (links ${CMAKE_DL_LIBS});
 #                       compiled with <target>'s OpenMP flags, a no-op without OpenMP
 # Options:
 #   ALL     every component above, plus OPENGL (not OSMESA)
