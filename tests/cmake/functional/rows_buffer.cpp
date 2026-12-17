@@ -17,6 +17,8 @@
 //   a horizon (in the few modes only), where the buffer draws the row's line once per row and the per-pixel render
 //   draws it from each pixel, so the rounding of where it crosses a column can move a tap to the next table entry,
 //   near the horizon: at most kPerspDiffer of the values differ, by at most kPerspMax;
+// - Rows (compat) (OfxsFilterRowsCompatTraits) in the same cases with Cubic, Lanczos4 and Mitchell: held to the
+//   same bounds;
 // - in every case, a NaN on one side only is a failure;
 // - with Cubic, in every mode: the arrays of the buffer kept from row to row (as Transform3x3Processor keeps them)
 //   give the pixels of arrays made for each row; tiles (segments of the rows of 51 to 64 pixels, starting anywhere)
@@ -210,10 +212,12 @@ typedef void (*RowFn)(const OFX::Transform3x3Sampling&, const Matrix3x3&, int, i
 
 OFX::Transform3x3Sampling
 sampling(const Source& src,
-         const Mode& m)
+         const Mode& m,
+         bool compat)
 {
     OFX::Transform3x3Sampling s = { src.image.get(), src.image->getBounds(), m.blackOutside, true, m.clamp, false };
     s.rows = true;
+    s.rowsCompat = compat;
     s.clampMode = m.clampMode;
     s.clipNegative = m.clipNegative;
 
@@ -292,7 +296,8 @@ void
 check(const char* fname,
       const Source& src,
       bool allModes, // else the modes Mode::few only
-      bool orders) // also the arrays made for each row, tiles and threads
+      bool orders, // also the arrays made for each row, tiles and threads
+      bool compat = false) // Rows (compat)
 {
     const RowFn fn = &OFX::transform3x3InterpolateRow<float, 4, filter>;
     for (const Case& c : cases()) {
@@ -301,7 +306,7 @@ check(const char* fname,
                 continue;
             }
             const size_t n = (size_t)c.ow * c.oh * 4;
-            const OFX::Transform3x3Sampling s = sampling(src, m);
+            const OFX::Transform3x3Sampling s = sampling(src, m, compat);
             std::vector<float> ref(n), buf(n);
             render(fn, s, Arrays::eNone, c, 0, c.oh, &ref);
             render(fn, s, Arrays::eKept, c, 0, c.oh, &buf);
@@ -384,6 +389,9 @@ main()
     check<OFX::eFilterLanczos4>("Lanczos4", src, true, false);
     check<OFX::eFilterLanczos6>("Lanczos6", src, false, false);
     check<OFX::eFilterMitchell>("Mitchell", src, false, false);
+    check<OFX::eFilterCubic>("Cubic (compat)", src, true, true, true);
+    check<OFX::eFilterLanczos4>("Lanczos4 (compat)", src, false, false, true);
+    check<OFX::eFilterMitchell>("Mitchell (compat)", src, false, false, true);
     if (g_failures == 0) {
         std::printf("functional_rows_buffer: all passed\n");
     }

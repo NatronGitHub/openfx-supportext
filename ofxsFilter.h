@@ -103,6 +103,10 @@ namespace OFX {
     "image is not scaled down, the filter interpolates it.", "feline"
 #define kParamFilterDownscaleOptionRows "Rows", "Filter along the rows of the output: a rotated or skewed image stays " \
     "sharper than with Exact or Feline. Unlike them, this option changes the image even where it is not scaled down.", "rows"
+#define kParamFilterDownscaleOptionRowsCompat "Rows (compat)", "As Rows, but with the reference host's own roundings, " \
+    "edge cut, repeated edge and widths in perspective too, so that renders match its Transform, CornerPin and Card3D: " \
+    "within rounding on most pixels, but a few percent of the pixels in perspective differ. Choose Rows otherwise: it " \
+    "is the better filter.", "rowsCompat"
 #define kParamFilterDownscaleOptionNone "None", "One sample per output pixel, at its centre, with the chosen filter, whatever " \
     "the scale: the fastest option. Where the image is scaled down, the details smaller than an output pixel are skipped " \
     "instead of averaged: expect aliasing (jagged edges, moire on fine patterns, flickering in motion). Use it where the " \
@@ -114,11 +118,19 @@ namespace OFX {
 enum FilterDownscaleEnum
 {
     eFilterDownscaleExact = 0, // the per-pixel prefilter of the filter (ofxsFilterInterpolate2DPrefilter)
-    eFilterDownscaleRows, // along the rows of the output, as the reference's Transform (ofxsFilterInterpolate2DRows)
+    eFilterDownscaleRows, // along the rows of the output, the reference's Transform's design (ofxsFilterInterpolate2DRows)
+    eFilterDownscaleRowsCompat, // Rows with the reference's defects (OfxsFilterRowsCompatTraits)
     eFilterDownscaleFeline, // EWA by Feline (ofxsFilterInterpolate2DFeline)
     eFilterDownscaleSupersampling, // supersampling (ofxsFilterInterpolate2DSuper)
     eFilterDownscaleNone, // one sample per output pixel, whatever the scale (ofxsFilterInterpolate2D)
 };
+
+// Whether a Downscale Filtering value renders along the rows of the output: Rows or Rows (compat)
+constexpr bool
+ofxsFilterDownscaleIsRows(FilterDownscaleEnum downscale)
+{
+    return (downscale == eFilterDownscaleRows) || (downscale == eFilterDownscaleRowsCompat);
+}
 
 // The options a plug-in describes: all of them (FilterDownscaleEnum, in its order), or only Exact and Supersampling, in
 // that order (Reformat, whose transform is a scale, a translation, flips and a quarter turn, where Exact is exact)
@@ -162,7 +174,7 @@ ofxsFilterDownscaleIsValid(int value,
 }
 
 // The option index of a FilterDownscaleEnum in the options of the set: with eFilterDownscaleSetExactSupersampling,
-// Feline, Rows and None are Exact's (0)
+// Rows, Rows (compat), Feline and None are Exact's (0)
 constexpr int
 ofxsFilterDownscaleIndex(FilterDownscaleEnum downscale,
                          FilterDownscaleSetEnum options = eFilterDownscaleSetAll)
@@ -554,9 +566,9 @@ ofxsFoldedBlackOutside(const OFX::Image* src,
 // The Downscale Filtering choice (kParamFilterDownscale), for the plug-ins whose render uses
 // ofxsFilterInterpolate2DPrefilter(): define it right after ofxsFilterDescribeParamsInterpolate2D() (after
 // Black Outside), so that the parameters that Nuke also has keep its order (Nuke has no such knob).
-// options is eFilterDownscaleSetAll (Exact, Rows, Feline, Supersampling, None: the option indices are
-// FilterDownscaleEnum) or eFilterDownscaleSetExactSupersampling (Exact and Supersampling, indices 0 and 1: a Feline,
-// Rows or None default is Exact; Transform3x3Plugin reads the index by the number of options,
+// options is eFilterDownscaleSetAll (Exact, Rows, Rows (compat), Feline, Supersampling, None: the option indices are
+// FilterDownscaleEnum) or eFilterDownscaleSetExactSupersampling (Exact and Supersampling, indices 0 and 1: a Rows,
+// Rows (compat), Feline or None default is Exact; Transform3x3Plugin reads the index by the number of options,
 // ofxsFilterDownscaleFromIndex).
 // defaultValue is Exact unless given, the best compromise between speed and correctness; a released plug-in version,
 // which filtered with supersampling before this parameter, passes Supersampling, so that its projects render as before.
@@ -581,6 +593,8 @@ ofxsFilterDescribeParamDownscale(OFX::ImageEffectDescriptor &desc,
         param->appendOption(kParamFilterDownscaleOptionExact);
         assert(param->getNOptions() == eFilterDownscaleRows);
         param->appendOption(kParamFilterDownscaleOptionRows);
+        assert(param->getNOptions() == eFilterDownscaleRowsCompat);
+        param->appendOption(kParamFilterDownscaleOptionRowsCompat);
         assert(param->getNOptions() == eFilterDownscaleFeline);
         param->appendOption(kParamFilterDownscaleOptionFeline);
         assert(param->getNOptions() == eFilterDownscaleSupersampling);
@@ -589,7 +603,7 @@ ofxsFilterDescribeParamDownscale(OFX::ImageEffectDescriptor &desc,
         param->appendOption(kParamFilterDownscaleOptionNone);
     }
     assert( param->getNOptions() == ofxsFilterDownscaleNOptions(options) );
-    // (with Exact and Supersampling, a Feline, Rows or None default is Exact)
+    // (with Exact and Supersampling, a Rows, Rows (compat), Feline or None default is Exact)
     param->setDefault( ofxsFilterDownscaleIndex(defaultValue, options) );
     if (page) {
         page->addChild(*param);
@@ -3082,6 +3096,20 @@ ofxsFilterRowsMaxTaps(FilterEnum filter)
 template <FilterEnum filter>
 using OfxsFilterRowsTaps = OfxsFilterTaps<ofxsFilterRowsMaxTaps(filter)>;
 
+// The variants of Rows, as a compile-time parameter of its kernels (ofxsFilterRowsTaps, ofxsFilterInterpolate2DRows,
+// OfxsFilterRowsRow and transform3x3InterpolateRow): Rows itself (OfxsFilterRowsTraits, every flag false) and
+// Rows (compat) (OfxsFilterRowsCompatTraits), which also reproduces the reference host's defects, each under its flag
+// (doc/filtering.md, "Rows (compat)"). Each defect's code is under if constexpr, so that Rows compiles to the code
+// it has without them.
+struct OfxsFilterRowsTraits
+{
+};
+
+// Rows (compat): Rows with the reference host's defects
+struct OfxsFilterRowsCompatTraits
+{
+};
+
 // The table of a filter for ofxsFilterInterpolate2DRows(): a pointer to its entry 0, valid from -3 * 64 to 3 * 64
 // (the largest radius, Lanczos6's), the kernel at entry / 64 pixels from the sample (0 beyond its radius).
 // The truncated kernels of the sinc-based filters do not sum to 1 over the taps of an image that is not
@@ -3146,8 +3174,9 @@ ofxsFilterRowsEntryOffset(double f,
 
 // The taps of ofxsFilterInterpolate2DRows() along one axis, as ofxsFilterPrefilterTaps() but for the table:
 // the kernel widened by w (clamped by the caller, see ofxsFilterPrefilterClampWidth) at the source coordinate
-// f, on the pixels whose centre is within ofxsFilterRowsReach() of f. Some of the weights may be 0.
-template <FilterEnum filter>
+// f, on the pixels whose centre is within ofxsFilterRowsReach() of f. Some of the weights may be 0. Traits: the
+// variant of Rows (OfxsFilterRowsTraits).
+template <FilterEnum filter, class Traits = OfxsFilterRowsTraits>
 bool
 ofxsFilterRowsTaps(double f,
                    double w,
@@ -3423,8 +3452,9 @@ ofxsFilterRowsFinish(const double* acc,
 // degrees and 0.1 that overlap it by 4 % and that it leaves black). Its filters then stop short of their reach, and the
 // edge of a picture scaled down ends on a step. That cut is not reproduced: Rows renders the whole fade, as the source
 // padded with black gives it, and differs from the reference on the pixels that the cut leaves black, at every scale.
+// Traits: the variant of Rows (OfxsFilterRowsTraits, or OfxsFilterRowsCompatTraits).
 // note that the center of pixel (0,0) has pixel coordinates (0.5,0.5)
-template <class PIX, int nComponents, FilterEnum filter, bool clamp>
+template <class PIX, int nComponents, FilterEnum filter, bool clamp, class Traits = OfxsFilterRowsTraits>
 void
 ofxsFilterInterpolate2DRows(double fx,
                             double fy,            //!< coordinates of the pixel to be interpolated in srcImg in pixel coordinates
@@ -3479,7 +3509,7 @@ ofxsFilterInterpolate2DRows(double fx,
     const int cr1 = rows ? rod.y1 : rod.x1, cr2 = rows ? rod.y2 : rod.x2;
     OfxsFilterRowsTaps<filter> ta;
     OfxsFilterRowsTaps<filter> tc;
-    if ( !ofxsFilterRowsTaps<filter>(fa, wa, blackOutside, ab1, ab2, ar1, ar2, &ta) ) {
+    if ( !ofxsFilterRowsTaps<filter, Traits>(fa, wa, blackOutside, ab1, ab2, ar1, ar2, &ta) ) {
         // no tap (e.g. near the int range limits)
         ofxsFilterInterpolate2D<PIX, nComponents, filter, clamp>(fx, fy, srcImg, blackOutside, tmpPix);
 
@@ -3512,7 +3542,7 @@ ofxsFilterInterpolate2DRows(double fx,
             const double f = fc + slope * (ta.first + i + 0.5 - fa);
             if ( (have == 0) || (f != fPrev) ) {
                 fPrev = f;
-                have = ofxsFilterRowsTaps<filter>(f, wc, blackOutside, cb1, cb2, cr1, cr2, &tc) ? 1 : -1;
+                have = ofxsFilterRowsTaps<filter, Traits>(f, wc, blackOutside, cb1, cb2, cr1, cr2, &tc) ? 1 : -1;
             }
             if (have < 0) {
                 continue;
@@ -3552,7 +3582,7 @@ ofxsFilterInterpolate2DRows(double fx,
         const double f = fc + slope * (ta.first + i + 0.5 - fa);
         if ( (have == 0) || (f != fPrev) ) {
             fPrev = f;
-            have = ofxsFilterRowsTaps<filter>(f, wc, blackOutside, cb1, cb2, cr1, cr2, &tc) ? 1 : -1;
+            have = ofxsFilterRowsTaps<filter, Traits>(f, wc, blackOutside, cb1, cb2, cr1, cr2, &tc) ? 1 : -1;
         }
         if (have < 0) {
             continue;
@@ -3617,8 +3647,8 @@ struct OfxsFilterRowsScratch
 // differ from the per-pixel render by float rounding (a column's sum is weighted, where the per-pixel render weighs
 // each pixel), and in perspective by the rounding of where the row's line crosses a column (drawn once per row, there
 // from each pixel). A pixel whose step along the row is wider than the widest filter (near a horizon), or whose row
-// has no line, is rendered per pixel. Not for Impulse and Box.
-template <class PIX, int nComponents, FilterEnum filter>
+// has no line, is rendered per pixel. Not for Impulse and Box. Traits: the variant of Rows (ofxsFilterInterpolate2DRows).
+template <class PIX, int nComponents, FilterEnum filter, class Traits = OfxsFilterRowsTraits>
 class OfxsFilterRowsRow
 {
 public:
@@ -3818,8 +3848,8 @@ private:
                   const double J[4],
                   float* tmpPix) const
     {
-        ofxsFilterInterpolate2DRows<PIX, nComponents, filter, clamp>(fx, fy, J[0], J[1], J[2], J[3], _srcImg, _blackOutside, tmpPix, _clampMode,
-                                                                     _clipNegative);
+        ofxsFilterInterpolate2DRows<PIX, nComponents, filter, clamp, Traits>(fx, fy, J[0], J[1], J[2], J[3], _srcImg, _blackOutside, tmpPix,
+                                                                             _clampMode, _clipNegative);
     }
 
     int size(const Run& run) const
@@ -4077,7 +4107,7 @@ private:
         bool ok = true;
         if ( !tableTaps(f, n, &t) ) {
             // beyond the tables, or a phase with no tap (then ofxsFilterRowsTaps finds none either)
-            ok = ofxsFilterRowsTaps<filter>(f, w, _blackOutside, b1, b2, r1, r2, &_tc);
+            ok = ofxsFilterRowsTaps<filter, Traits>(f, w, _blackOutside, b1, b2, r1, r2, &_tc);
             _col = { _tc.n, _tc.k, _tc.index, 0, _tc.black }; // (no tap: _tc.n is 0)
         } else if ( (t.first + t.offset[0] >= b1) && (t.first + t.offset[t.n - 1] < b2) ) {
             // every tap in the bounds: the table's offsets from the first pixel (measured: numbering each tap instead
@@ -5191,7 +5221,7 @@ ofxsFilterEdgeReach(FilterEnum filter,
 
         return none;
     }
-    if (downscale == eFilterDownscaleRows) {
+    if ( ofxsFilterDownscaleIsRows(downscale) ) {
         const double r = ofxsFilterRowsReach( filter, ofxsFilterPrefilterClampWidth(w.x, kOfxsFilterRowsMaxWidth) ) +
                          ofxsFilterRowsReach( filter, ofxsFilterPrefilterClampWidth(w.y, kOfxsFilterRowsMaxWidth) ) - 0.5;
         const OfxPointD reach = { r, r };

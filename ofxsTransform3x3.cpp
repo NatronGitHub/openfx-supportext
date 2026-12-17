@@ -911,7 +911,7 @@ Transform3x3Plugin::getRegionOfDefinition(const RegionOfDefinitionArguments &arg
     if (_exactRoDMargins && blackOutside && expandForBlackOutside) {
         const FilterEnum filter = getRegionFilter(time);
         double support = ofxsFilterSupport(filter);
-        if (getDownscale(time) == eFilterDownscaleRows) {
+        if ( ofxsFilterDownscaleIsRows( getDownscale(time) ) ) {
             support = (std::max)(support, 1.);
         }
         const double srcPar = _srcClip->getPixelAspectRatio();
@@ -985,7 +985,7 @@ Transform3x3Plugin::getRegionOfDefinition(const RegionOfDefinitionArguments &arg
             reachCanonical.x = (std::max)( reachCanonical.x, reach.x * srcPar / args.renderScale.x );
             reachCanonical.y = (std::max)( reachCanonical.y, reach.y * (fielded ? 2. : 1.) / args.renderScale.y );
         }
-        if ( down || (downscale == eFilterDownscaleRows) ) {
+        if ( down || ofxsFilterDownscaleIsRows(downscale) ) {
             OfxRectD reached = srcEnclosed;
             ofxsFilterExpandRect(reachCanonical.x, reachCanonical.y, &reached);
             OfxRectD edge;
@@ -1077,7 +1077,7 @@ Transform3x3Plugin::getPrefilterRoIExpansion(double time,
                                              bool hostTransform) const
 {
     const int prefilterRadius = ofxsFilterRadius(filter);
-    const double cap = (downscale == eFilterDownscaleRows) ? kOfxsFilterRowsMaxWidth
+    const double cap = ofxsFilterDownscaleIsRows(downscale) ? kOfxsFilterRowsMaxWidth
                        : (downscale == eFilterDownscaleFeline) ? kOfxsFilterFelineMaxWidth : kOfxsFilterPrefilterMaxWidth;
     const double srcPar = _srcClip->getPixelAspectRatio();
     const double dstPar = _dstClip->getPixelAspectRatio();
@@ -1105,11 +1105,11 @@ Transform3x3Plugin::getPrefilterRoIExpansion(double time,
             const OfxPointD r = ofxsFilterPrefilterFelineReach(filter, wx, wy);
             px = r.x - prefilterRadius;
             py = r.y - prefilterRadius;
-        } else if ( (downscale == eFilterDownscaleRows) && (filter == eFilterImpulse) ) {
+        } else if ( ofxsFilterDownscaleIsRows(downscale) && (filter == eFilterImpulse) ) {
             // Impulse: the nearest pixel along the row, then the nearest one on the line, whose shift from the
             // sample is at most half a source pixel (the slope is at most 1)
             px = py = 0.5;
-        } else if ( (downscale == eFilterDownscaleRows) && (prefilterRadius > 0) ) {
+        } else if ( ofxsFilterDownscaleIsRows(downscale) && (prefilterRadius > 0) ) {
             // on each axis, the taps of the filter along the row reach ofxsFilterRowsReach() of its width (at
             // most wx or wy), and those of the other filter, centred on the line, reach that of its own width
             // plus a shift of the line of at most the reach along the row (the slope is at most 1)
@@ -1250,7 +1250,7 @@ Transform3x3Plugin::getRegionsOfInterest(const RegionsOfInterestArguments &args,
     // prefilter: widen srcRoI by the widened kernel (see getPrefilterRoIExpansion)
     // (Rows' Impulse too: it reads the nearest pixel on the row's line, up to half a source pixel from the sample's);
     // Supersampling and None don't widen the kernel
-    if ( (downscale != eFilterDownscaleSupersampling) && (downscale != eFilterDownscaleNone) && ( (ofxsFilterRadius(filter) > 0) || ( (downscale == eFilterDownscaleRows) && (filter == eFilterImpulse) ) ) ) {
+    if ( (downscale != eFilterDownscaleSupersampling) && (downscale != eFilterDownscaleNone) && ( (ofxsFilterRadius(filter) > 0) || ( ofxsFilterDownscaleIsRows(downscale) && (filter == eFilterImpulse) ) ) ) {
         // a host that can attach a transform to the source image (kFnOfxImageEffectCanTransform, Natron's
         // concatenation of the upstream transforms; not with a mask, see Transform3x3Describe)
 #ifdef OFX_EXTENSIONS_NUKE

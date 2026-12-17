@@ -1649,7 +1649,7 @@ testExtendEdgesRender()
     const OfxRectD savedSrcRoD = gSrcRoD;
     gSrcRoD = { 0., 0., 8., 6. };
     const OFX::FilterDownscaleEnum downs[] = { OFX::eFilterDownscaleSupersampling, OFX::eFilterDownscaleExact,
-                                               OFX::eFilterDownscaleRows };
+                                               OFX::eFilterDownscaleRows, OFX::eFilterDownscaleRowsCompat };
     const OFX::Matrix3x3 rot = rowsRotation(30., 1., 3.3, 2.6);
     int cases = 0, outside = 0;
     char id[128];
@@ -1698,7 +1698,8 @@ testExtendEdgesRender()
     }
     // rotated: the padded source, at render scale 1 and 0.5, also in bytes and with motion blur over a moving transform
     for (OFX::FilterDownscaleEnum d : { OFX::eFilterDownscaleSupersampling, OFX::eFilterDownscaleExact,
-                                        OFX::eFilterDownscaleFeline, OFX::eFilterDownscaleRows, OFX::eFilterDownscaleNone }) {
+                                        OFX::eFilterDownscaleFeline, OFX::eFilterDownscaleRows, OFX::eFilterDownscaleRowsCompat,
+                                        OFX::eFilterDownscaleNone }) {
         for (const auto& f : { std::make_pair(OFX::eFilterBilinear, false), std::make_pair(OFX::eFilterCubic, false),
                                std::make_pair(OFX::eFilterKeys, true), std::make_pair(OFX::eFilterLanczos4, false),
                                std::make_pair(OFX::eFilterLanczos6, false), std::make_pair(OFX::eFilterBox, false) }) {
@@ -2461,7 +2462,7 @@ testBoxFoldedPerspective()
         { "perspective", perspective },
     };
     const OFX::FilterDownscaleEnum modes[] = { OFX::eFilterDownscaleSupersampling, OFX::eFilterDownscaleExact, OFX::eFilterDownscaleFeline,
-                                               OFX::eFilterDownscaleRows };
+                                               OFX::eFilterDownscaleRows, OFX::eFilterDownscaleRowsCompat };
     // the image of (x, y) by m; false behind the camera or at infinity
     const auto project = [](const OFX::Matrix3x3& m, double x, double y, double* px, double* py) {
         const OFX::Point3D p = m * OFX::Point3D(x, y, 1.);
@@ -2630,7 +2631,7 @@ testBoxFoldedPerspective()
                         float ref[4] = { 0.f, 0.f, 0.f, 0.f };
                         double fx, fy, J[4];
                         // Rows keeps the derivatives outside the source; the others zero them beyond its edges
-                        if ( OFX::ofxsFilterTransformPixel(C, x, y, (d == OFX::eFilterDownscaleRows) ? anywhere : srcB, false, &fx, &fy, J) ) {
+                        if ( OFX::ofxsFilterTransformPixel(C, x, y, OFX::ofxsFilterDownscaleIsRows(d) ? anywhere : srcB, false, &fx, &fy, J) ) {
                             OFX::ofxsFilterInterpolate2DSuper<float, 4, OFX::eFilterBox, false>(fx, fy, J[0], J[1], J[2], J[3], &srcImg, false, ref);
                         }
                         for (int ch = 0; ch < 4; ++ch) {
@@ -3437,10 +3438,11 @@ paramDefine(OfxParamSetHandle paramSet,
     return kOfxStatOK;
 }
 
-// The Downscale Filtering choice (#292, #312): ofxsFilterDescribeParamDownscale describes Exact, Rows, Feline,
-// Supersampling and None, in the order of FilterDownscaleEnum (their indices are what projects store), or Exact and
-// Supersampling, indices 0 and 1, with eFilterDownscaleSetExactSupersampling (Reformat), with the default given, Exact
-// without one. With Exact and Supersampling, a Feline, Rows or None default is Exact. expectedDefault is the index.
+// The Downscale Filtering choice (#292, #312): ofxsFilterDescribeParamDownscale describes Exact, Rows, Rows (compat),
+// Feline, Supersampling and None, in the order of FilterDownscaleEnum (their indices are what projects store), or Exact
+// and Supersampling, indices 0 and 1, with eFilterDownscaleSetExactSupersampling (Reformat), with the default given,
+// Exact without one. With Exact and Supersampling, a Rows, Rows (compat), Feline or None default is Exact.
+// expectedDefault is the index.
 void
 testDescribe()
 {
@@ -3458,15 +3460,17 @@ testDescribe()
         int expectedDefault; // the option index
     } const cases[] = {
         { "describe/no default", 0, OFX::eFilterDownscaleExact, all, 0 },
-        { "describe/Feline", 1, OFX::eFilterDownscaleFeline, all, 2 },
-        { "describe/Supersampling", 1, OFX::eFilterDownscaleSupersampling, all, 3 },
+        { "describe/Feline", 1, OFX::eFilterDownscaleFeline, all, 3 },
+        { "describe/Supersampling", 1, OFX::eFilterDownscaleSupersampling, all, 4 },
         { "describe/Exact", 1, OFX::eFilterDownscaleExact, all, 0 },
         { "describe/Rows", 1, OFX::eFilterDownscaleRows, all, 1 },
-        { "describe/None", 1, OFX::eFilterDownscaleNone, all, 4 },
+        { "describe/Rows (compat)", 1, OFX::eFilterDownscaleRowsCompat, all, 2 },
+        { "describe/None", 1, OFX::eFilterDownscaleNone, all, 5 },
         { "describe/Exact-Supersampling Exact", 2, OFX::eFilterDownscaleExact, two, 0 },
         { "describe/Exact-Supersampling Supersampling", 2, OFX::eFilterDownscaleSupersampling, two, 1 },
         { "describe/Exact-Supersampling Feline", 2, OFX::eFilterDownscaleFeline, two, 0 },
         { "describe/Exact-Supersampling Rows", 2, OFX::eFilterDownscaleRows, two, 0 },
+        { "describe/Exact-Supersampling Rows (compat)", 2, OFX::eFilterDownscaleRowsCompat, two, 0 },
         { "describe/Exact-Supersampling None", 2, OFX::eFilterDownscaleNone, two, 0 },
     };
     for (const auto& c : cases) {
@@ -3489,9 +3493,9 @@ testDescribe()
         SxMock::Props& props = it->second->props;
         const std::vector<std::string>& options = props.s[kOfxParamPropChoiceOption];
         const bool both = (c.set == two);
-        const char* const labels[] = { "Exact", both ? "Supersampling" : "Rows", "Feline", "Supersampling", "None" };
-        const char* const enums[] = { "exact", both ? "supersampling" : "rows", "feline", "supersampling", "none" };
-        const size_t n = both ? 2 : 5;
+        const char* const labels[] = { "Exact", both ? "Supersampling" : "Rows", "Rows (compat)", "Feline", "Supersampling", "None" };
+        const char* const enums[] = { "exact", both ? "supersampling" : "rows", "rowsCompat", "feline", "supersampling", "none" };
+        const size_t n = both ? 2 : 6;
         bool ok = (options.size() == n);
         for (size_t k = 0; ok && k < n; ++k) {
             ok = (options[k] == labels[k]);
@@ -3540,18 +3544,19 @@ testDescribe()
             std::printf("FAIL %s: Downscale Filtering's default is not %d\n", e.id, e.expectedDefault);
         }
     }
-    std::printf("describe: Downscale Filtering with Exact, Rows, Feline, Supersampling and None, and with Exact and Supersampling; "
+    std::printf("describe: Downscale Filtering with Exact, Rows, Rows (compat), Feline, Supersampling and None, and with Exact and "
+                "Supersampling; "
                 "Transform3x3 with the sinc filters, with Feline and without a default\n");
 }
 
-// Transform3x3Plugin reads a Downscale Filtering value by the options of the param: with all five (or options it
+// Transform3x3Plugin reads a Downscale Filtering value by the options of the param: with all six (or options it
 // doesn't know, as on this fake host), the index is FilterDownscaleEnum; with two (Reformat's
 // eFilterDownscaleSetExactSupersampling), 0 is Exact and 1 Supersampling. A value that is not an option is unknown
 // (the render fails), and the regions are Exact's.
 void
 testDownscaleIndex()
 {
-    static_assert(OFX::ofxsFilterDownscaleNOptions(OFX::eFilterDownscaleSetAll) == 5, "five options");
+    static_assert(OFX::ofxsFilterDownscaleNOptions(OFX::eFilterDownscaleSetAll) == 6, "six options");
     static_assert(OFX::ofxsFilterDownscaleNOptions(OFX::eFilterDownscaleSetExactSupersampling) == 2, "two options");
     struct
     {
@@ -3562,23 +3567,24 @@ testDownscaleIndex()
     } const cases[] = {
         { 0, 0, true, OFX::eFilterDownscaleExact },
         { 0, 1, true, OFX::eFilterDownscaleRows },
-        { 0, 3, true, OFX::eFilterDownscaleSupersampling },
-        { 5, 2, true, OFX::eFilterDownscaleFeline },
-        { 5, 4, true, OFX::eFilterDownscaleNone },
-        { 5, 5, false, OFX::eFilterDownscaleExact },
+        { 0, 2, true, OFX::eFilterDownscaleRowsCompat },
+        { 0, 4, true, OFX::eFilterDownscaleSupersampling },
+        { 6, 3, true, OFX::eFilterDownscaleFeline },
+        { 6, 5, true, OFX::eFilterDownscaleNone },
+        { 6, 6, false, OFX::eFilterDownscaleExact },
         { 2, 0, true, OFX::eFilterDownscaleExact },
         { 2, 1, true, OFX::eFilterDownscaleSupersampling },
         { 2, 2, false, OFX::eFilterDownscaleExact },
         { 2, -1, false, OFX::eFilterDownscaleExact },
     };
-    static const char* const labels[] = { "Exact", "Rows", "Feline", "Supersampling", "None" };
+    static const char* const labels[] = { "Exact", "Rows", "Rows (compat)", "Feline", "Supersampling", "None" };
     for (const auto& c : cases) {
         Instance in(false);
         SxMock::Param& p = *in.mock.params.params[kParamFilterDownscale];
         if (c.nOptions == 2) {
             p.props.s[kOfxParamPropChoiceOption] = { "Exact", "Supersampling" };
-        } else if (c.nOptions == 5) {
-            p.props.s[kOfxParamPropChoiceOption] = std::vector<std::string>(labels, labels + 5);
+        } else if (c.nOptions == 6) {
+            p.props.s[kOfxParamPropChoiceOption] = std::vector<std::string>(labels, labels + 6);
         }
         p.value[0] = c.value;
         in.construct(false); // the plug-in reads the number of options when it is constructed

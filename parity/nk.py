@@ -1000,7 +1000,7 @@ def conv_transform(ctx, node):
     downscale = ctx.opt(node, 'downscaleFiltering')
     if (
         knobs['filter'] != 'impulse'
-        and downscale != 'rows'
+        and downscale not in ('rows', 'rowsCompat')
         and not table_exact(ctx, node)
     ):
         # the same kernel in both hosts (cubic: B = 0, C = 0, bit-identical
@@ -1011,7 +1011,8 @@ def conv_transform(ctx, node):
             ' down; the reference reads the same kernel from a table of 64'
             ' entries per pixel, along the output rows, every round(64 x scale)'
             ' entries when scaling down, as the plug-in\'s downscale filtering'
-            ' "rows" does (which matches it to about 1e-08)'
+            ' "rows" does (which matches it to about 1e-08), and "rowsCompat"'
+            ' with its defects'
             % (downscale or 'absent (an older plug-in: exact)')
         )
         exact = (
