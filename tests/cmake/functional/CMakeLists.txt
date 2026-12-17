@@ -61,7 +61,7 @@ set(_cases
   "transform_interact_brings_text|transform_text.cpp|COMPONENTS TRANSFORM_INTERACT|TRANSFORM_INTERACT OVERLAY TEXT"
   "ramp_brings_overlay|component_only.cpp|COMPONENTS RAMP|RAMP OVERLAY TEXT"
   "tracking_brings_overlay|component_only.cpp|COMPONENTS TRACKING|TRACKING OVERLAY TEXT"
-  "all_with_opengl|opengl.cpp|ALL|THREADS FILEOPEN LUT MULTIPLANE SHUTTER TRANSFORM3X3 TEXT OVERLAY POSITION_INTERACT TRANSFORM_INTERACT RECTANGLE_INTERACT GENERATOR RAMP TRACKING OGL_FUNCTIONS EGL OPENMP OPENGL GLAD"
+  "all_with_opengl|opengl.cpp|ALL|THREADS FILEOPEN LUT MULTIPLANE SHUTTER TRANSFORM3X3 TEXT OVERLAY POSITION_INTERACT TRANSFORM_INTERACT RECTANGLE_INTERACT GENERATOR RAMP TRACKING OGL_FUNCTIONS EGL OPENMP GRAINFIT OPENGL GLAD"
   "options_inside_components|opengl.cpp text.cpp|COMPONENTS THREADS OPENGL EGL TEXT FILEOPEN|THREADS OPENGL EGL TEXT FILEOPEN GLAD"
   "option_before_components_two_calls|opengl.cpp|OPENGL COMPONENTS LUT,COMPONENTS MULTIPLANE EGL|OPENGL GLAD EGL LUT MULTIPLANE"
   "openmp|openmp.cpp|COMPONENTS OPENMP|OPENMP")
@@ -261,7 +261,14 @@ add_subdirectory(otherdir)
 #      with their old names) are StrChoice params only on a host with StrChoice and the restore property (and
 #      StrChoice animation, for those that animate), Choice params elsewhere (OFX 1.4 hosts), with the released
 #      option IDs, defaults and animation on every host; Format stays a Choice param; Transform's Scale
-#      has no hard range.
+#      has no hard range;
+#    - grain_fit: ofxsGrainFit.h (GRAINFIT) on samples of SeGrain's model on ofxsNoise.h's fBm: the fitted sizes,
+#      mix, intensities and blacks within the accuracy measured on strips of 512, 128 and 64 pixels (printed), the
+#      sizes below the noise's limit, no blur on unblurred grain, the blur matrix (the blurs, sizes, intensities and
+#      blacks of blurred grain, and the blurIdentified and blurAmbiguous flags) and its round trips, the options (one
+#      level, a fixed mix, render scale, a local mean, the minimum clamp, frames, a level without grain, pixels that
+#      aren't finite, a negative row stride) and compare() (seeds pass, a 10 % size or intensity change fails).
+#      Built with -O2 (see sx_test_optimise below); functional_grain_fit_twin checks parity/grainfit.py against it.
 sx_test_program(functional_overlay_pen overlay_pen.cpp)
 supportext_add_sources(functional_overlay_pen COMPONENTS POSITION_INTERACT TRANSFORM_INTERACT
                        RECTANGLE_INTERACT RAMP TRACKING)
@@ -469,6 +476,25 @@ sx_test_optimise(functional_transform3x3_paths)
 sx_test_program(functional_unconnected_clips unconnected_clips.cpp)
 supportext_add_sources(functional_unconnected_clips COMPONENTS TRACKING TRANSFORM3X3)
 target_compile_options(functional_unconnected_clips PRIVATE $<IF:$<CXX_COMPILER_ID:MSVC>,/UNDEBUG,-UNDEBUG>)
+sx_test_program(functional_grain_fit grain_fit.cpp)
+supportext_add_sources(functional_grain_fit COMPONENTS GRAINFIT)
+sx_test_optimise(functional_grain_fit)
+# functional_grain_fit_twin: the numpy twin (parity/grainfit.py) gives the C++ results on the samples that
+# functional_grain_fit --dump writes (parity/test_grainfit.py runs it), with a Python 3 that has numpy (the CI's
+# Linux jobs install it); without one, the test is not defined
+# (on macOS, the Python 3 on the PATH, e.g. MacPorts', before Xcode's framework, which has no numpy)
+set(Python3_FIND_FRAMEWORK LAST)
+find_package(Python3 COMPONENTS Interpreter QUIET)
+if(Python3_Interpreter_FOUND)
+  execute_process(COMMAND "${Python3_EXECUTABLE}" -c "import numpy" RESULT_VARIABLE _sx_numpy OUTPUT_QUIET ERROR_QUIET)
+endif()
+if(Python3_Interpreter_FOUND AND _sx_numpy EQUAL 0)
+  add_test(NAME functional_grain_fit_twin COMMAND "${Python3_EXECUTABLE}" -I "${SX_SUPPORTEXT_DIR}/parity/test_grainfit.py" -v)
+  set_tests_properties(functional_grain_fit_twin PROPERTIES FIXTURES_REQUIRED functional_grain_fit
+                       ENVIRONMENT "GRAINFIT_CPP=$<TARGET_FILE:functional_grain_fit>")
+else()
+  message(STATUS "functional_grain_fit_twin: no Python 3 with numpy, not defined")
+endif()
 sx_test_program(functional_choice_by_id choice_by_id.cpp)
 supportext_add_sources(functional_choice_by_id COMPONENTS SHUTTER RAMP TRANSFORM_INTERACT GENERATOR)
 # the threads case runs the fake host's std::thread suite (SxMock::setThreads)

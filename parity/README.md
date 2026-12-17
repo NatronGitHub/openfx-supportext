@@ -5,9 +5,10 @@ host under test and in a reference host (Foundry's Nuke) and compare the
 pixels: a writer of reference-host scripts from OFX nodes, a node-by-node
 comparison with the reference host, tiles for images too large for the
 reference host's free edition, an OCIO configuration copy that the reference
-host accepts, SeNoise's histogram against the reference host's Noise, and the
-statistics of a grain with their comparison. The plug-in repositories call
-them through their `SupportExt` submodule.
+host accepts, SeNoise's histogram against the reference host's Noise, the
+statistics of a grain with their comparison, and the numpy twin of the grain
+fit of `ofxsGrainFit.h`. The plug-in repositories call them through their
+`SupportExt` submodule.
 
 ## Summary
 
@@ -37,7 +38,8 @@ histograms, and `noise_quantiles.py` measures both, which is what a colour
 lookup mapping one onto the other is built from. Last, a grain is random, so
 the grain tests compare its statistics rather than its pixels:
 `grainstats.py` measures them and compares two grains within bounds set by
-their sampling errors.
+their sampling errors, and `grainfit.py`, the numpy twin of the C++ library
+`ofxsGrainFit.h`, fits a grain generator's parameters to a sample.
 
 ## Introduction
 
@@ -52,9 +54,9 @@ the Natron-dependent layer: dumping Natron projects, converting Natron's
 built-in nodes and giving `nk.py` its context, rendering with NatronRenderer,
 and finding Natron's bundled OCIO configuration (its `natron_ocio.py`).
 
-The first section below says how a repository calls the tools, the next six
+The first section below says how a repository calls the tools, the next seven
 describe them (the script writer, the node-by-node comparison, the tiles, the
-OCIO copy, the noise histograms and the grain statistics), then come the
+OCIO copy, the noise histograms, the grain statistics and the grain fit), then come the
 requirements and the tests, and last, why the Transform3x3 Clamp helpers of
 `tests/cmake/tools/` are not part of this set.
 
@@ -277,6 +279,31 @@ as here for a bound of twice the spread of the seeds:
         floors=dict.fromkeys(grainstats.STATISTICS, 0.), standard_errors=2.)
     checks = grainstats.compare(expected, actual, tolerances, paired=True)
 
+## Grain fit: grainfit.py
+
+`grainfit.py` is a module, the numpy twin of `ofxsGrainFit.h`, which fits a
+lattice-noise grain generator (SeGrain, GrainOFX) to a grain sample; the
+method and its accuracy are in [doc/film-grain.md](../doc/film-grain.md). It
+has the C++ library's functions and structures, with Python names:
+`measure(frames, source, options)` gives a `SampleStats`, the statistics of
+the sample per source level; `plane_stats(field)` the statistics of the
+generator's noise on one plane, from a vectorized function of the plane's
+coordinates; a `Model` holds three of them and the generator's conventions;
+`fit(stats, model, options)` gives a `Fit`: the sizes along x and y, the
+mix, the intensities and the blacks, the flags of the sizes below the
+noise's limit, and the blur of the three fields with its flags (identified,
+ambiguous) and its evidence; and
+`compare(expected, actual)` compares two samples. Its standard deviation and
+lag correlations are the same quantities as `grain_statistics()`'s with a
+mask. A change to one of the twins is made in the other.
+
+Two `compare()` functions: a parity test of a plug-in against the reference
+host uses `grainstats.py`'s, which compares one channel's full statistics
+(quantiles, spectrum, lags) with its 2-D correlation area. A round trip of a
+fit, from a sample to the fitted generator's grain, uses `grainfit.py`'s (or
+the C++ `compare()`), which compares what `measure()` gives, level by level,
+as the generator's C++ test does.
+
 ## Requirements
 
 The tools need Python 3.8 or later and its standard library. Some steps need
@@ -292,7 +319,7 @@ more:
 - `refhost_diff.py` needs numpy, the OpenImageIO Python module, `idiff` for
   `--idiff-nodes`, the reference host (through `$REFHOST_RUN`), and
   `oiiotool` or Pillow for the tiles.
-- `grainstats.py` needs numpy.
+- `grainstats.py` and `grainfit.py` need numpy.
 - `nk.py`, `refhost.py` and `ref_ocio.py` need only the standard library.
 
 ## Tests
@@ -319,12 +346,25 @@ and paired, a cosine has its known centroid, anisotropic grain has other
 correlations along x and y, a grain correlates with itself at 1 and with
 independent grain near 0, the correlation area of Gaussian grain is its 2π
 s², gradient noise keeps a mean's error, and wrong inputs are refused; it
-needs numpy and is skipped without it.
-SupportExt's CI runs the three:
+needs numpy and is skipped without it. `test_grainfit.py` tests
+`grainfit.py` on samples of SeGrain's model on the fBm of `ofxsNoise.h`
+(ported to numpy there, its recorded values checked): the fit recovers the
+parameters, reports the sizes below the limit and fixes the black of a single
+level, identifies a blur of 1 pixel, with and without a mix, with the
+intensity and the black of the grain before the blur, and none in unblurred
+grain, a black strip
+without grain and pixels that aren't finite leave the fit unchanged, the measured
+statistics are `grainstats.py`'s, two seeds compare equal and a 10 % size
+change doesn't; with `GRAINFIT_CPP` naming the C++ test program
+`functional_grain_fit`, it also checks that the twin gives the C++ results on
+that program's samples, within 1e-9 of each statistic's scale. It needs
+numpy and is skipped without it.
+SupportExt's CI runs the four (`test_grainfit.py` with the C++ program):
 
     python3 -I parity/test_nk.py
     python3 -I parity/test_refhost_diff.py
     python3 -I parity/test_grainstats.py
+    GRAINFIT_CPP=<functional_grain_fit> python3 -I parity/test_grainfit.py
 
 The reference-host renders themselves are checked by the parity tests that
 call the tools, locally.

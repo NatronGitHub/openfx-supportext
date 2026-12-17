@@ -45,7 +45,8 @@ Parity tools
 tests against a reference host: the writer of reference-host scripts from OFX
 nodes (`nk.py`), the reference side of a node-by-node comparison
 (`refhost_diff.py`), cutting large images into tiles, an OCIO copy the
-reference host accepts, and SeNoise's histogram. The plug-in
+reference host accepts, SeNoise's histogram, grain statistics
+(`grainstats.py`), and the numpy twin of the grain fit (`grainfit.py`). The plug-in
 repositories call them through their SupportExt submodule
 (`SupportExt/parity/`). They are not part of any CMake component.
 
@@ -118,6 +119,25 @@ input counts (none connected, or only NaN or empty ranges), the function returns
 effect should return false too, which leaves the time domain to the host. `ofxsFrameIsInfiniteMin()`
 and `ofxsFrameIsInfiniteMax()` tell the infinite ends (`kOfxFlagInfiniteMin` and
 `kOfxFlagInfiniteMax`, or beyond), which an effect that offsets a range keeps as they are.
+
+Grain fitting
+-------------
+
+[ofxsGrainFit.h](ofxsGrainFit.h) (the `GRAINFIT` component, namespace `OFX::GrainFit`, no OFX
+dependency) fits a lattice-noise grain generator, such as SeGrain or GrainOFX, to a grain sample in
+closed form: `measure()` gives the statistics of a sample per source level, `planeStats()` those of
+the generator's noise on each channel's plane, and `fit()` the sizes along x and y, the colour mix,
+the intensities, the blacks and a Gaussian blur of the grain, with flags for what the sample can't
+identify (a size finer than the noise's limit, a blur too narrow or too weak to tell from none; the
+black of a single level). `compare()` compares the statistics of two samples within standard errors. Its
+numpy twin is `parity/grainfit.py`, and [doc/film-grain.md](doc/film-grain.md) explains the
+statistics of film grain, the method and its accuracy. It uses the header-only FFT
+[pocketfft](https://github.com/mreineck/pocketfft) (BSD-3-Clause), which `cmake/SupportExt.cmake`'s
+`supportext_pocketfft()` downloads at configure time at the commit pinned in `cmake/pocketfft.cmake`
+(or takes from `-DSUPPORTEXT_POCKETFFT=<path>`), checks and patches; any consumer can call it for
+its own targets. A binary that includes pocketfft ships its licence notice, which CMake writes to
+`<build>/pocketfft/LICENSE_pocketfft.txt`, also named by the global property
+`SUPPORTEXT_POCKETFFT_LICENCE`.
 
 Contributing
 ------------

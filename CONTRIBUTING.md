@@ -31,7 +31,9 @@ existing projects in all four repositories.
   `ofxsMerging.h`, `ofxsCopier.h`, `ofxsImageBlenderMasked.h`,
   `ofxsLut.{h,cpp}` (colour LUTs, luminance), `ofxsNonFinite.h`,
   `ofxsRGBAProcessing.h`, `ofxsCurves.h`, `ofxsNoise.h` (gradient noise, fBm,
-  turbulence, and the rotated plane that an image samples the noise on).
+  turbulence, and the rotated plane that an image samples the noise on),
+  `ofxsGrainFit` (grain parameter fitting, no OFX dependency; its numpy twin
+  `parity/grainfit.py` changes with it).
 - **Plug-in scaffolding**: `ofxsGenerator`, `ofxsMultiPlane`,
   `ofxsMaskFromInput` and `ofxsInjectProcessor.h` (the Mask From Input menu
   and Inject), `ofxsMultiView.h`, `ofxsCoords.h`, `ofxsFormatResolution.h`,
@@ -66,6 +68,41 @@ Requirements
 - OFX 1.4 hosts must keep working (the guide's
   [OpenFX specification and ABI](https://natron.readthedocs.io/en/rb-2.6/maintainers/guidelines.html#openfx-specification-and-abi)):
   here, the overlays keep an OpenGL V1 path.
+- [pocketfft](https://github.com/mreineck/pocketfft)'s header-only C++ FFT,
+  `pocketfft_hdronly.h` (BSD-3-Clause: binaries that include it ship its
+  notice), is the one copy that `GRAINFIT` and the other openfx* repositories
+  use, through `cmake/SupportExt.cmake`'s function
+  `supportext_pocketfft(<target> [MULTITHREADING | NO_MULTITHREADING])`. It
+  is not vendored. The function:
+  - downloads the header at configure time, at the commit and SHA-256 of the
+    `SUPPORTEXT_POCKETFFT_COMMIT` and `SUPPORTEXT_POCKETFFT_SHA256` lines of
+    `cmake/pocketfft.cmake` (network needed;
+    `-DSUPPORTEXT_POCKETFFT=<path>` takes a copy of that header instead, for
+    offline builds), checks its SHA-256, applies the patches of
+    `cmake/pocketfft-patches/` and writes it to
+    `<build>/pocketfft/include/pocketfft_hdronly.h`;
+  - gives `<target>` that directory as a SYSTEM include directory (also in
+    the global property `SUPPORTEXT_POCKETFFT_INCLUDE_DIR`), so that
+    `#include "pocketfft_hdronly.h"` finds it;
+  - by default, or with `NO_MULTITHREADING`, defines
+    `POCKETFFT_NO_MULTITHREADING` on `<target>`: no thread pool, so that a
+    plug-in unloads cleanly (on Windows, `FreeLibrary` would join the pool's
+    threads under the loader lock and hang the unload). `GRAINFIT` uses it.
+    With `MULTITHREADING`, it links `Threads::Threads` instead, for the pool
+    that pocketfft's `nthreads` arguments use: openfx-gmic's G'MIC uses it.
+    A target gets one of the two: asking for the other one is an error;
+  - writes the licence notice to `<build>/pocketfft/LICENSE_pocketfft.txt`
+    (also in the global property `SUPPORTEXT_POCKETFFT_LICENCE`), for the
+    consumers' bundles, and keeps the checked, unpatched header as
+    `<build>/pocketfft/original/pocketfft_hdronly.h`, so that a patch change
+    needs no new download (tests/cmake's `functional_pocketfft_modes` uses
+    it as its `SUPPORTEXT_POCKETFFT`).
+
+  To upgrade pocketfft or add a patch, see
+  [cmake/pocketfft-patches/README.md](cmake/pocketfft-patches/README.md).
+  Nothing is downloaded unless a target calls the function or uses
+  `GRAINFIT`; `cmake -DPOCKETFFT_DIR=<dir> -P cmake/pocketfft.cmake` fetches
+  it for builds without CMake.
 
 Checking a change
 -----------------
@@ -148,7 +185,10 @@ ignores it, and CMake only warns that the variable is unused.
   reference host ([parity/README.md](parity/README.md)). Their unit tests run
   without the reference host, and `ci.yml` runs them:
   `python3 -I parity/test_nk.py` and `python3 -I parity/test_refhost_diff.py`
-  (the latter needs numpy for one of its tests).
+  (the latter needs numpy for one of its tests). `parity/test_grainfit.py`
+  also checks that `grainfit.py` gives the C++ results when `GRAINFIT_CPP`
+  names the `functional_grain_fit` test program, as ctest's
+  `functional_grain_fit_twin` does.
 - Check the OpenFX specification before writing or reviewing code that uses
   the OFX API: the `include/` headers and `Documentation/sources/Reference/`
   of [AcademySoftwareFoundation/openfx](https://github.com/AcademySoftwareFoundation/openfx),

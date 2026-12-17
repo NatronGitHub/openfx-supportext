@@ -1,0 +1,1133 @@
+// functional_grain_fit: grain parameter fitting (ofxsGrainFit.h, the GRAINFIT component).
+//
+// The reference generator is SeGrain's model on ofxsNoise.h's noise: per channel k, the 2-octave fBm (lacunarity 2,
+// gain 0.5) at R (x / sx_k, y / sy_k, z_k), with R the rotation by 45 degrees times the irregularity about Y and then
+// X, z_k = frame + (1 + k) seed + irregularity / 2, mixed towards the Rec. 709 luminance, and added as
+// v + n_c (v m_c + b_c), its fields optionally blurred. Its samples are strips of side x side pixels, one per source
+// level (0.1, 0.25, 0.5, 1).
+//
+// What it checks:
+// - accuracy: on 2 seeds, the irregularities 0.3, 0.6 and 1.3 (on strips of 512 pixels, the slowest: 1 seed, and 0.3
+//   and 1.3), the mixes 0 and 0.4, the fine sizes (3.34, 2.94, 2.55) and (1.5, 2, 2.5), the coarse sizes (8, 12, 20)
+//   and an anisotropic set ((2, 6, 12) along x, (4, 3, 6) along y), and strips of 512, 128 and 64 pixels, fit()
+//   recovers the sizes, the mix, the intensities and the blacks within kAccuracy (set just above the largest errors
+//   measured, per strip side and for the fine and the coarse sets), none below the limit; the largest errors per set
+//   and the times are printed;
+// - no blur: on unblurred grain, the blur is neither identified nor ambiguous (Fit::blurIdentified, blurAmbiguous),
+//   on every set, mix and strip side; the largest evidence is printed;
+// - the limit: sizes 0.5, 0.8 and 1 pixel are below it, reported as the limit (where the field's lag-1
+//   autocorrelation reaches its first zero, 1.0 to 1.25 pixels here), without a blur, and their measured lag-1
+//   correlation is not positive; a size of 1.5 pixels is above it;
+// - the blur: on grain blurred by a sampled Gaussian kernel (Params::blur), on strips of 512, 128 and 64 pixels, the
+//   irregularities 0.3 and 1.3 and 1 or 2 seeds, the mixes 0 and 0.4, blurs of 0.5 to 2 pixels of grain of 0.5 to 8
+//   pixels are identified within kBlurAccuracy, with the sizes (unchecked for 0.5 pixel, below the limit), the
+//   intensities and the blacks of the generator before the blur; a blur of 0.5 pixel of grain of 8 on 128 pixels, and
+//   of 1 pixel on 64, is not (the sizes are those of the unblurred fit); the largest errors and the smallest evidence
+//   of an identified blur are printed;
+// - the round trip under a blur: the generator at the fitted parameters and blur, on another seed, matches the
+//   blurred sample (compare(): at most 2 of its 792 statistics out of tolerance; the generator's own parameters on
+//   that seed give 0), at the irregularities 0.3 and 0.6, for blurs within the lookup and past its top, where the
+//   blur is not identified;
+// - one level: the black is fixed (at 0, or at FitOptions::fixedBlack) and the intensity fitted; a fixed mix and a
+//   model without a mix are not fitted; a sample rendered at render scale 0.5 gives the sizes at scale 1;
+// - without a source, the box mean of localMeanRadius gives the level and the sizes;
+// - the pixels at MeasureOptions::minimum are left out; identical frames correlate at 1, and successive frames of
+//   the aperiodic lattice hardly at all;
+// - compare(): two seeds pass, a 10 % size change and a 10 % intensity change fail, and a different level count
+//   fails;
+// - a level without grain (a black strip) leaves the fit of the others unchanged;
+// - pixels that aren't finite are left out, with a source and with a local mean, and a negative row stride gives
+//   the same statistics;
+// - planeStatsOfGrid(): its 2-D autocorrelation is the direct one within 1e-12, and rhoX and rhoY are its rows;
+// - the errors of measure(), planeStatsOfGrid() and fit() on wrong inputs.
+// With --dump <directory>, it also writes the samples of the C++/numpy agreement test (parity/test_grainfit.py)
+// and its own results on them, and checks nothing else.
+//
+// Prints one line per failed check (at most 30), and exits with 0 if all passed.
+#include <algorithm>
+#include <array>
+#include <chrono>
+#include <cmath>
+#include <cstdio>
+#include <cstdint>
+#include <cstring>
+#include <iterator> // std::size
+#include <limits>
+#include <map>
+#include <stdexcept>
+#include <string>
+#include <vector>
+
+#include "ofxsGrainFit.h"
+#include "ofxsNoise.h"
+
+namespace {
+namespace GF = OFX::GrainFit;
+
+int gChecks = 0;
+int gFailures = 0;
+
+void
+check(bool ok,
+      const std::string& what,
+      double got = 0.,
+      double expected = 0.)
+{
+    ++gChecks;
+    if (!ok) {
+        ++gFailures;
+        if (gFailures <= 30) {
+            std::printf("FAILED: %s (got %.9g, expected %.9g)\n", what.c_str(), got, expected);
+        }
+    }
+}
+
+constexpr double kPi = 3.14159265358979323846;
+
+// The reference generator's parameters.
+struct Params
+{
+    std::array<double, 3> sizeX{};
+    std::array<double, 3> sizeY{};
+    std::array<double, 3> intensity{ { 0.5, 0.55, 1. } };
+    std::array<double, 3> black{ { 0.02, 0.01, 0. } };
+    double mix = 0.;
+    double irregularity = 0.6;
+    double seed = 134.;
+    double frame = 0.;
+    double minimum = -std::numeric_limits<double>::infinity();
+    double renderScale = 1.;
+    double blur = 0.; // the standard deviation of a Gaussian blur of the fields, in pixels (sampled, radius ceil(4 blur))
+};
+
+const std::array<double, 4> kLevels = { 0.1, 0.25, 0.5, 1. };
+const std::array<double, 3> kRec709 = { 0.2126, 0.7152, 0.0722 };
+
+// The reference noise of channel k at the plane point (X, Y), in noise units.
+double
+field(const Params& p,
+      int k,
+      double X,
+      double Y)
+{
+    const double a = p.irregularity * 45. * kPi / 180.;
+    const double ca = std::cos(a);
+    const double sa = std::sin(a);
+    const double z = p.frame + (1 + k) * p.seed + p.irregularity / 2.;
+    // Rx(-a) Ry(-a) (X, Y, z), as SeGrain's version 2
+    const double x0 = X * ca - z * sa; // Ry(-a) (X, Y, z) = (x0, Y, z0)
+    const double z0 = X * sa + z * ca;
+    const double q[3] = { x0, Y * ca + z0 * sa, -Y * sa + z0 * ca };
+    double n;
+    OFX::Noise::fbm<3, 1>(q, &n, 2, 2., 0.5);
+
+    return n;
+}
+
+GF::Model
+model(const Params& p,
+      bool hasMix = true)
+{
+    GF::Model m;
+    for (int k = 0; k < 3; ++k) {
+        m.planes[k] = GF::planeStats([&](double X, double Y) { return field(p, k, X, Y); });
+    }
+    m.hasMix = hasMix;
+
+    return m;
+}
+
+// model(p), made once per irregularity and seed (2048 x 2048 samples per plane).
+const GF::Model&
+cachedModel(const Params& p)
+{
+    static std::map<std::pair<double, double>, GF::Model> cache;
+    const std::pair<double, double> key(p.irregularity, p.seed);
+    auto found = cache.find(key);
+    if ( found == cache.end() ) {
+        found = cache.emplace( key, model(p) ).first;
+    }
+
+    return found->second;
+}
+
+// A sample of the reference generator: RGBA, one strip of side x side pixels per level (or the given levels), and
+// its source.
+struct Sample
+{
+    int width = 0;
+    int height = 0;
+    std::vector<float> image;
+    std::vector<float> source;
+};
+
+// The samples of p at each of the (mix, blur) variants, from one evaluation of the noise fields.
+struct Variant
+{
+    double mix, blur;
+};
+
+std::vector<Sample>
+renderVariants(const Params& p,
+               int side,
+               const std::vector<Variant>& variants,
+               const std::vector<double>& levels)
+{
+    std::vector<Sample> samples( variants.size() );
+    for (Sample& s : samples) {
+        s.width = side;
+        s.height = side * int( levels.size() );
+        s.image.resize(std::size_t(s.width) * std::size_t(s.height) * 4);
+        s.source.resize(s.image.size());
+    }
+    const double r = p.renderScale;
+    int pad = 0;
+    for (const Variant& v : variants) {
+        pad = std::max(pad, (v.blur > 0.) ? int( std::ceil(4. * v.blur) ) : 0);
+    }
+    const std::size_t w = std::size_t(side + 2 * pad);
+    const std::size_t n = std::size_t(side);
+    std::array<std::vector<double>, 3> grids;
+    std::array<std::vector<double>, 3> fields;
+    std::vector<double> rows(w * n);
+    for (std::size_t strip = 0; strip < levels.size(); ++strip) {
+        // the fields of one strip with a margin of pad pixels, blurred along x and then y for each variant
+        const int y0 = side * int(strip);
+        for (int k = 0; k < 3; ++k) {
+            grids[k].resize(w * w);
+            for (std::size_t y = 0; y < w; ++y) {
+                for (std::size_t x = 0; x < w; ++x) {
+                    grids[k][y * w + x] = field(p, k, (double(x) - pad) / (r * p.sizeX[k]), (y0 + double(y) - pad) / (r * p.sizeY[k]));
+                }
+            }
+        }
+        for (std::size_t j = 0; j < variants.size(); ++j) {
+            const double blur = variants[j].blur;
+            const double mix = variants[j].mix;
+            const int radius = (blur > 0.) ? int( std::ceil(4. * blur) ) : 0;
+            std::vector<double> kernel( std::size_t(2 * radius + 1) );
+            double sum = 0.;
+            for (int i = -radius; i <= radius; ++i) {
+                kernel[std::size_t(i + radius)] = (radius > 0) ? std::exp( -i * i / (2. * blur * blur) ) : 1.;
+                sum += kernel[std::size_t(i + radius)];
+            }
+            const std::size_t off = std::size_t(pad - radius);
+            for (int k = 0; k < 3; ++k) {
+                for (std::size_t y = 0; y < w; ++y) {
+                    for (std::size_t x = 0; x < n; ++x) {
+                        double v = 0.;
+                        for (std::size_t i = 0; i < kernel.size(); ++i) {
+                            v += kernel[i] * grids[k][y * w + x + off + i];
+                        }
+                        rows[y * n + x] = v / sum;
+                    }
+                }
+                fields[k].assign(n * n, 0.);
+                for (std::size_t y = 0; y < n; ++y) {
+                    for (std::size_t x = 0; x < n; ++x) {
+                        double v = 0.;
+                        for (std::size_t i = 0; i < kernel.size(); ++i) {
+                            v += kernel[i] * rows[(y + off + i) * n + x];
+                        }
+                        fields[k][y * n + x] = v / sum;
+                    }
+                }
+            }
+            const double level = levels[strip];
+            for (std::size_t y = 0; y < n; ++y) {
+                for (std::size_t x = 0; x < n; ++x) {
+                    const double f[3] = { fields[0][y * n + x], fields[1][y * n + x], fields[2][y * n + x] };
+                    const double l = kRec709[0] * f[0] + kRec709[1] * f[1] + kRec709[2] * f[2];
+                    const std::size_t i = ( (std::size_t(y0) + y) * n + x ) * 4;
+                    float* out = &samples[j].image[i];
+                    float* src = &samples[j].source[i];
+                    for (int c = 0; c < 3; ++c) {
+                        const double noise = f[c] * (1. - mix) + l * mix;
+                        out[c] = float( std::max(p.minimum, level + noise * (level * p.intensity[c] + p.black[c])) );
+                        src[c] = float(level);
+                    }
+                    out[3] = src[3] = 1.f;
+                }
+            }
+        }
+    }
+
+    return samples;
+}
+
+// The samples of p at each of the mixes.
+std::vector<Sample>
+renderMixes(const Params& p,
+            int side,
+            const std::vector<double>& mixes,
+            const std::vector<double>& levels = std::vector<double>( kLevels.begin(), kLevels.end() ))
+{
+    std::vector<Variant> variants;
+    for (double mix : mixes) {
+        variants.push_back( { mix, p.blur } );
+    }
+
+    return renderVariants(p, side, variants, levels);
+}
+
+Sample
+render(const Params& p,
+       int side,
+       const std::vector<double>& levels = std::vector<double>( kLevels.begin(), kLevels.end() ))
+{
+    return renderMixes(p, side, { p.mix }, levels).front();
+}
+
+GF::SampleStats
+measure(const Sample& s,
+        const GF::MeasureOptions& options = GF::MeasureOptions(),
+        bool withSource = true)
+{
+    const float* frames[1] = { s.image.data() };
+
+    return GF::measure(frames, 1, withSource ? s.source.data() : nullptr, s.width, s.height, std::ptrdiff_t(s.width) * 4, 4, options);
+}
+
+double
+seconds(std::chrono::steady_clock::time_point since)
+{
+    return std::chrono::duration<double>(std::chrono::steady_clock::now() - since).count();
+}
+
+// The accuracy of fit() per strip side and grain size: the largest relative size error, mix error, relative intensity
+// error and black error allowed (just above the largest measured on the cases of checkAccuracy, which it prints).
+struct Bounds
+{
+    double size, mix, intensity, black;
+};
+struct Accuracy
+{
+    int side;
+    Bounds fine, coarse; // the sets of sizes up to 3.34 pixels, and those up to 12 or 20
+};
+const Accuracy kAccuracy[] = {
+    { 512, { 0.012, 0.001, 0.007, 0.0016 }, { 0.022, 0.015, 0.036, 0.009 } },
+    { 128, { 0.025, 0.006, 0.024, 0.007 }, { 0.11, 0.036, 0.11, 0.032 } },
+    { 64, { 0.045, 0.02, 0.055, 0.01 }, { 0.24, 0.1, 0.21, 0.055 } },
+};
+
+void
+checkAccuracy()
+{
+    const double irregularities[] = { 0.3, 0.6, 1.3 };
+    const double seeds[] = { 134., 271. };
+    struct Set
+    {
+        std::array<double, 3> x;
+        std::array<double, 3> y;
+        bool coarse;
+    };
+    const Set sets[] = {
+        { { { 3.34, 2.94, 2.55 } }, { { 3.34, 2.94, 2.55 } }, false },
+        { { { 8., 12., 20. } }, { { 8., 12., 20. } }, true },
+        { { { 1.5, 2., 2.5 } }, { { 1.5, 2., 2.5 } }, false },
+        { { { 2., 6., 12. } }, { { 4., 3., 6. } }, true },
+    };
+    double strongest = 0.; // the largest evidence of a blur on unblurred grain
+    for (const Accuracy& acc : kAccuracy) {
+        double worstSet[4][5] = {}; // per size set: size, mix, intensity, black, blur evidence
+        double measureTime = 0.;
+        double fitTime = 0.;
+        int cases = 0;
+        for (std::size_t si = 0; si < std::size(seeds); ++si) {
+            const double seed = seeds[si];
+            for (std::size_t ii = 0; ii < std::size(irregularities); ++ii) {
+                const double irr = irregularities[ii];
+                if ( acc.side == 512 && (si > 0 || irr == 0.6) ) {
+                    continue; // on the slowest strips, one seed and the ends of the range of irregularities
+                }
+                Params p;
+                p.irregularity = irr;
+                p.seed = seed;
+                const GF::Model& m = cachedModel(p);
+                const std::vector<double> mixes = { 0., 0.4 };
+                for (std::size_t i = 0; i < std::size(sets); ++i) {
+                    const Set& set = sets[i];
+                    const Bounds& bound = set.coarse ? acc.coarse : acc.fine;
+                    p.sizeX = set.x;
+                    p.sizeY = set.y;
+                    const std::vector<Sample> samples = renderMixes(p, acc.side, mixes);
+                    for (std::size_t j = 0; j < mixes.size(); ++j) {
+                        const double mix = mixes[j];
+                        const Sample& s = samples[j];
+                        GF::MeasureOptions options;
+                        options.maxLag = std::min(64, acc.side / 4); // at most 3 times the largest size (a quarter of the side by default)
+                        auto t = std::chrono::steady_clock::now();
+                        const GF::SampleStats stats = measure(s, options);
+                        measureTime += seconds(t);
+                        t = std::chrono::steady_clock::now();
+                        const GF::Fit f = GF::fit(stats, m);
+                        fitTime += seconds(t);
+                        ++cases;
+                        char where[320];
+                        std::snprintf(where, sizeof(where), "side %d, seed %g, irregularity %g, mix %g, sizes x (%g, %g, %g) y (%g, %g, %g)",
+                                      acc.side, seed, irr, mix, set.x[0], set.x[1], set.x[2], set.y[0], set.y[1], set.y[2]);
+                        check(f.residual < 0.05, std::string(where) + ": residual", f.residual, 0.05);
+                        double* worst = worstSet[i];
+                        for (int k = 0; k < 3; ++k) {
+                            const double ex = std::fabs(f.sizeX[k] / set.x[k] - 1.);
+                            const double ey = std::fabs(f.sizeY[k] / set.y[k] - 1.);
+                            const double ei = std::fabs(f.intensity[k] / p.intensity[k] - 1.);
+                            const double eb = std::fabs(f.black[k] - p.black[k]);
+                            worst[0] = std::max( { worst[0], ex, ey } );
+                            worst[2] = std::max(worst[2], ei);
+                            worst[3] = std::max(worst[3], eb);
+                            check(ex <= bound.size, std::string(where) + ": size x of channel " + std::to_string(k), f.sizeX[k], set.x[k]);
+                            check(ey <= bound.size, std::string(where) + ": size y of channel " + std::to_string(k), f.sizeY[k], set.y[k]);
+                            check(ei <= bound.intensity, std::string(where) + ": intensity of channel " + std::to_string(k), f.intensity[k], p.intensity[k]);
+                            check(eb <= bound.black, std::string(where) + ": black of channel " + std::to_string(k), f.black[k], p.black[k]);
+                            check(!f.belowLimit[k], std::string(where) + ": not below the limit, channel " + std::to_string(k));
+                        }
+                        // no blur read into unblurred grain, nor an ambiguous one
+                        worst[4] = std::max(worst[4], f.blurEvidence);
+                        strongest = std::max(strongest, f.blurEvidence);
+                        check(!f.blurIdentified && !f.blurAmbiguous && f.blurSigma == 0., std::string(where) + ": no blur", f.blurEvidence, 0.);
+                        worst[1] = std::max(worst[1], std::fabs(f.mix - mix));
+                        check(std::fabs(f.mix - mix) <= bound.mix, std::string(where) + ": mix", f.mix, mix);
+                        check(!f.mixFixed && !f.blackFixed, std::string(where) + ": mix and black fitted");
+                    }
+                }
+            }
+        }
+        std::printf("side %d (%d levels of %d x %d pixels), %d cases: mean times: measure %.0f ms, fit %.1f ms; largest errors:\n", acc.side,
+                    int( kLevels.size() ), acc.side, acc.side, cases, 1e3 * measureTime / cases, 1e3 * fitTime / cases);
+        for (std::size_t i = 0; i < std::size(sets); ++i) {
+            std::printf("  %s sizes x (%g, %g, %g) y (%g, %g, %g): size %.4f, mix %.4f, intensity %.4f, black %.4f; largest blur evidence %.1f\n",
+                        sets[i].coarse ? "coarse" : "fine", sets[i].x[0], sets[i].x[1], sets[i].x[2], sets[i].y[0], sets[i].y[1], sets[i].y[2],
+                        worstSet[i][0], worstSet[i][1], worstSet[i][2], worstSet[i][3], worstSet[i][4]);
+        }
+    }
+    std::printf("no blur: largest evidence on unblurred grain %.1f (kBlurAmbiguous %g)\n", strongest, GF::kBlurAmbiguous);
+}
+
+std::int64_t
+pixelCount(const GF::SampleStats& stats)
+{
+    std::int64_t n = 0;
+    for (const GF::LevelStats& l : stats.levels) {
+        n += l.pixelCount;
+    }
+
+    return n;
+}
+
+// The lag-1 autocorrelation of channel c, along x and y, pooled as fit() does (every level has grain here).
+double
+pooledLag1(const GF::SampleStats& stats,
+           int c)
+{
+    double x = 0.;
+    double y = 0.;
+    double weight = 0.;
+    for (const GF::LevelStats& s : stats.levels) {
+        x += double(s.pixelCount) * (s.acovX[c][0] / (s.sigma[c] * s.sigma[c]));
+        y += double(s.pixelCount) * (s.acovY[c][0] / (s.sigma[c] * s.sigma[c]));
+        weight += double(s.pixelCount);
+    }
+
+    return 0.5 * (x / weight + y / weight);
+}
+
+void
+checkLimit()
+{
+    Params p;
+    const GF::Model& m = cachedModel(p);
+    for (double size : { 0.5, 0.8, 1. }) {
+        p.sizeX = p.sizeY = { { size, size, size } };
+        const GF::SampleStats stats = measure( render(p, 256) );
+        const GF::Fit f = GF::fit(stats, m);
+        for (int k = 0; k < 3; ++k) {
+            const std::string where = "size " + std::to_string(size) + ", channel " + std::to_string(k);
+            check(f.belowLimit[k], where + ": below the limit");
+            // the limit: where the one-pixel lag reaches the first zero of the field's autocorrelation
+            check(f.sizeX[k] > 1.0 && f.sizeX[k] < 1.3 && f.sizeY[k] > 1.0 && f.sizeY[k] < 1.3, where + ": the size is the limit",
+                  f.sizeX[k], 1.15);
+            check(!f.blurIdentified, where + ": no blur", f.blurSigma, 0.);
+            const double lag1 = pooledLag1(stats, k);
+            check(lag1 < 0.01, where + ": lag-1 correlation not positive (within the noise)", lag1, 0.);
+        }
+    }
+    p.sizeX = p.sizeY = { { 1.5, 1.5, 1.5 } };
+    const GF::Fit f = GF::fit(measure( render(p, 256) ), m);
+    for (int k = 0; k < 3; ++k) {
+        check(!f.belowLimit[k] && !f.blurIdentified, "size 1.5: above the limit, channel " + std::to_string(k), f.sizeX[k], 1.5);
+    }
+}
+
+// The blur fit on grain blurred by a sampled Gaussian kernel: per strip side, size, blur and mix, whether the blur
+// is identified, and the largest errors allowed (just above the largest measured on the cases of checkBlur, which
+// it prints): of the blur, the relative size (0: the size is below the limit; negative: not checked, a blur this
+// wide makes it unidentifiable), the relative intensity and the black (of an identified blur).
+struct BlurCell
+{
+    double size, blur, mix;
+    bool identified;
+    double sizeError, blurError, intensityError, blackError;
+};
+struct BlurAccuracy
+{
+    int side;
+    std::vector<BlurCell> cells;
+};
+const BlurAccuracy kBlurAccuracy[] = {
+    { 512, { { 0.5, 1., 0., true, -1., 0.02, 0.025, 0.0012 }, { 0.5, 1.5, 0., true, -1., 0.031, 0.095, 0.002 },
+             { 1.5, 0.5, 0., true, 0.088, 0.028, 0.085, 0.0018 }, { 1.5, 1., 0., true, 0.365, 0.038, 0.25, 0.0033 },
+             { 1.5, 1.5, 0., true, 0.31, 0.03, 0.21, 0.006 }, { 1.5, 2., 0., true, 0.35, 0.03, 0.22, 0.0062 },
+             { 3., 0.5, 0., true, 0.017, 0.018, 0.03, 0.0028 }, { 3., 1., 0., true, 0.052, 0.013, 0.032, 0.0022 },
+             { 3., 1.5, 0., true, 0.16, 0.031, 0.128, 0.0016 }, { 3., 2., 0., true, 0.66, 0.042, 1.55, 0.025 },
+             { 8., 0.5, 0., true, 0.02, 0.056, 0.025, 0.0027 }, { 8., 1., 0., true, 0.019, 0.08, 0.044, 0.0024 },
+             { 8., 2., 0., true, 0.045, 0.088, 0.063, 0.0036 }, { 1.5, 1., 0.4, true, 0.365, 0.04, 0.255, 0.0031 },
+             { 3., 1., 0.4, true, 0.074, 0.033, 0.06, 0.0014 } } },
+    { 128, { { 0.5, 1., 0., true, -1., 0.03, 0.123, 0.0093 }, { 0.5, 1.5, 0., true, -1., 0.058, 0.3, 0.013 },
+             { 1.5, 0.5, 0., true, 0.113, 0.039, 0.118, 0.0037 }, { 1.5, 1., 0., true, 0.43, 0.041, 0.265, 0.0052 },
+             { 1.5, 1.5, 0., true, 0.93, 0.051, 0.232, 0.005 }, { 1.5, 2., 0., true, 1.95, 0.07, 0.65, 0.0073 },
+             { 3., 0.5, 0., true, 0.036, 0.02, 0.047, 0.0034 }, { 3., 1., 0., true, 0.096, 0.042, 0.085, 0.0047 },
+             { 3., 1.5, 0., true, 0.19, 0.053, 0.142, 0.0054 }, { 3., 2., 0., true, 0.68, 0.05, 1.22, 0.044 },
+             { 8., 0.5, 0., false, 0.046, 0., 0.08, 0.0075 }, { 8., 1., 0., true, 0.088, 0.15, 0.072, 0.0088 },
+             { 8., 2., 0., true, 0.146, 0.33, 0.18, 0.0118 }, { 1.5, 1., 0.4, true, 0.56, 0.041, 0.29, 0.0061 },
+             { 3., 1., 0.4, true, 0.105, 0.068, 0.099, 0.0064 } } },
+    { 64, { { 0.5, 1., 0., true, -1., 0.023, 0.46, 0.0092 }, { 1.5, 0.5, 0., true, 0.103, 0.037, 0.134, 0.0063 },
+            { 1.5, 1., 0., true, 0.55, 0.047, 0.316, 0.0114 }, { 3., 1., 0., true, 0.127, 0.089, 0.128, 0.02 },
+            { 8., 1., 0., false, 0.242, 0., 0.262, 0.0365 } } },
+};
+
+void
+checkBlur()
+{
+    double weakest = 1e30; // the smallest evidence of an identified blur
+    for (const BlurAccuracy& acc : kBlurAccuracy) {
+        double fitTime = 0.;
+        int cases = 0;
+        const std::size_t cells = acc.cells.size();
+        // per cell: blur, size, intensity and black errors, the blurs read, the evidence
+        std::vector<std::array<double, 4>> worst(cells, { { 0., 0., 0., 0. } });
+        std::vector<double> lowest(cells, 1e30);
+        std::vector<double> highest(cells, 0.);
+        std::vector<double> least(cells, 1e30);
+        std::vector<double> most(cells, 0.);
+        std::vector<double> coarsest(cells, 0.);
+        for (double irr : { 0.3, 1.3 }) {
+            for (double seed : { 134., 271. }) {
+                if (acc.side == 512 && seed != 134.) {
+                    continue; // on the slowest strips, one seed
+                }
+                Params p;
+                p.irregularity = irr;
+                p.seed = seed;
+                // the cells of each size from one evaluation of the noise fields
+                for (std::size_t first = 0; first < cells; ) {
+                    const double size = acc.cells[first].size;
+                    std::size_t end = first;
+                    std::vector<Variant> variants;
+                    while (end < cells && acc.cells[end].size == size) {
+                        variants.push_back( { acc.cells[end].mix, acc.cells[end].blur } );
+                        ++end;
+                    }
+                    p.sizeX = p.sizeY = { { size, size, size } };
+                    const std::vector<Sample> samples = renderVariants( p, acc.side, variants, std::vector<double>( kLevels.begin(), kLevels.end() ) );
+                    for (std::size_t i = first; i < end; ++i) {
+                        const BlurCell& cell = acc.cells[i];
+                        GF::MeasureOptions options;
+                        options.maxLag = std::min(GF::kBlurLags, acc.side / 4); // the lags of the blur fit
+                        const GF::SampleStats stats = measure(samples[i - first], options);
+                        const auto t = std::chrono::steady_clock::now();
+                        const GF::Fit f = GF::fit( stats, cachedModel(p) );
+                        fitTime += seconds(t);
+                        ++cases;
+                        char where[200];
+                        std::snprintf(where, sizeof(where), "blur %g, mix %g, side %d, seed %g, irregularity %g, size %g", cell.blur, cell.mix, acc.side, seed, irr,
+                                      size);
+                        check(f.blurIdentified == cell.identified, std::string(where) + ": blur identified", f.blurEvidence, GF::kBlurEvidence);
+                        least[i] = std::min(least[i], f.blurEvidence);
+                        most[i] = std::max(most[i], f.blurEvidence);
+                        if (cell.identified) {
+                            weakest = std::min(weakest, f.blurEvidence);
+                            const double eb = std::fabs(f.blurSigma - cell.blur);
+                            worst[i][0] = std::max(worst[i][0], eb);
+                            lowest[i] = std::min(lowest[i], f.blurSigma);
+                            highest[i] = std::max(highest[i], f.blurSigma);
+                            check(eb <= cell.blurError, std::string(where) + ": blur", f.blurSigma, cell.blur);
+                        } else {
+                            check(f.blurSigma == 0., std::string(where) + ": no blur reported", f.blurSigma, 0.);
+                        }
+                        for (int k = 0; k < 3; ++k) {
+                            const std::string channel = std::string(where) + ", channel " + std::to_string(k);
+                            coarsest[i] = std::max( { coarsest[i], f.sizeX[k], f.sizeY[k] } );
+                            if (cell.sizeError > 0.) {
+                                const double es = std::max( std::fabs(f.sizeX[k] / size - 1.), std::fabs(f.sizeY[k] / size - 1.) );
+                                worst[i][1] = std::max(worst[i][1], es);
+                                check(es <= cell.sizeError, channel + ": size", f.sizeX[k], size);
+                            } else if (cell.sizeError == 0.) {
+                                check(f.belowLimit[k], channel + ": below the limit");
+                            }
+                            // the intensity and the black of the generator, before the blur
+                            const double ei = std::fabs(f.intensity[k] / p.intensity[k] - 1.);
+                            const double eb = std::fabs(f.black[k] - p.black[k]);
+                            worst[i][2] = std::max(worst[i][2], ei);
+                            worst[i][3] = std::max(worst[i][3], eb);
+                            check(ei <= cell.intensityError, channel + ": intensity", f.intensity[k], p.intensity[k]);
+                            check(eb <= cell.blackError, channel + ": black", f.black[k], p.black[k]);
+                        }
+                    }
+                    first = end;
+                }
+            }
+        }
+        std::printf("blur, side %d, %d cases, mean fit time %.1f ms: largest errors of the blur, relative size, relative intensity, black "
+                    "(blurs read; evidence)\n", acc.side, cases, 1e3 * fitTime / cases);
+        for (std::size_t i = 0; i < cells; ++i) {
+            const BlurCell& cell = acc.cells[i];
+            std::printf("  size %g, blur %g, mix %g: ", cell.size, cell.blur, cell.mix);
+            if (cell.identified) {
+                std::printf("%.3f, %.3f, %.3f, %.4f (%.2f to %.2f; %.1f to %.1f)", worst[i][0], worst[i][1], worst[i][2], worst[i][3], lowest[i], highest[i],
+                            least[i], most[i]);
+                if (cell.sizeError < 0.) {
+                    std::printf(", size not checked, at most %.2f", coarsest[i]);
+                }
+                std::printf("\n");
+            } else {
+                std::printf("not identified, %.3f, %.3f, %.4f (evidence %.1f to %.1f)\n", worst[i][1], worst[i][2], worst[i][3], least[i], most[i]);
+            }
+        }
+    }
+    std::printf("blur: smallest evidence of an identified blur %.1f (kBlurEvidence %g)\n", weakest, GF::kBlurEvidence);
+}
+
+// planeStatsOfGrid's 2-D autocorrelation (through the FFT) is the mean product of the sample pairs at each lag over
+// the variance, and rhoX and rhoY are its rows.
+void
+checkPlaneStats()
+{
+    const int n = 48;
+    const double step = 0.25;
+    Params p;
+    std::vector<double> grid(std::size_t(n) * std::size_t(n));
+    for (int j = 0; j < n; ++j) {
+        for (int i = 0; i < n; ++i) {
+            grid[std::size_t(j) * std::size_t(n) + std::size_t(i)] = field(p, 0, i * step, j * step);
+        }
+    }
+    const GF::PlaneStats st = GF::planeStatsOfGrid(grid, n, step);
+    double mean = 0.;
+    for (double v : grid) {
+        mean += v;
+    }
+    mean /= double( grid.size() );
+    double worst = 0.;
+    const int half = st.half;
+    const int side = 2 * half + 1;
+    check(half == 16 && st.rho.size() == std::size_t(side) * std::size_t(side), "planeStatsOfGrid: the lags up to kPlaneMaxLag", st.half, 16);
+    for (int jy = -half; jy <= half; ++jy) {
+        for (int jx = -half; jx <= half; ++jx) {
+            double sum = 0.;
+            int pairs = 0;
+            for (int y = std::max(0, -jy); y < std::min(n, n - jy); ++y) {
+                for (int x = std::max(0, -jx); x < std::min(n, n - jx); ++x) {
+                    sum += (grid[std::size_t(y) * std::size_t(n) + std::size_t(x)] - mean) * (grid[std::size_t(y + jy) * std::size_t(n) + std::size_t(x + jx)] - mean);
+                    ++pairs;
+                }
+            }
+            const double expected = sum / pairs / st.variance;
+            worst = std::max(worst, std::fabs(st.rho[std::size_t(jy + half) * std::size_t(side) + std::size_t(jx + half)] - expected));
+        }
+    }
+    check(worst <= 1e-12, "planeStatsOfGrid: the 2-D autocorrelation is the direct one", worst, 0.);
+    bool rows = st.rhoX.size() == std::size_t(half + 1) && st.rhoY.size() == std::size_t(half + 1);
+    for (int j = 0; rows && j <= half; ++j) {
+        rows = st.rhoX[std::size_t(j)] == st.rho[std::size_t(half) * std::size_t(side) + std::size_t(half + j)]
+               && st.rhoY[std::size_t(j)] == st.rho[std::size_t(half + j) * std::size_t(side) + std::size_t(half)];
+    }
+    check(rows, "planeStatsOfGrid: rhoX and rhoY are the rows of the 2-D autocorrelation");
+}
+
+void
+checkOptions()
+{
+    Params p;
+    p.sizeX = p.sizeY = { { 3.34, 2.94, 2.55 } };
+    p.black = { { 0., 0., 0. } };
+    const GF::Model& m = cachedModel(p);
+    // one level: the black is fixed
+    {
+        const GF::SampleStats stats = measure( render(p, 256, { 0.5 }) );
+        check(stats.levels.size() == 1, "one level", double( stats.levels.size() ), 1.);
+        GF::Fit f = GF::fit(stats, m);
+        check(f.blackFixed && f.black[0] == 0. && f.black[2] == 0., "one level: black fixed at 0");
+        for (int k = 0; k < 3; ++k) {
+            check(std::fabs(f.intensity[k] / p.intensity[k] - 1.) < 0.1, "one level: intensity", f.intensity[k], p.intensity[k]);
+        }
+        GF::FitOptions options;
+        options.fixedBlack = 0.01;
+        f = GF::fit(stats, m, options);
+        check(f.blackFixed && f.black[1] == 0.01, "one level: black fixed at fixedBlack", f.black[1], 0.01);
+        // a fixed mix, and a model without a mix
+        options = GF::FitOptions();
+        options.fixedMix = 0.25;
+        f = GF::fit(stats, m, options);
+        check(f.mixFixed && f.mix == 0.25, "fixedMix", f.mix, 0.25);
+        GF::Model noMix = m;
+        noMix.hasMix = false;
+        f = GF::fit(stats, noMix, options);
+        check(f.mixFixed && f.mix == 0., "a model without a mix", f.mix, 0.);
+        check(f.skew[0] == stats.levels[0].skew[0], "the skew is the measured one", f.skew[0], stats.levels[0].skew[0]);
+    }
+    // render scale 0.5: the sizes at scale 1
+    {
+        Params half = p;
+        half.renderScale = 0.5;
+        GF::FitOptions options;
+        options.renderScale = { 0.5, 0.5 };
+        const GF::Fit f = GF::fit(measure( render(half, 256) ), m, options);
+        for (int k = 0; k < 3; ++k) {
+            check(std::fabs(f.sizeX[k] / p.sizeX[k] - 1.) < 0.1 && std::fabs(f.sizeY[k] / p.sizeY[k] - 1.) < 0.1, "render scale 0.5: size at scale 1",
+                  f.sizeX[k], p.sizeX[k]);
+        }
+    }
+    // without a source: the box mean, on one flat level (the box mean across the edge of two levels would add their
+    // step to the grain), in one bin
+    {
+        GF::MeasureOptions options;
+        options.localMeanRadius = 16;
+        options.levelBins = 1;
+        const GF::SampleStats stats = measure(render(p, 256, { 0.5 }), options, false);
+        check(stats.levels.size() == 1 && std::fabs(stats.levels[0].level[0] - 0.5) < 0.002, "local mean: the level",
+              stats.levels.empty() ? 0. : stats.levels[0].level[0], 0.5);
+        const GF::Fit f = GF::fit(stats, m);
+        for (int k = 0; k < 3; ++k) {
+            check(std::fabs(f.sizeX[k] / p.sizeX[k] - 1.) < 0.1 && std::fabs(f.sizeY[k] / p.sizeY[k] - 1.) < 0.1, "local mean: size", f.sizeX[k], p.sizeX[k]);
+            check(std::fabs(f.intensity[k] / p.intensity[k] - 1.) < 0.15, "local mean: intensity", f.intensity[k], p.intensity[k]);
+        }
+    }
+    // the minimum clamp: the clamped pixels are left out
+    {
+        Params clamped = p;
+        clamped.minimum = 0.08;
+        const Sample s = render(clamped, 128);
+        GF::MeasureOptions options;
+        options.minimum = { 0.08, 0.08, 0.08 };
+        const GF::SampleStats stats = measure(s, options);
+        std::int64_t measured = 0;
+        std::int64_t expected = 0;
+        for (const GF::LevelStats& l : stats.levels) {
+            measured += l.pixelCount;
+        }
+        for (std::size_t i = 0; i < s.image.size(); i += 4) {
+            expected += (s.image[i] > 0.08f && s.image[i + 1] > 0.08f && s.image[i + 2] > 0.08f) ? 1 : 0;
+        }
+        check(measured == expected && expected < 4 * 128 * 128, "minimum: the clamped pixels are left out", double(measured), double(expected));
+    }
+    // frames: identical frames correlate at 1, successive frames of the aperiodic lattice hardly at all
+    {
+        const Sample a = render(p, 128);
+        Params next = p;
+        next.frame = 1.;
+        const Sample b = render(next, 128);
+        GF::MeasureOptions options;
+        options.frameLags = { 1, 2, 5 };
+        const float* same[2] = { a.image.data(), a.image.data() };
+        GF::SampleStats stats = GF::measure(same, 2, a.source.data(), a.width, a.height, std::ptrdiff_t(a.width) * 4, 4, options);
+        check(std::fabs(stats.levels[0].frameCorr[1][0] - 1.) < 1e-12, "identical frames correlate at 1", stats.levels[0].frameCorr[1][0], 1.);
+        check(std::isnan(stats.levels[0].frameCorr[1][1]) && std::isnan(stats.levels[0].frameCorr[1][2]), "frame lags past the frames are NaN");
+        const float* successive[2] = { a.image.data(), b.image.data() };
+        stats = GF::measure(successive, 2, a.source.data(), a.width, a.height, std::ptrdiff_t(a.width) * 4, 4, options);
+        for (const GF::LevelStats& l : stats.levels) {
+            for (int c = 0; c < 3; ++c) {
+                check(std::fabs(l.frameCorr[c][0]) < 0.1, "successive frames hardly correlate", l.frameCorr[c][0], 0.);
+            }
+        }
+        check(stats.levels[0].pixelCount == 2 * 128 * 128, "the pixels of every frame are counted", double(stats.levels[0].pixelCount), 2. * 128 * 128);
+    }
+}
+
+// A level without grain (a black strip, with a black of 0) weighs nothing in the mix and the autocorrelations, and
+// counts as an amplitude of 0 in the line fit.
+void
+checkNoGrainLevel()
+{
+    Params p;
+    p.sizeX = p.sizeY = { { 3.34, 2.94, 2.55 } };
+    p.black = { { 0., 0., 0. } };
+    p.mix = 0.4;
+    const GF::Model& m = cachedModel(p);
+    const GF::SampleStats stats = measure( render(p, 128, { 0., 0.25, 0.5, 1. }) );
+    check(stats.levels.size() == 4 && stats.levels[0].sigma[0] == 0. && stats.levels[0].sigma[2] == 0., "no grain: the black strip has none",
+          stats.levels.empty() ? -1. : stats.levels[0].sigma[0], 0.);
+    const GF::Fit f = GF::fit(stats, m);
+    check(std::fabs(f.mix - p.mix) <= 0.05, "no grain: the mix", f.mix, p.mix);
+    for (int k = 0; k < 3; ++k) {
+        check(!f.belowLimit[k] && std::fabs(f.sizeX[k] / p.sizeX[k] - 1.) <= 0.1 && std::fabs(f.sizeY[k] / p.sizeY[k] - 1.) <= 0.1,
+              "no grain: the size of channel " + std::to_string(k), f.sizeX[k], p.sizeX[k]);
+        check(std::fabs(f.intensity[k] / p.intensity[k] - 1.) <= 0.1 && std::fabs(f.black[k]) <= 0.02, "no grain: the intensity and black of channel "
+              + std::to_string(k), f.intensity[k], p.intensity[k]);
+        check(std::isfinite(f.skew[k]) && std::isfinite(f.residual) && f.residual < 0.05, "no grain: finite skew and residual", f.residual);
+    }
+}
+
+// Pixels that aren't finite are left out, and the box mean is that of the finite values; an image stored bottom-up
+// (a negative row stride) gives the same statistics.
+void
+checkNonFinite()
+{
+    Params p;
+    p.sizeX = p.sizeY = { { 3.34, 2.94, 2.55 } };
+    Sample s = render(p, 64, { 0.5 });
+    s.image[(std::size_t(20) * std::size_t(s.width) + 30) * 4] = std::numeric_limits<float>::quiet_NaN();
+    s.image[(std::size_t(40) * std::size_t(s.width) + 10) * 4 + 1] = std::numeric_limits<float>::infinity();
+    const std::int64_t all = std::int64_t(s.width) * s.height;
+    auto finite = [](const GF::SampleStats& stats) {
+        bool ok = !stats.levels.empty();
+        for (const GF::LevelStats& l : stats.levels) {
+            for (int c = 0; c < 3; ++c) {
+                ok = ok && std::isfinite(l.sigma[c]) && std::isfinite(l.skew[c]) && std::isfinite(l.level[c]) && std::isfinite(l.acovX[c][0]);
+            }
+        }
+
+        return ok;
+    };
+    GF::SampleStats stats = measure(s);
+    check(finite(stats) && pixelCount(stats) == all - 2, "non-finite pixels: left out, with a source", double( pixelCount(stats) ), double(all - 2));
+    GF::MeasureOptions options;
+    options.localMeanRadius = 4;
+    options.levelBins = 1;
+    stats = measure(s, options, false);
+    check(finite(stats) && pixelCount(stats) == all - 2, "non-finite pixels: left out, with a local mean", double( pixelCount(stats) ),
+          double(all - 2));
+    // bottom-up
+    const GF::SampleStats topDown = measure(s, options, false);
+    std::vector<float> flipped( s.image.size() );
+    const std::size_t row = std::size_t(s.width) * 4;
+    for (int y = 0; y < s.height; ++y) {
+        std::copy_n(&s.image[std::size_t(y) * row], row, &flipped[std::size_t(s.height - 1 - y) * row]);
+    }
+    const float* frames[1] = { &flipped[std::size_t(s.height - 1) * row] };
+    const GF::SampleStats bottomUp = GF::measure(frames, 1, nullptr, s.width, s.height, -std::ptrdiff_t(row), 4, options);
+    check(bottomUp.levels.size() == 1 && bottomUp.levels[0].sigma == topDown.levels[0].sigma && bottomUp.levels[0].acovY[1] == topDown.levels[0].acovY[1],
+          "a negative row stride gives the same statistics");
+}
+
+void
+checkCompare()
+{
+    Params p;
+    p.sizeX = p.sizeY = { { 3.34, 2.94, 2.55 } };
+    const GF::SampleStats expected = measure( render(p, 256) );
+    for (double seed : { 271., 389., 512. }) {
+        Params other = p;
+        other.seed = seed;
+        const GF::Comparison c = GF::compare( expected, measure( render(other, 256) ) );
+        check(c.pass, "compare: another seed passes (" + std::to_string(seed) + ")" + (c.failures.empty() ? std::string() : ": " + c.failures.front()));
+    }
+    Params larger = p;
+    for (double& s : larger.sizeX) {
+        s *= 1.1;
+    }
+    larger.sizeY = larger.sizeX;
+    larger.seed = 271.;
+    check(!GF::compare( expected, measure( render(larger, 256) ) ).pass, "compare: a 10 % size change fails");
+    Params stronger = p;
+    for (double& i : stronger.intensity) {
+        i *= 1.1;
+    }
+    stronger.seed = 271.;
+    check(!GF::compare( expected, measure( render(stronger, 256) ) ).pass, "compare: a 10 % intensity change fails");
+    const GF::Comparison c = GF::compare( expected, measure( render(p, 256, { 0.5 }) ) );
+    check(!c.pass && c.failures.size() == 1, "compare: another level count fails");
+}
+
+// The round trip under a blur: the generator at the fitted parameters, blurred by the fitted blur (none unless
+// identified), on another seed, against the blurred sample: compare() finds at most 2 of its 792 statistics out of
+// tolerance, within the lookup's blurs and past its top, where the blur is not identified. It prints the counts,
+// and the baseline: the failures of the generator's own parameters on that seed (at compare()'s 4 standard errors,
+// about 0.05 of the 792 are expected out of tolerance by chance). Up to 2 is a small real departure: the size and
+// intensity errors under a blur comparable to the size.
+void
+checkBlurRoundTrip()
+{
+    struct Case
+    {
+        double size;
+        double blur;
+        double irregularity;
+    };
+    const Case cases[] = { { 1.5, 1., 0.3 }, { 3., 1.5, 0.3 }, { 8., 0.5, 0.3 }, { 1.5, 2., 0.3 }, { 3., 2., 0.3 },
+                           { 1.5, 2.5, 0.3 }, { 1.5, 2.5, 0.6 }, { 3., 3., 0.3 }, { 1.5, 3.5, 0.3 }, { 1.5, 3.5, 0.6 } };
+    std::printf("blur round trip, side 128 (irregularity: compare() failures of the fit's render out of the statistics, of the"
+                " generator's own render, fitted blur, sizes read, residual):");
+    for (const Case& c : cases) {
+        Params p;
+        p.irregularity = c.irregularity;
+        p.sizeX = p.sizeY = { { c.size, c.size, c.size } };
+        p.blur = c.blur;
+        GF::MeasureOptions options;
+        options.maxLag = GF::kBlurLags;
+        const GF::SampleStats expected = measure(render(p, 128), options);
+        const GF::Fit f = GF::fit( expected, cachedModel(p) );
+        Params q = p;
+        q.sizeX = f.sizeX;
+        q.sizeY = f.sizeY;
+        q.intensity = f.intensity;
+        q.black = f.black;
+        q.mix = f.mix;
+        q.blur = f.blurSigma;
+        q.seed = 271.;
+        const GF::Comparison r = GF::compare(expected, measure(render(q, 128), options));
+        Params same = p; // the baseline: the generator's own parameters, on that seed
+        same.seed = q.seed;
+        const GF::Comparison baseline = GF::compare(expected, measure(render(same, 128), options));
+        const auto sizes = std::minmax( { f.sizeX[0], f.sizeX[1], f.sizeX[2], f.sizeY[0], f.sizeY[1], f.sizeY[2] } );
+        std::printf(" size %g, blur %g, %g: %zu of %zu, %zu, %.2f%s, %.2f to %.2f, %.4f", c.size, c.blur, c.irregularity, r.failures.size(),
+                    r.statistics, baseline.failures.size(), f.blurSigma, f.blurIdentified ? "" : f.blurAmbiguous ? " (ambiguous)" : " (none)",
+                    sizes.first, sizes.second, f.residual);
+        for (const std::string& failure : r.failures) {
+            std::printf(" [%s]", failure.c_str()); // which statistic fails, for the doc's round-trip table
+        }
+        std::printf(";");
+        char where[96];
+        std::snprintf(where, sizeof(where), "blur round trip, size %g, blur %g, irregularity %g", c.size, c.blur, c.irregularity);
+        check(r.failures.size() <= 2, std::string(where) + (r.failures.empty() ? std::string() : ": " + r.failures.front()), double( r.failures.size() ), 2.);
+        if (c.blur > GF::kBlurSigmaMax) {
+            check(!f.blurIdentified, std::string(where) + ": a blur past the lookup's top is not identified");
+        }
+    }
+    std::printf("\n");
+}
+
+void
+checkErrors()
+{
+    const std::vector<float> image(4 * 4 * 4, 0.5f);
+    const float* frames[1] = { image.data() };
+    auto throws = [](auto f) {
+        try {
+            f();
+        } catch (const std::invalid_argument&) {
+            return true;
+        }
+
+        return false;
+    };
+    check(throws([&] { GF::measure(frames, 1, nullptr, 4, 4, 16, 4, GF::MeasureOptions()); }), "measure without a source or a local mean throws");
+    check(throws([&] { GF::measure(frames, 1, image.data(), 4, 4, 16, 2, GF::MeasureOptions()); }), "measure with 2 components throws");
+    check(throws([&] { GF::measure(frames, 0, image.data(), 4, 4, 16, 4, GF::MeasureOptions()); }), "measure without a frame throws");
+    check(throws([&] { GF::measure(frames, 1, image.data(), 4, 4, -15, 4, GF::MeasureOptions()); }), "measure with short rows throws");
+    check(throws([&] { GF::fit(GF::SampleStats(), GF::Model()); }), "fit without a level throws");
+    check(throws([] { GF::planeStatsOfGrid(std::vector<double>(16, 0.25), 4, 0.25); }), "planeStatsOfGrid of a constant noise throws");
+    // a valid sample and model, then invalid fit options
+    Params p;
+    p.sizeX = p.sizeY = { { 3., 3., 3. } };
+    const GF::SampleStats stats = measure( render(p, 64, { 0.5 }) );
+    GF::Model m;
+    for (int k = 0; k < 3; ++k) {
+        m.planes[k] = GF::planeStats([&](double X, double Y) { return field(p, k, X, Y); }, 256);
+    }
+    check(!throws([&] { GF::fit(stats, m); }), "fit of a valid sample doesn't throw");
+    for (double scale : { 0., -1., std::numeric_limits<double>::quiet_NaN() }) {
+        GF::FitOptions options;
+        options.renderScale = { 1., scale };
+        check(throws([&] { GF::fit(stats, m, options); }), "fit with a render scale of " + std::to_string(scale) + " throws");
+    }
+    for (double mix : { 1., -1.5 }) {
+        GF::FitOptions options;
+        options.fixedMix = mix;
+        check(throws([&] { GF::fit(stats, m, options); }), "fit with a fixed mix of " + std::to_string(mix) + " throws");
+    }
+}
+
+// --dump: the samples of parity/test_grainfit.py, and the C++ results on them.
+void
+writeArray(std::FILE* out,
+           const char* name,
+           const std::vector<double>& v,
+           bool comma = true)
+{
+    std::fprintf(out, "\"%s\": [", name);
+    for (std::size_t i = 0; i < v.size(); ++i) {
+        if ( std::isnan(v[i]) ) {
+            std::fprintf(out, "%sNaN", i ? ", " : ""); // (Python's json reads NaN)
+        } else {
+            std::fprintf(out, "%s%.17g", i ? ", " : "", v[i]);
+        }
+    }
+    std::fprintf(out, "]%s\n", comma ? "," : "");
+}
+
+void
+writeStats(std::FILE* out,
+           const char* name,
+           const GF::SampleStats& stats)
+{
+    std::fprintf(out, "\"%s\": [\n", name);
+    for (std::size_t l = 0; l < stats.levels.size(); ++l) {
+        const GF::LevelStats& s = stats.levels[l];
+        std::fprintf(out, "{\"pixel_count\": %lld,\n", static_cast<long long>(s.pixelCount));
+        writeArray( out, "level", std::vector<double>( s.level.begin(), s.level.end() ) );
+        writeArray( out, "sigma", std::vector<double>( s.sigma.begin(), s.sigma.end() ) );
+        writeArray( out, "skew", std::vector<double>( s.skew.begin(), s.skew.end() ) );
+        std::vector<double> corr;
+        std::vector<double> ax;
+        std::vector<double> ay;
+        std::vector<double> fc;
+        for (int c = 0; c < 3; ++c) {
+            corr.insert( corr.end(), s.corr[c].begin(), s.corr[c].end() );
+            ax.insert( ax.end(), s.acovX[c].begin(), s.acovX[c].end() );
+            ay.insert( ay.end(), s.acovY[c].begin(), s.acovY[c].end() );
+            fc.insert( fc.end(), s.frameCorr[c].begin(), s.frameCorr[c].end() );
+        }
+        writeArray(out, "corr", corr);
+        writeArray(out, "acov_x", ax);
+        writeArray(out, "acov_y", ay);
+        writeArray(out, "frame_corr", fc, false);
+        std::fprintf(out, "}%s\n", (l + 1 < stats.levels.size()) ? "," : "");
+    }
+    std::fprintf(out, "],\n");
+}
+
+bool
+dump(const std::string& directory)
+{
+    struct Case
+    {
+        const char* name;
+        Params p;
+        int side;
+        bool withSource;
+        int frames;
+        std::vector<double> levels = std::vector<double>( kLevels.begin(), kLevels.end() );
+        bool nanPixel = false;
+    };
+    std::vector<Case> cases;
+    Params p;
+    p.sizeX = p.sizeY = { { 3.34, 2.94, 2.55 } };
+    cases.push_back( { "presets", p, 128, true, 1 } );
+    p.mix = 0.4;
+    p.irregularity = 1.3;
+    p.sizeX = { { 2., 6., 12. } };
+    p.sizeY = { { 4., 3., 6. } };
+    cases.push_back( { "anisotropic_mix", p, 128, true, 1 } );
+    p = Params();
+    p.sizeX = p.sizeY = { { 0.5, 0.8, 1. } };
+    cases.push_back( { "below_limit", p, 128, true, 1 } );
+    p = Params();
+    p.sizeX = p.sizeY = { { 2.5, 2.5, 2.5 } };
+    cases.push_back( { "local_mean_frames", p, 64, false, 2 } );
+    // a black strip without grain, and a NaN pixel
+    p = Params();
+    p.sizeX = p.sizeY = { { 3.34, 2.94, 2.55 } };
+    p.black = { { 0., 0., 0. } };
+    p.mix = 0.4;
+    cases.push_back( { "no_grain_nan", p, 64, true, 1, { 0., 0.25, 0.5, 1. }, true } );
+    // blurred grain
+    p = Params();
+    p.sizeX = p.sizeY = { { 3., 3., 3. } };
+    p.blur = 1.;
+    p.mix = 0.4;
+    cases.push_back( { "blurred", p, 128, true, 1 } );
+    // a blur past the lookup's top: ambiguous
+    p = Params();
+    p.sizeX = p.sizeY = { { 1.5, 1.5, 1.5 } };
+    p.blur = 3.5;
+    p.irregularity = 0.3;
+    cases.push_back( { "blur_past_top", p, 128, true, 1 } );
+    std::FILE* index = std::fopen( (directory + "/cases.txt").c_str(), "w" );
+    if (!index) {
+        std::printf("cannot write in %s\n", directory.c_str());
+
+        return false;
+    }
+    GF::SampleStats first;
+    for (const Case& c : cases) {
+        std::vector<Sample> samples;
+        for (int f = 0; f < c.frames; ++f) {
+            Params q = c.p;
+            q.frame = f;
+            samples.push_back( render(q, c.side, c.levels) );
+        }
+        if (c.nanPixel) {
+            samples.front().image[(std::size_t(100) * std::size_t(c.side) + 20) * 4 + 1] = std::numeric_limits<float>::quiet_NaN();
+        }
+        const Sample& s = samples.front();
+        GF::MeasureOptions options;
+        if (!c.withSource) {
+            options.localMeanRadius = 8;
+            options.frameLags = { 1 };
+        }
+        std::vector<const float*> frames;
+        for (const Sample& f : samples) {
+            frames.push_back( f.image.data() );
+        }
+        const GF::SampleStats stats = GF::measure(frames.data(), c.frames, c.withSource ? s.source.data() : nullptr, s.width, s.height,
+                                                  std::ptrdiff_t(s.width) * 4, 4, options);
+        const GF::Model& m = cachedModel(c.p);
+        const GF::Fit f = GF::fit(stats, m);
+        if ( first.levels.empty() ) {
+            first = stats;
+        }
+        const GF::Comparison cmp = GF::compare(first, stats);
+        // the frames, then the source: float32 RGBA, row by row
+        const std::string base = directory + "/" + c.name;
+        std::FILE* raw = std::fopen( (base + ".f32").c_str(), "wb" );
+        for (const Sample& g : samples) {
+            std::fwrite(g.image.data(), sizeof(float), g.image.size(), raw);
+        }
+        std::fwrite(s.source.data(), sizeof(float), s.source.size(), raw);
+        std::fclose(raw);
+        std::FILE* out = std::fopen( (base + ".json").c_str(), "w" );
+        std::fprintf(out, "{\"width\": %d, \"height\": %d, \"frames\": %d, \"with_source\": %s, \"local_mean_radius\": %d,\n",
+                     s.width, s.height, c.frames, c.withSource ? "true" : "false", options.localMeanRadius);
+        std::fprintf(out, "\"frame_lags\": [%s], \"irregularity\": %.17g, \"seed\": %.17g,\n", c.withSource ? "" : "1", c.p.irregularity, c.p.seed);
+        for (int k = 0; k < 3; ++k) {
+            const std::string pre = "plane" + std::to_string(k) + "_";
+            std::fprintf(out, "\"%svariance\": %.17g,\n", pre.c_str(), m.planes[k].variance);
+            writeArray(out, (pre + "rho_x").c_str(), m.planes[k].rhoX);
+            writeArray(out, (pre + "rho_y").c_str(), m.planes[k].rhoY);
+            writeArray(out, (pre + "rho").c_str(), m.planes[k].rho);
+        }
+        writeStats(out, "levels", stats);
+        writeArray( out, "size_x", std::vector<double>( f.sizeX.begin(), f.sizeX.end() ) );
+        writeArray( out, "size_y", std::vector<double>( f.sizeY.begin(), f.sizeY.end() ) );
+        writeArray( out, "below_limit", { double(f.belowLimit[0]), double(f.belowLimit[1]), double(f.belowLimit[2]) } );
+        writeArray( out, "blur", { f.blurSigma, double(f.blurIdentified), double(f.blurAmbiguous), f.blurEvidence } );
+        writeArray( out, "intensity", std::vector<double>( f.intensity.begin(), f.intensity.end() ) );
+        writeArray( out, "black", std::vector<double>( f.black.begin(), f.black.end() ) );
+        writeArray( out, "skew", std::vector<double>( f.skew.begin(), f.skew.end() ) );
+        std::fprintf(out, "\"mix\": %.17g, \"mix_fixed\": %s, \"black_fixed\": %s, \"residual\": %.17g,\n", f.mix,
+                     f.mixFixed ? "true" : "false", f.blackFixed ? "true" : "false", f.residual);
+        std::fprintf(out, "\"compare_first\": {\"pass\": %s, \"failures\": %zu, \"statistics\": %zu}}\n", cmp.pass ? "true" : "false",
+                     cmp.failures.size(), cmp.statistics);
+        std::fclose(out);
+        std::fprintf(index, "%s\n", c.name);
+    }
+    std::fclose(index);
+
+    return true;
+}
+} // namespace
+
+int
+main(int argc,
+     char** argv)
+{
+    if (argc == 3 && std::strcmp(argv[1], "--dump") == 0) {
+        return dump(argv[2]) ? 0 : 1;
+    }
+    const auto start = std::chrono::steady_clock::now();
+    checkErrors();
+    checkPlaneStats();
+    checkLimit();
+    checkOptions();
+    checkNoGrainLevel();
+    checkNonFinite();
+    checkCompare();
+    checkAccuracy();
+    checkBlur();
+    checkBlurRoundTrip();
+    std::printf("%d checks, %d failed, %.1f s\n", gChecks, gFailures, seconds(start));
+
+    return gFailures ? 1 : 0;
+}
