@@ -3105,12 +3105,15 @@ struct OfxsFilterRowsTraits
 {
     // the Mitchell table is the cubic of B = C = 0.33 (ofxsFilterRowsTable)
     static constexpr bool mitchell033 = false;
+    // the distance of each tap in entries is rounded to single precision before its entry is taken (ofxsFilterRowsTaps)
+    static constexpr bool floatTaps = false;
 };
 
 // Rows (compat): Rows with the reference host's defects
 struct OfxsFilterRowsCompatTraits
 {
     static constexpr bool mitchell033 = true;
+    static constexpr bool floatTaps = true;
 };
 
 // The B = C of the Mitchell table of Rows (compat): measured, the reference's kernel is 0.89 at 0 and 0.055 at one
@@ -3183,10 +3186,31 @@ ofxsFilterRowsEntryOffset(double f,
     return std::ceil(n * 0.5 - 0.5 - f * n);
 }
 
+// With floatTaps (Rows (compat)): whether the taps of a filter at f, n entries per pixel, are within single precision
+// of the distance where their entry changes (half an entry). Every tap's distance (i + 0.5 - f) n has the same fraction, and is at
+// most R + 2 n entries (R the filter's radius in entries): within a relative 2^-24 of that change, the rounding of
+// the distance to single precision, which the reference does, may move it across, so those taps are rounded one by one
+// (ofxsFilterRowsTaps); the others read the entries that one rounding for all the taps gives. Always false for Rows.
+template <class Traits, FilterEnum filter>
+inline bool
+ofxsFilterRowsNearTie(double f,
+                      int n)
+{
+    if constexpr (Traits::floatTaps) {
+        const double c = n * 0.5 - f * n + 0.5; // the change of entry at an integer c
+        const double tol = (ofxsFilterRadius(filter) * kOfxsFilterRowsTable + 2. * n) * 0x1p-23;
+
+        return std::abs( c - std::floor(c + 0.5) ) <= tol;
+    } else {
+        return false;
+    }
+}
+
 // The taps of ofxsFilterInterpolate2DRows() along one axis, as ofxsFilterPrefilterTaps() but for the table:
 // the kernel widened by w (clamped by the caller, see ofxsFilterPrefilterClampWidth) at the source coordinate
 // f, on the pixels whose centre is within ofxsFilterRowsReach() of f. Some of the weights may be 0. Traits: the
-// variant of Rows (OfxsFilterRowsTraits); Rows (compat) reads its own Mitchell table.
+// variant of Rows (OfxsFilterRowsTraits); Rows (compat) reads its own Mitchell table, and the entries as the reference
+// reads them near a tie (ofxsFilterRowsNearTie).
 template <FilterEnum filter, class Traits = OfxsFilterRowsTraits>
 bool
 ofxsFilterRowsTaps(double f,
@@ -3205,6 +3229,19 @@ ofxsFilterRowsTaps(double f,
     const int n = (std::min)( ofxsFloorToPixel(f - 0.5 + reach) - i1 + 1, OfxsFilterRowsTaps<filter>::capacity );
     const double* table = ofxsFilterRowsTable<filter, Traits::mitchell033>();
     double sum = 0.;
+    if constexpr (Traits::floatTaps) {
+        if ( ofxsFilterRowsNearTie<Traits, filter>(f, entries) ) {
+            // each tap's distance in entries rounded to single precision, then its entry (Rows (compat))
+            for (int i = 0; i < n; ++i) {
+                const double d = (double)(float)( (i1 + i + 0.5 - f) * entries );
+                const double entry = std::ceil(d - 0.5);
+                taps->k[i] = (std::abs(entry) <= RN) ? table[(int)entry] : 0.;
+                sum += taps->k[i];
+            }
+
+            return ofxsFilterTapsNormalise(i1, n, sum, blackOutside, b1, b2, r1, r2, taps);
+        }
+    }
     // The entry of the pixel i is the nearest to its distance (i + 0.5 - f) * entries; a tie (a tap exactly half an
     // entry away) goes to the lower entry, as the reference does: ceil((i + 0.5 - f) * entries - 0.5), that is
     // i * entries + q, with q = ceil(entries / 2 - 0.5 - f * entries) computed once for all the taps
@@ -3823,7 +3860,7 @@ private:
         if ( !_lines[rows ? 0 : 1].ok || !(std::abs(along) <= kOfxsFilterRowsMaxWidth) ||
              !tableTaps(rows ? fx : fy, _entries[0].of(wa), &ta) ) {
             // no line, a step along the row wider than the widest filter (near a horizon: neighbouring pixels share no
-            // column), or no tap
+            // column), no tap, or Rows (compat)'s taps along the row near a tie (tableTaps: rounded one by one)
             perPixel<clamp>(fx, fy, J, tmpPix);
 
             return;
@@ -4119,7 +4156,8 @@ private:
         Taps t;
         bool ok = true;
         if ( !tableTaps(f, n, &t) ) {
-            // beyond the tables, or a phase with no tap (then ofxsFilterRowsTaps finds none either)
+            // beyond the tables, or a phase with no tap (then ofxsFilterRowsTaps finds none either), or Rows (compat)'s
+            // taps near a tie (ofxsFilterRowsNearTie)
             ok = ofxsFilterRowsTaps<filter, Traits>(f, w, _blackOutside, b1, b2, r1, r2, &_tc);
             _col = { _tc.n, _tc.k, _tc.index, 0, _tc.black }; // (no tap: _tc.n is 0)
         } else if ( (t.first + t.offset[0] >= b1) && (t.first + t.offset[t.n - 1] < b2) ) {
@@ -4141,11 +4179,17 @@ private:
     // The taps of ofxsFilterRowsTaps<filter>(f, w) whose weight is not 0, n = ofxsFilterRowsEntries(w), from the
     // scratch's tables. The tap at the pixel i reads the entry i n + Q, Q = ceil(n / 2 - 0.5 - f n) (as
     // ofxsFilterRowsTaps computes it): with Q = p - m n (p in [0, n)), the tap m + j reads the entry j n + p, so its
-    // weight depends on n and the phase p alone. False if there is no tap, or if f n is beyond the tables (|Q| >= 1e9).
+    // weight depends on n and the phase p alone. False if there is no tap, or if f n is beyond the tables (|Q| >= 1e9),
+    // or with Rows (compat), if the taps are near a tie (ofxsFilterRowsNearTie: they are rounded one by one).
     bool tableTaps(double f,
                    int n,
                    Taps* t)
     {
+        if constexpr (Traits::floatTaps) {
+            if ( ofxsFilterRowsNearTie<Traits, filter>(f, n) ) {
+                return false;
+            }
+        }
         const double y = ofxsFilterRowsEntryOffset(f, n); // Q, as ofxsFilterRowsTaps computes it
         if ( !(std::abs(y) < 1e9) ) {
             return false;

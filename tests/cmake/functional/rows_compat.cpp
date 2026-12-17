@@ -10,7 +10,8 @@
 //   deviation measured on macOS arm64 (Apple clang) and Linux x86-64 (GCC);
 // - Rows itself on the same scenes, for information (it differs where the defects are);
 // - the rules on their own:
-//   - Mitchell's table.
+//   - Mitchell's table;
+//   - the taps near a tie, in single precision.
 //
 // Why: Rows (compat) exists to render as the reference does, its defects included; functional_rows_reference checks
 // the scenes that Rows renders as the reference.
@@ -278,6 +279,41 @@ testMitchell()
           rows[0]);
 }
 
+// The taps near a tie: within single precision of a tie, Rows (compat) rounds the distance of each tap to single
+// precision, and its taps read the entry below the tie, where Rows reads the nearest one; off it, both read the same
+void
+testFloatTaps()
+{
+    using Compat = OFX::OfxsFilterRowsCompatTraits;
+    using Rows = OFX::OfxsFilterRowsTraits;
+    const int n = OFX::ofxsFilterRowsEntries(1.);
+    // at f = tie, the tap of the pixel 0 is half an entry below the entry 0, (0.5 - f) n = -0.5, and so is every tap
+    const double tie = 0.5 + 0.5 / n;
+    const struct
+    {
+        double offset;
+        bool differ; // whether the taps of Rows and Rows (compat) differ
+        const char* what;
+    } cases[] = {
+        { -1e-12, true, "the taps near a tie, above it: Rows (compat) reads the entry below, Rows the nearest" },
+        { 1e-12, false, "the taps near a tie, below it: both read the entry below" },
+        { -1e-3, false, "the taps off a tie: the same entries" },
+    };
+    for (const auto& k : cases) {
+        const double f = tie + k.offset;
+        OFX::OfxsFilterRowsTaps<OFX::eFilterCubic> rows {}, compat {};
+        const bool ok = OFX::ofxsFilterRowsTaps<OFX::eFilterCubic, Rows>(f, 1., false, -100, 100, -100, 100, &rows) &&
+                        OFX::ofxsFilterRowsTaps<OFX::eFilterCubic, Compat>(f, 1., false, -100, 100, -100, 100, &compat);
+        bool differ = (rows.n != compat.n) || (rows.first != compat.first);
+        for (int i = 0; !differ && i < rows.n; ++i) {
+            differ = (rows.k[i] != compat.k[i]);
+        }
+        check(ok && (differ == k.differ), k.what, k.offset);
+        check(OFX::ofxsFilterRowsNearTie<Compat, OFX::eFilterCubic>(f, n) == (k.offset != -1e-3) &&
+              !OFX::ofxsFilterRowsNearTie<Rows, OFX::eFilterCubic>(f, n), "the taps near a tie: ofxsFilterRowsNearTie", k.offset);
+    }
+}
+
 } // namespace
 
 int
@@ -289,6 +325,7 @@ main()
 
     testScenes();
     testMitchell();
+    testFloatTaps();
     std::printf("rows compat: %zu scenes, %zu samples, %d checks, %d failed\n", sizeof(kRowsCompatScenes) / sizeof(kRowsCompatScenes[0]),
                 sizeof(kRowsCompatSamples) / sizeof(kRowsCompatSamples[0]), gChecks, gFailures);
 
