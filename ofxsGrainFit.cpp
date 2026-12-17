@@ -24,8 +24,16 @@
 
 #include "ofxsGrainFit.h"
 
+// pocketfft without its thread pool (no threads, no thread-local storage: the plug-ins stay unloadable). The GRAINFIT
+// component defines it for its whole target, so that another inclusion of pocketfft there is configured alike.
+#ifndef POCKETFFT_NO_MULTITHREADING
+#define POCKETFFT_NO_MULTITHREADING
+#endif
+#include "pocketfft_hdronly.h"
+
 #include <algorithm>
 #include <cmath>
+#include <complex>
 #include <cstdio>
 #include <cstdlib> // std::abs
 #include <stdexcept>
@@ -60,12 +68,14 @@ boxMean(const std::vector<double>& image,
         int radius)
 {
     const std::ptrdiff_t w1 = width + 1;
-    std::vector<double> integral(index(w1 * (height + 1) * 3), 0.), counts(integral.size(), 0.);
+    std::vector<double> integral(index(w1 * (height + 1) * 3), 0.);
+    std::vector<double> counts(integral.size(), 0.);
     for (int y = 0; y < height; ++y) {
         for (int x = 0; x < width; ++x) {
             for (int c = 0; c < 3; ++c) {
                 const double v = image[index( (std::ptrdiff_t(y) * width + x) * 3 + c )];
-                const std::size_t i = index( ( (y + 1) * w1 + x + 1 ) * 3 + c ), above = index( (y * w1 + x + 1) * 3 + c );
+                const std::size_t i = index( ( (y + 1) * w1 + x + 1 ) * 3 + c );
+                const std::size_t above = index( (y * w1 + x + 1) * 3 + c );
                 integral[i] = integral[above] + (std::isfinite(v) ? v : 0.);
                 counts[i] = counts[above] + (std::isfinite(v) ? 1. : 0.);
             }
@@ -134,7 +144,8 @@ mixMatrix(const Model& model,
     return m;
 }
 
-// The covariance of the mixed noise at lag 0, M diag(V) M^T, and A_ck = M_ck^2 V_k.
+// The covariance of the mixed noise at lag 0, M diag(V) M^T, and A_ck = M_ck^2 V_k, for the fields' variances V_k
+// (the planes', times the variance factor of a blur).
 struct NoiseCov
 {
     Matrix3 cov{}, a{};
@@ -142,7 +153,8 @@ struct NoiseCov
 
 NoiseCov
 noiseCov(const Model& model,
-         double mix)
+         double mix,
+         const std::array<double, 3>& variance)
 {
     NoiseCov result;
     Matrix3& cov = result.cov;
@@ -152,12 +164,12 @@ noiseCov(const Model& model,
         for (int d = 0; d < 3; ++d) {
             double sum = 0.;
             for (int k = 0; k < 3; ++k) {
-                sum += m[c][k] * model.planes[k].variance * m[d][k];
+                sum += m[c][k] * variance[k] * m[d][k];
             }
             cov[c][d] = sum;
         }
         for (int k = 0; k < 3; ++k) {
-            a[c][k] = m[c][k] * m[c][k] * model.planes[k].variance;
+            a[c][k] = m[c][k] * m[c][k] * variance[k];
         }
     }
 
@@ -167,9 +179,10 @@ noiseCov(const Model& model,
 double
 corrMisfit(const Model& model,
            double mix,
+           const std::array<double, 3>& variance,
            const Matrix3& measured)
 {
-    const Matrix3 cov = noiseCov(model, mix).cov;
+    const Matrix3 cov = noiseCov(model, mix, variance).cov;
     double sum = 0.;
     for (int c = 0; c < 3; ++c) {
         for (int d = c + 1; d < 3; ++d) {
@@ -188,7 +201,10 @@ inverse(const Matrix3& a)
     Matrix3 adj{};
     for (int i = 0; i < 3; ++i) {
         for (int j = 0; j < 3; ++j) {
-            const int r0 = (j + 1) % 3, r1 = (j + 2) % 3, c0 = (i + 1) % 3, c1 = (i + 2) % 3;
+            const int r0 = (j + 1) % 3;
+            const int r1 = (j + 2) % 3;
+            const int c0 = (i + 1) % 3;
+            const int c1 = (i + 2) % 3;
             adj[i][j] = a[r0][c0] * a[r1][c1] - a[r0][c1] * a[r1][c0];
         }
     }
@@ -289,7 +305,8 @@ pooledWhere(const SampleStats& stats,
             Use use,
             F f)
 {
-    double sum = 0., weight = 0.;
+    double sum = 0.;
+    double weight = 0.;
     for (const LevelStats& s : stats.levels) {
         if ( use(s) ) {
             sum += double(s.pixelCount) * f(s);
@@ -335,7 +352,8 @@ readRGB(const float* image,
 // for a pixel left out).
 struct Pixels
 {
-    std::vector<double> grain, levels;
+    std::vector<double> grain;
+    std::vector<double> levels;
     std::vector<int> label;
 };
 
@@ -347,7 +365,8 @@ binLabels(const std::vector<double>& levels,
 {
     const std::size_t total = valid.size();
     std::vector<double> value(total);
-    double lo = kInfinity, hi = -kInfinity;
+    double lo = kInfinity;
+    double hi = -kInfinity;
     for (std::size_t i = 0; i < total; ++i) {
         value[i] = (levels[i * 3] + levels[i * 3 + 1] + levels[i * 3 + 2]) / 3.;
         if (valid[i]) {
@@ -389,7 +408,8 @@ readPixels(const float* const* frames,
             bool ok = true;
             for (int c = 0; c < 3; ++c) {
                 const std::size_t i = index( (f * plane + p) * 3 + c );
-                const double value = frame[index(p * 3 + c)], clean = level[index(p * 3 + c)];
+                const double value = frame[index(p * 3 + c)];
+                const double clean = level[index(p * 3 + c)];
                 pixels.grain[i] = value - clean;
                 pixels.levels[i] = clean;
                 ok = ok && std::isfinite(value) && std::isfinite(clean) && value > options.minimum[c];
@@ -509,8 +529,10 @@ autocovariances(const Pixels& pixels,
 {
     const std::size_t nLevels = stats.levels.size();
     const std::size_t lags = index(maxLag);
-    std::vector<double> pairsX(nLevels * lags, 0.), pairsY(nLevels * lags, 0.);
-    std::vector<double> sumX(nLevels * lags * 3, 0.), sumY(nLevels * lags * 3, 0.);
+    std::vector<double> pairsX(nLevels * lags, 0.);
+    std::vector<double> pairsY(nLevels * lags, 0.);
+    std::vector<double> sumX(nLevels * lags * 3, 0.);
+    std::vector<double> sumY(nLevels * lags * 3, 0.);
     for (int f = 0; f < frameCount; ++f) {
         for (int y = 0; y < height; ++y) {
             const std::ptrdiff_t row = (std::ptrdiff_t(f) * height + y) * width;
@@ -581,7 +603,8 @@ frameCorrelations(const Pixels& pixels,
             continue;
         }
         const std::ptrdiff_t offset = lag * plane;
-        std::vector<double> pairs(nLevels, 0.), sums(nLevels * 3, 0.);
+        std::vector<double> pairs(nLevels, 0.);
+        std::vector<double> sums(nLevels * 3, 0.);
         for (std::ptrdiff_t i = 0; i + offset < total; ++i) {
             const int l = pixels.label[index(i)];
             if (l >= 0 && pixels.label[index(i + offset)] == l) {
@@ -658,41 +681,45 @@ planeStatsOfGrid(std::vector<double> grid,
     PlaneStats stats;
     stats.variance = variance;
     stats.step = step;
-    const int lags = std::min(static_cast<int>(kPlaneMaxLag / step) + 1, samples);
-    stats.rhoX.assign(index(lags), 0.);
-    stats.rhoY.assign(index(lags), 0.);
+    const int half = std::min(static_cast<int>(kPlaneMaxLag / step), samples - 1);
+    stats.half = half;
+    // the sums of the products at every lag, by the transform of the grid padded with half zeros (so that the
+    // lags up to half don't wrap), its squared magnitude, and the inverse transform
     const std::size_t n = index(samples);
-    for (int j = 0; j < lags; ++j) {
-        const std::size_t lag = index(j);
-        double sx = 0., sy = 0.;
-        for (std::size_t y = 0; y < n; ++y) {
-            const double* row = &grid[y * n];
-            for (std::size_t x = 0; x + lag < n; ++x) {
-                sx += row[x] * row[x + lag];
-            }
-            if (y + lag < n) {
-                const double* next = &grid[(y + lag) * n];
-                for (std::size_t x = 0; x < n; ++x) {
-                    sy += row[x] * next[x];
-                }
-            }
+    const std::size_t m = n + index(half);
+    std::vector<double> padded(m * m, 0.);
+    for (std::size_t y = 0; y < n; ++y) {
+        std::copy_n(&grid[y * n], n, &padded[y * m]);
+    }
+    grid = std::vector<double>();
+    const std::size_t mc = m / 2 + 1;
+    std::vector<std::complex<double>> spectrum(m * mc);
+    const pocketfft::shape_t shape = { m, m };
+    const pocketfft::stride_t realStride = { std::ptrdiff_t(m * sizeof(double)), std::ptrdiff_t( sizeof(double) ) };
+    const pocketfft::stride_t complexStride = { std::ptrdiff_t( mc * sizeof(std::complex<double>) ), std::ptrdiff_t( sizeof(std::complex<double>) ) };
+    const pocketfft::shape_t axes = { 0, 1 };
+    pocketfft::r2c(shape, realStride, complexStride, axes, pocketfft::FORWARD, padded.data(), spectrum.data(), 1.);
+    for (std::complex<double>& c : spectrum) {
+        c = std::norm(c);
+    }
+    pocketfft::c2r(shape, complexStride, realStride, axes, pocketfft::BACKWARD, spectrum.data(), padded.data(), 1. / double(m * m));
+    const std::size_t side = 2 * index(half) + 1;
+    stats.rho.assign(side * side, 0.);
+    for (int jy = -half; jy <= half; ++jy) {
+        const std::size_t row = index( (jy + std::ptrdiff_t(m)) % std::ptrdiff_t(m) );
+        for (int jx = -half; jx <= half; ++jx) {
+            const std::size_t column = index( (jx + std::ptrdiff_t(m)) % std::ptrdiff_t(m) );
+            const double pairs = double( n - index( std::abs(jx) ) ) * double( n - index( std::abs(jy) ) );
+            stats.rho[index(jy + half) * side + index(jx + half)] = padded[row * m + column] / pairs / variance;
         }
-        const double pairs = double(n) * double(n - lag);
-        stats.rhoX[lag] = sx / pairs / variance;
-        stats.rhoY[lag] = sy / pairs / variance;
+    }
+    stats.rhoX.assign(stats.rho.begin() + std::ptrdiff_t(index(half) * side + index(half)), stats.rho.begin() + std::ptrdiff_t( (index(half) + 1) * side ));
+    stats.rhoY.resize(index(half) + 1);
+    for (int j = 0; j <= half; ++j) {
+        stats.rhoY[index(j)] = stats.rho[index(j + half) * side + index(half)];
     }
 
     return stats;
-}
-
-double
-gaussianSoftness(double lag1)
-{
-    if ( !(lag1 > 0. && lag1 < 1.) ) {
-        return kNaN;
-    }
-
-    return 1. / ( 2. * std::sqrt( -std::log(lag1) ) );
 }
 
 namespace {
@@ -706,10 +733,11 @@ hasGrain(const LevelStats& s,
 }
 
 // 1. The mix: the lookup of the model's lag-0 correlations between the channels on the measured ones, pooled over the
-// levels where both channels have grain.
+// levels where both channels have grain, for the fields' variances.
 double
 fitMix(const SampleStats& stats,
-       const Model& model)
+       const Model& model,
+       const std::array<double, 3>& variance)
 {
     Matrix3 measured{};
     for (int c = 0; c < 3; ++c) {
@@ -719,7 +747,7 @@ fitMix(const SampleStats& stats,
         }
     }
 
-    return lookup(-1., kMixMax, kMixCandidates + 1, [&](double mix) { return corrMisfit(model, mix, measured); });
+    return lookup(-1., kMixMax, kMixCandidates + 1, [&](double mix) { return corrMisfit(model, mix, variance, measured); });
 }
 
 // The channels' normalised autocorrelations along both axes, acov / sigma^2, pooled over the levels where the channel
@@ -803,25 +831,380 @@ fitLength(const PlaneStats& plane,
     return length;
 }
 
-// The RMS misfit of the channels' measured normalised autocorrelations against the model's at the fitted lengths.
+// The blur: the autocorrelation of the sampled Gaussian kernel of standard deviation sigma pixels (radius
+// ceil(4 sigma), normalised), K2 = K * K, at the lags -r .. r (the delta at sigma = 0).
+std::vector<double>
+blurKernel2(double sigma)
+{
+    if ( !(sigma > 0.) ) {
+        return { 1. };
+    }
+    const int radius = static_cast<int>( std::ceil(4. * sigma) );
+    std::vector<double> k( index(2 * radius + 1) );
+    double sum = 0.;
+    for (int i = -radius; i <= radius; ++i) {
+        k[index(i + radius)] = std::exp( -double(i * i) / (2. * sigma * sigma) );
+        sum += k[index(i + radius)];
+    }
+    for (double& v : k) {
+        v /= sum;
+    }
+    std::vector<double> k2(2 * k.size() - 1, 0.);
+    for (std::size_t i = 0; i < k.size(); ++i) {
+        for (std::size_t j = 0; j < k.size(); ++j) {
+            k2[i + k.size() - 1 - j] += k[i] * k[j];
+        }
+    }
+
+    return k2;
+}
+
+// The plane's 2-D autocorrelation at the lag (ux, uy) in noise units: bilinear between the entries, 0 outside.
 double
-residual(const Model& model,
-         const NoiseCov& noise,
+tableRho2(const PlaneStats& plane,
+          double ux,
+          double uy)
+{
+    const double x = ux / plane.step + plane.half;
+    const double y = uy / plane.step + plane.half;
+    const double last = 2. * plane.half;
+    if ( !(x >= 0. && x <= last && y >= 0. && y <= last) ) {
+        return 0.;
+    }
+    const std::size_t side = index(2 * plane.half + 1);
+    const std::size_t i = std::min( static_cast<std::size_t>(x), side - 2 );
+    const std::size_t j = std::min( static_cast<std::size_t>(y), side - 2 );
+    const double tx = x - double(i);
+    const double ty = y - double(j);
+    const double* row = &plane.rho[j * side + i];
+
+    return (1. - ty) * ( (1. - tx) * row[0] + tx * row[1] ) + ty * ( (1. - tx) * row[side] + tx * row[side + 1] );
+}
+
+// The plane's autocorrelation on the pixel lags (e, f), e = 0 .. lags + radius along the axis, f = -radius ..
+// radius across it, of a field of the lengths along and across (sample pixels per noise unit; along = 0: white
+// noise, the delta), [(f + radius) * (lags + radius + 1) + e].
+struct LagGrid
+{
+    int lags = 0;
+    int radius = 0;
+    std::vector<double> rho;
+};
+
+LagGrid
+lagGrid(const PlaneStats& plane,
+        int axis,
+        double along,
+        double across,
+        int lags,
+        int radius)
+{
+    LagGrid grid{ lags, radius, std::vector<double>( index(2 * radius + 1) * index(lags + radius + 1), 0. ) };
+    const std::size_t width = index(lags + radius + 1);
+    for (int f = -radius; f <= radius; ++f) {
+        for (int e = 0; e <= lags + radius; ++e) {
+            double& v = grid.rho[index(f + radius) * width + index(e)];
+            if (along == 0.) {
+                v = (e == 0 && f == 0) ? 1. : 0.;
+            } else {
+                const double u = e / along;
+                const double w = f / across;
+                v = (axis == 0) ? tableRho2(plane, u, w) : tableRho2(plane, w, u);
+            }
+        }
+    }
+
+    return grid;
+}
+
+// The autocovariance, at the lags 0 .. grid.lags along the axis, of the field of grid blurred by the kernel of k2
+// (whose radius is at most grid.radius), in units of the unblurred field's variance: sum_e rho(e) K2(d - e) over the
+// 2-D lags e, the blur across first. Its lag 0 is the blur's variance factor r = sum_e rho(e) K2(e).
+std::vector<double>
+blurredAcov(const LagGrid& grid,
+            const std::vector<double>& k2)
+{
+    const int r = static_cast<int>(k2.size() / 2);
+    const std::size_t width = index(grid.lags + grid.radius + 1);
+    const std::size_t n = index(grid.lags + r + 1);
+    std::vector<double> across(n, 0.); // even in e
+    for (int f = -r; f <= r; ++f) {
+        const double weight = k2[index(f + r)];
+        const double* row = &grid.rho[index(f + grid.radius) * width];
+        for (std::size_t e = 0; e < n; ++e) {
+            across[e] += weight * row[e];
+        }
+    }
+    // along: K2 is even, so sum_e K2(e) across(d - e) = K2(0) across(d) + sum_{e > 0} K2(e) (across(|d - e|) +
+    // across(d + e))
+    std::vector<double> acov( index(grid.lags + 1), 0. );
+    for (int d = 0; d <= grid.lags; ++d) {
+        double sum = k2[index(r)] * across[index(d)];
+        for (int e = 1; e <= r; ++e) {
+            sum += k2[index(r + e)] * ( across[index( std::abs(d - e) )] + across[index(d + e)] );
+        }
+        acov[index(d)] = sum;
+    }
+
+    return acov;
+}
+
+// The normalised autocorrelation of the blurred field at the lags 1 .. grid.lags: blurredAcov() over its lag 0.
+std::vector<double>
+blurredRho(const LagGrid& grid,
+           const std::vector<double>& k2)
+{
+    std::vector<double> rho = blurredAcov(grid, k2);
+    const double zero = rho[0];
+    rho.erase( rho.begin() );
+    for (double& v : rho) {
+        v /= zero;
+    }
+
+    return rho;
+}
+
+double
+squaredMisfit(const std::vector<double>& predicted,
+              const std::vector<double>& measured,
+              std::size_t lags)
+{
+    double sum = 0.;
+    for (std::size_t d = 0; d < lags; ++d) {
+        const double e = predicted[d] - measured[d];
+        sum += e * e;
+    }
+
+    return sum;
+}
+
+// 4b. The blur, one for the three fields (a lens, a scanner or a Blur node blurs every channel alike), and the fields'
+// sizes under it. A field's misfit at a blur is that of its blurred autocorrelations along x and y at its best lengths
+// among the candidates: white noise along both axes (a length of 0, below the limit), or kBlurLengths lengths from the
+// limit to twice the unblurred fit's (a blurred field is finer than its unblurred fit), the same across as along. Each
+// field's misfit is over the variance of the estimation noise of a lag correlation: the square of its un-mixing gain
+// (sum_c |A^-1_kc| Var(n_c), 1 without a mix) times its correlation area (the separable (1 + 2 sum rho_x^2) (1 + 2 sum
+// rho_y^2) of the measured autocorrelations), over the pixels of the levels where its channel has grain. Their sum is
+// looked up over the blurs 0, kBlurStep, ... kBlurSigmaMax and refined by a parabola; the evidence is its drop from no
+// blur to the best blur of at least kBlurIdentifiable.
+constexpr int kBlurLengths = 60;
+constexpr int kBlurRefinements = 21;
+
+// A field's input to the blur fit; noise = 0: no grain, left out.
+struct BlurField
+{
+    const PlaneStats* plane = nullptr;
+    std::array<const std::vector<double>*, 2> measured{}; // along x and y
+    double longest = 0.; // the longest candidate length
+    double noise = 0.; // the variance of the estimation noise of a lag correlation
+};
+
+// White noise (0), then kBlurLengths lengths, log-spaced from the limit to field.longest: under a blur, the lengths
+// between the lowest of the size lookup and the limit alias those above it, and white noise stands for the grain
+// below the limit.
+std::vector<double>
+blurCandidates(const BlurField& field)
+{
+    const PlaneStats& plane = *field.plane;
+    const double lowest = std::max( std::min( sizeLimits(plane.rhoX, plane.step).limit, sizeLimits(plane.rhoY, plane.step).limit ), kSizeMin );
+    const double logLow = std::log(lowest);
+    const double logHigh = std::log( std::max(field.longest, lowest) );
+    std::vector<double> lengths(1, 0.);
+    for (int i = 0; i < kBlurLengths; ++i) {
+        lengths.push_back( std::exp( logLow + i * (logHigh - logLow) / (kBlurLengths - 1) ) );
+    }
+
+    return lengths;
+}
+
+// The misfits of a field at each kernel and candidate length, [axis][kernel * lengths.size() + length].
+std::array<std::vector<double>, 2>
+misfitTable(const BlurField& field,
+            const std::vector<double>& lengths,
+            const std::vector<std::vector<double>>& kernels,
+            int lags)
+{
+    const int radius = static_cast<int>(kernels.back().size() / 2);
+    std::array<std::vector<double>, 2> table;
+    for (int axis = 0; axis < 2; ++axis) {
+        table[axis].assign(kernels.size() * lengths.size(), 0.);
+        for (std::size_t l = 0; l < lengths.size(); ++l) {
+            const LagGrid grid = lagGrid(*field.plane, axis, lengths[l], lengths[l], lags, radius);
+            for (std::size_t i = 0; i < kernels.size(); ++i) {
+                table[axis][i * lengths.size() + l] = squaredMisfit(blurredRho(grid, kernels[i]), *field.measured[axis], index(lags));
+            }
+        }
+    }
+
+    return table;
+}
+
+// The misfit at the best lengths of a kernel's row: white noise along both axes, or the best length along each, its
+// misfit the vertex of the parabola through it and its neighbours (the candidates are equally spaced in log length),
+// so that the spacing of the candidates doesn't count as a misfit that a blur could take up.
+struct BestLengths
+{
+    double misfit = 0.;
+    std::array<std::size_t, 2> length{}; // indices among the candidates
+};
+
+BestLengths
+bestLengths(const std::array<std::vector<double>, 2>& table,
+            std::size_t row,
+            std::size_t count)
+{
+    double white = 0.;
+    double sized = 0.;
+    std::array<std::size_t, 2> l{};
+    for (int axis = 0; axis < 2; ++axis) {
+        const auto first = table[axis].begin() + std::ptrdiff_t(row * count);
+        l[axis] = index( std::min_element( first + 1, first + std::ptrdiff_t(count) ) - first );
+        white += first[0];
+        double least = first[std::ptrdiff_t(l[axis])];
+        if (l[axis] > 1 && l[axis] + 1 < count) {
+            const double below = first[std::ptrdiff_t(l[axis] - 1)];
+            const double above = first[std::ptrdiff_t(l[axis] + 1)];
+            const double curvature = below - 2. * least + above;
+            if (curvature > 0.) {
+                least = std::max(0., least - (above - below) * (above - below) / (8. * curvature));
+            }
+        }
+        sized += least;
+    }
+
+    return (white < sized) ? BestLengths{ white, { 0, 0 } } : BestLengths{ sized, l };
+}
+
+// A field's lengths at the blur sigma: its best candidates, each refined among kBlurRefinements between its
+// neighbours, the other axis's as the length across (0: white noise).
+std::array<double, 2>
+blurLengths(const BlurField& field,
+            double sigma,
+            int lags)
+{
+    const std::vector<double> lengths = blurCandidates(field);
+    const std::vector<double> k2 = blurKernel2(sigma);
+    const BestLengths best = bestLengths(misfitTable(field, lengths, { k2 }, lags), 0, lengths.size());
+    std::array<double, 2> result{};
+    for (int axis = 0; axis < 2; ++axis) {
+        const std::size_t l = best.length[axis];
+        if (l == 0) {
+            continue;
+        }
+        const double across = lengths[best.length[1 - axis]];
+        const double low = std::log( lengths[std::max<std::size_t>(l - 1, 1)] );
+        const double high = std::log( lengths[std::min(l + 1, lengths.size() - 1)] );
+        const int r = static_cast<int>(k2.size() / 2);
+        result[axis] = std::exp( lookup(low, high, kBlurRefinements, [&](double logLength) {
+            return squaredMisfit(blurredRho(lagGrid(*field.plane, axis, std::exp(logLength), across, lags, r), k2), *field.measured[axis], index(lags));
+        }) );
+    }
+
+    return result;
+}
+
+struct Blur
+{
+    double sigma = 0.;
+    double evidence = 0.;
+    bool atTop = false; // the best blur is the grid's last, kBlurSigmaMax: only a lower bound of the blur
+    std::array<std::array<double, 2>, 3> length{}; // each field's best candidates at the grid's best blur
+};
+
+Blur
+fitBlur(const std::array<BlurField, 3>& fields,
+        int lags)
+{
+    const int sigmas = static_cast<int>( std::lround(kBlurSigmaMax / kBlurStep) ) + 1;
+    std::vector<std::vector<double>> kernels( index(sigmas) );
+    for (int i = 0; i < sigmas; ++i) {
+        kernels[index(i)] = blurKernel2(i * kBlurStep);
+    }
+    std::vector<double> total(index(sigmas), 0.);
+    std::array<std::vector<double>, 3> lengths;
+    std::array<std::vector<BestLengths>, 3> best;
+    for (std::size_t k = 0; k < 3; ++k) {
+        if ( !(fields[k].noise > 0.) ) {
+            continue;
+        }
+        lengths[k] = blurCandidates(fields[k]);
+        const std::array<std::vector<double>, 2> table = misfitTable(fields[k], lengths[k], kernels, lags);
+        for (std::size_t i = 0; i < index(sigmas); ++i) {
+            best[k].push_back( bestLengths(table, i, lengths[k].size()) );
+            total[i] += best[k].back().misfit / fields[k].noise;
+        }
+    }
+    const int i = static_cast<int>( std::min_element( total.begin(), total.end() ) - total.begin() );
+    Blur result;
+    result.sigma = i * kBlurStep;
+    const int identifiable = static_cast<int>( std::ceil(kBlurIdentifiable / kBlurStep - 1e-9) );
+    result.evidence = total[0] - *std::min_element(total.begin() + identifiable, total.end());
+    result.atTop = (i == sigmas - 1);
+    if (i > 0 && i < sigmas - 1) {
+        const double x[3] = { (i - 1) * kBlurStep, i * kBlurStep, (i + 1) * kBlurStep };
+        const double e[3] = { total[index(i - 1)], total[index(i)], total[index(i + 1)] };
+        result.sigma = parabolaVertex(x, e);
+    }
+    for (std::size_t k = 0; k < 3; ++k) {
+        if ( !best[k].empty() ) {
+            for (int axis = 0; axis < 2; ++axis) {
+                result.length[k][axis] = lengths[k][best[k][index(i)].length[axis]];
+            }
+        }
+    }
+
+    return result;
+}
+
+// The blur's variance factor of a field of the lengths [x, y] (0: white noise): sum_e rho(e) K2(e_x) K2(e_y).
+double
+blurVariance(const PlaneStats& plane,
+             const std::array<double, 2>& length,
+             double sigma)
+{
+    const std::vector<double> k2 = blurKernel2(sigma);
+    const int r = static_cast<int>(k2.size() / 2);
+
+    return blurredAcov(lagGrid(plane, 0, length[0], length[1], 0, r), k2)[0];
+}
+
+// The model's normalised autocorrelation of a field at the lags 1 .. lags along an axis.
+std::vector<double>
+fieldRho(const PlaneStats& plane,
+         int axis,
+         const std::array<double, 2>& length,
+         double sigma,
+         std::size_t lags)
+{
+    if (sigma > 0.) {
+        const std::vector<double> k2 = blurKernel2(sigma);
+        const int r = static_cast<int>(k2.size() / 2);
+
+        return blurredRho(lagGrid(plane, axis, length[axis], length[1 - axis], static_cast<int>(lags), r), k2);
+    }
+    std::vector<double> rho(lags);
+    for (std::size_t d = 0; d < lags; ++d) {
+        rho[d] = tableRho( (axis == 0) ? plane.rhoX : plane.rhoY, plane.step, double(d + 1) / length[axis] );
+    }
+
+    return rho;
+}
+
+// The RMS misfit of the channels' measured normalised autocorrelations against the model's, from the fields'
+// (predicted[axis][field][lag - 1]).
+double
+residual(const NoiseCov& noise,
          const ChannelRho& channels,
-         const std::array<std::array<double, 3>, 2>& lengths)
+         const std::array<std::array<std::vector<double>, 3>, 2>& predicted)
 {
     const std::size_t maxLag = channels.rho[0][0].size();
     double squares = 0.;
     for (int axis = 0; axis < 2; ++axis) {
         for (std::size_t d = 0; d < maxLag; ++d) {
-            std::array<double, 3> field{};
-            for (int k = 0; k < 3; ++k) {
-                const PlaneStats& plane = model.planes[k];
-                field[k] = tableRho( (axis == 0) ? plane.rhoX : plane.rhoY, plane.step, double(d + 1) / lengths[axis][k] );
-            }
+            const auto& field = predicted[axis];
             for (int c = 0; c < 3; ++c) {
-                const double predicted = (noise.a[c][0] * field[0] + noise.a[c][1] * field[1] + noise.a[c][2] * field[2]) / noise.cov[c][c];
-                const double e = predicted - channels.rho[axis][c][d];
+                const double rho = (noise.a[c][0] * field[0][d] + noise.a[c][1] * field[1][d] + noise.a[c][2] * field[2][d]) / noise.cov[c][c];
+                const double e = rho - channels.rho[axis][c][d];
                 squares += e * e;
             }
         }
@@ -838,7 +1221,8 @@ fitLine(const SampleStats& stats,
         const FitOptions& options,
         Fit& result)
 {
-    std::array<double, 3> meanL{}, spread{};
+    std::array<double, 3> meanL{};
+    std::array<double, 3> spread{};
     result.blackFixed = options.fixedBlack.has_value();
     for (int c = 0; c < 3; ++c) {
         meanL[c] = pooled(stats, [&](const LevelStats& s) { return s.level[c]; });
@@ -878,36 +1262,115 @@ fit(const SampleStats& stats,
         throw std::invalid_argument("GrainFit::fit: the fixed mix must be in [-1, kMixMax]");
     }
     Fit result;
-    if (!model.hasMix || options.fixedMix) {
-        result.mix = model.hasMix ? *options.fixedMix : 0.;
-        result.mixFixed = true;
-    } else {
-        result.mix = fitMix(stats, model);
+    std::array<double, 3> variance{}; // the fields', V_k, times r_k under a blur
+    for (int k = 0; k < 3; ++k) {
+        variance[k] = model.planes[k].variance;
     }
-    const NoiseCov noise = noiseCov(model, result.mix);
+    result.mixFixed = !model.hasMix || options.fixedMix;
+    if (result.mixFixed) {
+        result.mix = model.hasMix ? *options.fixedMix : 0.;
+    } else {
+        result.mix = fitMix(stats, model, variance);
+    }
+    NoiseCov noise = noiseCov(model, result.mix, variance);
     const std::size_t maxLag = stats.levels.front().acovX[0].size();
     const ChannelRho channels = channelRho(stats, maxLag);
-    const std::array<std::array<std::vector<double>, 3>, 2> fields = unmix(channels, noise);
-    double pixels = 0.;
+    std::array<std::array<std::vector<double>, 3>, 2> fields = unmix(channels, noise);
+    // per field, the pixels of the levels where its channel has grain
+    std::array<double, 3> pixels{};
     for (const LevelStats& s : stats.levels) {
-        pixels += double(s.pixelCount);
+        for (int k = 0; k < 3; ++k) {
+            pixels[k] += hasGrain(s, k) ? double(s.pixelCount) : 0.;
+        }
     }
-    const double zeroBound = kBelowLimitStandardErrors / std::sqrt(pixels); // of a lag-1 correlation
-    std::array<std::array<double, 3>, 2> lengths{};
+    // Reported, and those of the model's autocorrelation:
+    std::array<std::array<double, 2>, 3> length{};
+    std::array<std::array<double, 2>, 3> modelled{};
     for (int k = 0; k < 3; ++k) {
         const PlaneStats& plane = model.planes[k];
+        const double zeroBound = kBelowLimitStandardErrors / std::sqrt(pixels[k]); // of a lag-1 correlation
         for (int axis = 0; axis < 2; ++axis) {
-            lengths[axis][k] = fitLength(plane, (axis == 0) ? plane.rhoX : plane.rhoY, fields[axis][k], zeroBound, result.belowLimit[k]);
+            bool below = false;
+            length[k][axis] = fitLength(plane, (axis == 0) ? plane.rhoX : plane.rhoY, fields[axis][k], zeroBound, below);
+            result.belowLimit[k] = result.belowLimit[k] || below;
         }
-        result.sizeX[k] = lengths[0][k] / (model.pixelsPerSize * options.renderScale[0]);
-        result.sizeY[k] = lengths[1][k] / (model.pixelsPerSize * options.renderScale[1]);
     }
-    result.residual = residual(model, noise, channels, lengths);
-    // the softness of the channels below the limit
-    const double rootScale = std::sqrt(options.renderScale[0] * options.renderScale[1]);
-    for (int c = 0; c < 3; ++c) {
-        result.softness[c] = (result.belowLimit[c] && maxLag > 0) ? gaussianSoftness( 0.5 * (channels.rho[0][c][0] + channels.rho[1][c][0]) ) / rootScale : kNaN;
+    modelled = length;
+    double sigma = 0.;
+    result.blurSigma = (maxLag > 0) ? 0. : kNaN;
+    if (maxLag > 0) {
+        const int lags = static_cast<int>( std::min<std::size_t>(maxLag, kBlurLags) );
+        // the fields' inputs to the blur fit, un-mixed by noise: the un-mixing scales the estimation noise of field k
+        // by its gain sum_c |A^-1_kc| Var(n_c) at most (1 without a mix)
+        auto blurFields = [&](const NoiseCov& unmixing) {
+            const Matrix3 aInv = inverse(unmixing.a);
+            std::array<BlurField, 3> in;
+            for (std::size_t k = 0; k < 3; ++k) {
+                in[k].plane = &model.planes[k];
+                in[k].measured = { &fields[0][k], &fields[1][k] };
+                in[k].longest = 2. * std::max(length[k][0], length[k][1]);
+                double area = 1.;
+                for (const std::vector<double>* rho : in[k].measured) {
+                    double sum = 1.;
+                    for (int d = 0; d < lags; ++d) {
+                        sum += 2. * (*rho)[index(d)] * (*rho)[index(d)];
+                    }
+                    area *= sum;
+                }
+                double gain = 0.;
+                for (int c = 0; c < 3; ++c) {
+                    gain += std::fabs(aInv[k][c]) * unmixing.cov[c][c];
+                }
+                in[k].noise = (pixels[k] > 0.) ? gain * gain * area / pixels[k] : 0.;
+            }
+
+            return in;
+        };
+        const Blur blur = fitBlur(blurFields(noise), lags);
+        result.blurEvidence = blur.evidence;
+        result.blurIdentified = blur.sigma >= kBlurIdentifiable && blur.evidence >= kBlurEvidence && !blur.atTop;
+        result.blurAmbiguous = !result.blurIdentified && blur.evidence >= kBlurAmbiguous;
+        if (result.blurIdentified) {
+            // the fields' variances under the blur, then the mix, the un-mixing and the sizes again, at that blur
+            sigma = blur.sigma;
+            result.blurSigma = sigma / std::sqrt(options.renderScale[0] * options.renderScale[1]);
+            for (int k = 0; k < 3; ++k) {
+                if (pixels[k] > 0.) {
+                    variance[k] = model.planes[k].variance * blurVariance(model.planes[k], blur.length[k], sigma);
+                }
+            }
+            if (!result.mixFixed) {
+                result.mix = fitMix(stats, model, variance);
+            }
+            const NoiseCov unmixing = noiseCov(model, result.mix, variance);
+            fields = unmix(channels, unmixing);
+            const std::array<BlurField, 3> in = blurFields(unmixing);
+            for (int k = 0; k < 3; ++k) {
+                if ( !(pixels[k] > 0.) ) {
+                    continue;
+                }
+                const PlaneStats& plane = model.planes[k];
+                modelled[k] = blurLengths(in[k], sigma, lags);
+                variance[k] = plane.variance * blurVariance(plane, modelled[k], sigma);
+                result.belowLimit[k] = false;
+                for (int axis = 0; axis < 2; ++axis) {
+                    const double limit = sizeLimits( (axis == 0) ? plane.rhoX : plane.rhoY, plane.step ).limit;
+                    result.belowLimit[k] = result.belowLimit[k] || modelled[k][axis] < limit;
+                    length[k][axis] = std::max(modelled[k][axis], limit);
+                }
+            }
+            noise = noiseCov(model, result.mix, variance);
+        }
     }
+    std::array<std::array<std::vector<double>, 3>, 2> predicted;
+    for (int k = 0; k < 3; ++k) {
+        for (int axis = 0; axis < 2; ++axis) {
+            predicted[axis][k] = fieldRho(model.planes[k], axis, modelled[k], (pixels[k] > 0.) ? sigma : 0., maxLag);
+        }
+        result.sizeX[k] = length[k][0] / (model.pixelsPerSize * options.renderScale[0]);
+        result.sizeY[k] = length[k][1] / (model.pixelsPerSize * options.renderScale[1]);
+    }
+    result.residual = residual(noise, channels, predicted);
     fitLine(stats, noise, options, result);
     for (int c = 0; c < 3; ++c) {
         result.skew[c] = pooledWhere(stats, [&](const LevelStats& s) { return hasGrain(s, c); }, [&](const LevelStats& s) { return s.skew[c]; });
@@ -938,7 +1401,8 @@ correlationArea(const LevelStats& level,
         return 1.;
     }
     const std::size_t n = std::min(index(kAreaLag), level.acovX[c].size());
-    double sx = 0., sy = 0.;
+    double sx = 0.;
+    double sy = 0.;
     for (std::size_t d = 0; d < n; ++d) {
         sx += (level.acovX[c][d] / var) * (level.acovX[c][d] / var);
         sy += (level.acovY[c][d] / var) * (level.acovY[c][d] / var);
@@ -959,6 +1423,7 @@ compare(const SampleStats& expected,
     };
     auto check = [&](const std::string& where, double e, double a, double difference, double least, double se) {
         const double bound = std::max(least, tolerances.standardErrors * se);
+        ++result.statistics;
         if ( !(difference <= bound) ) {
             fail(where, e, a, difference, bound);
         }
@@ -973,7 +1438,10 @@ compare(const SampleStats& expected,
     for (std::size_t i = 0; i < expected.levels.size(); ++i) {
         const LevelStats& le = expected.levels[i];
         const LevelStats& la = actual.levels[i];
-        std::array<double, 3> areaE{}, areaA{}, nE{}, nA{};
+        std::array<double, 3> areaE{};
+        std::array<double, 3> areaA{};
+        std::array<double, 3> nE{};
+        std::array<double, 3> nA{};
         for (int c = 0; c < 3; ++c) {
             areaE[c] = correlationArea(le, c);
             areaA[c] = correlationArea(la, c);
@@ -982,7 +1450,8 @@ compare(const SampleStats& expected,
         }
         for (int c = 0; c < 3; ++c) {
             const std::string where = "level " + std::to_string(i) + ", channel " + std::to_string(c);
-            const double se = le.sigma[c], sa = la.sigma[c];
+            const double se = le.sigma[c];
+            const double sa = la.sigma[c];
             check(where + ", sigma", se, sa, (se > 0.) ? std::fabs(sa / se - 1.) : kInfinity, tolerances.sigmaRel,
                   std::sqrt(0.5 / nE[c] + 0.5 / nA[c]));
             const double lagSE = std::sqrt(1. / nE[c] + 1. / nA[c]);
@@ -998,7 +1467,8 @@ compare(const SampleStats& expected,
                 }
             }
             for (int j = c + 1; j < 3; ++j) {
-                const double re = le.corr[c][j], ra = la.corr[c][j];
+                const double re = le.corr[c][j];
+                const double ra = la.corr[c][j];
                 const double ne = double(le.pixelCount) / std::sqrt(areaE[c] * areaE[j]);
                 const double na = double(la.pixelCount) / std::sqrt(areaA[c] * areaA[j]);
                 check(where + ", correlation with channel " + std::to_string(j), re, ra, std::fabs(ra - re), tolerances.corrAbs,
@@ -1006,7 +1476,8 @@ compare(const SampleStats& expected,
             }
             const std::size_t frameLags = std::min( le.frameCorr[c].size(), la.frameCorr[c].size() );
             for (std::size_t j = 0; j < frameLags; ++j) {
-                const double re = le.frameCorr[c][j], ra = la.frameCorr[c][j];
+                const double re = le.frameCorr[c][j];
+                const double ra = la.frameCorr[c][j];
                 if ( std::isnan(re) && std::isnan(ra) ) {
                     continue;
                 }

@@ -16,6 +16,9 @@
 #                recorded components run when this project is configured. The test
 #                programs that run SupportExt code on a fake host are a test
 #                functional_<name>_build that builds them and a test functional_<name>.
+#   pocketfft/   supportext_pocketfft()'s threading modes, a separate project configured offline
+#                with the unpatched header that this build fetched (functional_pocketfft_modes),
+#                and with one target in both modes, which must fail (functional_pocketfft_mixed)
 #   regression/  contrived layouts that reproduced a specific failure of a past version
 #                of the helper (each names the commit it failed with): separate projects,
 #                each a test regression_<name> that configures and generates it.
@@ -53,6 +56,30 @@ enable_testing()
 option(SX_REQUIRE_UNLOAD_TEST "make a missing plugin-unload-test target (openfx) a configure error, instead of not defining the unload tests" OFF)
 
 add_subdirectory(functional)
+
+# pocketfft/: supportext_pocketfft()'s modes, configured with the unpatched header that the functional
+# tree's GRAINFIT fetched (kept in <build>/pocketfft/original), so that it needs no network
+get_property(_sx_pocketfft_include GLOBAL PROPERTY SUPPORTEXT_POCKETFFT_INCLUDE_DIR)
+if(NOT _sx_pocketfft_include)
+  message(FATAL_ERROR "tests/cmake: the pocketfft tests need the header that the functional tree's GRAINFIT "
+                      "fetches, but SUPPORTEXT_POCKETFFT_INCLUDE_DIR is empty: add_subdirectory(functional) "
+                      "must come first and use GRAINFIT")
+endif()
+get_filename_component(_sx_pocketfft_dir "${_sx_pocketfft_include}" DIRECTORY)
+foreach(_mode modes mixed)
+  set(_mixed OFF)
+  if(_mode STREQUAL "mixed")
+    set(_mixed ON)
+  endif()
+  add_test(NAME functional_pocketfft_${_mode}
+           COMMAND "${CMAKE_COMMAND}" -S "${CMAKE_CURRENT_SOURCE_DIR}/pocketfft"
+                   -B "${CMAKE_CURRENT_BINARY_DIR}/pocketfft_test/${_mode}" -G "${CMAKE_GENERATOR}"
+                   "-DCMAKE_CXX_COMPILER=${CMAKE_CXX_COMPILER}"
+                   "-DSUPPORTEXT_POCKETFFT=${_sx_pocketfft_dir}/original/pocketfft_hdronly.h"
+                   "-DSX_POCKETFFT_MIXED=${_mixed}")
+endforeach()
+set_tests_properties(functional_pocketfft_mixed PROPERTIES
+                     PASS_REGULAR_EXPRESSION "MULTITHREADING OFF, not ON")
 
 # regression/<name>: configured and generated with this CMake (oldpolicy: with a CMake 3, see
 # below), generator and compiler, in a build directory of its own. A test whose layout needs a

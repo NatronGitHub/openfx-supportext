@@ -23,10 +23,12 @@ SeGrain's model on the 2-octave fBm of ofxsNoise.h, ported to numpy here
 (its recorded values are checked). The checks:
 - fit() recovers the sizes, the mix, the intensities and the blacks of a
   sample within the C++ test's accuracy at its size, and reports the sizes
-  finer than the limit as below it;
+  finer than the limit as below it, without a blur;
+- fit() identifies a blur of 1 pixel of grain of 1.5 pixels, with its size,
+  within the C++ test's accuracy, and no blur in unblurred grain of 1.5 and
+  3 pixels;
 - a black strip without grain leaves the fit unchanged, and measure()
   leaves out the pixels that aren't finite;
-- gaussian_softness() inverts the lag-1 correlation of a Gaussian blur;
 - measure() gives grainstats.py's sigma, lag correlations and channel
   correlations on the same pixels (the same quantities);
 - compare() passes two seeds and fails a 10 % size change;
@@ -40,6 +42,7 @@ SeGrain's model on the 2-octave fBm of ofxsNoise.h, ported to numpy here
 They need numpy, and are skipped without it.
 """
 
+import functools
 import json
 import math
 import os
@@ -72,6 +75,11 @@ LEVELS = (.1, .25, .5, 1.)
 INTENSITY = (.5, .55, 1.)
 BLACK = (.02, .01, 0.)
 SEED = 134.
+# the irregularity of every test's model: one Model of 2048 x 2048 samples
+# per plane (about 1 s per plane in numpy), which the C++ dump's planes are
+# checked against; the dump's planes of other irregularities are used as
+# they are
+IRREGULARITY = .6
 # the agreement of the numpy twin with the C++
 AGREEMENT = 1e-9
 
@@ -138,19 +146,33 @@ def field(irregularity, k, seed=SEED, frame=0.):
     return f
 
 
+@functools.lru_cache(maxsize=None)
 def model(irregularity, seed=SEED):
-    """The grainfit.Model of the reference generator."""
+    """The grainfit.Model of the reference generator (made once per
+    irregularity and seed: 2048 x 2048 samples per plane)."""
     return gf.Model([gf.plane_stats(field(irregularity, k, seed))
                      for k in range(3)])
 
 
 def render(sizes_x, sizes_y, mix, irregularity, side, seed=SEED,
-           levels=LEVELS, intensity=INTENSITY, black=BLACK):
-    """A sample of the reference generator, (h, w, 3), and its source."""
-    y, x = np.mgrid[0:side * len(levels), 0:side].astype(np.float64)
-    noise = np.stack([field(irregularity, k, seed)(x / sizes_x[k],
+           levels=LEVELS, intensity=INTENSITY, black=BLACK, blur=0.):
+    """A sample of the reference generator, (h, w, 3), and its source; with
+    a blur, its fields blurred in each strip by the sampled Gaussian kernel
+    of that standard deviation (radius ceil(4 blur)), as the C++ test's."""
+    pad = int(math.ceil(4. * blur)) if blur > 0. else 0
+    kernel = np.exp(-np.arange(-pad, pad + 1, dtype=np.float64) ** 2
+                    / (2. * blur * blur)) if pad else np.ones(1)
+    kernel /= kernel.sum()
+    strips = []
+    for i in range(len(levels)):
+        y, x = np.mgrid[i * side - pad:(i + 1) * side + pad,
+                        -pad:side + pad].astype(np.float64)
+        f = np.stack([field(irregularity, k, seed)(x / sizes_x[k],
                                                    y / sizes_y[k])
                       for k in range(3)], -1)
+        f = sum(w * f[:, j:j + side] for j, w in enumerate(kernel))
+        strips.append(sum(w * f[j:j + side] for j, w in enumerate(kernel)))
+    noise = np.concatenate(strips)
     luminance = noise @ np.asarray(gf.REC709)
     mixed = noise * (1. - mix) + luminance[..., None] * mix
     source = np.repeat(np.asarray(levels, np.float64), side)[:, None, None]
@@ -177,7 +199,7 @@ class FitTest(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
-        cls.model = model(.6)
+        cls.model = model(IRREGULARITY)
 
     def test_recovers_the_parameters(self):
         # within the C++ test's accuracy on strips of 128 pixels
@@ -202,14 +224,38 @@ class FitTest(unittest.TestCase):
             # the limit, where the one-pixel lag reaches the first zero of
             # the field's autocorrelation
             self.assertTrue(1. < fit.size_x[c] < 1.3, fit.size_x)
-            lag1 = sum(s.pixel_count * .5 * (s.acov_x[c, 0] + s.acov_y[c, 0])
-                       / s.sigma[c] ** 2 for s in stats.levels) / sum(
-                           s.pixel_count for s in stats.levels)
-            expected = gf.gaussian_softness(lag1)
-            if math.isnan(expected):
-                self.assertTrue(math.isnan(fit.softness[c]))
-            else:
-                self.assertAlmostEqual(fit.softness[c], expected, delta=1e-12)
+        self.assertFalse(fit.blur_identified or fit.blur_ambiguous)
+
+    def test_blur(self):
+        # SeGrain's grain of 1.5 pixels under a blur of 1 pixel on strips of
+        # 128 pixels, without and with a mix, within bounds just above the
+        # errors measured at this irregularity (the C++ test's cells measure
+        # 0.3 and 1.3): the intensity and the black are the generator's,
+        # before the blur
+        sizes = (1.5, 1.5, 1.5)
+        options = gf.MeasureOptions(max_lag=gf.BLUR_LAGS)
+        for mix, size_error, intensity_error in ((0., .37, .24),
+                                                 (.4, .38, .18)):
+            sample, source = render(sizes, sizes, mix, IRREGULARITY, 128,
+                                    blur=1.)
+            fit = gf.fit(gf.measure(sample, source, options), self.model)
+            self.assertTrue(fit.blur_identified)
+            self.assertGreaterEqual(fit.blur_evidence, gf.BLUR_EVIDENCE)
+            self.assertAlmostEqual(fit.blur_sigma, 1., delta=.05)
+            np.testing.assert_allclose(fit.size_x, sizes, rtol=size_error)
+            np.testing.assert_allclose(fit.size_y, sizes, rtol=size_error)
+            np.testing.assert_allclose(fit.intensity, INTENSITY,
+                                       rtol=intensity_error)
+            np.testing.assert_allclose(fit.black, BLACK, atol=.0065)
+            self.assertAlmostEqual(fit.mix, mix, delta=.05)
+        # no blur in unblurred grain
+        for size in (1.5, 3.):
+            sizes = (size,) * 3
+            sample, source = render(sizes, sizes, 0., IRREGULARITY, 128)
+            fit = gf.fit(gf.measure(sample, source), self.model)
+            self.assertFalse(fit.blur_identified or fit.blur_ambiguous)
+            self.assertEqual(fit.blur_sigma, 0.)
+            np.testing.assert_allclose(fit.size_x, sizes, rtol=.03)
 
     def test_one_level_fixes_the_black(self):
         sizes = (3.34, 2.94, 2.55)
@@ -231,7 +277,7 @@ class NoGrainTest(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
-        cls.model = model(.6)
+        cls.model = model(IRREGULARITY)
 
     def test_black_strip(self):
         # a black strip with a black of 0 has no grain: it weighs nothing in
@@ -270,23 +316,6 @@ class NoGrainTest(unittest.TestCase):
 
 
 @unittest.skipIf(np is None, "numpy is missing")
-class SoftnessTest(unittest.TestCase):
-    """gaussian_softness()."""
-
-    def test_inverts_the_gaussian_lag1(self):
-        # white noise through a Gaussian of s pixels has the autocorrelation
-        # exp(-d^2 / (4 s^2))
-        for s in (.25, .5, 1., 2., 5.):
-            self.assertAlmostEqual(
-                gf.gaussian_softness(math.exp(-1. / (4. * s * s))), s,
-                delta=1e-12 * s)
-
-    def test_nan_outside(self):
-        for lag1 in (0., 1., -.2, 1.5, math.nan):
-            self.assertTrue(math.isnan(gf.gaussian_softness(lag1)))
-
-
-@unittest.skipIf(np is None, "numpy is missing")
 class SameQuantitiesTest(unittest.TestCase):
     """measure() and grainstats.py measure the same sigma and correlations."""
 
@@ -302,9 +331,10 @@ class SameQuantitiesTest(unittest.TestCase):
                                           mask)
                 self.assertAlmostEqual(level.sigma[c], ref["sigma"],
                                        delta=1e-12)
-                self.assertAlmostEqual(level.acov_x[c, 0] / level.sigma[c] ** 2,
+                power = level.sigma[c] ** 2
+                self.assertAlmostEqual(level.acov_x[c, 0] / power,
                                        ref["lags"][0], delta=1e-12)
-                self.assertAlmostEqual(level.acov_y[c, 2] / level.sigma[c] ** 2,
+                self.assertAlmostEqual(level.acov_y[c, 2] / power,
                                        ref["lags"][1], delta=1e-12)
             np.testing.assert_allclose(
                 level.corr, gs.channel_correlation(grain, mask), atol=1e-12)
@@ -371,6 +401,20 @@ def _load_case(directory, name):
     return case, images[:-1], images[-1]
 
 
+def _dump_model(case):
+    """The Model of a C++ dump's planes (planeStats() at its defaults)."""
+    planes = []
+    for k in range(3):
+        pre = "plane%d_" % k
+        rho_x = np.asarray(case[pre + "rho_x"], np.float64)
+        half = len(rho_x) - 1
+        planes.append(gf.PlaneStats(
+            case[pre + "variance"], 1. / 16., half,
+            np.reshape(case[pre + "rho"], (2 * half + 1, 2 * half + 1)),
+            rho_x, np.asarray(case[pre + "rho_y"], np.float64)))
+    return gf.Model(planes)
+
+
 @unittest.skipIf(np is None or not os.environ.get("GRAINFIT_CPP"),
                  "needs numpy and GRAINFIT_CPP (ctest's"
                  " functional_grain_fit_twin sets it)")
@@ -403,7 +447,7 @@ class CppTwinTest(unittest.TestCase):
             with open(os.path.join(directory, "cases.txt"),
                       encoding="utf-8") as f:
                 names = f.read().split()
-            self.assertEqual(len(names), 5)
+            self.assertEqual(len(names), 7)
             first = None
             for name in names:
                 with self.subTest(case=name):
@@ -411,12 +455,17 @@ class CppTwinTest(unittest.TestCase):
 
     def check_case(self, directory, name, first):
         case, frames, source = _load_case(directory, name)
-        m = model(case["irregularity"], case["seed"])
-        for k, plane in enumerate(m.planes):
-            pre = "plane%d_" % k
-            self.close(plane.variance, case[pre + "variance"], pre)
-            self.close(plane.rho_x, case[pre + "rho_x"], pre + "rho_x")
-            self.close(plane.rho_y, case[pre + "rho_y"], pre + "rho_y")
+        if (case["irregularity"], case["seed"]) == (IRREGULARITY, SEED):
+            m = model(IRREGULARITY)
+            for k, plane in enumerate(m.planes):
+                pre = "plane%d_" % k
+                self.close(plane.variance, case[pre + "variance"], pre)
+                self.close(plane.rho_x, case[pre + "rho_x"], pre + "rho_x")
+                self.close(plane.rho_y, case[pre + "rho_y"], pre + "rho_y")
+                self.close(np.ravel(plane.rho), case[pre + "rho"],
+                           pre + "rho")
+        else:
+            m = _dump_model(case)
         options = gf.MeasureOptions(
             local_mean_radius=case["local_mean_radius"],
             frame_lags=case["frame_lags"])
@@ -435,9 +484,14 @@ class CppTwinTest(unittest.TestCase):
                                            np.asarray(expected["sigma"])),
                            name + " " + key, 1.)
         fit = gf.fit(stats, m)
-        for key in ("size_x", "size_y", "softness", "intensity", "black",
-                    "skew"):
+        for key in ("size_x", "size_y", "intensity", "black", "skew"):
             self.close(getattr(fit, key), case[key], name + " " + key)
+        blur_sigma, identified, ambiguous, evidence = case["blur"]
+        self.close(fit.blur_sigma, blur_sigma, name + " blur sigma", 1.)
+        self.assertEqual((fit.blur_identified, fit.blur_ambiguous),
+                         (bool(identified), bool(ambiguous)))
+        self.close(fit.blur_evidence, evidence, name + " blur evidence",
+                   max(1., abs(evidence)))
         self.assertEqual([float(b) for b in fit.below_limit],
                          case["below_limit"])
         self.close(fit.mix, case["mix"], name + " mix", 1.)
@@ -449,6 +503,8 @@ class CppTwinTest(unittest.TestCase):
         self.assertEqual(comparison.passed, case["compare_first"]["pass"])
         self.assertEqual(len(comparison.failures),
                          case["compare_first"]["failures"])
+        self.assertEqual(comparison.statistics,
+                         case["compare_first"]["statistics"])
         return first
 
 

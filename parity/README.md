@@ -291,7 +291,8 @@ generator's noise on one plane, from a vectorized function of the plane's
 coordinates; a `Model` holds three of them and the generator's conventions;
 `fit(stats, model, options)` gives a `Fit`: the sizes along x and y, the
 mix, the intensities and the blacks, the flags of the sizes below the
-noise's limit and their softness (`gaussian_softness()`); and
+noise's limit, and the blur of the three fields with its flags (identified,
+ambiguous) and its evidence; and
 `compare(expected, actual)` compares two samples. Its standard deviation and
 lag correlations are the same quantities as `grain_statistics()`'s with a
 mask. A change to one of the twins is made in the other.
@@ -349,8 +350,10 @@ needs numpy and is skipped without it. `test_grainfit.py` tests
 `grainfit.py` on samples of SeGrain's model on the fBm of `ofxsNoise.h`
 (ported to numpy there, its recorded values checked): the fit recovers the
 parameters, reports the sizes below the limit and fixes the black of a single
-level, a black strip without grain and pixels that aren't finite leave the
-fit unchanged, the softness inverts a Gaussian's lag-1 correlation, the measured
+level, identifies a blur of 1 pixel, with and without a mix, with the
+intensity and the black of the grain before the blur, and none in unblurred
+grain, a black strip
+without grain and pixels that aren't finite leave the fit unchanged, the measured
 statistics are `grainstats.py`'s, two seeds compare equal and a 10 % size
 change doesn't; with `GRAINFIT_CPP` naming the C++ test program
 `functional_grain_fit`, it also checks that the twin gives the C++ results on

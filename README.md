@@ -127,11 +127,17 @@ Grain fitting
 dependency) fits a lattice-noise grain generator, such as SeGrain or GrainOFX, to a grain sample in
 closed form: `measure()` gives the statistics of a sample per source level, `planeStats()` those of
 the generator's noise on each channel's plane, and `fit()` the sizes along x and y, the colour mix,
-the intensities and the blacks, with flags for what the sample can't identify (a size finer than the
-noise's limit, then with a softness; the black of a single level). `compare()` compares the
-statistics of two samples within standard errors. Its numpy twin is `parity/grainfit.py`, and
-[doc/film-grain.md](doc/film-grain.md) explains the statistics of film grain, the method and its
-accuracy.
+the intensities, the blacks and a Gaussian blur of the grain, with flags for what the sample can't
+identify (a size finer than the noise's limit, a blur too narrow or too weak to tell from none; the
+black of a single level). `compare()` compares the statistics of two samples within standard errors. Its
+numpy twin is `parity/grainfit.py`, and [doc/film-grain.md](doc/film-grain.md) explains the
+statistics of film grain, the method and its accuracy. It uses the header-only FFT
+[pocketfft](https://github.com/mreineck/pocketfft) (BSD-3-Clause), which `cmake/SupportExt.cmake`'s
+`supportext_pocketfft()` downloads at configure time at the commit pinned in `cmake/pocketfft.cmake`
+(or takes from `-DSUPPORTEXT_POCKETFFT=<path>`), checks and patches; any consumer can call it for
+its own targets. A binary that includes pocketfft ships its licence notice, which CMake writes to
+`<build>/pocketfft/LICENSE_pocketfft.txt`, also named by the global property
+`SUPPORTEXT_POCKETFFT_LICENCE`.
 
 Contributing
 ------------

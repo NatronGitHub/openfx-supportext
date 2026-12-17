@@ -47,9 +47,11 @@
 #   OPENMP              ofxsOpenMP.cpp, OFX::ofxsPinOpenMPRuntime() of ofxsThreadSuite.h
 #                       (links ${CMAKE_DL_LIBS});
 #                       compiled with <target>'s OpenMP flags, a no-op without OpenMP
-#   GRAINFIT            ofxsGrainFit.cpp (grain parameter fitting, OFX::GrainFit; no OFX dependency)
+#   GRAINFIT            ofxsGrainFit.cpp (grain parameter fitting, OFX::GrainFit; no OFX dependency),
+#                       with pocketfft (supportext_pocketfft() below, NO_MULTITHREADING)
 # Options:
-#   ALL     every component above, plus OPENGL (not OSMESA)
+#   ALL     every component above, plus OPENGL (not OSMESA); GRAINFIT downloads pocketfft
+#           unless -DSUPPORTEXT_POCKETFFT=<path> gives it (offline builds)
 #   OPENGL  the OpenGL loader: glad/glad.cpp ofxsOGLUtilities.cpp, plus EGL, which
 #           ofxsOGLUtilities uses on Linux and the BSDs (Wayland)
 #   EGL     same as COMPONENTS EGL
@@ -86,6 +88,23 @@
 # aliased name. An imported target created in a third directory that the target's
 # directory cannot see is reported by CMake at generate time.
 #
+# pocketfft: supportext_pocketfft(<target> [MULTITHREADING | NO_MULTITHREADING]) gives <target> the
+# header-only C++ FFT pocketfft_hdronly.h of https://github.com/mreineck/pocketfft (BSD-3-Clause), at
+# the commit pinned in cmake/pocketfft.cmake, with the patches of cmake/pocketfft-patches/, for any
+# consumer (GRAINFIT calls it with NO_MULTITHREADING). The header is downloaded at configure time
+# into ${CMAKE_BINARY_DIR}/pocketfft/include (network needed), or copied from the cache variable
+# SUPPORTEXT_POCKETFFT (offline builds: the unpatched header at the pinned commit); either is checked
+# against the pinned SHA-256 before it is patched. <target> gets that directory as a SYSTEM include
+# directory (#include "pocketfft_hdronly.h"), also in the global property
+# SUPPORTEXT_POCKETFFT_INCLUDE_DIR. Threads: NO_MULTITHREADING defines POCKETFFT_NO_MULTITHREADING on
+# <target> (no thread pool), the default: a plug-in must unload cleanly, and on Windows FreeLibrary
+# would join the pool's threads under the loader lock. MULTITHREADING links Threads::Threads instead,
+# for the pool that pocketfft's nthreads arguments use (openfx-gmic's G'MIC uses it). A target has one
+# configuration: asking for the other one is an error.
+# The licence notice, which binary distributions must reproduce, is written to
+# ${CMAKE_BINARY_DIR}/pocketfft/LICENSE_pocketfft.txt, also in the global property
+# SUPPORTEXT_POCKETFFT_LICENCE.
+#
 # If a source tree contains several copies of SupportExt (e.g. openfx-arena's
 # SupportExt and OpenFX-IO/SupportExt), the first one included is used by every
 # supportext_add_sources() call.
@@ -113,6 +132,51 @@ endif()
 # helper's own find_package(OpenGL) then uses CMP0072 NEW (GLVND on Linux).
 cmake_policy(PUSH)
 cmake_policy(VERSION 3.16...3.31)
+
+include("${CMAKE_CURRENT_LIST_DIR}/pocketfft.cmake")
+
+# supportext_pocketfft(<target> [MULTITHREADING | NO_MULTITHREADING]) (see above): pocketfft for <target>.
+function(supportext_pocketfft TARGET)
+  cmake_parse_arguments(_arg "MULTITHREADING;NO_MULTITHREADING" "" "" ${ARGN})
+  if(_arg_UNPARSED_ARGUMENTS OR (_arg_MULTITHREADING AND _arg_NO_MULTITHREADING))
+    message(FATAL_ERROR "usage: supportext_pocketfft(<target> [MULTITHREADING | NO_MULTITHREADING])")
+  endif()
+  if(NOT TARGET ${TARGET})
+    message(FATAL_ERROR "supportext_pocketfft: ${TARGET} is not a target")
+  endif()
+  if(_arg_MULTITHREADING)
+    set(_threads ON)
+  else()
+    set(_threads OFF)
+  endif()
+  # one configuration per target: the header's inline functions differ between the two
+  get_property(_set TARGET ${TARGET} PROPERTY SUPPORTEXT_POCKETFFT_THREADS SET)
+  if(_set)
+    get_property(_old TARGET ${TARGET} PROPERTY SUPPORTEXT_POCKETFFT_THREADS)
+    if(NOT _old STREQUAL _threads)
+      message(FATAL_ERROR "supportext_pocketfft: ${TARGET} already uses pocketfft with MULTITHREADING ${_old}, "
+        "not ${_threads} (the default and GRAINFIT use NO_MULTITHREADING)")
+    endif()
+    return()
+  endif()
+  set_property(TARGET ${TARGET} PROPERTY SUPPORTEXT_POCKETFFT_THREADS ${_threads})
+  get_property(_supportext GLOBAL PROPERTY SUPPORTEXT_DIR)
+  get_property(_pin GLOBAL PROPERTY _SUPPORTEXT_POCKETFFT_PIN)
+  list(GET _pin 0 _commit)
+  set(SUPPORTEXT_POCKETFFT "" CACHE FILEPATH
+    "pocketfft_hdronly.h at commit ${_commit}, unpatched (empty: downloaded at configure time)")
+  set(_out "${CMAKE_BINARY_DIR}/pocketfft")
+  _supportext_pocketfft_fetch("${_out}" "${SUPPORTEXT_POCKETFFT}" "${_supportext}/cmake/pocketfft-patches")
+  set_property(GLOBAL PROPERTY SUPPORTEXT_POCKETFFT_INCLUDE_DIR "${_out}/include")
+  set_property(GLOBAL PROPERTY SUPPORTEXT_POCKETFFT_LICENCE "${_out}/LICENSE_pocketfft.txt")
+  target_include_directories(${TARGET} SYSTEM PRIVATE "${_out}/include")
+  if(_threads)
+    find_package(Threads REQUIRED)
+    _supportext_link(${TARGET} Threads::Threads)
+  else()
+    target_compile_definitions(${TARGET} PRIVATE POCKETFFT_NO_MULTITHREADING)
+  endif()
+endfunction()
 
 # Add <item> to the link libraries of <target>, once, without using
 # target_link_libraries (whose plain and keyword signatures cannot be mixed).
@@ -309,6 +373,11 @@ function(supportext_add_sources TARGET)
     target_compile_options(${TARGET} PRIVATE
       $<$<AND:$<COMPILE_LANGUAGE:CXX>,$<CXX_COMPILER_ID:MSVC>>:/bigobj>
       $<$<AND:$<COMPILE_LANGUAGE:CXX>,$<CXX_COMPILER_ID:GNU>,$<PLATFORM_ID:Windows>>:-Wa,-mbig-obj>)
+  endif()
+
+  if("GRAINFIT" IN_LIST _done AND NOT "GRAINFIT" IN_LIST _added)
+    # the analysis needs no thread, and the plug-ins stay unloadable on every platform
+    supportext_pocketfft(${TARGET} NO_MULTITHREADING)
   endif()
 
   # include directories, once per target

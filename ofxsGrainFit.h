@@ -28,12 +28,17 @@
  * the autocorrelation rho_k(u) of each field, in noise units, depend on neither the size, the mix nor the
  * amplitude, so the covariance of the grain at a pixel lag d is
  *     Cov(r_c(p), r_c'(p + d)) = a_c a_c' sum_k M_ck M_c'k V_k rho_k(d_x / s_x,k, d_y / s_y,k),
- * which fit() inverts without a search over the parameters or an FFT:
+ * which fit() inverts with 1-D lookups, and a grid over one more parameter for a blur:
  *  1. the mix, from the lag-0 correlations between the channels (a 1-D lookup);
  *  2. the amplitude a_c at each level, from the variances;
  *  3. the fields' autocorrelations, by un-mixing the channels' with the 3x3 matrix A_ck = M_ck^2 V_k;
- *  4. each size, by a 1-D lookup on its field's autocorrelation, along x and along y;
- *  5. the intensity and the black, by a weighted line fit of a_c against the level.
+ *  4. each size, by a 1-D lookup on its field's autocorrelation, along x and along y; and a Gaussian blur of the
+ *     grain, one for the three fields (a lens, a scanner, a Blur node after the generator), by a lookup over a grid
+ *     of blurs, each with the sizes looked up on the fields' autocorrelations blurred by it. A blur lowers V_k by
+ *     its variance factor r_k = sum_e rho_k(e) K2(e_x) K2(e_y) (K2 the autocorrelation of the blur's kernel), so
+ *     under an identified blur steps 1, 3 and 4 run again once, at that blur, with V_k r_k;
+ *  5. the intensity and the black, by a weighted line fit of a_c against the level: those of the generator, before
+ *     the blur.
  *
  * Use:
  *     // once per irregularity, seed and frame: the generator's noise on each channel's plane, in noise units
@@ -47,13 +52,18 @@
  * What the fit can't identify, and how it says so:
  * - Sizes finer than a limit set by the noise: the size whose one-pixel lag reaches the first zero u0 of the field's
  *   autocorrelation, 1 / u0 sample pixels per noise unit (for ofxsNoise.h's 2-octave fBm on SeGrain's planes: about
- *   1.0 to 1.25 at irregularities 0.3 to 1.3, up to 1.5 on the lattice planes of irregularities 0 and 2). Past u0,
+ *   1.06 to 1.2 at irregularities 0.3 to 1.3, up to 1.5 on the lattice planes of irregularities 0 and 2). Past u0,
  *   the autocorrelation of the plane dips below 0 before it vanishes, so a size whose one-pixel lag falls in that
  *   dip and a finer size whose one-pixel lag falls past it give the same lag-1 correlations. Below the limit (the
  *   lag-1 correlation of the field at most 3 standard errors, or the fitted size below the limit), belowLimit is
- *   set, the size is the limit, and softness is the width of the Gaussian blur of white noise that has the
- *   channel's measured lag-1 correlation, NaN when that correlation is 0 or negative, as it is for grain made by
- *   such a generator below its limit.
+ *   set and the size is the limit; a blur of such grain is still identified (blurSigma).
+ * - A blur finer than kBlurIdentifiable pixels, one with less evidence than kBlurEvidence, or one whose best
+ *   lookup is the grid's top, kBlurSigmaMax (only a lower bound of the blur): blurIdentified is false, blurSigma 0,
+ *   and the sizes are those of the unblurred fit, coarser than the grain's under a blur. blurAmbiguous says that
+ *   the sample can't tell such a blur from none: when the evidence is from kBlurAmbiguous to kBlurEvidence, when
+ *   it is higher but the best blur is finer than kBlurIdentifiable, or when it is higher at the grid's top. A blur
+ *   comparable to the size or wider leaves the size and the intensity poorly identified; with a mix, channels
+ *   blurred differently are fitted with one blur (doc/film-grain.md, section 8.6, measures all of them).
  * - Sizes coarser than 100 sample pixels per noise unit: they are reported as 100 / (pixelsPerSize renderScale).
  * - The irregularity (the fit uses the model's planes), and the sign of a size.
  * - The intensity and the black with a single level: the black is then fixed (FitOptions::fixedBlack, or 0) and
@@ -105,11 +115,13 @@ struct LevelStats
 {
     std::array<double, 3> level{}; // the mean source level of each channel
     std::int64_t pixelCount = 0; // over every frame
-    std::array<double, 3> sigma{}, skew{};
+    std::array<double, 3> sigma{};
+    std::array<double, 3> skew{};
     std::array<std::array<double, 3>, 3> corr{}; // at lag 0, between the channels
     // the autocovariance at the lags 1..maxLag: the mean product of the pixel pairs at the lag, in the same frame,
     // both in the bin
-    std::array<std::vector<double>, 3> acovX, acovY;
+    std::array<std::vector<double>, 3> acovX;
+    std::array<std::vector<double>, 3> acovY;
     // the correlation of the pixels of the bin in the frames f and f + lag, at MeasureOptions::frameLags (NaN
     // without such a pair)
     std::array<std::vector<double>, 3> frameCorr;
@@ -137,24 +149,34 @@ SampleStats measure(const float* const* frames, int frameCount, const float* sou
 // The largest lag of planeStats(), in noise units: lattice gradient noise has a compact support of 2 cells.
 constexpr double kPlaneMaxLag = 4.;
 
-// A noise's statistics on one plane, in noise units: its variance, and its autocorrelation along X and Y at the
-// lags j * step, j = 0 .. kPlaneMaxLag / step (rhoX[0] = 1).
+// A noise's statistics on one plane, in noise units: its variance, and its 2-D autocorrelation at the lags
+// (jx, jy) * step, |jx|, |jy| <= half = kPlaneMaxLag / step, each the mean product of the sample pairs at the lag
+// over the variance (rho[(jy + half) * (2 half + 1) + jx + half], 1 at the lag 0), and its rows along X and Y
+// (rhoX[j] and rhoY[j] at the lags 0 .. half).
 struct PlaneStats
 {
-    double variance = 0., step = 0.;
-    std::vector<double> rhoX, rhoY;
+    double variance = 0.;
+    double step = 0.;
+    int half = 0;
+    std::vector<double> rho;
+    std::vector<double> rhoX;
+    std::vector<double> rhoY;
 };
 
-// The PlaneStats of the samples grid[j * samples + i] of a noise at (X, Y) = (i, j) * step. Throws
-// std::invalid_argument unless the grid's variance is finite and positive.
+// The PlaneStats of the samples grid[j * samples + i] of a noise at (X, Y) = (i, j) * step, through a Fourier
+// transform (pocketfft). Throws std::invalid_argument unless the grid's variance is finite and positive.
 PlaneStats planeStatsOfGrid(std::vector<double> grid, int samples, double step);
 
-// The PlaneStats of field, a double(double X, double Y) function: the generator's noise on its plane (its
-// rotation, z offset and seed), in noise units, sampled on a samples x samples grid of the given step.
+// The PlaneStats of field, a double(double X, double Y) function: the generator's noise on its plane (its rotation, z
+// offset and seed), in noise units, sampled on a samples x samples grid of the given step. The 2048 x 2048 samples of
+// the default (128 x 128 noise units) keep the tables' estimation noise below the difference between a blurred and an
+// unblurred grain's autocorrelation: on 1024 x 1024, unblurred grain reads a blur evidence of up to 3 and its sizes 3 %
+// off, against 0 and 2 % at the default. At the default, the transform takes about 70 MB at its peak and 0.05 s, and
+// sampling ofxsNoise.h's 2-octave fBm about 0.15 s more, so a Model of three planes takes about 0.6 s.
 template <class Field>
 PlaneStats
 planeStats(Field field,
-           int samples = 1024,
+           int samples = 2048,
            double step = 1. / 16.)
 {
     std::vector<double> grid(static_cast<std::size_t>(samples) * static_cast<std::size_t>(samples));
@@ -191,12 +213,26 @@ constexpr double kMixMax = 0.999;
 
 struct Fit
 {
-    std::array<double, 3> sizeX{}, sizeY{}; // |size|, at render scale 1 (the sign isn't identifiable)
+    // |size|, at render scale 1 (the sign isn't identifiable):
+    std::array<double, 3> sizeX{};
+    std::array<double, 3> sizeY{};
     std::array<bool, 3> belowLimit{}; // the size along x or y is finer than the limit, and reported as the limit
-    std::array<double, 3> softness{}; // below the limit, gaussianSoftness() of the lag-1 correlation; NaN otherwise
+    // the blur of the grain, one for the three fields: its standard deviation in pixels at render scale 1 (the sample's
+    // over the geometric mean of its render scales), 0 unless identified, NaN with no lag; whether it is identified (at
+    // least kBlurIdentifiable pixels and below kBlurSigmaMax, with an evidence of at least kBlurEvidence: the sizes are
+    // those of the blurred fit then, else those of the unblurred one); whether it is ambiguous (not identified, with an
+    // evidence of at least kBlurAmbiguous); and the evidence: the drop of the misfit from no blur to the best blur of
+    // at least kBlurIdentifiable, in variances of the estimation noise of a lag correlation
+    double blurSigma = 0.;
+    bool blurIdentified = false;
+    bool blurAmbiguous = false;
+    double blurEvidence = 0.;
     double mix = 0.;
-    bool mixFixed = false, blackFixed = false; // fixed by the options or the model, or the sample can't identify it
-    std::array<double, 3> intensity{}, black{};
+    // Fixed by the options or the model, or the sample can't identify it:
+    bool mixFixed = false;
+    bool blackFixed = false;
+    std::array<double, 3> intensity{};
+    std::array<double, 3> black{};
     double residual = 0.; // RMS misfit of the channels' autocorrelations at lags 1..maxLag along x and y
     std::array<double, 3> skew{}; // measured, reported, never fitted
 };
@@ -209,16 +245,31 @@ constexpr double kBelowLimitStandardErrors = 3.;
 // finite and positive, or a fixed mix outside [-1, kMixMax].
 Fit fit(const SampleStats& stats, const Model& model, const FitOptions& options = FitOptions());
 
-// The standard deviation, in pixels, of the Gaussian blur of white noise whose lag-1 correlation is lag1. The
-// blurred noise's autocorrelation is exp(-d^2 / (4 s^2)) (the blur's kernel convolved with itself is a Gaussian of
-// variance 2 s^2), so s = 1 / (2 sqrt(-ln lag1)). NaN unless 0 < lag1 < 1.
-double gaussianSoftness(double lag1);
+// The blur fit: a blur of the sample's grain is the Gaussian kernel of standard deviation sigma sampled at the
+// pixels, radius ceil(4 sigma), normalised, the same along x and y and for the three fields. The fit looks it up on
+// the lags 1 to kBlurLags (doc/film-grain.md, section 8.6, measures the thresholds' margins).
+// The step of the lookup over sigma, in sample pixels, refined by a parabola.
+constexpr double kBlurStep = 0.1;
+// The largest sigma looked up: a best blur there is only a lower bound, reported as not identified.
+constexpr double kBlurSigmaMax = 3.;
+// The finest blur identified: its kernel's weight at one pixel, e^(-1 / (2 * 0.4^2)) = 4 %, barely changes the grain.
+constexpr double kBlurIdentifiable = 0.4;
+// The evidence of an identified blur, at least.
+constexpr double kBlurEvidence = 20.;
+// The evidence of an ambiguous blur, at least (below kBlurEvidence): unblurred grain gives at most about 11.
+constexpr double kBlurAmbiguous = 15.;
+// The largest lag of the blur fit, in pixels.
+constexpr int kBlurLags = 32;
 
 // 4. Comparing two grain samples
 
 struct CompareTolerances
 {
-    double sigmaRel = 0.05, acfAbs = 0.03, corrAbs = 0.03, frameCorrAbs = 0.05; // floors
+    // Floors:
+    double sigmaRel = 0.05;
+    double acfAbs = 0.03;
+    double corrAbs = 0.03;
+    double frameCorrAbs = 0.05;
     double standardErrors = 4.; // and at least this many standard errors of the difference
 };
 
@@ -226,6 +277,7 @@ struct Comparison
 {
     bool pass = true;
     std::vector<std::string> failures; // one line per statistic out of tolerance: level, channel, lag, values
+    std::size_t statistics = 0; // the statistics compared
 };
 
 // The largest lag of correlationArea(), in pixels.

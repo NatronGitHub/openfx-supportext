@@ -264,7 +264,8 @@ add_subdirectory(otherdir)
 #      has no hard range;
 #    - grain_fit: ofxsGrainFit.h (GRAINFIT) on samples of SeGrain's model on ofxsNoise.h's fBm: the fitted sizes,
 #      mix, intensities and blacks within the accuracy measured on strips of 512, 128 and 64 pixels (printed), the
-#      sizes below the noise's limit and their softness, gaussianSoftness() on a Gaussian blur, the options (one
+#      sizes below the noise's limit, no blur on unblurred grain, the blur matrix (the blurs, sizes, intensities and
+#      blacks of blurred grain, and the blurIdentified and blurAmbiguous flags) and its round trips, the options (one
 #      level, a fixed mix, render scale, a local mean, the minimum clamp, frames, a level without grain, pixels that
 #      aren't finite, a negative row stride) and compare() (seeds pass, a 10 % size or intensity change fails).
 #      Built with -O2 (see sx_test_optimise below); functional_grain_fit_twin checks parity/grainfit.py against it.

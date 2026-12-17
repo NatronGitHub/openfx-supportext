@@ -30,21 +30,21 @@ mix nor the amplitude, so the covariance of the grain at a pixel lag d is
 and fit() inverts it in closed form: the mix from the lag-0 correlations
 between the channels, the amplitude at each level from the variances, the
 fields' autocorrelations by un-mixing with A_ck = M_ck^2 V_k, the sizes by
-a 1-D lookup along x and along y, and the intensity and black by a
-weighted line fit of the amplitude against the level.
+a 1-D lookup along x and along y, a Gaussian blur of the grain, one for
+the three fields, by a lookup over a grid of blurs, each with the size
+lookups (then the mix, the un-mixing and the sizes again with the fields'
+variances under the blur), and the intensity and black, before the blur, by
+a weighted line fit of the amplitude against the level.
 
 - measure() measures a grain sample (one or more frames, and optionally
   their clean source): per source-level bin, the level, the pixel count,
   the standard deviation, skew, the 3x3 correlation at lag 0, the
   autocovariance along x and y and the correlation at frame lags.
 - plane_stats() gives a generator's noise statistics on one plane, from
-  its noise function; a Model holds three of them and the generator's
-  conventions.
+  its noise function, through a Fourier transform (numpy.fft); a Model
+  holds three of them and the generator's conventions.
 - fit() fits the generator's parameters to the statistics.
 - compare() compares the statistics of two grain samples.
-- gaussian_softness() is the width of a Gaussian blur whose lag-1
-  correlation is the given one, which fit() reports for grain finer than
-  the measurable limit.
 
 The C++ library is ofxsGrainFit.h; both give the same results within the
 rounding (test_grainfit.py checks it on the C++ test program's samples).
@@ -80,6 +80,26 @@ _SIZE_MIN, _SIZE_MAX, _SIZE_CANDIDATES = 0.1, 100., 2000
 MIX_MAX = .999
 # the mix lookup: _MIX_CANDIDATES + 1 candidates from -1 to MIX_MAX
 _MIX_CANDIDATES = 2000
+# the blur fit (ofxsGrainFit.h's kBlur*): a blur is the Gaussian kernel of
+# standard deviation sigma sampled at the pixels, radius ceil(4 sigma),
+# normalised, the same along x and y and for the three fields, looked up on
+# the lags 1 to BLUR_LAGS: sigma = 0, BLUR_STEP, ... BLUR_SIGMA_MAX pixels of
+# the sample, refined by a parabola inside the grid (a best blur at
+# BLUR_SIGMA_MAX is only a lower bound). A blur is identified from
+# BLUR_IDENTIFIABLE pixels, below BLUR_SIGMA_MAX, with an evidence of at
+# least BLUR_EVIDENCE, and otherwise ambiguous, unidentified, with an
+# evidence of at least BLUR_AMBIGUOUS.
+BLUR_STEP = .1
+BLUR_SIGMA_MAX = 3.
+BLUR_IDENTIFIABLE = .4
+BLUR_EVIDENCE = 20.
+BLUR_AMBIGUOUS = 15.
+BLUR_LAGS = 32
+# the blur fit's candidate lengths: white noise, then _BLUR_LENGTHS from the
+# limit to twice the unblurred fit's; the refinement of a length takes
+# _BLUR_REFINEMENTS between the neighbours of the grid's
+_BLUR_LENGTHS = 60
+_BLUR_REFINEMENTS = 21
 
 
 @dataclasses.dataclass
@@ -148,12 +168,16 @@ class PlaneStats:
     Attributes:
         variance: the noise's variance.
         step: the step of the lags, in noise units.
-        rho_x: the autocorrelation along X at the lags j * step
-            (rho_x[0] = 1).
+        half: the largest lag, in steps (PLANE_MAX_LAG / step).
+        rho: (2 half + 1, 2 half + 1) the 2-D autocorrelation at the lags
+            (jx, jy) * step, rho[jy + half, jx + half] (1 at the lag 0).
+        rho_x: its row along X at the lags 0 .. half.
         rho_y: the same along Y.
     """
     variance: float
     step: float
+    half: int
+    rho: np.ndarray
     rho_x: np.ndarray
     rho_y: np.ndarray
 
@@ -204,8 +228,20 @@ class Fit:
         size_y: (3,) the same along y.
         below_limit: per field, whether its size along x or y is finer than
             the limit, and reported as the limit.
-        softness: (3,) below the limit, gaussian_softness() of the lag-1
-            correlation; NaN otherwise.
+        blur_sigma: the standard deviation of the Gaussian blur of the
+            grain, one for the three fields, in pixels at render scale 1
+            (the sample's over the geometric mean of its render scales); 0
+            unless identified, NaN with no lag.
+        blur_identified: whether the blur is identified (BLUR_IDENTIFIABLE
+            and BLUR_EVIDENCE, below BLUR_SIGMA_MAX): the sizes are those of
+            the blurred fit then, else those of the unblurred one; the
+            intensity and the black are those of the generator, before the
+            blur.
+        blur_ambiguous: the blur is not identified, with an evidence of at
+            least BLUR_AMBIGUOUS: the sample can't tell it from none.
+        blur_evidence: the drop of the misfit from no blur to the best blur
+            of at least BLUR_IDENTIFIABLE, in variances of the estimation
+            noise of a lag correlation.
         mix: the mix.
         mix_fixed: the mix was fixed by the options or the model.
         black_fixed: the black was fixed by the options, or because the
@@ -219,7 +255,10 @@ class Fit:
     size_x: np.ndarray
     size_y: np.ndarray
     below_limit: typing.List[bool]
-    softness: np.ndarray
+    blur_sigma: float
+    blur_identified: bool
+    blur_ambiguous: bool
+    blur_evidence: float
     mix: float
     mix_fixed: bool
     black_fixed: bool
@@ -256,9 +295,11 @@ class Comparison:
         passed: every statistic is within its tolerance.
         failures: one line per statistic out of tolerance: its level,
             channel and lag, and the values.
+        statistics: the number of statistics compared.
     """
     passed: bool
     failures: typing.List[str]
+    statistics: int = 0
 
 
 def _box_mean(image, radius):
@@ -408,36 +449,53 @@ def measure(frames, source=None, options=None):
     return SampleStats(result)
 
 
-def plane_stats(field, samples=1024, step=1. / 16.):
+# the rows of the grid per evaluation of the field in plane_stats()
+_PLANE_ROWS = 16
+
+
+def plane_stats(field, samples=2048, step=1. / 16.):
     """A noise's statistics on one plane, in noise units.
 
     Args:
         field: the generator's noise on its plane, a function of the plane
             coordinates (X, Y) in noise units (numpy arrays), vectorized.
-        samples: the samples per side of the square grid.
+        samples: the samples per side of the square grid (the default's
+            estimation noise is below the difference between a blurred and
+            an unblurred grain's autocorrelation).
         step: the grid step, in noise units.
 
     Returns:
-        The PlaneStats: the variance of the field on the grid, and its
-        autocorrelation along X and Y at the lags j * step up to
-        PLANE_MAX_LAG, each the mean product over the overlapping samples
-        divided by the variance.
+        The PlaneStats: the variance of the field on the grid, and its 2-D
+        autocorrelation at the lags up to PLANE_MAX_LAG, each the mean
+        product of the sample pairs at the lag over the variance, through
+        the transform of the grid padded with half zeros.
 
     Raises:
         ValueError: the field is constant or not finite.
     """
-    y, x = np.mgrid[0:samples, 0:samples].astype(np.float64) * step
-    f = np.asarray(field(x, y), np.float64)
+    # by blocks of rows, whose temporaries stay in the cache (on the whole
+    # grid at once, the noise takes many times longer on some machines)
+    x = np.arange(samples, dtype=np.float64) * step
+    f = np.empty((samples, samples))
+    for row in range(0, samples, _PLANE_ROWS):
+        y = x[row:row + _PLANE_ROWS, None]
+        f[row:row + _PLANE_ROWS] = np.broadcast_to(
+            np.asarray(field(np.broadcast_to(x, (len(y), samples)),
+                             np.broadcast_to(y, (len(y), samples))),
+                       np.float64), (len(y), samples))
     f = f - f.mean()
     variance = float((f * f).mean())
     if not (math.isfinite(variance) and variance > 0.):
         raise ValueError("the noise is constant or not finite")
-    lags = min(int(PLANE_MAX_LAG / step) + 1, samples)
-    rho_x = np.array([(f[:, :samples - j] * f[:, j:]).mean()
-                      for j in range(lags)]) / variance
-    rho_y = np.array([(f[:samples - j] * f[j:]).mean()
-                      for j in range(lags)]) / variance
-    return PlaneStats(variance, step, rho_x, rho_y)
+    half = min(int(PLANE_MAX_LAG / step), samples - 1)
+    m = samples + half
+    sums = np.fft.irfft2(np.abs(np.fft.rfft2(f, (m, m))) ** 2, (m, m))
+    lags = np.arange(-half, half + 1)
+    pairs = samples - np.abs(lags)
+    rho = (sums[np.ix_(lags % m, lags % m)] / np.outer(pairs, pairs)
+           / variance)
+    return PlaneStats(variance, step, half, rho, rho[half, half:].copy(),
+                      rho[half:, half].copy())
 
 
 def _rho(table, step, u):
@@ -450,15 +508,17 @@ def _mix_matrix(model, mix):
     return (1. - mix) * np.eye(3) + mix * np.outer(np.ones(3), w)
 
 
-def _noise_cov(model, mix):
-    """The covariance of the mixed noise n at lag 0, and A_ck = M_ck^2 V_k."""
-    v = np.array([p.variance for p in model.planes])
+def _noise_cov(model, mix, variance):
+    """The covariance of the mixed noise n at lag 0, and A_ck = M_ck^2 V_k,
+    for the fields' variances V_k (the planes', times the variance factor of
+    a blur)."""
+    v = np.asarray(variance, np.float64)
     m = _mix_matrix(model, mix)
     return m @ np.diag(v) @ m.T, m ** 2 * v[None, :]
 
 
-def _corr_misfit(model, mix, measured):
-    cov, _ = _noise_cov(model, mix)
+def _corr_misfit(model, mix, variance, measured):
+    cov, _ = _noise_cov(model, mix, variance)
     d = np.sqrt(np.diag(cov))
     corr = cov / np.outer(d, d)
     iu = np.triu_indices(3, 1)
@@ -477,8 +537,9 @@ def _limits(table, step):
         of the autocorrelation (linearly interpolated), the size whose
         one-pixel lag falls on it, and 1 over the lag of the minimum of the
         negative lobe past u0 (up to where the autocorrelation is positive
-        again, not into the estimation noise of the tail). Between them the lag-1 correlation is negative, and finer sizes
-        give its values again: the lookup keeps to the sizes above lowest.
+        again, not into the estimation noise of the tail). Between them the
+        lag-1 correlation is negative, and finer sizes give its values
+        again: the lookup keeps to the sizes above lowest.
         Without a zero, 1 / PLANE_MAX_LAG for both.
     """
     negative = np.nonzero(table <= 0.)[0]
@@ -515,15 +576,6 @@ def _lookup(candidates, misfit):
     return candidates[i]
 
 
-def gaussian_softness(lag1):
-    """The standard deviation, in pixels, of the Gaussian blur of white
-    noise whose lag-1 correlation is lag1: exp(-1 / (4 s^2)) = lag1, so
-    s = 1 / (2 sqrt(-ln lag1)); NaN unless 0 < lag1 < 1."""
-    if not 0. < lag1 < 1.:
-        return math.nan
-    return 1. / (2. * math.sqrt(-math.log(lag1)))
-
-
 def _pooled(stats, value, use=None):
     """The pixel-weighted mean of value(level) over the levels where
     use(level) holds (every level by default), 0 without such a level."""
@@ -538,10 +590,10 @@ def _pooled(stats, value, use=None):
 # The steps of fit(), in its order (doc/film-grain.md, section 8.3).
 
 
-def _fit_mix(stats, model):
+def _fit_mix(stats, model, variance):
     """1. The mix: the lookup of the model's lag-0 correlations between the
     channels on the measured ones, pooled over the levels where both
-    channels have grain."""
+    channels have grain, for the fields' variances."""
     measured = np.zeros((3, 3))
     for c in range(3):
         for d in range(c + 1, 3):
@@ -550,7 +602,8 @@ def _fit_mix(stats, model):
                 lambda s, c=c, d=d: s.sigma[c] > 0. and s.sigma[d] > 0.)
     candidates = np.linspace(-1., MIX_MAX, _MIX_CANDIDATES + 1)
     return float(_lookup(candidates,
-                         lambda r: _corr_misfit(model, r, measured)))
+                         lambda r: _corr_misfit(model, r, variance,
+                                                measured)))
 
 
 def _channel_rho(stats):
@@ -563,7 +616,8 @@ def _channel_rho(stats):
     for axis, key in enumerate(("acov_x", "acov_y")):
         for c in range(3):
             result[axis, c] = _pooled(
-                stats, lambda s, c=c, key=key: getattr(s, key)[c] / s.sigma[c] ** 2,
+                stats,
+                lambda s, c=c, key=key: getattr(s, key)[c] / s.sigma[c] ** 2,
                 lambda s, c=c: s.sigma[c] > 0.)
     return result
 
@@ -596,18 +650,232 @@ def _fit_length(plane, table, measured, zero_bound):
     return length, False
 
 
-def _residual(model, cov, a_mat, channels, lengths):
+def _blur_kernel2(sigma):
+    """The autocorrelation K2 = K * K of the sampled Gaussian kernel of
+    standard deviation sigma pixels (radius ceil(4 sigma), normalised), at
+    the lags -r .. r (the delta at sigma = 0)."""
+    if not sigma > 0.:
+        return np.ones(1)
+    radius = int(math.ceil(4. * sigma))
+    k = np.exp(-np.arange(-radius, radius + 1, dtype=np.float64) ** 2
+               / (2. * sigma * sigma))
+    k /= k.sum()
+    return np.convolve(k, k[::-1])
+
+
+def _rho2(plane, ux, uy):
+    """The plane's 2-D autocorrelation at the lags (ux, uy) in noise units:
+    bilinear between the entries, 0 outside."""
+    x = ux / plane.step + plane.half
+    y = uy / plane.step + plane.half
+    last = 2. * plane.half
+    inside = (x >= 0.) & (x <= last) & (y >= 0.) & (y <= last)
+    x = np.where(inside, x, 0.)
+    y = np.where(inside, y, 0.)
+    i = np.minimum(x.astype(int), 2 * plane.half - 1)
+    j = np.minimum(y.astype(int), 2 * plane.half - 1)
+    tx, ty = x - i, y - j
+    t = plane.rho
+    v = ((1. - ty) * ((1. - tx) * t[j, i] + tx * t[j, i + 1])
+         + ty * ((1. - tx) * t[j + 1, i] + tx * t[j + 1, i + 1]))
+    return np.where(inside, v, 0.)
+
+
+def _lag_grid(plane, axis, along, across, lags, radius):
+    """The plane's autocorrelation on the pixel lags e = 0 .. lags + radius
+    along the axis and f = -radius .. radius across it, [f + radius, e], of
+    a field of the lengths along and across (along = 0: white noise)."""
+    f, e = np.mgrid[-radius:radius + 1, 0:lags + radius + 1].astype(
+        np.float64)
+    if along == 0.:
+        return ((e == 0.) & (f == 0.)).astype(np.float64)
+    u, w = e / along, f / across
+    return _rho2(plane, u, w) if axis == 0 else _rho2(plane, w, u)
+
+
+def _blurred_acov(grid, k2, lags):
+    """The autocovariance at the lags 0 .. lags along the axis of the field
+    of grid (_lag_grid) blurred by the kernel of k2, in units of the
+    unblurred field's variance: across first, then along (K2 is even). Its
+    lag 0 is the blur's variance factor r."""
+    r = len(k2) // 2
+    radius = grid.shape[0] // 2
+    across = k2 @ grid[radius - r:radius + r + 1, :lags + r + 1]
+    # across is even: its lags -r .. lags + r, then the blur along
+    return np.convolve(np.concatenate((across[r:0:-1], across)), k2, "valid")
+
+
+def _blurred_rho(grid, k2, lags):
+    """The normalised autocorrelation of the blurred field at the lags
+    1 .. lags: _blurred_acov() over its lag 0."""
+    acov = _blurred_acov(grid, k2, lags)
+    return acov[1:] / acov[0]
+
+
+class BlurField(typing.NamedTuple):
+    """A field's input to the blur fit (ofxsGrainFit.cpp's BlurField);
+    noise 0: no grain, left out."""
+    plane: PlaneStats
+    measured: tuple  # its measured autocorrelations along x and y
+    longest: float  # the longest candidate length
+    noise: float  # the variance of the estimation noise of a lag correlation
+
+
+def _blur_candidates(plane, longest):
+    """White noise (0), then _BLUR_LENGTHS lengths, log-spaced from the
+    limit to longest (the lengths between the lowest of the size lookup and
+    the limit alias those above it under a blur)."""
+    low = max(min(_limits(plane.rho_x, plane.step)[0],
+                  _limits(plane.rho_y, plane.step)[0]), _SIZE_MIN)
+    log_low = math.log(low)
+    log_high = math.log(max(longest, low))
+    return [0.] + [math.exp(log_low + i * (log_high - log_low)
+                            / (_BLUR_LENGTHS - 1))
+                   for i in range(_BLUR_LENGTHS)]
+
+
+def _misfit_table(field, lengths, kernels, lags):
+    """The misfits of a BlurField at each kernel and candidate length,
+    (2, kernels, lengths): every kernel at once, padded to the largest
+    radius."""
+    plane, measured = field.plane, field.measured
+    radius = len(kernels[-1]) // 2
+    padded = np.zeros((len(kernels), 2 * radius + 1))
+    for i, k2 in enumerate(kernels):
+        r = len(k2) // 2
+        padded[i, radius - r:radius + r + 1] = k2
+    # the along sum over the even extension: across(|d - e|)
+    folded = np.abs(np.arange(lags + 1)[:, None]
+                    - np.arange(-radius, radius + 1)[None, :])
+    table = np.zeros((2, len(kernels), len(lengths)))
+    for axis in range(2):
+        target = np.asarray(measured[axis][:lags], np.float64)
+        for l, length in enumerate(lengths):
+            grid = _lag_grid(plane, axis, length, length, lags, radius)
+            across = padded @ grid  # (kernels, lags + radius + 1)
+            acov = np.einsum("se,sde->sd", padded, across[:, folded])
+            rho = acov[:, 1:] / acov[:, :1]
+            table[axis, :, l] = ((rho - target) ** 2).sum(axis=1)
+    return table
+
+
+def _best_lengths(row):
+    """The misfit at the best lengths of a kernel's row (2, lengths): white
+    noise along both axes, or the best length along each, its misfit the
+    vertex of the parabola through it and its neighbours. Returns (misfit,
+    [index x, index y])."""
+    count = row.shape[1]
+    white = float(row[0, 0] + row[1, 0])
+    sized = 0.
+    best = [0, 0]
+    for axis in range(2):
+        l = 1 + int(np.argmin(row[axis, 1:]))
+        best[axis] = l
+        least = float(row[axis, l])
+        if 1 < l < count - 1:
+            below, above = float(row[axis, l - 1]), float(row[axis, l + 1])
+            curvature = below - 2. * least + above
+            if curvature > 0.:
+                least = max(0., least - (above - below) ** 2
+                            / (8. * curvature))
+        sized += least
+    if white < sized:
+        return white, [0, 0]
+    return sized, best
+
+
+def _blur_lengths(field, sigma, lags):
+    """A field's lengths at the blur sigma: its best candidates, each
+    refined among _BLUR_REFINEMENTS between its neighbours, the other
+    axis's as the length across (0: white noise)."""
+    plane, measured = field.plane, field.measured
+    lengths = _blur_candidates(plane, field.longest)
+    k2 = _blur_kernel2(sigma)
+    r = len(k2) // 2
+    _, best = _best_lengths(_misfit_table(field, lengths, [k2], lags)[:, 0])
+    result = [0., 0.]
+    for axis in range(2):
+        l = best[axis]
+        if l == 0:
+            continue
+        across = lengths[best[1 - axis]]
+        low = math.log(lengths[max(l - 1, 1)])
+        high = math.log(lengths[min(l + 1, len(lengths) - 1)])
+        result[axis] = math.exp(_lookup(
+            [low + j * ((high - low) / (_BLUR_REFINEMENTS - 1))
+             if j < _BLUR_REFINEMENTS - 1 else high
+             for j in range(_BLUR_REFINEMENTS)],
+            lambda log_l, axis=axis, across=across: float(((_blurred_rho(
+                _lag_grid(plane, axis, math.exp(log_l), across, lags, r),
+                k2, lags) - measured[axis][:lags]) ** 2).sum())))
+    return result
+
+
+def _fit_blur(fields, lags):
+    """4b. The blur, one for the three fields, and the fields' best
+    candidate lengths at it (ofxsGrainFit.cpp's fitBlur): the sum of the
+    fields' misfits (each at its best lengths, over its noise; a field of
+    noise 0 is left out), looked up over the blurs and refined by a
+    parabola. Returns (sigma, evidence, at_top, [[length x, length y]] * 3),
+    at_top when the best blur is the grid's last, BLUR_SIGMA_MAX: only a
+    lower bound of the blur."""
+    sigmas = int(round(BLUR_SIGMA_MAX / BLUR_STEP)) + 1
+    kernels = [_blur_kernel2(i * BLUR_STEP) for i in range(sigmas)]
+    total = np.zeros(sigmas)
+    lengths = [None] * 3
+    best = [None] * 3
+    for k, field in enumerate(fields):
+        if not field.noise > 0.:
+            continue
+        lengths[k] = _blur_candidates(field.plane, field.longest)
+        table = _misfit_table(field, lengths[k], kernels, lags)
+        best[k] = [_best_lengths(table[:, i]) for i in range(sigmas)]
+        total += np.array([b[0] for b in best[k]]) / field.noise
+    i = int(np.argmin(total))
+    sigma = i * BLUR_STEP
+    identifiable = int(math.ceil(BLUR_IDENTIFIABLE / BLUR_STEP - 1e-9))
+    evidence = float(total[0] - total[identifiable:].min())
+    if 0 < i < sigmas - 1:
+        sigma = _parabola_vertex([(i - 1) * BLUR_STEP, i * BLUR_STEP,
+                                  (i + 1) * BLUR_STEP], total[i - 1:i + 2])
+    result = [[0., 0.] for _ in range(3)]
+    for k in range(3):
+        if best[k] is not None:
+            result[k] = [lengths[k][j] for j in best[k][i][1]]
+    return sigma, evidence, i == sigmas - 1, result
+
+
+def _blur_variance(plane, length, sigma):
+    """The blur's variance factor of a field of the lengths [x, y] (0: white
+    noise): sum_e rho(e) K2(e_x) K2(e_y)."""
+    k2 = _blur_kernel2(sigma)
+    r = len(k2) // 2
+    return float(_blurred_acov(_lag_grid(plane, 0, length[0], length[1], 0,
+                                         r), k2, 0)[0])
+
+
+def _field_rho(plane, axis, length, sigma, lags):
+    """The model's normalised autocorrelation of a field at the lags
+    1 .. lags along an axis, for its lengths [x, y] and blur sigma."""
+    if sigma > 0.:
+        k2 = _blur_kernel2(sigma)
+        r = len(k2) // 2
+        return _blurred_rho(_lag_grid(plane, axis, length[axis],
+                                      length[1 - axis], lags, r), k2, lags)
+    table = plane.rho_x if axis == 0 else plane.rho_y
+    return _rho(table, plane.step,
+                np.arange(1, lags + 1, dtype=np.float64) / length[axis])
+
+
+def _residual(cov, a_mat, channels, predicted):
     """The RMS misfit of the channels' measured normalised autocorrelations
-    against the model's at the fitted lengths."""
+    against the model's, from the fields' (predicted[axis][field])."""
     max_lag = channels.shape[2]
-    lags = np.arange(1, max_lag + 1, dtype=np.float64)
     squares = 0.
     for axis, measured in enumerate(channels):
-        fields = np.array([_rho(p.rho_x if axis == 0 else p.rho_y, p.step,
-                                lags / lengths[axis, k])
-                           for k, p in enumerate(model.planes)])
-        predicted = (a_mat @ fields) / np.diag(cov)[:, None]
-        squares += float(((predicted - measured) ** 2).sum())
+        fields = np.array(predicted[axis]).reshape(3, max_lag)
+        model_rho = (a_mat @ fields) / np.diag(cov)[:, None]
+        squares += float(((model_rho - measured) ** 2).sum())
     return math.sqrt(squares / (2 * 3 * max(max_lag, 1)))
 
 
@@ -663,39 +931,100 @@ def fit(stats, model, options=None):
     scale = np.asarray(options.render_scale, np.float64)
     if not np.all(np.isfinite(scale) & (scale > 0.)):
         raise ValueError("the render scale must be finite and positive")
-    if options.fixed_mix is not None and not -1. <= options.fixed_mix <= MIX_MAX:
+    if (options.fixed_mix is not None
+            and not -1. <= options.fixed_mix <= MIX_MAX):
         raise ValueError("the fixed mix must be in [-1, MIX_MAX]")
-    if not model.has_mix or options.fixed_mix is not None:
+    variance = np.array([p.variance for p in model.planes])
+    mix_fixed = not model.has_mix or options.fixed_mix is not None
+    if mix_fixed:
         mix = 0. if not model.has_mix else float(options.fixed_mix)
-        mix_fixed = True
     else:
-        mix = _fit_mix(stats, model)
-        mix_fixed = False
-    cov, a_mat = _noise_cov(model, mix)
+        mix = _fit_mix(stats, model, variance)
+    cov, a_mat = _noise_cov(model, mix, variance)
     channels = _channel_rho(stats)
     fields = _unmix(channels, cov, a_mat)
-    zero_bound = BELOW_LIMIT_STANDARD_ERRORS / math.sqrt(
-        sum(s.pixel_count for s in stats.levels))
-    lengths = np.zeros((2, 3))
+    # per field, the pixels of the levels where its channel has grain
+    pixels = [sum(s.pixel_count for s in stats.levels if s.sigma[k] > 0.)
+              for k in range(3)]
+    max_lag = channels.shape[2]
+    lengths = np.zeros((3, 2))
     below = [False] * 3
     for k, plane in enumerate(model.planes):
+        zero_bound = (BELOW_LIMIT_STANDARD_ERRORS / math.sqrt(pixels[k])
+                      if pixels[k] else math.inf)
         for axis, table in enumerate((plane.rho_x, plane.rho_y)):
-            lengths[axis, k], under = _fit_length(plane, table, fields[axis, k],
-                                                  zero_bound)
+            lengths[k, axis], under = _fit_length(plane, table,
+                                                  fields[axis, k], zero_bound)
             below[k] = below[k] or under
-    sizes = lengths / (model.pixels_per_size * scale[:, None])
-    residual = _residual(model, cov, a_mat, channels, lengths)
-    # the softness of the channels below the limit
-    root_scale = math.sqrt(scale[0] * scale[1])
-    softness = np.array([
-        gaussian_softness(0.5 * (channels[0, c, 0] + channels[1, c, 0]))
-        / root_scale if below[c] else math.nan for c in range(3)])
+    modelled = lengths.copy()
+    sigma = 0.
+    blur_sigma = 0. if max_lag > 0 else math.nan
+    identified = ambiguous = False
+    evidence = 0.
+    if max_lag > 0:
+        lags = min(max_lag, BLUR_LAGS)
+
+        def blur_fields(fields, cov, a_mat):
+            # the un-mixing scales the estimation noise of field k by its
+            # gain sum_c |A^-1_kc| Var(n_c) at most (1 without a mix)
+            gain = np.abs(np.linalg.inv(a_mat)) @ np.diag(cov)
+            result = []
+            for k, plane in enumerate(model.planes):
+                measured = (fields[0, k], fields[1, k])
+                area = 1.
+                for rho in measured:
+                    area *= 1. + 2. * float((rho[:lags] ** 2).sum())
+                noise = (gain[k] ** 2 * area / pixels[k] if pixels[k]
+                         else 0.)
+                result.append(BlurField(plane, measured,
+                                        2. * max(lengths[k]), noise))
+            return result
+        blur, evidence, at_top, blurred = _fit_blur(
+            blur_fields(fields, cov, a_mat), lags)
+        identified = (blur >= BLUR_IDENTIFIABLE and evidence >= BLUR_EVIDENCE
+                      and not at_top)
+        ambiguous = not identified and evidence >= BLUR_AMBIGUOUS
+        if identified:
+            # the fields' variances under the blur, then the mix, the
+            # un-mixing and the sizes again, at that blur
+            sigma = blur
+            blur_sigma = sigma / math.sqrt(scale[0] * scale[1])
+            for k, plane in enumerate(model.planes):
+                if pixels[k]:
+                    variance[k] = plane.variance * _blur_variance(
+                        plane, blurred[k], sigma)
+            if not mix_fixed:
+                mix = _fit_mix(stats, model, variance)
+            cov, a_mat = _noise_cov(model, mix, variance)
+            fields = _unmix(channels, cov, a_mat)
+            inputs = blur_fields(fields, cov, a_mat)
+            for k, plane in enumerate(model.planes):
+                if not pixels[k]:
+                    continue
+                modelled[k] = _blur_lengths(inputs[k], sigma, lags)
+                variance[k] = plane.variance * _blur_variance(
+                    plane, modelled[k], sigma)
+                below[k] = False
+                for axis, table in enumerate((plane.rho_x, plane.rho_y)):
+                    limit = _limits(table, plane.step)[0]
+                    below[k] = below[k] or modelled[k, axis] < limit
+                    lengths[k, axis] = max(modelled[k, axis], limit)
+            cov, a_mat = _noise_cov(model, mix, variance)
+    predicted = [[None] * 3, [None] * 3]
+    for k, plane in enumerate(model.planes):
+        for axis in range(2):
+            predicted[axis][k] = _field_rho(plane, axis, modelled[k],
+                                            sigma if pixels[k] else 0.,
+                                            max_lag)
+    sizes = lengths.T / (model.pixels_per_size * scale[:, None])
+    residual = _residual(cov, a_mat, channels, predicted)
     intensity, black, black_fixed = _fit_line(stats, cov, options.fixed_black)
     skew = np.array([_pooled(stats, lambda s, c=c: s.skew[c],
                              lambda s, c=c: s.sigma[c] > 0.)
                      for c in range(3)])
-    return Fit(sizes[0], sizes[1], below, softness, mix, mix_fixed,
-               black_fixed, intensity, black, residual, skew)
+    return Fit(sizes[0], sizes[1], below, blur_sigma, identified, ambiguous,
+               evidence, mix, mix_fixed, black_fixed, intensity, black,
+               residual, skew)
 
 
 def correlation_area(level, c, area_lag=AREA_LAG):
@@ -738,12 +1067,15 @@ def compare(expected, actual, tolerances=None):
     tolerances = tolerances or CompareTolerances()
     k = tolerances.standard_errors
     failures = []
+    statistics = 0
     if len(expected.levels) != len(actual.levels):
         return Comparison(False, ["levels: expected %d, actual %d"
                                   % (len(expected.levels),
                                      len(actual.levels))])
 
     def check(where, e, a, difference, floor, se):
+        nonlocal statistics
+        statistics += 1
         bound = max(floor, k * se)
         if not difference <= bound:
             failures.append("%s: expected %.6g, actual %.6g, difference"
@@ -787,4 +1119,4 @@ def compare(expected, actual, tolerances=None):
                 check("%s, frame lag #%d" % (where, j), re, ra,
                       abs(ra - re) if not (math.isnan(re) or math.isnan(ra))
                       else math.inf, tolerances.frame_corr_abs, lag_se)
-    return Comparison(not failures, failures)
+    return Comparison(not failures, failures, statistics)
