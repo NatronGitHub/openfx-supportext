@@ -1,7 +1,8 @@
-// filtering_table: speed and correctness of the five Downscale Filtering options (Exact, Rows, Feline,
-// Supersampling, None), the measurements of doc/filtering.md's "Choosing an option" (filtering_table.sh runs it),
-// through the real render of a Transform3x3Plugin subclass with a fixed inverse transform, on the fake host of
-// tests/cmake/common/MockHost.h (as functional_transform3x3_paths drives it), one thread.
+// filtering_table: speed and correctness of five Downscale Filtering options (Exact, Rows, Feline, Supersampling,
+// None; not Rows (compat), which is Rows with the reference host's defects), the measurements of doc/filtering.md's
+// "Choosing an option" (filtering_table.sh runs it), through the real render of a Transform3x3Plugin subclass with a
+// fixed inverse transform, on the fake host of tests/cmake/common/MockHost.h (as functional_transform3x3_paths drives
+// it), one thread.
 //
 //   filtering_table speed [rounds]
 //       ms per render of a 512 x 512 window about the centre of a 2048^2 float RGBA source, a sum of four sinusoids
