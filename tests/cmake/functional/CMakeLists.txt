@@ -202,6 +202,13 @@ add_subdirectory(otherdir)
 #      point() and cellsPerPixel() give NoiseOFX's values; no rotation keeps the columns bit for bit, the last row
 #      of m is ignored, the quarter turns map the axes exactly, and the rotation keeps the lengths and angles.
 #      Header-only, as prefilter_roi;
+#    - sector_star: ofxsSectorStar.h's exact box means over footprints (squares, parallelograms, the centre,
+#      across the inner and outer circles, the binary star, perspective boxes) within 2e-11 of a brute-force
+#      polar quadrature (prints the largest difference per family; an argument sets the random footprints
+#      per family, 6 by default), its worst tensor-rule footprints and footprints near a vanishing line,
+#      and its exact properties (the levels, quarters, rotation as a phase, affine and perspective
+#      homographies, a zero-area box, the NaN of a broken precondition). Header-only, needs no OFX header;
+#      functional_sector_star_twin checks tools/sectorstar.py against it;
 #    - lut_exact: ofxsLut.h's unclamped sRGB functions, hueOf and the exact BT.709 Y'PbPr matrix give the
 #      standards' values, and the clamped sRGB functions are unchanged;
 #    - file_open: read_file_utf8() (FILEOPEN) reads a file with a UTF-8 name byte for byte, an empty file as empty,
@@ -440,6 +447,22 @@ target_include_directories(functional_noise PRIVATE "${SX_SUPPORTEXT_DIR}")
 sx_test_program(functional_noise_plane noise_plane.cpp)
 target_include_directories(functional_noise_plane PRIVATE "${SX_SUPPORTEXT_DIR}")
 target_link_libraries(functional_noise_plane PRIVATE openfx::Support) # (for its include directories)
+# the Python 3 of the twin tests (functional_sector_star_twin, functional_grain_fit_twin): on macOS, the one on
+# the PATH, e.g. MacPorts', before Xcode's framework, which has no numpy
+set(Python3_FIND_FRAMEWORK LAST)
+find_package(Python3 COMPONENTS Interpreter QUIET)
+sx_test_program(functional_sector_star sector_star.cpp)
+target_include_directories(functional_sector_star PRIVATE "${SX_SUPPORTEXT_DIR}")
+# functional_sector_star_twin: the Python twin (tools/sectorstar.py) gives the C++ results on the cases that
+# functional_sector_star --dump writes (tools/test_sectorstar.py runs it; standard library only); without a
+# Python 3, the test is not defined
+if(Python3_Interpreter_FOUND)
+  add_test(NAME functional_sector_star_twin COMMAND "${Python3_EXECUTABLE}" -I "${SX_SUPPORTEXT_DIR}/tools/test_sectorstar.py" -v)
+  set_tests_properties(functional_sector_star_twin PROPERTIES FIXTURES_REQUIRED functional_sector_star
+                       ENVIRONMENT "SECTORSTAR_CPP=$<TARGET_FILE:functional_sector_star>")
+else()
+  message(STATUS "functional_sector_star_twin: no Python 3, not defined")
+endif()
 sx_test_program(functional_lut_exact lut_exact.cpp)
 supportext_add_sources(functional_lut_exact COMPONENTS LUT)
 sx_test_program(functional_file_open file_open.cpp)
@@ -482,9 +505,6 @@ sx_test_optimise(functional_grain_fit)
 # functional_grain_fit_twin: the numpy twin (parity/grainfit.py) gives the C++ results on the samples that
 # functional_grain_fit --dump writes (parity/test_grainfit.py runs it), with a Python 3 that has numpy (the CI's
 # Linux jobs install it); without one, the test is not defined
-# (on macOS, the Python 3 on the PATH, e.g. MacPorts', before Xcode's framework, which has no numpy)
-set(Python3_FIND_FRAMEWORK LAST)
-find_package(Python3 COMPONENTS Interpreter QUIET)
 if(Python3_Interpreter_FOUND)
   execute_process(COMMAND "${Python3_EXECUTABLE}" -c "import numpy" RESULT_VARIABLE _sx_numpy OUTPUT_QUIET ERROR_QUIET)
 endif()
