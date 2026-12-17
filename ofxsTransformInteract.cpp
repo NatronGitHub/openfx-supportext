@@ -23,7 +23,6 @@
  */
 
 #include "ofxsTransformInteract.h"
-#include "ofxsOGLHiDPI.h"
 
 #include <memory>
 #include <cmath>

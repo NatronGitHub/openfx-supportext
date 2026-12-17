@@ -52,9 +52,7 @@
 
 #include <ofxsInteract.h>
 #include <ofxsImageEffect.h>
-#include "ofxsInteractCursor.h"
 #include "ofxsOGLTextRenderer.h"
-#include "ofxsOGLHiDPI.h"
 #include "ofxsOverlayDraw.h"
 #include "ofxsMacros.h"
 #include "ofxsCoords.h" // Coords::fround
