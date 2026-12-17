@@ -5,13 +5,16 @@
 // - the render of Transform3x3 with Rows (compat) (transform3x3InterpolateRow, Black Outside, the Clamp of some
 //   scenes), per pixel and through the row buffer (OfxsFilterRowsRow), against the reference's 32-bit float renders in
 //   rows_compat.inc (Transform and CornerPin2D scenes; regenerate it with parity/rows_compat.py),
-//   RGBA, on the scenes that it does not reproduce (kResiduals in rows_compat.inc, each with its cause): strict expected
+//   RGBA, within 1e-5, on scenes that show each of its differences from Rows (doc/filtering.md, "Rows (compat)"):
+//   - the entries beyond a downscale of 48;
+// - the scenes that it does not reproduce (kResiduals in rows_compat.inc, each with its cause): strict expected
 //   failures at 1e-5, each with a passing twin, the pixels allowed past 1e-5 and a bound on them, set just above the
 //   deviation measured on macOS arm64 (Apple clang) and Linux x86-64 (GCC);
 // - Rows itself on the same scenes, for information (it differs where the defects are);
 // - the rules on their own:
 //   - Mitchell's table;
-//   - the taps near a tie, in single precision.
+//   - the taps near a tie, in single precision;
+//   - the entry of a tap, up to a downscale of 48 and beyond (the next entry, on and off a tie).
 //
 // Why: Rows (compat) exists to render as the reference does, its defects included; functional_rows_reference checks
 // the scenes that Rows renders as the reference.
@@ -309,8 +312,35 @@ testFloatTaps()
             differ = (rows.k[i] != compat.k[i]);
         }
         check(ok && (differ == k.differ), k.what, k.offset);
-        check(OFX::ofxsFilterRowsNearTie<Compat, OFX::eFilterCubic>(f, n) == (k.offset != -1e-3) &&
-              !OFX::ofxsFilterRowsNearTie<Rows, OFX::eFilterCubic>(f, n), "the taps near a tie: ofxsFilterRowsNearTie", k.offset);
+        check(OFX::ofxsFilterRowsNearTie<Compat, OFX::eFilterCubic>(f, n, 1.) == (k.offset != -1e-3) &&
+              !OFX::ofxsFilterRowsNearTie<Rows, OFX::eFilterCubic>(f, n, 1.), "the taps near a tie: ofxsFilterRowsNearTie", k.offset);
+    }
+}
+
+// The entry of a tap: up to a width of 48, the nearest one (a tie half-down), as Rows at every width; beyond (above a
+// shrink of 48, per axis), the entry floor(d) + 1 of its distance d, at every phase, ties or not: d + 1 at an integer
+// d, the entry after the nearest one where the fraction of d is at most 1 / 2 (a tie included), the nearest one above
+void
+testTie()
+{
+    using Compat = OFX::OfxsFilterRowsCompatTraits;
+    using Rows = OFX::OfxsFilterRowsTraits;
+    // n entries per pixel, and a position f whose taps are at a distance of fraction `frac` from an entry:
+    // n * 0.5 - f * n = 3 + frac
+    for (const double w : { 20., 47., 48., 48.0001, 50., 64., 128. }) {
+        for (const double frac : { 0., 0.25, 0.5, 0.75 }) {
+            const int n = OFX::ofxsFilterRowsEntries(w);
+            const double f = (n * 0.5 - 3. - frac) / n;
+            const double rows = OFX::ofxsFilterRowsEntryOffsetOf<Rows>(f, n, w);
+            const double compat = OFX::ofxsFilterRowsEntryOffsetOf<Compat>(f, n, w);
+            const bool next = (w > 48.) && (frac < 0.75);
+            char what[160];
+            std::snprintf(what, sizeof(what), "Rows: the nearest entry at every width (fraction %g)", frac);
+            check(rows == OFX::ofxsFilterRowsEntryOffset(f, n), what, w);
+            std::snprintf(what, sizeof(what), "Rows (compat): the nearest entry up to a width of 48, floor(d) + 1 beyond (fraction %g)",
+                          frac);
+            check(compat == (next ? rows + 1. : rows), what, w);
+        }
     }
 }
 
@@ -326,6 +356,7 @@ main()
     testScenes();
     testMitchell();
     testFloatTaps();
+    testTie();
     std::printf("rows compat: %zu scenes, %zu samples, %d checks, %d failed\n", sizeof(kRowsCompatScenes) / sizeof(kRowsCompatScenes[0]),
                 sizeof(kRowsCompatSamples) / sizeof(kRowsCompatSamples[0]), gChecks, gFailures);
 

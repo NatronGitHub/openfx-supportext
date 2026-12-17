@@ -3107,6 +3107,9 @@ struct OfxsFilterRowsTraits
     static constexpr bool mitchell033 = false;
     // the distance of each tap in entries is rounded to single precision before its entry is taken (ofxsFilterRowsTaps)
     static constexpr bool floatTaps = false;
+    // where the width is over 48, every tap reads the entry floor(d) + 1 of its distance d, not the nearest one
+    // (ofxsFilterRowsNextEntry)
+    static constexpr bool nextEntryAbove48 = false;
 };
 
 // Rows (compat): Rows with the reference host's defects
@@ -3114,11 +3117,17 @@ struct OfxsFilterRowsCompatTraits
 {
     static constexpr bool mitchell033 = true;
     static constexpr bool floatTaps = true;
+    static constexpr bool nextEntryAbove48 = true;
 };
 
 // The B = C of the Mitchell table of Rows (compat): measured, the reference's kernel is 0.89 at 0 and 0.055 at one
 // pixel, the cubic of B = C = 0.33, not 8 / 9 and 1 / 18 (B = C = 1 / 3, Mitchell's, which Rows reads)
 constexpr double kOfxsFilterRowsCompatMitchellBC = 0.33;
+
+// Where the width of a filter of Rows (compat) is over this, each of its taps reads the entry floor(d) + 1 of its
+// distance d in entries, not the nearest one: half an entry later on average, and at a tie the entry after it
+// (measured: the line impulses of shrinks by 48 and less, 48.0001 and more, ties or not)
+constexpr double kOfxsFilterRowsCompatNextEntryWidth = 48.;
 
 // The table of a filter for ofxsFilterInterpolate2DRows(): a pointer to its entry 0, valid from -3 * 64 to 3 * 64
 // (the largest radius, Lanczos6's), the kernel at entry / 64 pixels from the sample (0 beyond its radius).
@@ -3186,18 +3195,50 @@ ofxsFilterRowsEntryOffset(double f,
     return std::ceil(n * 0.5 - 0.5 - f * n);
 }
 
-// With floatTaps (Rows (compat)): whether the taps of a filter at f, n entries per pixel, are within single precision
-// of the distance where their entry changes (half an entry). Every tap's distance (i + 0.5 - f) n has the same fraction, and is at
+// Whether the taps of the variant Traits of Rows, for a filter widened by w (clamped), read the entry floor(d) + 1 of
+// their distance d in entries (nextEntryAbove48, w over kOfxsFilterRowsCompatNextEntryWidth), not the nearest one
+template <class Traits>
+constexpr bool
+ofxsFilterRowsNextEntry(double w)
+{
+    if constexpr (Traits::nextEntryAbove48) {
+        return w > kOfxsFilterRowsCompatNextEntryWidth;
+    } else {
+        return false;
+    }
+}
+
+// ofxsFilterRowsEntryOffset for the variant Traits of Rows, for a filter widened by w (clamped): where
+// ofxsFilterRowsNextEntry, the tap of the pixel i reads the entry floor(d) + 1 of its distance d = (i + 0.5 - f) n,
+// that is i n + floor(n / 2 - f n) + 1 (Rows (compat), as the reference reads it)
+template <class Traits>
+inline double
+ofxsFilterRowsEntryOffsetOf(double f,
+                            int n,
+                            double w)
+{
+    if ( ofxsFilterRowsNextEntry<Traits>(w) ) {
+        return std::floor(n * 0.5 - f * n) + 1.;
+    }
+
+    return ofxsFilterRowsEntryOffset(f, n);
+}
+
+// With floatTaps (Rows (compat)): whether the taps of a filter at f, n entries per pixel (the width w, clamped), are
+// within single precision of the distance where their entry changes (half an entry, or where ofxsFilterRowsNextEntry
+// a whole one). Every tap's distance (i + 0.5 - f) n has the same fraction, and is at
 // most R + 2 n entries (R the filter's radius in entries): within a relative 2^-24 of that change, the rounding of
 // the distance to single precision, which the reference does, may move it across, so those taps are rounded one by one
 // (ofxsFilterRowsTaps); the others read the entries that one rounding for all the taps gives. Always false for Rows.
 template <class Traits, FilterEnum filter>
 inline bool
 ofxsFilterRowsNearTie(double f,
-                      int n)
+                      int n,
+                      double w)
 {
     if constexpr (Traits::floatTaps) {
-        const double c = n * 0.5 - f * n + 0.5; // the change of entry at an integer c
+        const bool whole = ofxsFilterRowsNextEntry<Traits>(w);
+        const double c = n * 0.5 - f * n + (whole ? 0. : 0.5); // the change of entry at an integer c
         const double tol = (ofxsFilterRadius(filter) * kOfxsFilterRowsTable + 2. * n) * 0x1p-23;
 
         return std::abs( c - std::floor(c + 0.5) ) <= tol;
@@ -3210,7 +3251,7 @@ ofxsFilterRowsNearTie(double f,
 // the kernel widened by w (clamped by the caller, see ofxsFilterPrefilterClampWidth) at the source coordinate
 // f, on the pixels whose centre is within ofxsFilterRowsReach() of f. Some of the weights may be 0. Traits: the
 // variant of Rows (OfxsFilterRowsTraits); Rows (compat) reads its own Mitchell table, and the entries as the reference
-// reads them near a tie (ofxsFilterRowsNearTie).
+// reads them (ofxsFilterRowsEntryOffsetOf, ofxsFilterRowsNearTie).
 template <FilterEnum filter, class Traits = OfxsFilterRowsTraits>
 bool
 ofxsFilterRowsTaps(double f,
@@ -3230,11 +3271,12 @@ ofxsFilterRowsTaps(double f,
     const double* table = ofxsFilterRowsTable<filter, Traits::mitchell033>();
     double sum = 0.;
     if constexpr (Traits::floatTaps) {
-        if ( ofxsFilterRowsNearTie<Traits, filter>(f, entries) ) {
+        if ( ofxsFilterRowsNearTie<Traits, filter>(f, entries, w) ) {
             // each tap's distance in entries rounded to single precision, then its entry (Rows (compat))
+            const bool whole = ofxsFilterRowsNextEntry<Traits>(w);
             for (int i = 0; i < n; ++i) {
                 const double d = (double)(float)( (i1 + i + 0.5 - f) * entries );
-                const double entry = std::ceil(d - 0.5);
+                const double entry = whole ? std::floor(d) + 1. : std::ceil(d - 0.5);
                 taps->k[i] = (std::abs(entry) <= RN) ? table[(int)entry] : 0.;
                 sum += taps->k[i];
             }
@@ -3247,7 +3289,7 @@ ofxsFilterRowsTaps(double f,
     // i * entries + q, with q = ceil(entries / 2 - 0.5 - f * entries) computed once for all the taps
     // (ofxsFilterRowsEntryOffset). In exact arithmetic the same entries; in double, the taps on a tie read the same entry
     // as the reference, where the distance of each tap, rounded on its own, can land a few ulps on either side of the tie.
-    const double q = ofxsFilterRowsEntryOffset(f, entries);
+    const double q = ofxsFilterRowsEntryOffsetOf<Traits>(f, entries, w);
     const double e0 = (double)i1 * entries + q; // the entry of the first tap, within RN + entries of 0
     if ( !(std::abs(e0) <= 2 * RN) ) {
         // f too large (beyond about 1e14) for the entries to be computed: no tap (taps->n is 0)
@@ -3858,7 +3900,7 @@ private:
         const double wa = ofxsFilterPrefilterClampWidth(std::abs(along), kOfxsFilterRowsMaxWidth);
         Taps ta;
         if ( !_lines[rows ? 0 : 1].ok || !(std::abs(along) <= kOfxsFilterRowsMaxWidth) ||
-             !tableTaps(rows ? fx : fy, _entries[0].of(wa), &ta) ) {
+             !tableTaps(rows ? fx : fy, _entries[0].of(wa), wa, &ta) ) {
             // no line, a step along the row wider than the widest filter (near a horizon: neighbouring pixels share no
             // column), no tap, or Rows (compat)'s taps along the row near a tie (tableTaps: rounded one by one)
             perPixel<clamp>(fx, fy, J, tmpPix);
@@ -4155,7 +4197,7 @@ private:
         const int r1 = rows ? _rod.y1 : _rod.x1, r2 = rows ? _rod.y2 : _rod.x2;
         Taps t;
         bool ok = true;
-        if ( !tableTaps(f, n, &t) ) {
+        if ( !tableTaps(f, n, w, &t) ) {
             // beyond the tables, or a phase with no tap (then ofxsFilterRowsTaps finds none either), or Rows (compat)'s
             // taps near a tie (ofxsFilterRowsNearTie)
             ok = ofxsFilterRowsTaps<filter, Traits>(f, w, _blackOutside, b1, b2, r1, r2, &_tc);
@@ -4180,17 +4222,19 @@ private:
     // scratch's tables. The tap at the pixel i reads the entry i n + Q, Q = ceil(n / 2 - 0.5 - f n) (as
     // ofxsFilterRowsTaps computes it): with Q = p - m n (p in [0, n)), the tap m + j reads the entry j n + p, so its
     // weight depends on n and the phase p alone. False if there is no tap, or if f n is beyond the tables (|Q| >= 1e9),
-    // or with Rows (compat), if the taps are near a tie (ofxsFilterRowsNearTie: they are rounded one by one).
+    // or with Rows (compat), if the taps are near a tie (ofxsFilterRowsNearTie: they are rounded one by one). w: the
+    // width (Rows (compat): ofxsFilterRowsEntryOffsetOf).
     bool tableTaps(double f,
                    int n,
+                   [[maybe_unused]] double w,
                    Taps* t)
     {
         if constexpr (Traits::floatTaps) {
-            if ( ofxsFilterRowsNearTie<Traits, filter>(f, n) ) {
+            if ( ofxsFilterRowsNearTie<Traits, filter>(f, n, w) ) {
                 return false;
             }
         }
-        const double y = ofxsFilterRowsEntryOffset(f, n); // Q, as ofxsFilterRowsTaps computes it
+        const double y = ofxsFilterRowsEntryOffsetOf<Traits>(f, n, w); // Q, as ofxsFilterRowsTaps computes it
         if ( !(std::abs(y) < 1e9) ) {
             return false;
         }
