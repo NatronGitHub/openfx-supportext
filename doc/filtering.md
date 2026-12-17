@@ -168,26 +168,17 @@ Downscale Filtering
 -------------------
 
 The choice `kParamFilterDownscale` (`ofxsFilterDescribeParamDownscale`). The
-indices are `FilterDownscaleEnum`. The C++ default argument is Supersampling, so that a
-plug-in that passes nothing renders its projects as before; the plug-ins of
-openfx-misc pass Exact in their new versions (Transform, TransformMasked,
-Card3D, and CornerPin, CornerPinMasked and Reformat from version 2) and
-Supersampling in their released ones; DirBlur passes nothing (Supersampling). A value outside the options
-fails the render
-with "Unknown downscale filtering", as an unknown Filter does.
+indices are `FilterDownscaleEnum`, in the order Exact, Rows, Feline,
+Supersampling, None (see "Choosing an option" below for why). The C++ default
+argument is Exact; a plug-in version that rendered with supersampling before
+the parameter existed passes Supersampling, so that its projects render as
+before. The plug-ins of openfx-misc pass Exact in their new versions
+(Transform, TransformMasked, Card3D, CornerPin and CornerPinMasked from
+version 2, Reformat from version 3) and Supersampling in their released ones, and DirBlur
+passes Supersampling. A `Transform3x3Plugin` without the parameter renders
+with Supersampling. A value outside the options fails the render with
+"Unknown downscale filtering", as an unknown Filter does.
 
-- **Supersampling**: each output pixel averages a regular grid of samples
-  over its footprint in the source, 1 to 81 per axis depending on the scale
-  ("Supersampling" below). This is the filtering of the versions before this
-  parameter, and the default that released plug-in versions pass. With Black
-  Outside, its edges are antialiased as Exact's (below), up to the reach of its
-  samples: the footprint, plus half a pixel for the bilinear samples, or the
-  chosen filter's support for the centre one. Impulse, the filter of draft
-  renders, reads one pixel at every scale: it has no such edge. Outside the
-  source, a pixel is supersampled when its samples read the image: the
-  bounding box of its footprint, grown by half a pixel, meets the source. This
-  holds for every caller of `ofxsFilterInterpolate2DSuper`, also the plug-ins
-  that call it with their own derivatives (GodRays, the Distortion plug-ins).
 - **Exact**: the chosen filter's kernel is widened by the norm of each row of J
   (up to 64) along each source axis (`ofxsFilterInterpolate2DPrefilter`). This
   is exact where the rows of J are orthogonal (scales, quarter turns,
@@ -242,6 +233,12 @@ with "Unknown downscale filtering", as an unknown Filter does.
   otherwise reach beyond the RoD. The RoD grows by the larger reach of the two fields, in
   canonical units: a field line is two canonical rows, so it grows twice as
   much in y (Cubic at 1/2: 1 pixel in x, 2 in y).
+- **Rows**: renders as the reference host's Transform does, filtering along
+  the rows of the output, then across them ("Rows" below). Apart from None
+  with Box, it is the only option that changes the image where it is not
+  scaled down: a rotated image stays sharper. With Black Outside, its edges are
+  antialiased as Exact's, up to the reach of its widened filters. It is not a
+  default of any plug-in.
 - **Feline**: the elliptical Gaussian (EWA, Heckbert 1989) of each output
   pixel's footprint, approximated by Feline (McCormack, Perry, Farkas and
   Jouppi, SIGGRAPH 1999; WRL research report 99/1): isotropic Gaussian probes
@@ -252,34 +249,46 @@ with "Unknown downscale filtering", as an unknown Filter does.
   aligned with the source axes, and further where it is (see the measurements).
   With Black Outside, its edges are antialiased as Exact's, up to its own
   reach (`ofxsFilterPrefilterFelineReach`) plus one source pixel.
-- **Rows**: renders as the reference host's Transform does, filtering along
-  the rows of the output, then across them ("Rows" below). Apart from None
-  with Box, it is the only option that changes the image where it is not
-  scaled down: a rotated image stays sharper. With Black Outside, its edges are
-  antialiased as Exact's, up to the reach of its widened filters. It is not a
-  default of any plug-in.
+- **Supersampling**: each output pixel averages a regular grid of samples
+  over its footprint in the source, 1 to 81 per axis depending on the scale
+  ("Supersampling" below). This is the filtering of the versions before this
+  parameter, and the default that released plug-in versions pass. With Black
+  Outside, its edges are antialiased as Exact's (above), up to the reach of its
+  samples: the footprint, plus half a pixel for the bilinear samples, or the
+  chosen filter's support for the centre one. Impulse, the filter of draft
+  renders, reads one pixel at every scale: it has no such edge. Outside the
+  source, a pixel is supersampled when its samples read the image: the
+  bounding box of its footprint, grown by half a pixel, meets the source. This
+  holds for every caller of `ofxsFilterInterpolate2DSuper`, also the plug-ins
+  that call it with their own derivatives (GodRays, the Distortion plug-ins).
 - **None**: one sample per output pixel with the chosen filter, whatever the
   scale ("None" below). It aliases where the image is scaled down, and its
   edges with Black Outside are the chosen filter's, at every scale. It is not
   a default of any plug-in.
 
-The options are listed in the order of their indices, which projects store:
-None is last, so that the options before it keep the indices that projects
-saved before it have. A plug-in whose
-transform is only a scale, a translation, flips and a quarter turn
-(Reformat), where Exact is exact, offers Supersampling and Exact only
-(`eFilterDownscaleSetSupersamplingExact`); it cannot offer None without
-also listing Feline and Rows, whose indices come first.
+The options are listed in the order of their indices, which projects store.
+A plug-in whose transform is only a scale, a translation, flips and a quarter
+turn (Reformat), where Exact is exact, offers Exact and Supersampling only
+(`eFilterDownscaleSetExactSupersampling`), at the indices 0 and 1;
+`Transform3x3Plugin` tells the two choices apart by their number of options
+(`ofxsFilterDownscaleNOptions`), then maps the index to the option
+(`ofxsFilterDownscaleFromIndex`). A plug-in that offers None offers all the
+options.
 
 **Draft renders** use Supersampling with the Impulse filter, whatever the
 Filter and Downscale Filtering values. Transform3x3 never supersamples
 Impulse, so a draft render takes the nearest source pixel at the centre of
-each output pixel: the same image as None with Impulse.
+each output pixel: the same image as None with Impulse. With Impulse, on the
+Mac, Exact, Feline and Supersampling take 0.9 to 1.05 times None's time on the
+transforms of "Choosing an option" (512 × 512 windows), and Rows 1.6 to 2.7
+times (the Impulse table that `filtering_table.sh` prints), so the choice of
+Supersampling for drafts changes neither their image nor their speed.
 
 **In a plug-in.** Describe the choice with
 `ofxsFilterDescribeParamDownscale(desc, page, default, set)`, or through
-`Transform3x3DescribeInContextEnd(…, eTransform3x3FilteringSincPrefilter, default)`,
-with Supersampling as the default of the released versions. A plug-in that renders by
+`Transform3x3DescribeInContextEnd(…, eTransform3x3FilteringSincPrefilter, default)`:
+the default is Exact, and Supersampling for the versions released before the
+parameter. A plug-in that renders by
 itself calls `ofxsFilterInterpolate2DPrefilter` (Exact),
 `ofxsFilterInterpolate2DFeline` (Feline, with one `OfxsFilterFelineGaussCache`
 per thread) with the derivatives J at each pixel, or
@@ -294,6 +303,297 @@ also the render's (`transform3x3InterpolateRow`,
 `ofxsFilterInterpolate2DPrefilter` or `ofxsFilterInterpolate2DFeline` with the
 derivatives of `ofxsFilterTransformPixel` and Black Outside gets the plain
 filter outside the source.
+
+### Choosing an option: speed and correctness
+
+This section compares the five options on one footing: how fast each renders,
+how much detail it keeps, and how much aliasing it lets through, and explains
+the order of the options and the default. The
+correctness numbers come from an analytic resolution chart, so that none of
+the options serves as the reference.
+
+**In short.** Exact is the default, and the first option: it is the only one
+that removes the moiré on every transform measured, at every downscale. With
+Cubic, on the Mac, it is also faster than Supersampling wherever the image is
+scaled down, and the fastest option that filters up to a downscale of 16
+(beyond, Feline is faster, as it stops widening its filter). The other options
+follow by decreasing correctness, and None, the fastest, comes last:
+
+1. **Rows** equals Exact on the axis-aligned scales and comes close on the
+   perspective, lets more aliasing through on rotations, and costs more; it
+   renders as the reference host's Transform does.
+2. **Feline** is about as correct as Exact on scales and rotations up to a
+   downscale of 16 and aliases beyond; on the perspective it lets through
+   about as much far aliasing as Supersampling. It costs more than Exact,
+   most on rotations and perspective.
+3. **Supersampling** is, with Cubic, the sharpest filtering option on most
+   transforms, but it leaves a faint moiré and is the slowest option at heavy
+   downscales; at 1/1.5 it renders as None does, at about 3 times its time. It
+   renders as the plug-in versions before the parameter, which keep it as
+   their default.
+4. **None** is the fastest and the sharpest, and aliases fully; it stays the
+   last option.
+
+The rest of this section defines the measures, then gives the tables and
+figures behind this order.
+
+**The chart.** The source is a sector star: the sinusoidal star of
+[ISO 12233:2014](https://www.iso.org/standard/59419.html), also known as a Siemens star, which the standard's s-SFR
+method uses for the sharpness of cameras. About the centre
+of the source, in polar coordinates $(r, \theta)$,
+
+```math
+I(r, \theta) = \tfrac{1}{2} + \tfrac{1}{2} \cos(n \theta),
+```
+
+with $n$ cycles around the circle. Along the ring of radius $r$ the star has
+a single frequency, $f(r) = n / (2 \pi r)$ cycles per source pixel, so one
+chart holds every orientation and every frequency, and it is as fair to
+rotations and perspective as to scales. Each source pixel is the exact mean of $I$
+over its square (`ofxsSectorStar.h`), and the disc
+$`r \lt r_0 = n / (2 \pi \cdot 0.45)`$, where the star
+would pass 0.45 cycles per source pixel, is set to its mean $\tfrac12$: the
+source itself does not alias. The source is 2048² float RGBA, and $n$ is
+chosen for each transform so that the output's Nyquist frequency falls on the
+ring of radius 200 source pixels along the most scaled-down direction, well
+inside the chart (radius 1000).
+
+**Where each output pixel lands.** The centre $q$ of an output pixel maps to
+$p = H(q)$ in the source through the inverse transform $H$, and $J$ is the
+derivative of $H$ there. The star's phase $n\theta$ then varies, across the
+output, with the local frequency
+
+```math
+\mathbf{g}(q) = \frac{1}{2\pi} J^\top \nabla_p (n \theta)
+             = \frac{n}{2 \pi r} J^\top \begin{pmatrix} -\sin\theta \\ \cos\theta \end{pmatrix}
+```
+
+in cycles per output pixel. The output grid can represent the frequencies
+with $`\|\mathbf{g}\|_\infty \lt \tfrac12`$. The ideal output, the star
+band-limited to what the output grid can hold, is
+$\tfrac12 + \tfrac12 \beta \cos(n\theta)$ where
+$`\|\mathbf{g}\|_\infty \lt \tfrac12`$, and $\tfrac12$ elsewhere; here
+$\beta = \mathrm{sinc}(f_x) \mathrm{sinc}(f_y)$ is the small loss
+that the source pixels' own box mean causes at the local source frequency
+$(f_x, f_y)$, close to 1 except near the output's Nyquist frequency at the
+smallest downscales and in the upscale.
+
+**The measures.** Each is taken over the output pixels whose source point lies
+between $r_0$ (plus a small margin) and the chart's radius.
+
+**Sharpness (MTF).** The pixels are grouped in cells by $`\|\mathbf{g}\|`$
+(bins 5 % wide) and by angle (sectors of at least 8 cycles). In each cell, a
+least-squares fit gives $o \approx c_0 + a \cos(n\theta) + b \sin(n\theta)$,
+and the modulation is
+$M = \sqrt{a^2 + b^2} / (\tfrac12 \bar\beta)$, where $\bar\beta$ is the
+cell's mean $\beta$. The MTF at a frequency is the median of $M$ over the
+sectors. An ideal filter has $M = 1$ up to the Nyquist frequency. The table
+gives the MTF at half the output's Nyquist frequency, $g = 0.25$, and at
+$g = 0.4$.
+
+**Aliasing.** Where $`\|\mathbf{g}\|_\infty \ge 0.55`$, the ideal output is
+flat, and whatever remains of the star is aliasing:
+
+```math
+A = \frac{\mathrm{RMS}(o - \tfrac12)}{\tfrac12}.
+```
+
+Near the Nyquist frequency every practical filter leaks, so the table also
+gives the **far aliasing**, the same RMS over
+$`\|\mathbf{g}\|_\infty \ge 1`$ only, at least twice the Nyquist frequency:
+that is the moiré that a correct prefilter must remove (at 1/2, the source
+has no such frequencies).
+
+**SNR.** A summary of both, against the ideal output, over the pixels with
+$`\|\mathbf{g}\|_\infty \le 0.25`$ or $`\|\mathbf{g}\|_\infty \ge 0.55`$ (the
+transition band between them is left out, since every filter trades it
+differently):
+
+```math
+\mathrm{SNR} = 10 \log_{10} \frac{\sum (o_\text{ideal} - \tfrac12)^2}{\sum (o - o_\text{ideal})^2} \ \mathrm{dB}.
+```
+
+It weighs the frequencies by the area of the chart that holds them, so
+low frequencies count more than high ones: read it with the two measures
+above, not instead of them.
+
+**Why it is fair.** The reference is analytic, not one of the options, and
+the chart is the same for every option and every transform; it covers every
+orientation, so a rotation or a perspective is measured as a scale is. Each
+option is rendered by the real `Transform3x3Plugin::render`, on the render path
+that it takes in a plug-in. The reference is the band-limited star, not the
+mean of the star over each output pixel's footprint: that box mean is what
+Supersampling approximates, and it aliases itself (the box's transfer function
+has side lobes beyond the Nyquist frequency), so it would score
+Supersampling's moiré as correct and an option that removes it as wrong.
+
+**Speed.** One thread, float RGBA, on an Apple M5 Pro (Apple clang, -O3), the
+median of 15 rounds in which the options alternate, on a shared machine (a
+load of about 15): the absolute times vary from run to run, but the ratios
+between options hold, since each round runs all of them. The timed source is
+not the star but a sum of four sinusoids across the band, at the same size. The window is 512 × 512
+about the centre of the source; where that window leaves the source (1/8 and
+beyond), the times are those of the largest centred window inside it, so
+that the pixels outside the source, which every option renders quickly, do
+not dilute them. The times are in ns per output pixel, and relative to None,
+which takes one sample per pixel. The ratios between options depend on the
+machine. On an x86-64 server built for x86-64-v2 (GCC 13, -O3, an AMD EPYC
+7R32), where GCC computes the four channels of a pixel one by one rather than
+as one vector of four doubles (`OfxsFilterD4`, which needs AVX), the same
+program, run with the options in their previous order, measured Exact 1.5 to
+18 times faster than Supersampling with Cubic from 1/2 on, but 1.1 to 1.25
+times slower at 1/1.5 and on a 4:1 anisotropic scale; Rows took 0.8 to 1.45
+times Exact's time with Cubic, and about half of it with Lanczos4 on the
+rotation and the perspective.
+
+**Results with Cubic.**
+
+| Transform | Option | ns per pixel | × None | MTF(0.25) | MTF(0.4) | Aliasing | Far aliasing | SNR (dB) |
+|---|---|---|---|---|---|---|---|---|
+| scale 1/2 | Exact | 17 | 2.0 | 0.84 | 0.64 | 0.16 | — | 22.1 |
+| | Rows | 26 | 3.1 | 0.84 | 0.64 | 0.16 | — | 22.1 |
+| | Feline | 27 | 3.2 | 0.81 | 0.59 | 0.15 | — | 20.7 |
+| | Supersampling | 69 | 8.3 | 0.86 | 0.69 | 0.20 | — | 23.1 |
+| | None | 8 | 1.0 | 0.92 | 0.81 | 0.29 | — | 24.4 |
+| scale 1/8 | Exact | 90 | 8.9 | 0.85 | 0.65 | 0.13 | 0.006 | 22.1 |
+| | Rows | 137 | 13.6 | 0.85 | 0.65 | 0.13 | 0.006 | 22.1 |
+| | Feline | 151 | 15.0 | 0.83 | 0.62 | 0.13 | 0.011 | 21.1 |
+| | Supersampling | 400 | 39.6 | 0.90 | 0.75 | 0.20 | 0.067 | 23.2 |
+| | None | 10 | 1.0 | 1.00 | 0.99 | 0.63 | 0.537 | 16.1 |
+| scale 1/32 | Exact | 1307 | 31.0 | 0.85 | — | 0.12 | 0.011 | 20.9 |
+| | Rows | 2308 | 54.7 | 0.85 | — | 0.12 | 0.011 | 20.9 |
+| | Feline | 1086 | 25.7 | 0.95 | — | 0.39 | 0.147 | 18.3 |
+| | Supersampling | 3457 | 81.9 | 0.90 | — | 0.20 | 0.058 | 21.9 |
+| | None | 42 | 1.0 | 1.00 | — | 0.76 | 0.869 | 12.8 |
+| rotated 30°, 1/8 | Exact | 183 | 4.9 | 0.85 | 0.65 | 0.13 | 0.007 | 20.1 |
+| | Rows | 215 | 5.8 | 0.85 | 0.66 | 0.18 | 0.027 | 19.6 |
+| | Feline | 558 | 15.1 | 0.83 | 0.62 | 0.13 | 0.011 | 19.3 |
+| | Supersampling | 457 | 12.4 | 0.90 | 0.76 | 0.21 | 0.060 | 21.1 |
+| | None | 37 | 1.0 | 1.00 | 0.99 | 0.66 | 0.600 | 13.4 |
+| perspective, about 1/3 | Exact | 61 | 3.2 | 0.85 | 0.64 | 0.14 | 0.007 | 21.4 |
+| | Rows | 85 | 4.4 | 0.85 | 0.65 | 0.14 | 0.007 | 21.4 |
+| | Feline | 323 | 16.7 | 0.83 | 0.64 | 0.17 | 0.056 | 20.2 |
+| | Supersampling | 79 | 4.1 | 0.89 | 0.74 | 0.20 | 0.042 | 22.6 |
+| | None | 19 | 1.0 | 0.98 | 0.95 | 0.54 | 0.447 | 17.4 |
+| upscale ×2 | Exact | 4 | 0.9 | — | — | — | — | 13.6 |
+| | Rows | 16 | 4.2 | — | — | — | — | 13.6 |
+| | Feline | 4 | 1.0 | — | — | — | — | 13.6 |
+| | Supersampling | 4 | 1.0 | — | — | — | — | 13.6 |
+| | None | 4 | 1.0 | — | — | — | — | 13.6 |
+
+The MTF at 0.4 is missing at 1/32, where the 64-pixel output holds too few
+pixels near that frequency; the upscale has no frequency above the output's
+Nyquist frequency, and its sharpness is that of the filter alone: its MTF at
+$g = 0.125$ (half the source's Nyquist frequency) is 0.84 with every option
+(0.96 with Lanczos4).
+The perspective scales by 1/2.3 to 1/4.2 across the 512-pixel window.
+
+What the table shows:
+
+- **Exact** removes the moiré: its far aliasing is 0.006 to 0.011, a fifth to
+  a sixteenth of Supersampling's, at every scale and on the rotation and the perspective. It
+  is also the fastest option that filters (2 to 9 times None up to 1/8), and
+  1.3 to 10 times faster than Supersampling with Cubic, on every transform
+  that scales down.
+  The price is a little sharpness with Cubic: 0.85 at half the Nyquist
+  frequency against Supersampling's 0.90.
+- **Rows** equals Exact on the axis-aligned scales (the same two passes), and
+  is about as close on the perspective; on the rotation it lets four times
+  more far aliasing through (0.027), as it filters along the output's rows. It
+  is about 1.2 to 2 times slower than Exact with Cubic, and its upscale is about 4
+  times slower than the other options'.
+- **Feline** comes close to Exact's correctness on the scales and the
+  rotation up to 1/16, but costs more, especially on rotations (3 times
+  Exact) and in perspective (5 times). Beyond 1/16, its Gaussians stop growing
+  (`kOfxsFilterFelineMaxWidth`) and it aliases: at 1/32 its far aliasing is
+  0.15. On the perspective, its far aliasing (0.056 with Cubic, 0.059 with
+  Lanczos4) is that of Supersampling (0.042), eight times Exact's, and its
+  fits leave a residual of 0.017 where the other filtering options leave 0.005
+  or less.
+  Its strength is the strongly anisotropic footprints (skews, rotated
+  non-uniform scales), which "Feline as implemented" measures.
+- **Supersampling** is, with Cubic, the sharpest of the filtering options on
+  most transforms (Rows is as sharp on the rotation at 1/2), but it leaves
+  about 0.06 of far aliasing (visible as faint moiré at the star's centre),
+  and it is the slowest at heavy downscales (40 times None at 1/8, 80 at
+  1/32). At 1/1.5, it renders exactly as None does (every measure is the
+  same), at about 3 times None's time.
+- **None** is the fastest and the sharpest, and it aliases fully beyond the
+  Nyquist frequency: use it only where the source has no fine detail.
+
+**Results with Lanczos4.**
+
+| Transform | Option | ns per pixel | × None | MTF(0.25) | MTF(0.4) | Aliasing | Far aliasing | SNR (dB) |
+|---|---|---|---|---|---|---|---|---|
+| scale 1/2 | Exact | 24 | 2.0 | 0.96 | 0.79 | 0.13 | — | 31.4 |
+| | Rows | 35 | 2.9 | 0.96 | 0.79 | 0.13 | — | 31.5 |
+| | Feline | 29 | 2.4 | 0.87 | 0.69 | 0.20 | — | 23.2 |
+| | Supersampling | 85 | 7.0 | 0.87 | 0.70 | 0.21 | — | 23.3 |
+| | None | 12 | 1.0 | 0.99 | 0.97 | 0.42 | — | 23.1 |
+| scale 1/8 | Exact | 160 | 6.7 | 0.95 | 0.76 | 0.10 | 0.001 | 30.3 |
+| | Rows | 269 | 11.2 | 0.95 | 0.76 | 0.10 | 0.003 | 30.4 |
+| | Feline | 160 | 6.7 | 0.83 | 0.62 | 0.13 | 0.012 | 21.3 |
+| | Supersampling | 416 | 17.3 | 0.90 | 0.75 | 0.20 | 0.066 | 23.2 |
+| | None | 24 | 1.0 | 1.00 | 1.00 | 0.68 | 0.624 | 15.5 |
+| scale 1/32 | Exact | 2564 | 31.0 | 0.95 | — | 0.09 | 0.002 | 29.5 |
+| | Rows | 4945 | 59.7 | 0.95 | — | 0.09 | 0.003 | 29.6 |
+| | Feline | 1077 | 13.0 | 0.95 | — | 0.40 | 0.148 | 18.3 |
+| | Supersampling | 3660 | 44.2 | 0.90 | — | 0.20 | 0.058 | 21.9 |
+| | None | 83 | 1.0 | 1.00 | — | 0.77 | 0.894 | 12.7 |
+| rotated 30°, 1/8 | Exact | 625 | 5.7 | 0.95 | 0.77 | 0.13 | 0.002 | 26.3 |
+| | Rows | 383 | 3.5 | 0.96 | 0.79 | 0.19 | 0.014 | 23.7 |
+| | Feline | 631 | 5.7 | 0.83 | 0.62 | 0.13 | 0.012 | 19.4 |
+| | Supersampling | 475 | 4.3 | 0.90 | 0.76 | 0.21 | 0.060 | 21.1 |
+| | None | 110 | 1.0 | 1.00 | 1.00 | 0.68 | 0.644 | 13.1 |
+| perspective, about 1/3 | Exact | 161 | 3.8 | 0.95 | 0.77 | 0.11 | 0.001 | 29.9 |
+| | Rows | 111 | 2.6 | 0.95 | 0.76 | 0.11 | 0.004 | 29.8 |
+| | Feline | 523 | 12.2 | 0.85 | 0.67 | 0.18 | 0.059 | 20.8 |
+| | Supersampling | 102 | 2.4 | 0.89 | 0.74 | 0.21 | 0.040 | 22.6 |
+| | None | 43 | 1.0 | 1.00 | 1.00 | 0.59 | 0.482 | 16.8 |
+| upscale ×2 | Exact | 5 | 1.0 | — | — | — | — | 22.1 |
+| | Rows | 20 | 3.8 | — | — | — | — | 22.1 |
+| | Feline | 5 | 1.0 | — | — | — | — | 22.1 |
+| | Supersampling | 5 | 1.0 | — | — | — | — | 22.1 |
+| | None | 5 | 1.0 | — | — | — | — | 22.1 |
+
+**With Lanczos4,** Exact and Rows gain the most: their MTF at half the
+Nyquist frequency rises to 0.95 and Exact's far aliasing falls to 0.001 to
+0.002 (SNR 26 to 31 dB, against 21 to 23 for Supersampling, whose sharpness
+and aliasing barely change with the filter at these scales, since it averages
+samples over the footprint). Exact costs more with Lanczos4's wider kernel: it
+stays faster than Supersampling on the axis-aligned scales (0.2 to 0.75 times
+its time), but becomes slower on the rotation (1.2 to 1.4 times) and in
+perspective (1.6 times); there the fastest filtering options are Rows (rotation) and
+Supersampling (perspective).
+
+**The star through each option.** The two figures show the centre of the
+star with Cubic (the central 96 × 96 output pixels, enlarged twice), through
+Exact, Rows, Feline, Supersampling and None, from left to right, with white
+gaps between the panels. The first is scaled by 1/8. The flat grey region
+in the middle, four lobes that touch at the centre, is where the star is
+beyond the output's Nyquist frequency along an output axis; Exact, Rows and
+Feline leave it flat, Supersampling leaves faint moiré in it, and None strong
+moiré.
+
+![The centre of the sector star scaled by 1/8, with Cubic, through Exact, Rows, Feline, Supersampling and None, from left to right](filtering/star-scale-1-8.png)
+
+The second is the same star rotated by 30° and scaled by 1/8. The lobes
+follow the output's axes, not the star's; Rows, which filters along the
+output's rows, now leaves some moiré in them too (its far aliasing is 0.027,
+against Exact's 0.007).
+
+![The centre of the sector star rotated by 30° and scaled by 1/8, with Cubic, through Exact, Rows, Feline, Supersampling and None, from left to right](filtering/star-rotated-30-1-8.png)
+
+The numbers and the figures come from
+`tests/cmake/tools/filtering_table/filtering_table.sh`, which builds a program
+against this tree that renders the star through `Transform3x3Plugin` on the
+test host of `tests/cmake/common` and prints the measures and the timings as
+CSV, then turns them into these tables and the figures of `doc/filtering/`
+(`filtering_table.py`):
+
+```sh
+tests/cmake/tools/filtering_table/filtering_table.sh <openfx checkout> <output directory>
+```
 
 ### Supersampling
 
