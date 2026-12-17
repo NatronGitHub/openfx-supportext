@@ -18,7 +18,8 @@
 //   component) is more than max|(R c)_i| / 2^53: at most (2 d + d^2) 3 2^53 ulp of the column. Measured: 4.1 ulp at the quarter turns past
 //   360 degrees, at most 2 ulp elsewhere (Apple clang arm64, GCC 13 x86-64);
 // - point() and cellsPerPixel() give what NoiseOFX's noiseValue and getNoiseValues (and Grain's copies of
-//   them) compute, within 4 ulp, and the hand values of exact planes;
+//   them) compute, within 4 ulp, and the hand values of exact planes; matrix() has the columns dx, dy and
+//   origin, and its product with (x, y, 1) is point(x, y) on an exact plane;
 // - hand values: no rotation gives the columns of m and z unchanged, bit for bit; the last row of m is
 //   ignored; Y Rotate 90 maps the x axis to z and z to -x, X Rotate 90 maps y to -z and z to y,
 //   exactly (right-handed rotations by -90 degrees); the rotation keeps the lengths and the angles of
@@ -43,6 +44,7 @@
 namespace {
 
 using OFX::Matrix3x3;
+using OFX::Point3D;
 using OFX::Noise::NoisePlane;
 using OFX::Noise::noisePlane;
 using SxCheck::sameBits;
@@ -352,6 +354,11 @@ main()
         double q[3];
         p.point(2., -3., q);
         check(sameVec(q, 6.5, 7., 2.), "point(2, -3) is origin + 2 dx - 3 dy");
+        const Matrix3x3 mat = p.matrix();
+        check(mat == Matrix3x3(3., 0., 0.5, 4., 0., -1., 0., 2., 8.), "matrix() has the columns dx, dy, origin");
+        const Point3D r = mat * Point3D(2., -3., 1.);
+        const double rv[3] = { r.x, r.y, r.z };
+        check(sameVec(rv, 6.5, 7., 2.), "matrix() * (2, -3, 1) is point(2, -3)");
         check(sameBits(p.cellsPerPixel(), 2.), "cellsPerPixel() is min(|dx|, |dy|)");
         check(sameBits(NoisePlane().cellsPerPixel(), 0.), "cellsPerPixel() of the empty plane is 0");
     }
