@@ -178,7 +178,7 @@ testProfile(const HostProfile& profile)
     checkByID(mock, { kParamFilterType,
                       { "impulse", "box", "bilinear", "cubic", "keys", "simon", "rifman", "mitchell", "parzen", "notch",
                         "lanczos4", "lanczos6", "sinc4" }, OFX::eFilterCubic, true });
-    checkByID(mock, { kParamFilterDownscale, { "supersampling", "exact", "feline", "rows", "none" },
+    checkByID(mock, { kParamFilterDownscale, { "exact", "rows", "feline", "supersampling", "none" },
                       OFX::eFilterDownscaleExact, true });
     checkByID(mock, { kParamShutterOffset, { "centered", "start", "end", "custom" }, eShutterOffsetStart, true });
     checkByID(mock, { kParamPremultChannel, { "r", "g", "b", "a" }, 3, false });

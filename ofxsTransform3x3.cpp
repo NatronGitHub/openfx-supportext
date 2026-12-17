@@ -138,6 +138,7 @@ Transform3x3Plugin::Transform3x3Plugin(OfxImageEffectHandle handle,
     , _blackOutside(NULL)
     , _extendEdges(NULL)
     , _downscale(NULL)
+    , _downscaleOptions(eFilterDownscaleSetAll)
     , _motionblur(NULL)
     , _dirBlurAmount(NULL)
     , _dirBlurCentered(NULL)
@@ -172,6 +173,10 @@ Transform3x3Plugin::Transform3x3Plugin(OfxImageEffectHandle handle,
     // Downscale Filtering and Deringing: also in Reformat, which describes its own filter parameters
     if ( paramExists(kParamFilterDownscale) ) {
         _downscale = fetchChoiceParam(kParamFilterDownscale);
+        // Reformat's options (ofxsFilterDescribeParamDownscale): Exact and Supersampling, told apart by their number,
+        // which every host reports on the instance (kOfxParamPropChoiceOption)
+        _downscaleOptions = (_downscale->getNOptions() == ofxsFilterDownscaleNOptions(eFilterDownscaleSetExactSupersampling))
+                            ? eFilterDownscaleSetExactSupersampling : eFilterDownscaleSetAll;
     }
     if ( paramExists(kParamFilterDeringing) ) {
         // the new versions (eFilterClampNegative, FilterClampEnum)
@@ -526,7 +531,8 @@ Transform3x3Plugin::setupAndProcess(Transform3x3ProcessorBase &processor,
                         mix);
     processor.setMixClamp(_mixClamp);
     processor.setPassThrough(passThrough);
-    // Supersampling in draft renders
+    // Supersampling in draft renders, whose filter is Impulse: Supersampling never supersamples Impulse, so a draft
+    // takes the nearest pixel, as None would; with Impulse, Exact, Feline and None cost the same (doc/filtering.md)
     processor.setDownscale(args.renderQualityDraft ? eFilterDownscaleSupersampling : getDownscale(time));
     processor.setEdgeGrows(edgeGrows);
 
@@ -1023,10 +1029,11 @@ Transform3x3Plugin::getDownscale(double time,
         *known = true;
     }
     if (!_downscale) {
+        // the plug-ins without the param, whose versions filtered with supersampling
         return eFilterDownscaleSupersampling;
     }
     const std::optional<FilterDownscaleEnum> downscale =
-        ofxsChoiceToEnum(_downscale->getValueAtTime(time), eFilterDownscaleNone);
+        ofxsFilterDownscaleFromIndex(_downscale->getValueAtTime(time), _downscaleOptions);
     // an unknown value (a corrupt project, a buggy host, an option of a later version): the render fails (#306),
     // and the RoI is Exact's, the documented default
     if (known) {
@@ -1376,7 +1383,7 @@ Transform3x3Plugin::renderInternalForBitDepth(const RenderArguments &args)
     if (!args.renderQualityDraft) {
         getDownscale(time, &knownDownscale);
     }
-    // the same for a Downscale Filtering value outside FilterDownscaleEnum (draft renders are Supersampling)
+    // the same for a Downscale Filtering value that is not one of its options (draft renders are Supersampling)
     // the Shutter Offset is read only with a shutter and motion blur, without directional blur (the condition of
     // getRenderInverseTransforms()): an unknown value fails the render only then, so that a value that isn't
     // used doesn't stop a render that was well defined (#327)
