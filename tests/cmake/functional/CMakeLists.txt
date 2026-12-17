@@ -146,6 +146,10 @@ add_subdirectory(otherdir)
 #      the scale scenes whose taps are on a tie in exact arithmetic and a few ulps off it in double included; the
 #      Mitchell scenes (the reference's B = C = 0.33) and the edges that the reference cuts are strict expected
 #      failures at 1e-5, each with a twin bound per scene (see rows_reference.cpp);
+#    - rows_compat: Rows (compat) renders as the reference host's Transform and CornerPin2D, defects included, on
+#      its 32-bit float renders (rows_compat.inc), per pixel and through the row buffer, within 1e-5; the scenes it
+#      does not reproduce are strict expected failures at 1e-5, each with a twin bound (see rows_compat.cpp); and the
+#      rules of its defects on their own;
 #    - rows_buffer: Rows' row buffer (OfxsFilterRowsRow) renders as Rows per pixel, through
 #      transform3x3InterpolateRow: within a few float ulps for affine transforms (the column sums come first), within
 #      the rounding of the row's line in perspective, in tiles as in whole rows, and with threads as without;
@@ -387,6 +391,9 @@ target_link_libraries(functional_prefilter_rows PRIVATE openfx::Support)
 sx_test_program(functional_rows_reference rows_reference.cpp)
 target_include_directories(functional_rows_reference PRIVATE "${SX_SUPPORTEXT_DIR}")
 target_link_libraries(functional_rows_reference PRIVATE openfx::Support)
+sx_test_program(functional_rows_compat rows_compat.cpp)
+target_include_directories(functional_rows_compat PRIVATE "${SX_SUPPORTEXT_DIR}")
+target_link_libraries(functional_rows_compat PRIVATE openfx::Support)
 sx_test_program(functional_rows_buffer rows_buffer.cpp)
 target_include_directories(functional_rows_buffer PRIVATE "${SX_SUPPORTEXT_DIR}")
 target_link_libraries(functional_rows_buffer PRIVATE openfx::Support)

@@ -3103,12 +3103,19 @@ using OfxsFilterRowsTaps = OfxsFilterTaps<ofxsFilterRowsMaxTaps(filter)>;
 // it has without them.
 struct OfxsFilterRowsTraits
 {
+    // the Mitchell table is the cubic of B = C = 0.33 (ofxsFilterRowsTable)
+    static constexpr bool mitchell033 = false;
 };
 
 // Rows (compat): Rows with the reference host's defects
 struct OfxsFilterRowsCompatTraits
 {
+    static constexpr bool mitchell033 = true;
 };
+
+// The B = C of the Mitchell table of Rows (compat): measured, the reference's kernel is 0.89 at 0 and 0.055 at one
+// pixel, the cubic of B = C = 0.33, not 8 / 9 and 1 / 18 (B = C = 1 / 3, Mitchell's, which Rows reads)
+constexpr double kOfxsFilterRowsCompatMitchellBC = 0.33;
 
 // The table of a filter for ofxsFilterInterpolate2DRows(): a pointer to its entry 0, valid from -3 * 64 to 3 * 64
 // (the largest radius, Lanczos6's), the kernel at entry / 64 pixels from the sample (0 beyond its radius).
@@ -3117,9 +3124,9 @@ struct OfxsFilterRowsCompatTraits
 // half a pixel of the sample (-32 < entry <= 32) is 1 minus the other entries one pixel apart (measured with
 // Lanczos4, Lanczos6 and Sinc4: the weights are its, to 5 decimals). The other filters sum to 1 as they
 // are. Mitchell is the Mitchell-Netravali cubic with B = C = 1 / 3, as in the other options (8 / 9 at 0, 1 / 18 at
-// one pixel). The table is built at the first use
-// (thread-safe), and a caller reads the pointer once per axis.
-template <FilterEnum filter>
+// one pixel); with mitchell033 (Rows (compat)), the reference's, B = C = kOfxsFilterRowsCompatMitchellBC. The table is
+// built at the first use (thread-safe), and a caller reads the pointer once per axis.
+template <FilterEnum filter, bool mitchell033 = false>
 const double*
 ofxsFilterRowsTable()
 {
@@ -3132,7 +3139,11 @@ ofxsFilterRowsTable()
         Table()
         {
             for (int e = -R * N; e <= R * N; ++e) {
-                k[e + R * N] = ofxsFilterKernel(filter, (double)e / N);
+                if constexpr (mitchell033 && (filter == eFilterMitchell)) {
+                    k[e + R * N] = ofxsFilterBCKernel(kOfxsFilterRowsCompatMitchellBC, kOfxsFilterRowsCompatMitchellBC, (double)e / N);
+                } else {
+                    k[e + R * N] = ofxsFilterKernel(filter, (double)e / N);
+                }
             }
             if ( (filter == eFilterLanczos4) || (filter == eFilterLanczos6) || (filter == eFilterSinc4) ) {
                 for (int e = -N / 2 + 1; e <= N / 2; ++e) {
@@ -3175,7 +3186,7 @@ ofxsFilterRowsEntryOffset(double f,
 // The taps of ofxsFilterInterpolate2DRows() along one axis, as ofxsFilterPrefilterTaps() but for the table:
 // the kernel widened by w (clamped by the caller, see ofxsFilterPrefilterClampWidth) at the source coordinate
 // f, on the pixels whose centre is within ofxsFilterRowsReach() of f. Some of the weights may be 0. Traits: the
-// variant of Rows (OfxsFilterRowsTraits).
+// variant of Rows (OfxsFilterRowsTraits); Rows (compat) reads its own Mitchell table.
 template <FilterEnum filter, class Traits = OfxsFilterRowsTraits>
 bool
 ofxsFilterRowsTaps(double f,
@@ -3192,7 +3203,7 @@ ofxsFilterRowsTaps(double f,
     const double reach = ofxsFilterRowsReach(filter, w);
     const int i1 = ofxsFloorToPixel(f - 0.5 - reach) + 1;
     const int n = (std::min)( ofxsFloorToPixel(f - 0.5 + reach) - i1 + 1, OfxsFilterRowsTaps<filter>::capacity );
-    const double* table = ofxsFilterRowsTable<filter>();
+    const double* table = ofxsFilterRowsTable<filter, Traits::mitchell033>();
     double sum = 0.;
     // The entry of the pixel i is the nearest to its distance (i + 0.5 - f) * entries; a tie (a tap exactly half an
     // entry away) goes to the lower entry, as the reference does: ceil((i + 0.5 - f) * entries - 0.5), that is
@@ -3634,6 +3645,7 @@ struct OfxsFilterRowsScratch
 
     Axis axes[2]; // 0: the columns of results along the source rows; 1: along the source columns
     std::optional<FilterEnum> filter; // the filter of phases
+    bool mitchell033 = false; // and its table (OfxsFilterRowsTraits::mitchell033)
     std::vector<Phase> phases[kOfxsFilterRowsTable + 1]; // by entries per pixel n: its n phases (empty: not built yet)
 };
 
@@ -3674,11 +3686,12 @@ public:
     {
         static_assert(ofxsFilterRadius(filter) > 0, "Rows' row buffer is for kernel filters");
         assert( !clipNegative || (clampMode == FilterClampEnum::eFilterClampNegative) );
-        if (scratch->filter != filter) {
+        if ( (scratch->filter != filter) || (scratch->mitchell033 != Traits::mitchell033) ) {
             for (std::vector<OfxsFilterRowsScratch::Phase>& phases : scratch->phases) {
                 phases.clear();
             }
             scratch->filter = filter;
+            scratch->mitchell033 = Traits::mitchell033;
         }
         for (int a = 0; a < 2; ++a) {
             // (a caller may keep one scratch across renders with another number of components, or without clamp)
@@ -4162,7 +4175,7 @@ private:
         if ( phases.empty() ) {
             constexpr int R = (std::min)(ofxsFilterRadius(filter), kOfxsFilterRowsTableRadius) * kOfxsFilterRowsTable;
             static_assert(R >= kOfxsFilterRowsTable, "R + p and R - p are not negative");
-            const double* table = ofxsFilterRowsTable<filter>();
+            const double* table = ofxsFilterRowsTable<filter, Traits::mitchell033>();
             phases.resize(n);
             for (int p = 0; p < n; ++p) {
                 const int j1 = -( (R + p) / n ), j2 = (R - p) / n;
