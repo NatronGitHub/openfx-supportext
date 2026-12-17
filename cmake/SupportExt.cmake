@@ -21,7 +21,8 @@
 # library linked into plug-ins, with openfx's ofx_target_optflag(<target>).
 #
 # Components (dependencies are added automatically):
-#   THREADS             ofxsThreadSuite.cpp (links Threads::Threads)
+#   THREADS             ofxsThreadSuite.cpp, OFX::ofxsThreadSuiteCheck() of ofxsThreadSuite.h
+#                       (links Threads::Threads)
 #   FILEOPEN            ofxsFileOpen.cpp
 #   LUT                 ofxsLut.cpp
 #   MULTIPLANE          ofxsMultiPlane.cpp ofxsMaskFromInput.cpp
@@ -43,7 +44,8 @@
 #   OGL_FUNCTIONS       ofxsOGLFunctions_gl.cpp (the GL_GPU function table, + glad)
 #   EGL                 glad/gladegl.cpp, the EGL loader (links ${CMAKE_DL_LIBS}); it is
 #                       an empty file on Windows, Cygwin, macOS and Haiku
-#   OPENMP              ofxsOpenMP.cpp, OFX::ofxsPinOpenMPRuntime() (links ${CMAKE_DL_LIBS});
+#   OPENMP              ofxsOpenMP.cpp, OFX::ofxsPinOpenMPRuntime() of ofxsThreadSuite.h
+#                       (links ${CMAKE_DL_LIBS});
 #                       compiled with <target>'s OpenMP flags, a no-op without OpenMP
 # Options:
 #   ALL     every component above, plus OPENGL (not OSMESA)

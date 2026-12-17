@@ -19,12 +19,12 @@
  * ***** END LICENSE BLOCK ***** */
 
 /*
- * OFX::ofxsPinOpenMPRuntime(), see ofxsOpenMP.h. In a source file, so that <windows.h> and
+ * OFX::ofxsPinOpenMPRuntime(), see ofxsThreadSuite.h. In a source file, so that <windows.h> and
  * <dlfcn.h> don't leak into the plug-in's own code. Compiled with the plug-in's OpenMP flags
  * (cmake/SupportExt.cmake component OPENMP).
  */
 
-#include "ofxsOpenMP.h"
+#include "ofxsThreadSuite.h"
 
 #if defined(_OPENMP) && !defined(__APPLE__)
 #include <omp.h>
