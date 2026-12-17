@@ -180,6 +180,8 @@ main()
             OFX::Transform3x3Sampling s = { src.image.get(), src.image->getBounds(), true, false, false, false };
             s.rows = true;
             s.rowsCompat = compat;
+            s.rowsFormat = compat;
+            s.format = { 0, 0, kW, kH };
             void (*interpolateRow)(const OFX::Transform3x3Sampling&, const OFX::Matrix3x3&, int, int, int, float*) = nullptr;
             const bool known = OFX::ofxsFilterDispatch<OFX::eFilterSetSinc>(sc.filter, false, [&](auto f, auto /*c*/) {
                 interpolateRow = &OFX::transform3x3InterpolateRow<float, 4, decltype(f)::value>;

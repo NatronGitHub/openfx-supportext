@@ -75,6 +75,8 @@ protected:
     FilterClampEnum _clampMode; // the range clamp's neighbourhood (setFilterClamp)
     bool _clipNegative; // eFilterClampNegative's Clamp: the output is set to 0 where negative (setFilterClamp)
     bool _passThrough; // eFilterClampNegative at the identity: the source passes through (setPassThrough)
+    bool _rowsFormat; // setRowsFormat was called
+    OfxRectI _rowsFormatBox; // the output format in pixels (Rows (compat) in perspective)
 
 public:
 
@@ -104,7 +106,18 @@ public:
         , _clampMode(FilterClampEnum::eFilterClampSourceRange)
         , _clipNegative(false)
         , _passThrough(false)
+        , _rowsFormat(false)
+        , _rowsFormatBox{0, 0, 0, 0}
     {
+    }
+
+    // The output format in pixels of the render, for Downscale Filtering's Rows (compat) in perspective: the reference
+    // sizes its filter across a row from the ends of the row, which the format cuts when the output passes it
+    // (ofxsFilterRowsCrossOfRow). Without it the output is taken to fit the format.
+    void setRowsFormat(const OfxRectI& format)
+    {
+        _rowsFormat = (format.x1 < format.x2) && (format.y1 < format.y2);
+        _rowsFormatBox = format;
     }
 
     // The plug-in's mode (FilterClampEnum, ofxsFilter.h): eFilterClampSourceRange by default (the released plug-in
@@ -228,6 +241,8 @@ struct Transform3x3Sampling
     OfxsFilterFelineGaussCache* felineCache = NULL; // Feline's Gaussian, kept by the caller (one per thread), or NULL
     bool rows = false; // along the rows of the output (ofxsFilterInterpolate2DRows) instead of all the above
     bool rowsCompat = false; // with rows: Rows (compat) (OfxsFilterRowsCompatTraits)
+    bool rowsFormat = false; // with rowsCompat: format is set (setRowsFormat)
+    OfxRectI format = {0, 0, 0, 0}; // the output format in pixels: Rows (compat) in perspective depends on it
     bool none = false; // without prefilter: ofxsFilterInterpolate2D at every scale (None), instead of supersampling
     // clamp's neighbourhood (FilterClampEnum): eFilterClampNegative's Deringing is separable in Exact and Rows
     FilterClampEnum clampMode = FilterClampEnum::eFilterClampSourceRange;
@@ -266,7 +281,7 @@ transform3x3EdgeCutOf(const Transform3x3Sampling& s,
 }
 
 // The interpolation of transform3x3InterpolateRow at the source position (fx, fy), with the derivatives J. Traits: the
-// variant of Rows (ofxsFilterInterpolate2DRows).
+// variant of Rows, and with Rows (compat), compat what it knows of the row (ofxsFilterInterpolate2DRows).
 template <class PIX, int nComponents, FilterEnum filter, bool clamp, class Traits = OfxsFilterRowsTraits>
 void
 transform3x3Interpolate(const Transform3x3Sampling& s,
@@ -274,7 +289,8 @@ transform3x3Interpolate(const Transform3x3Sampling& s,
                         double fy,
                         const double J[4],
                         float* pix,
-                        OfxsFilterRowsRow<PIX, nComponents, filter, Traits>* rowsRow = nullptr) // Rows' row buffer, or nullptr
+                        OfxsFilterRowsRow<PIX, nComponents, filter, Traits>* rowsRow = nullptr, // Rows' row buffer, or nullptr
+                        const OfxsFilterRowsCompatRow* compat = nullptr)
 {
     if constexpr (ofxsFilterRadius(filter) > 0) {
         if (rowsRow) {
@@ -285,7 +301,7 @@ transform3x3Interpolate(const Transform3x3Sampling& s,
     }
     if (s.rows) {
         ofxsFilterInterpolate2DRows<PIX, nComponents, filter, clamp, Traits>(fx, fy, J[0], J[1], J[2], J[3], s.srcImg, s.blackOutside, pix, s.clampMode,
-                                                                             s.clipNegative);
+                                                                             s.clipNegative, compat);
     } else if constexpr (filter == eFilterImpulse) {
         ofxsFilterInterpolate2D<PIX, nComponents, filter, clamp>(fx, fy, s.srcImg, s.blackOutside, pix);
     } else if (s.none) {
@@ -324,20 +340,28 @@ transform3x3InterpolateRowOf(const Transform3x3Sampling& s,
     const Transform3x3EdgeCut ownEdge = s.edgeCut ? Transform3x3EdgeCut() : transform3x3EdgeCutOf(s, H, filter);
     const Transform3x3EdgeCut& edge = s.edgeCut ? *s.edgeCut : ownEdge;
     bool edgeCut = edge.cut;
-    // Rows (compat) with Black Outside: the reference's cut of the edge instead (cutEdge: the pixels that meet the image of
-    // the source grown by one source pixel, ofxsFilterRowsCompatMeets)
+    // Rows (compat): what it knows of the row (OfxsFilterRowsCompatRow), and with Black Outside the reference's cut of the
+    // edge instead (cutEdge: the pixels that meet the image of the source grown by one source pixel, ofxsFilterRowsCompatMeets)
+    [[maybe_unused]] OfxsFilterRowsCompatRow compatRow;
     [[maybe_unused]] bool compatCut = false;
     [[maybe_unused]] OfxsFilterOutputQuad compatQuad = {};
     [[maybe_unused]] OfxRectI compatBox = {0, 0, 0, 0};
-    if constexpr (Traits::cutEdge) {
+    const OfxsFilterRowsCompatRow* compat = nullptr;
+    if constexpr (Traits::perspectiveLine || Traits::cutEdge) {
         if (s.srcImg) {
-            const OfxPointD one = { 1., 1. };
-            compatCut = s.blackOutside && (filter != eFilterBox) &&
-                        ofxsFilterOutputQuadOf(H, s.srcImg->getRegionOfDefinition(), one, &compatQuad);
-            if (compatCut) {
-                ofxsFilterRowsCompatBox(compatQuad, &compatBox);
-                edgeCut = false; // the cut replaces Rows' edge
+            const OfxRectI& rod = s.srcImg->getRegionOfDefinition();
+            if constexpr (Traits::perspectiveLine) {
+                ofxsFilterRowsCrossOfRow(H, y, rod, s.rowsFormat, s.format, &compatRow.cross);
             }
+            if constexpr (Traits::cutEdge) {
+                const OfxPointD one = { 1., 1. };
+                compatCut = s.blackOutside && (filter != eFilterBox) && ofxsFilterOutputQuadOf(H, rod, one, &compatQuad);
+                if (compatCut) {
+                    ofxsFilterRowsCompatBox(compatQuad, &compatBox);
+                    edgeCut = false; // the cut replaces Rows' edge
+                }
+            }
+            compat = &compatRow;
         }
     }
     const OfxsFilterEdge& rule = edge.rule;
@@ -361,7 +385,7 @@ transform3x3InterpolateRowOf(const Transform3x3Sampling& s,
     if constexpr (ofxsFilterRadius(filter) > 0) {
         if ( s.rows && s.rowsScratch && s.srcImg && s.srcImg->getPixelData() ) {
             rowsRowStore.emplace(H, y, s.srcImg, s.blackOutside, s.clamp && ofxsFilterUsesClamp(filter), s.clampMode, s.clipNegative,
-                                 s.rowsScratch);
+                                 s.rowsScratch, compat);
             rowsRow = &*rowsRowStore;
         }
     }
@@ -389,12 +413,12 @@ transform3x3InterpolateRowOf(const Transform3x3Sampling& s,
             }
         } else if constexpr ( ofxsFilterUsesClamp(filter) ) {
             if (s.clamp) {
-                transform3x3Interpolate<PIX, nComponents, filter, true, Traits>(s, fx, fy, J, pixels, rowsRow);
+                transform3x3Interpolate<PIX, nComponents, filter, true, Traits>(s, fx, fy, J, pixels, rowsRow, compat);
             } else {
-                transform3x3Interpolate<PIX, nComponents, filter, false, Traits>(s, fx, fy, J, pixels, rowsRow);
+                transform3x3Interpolate<PIX, nComponents, filter, false, Traits>(s, fx, fy, J, pixels, rowsRow, compat);
             }
         } else if ( !boxCorners || !ofxsFilterInterpolate2DBoxCorners<PIX, nComponents>(H, x, y, fx, fy, J, s.srcImg, s.blackOutside, pixels) ) {
-            transform3x3Interpolate<PIX, nComponents, filter, false, Traits>(s, fx, fy, J, pixels, rowsRow);
+            transform3x3Interpolate<PIX, nComponents, filter, false, Traits>(s, fx, fy, J, pixels, rowsRow, compat);
         }
     }
 }
@@ -1017,6 +1041,8 @@ private:
                                 _downscale == eFilterDownscaleFeline };
         s.rows = ofxsFilterDownscaleIsRows(_downscale);
         s.rowsCompat = (_downscale == eFilterDownscaleRowsCompat);
+        s.rowsFormat = _rowsFormat;
+        s.format = _rowsFormatBox;
         s.none = (_downscale == eFilterDownscaleNone);
         s.clampMode = _clampMode;
         s.clipNegative = _clipNegative;

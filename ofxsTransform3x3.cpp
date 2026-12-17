@@ -533,8 +533,26 @@ Transform3x3Plugin::setupAndProcess(Transform3x3ProcessorBase &processor,
     processor.setPassThrough(passThrough);
     // Supersampling in draft renders, whose filter is Impulse: Supersampling never supersamples Impulse, so a draft
     // takes the nearest pixel, as None would; with Impulse, Exact, Feline and None cost the same (doc/filtering.md)
-    processor.setDownscale(args.renderQualityDraft ? eFilterDownscaleSupersampling : getDownscale(time));
+    const FilterDownscaleEnum downscale = args.renderQualityDraft ? eFilterDownscaleSupersampling : getDownscale(time);
+    processor.setDownscale(downscale);
     processor.setEdgeGrows(edgeGrows);
+    if (downscale == eFilterDownscaleRowsCompat) {
+        // the project format in the pixels of the render, for Rows (compat) in perspective (a host may not have one)
+        try {
+            const OfxPointD size = getProjectSize();
+            const OfxPointD offset = getProjectOffset();
+            const double par = _dstClip->getPixelAspectRatio();
+            const double sx = args.renderScale.x / ( (par > 0.) ? par : 1. );
+            const double sy = ( (args.fieldToRender == eFieldLower) || (args.fieldToRender == eFieldUpper) ) ? args.renderScale.y * 0.5 : args.renderScale.y;
+            if ( (size.x > 0.) && (size.y > 0.) && (size.x < 1e7) && (size.y < 1e7) ) {
+                const OfxRectI format = { (int)std::floor(offset.x * sx + 0.5), (int)std::floor(offset.y * sy + 0.5),
+                                          (int)std::floor( (offset.x + size.x) * sx + 0.5 ), (int)std::floor( (offset.y + size.y) * sy + 0.5 ) };
+                processor.setRowsFormat(format);
+            }
+        } catch (const OFX::Exception::PropertyUnknownToHost&) {
+            // no format: the widths in perspective are taken without it (ofxsFilterRowsCrossOfRow)
+        }
+    }
 
     // Call the base class process member, this will call the derived templated process code
     processor.process();
@@ -1091,10 +1109,30 @@ Transform3x3Plugin::getPrefilterRoIExpansion(double time,
         const double sx = renderScale.x / dstPar;
         const double sy = renderScale.y * (fielded ? 0.5 : 1.);
         const OfxRectD dstPixels = { std::floor(roi.x1 * sx), std::floor(roi.y1 * sy), std::ceil(roi.x2 * sx), std::ceil(roi.y2 * sy) };
+        // Rows (compat): the source RoD in the source pixels of the transforms (ofxsMatPixelToCanonical), if it is
+        // finite and not empty
+        OfxRectI srcPixels = {0, 0, 0, 0};
+        bool srcBounded = false;
+        if (downscale == eFilterDownscaleRowsCompat) {
+            const OfxRectD srcRoD = _srcClip->getRegionOfDefinition(time);
+            srcBounded = !Coords::rectIsInfinite(srcRoD) && !Coords::rectIsEmpty(srcRoD);
+            if (srcBounded) {
+                const double px = renderScale.x / srcPar;
+                srcPixels.x1 = (int)std::floor(srcRoD.x1 * px);
+                srcPixels.y1 = (int)std::floor(srcRoD.y1 * sy);
+                srcPixels.x2 = (int)std::ceil(srcRoD.x2 * px);
+                srcPixels.y2 = (int)std::ceil(srcRoD.y2 * sy);
+            }
+        }
         double wx = 1.;
         double wy = 1.;
         for (size_t t = 0; t < transforms.invtransform.size(); ++t) {
-            const OfxPointD w = ofxsFilterPrefilterWidthsBound(transforms.invtransform[t], dstPixels, cap);
+            // Rows (compat) in perspective: the widths across a row are those of the row's ends inside the source
+            // (ofxsFilterRowsCrossOfRow), which a tile may not hold
+            const OfxRectD region = (downscale == eFilterDownscaleRowsCompat) ?
+                                    ofxsFilterRowsWidthsRegion(transforms.invtransform[t], dstPixels, srcBounded ? &srcPixels : nullptr) :
+                                    dstPixels;
+            const OfxPointD w = ofxsFilterPrefilterWidthsBound(transforms.invtransform[t], region, cap);
             wx = (std::max)(wx, w.x);
             wy = (std::max)(wy, w.y);
         }

@@ -17,8 +17,8 @@
 //   a horizon (in the few modes only), where the buffer draws the row's line once per row and the per-pixel render
 //   draws it from each pixel, so the rounding of where it crosses a column can move a tap to the next table entry,
 //   near the horizon: at most kPerspDiffer of the values differ, by at most kPerspMax;
-// - Rows (compat) (OfxsFilterRowsCompatTraits) in the same cases with Cubic, Lanczos4 and Mitchell, its cut of the
-//   edge included: held to the same bounds;
+// - Rows (compat) (OfxsFilterRowsCompatTraits) in the same cases with Cubic, Lanczos4 and Mitchell, its perspective
+//   widths (the format is the output) and its cut of the edge included: held to the same bounds;
 // - in every case, a NaN on one side only is a failure;
 // - with Cubic, in every mode: the arrays of the buffer kept from row to row (as Transform3x3Processor keeps them)
 //   give the pixels of arrays made for each row; tiles (segments of the rows of 51 to 64 pixels, starting anywhere)
@@ -213,11 +213,14 @@ typedef void (*RowFn)(const OFX::Transform3x3Sampling&, const Matrix3x3&, int, i
 OFX::Transform3x3Sampling
 sampling(const Source& src,
          const Mode& m,
+         const Case& c,
          bool compat)
 {
     OFX::Transform3x3Sampling s = { src.image.get(), src.image->getBounds(), m.blackOutside, true, m.clamp, false };
     s.rows = true;
     s.rowsCompat = compat;
+    s.rowsFormat = compat;
+    s.format = { 0, 0, c.ow, c.oh };
     s.clampMode = m.clampMode;
     s.clipNegative = m.clipNegative;
 
@@ -306,7 +309,7 @@ check(const char* fname,
                 continue;
             }
             const size_t n = (size_t)c.ow * c.oh * 4;
-            const OFX::Transform3x3Sampling s = sampling(src, m, compat);
+            const OFX::Transform3x3Sampling s = sampling(src, m, c, compat);
             std::vector<float> ref(n), buf(n);
             render(fn, s, Arrays::eNone, c, 0, c.oh, &ref);
             render(fn, s, Arrays::eKept, c, 0, c.oh, &buf);

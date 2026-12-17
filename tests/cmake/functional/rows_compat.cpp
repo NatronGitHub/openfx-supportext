@@ -10,6 +10,7 @@
 //   - the taps near a tie, rounded to single precision;
 //   - the entries beyond a downscale of 48, per axis;
 //   - the cut of the edge with Black Outside;
+//   - the width across a row in perspective;
 // - the scenes that it does not reproduce (kResiduals in rows_compat.inc, each with its cause): strict expected
 //   failures at 1e-5, each with a passing twin, the pixels allowed past 1e-5 and a bound on them, set just above the
 //   deviation measured on macOS arm64 (Apple clang) and Linux x86-64 (GCC);
@@ -200,6 +201,8 @@ render(const RowsCompatScene& sc,
     }
     s.rows = true;
     s.rowsCompat = compat;
+    s.rowsFormat = true;
+    s.format = { 0, 0, sc.w, sc.h };
     OFX::OfxsFilterRowsScratch scratch;
     s.rowsScratch = buffer ? &scratch : nullptr;
     void (*interpolateRow)(const OFX::Transform3x3Sampling&, const OFX::Matrix3x3&, int, int, int, float*) = nullptr;

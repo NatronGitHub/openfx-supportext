@@ -22,7 +22,11 @@
 //   effects, and hosts without canTransform, keep the rule above;
 // - Prefilter off, or a filter without a kernel (Impulse), adds nothing, whatever canTransform; but Rows' Impulse adds
 //   half a source pixel (it reads the nearest pixel on the row's line), plus canTransform's half pixel;
-// - None (one sample per output pixel) adds nothing either: its RoI is Supersampling's in every case.
+// - None (one sample per output pixel) adds nothing either: its RoI is Supersampling's in every case;
+// - Rows (compat) in perspective (testRowsCompatTiles): its widths across a row come from the row's ends, so its RoI
+//   is sized from whole rows (ofxsFilterRowsWidthsRegion); on keystones, tiles rendered from their RoI equal the
+//   whole render, at render scale 1 and 0.5, with a PAR of 16/15, a cropped source and without the project's format,
+//   and with an infinite source RoD the RoI holds the finite one's.
 // The cases vary the render scale, both PARs, canTransform, the mask, Exact, Feline and Rows, the filter (Cubic,
 // Keys, Lanczos6, Impulse), scale-only, 90-degree, rotated and projective transforms, scaled down or not;
 // a few cases have their margins written out by hand.
@@ -1023,6 +1027,7 @@ struct RowsCfg
     bool blackOutside = false;
     bool hasImgRoD = false; // the source image's RoD is imgRoD, not its bounds (a host's crop of a larger image)
     OfxRectI imgRoD = { 0, 0, 0, 0 };
+    bool project = false; // the render knows the 100 x 100 project (Rows (compat) in perspective: setRowsFormat)
 };
 
 template <class PIX>
@@ -1101,6 +1106,11 @@ rowsRender(const RowsCfg& c,
     }
     if (c.hasImgRoD) {
         src.props.i[kOfxImagePropRegionOfDefinition] = { c.imgRoD.x1, c.imgRoD.y1, c.imgRoD.x2, c.imgRoD.y2 };
+    }
+    if (c.project) {
+        in.mock.props.d[kOfxImageEffectPropProjectSize] = { 100., 100. };
+        in.mock.props.d[kOfxImageEffectPropProjectOffset] = { 0., 0. };
+        in.mock.props.d[kOfxImageEffectPropProjectExtent] = { 100., 100. };
     }
     gImages[in.mock.clips[kOfxImageEffectOutputClipName].get()] = &dst.props;
     gImages[in.mock.clips[kOfxImageEffectSimpleSourceClipName].get()] = &src.props;
@@ -1637,6 +1647,102 @@ testExtendEdgesTiles()
     gSrcRoD = savedSrcRoD;
 }
 
+// Rows (compat) in perspective, Black Outside: its widths across a row come from the row's ends inside the source
+// (ofxsFilterRowsCrossOfRow), which a tile may not hold, so its source RoI is wider (ofxsFilterRowsWidthsRegion, from the
+// source RoD), and they depend on the project's format (setRowsFormat). On a keystone that shrinks the 100 x 100 source
+// by about 3, with an output that passes the format on the right, Cubic and Lanczos4: the RoI of every tile is valid
+// and the tiles rendered from it equal those rendered from the whole source (extendTiles, the source image keeping the
+// source's RoD), and tiles rendered separately equal the whole render (rowsTiled), at render scale 1 and 0.5, with a
+// PAR of 16/15, with a source cropped on its left, without the project, and fielded. With an infinite source RoD, the
+// RoI of a tile is valid and holds the one of the finite RoD (the widths of every column of its rows, up to the cap).
+// These cases check that code path and the tiles against the whole render, but none of them fails without the widened
+// region: Rows' own margins already cover the widths at the row's ends there, also with Lanczos6, tiles of 5 x 3
+// pixels, stronger keystones and other corner pins (measured). The widening is a bound that no tested case needs yet.
+void
+testRowsCompatTiles()
+{
+    const OfxRectD savedSrcRoD = gSrcRoD;
+    // the source's right edge three times shorter than its left; and a steep one, where the widths at a row's ends
+    // are up to 6 times the bound over a tile (the source RoI may need the row's ends, ofxsFilterRowsWidthsRegion)
+    const double kKeystone[4][2] = { { 0., 0. }, { 110., 35. }, { 110., 65. }, { 0., 100. } };
+    const double kSteep[4][2] = { { 25., 119. }, { 12., 90. }, { 11., 106. }, { -2., 97. } };
+    int tiles = 0;
+    const struct
+    {
+        const char* id;
+        OfxPointD rs;
+        double par;
+        OfxRectD rod;
+        bool project;
+        OFX::FilterEnum filter;
+        bool steep = false;
+        bool fielded = false;
+    } cases[] = {
+        { "Rows (compat), keystone", { 1., 1. }, 1., { 0., 0., 100., 100. }, true, OFX::eFilterCubic },
+        { "Rows (compat), keystone, Lanczos4", { 1., 1. }, 1., { 0., 0., 100., 100. }, true, OFX::eFilterLanczos4 },
+        { "Rows (compat), keystone, render scale 0.5", { 0.5, 0.5 }, 1., { 0., 0., 100., 100. }, true, OFX::eFilterCubic },
+        { "Rows (compat), keystone, PAR 16/15", { 1., 1. }, 16. / 15., { 0., 0., 100., 100. }, true, OFX::eFilterCubic },
+        { "Rows (compat), keystone, source cropped on its left", { 1., 1. }, 1., { 13., 0., 100., 100. }, true, OFX::eFilterCubic },
+        { "Rows (compat), keystone, no project", { 1., 1. }, 1., { 0., 0., 100., 100. }, false, OFX::eFilterCubic },
+        { "Rows (compat), steep keystone", { 1., 1. }, 1., { 0., 0., 100., 100. }, true, OFX::eFilterCubic, true },
+        { "Rows (compat), steep keystone, Lanczos4, render scale 0.5", { 0.5, 0.5 }, 1., { 0., 0., 100., 100. }, true, OFX::eFilterLanczos4, true },
+        { "Rows (compat), keystone, fielded", { 1., 1. }, 1., { 0., 0., 100., 100. }, true, OFX::eFilterCubic, false, true },
+    };
+    for (const auto& k : cases) {
+        gSrcRoD = k.rod;
+        RowsCfg c;
+        c.id = k.id;
+        c.H = rowsCornerPin(k.steep ? kSteep : kKeystone);
+        c.filter = k.filter;
+        c.extend = -1;
+        c.blackOutside = true;
+        c.down = OFX::eFilterDownscaleRowsCompat;
+        c.rs = k.rs;
+        c.par = k.par;
+        c.fielded = k.fielded;
+        c.project = k.project;
+        c.hasImgRoD = true;
+        c.imgRoD = rowsSrcPix(c);
+        // the window in render pixels, whose rows are field lines when fielded (as in rowsSrcPix)
+        const double fx = c.rs.x / c.par, fy = c.rs.y * rowsFs(c);
+        c.win = k.steep ? OfxRectI{ (int)std::floor(-5. * fx), (int)std::floor(85. * fy), (int)std::ceil(30. * fx), (int)std::ceil(125. * fy) } :
+                OfxRectI{ 0, 0, (int)std::ceil(120. * fx), (int)std::ceil(100. * fy) };
+        extendTiles(c, c.win, 13, 11, &tiles);
+        rowsTiled<float>(c);
+    }
+    // an infinite source RoD: the RoI of each tile holds the one of the finite RoD
+    {
+        RowsCfg c;
+        c.id = "Rows (compat), keystone, infinite source";
+        c.H = rowsCornerPin(kKeystone);
+        c.filter = OFX::eFilterCubic;
+        c.extend = -1;
+        c.blackOutside = true;
+        c.down = OFX::eFilterDownscaleRowsCompat;
+        int bad = 0;
+        for (int y = 0; y < 100; y += 11) {
+            for (int x = 0; x < 120; x += 13) {
+                const OfxRectD t = { (double)x, (double)y, x + 13., y + 11. };
+                gSrcRoD = { 0., 0., 100., 100. };
+                const OfxRectD finite = rowsRoI(c, t);
+                gSrcRoD = { (double)kOfxFlagInfiniteMin, (double)kOfxFlagInfiniteMin, (double)kOfxFlagInfiniteMax, (double)kOfxFlagInfiniteMax };
+                const OfxRectD r = rowsRoI(c, t);
+                ++gChecks;
+                if ( !(r.x1 <= r.x2) || !(r.y1 <= r.y2) || !(r.x1 <= finite.x1) || !(r.x2 >= finite.x2) || !(r.y1 <= finite.y1) ||
+                     !(r.y2 >= finite.y2) ) {
+                    ++gFailures;
+                    if (++bad <= 3) {
+                        std::printf("FAIL %s: tile (%d %d), the source RoI (%g %g %g %g) does not hold the finite RoD's (%g %g %g %g)\n",
+                                    c.id, x, y, r.x1, r.y1, r.x2, r.y2, finite.x1, finite.y1, finite.x2, finite.y2);
+                    }
+                }
+            }
+        }
+    }
+    std::printf("rows compat, tiles: %d tiles from their RoI\n", tiles);
+    gSrcRoD = savedSrcRoD;
+}
+
 void
 testExtendEdgesRender()
 {
@@ -1732,6 +1838,7 @@ testExtendEdgesRender()
     }
     std::printf("extend edges, render: %d cases, %d pixels outside the source\n", cases, outside);
     testExtendEdgesTiles();
+    testRowsCompatTiles();
     gSrcRoD = savedSrcRoD;
     OFX::Private::gEffectSuite = savedEffectSuite;
 }
