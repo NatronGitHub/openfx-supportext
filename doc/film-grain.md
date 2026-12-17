@@ -284,8 +284,8 @@ flowchart LR
 ```
 
 The sample's statistics come from [`measure()`](../ofxsGrainFit.cpp#L629-L656), the generator's from
-[`planeStats()`](../ofxsGrainFit.h#L176-L190) and [`planeStatsOfGrid()`](../ofxsGrainFit.cpp#L658-L723), computed once
-per irregularity, seed and frame, and [`fit()`](../ofxsGrainFit.cpp#L1248-L1380) combines them. All three are in
+[`planeStats()`](../ofxsGrainFit.h#L177-L191) and [`planeStatsOfGrid()`](../ofxsGrainFit.cpp#L658-L723), computed once
+per irregularity, seed and frame, and [`fit()`](../ofxsGrainFit.cpp#L1248-L1381) combines them. All three are in
 `ofxsGrainFit.h`, in the namespace `OFX::GrainFit`, with a numpy twin in [`parity/grainfit.py`](../parity/grainfit.py)
 that gives the same results within the rounding.
 
@@ -530,7 +530,9 @@ residual grows with the blur, from 0.01 to 0.03, as the fitted shape departs fro
 The irregularity can't be identified, since it changes the statistics only near 0 and 2, and there it trades against
 the intensity: the fit uses the generator's current value, through the planes of its model. The sign of a size is not
 identifiable either. The skew is measured and reported, never fitted. With a single level, the black is fixed (at 0,
-or at the caller's value), and a mix can be fixed too, or left out for a generator without one. On real plates, image
+or at the caller's value), and a mix can be fixed too, or left out for a generator without one. A generator that
+can't render a blur can ask for the fit without one: the blur is then never identified, the sizes are those of the
+unblurred fit, and the evidence of a blur is still reported. On real plates, image
 content adds to the grain, so the sample should be a flat region with its clean source, or the box-mean high-pass
 should be used, which also takes away some of the grain of large sizes. The clean source is the same for every frame,
 so a moving plate needs one region per frame. Sizes coarser than 100 sample pixels per noise unit, the end of the
@@ -544,7 +546,7 @@ autocorrelation along $x$ and $y$ at the lags 1 to 32, the 3 × 3 correlation an
 tolerance is the larger of a fixed floor (5 % on the standard deviation, 0.03 on the correlations, 0.05 on the frame
 correlations) and four standard errors of the difference. The standard errors come from the effective number of
 samples of each side, the pixel count divided by the correlation area, the sum of the squared autocorrelation over
-the 2-D lags. [`compare()`](../ofxsGrainFit.cpp#L1414-L1492) takes that area as separable, the product of the sums
+the 2-D lags. [`compare()`](../ofxsGrainFit.cpp#L1415-L1493) takes that area as separable, the product of the sums
 along $x$ and along $y$, which is 0.97 to 0.99 times the 2-D sum that `parity/grainstats.py` computes, on this noise
 from 1.5 to 12 pixels. A small sample so
 gets a wider tolerance, and a real difference still fails: in the functional test, three other seeds pass, and a 10 %

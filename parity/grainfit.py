@@ -212,10 +212,15 @@ class FitOptions:
             reported at render scale 1.
         fixed_black: if not None, the black of every channel.
         fixed_mix: if not None, the mix, in [-1, MIX_MAX].
+        identify_blur: False fits the grain without a blur: the blur is
+            never identified nor ambiguous, and the sizes are those of the
+            unblurred fit; blur_evidence is still measured, so that a caller
+            sees the blur that the fit left out.
     """
     render_scale: typing.Sequence[float] = (1., 1.)
     fixed_black: typing.Optional[float] = None
     fixed_mix: typing.Optional[float] = None
+    identify_blur: bool = True
 
 
 @dataclasses.dataclass
@@ -236,9 +241,10 @@ class Fit:
             and BLUR_EVIDENCE, below BLUR_SIGMA_MAX): the sizes are those of
             the blurred fit then, else those of the unblurred one; the
             intensity and the black are those of the generator, before the
-            blur.
+            blur. False with FitOptions.identify_blur False.
         blur_ambiguous: the blur is not identified, with an evidence of at
-            least BLUR_AMBIGUOUS: the sample can't tell it from none.
+            least BLUR_AMBIGUOUS: the sample can't tell it from none. False
+            with FitOptions.identify_blur False.
         blur_evidence: the drop of the misfit from no blur to the best blur
             of at least BLUR_IDENTIFIABLE, in variances of the estimation
             noise of a lag correlation.
@@ -981,9 +987,10 @@ def fit(stats, model, options=None):
             return result
         blur, evidence, at_top, blurred = _fit_blur(
             blur_fields(fields, cov, a_mat), lags)
-        identified = (blur >= BLUR_IDENTIFIABLE and evidence >= BLUR_EVIDENCE
-                      and not at_top)
-        ambiguous = not identified and evidence >= BLUR_AMBIGUOUS
+        identified = (options.identify_blur and blur >= BLUR_IDENTIFIABLE
+                      and evidence >= BLUR_EVIDENCE and not at_top)
+        ambiguous = (options.identify_blur and not identified
+                     and evidence >= BLUR_AMBIGUOUS)
         if identified:
             # the fields' variances under the blur, then the mix, the
             # un-mixing and the sizes again, at that blur

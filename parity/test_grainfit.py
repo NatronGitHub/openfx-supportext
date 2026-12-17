@@ -238,7 +238,8 @@ class FitTest(unittest.TestCase):
                                                  (.4, .38, .18)):
             sample, source = render(sizes, sizes, mix, IRREGULARITY, 128,
                                     blur=1.)
-            fit = gf.fit(gf.measure(sample, source, options), self.model)
+            stats = gf.measure(sample, source, options)
+            fit = gf.fit(stats, self.model)
             self.assertTrue(fit.blur_identified)
             self.assertGreaterEqual(fit.blur_evidence, gf.BLUR_EVIDENCE)
             self.assertAlmostEqual(fit.blur_sigma, 1., delta=.05)
@@ -248,6 +249,16 @@ class FitTest(unittest.TestCase):
                                        rtol=intensity_error)
             np.testing.assert_allclose(fit.black, BLACK, atol=.0065)
             self.assertAlmostEqual(fit.mix, mix, delta=.05)
+            # without the blur: the unblurred fit, the same evidence, its
+            # sizes no finer
+            unblurred = gf.fit(stats, self.model,
+                               gf.FitOptions(identify_blur=False))
+            self.assertFalse(unblurred.blur_identified
+                             or unblurred.blur_ambiguous)
+            self.assertEqual(unblurred.blur_sigma, 0.)
+            self.assertEqual(unblurred.blur_evidence, fit.blur_evidence)
+            self.assertTrue((unblurred.size_x >= fit.size_x).all())
+            self.assertTrue((unblurred.size_y >= fit.size_y).all())
         # no blur in unblurred grain
         for size in (1.5, 3.):
             sizes = (size,) * 3

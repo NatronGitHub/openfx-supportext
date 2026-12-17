@@ -23,7 +23,9 @@
 //   pixels are identified within kBlurAccuracy, with the sizes (unchecked for 0.5 pixel, below the limit), the
 //   intensities and the blacks of the generator before the blur; a blur of 0.5 pixel of grain of 8 on 128 pixels, and
 //   of 1 pixel on 64, is not (the sizes are those of the unblurred fit); the largest errors and the smallest evidence
-//   of an identified blur are printed;
+//   of an identified blur are printed; with FitOptions::identifyBlur false, a blur is neither identified nor
+//   ambiguous, its evidence is the same, the sizes are no finer where it was identified, and the fit is the same
+//   where it wasn't;
 // - the round trip under a blur: the generator at the fitted parameters and blur, on another seed, matches the
 //   blurred sample (compare(): at most 2 of its 792 statistics out of tolerance; the generator's own parameters on
 //   that seed give 0), at the irregularities 0.3 and 0.6, for blurs within the lookup and past its top, where the
@@ -540,6 +542,8 @@ checkBlur()
                         const GF::Fit f = GF::fit( stats, cachedModel(p) );
                         fitTime += seconds(t);
                         ++cases;
+                        GF::FitOptions noBlur;
+                        noBlur.identifyBlur = false;
                         char where[200];
                         std::snprintf(where, sizeof(where), "blur %g, mix %g, side %d, seed %g, irregularity %g, size %g", cell.blur, cell.mix, acc.side, seed, irr,
                                       size);
@@ -553,8 +557,24 @@ checkBlur()
                             lowest[i] = std::min(lowest[i], f.blurSigma);
                             highest[i] = std::max(highest[i], f.blurSigma);
                             check(eb <= cell.blurError, std::string(where) + ": blur", f.blurSigma, cell.blur);
+                            // FitOptions::identifyBlur false: the unblurred fit, the same evidence, sizes no finer
+                            const GF::Fit u = GF::fit( stats, cachedModel(p), noBlur );
+                            check(!u.blurIdentified && !u.blurAmbiguous && u.blurSigma == 0., std::string(where) + ": identifyBlur false", u.blurSigma, 0.);
+                            check(u.blurEvidence == f.blurEvidence, std::string(where) + ": identifyBlur false, evidence", u.blurEvidence, f.blurEvidence);
+                            for (int k = 0; k < 3; ++k) {
+                                check(u.sizeX[k] >= f.sizeX[k] && u.sizeY[k] >= f.sizeY[k],
+                                      std::string(where) + ": identifyBlur false, size no finer, channel " + std::to_string(k), u.sizeX[k], f.sizeX[k]);
+                            }
                         } else {
                             check(f.blurSigma == 0., std::string(where) + ": no blur reported", f.blurSigma, 0.);
+                            // FitOptions::identifyBlur false: the same fit, never ambiguous
+                            const GF::Fit u = GF::fit( stats, cachedModel(p), noBlur );
+                            bool same = !u.blurIdentified && !u.blurAmbiguous && u.blurSigma == 0. && u.blurEvidence == f.blurEvidence && u.mix == f.mix;
+                            for (int k = 0; k < 3; ++k) {
+                                same = same && u.sizeX[k] == f.sizeX[k] && u.sizeY[k] == f.sizeY[k] && u.intensity[k] == f.intensity[k] &&
+                                       u.black[k] == f.black[k];
+                            }
+                            check(same, std::string(where) + ": identifyBlur false, the same unblurred fit", u.blurEvidence, f.blurEvidence);
                         }
                         for (int k = 0; k < 3; ++k) {
                             const std::string channel = std::string(where) + ", channel " + std::to_string(k);
