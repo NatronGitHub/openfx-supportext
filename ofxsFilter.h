@@ -4966,15 +4966,56 @@ ofxsFilterFelineRecon(FilterEnum filter)
     return s / kOfxsFilterFelineGaussianSigma;
 }
 
-// The discrete Gaussian of variance v (Lindeberg): the taps -N..N, N = ceil(4 sqrt(v)), of weights
-// exp(-v) I_n(v) (I_n the modified Bessel function), normalised. Its variance is v (up to the truncation)
-// for every v, small ones included, and it is the identity at v = 0.
+// The discrete Gaussian of variance v: the Gaussian sampled at the integers, q^(n^2) for the taps -N..N,
+// N = ceil(4 sqrt(v)) (at most kMaxN), normalised, with q = exp(-1 / (2 s^2)) chosen so that its variance, over
+// those taps, is v. Its transfer function is the continuous Gaussian's of standard deviation s, periodised: from
+// v = 1/2 on (downscales of about 1/2 and beyond), close to the continuous Gaussian of variance v up to about 1/3
+// cycle per pixel, and weaker near the source's Nyquist frequency, where its periodic copy overlaps it. Lindeberg's
+// discrete Gaussian exp(-v) I_n(v), which Feline used before, has the transfer function exp(-v (1 - cos(2 pi f))),
+// much weaker at those frequencies (at 1/3 cycle per pixel and v = 1.2, the variance of a downscale by 3: 0.16
+// against 0.07), which let the star's moire through at downscales of about 1/2.5 to 1/4 (#458).
+// The identity at v = 0; for v <= 1/16 (N = 1), the three taps (v / 2, 1 - v, v / 2), of variance v.
 struct OfxsFilterFelineGauss
 {
     static constexpr int kMaxN = 26; // ceil(4 c sqrt(16^2 - 1)) = 25 (the largest variance, at the cap), plus one
     int N;
     double k[2 * kMaxN + 1]; // k[N + n] for the offset n
 };
+
+// The sum of q^(n^2) for |n| <= N (s0), and its moments sum n^2 q^(n^2) (s2) and sum n^4 q^(n^2) (s4), q = exp(t),
+// with q^(n^2) by the recurrence q^((n+1)^2) = q^(n^2) q^(2 n + 1); with k, the terms q^(n^2) into k[N + n], k[N - n]
+inline void
+ofxsFilterFelineGaussMoments(int N,
+                             double t,
+                             double* s0,
+                             double* s2,
+                             double* s4,
+                             double* k = nullptr)
+{
+    const double q = std::exp(t);
+    const double q2 = q * q;
+    double w = 1.; // q^(n^2)
+    double step = q; // q^(2 n + 1)
+    double a = 1., b = 0., c = 0.;
+    if (k) {
+        k[N] = 1.;
+    }
+    for (int n = 1; n <= N; ++n) {
+        w *= step;
+        step *= q2;
+        const double n2 = (double)n * n;
+        a += 2. * w;
+        b += 2. * n2 * w;
+        c += 2. * n2 * n2 * w;
+        if (k) {
+            k[N + n] = w;
+            k[N - n] = w;
+        }
+    }
+    *s0 = a;
+    *s2 = b;
+    *s4 = c;
+}
 
 inline void
 ofxsFilterFelineGaussCompute(double v,
@@ -4986,43 +5027,55 @@ ofxsFilterFelineGaussCompute(double v,
 
         return;
     }
-    if (v < 1e-30) {
-        // I_1(v) / I_0(v) = v / 2 within rounding, and I_2 / I_0 = v^2 / 8 is below it: the closed form, where the
-        // recurrence below would overflow (its 2 n / v)
-        g->N = 1;
-        g->k[0] = 0.5 * v / (1. + v);
-        g->k[1] = 1. / (1. + v);
-        g->k[2] = g->k[0];
+    const int N = (std::min)( (int)std::ceil( 4. * std::sqrt(v) ), (int)OfxsFilterFelineGauss::kMaxN );
+    g->N = N;
+    if (N == 1) {
+        // v <= 1/16: the taps (v / 2, 1 - v, v / 2), of variance v
+        g->k[0] = 0.5 * v;
+        g->k[1] = 1. - v;
+        g->k[2] = 0.5 * v;
 
         return;
     }
-    const int N = (std::min)( (int)std::ceil( 4. * std::sqrt(v) ), (int)OfxsFilterFelineGauss::kMaxN );
-    g->N = N;
-    // The weights are normalised over |n| <= N, so only the ratios I_n(v) / I_0(v) matter. They come from
-    // Miller's backward recurrence I_(n-1) = I_(n+1) + (2 n / v) I_n, which is stable for I_n, started at
-    // I_(M+1) = 0, I_M = 1, with M beyond N by enough that the start's error is below rounding: with
-    // M = N + 4 + 2 sqrt(v), the weights are those of the power series of I_n within 1e-15 for v from 1e-300 to
-    // 40 (functional_filter_dispatch). From v = 1e-30 up, the largest value, I_0 / I_M, is below 1e185.
-    const int M = N + 4 + (int)std::ceil( 2. * std::sqrt(v) );
-    const double s2 = 2. / v;
-    double next = 0.; // I_(n+1)
-    double cur = 1.; // I_n
-    for (int n = M; n > 0; --n) {
-        if (n <= N) {
-            g->k[N + n] = cur;
+    // Newton's method on t = log q for the variance m(t) = s2 / s0, which increases with t, of derivative
+    // s4 / s0 - m^2 (the variance of n^2), kept within a bracket: t = -1 / v (the Gaussian of variance v / 2,
+    // whose sampled and truncated variance is below v / 2) and t = 0 (the uniform weights, of variance
+    // N (N + 1) / 3 > v, as N >= 4 sqrt(v) >= 2). It starts at t = -1 / (2 v), the Gaussian of variance v, which
+    // its sampling and truncation bring just below v; with five taps (N = 2, 1/16 < v <= 1/4), where sampling
+    // takes most of the variance away, at the three taps' root log(v / (2 (1 - v))) instead, which the taps at
+    // +-2 bring just above v (also the bracket's upper end). It stops within 1e-14 of v, above the rounding of m:
+    // 3.75 evaluations on average, 5 at most, over 40000 variances from 1/16 to 40.
+    double lo = -1. / v;
+    double hi = 0.;
+    double t = -0.5 / v;
+    if (N == 2) {
+        t = hi = std::log( v / ( 2. * (1. - v) ) );
+    }
+    double s0 = 1., s2 = 0., s4 = 0.;
+    for (int it = 0; it < 64; ++it) {
+        ofxsFilterFelineGaussMoments(N, t, &s0, &s2, &s4, g->k);
+        const double m = s2 / s0;
+        const double e = m - v;
+        if ( !(std::abs(e) > 1e-14 * v) ) {
+            break;
         }
-        const double prev = next + (n * s2) * cur;
-        next = cur;
-        cur = prev;
+        if (e < 0.) {
+            lo = t;
+        } else {
+            hi = t;
+        }
+        double next = t - e / (s4 / s0 - m * m);
+        if ( !(next > lo && next < hi) ) {
+            next = 0.5 * (lo + hi);
+        }
+        if (next == t) {
+            break;
+        }
+        t = next;
     }
-    g->k[N] = cur;
-    double sum = cur;
-    for (int n = 1; n <= N; ++n) {
-        g->k[N - n] = g->k[N + n];
-        sum += 2. * g->k[N + n];
-    }
+    const double inv = 1. / s0;
     for (int i = 0; i <= 2 * N; ++i) {
-        g->k[i] /= sum;
+        g->k[i] *= inv;
     }
 }
 
