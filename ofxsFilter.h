@@ -126,9 +126,6 @@ enum FilterDownscaleSetEnum
 {
     eFilterDownscaleSetAll = 0,
     eFilterDownscaleSetExactSupersampling,
-    // Deprecated: the name before the options were reordered, so that openfx-misc master (its Reformat) still builds
-    // against SupportExt; removed once openfx-misc's submodule bump renames its use
-    eFilterDownscaleSetSupersamplingExact = eFilterDownscaleSetExactSupersampling,
 };
 
 // The number of options of the set
