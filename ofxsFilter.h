@@ -103,6 +103,10 @@ namespace OFX {
     "image is not scaled down, the filter interpolates it.", "feline"
 #define kParamFilterDownscaleOptionRows "Rows", "Filter along the rows of the output: a rotated or skewed image stays " \
     "sharper than with Exact or Feline. Unlike them, this option changes the image even where it is not scaled down.", "rows"
+#define kParamFilterDownscaleOptionRowsCompat "Rows (compat)", "As Rows, but with the reference host's own roundings, " \
+    "edge cut, repeated edge and widths in perspective too, so that renders match its Transform, CornerPin and Card3D: " \
+    "within rounding on most pixels, but a few percent of the pixels in perspective differ. Choose Rows otherwise: it " \
+    "is the better filter.", "rowsCompat"
 #define kParamFilterDownscaleOptionNone "None", "One sample per output pixel, at its centre, with the chosen filter, whatever " \
     "the scale: the fastest option. Where the image is scaled down, the details smaller than an output pixel are skipped " \
     "instead of averaged: expect aliasing (jagged edges, moire on fine patterns, flickering in motion). Use it where the " \
@@ -114,11 +118,19 @@ namespace OFX {
 enum FilterDownscaleEnum
 {
     eFilterDownscaleExact = 0, // the per-pixel prefilter of the filter (ofxsFilterInterpolate2DPrefilter)
-    eFilterDownscaleRows, // along the rows of the output, as the reference's Transform (ofxsFilterInterpolate2DRows)
+    eFilterDownscaleRows, // along the rows of the output, the reference's Transform's design (ofxsFilterInterpolate2DRows)
+    eFilterDownscaleRowsCompat, // Rows with the reference's defects (OfxsFilterRowsCompatTraits)
     eFilterDownscaleFeline, // EWA by Feline (ofxsFilterInterpolate2DFeline)
     eFilterDownscaleSupersampling, // supersampling (ofxsFilterInterpolate2DSuper)
     eFilterDownscaleNone, // one sample per output pixel, whatever the scale (ofxsFilterInterpolate2D)
 };
+
+// Whether a Downscale Filtering value renders along the rows of the output: Rows or Rows (compat)
+constexpr bool
+ofxsFilterDownscaleIsRows(FilterDownscaleEnum downscale)
+{
+    return (downscale == eFilterDownscaleRows) || (downscale == eFilterDownscaleRowsCompat);
+}
 
 // The options a plug-in describes: all of them (FilterDownscaleEnum, in its order), or only Exact and Supersampling, in
 // that order (Reformat, whose transform is a scale, a translation, flips and a quarter turn, where Exact is exact)
@@ -159,7 +171,7 @@ ofxsFilterDownscaleIsValid(int value,
 }
 
 // The option index of a FilterDownscaleEnum in the options of the set: with eFilterDownscaleSetExactSupersampling,
-// Feline, Rows and None are Exact's (0)
+// Rows, Rows (compat), Feline and None are Exact's (0)
 constexpr int
 ofxsFilterDownscaleIndex(FilterDownscaleEnum downscale,
                          FilterDownscaleSetEnum options = eFilterDownscaleSetAll)
@@ -551,9 +563,9 @@ ofxsFoldedBlackOutside(const OFX::Image* src,
 // The Downscale Filtering choice (kParamFilterDownscale), for the plug-ins whose render uses
 // ofxsFilterInterpolate2DPrefilter(): define it right after ofxsFilterDescribeParamsInterpolate2D() (after
 // Black Outside), so that the parameters that Nuke also has keep its order (Nuke has no such knob).
-// options is eFilterDownscaleSetAll (Exact, Rows, Feline, Supersampling, None: the option indices are
-// FilterDownscaleEnum) or eFilterDownscaleSetExactSupersampling (Exact and Supersampling, indices 0 and 1: a Feline,
-// Rows or None default is Exact; Transform3x3Plugin reads the index by the number of options,
+// options is eFilterDownscaleSetAll (Exact, Rows, Rows (compat), Feline, Supersampling, None: the option indices are
+// FilterDownscaleEnum) or eFilterDownscaleSetExactSupersampling (Exact and Supersampling, indices 0 and 1: a Rows,
+// Rows (compat), Feline or None default is Exact; Transform3x3Plugin reads the index by the number of options,
 // ofxsFilterDownscaleFromIndex).
 // defaultValue is Exact unless given, the best compromise between speed and correctness; a released plug-in version,
 // which filtered with supersampling before this parameter, passes Supersampling, so that its projects render as before.
@@ -578,6 +590,8 @@ ofxsFilterDescribeParamDownscale(OFX::ImageEffectDescriptor &desc,
         param->appendOption(kParamFilterDownscaleOptionExact);
         assert(param->getNOptions() == eFilterDownscaleRows);
         param->appendOption(kParamFilterDownscaleOptionRows);
+        assert(param->getNOptions() == eFilterDownscaleRowsCompat);
+        param->appendOption(kParamFilterDownscaleOptionRowsCompat);
         assert(param->getNOptions() == eFilterDownscaleFeline);
         param->appendOption(kParamFilterDownscaleOptionFeline);
         assert(param->getNOptions() == eFilterDownscaleSupersampling);
@@ -586,7 +600,7 @@ ofxsFilterDescribeParamDownscale(OFX::ImageEffectDescriptor &desc,
         param->appendOption(kParamFilterDownscaleOptionNone);
     }
     assert( param->getNOptions() == ofxsFilterDownscaleNOptions(options) );
-    // (with Exact and Supersampling, a Feline, Rows or None default is Exact)
+    // (with Exact and Supersampling, a Rows, Rows (compat), Feline or None default is Exact)
     param->setDefault( ofxsFilterDownscaleIndex(defaultValue, options) );
     if (page) {
         page->addChild(*param);
@@ -3079,6 +3093,50 @@ ofxsFilterRowsMaxTaps(FilterEnum filter)
 template <FilterEnum filter>
 using OfxsFilterRowsTaps = OfxsFilterTaps<ofxsFilterRowsMaxTaps(filter)>;
 
+// The variants of Rows, as a compile-time parameter of its kernels (ofxsFilterRowsTaps, ofxsFilterInterpolate2DRows,
+// OfxsFilterRowsRow and transform3x3InterpolateRow): Rows itself (OfxsFilterRowsTraits, every flag false) and
+// Rows (compat) (OfxsFilterRowsCompatTraits), which also reproduces the reference host's defects, each under its flag
+// (doc/filtering.md, "Rows (compat)"). Each defect's code is under if constexpr, so that Rows compiles to the code
+// it has without them.
+struct OfxsFilterRowsTraits
+{
+    // the Mitchell table is the cubic of B = C = 0.33 (ofxsFilterRowsTable)
+    static constexpr bool mitchell033 = false;
+    // the distance of each tap in entries is rounded to single precision before its entry is taken (ofxsFilterRowsTaps)
+    static constexpr bool floatTaps = false;
+    // where the width is over 48, every tap reads the entry floor(d) + 1 of its distance d, not the nearest one
+    // (ofxsFilterRowsNextEntry)
+    static constexpr bool nextEntryAbove48 = false;
+    // with Black Outside, only the output pixels that meet the image of the source grown by one pixel are rendered
+    // (transform3x3InterpolateRow)
+    static constexpr bool cutEdge = false;
+    // in perspective, the width across a row is a line over the source columns (ofxsFilterRowsCrossOfRow)
+    static constexpr bool perspectiveLine = false;
+    // with Black Outside, an affine transform with H(0,0) = 1 that is not a copy (a translation, a skew) repeats the
+    // edge columns of the source along the row (ofxsFilterRowsRepeatsEdge)
+    static constexpr bool repeatEdgeX = false;
+};
+
+// Rows (compat): Rows with the reference host's defects
+struct OfxsFilterRowsCompatTraits
+{
+    static constexpr bool mitchell033 = true;
+    static constexpr bool floatTaps = true;
+    static constexpr bool nextEntryAbove48 = true;
+    static constexpr bool cutEdge = true;
+    static constexpr bool perspectiveLine = true;
+    static constexpr bool repeatEdgeX = true;
+};
+
+// The B = C of the Mitchell table of Rows (compat): measured, the reference's kernel is 0.89 at 0 and 0.055 at one
+// pixel, the cubic of B = C = 0.33, not 8 / 9 and 1 / 18 (B = C = 1 / 3, Mitchell's, which Rows reads)
+constexpr double kOfxsFilterRowsCompatMitchellBC = 0.33;
+
+// Where the width of a filter of Rows (compat) is over this, each of its taps reads the entry floor(d) + 1 of its
+// distance d in entries, not the nearest one: half an entry later on average, and at a tie the entry after it
+// (measured: the line impulses of shrinks by 48 and less, 48.0001 and more, ties or not)
+constexpr double kOfxsFilterRowsCompatNextEntryWidth = 48.;
+
 // The table of a filter for ofxsFilterInterpolate2DRows(): a pointer to its entry 0, valid from -3 * 64 to 3 * 64
 // (the largest radius, Lanczos6's), the kernel at entry / 64 pixels from the sample (0 beyond its radius).
 // The truncated kernels of the sinc-based filters do not sum to 1 over the taps of an image that is not
@@ -3086,9 +3144,9 @@ using OfxsFilterRowsTaps = OfxsFilterTaps<ofxsFilterRowsMaxTaps(filter)>;
 // half a pixel of the sample (-32 < entry <= 32) is 1 minus the other entries one pixel apart (measured with
 // Lanczos4, Lanczos6 and Sinc4: the weights are its, to 5 decimals). The other filters sum to 1 as they
 // are. Mitchell is the Mitchell-Netravali cubic with B = C = 1 / 3, as in the other options (8 / 9 at 0, 1 / 18 at
-// one pixel). The table is built at the first use
-// (thread-safe), and a caller reads the pointer once per axis.
-template <FilterEnum filter>
+// one pixel); with mitchell033 (Rows (compat)), the reference's, B = C = kOfxsFilterRowsCompatMitchellBC. The table is
+// built at the first use (thread-safe), and a caller reads the pointer once per axis.
+template <FilterEnum filter, bool mitchell033 = false>
 const double*
 ofxsFilterRowsTable()
 {
@@ -3101,7 +3159,11 @@ ofxsFilterRowsTable()
         Table()
         {
             for (int e = -R * N; e <= R * N; ++e) {
-                k[e + R * N] = ofxsFilterKernel(filter, (double)e / N);
+                if constexpr (mitchell033 && (filter == eFilterMitchell)) {
+                    k[e + R * N] = ofxsFilterBCKernel(kOfxsFilterRowsCompatMitchellBC, kOfxsFilterRowsCompatMitchellBC, (double)e / N);
+                } else {
+                    k[e + R * N] = ofxsFilterKernel(filter, (double)e / N);
+                }
             }
             if ( (filter == eFilterLanczos4) || (filter == eFilterLanczos6) || (filter == eFilterSinc4) ) {
                 for (int e = -N / 2 + 1; e <= N / 2; ++e) {
@@ -3141,10 +3203,64 @@ ofxsFilterRowsEntryOffset(double f,
     return std::ceil(n * 0.5 - 0.5 - f * n);
 }
 
+// Whether the taps of the variant Traits of Rows, for a filter widened by w (clamped), read the entry floor(d) + 1 of
+// their distance d in entries (nextEntryAbove48, w over kOfxsFilterRowsCompatNextEntryWidth), not the nearest one
+template <class Traits>
+constexpr bool
+ofxsFilterRowsNextEntry(double w)
+{
+    if constexpr (Traits::nextEntryAbove48) {
+        return w > kOfxsFilterRowsCompatNextEntryWidth;
+    } else {
+        return false;
+    }
+}
+
+// ofxsFilterRowsEntryOffset for the variant Traits of Rows, for a filter widened by w (clamped): where
+// ofxsFilterRowsNextEntry, the tap of the pixel i reads the entry floor(d) + 1 of its distance d = (i + 0.5 - f) n,
+// that is i n + floor(n / 2 - f n) + 1 (Rows (compat), as the reference reads it)
+template <class Traits>
+inline double
+ofxsFilterRowsEntryOffsetOf(double f,
+                            int n,
+                            double w)
+{
+    if ( ofxsFilterRowsNextEntry<Traits>(w) ) {
+        return std::floor(n * 0.5 - f * n) + 1.;
+    }
+
+    return ofxsFilterRowsEntryOffset(f, n);
+}
+
+// With floatTaps (Rows (compat)): whether the taps of a filter at f, n entries per pixel (the width w, clamped), are
+// within single precision of the distance where their entry changes (half an entry, or where ofxsFilterRowsNextEntry
+// a whole one). Every tap's distance (i + 0.5 - f) n has the same fraction, and is at
+// most R + 2 n entries (R the filter's radius in entries): within a relative 2^-24 of that change, the rounding of
+// the distance to single precision, which the reference does, may move it across, so those taps are rounded one by one
+// (ofxsFilterRowsTaps); the others read the entries that one rounding for all the taps gives. Always false for Rows.
+template <class Traits, FilterEnum filter>
+inline bool
+ofxsFilterRowsNearTie(double f,
+                      int n,
+                      double w)
+{
+    if constexpr (Traits::floatTaps) {
+        const bool whole = ofxsFilterRowsNextEntry<Traits>(w);
+        const double c = n * 0.5 - f * n + (whole ? 0. : 0.5); // the change of entry at an integer c
+        const double tol = (ofxsFilterRadius(filter) * kOfxsFilterRowsTable + 2. * n) * 0x1p-23;
+
+        return std::abs( c - std::floor(c + 0.5) ) <= tol;
+    } else {
+        return false;
+    }
+}
+
 // The taps of ofxsFilterInterpolate2DRows() along one axis, as ofxsFilterPrefilterTaps() but for the table:
 // the kernel widened by w (clamped by the caller, see ofxsFilterPrefilterClampWidth) at the source coordinate
-// f, on the pixels whose centre is within ofxsFilterRowsReach() of f. Some of the weights may be 0.
-template <FilterEnum filter>
+// f, on the pixels whose centre is within ofxsFilterRowsReach() of f. Some of the weights may be 0. Traits: the
+// variant of Rows (OfxsFilterRowsTraits); Rows (compat) reads its own Mitchell table, and the entries as the reference
+// reads them (ofxsFilterRowsEntryOffsetOf, ofxsFilterRowsNearTie).
+template <FilterEnum filter, class Traits = OfxsFilterRowsTraits>
 bool
 ofxsFilterRowsTaps(double f,
                    double w,
@@ -3160,14 +3276,28 @@ ofxsFilterRowsTaps(double f,
     const double reach = ofxsFilterRowsReach(filter, w);
     const int i1 = ofxsFloorToPixel(f - 0.5 - reach) + 1;
     const int n = (std::min)( ofxsFloorToPixel(f - 0.5 + reach) - i1 + 1, OfxsFilterRowsTaps<filter>::capacity );
-    const double* table = ofxsFilterRowsTable<filter>();
+    const double* table = ofxsFilterRowsTable<filter, Traits::mitchell033>();
     double sum = 0.;
+    if constexpr (Traits::floatTaps) {
+        if ( ofxsFilterRowsNearTie<Traits, filter>(f, entries, w) ) {
+            // each tap's distance in entries rounded to single precision, then its entry (Rows (compat))
+            const bool whole = ofxsFilterRowsNextEntry<Traits>(w);
+            for (int i = 0; i < n; ++i) {
+                const double d = (double)(float)( (i1 + i + 0.5 - f) * entries );
+                const double entry = whole ? std::floor(d) + 1. : std::ceil(d - 0.5);
+                taps->k[i] = (std::abs(entry) <= RN) ? table[(int)entry] : 0.;
+                sum += taps->k[i];
+            }
+
+            return ofxsFilterTapsNormalise(i1, n, sum, blackOutside, b1, b2, r1, r2, taps);
+        }
+    }
     // The entry of the pixel i is the nearest to its distance (i + 0.5 - f) * entries; a tie (a tap exactly half an
     // entry away) goes to the lower entry, as the reference does: ceil((i + 0.5 - f) * entries - 0.5), that is
     // i * entries + q, with q = ceil(entries / 2 - 0.5 - f * entries) computed once for all the taps
     // (ofxsFilterRowsEntryOffset). In exact arithmetic the same entries; in double, the taps on a tie read the same entry
     // as the reference, where the distance of each tap, rounded on its own, can land a few ulps on either side of the tie.
-    const double q = ofxsFilterRowsEntryOffset(f, entries);
+    const double q = ofxsFilterRowsEntryOffsetOf<Traits>(f, entries, w);
     const double e0 = (double)i1 * entries + q; // the entry of the first tap, within RN + entries of 0
     if ( !(std::abs(e0) <= 2 * RN) ) {
         // f too large (beyond about 1e14) for the entries to be computed: no tap (taps->n is 0)
@@ -3385,10 +3515,92 @@ ofxsFilterRowsFinish(const double* acc,
     }
 }
 
+// The width of the filter across the row of Rows (compat) in perspective, for one output row (ofxsFilterRowsCrossOfRow):
+// the reference does not take it at each pixel, it draws a straight line per source column (or row) between the widths
+// of the two ends of the output row.
+struct OfxsFilterRowsCross
+{
+    bool on = false;
+    double wL = 1.; // the width at the first pixel of the row
+    double wR = 1.; // the width at its last pixel
+    int first = 0; // the source column that has wL
+    int count = 1; // the columns from wL to wR
+
+    // between wL and wR: the columns before the first one and after the last one have the width of that end, so that
+    // no width is beyond those of the row's ends (the source RoI is sized for them, ofxsFilterRowsWidthsRegion)
+    double width(int column) const
+    {
+        const double t = (double)(column - first) / count;
+
+        return wL + (wR - wL) * ( (t > 0.) ? (std::min)(t, 1.) : 0. );
+    }
+};
+
+// What Rows (compat) knows of an output row beyond its pixels (transform3x3InterpolateRow): with perspectiveLine, the
+// widths across it in perspective; with repeatEdgeX, whether its taps along the row repeat the edge pixels of the
+// source instead of black (Black Outside on a translation, ofxsFilterRowsRepeatsEdge). Rows has none.
+struct OfxsFilterRowsCompatRow
+{
+    OfxsFilterRowsCross cross;
+    bool repeatAlong = false;
+};
+
+// The width across a row of the variant Traits of Rows at the source column c (or row): wc, but in perspective
+// (perspectiveLine, perColumn: a row along the source rows with compat->cross on), the width of the row's line there
+template <class Traits>
+inline double
+ofxsFilterRowsColumnWidth([[maybe_unused]] const OfxsFilterRowsCompatRow* compat,
+                          [[maybe_unused]] bool perColumn,
+                          [[maybe_unused]] int c,
+                          double wc)
+{
+    if constexpr (Traits::perspectiveLine) {
+        if (perColumn) {
+            return ofxsFilterPrefilterClampWidth(compat->cross.width(c), kOfxsFilterRowsMaxWidth);
+        }
+    }
+
+    return wc;
+}
+
+// With Black Outside, whether the taps of the variant Traits of Rows along the row are black beyond the source: they
+// are, but where they repeat its edge (repeatEdgeX, compat->repeatAlong: Rows (compat) on a translation or a skew)
+template <class Traits>
+inline bool
+ofxsFilterRowsBlackAlong(bool blackOutside,
+                         [[maybe_unused]] const OfxsFilterRowsCompatRow* compat)
+{
+    if constexpr (Traits::repeatEdgeX) {
+        return blackOutside && !(compat && compat->repeatAlong);
+    } else {
+        return blackOutside;
+    }
+}
+
+// The column (or source row) where the row's line is crossed for the tap at c along the row: c, but where the taps
+// along the row repeat the edge (blackAlong, from ofxsFilterRowsBlackAlong, differs from blackOutside), the edge
+// column of [b1, b2) that they read, as the reference does
+template <class Traits>
+inline int
+ofxsFilterRowsCrossColumn(int c,
+                          [[maybe_unused]] bool blackAlong,
+                          [[maybe_unused]] bool blackOutside,
+                          [[maybe_unused]] int b1,
+                          [[maybe_unused]] int b2)
+{
+    if constexpr (Traits::repeatEdgeX) {
+        if (blackAlong != blackOutside) {
+            return (std::max)( b1, (std::min)(c, b2 - 1) );
+        }
+    }
+
+    return c;
+}
+
 // Interpolation along the rows of the output, as the reference's Transform and Card3D do it (measured with
 // the image of one white pixel through 70 affine transforms: the weights below are its, to 5 decimals; in
-// perspective the reference sizes the filter of the other axis in a way that was not found, see
-// doc/filtering.md).
+// perspective Rows sizes the filter of the other axis from its own Jacobian, and Rows (compat) reproduces the
+// reference's sizing where it is known: OfxsFilterRowsCompatTraits, doc/filtering.md, "Rows (compat)").
 // A row of the output is a line across the source image: its direction is (Jxx, Jyx). If |Jxx| >= |Jyx| the
 // line follows the rows of the source: the filter along x is centred on fx and widened by |Jxx| (the step
 // along the row), and in each column i that it takes in, the filter along y is centred on the line, at
@@ -3420,8 +3632,10 @@ ofxsFilterRowsFinish(const double* acc,
 // degrees and 0.1 that overlap it by 4 % and that it leaves black). Its filters then stop short of their reach, and the
 // edge of a picture scaled down ends on a step. That cut is not reproduced: Rows renders the whole fade, as the source
 // padded with black gives it, and differs from the reference on the pixels that the cut leaves black, at every scale.
+// Traits: the variant of Rows (OfxsFilterRowsTraits); with Rows (compat) (OfxsFilterRowsCompatTraits), compat gives what
+// it knows of the row (OfxsFilterRowsCompatRow), or nullptr.
 // note that the center of pixel (0,0) has pixel coordinates (0.5,0.5)
-template <class PIX, int nComponents, FilterEnum filter, bool clamp>
+template <class PIX, int nComponents, FilterEnum filter, bool clamp, class Traits = OfxsFilterRowsTraits>
 void
 ofxsFilterInterpolate2DRows(double fx,
                             double fy,            //!< coordinates of the pixel to be interpolated in srcImg in pixel coordinates
@@ -3433,7 +3647,8 @@ ofxsFilterInterpolate2DRows(double fx,
                             bool blackOutside,
                             float *tmpPix, //!< destination pixel in float format
                             FilterClampEnum clampMode = FilterClampEnum::eFilterClampSourceRange, //!< clamp's passes
-                            bool clipNegative = false) //!< eFilterClampNegative's Clamp: clip the first pass
+                            bool clipNegative = false, //!< eFilterClampNegative's Clamp: clip the first pass
+                            const OfxsFilterRowsCompatRow* compat = nullptr) //!< Rows (compat): the row, or nullptr
 {
     assert( !clipNegative || (clampMode == FilterClampEnum::eFilterClampNegative) );
     if constexpr (filter == eFilterBox) {
@@ -3476,7 +3691,14 @@ ofxsFilterInterpolate2DRows(double fx,
     const int cr1 = rows ? rod.y1 : rod.x1, cr2 = rows ? rod.y2 : rod.x2;
     OfxsFilterRowsTaps<filter> ta;
     OfxsFilterRowsTaps<filter> tc;
-    if ( !ofxsFilterRowsTaps<filter>(fa, wa, blackOutside, ab1, ab2, ar1, ar2, &ta) ) {
+    // Rows (compat): the taps along the row repeat the source's edge (repeatEdgeX), and in perspective each column has
+    // the width of the row's line (perspectiveLine)
+    const bool blackAlong = ofxsFilterRowsBlackAlong<Traits>(blackOutside, compat);
+    const bool perColumn = Traits::perspectiveLine && compat && compat->cross.on && rows;
+    const auto alongColumn = [&](int c) {
+        return ofxsFilterRowsCrossColumn<Traits>(c, blackAlong, blackOutside, ab1, ab2);
+    };
+    if ( !ofxsFilterRowsTaps<filter, Traits>(fa, wa, blackAlong, ab1, ab2, ar1, ar2, &ta) ) {
         // no tap (e.g. near the int range limits)
         ofxsFilterInterpolate2D<PIX, nComponents, filter, clamp>(fx, fy, srcImg, blackOutside, tmpPix);
 
@@ -3501,15 +3723,18 @@ ofxsFilterInterpolate2DRows(double fx,
         }
         bool any = false;
         double fPrev = 0.;
+        [[maybe_unused]] double wPrev = 0.; // (Rows (compat) in perspective: the width of that column)
         int have = 0; // the taps of a column, computed once where they don't change (as below)
         for (int i = 0; i < ta.n; ++i) {
             if (ta.k[i] == 0.) {
                 continue;
             }
-            const double f = fc + slope * (ta.first + i + 0.5 - fa);
-            if ( (have == 0) || (f != fPrev) ) {
+            const double f = fc + slope * (alongColumn(ta.first + i) + 0.5 - fa);
+            const double wci = ofxsFilterRowsColumnWidth<Traits>(compat, perColumn, ta.first + i, wc);
+            if ( (have == 0) || (f != fPrev) || (Traits::perspectiveLine && (wci != wPrev)) ) {
                 fPrev = f;
-                have = ofxsFilterRowsTaps<filter>(f, wc, blackOutside, cb1, cb2, cr1, cr2, &tc) ? 1 : -1;
+                wPrev = wci;
+                have = ofxsFilterRowsTaps<filter, Traits>(f, wci, blackOutside, cb1, cb2, cr1, cr2, &tc) ? 1 : -1;
             }
             if (have < 0) {
                 continue;
@@ -3541,15 +3766,18 @@ ofxsFilterInterpolate2DRows(double fx,
     // The taps of a column (or row) depend only on where the line crosses it: without a slope (a scale), every
     // column has the same taps, computed once. The same values in the same order, so the same result.
     double fPrev = 0.;
-    int have = 0; // 0: none yet; 1: tc holds the taps at fPrev; -1: there are none at fPrev
+    [[maybe_unused]] double wPrev = 0.; // (Rows (compat) in perspective: the width of that column)
+    int have = 0; // 0: none yet; 1: tc holds the taps at fPrev (and wPrev); -1: there are none at fPrev
     for (int i = 0; i < ta.n; ++i) {
         if (ta.k[i] == 0.) {
             continue;
         }
-        const double f = fc + slope * (ta.first + i + 0.5 - fa);
-        if ( (have == 0) || (f != fPrev) ) {
+        const double f = fc + slope * (alongColumn(ta.first + i) + 0.5 - fa);
+        const double wci = ofxsFilterRowsColumnWidth<Traits>(compat, perColumn, ta.first + i, wc);
+        if ( (have == 0) || (f != fPrev) || (Traits::perspectiveLine && (wci != wPrev)) ) {
             fPrev = f;
-            have = ofxsFilterRowsTaps<filter>(f, wc, blackOutside, cb1, cb2, cr1, cr2, &tc) ? 1 : -1;
+            wPrev = wci;
+            have = ofxsFilterRowsTaps<filter, Traits>(f, wci, blackOutside, cb1, cb2, cr1, cr2, &tc) ? 1 : -1;
         }
         if (have < 0) {
             continue;
@@ -3601,6 +3829,7 @@ struct OfxsFilterRowsScratch
 
     Axis axes[2]; // 0: the columns of results along the source rows; 1: along the source columns
     std::optional<FilterEnum> filter; // the filter of phases
+    bool mitchell033 = false; // and its table (OfxsFilterRowsTraits::mitchell033)
     std::vector<Phase> phases[kOfxsFilterRowsTable + 1]; // by entries per pixel n: its n phases (empty: not built yet)
 };
 
@@ -3614,8 +3843,10 @@ struct OfxsFilterRowsScratch
 // differ from the per-pixel render by float rounding (a column's sum is weighted, where the per-pixel render weighs
 // each pixel), and in perspective by the rounding of where the row's line crosses a column (drawn once per row, there
 // from each pixel). A pixel whose step along the row is wider than the widest filter (near a horizon), or whose row
-// has no line, is rendered per pixel. Not for Impulse and Box.
-template <class PIX, int nComponents, FilterEnum filter>
+// has no line, is rendered per pixel. Not for Impulse and Box. Traits: the variant of Rows (ofxsFilterInterpolate2DRows);
+// with Rows (compat), in perspective each column gets the width of the row's line (OfxsFilterRowsCompatRow), so a run
+// then holds the columns of the row, whatever the width at its pixels.
+template <class PIX, int nComponents, FilterEnum filter, class Traits = OfxsFilterRowsTraits>
 class OfxsFilterRowsRow
 {
 public:
@@ -3626,7 +3857,8 @@ public:
                       bool clamp,
                       FilterClampEnum clampMode,
                       bool clipNegative,
-                      OfxsFilterRowsScratch* scratch) // the arrays, kept by the caller from row to row
+                      OfxsFilterRowsScratch* scratch, // the arrays, kept by the caller from row to row
+                      const OfxsFilterRowsCompatRow* compat = nullptr) // Rows (compat): the row, or nullptr
         : _srcImg(srcImg)
         , _blackOutside(blackOutside)
         , _clamp(clamp)
@@ -3638,15 +3870,19 @@ public:
         , _data( (const char*)srcImg->getPixelData() )
         , _rowBytes( srcImg->getRowBytes() )
         , _scratch(scratch)
+        , _compat(compat)
     {
         static_assert(ofxsFilterRadius(filter) > 0, "Rows' row buffer is for kernel filters");
         assert( !clipNegative || (clampMode == FilterClampEnum::eFilterClampNegative) );
-        if (scratch->filter != filter) {
+        if ( (scratch->filter != filter) || (scratch->mitchell033 != Traits::mitchell033) ) {
             for (std::vector<OfxsFilterRowsScratch::Phase>& phases : scratch->phases) {
                 phases.clear();
             }
             scratch->filter = filter;
+            scratch->mitchell033 = Traits::mitchell033;
         }
+        _blackAlong = ofxsFilterRowsBlackAlong<Traits>(blackOutside, compat);
+        _perColumn = Traits::perspectiveLine && compat && compat->cross.on;
         for (int a = 0; a < 2; ++a) {
             // (a caller may keep one scratch across renders with another number of components, or without clamp)
             Store& st = scratch->axes[a];
@@ -3775,16 +4011,18 @@ private:
         const double wa = ofxsFilterPrefilterClampWidth(std::abs(along), kOfxsFilterRowsMaxWidth);
         Taps ta;
         if ( !_lines[rows ? 0 : 1].ok || !(std::abs(along) <= kOfxsFilterRowsMaxWidth) ||
-             !tableTaps(rows ? fx : fy, _entries[0].of(wa), &ta) ) {
+             !tableTaps(rows ? fx : fy, _entries[0].of(wa), wa, &ta) ) {
             // no line, a step along the row wider than the widest filter (near a horizon: neighbouring pixels share no
-            // column), or no tap
+            // column), no tap, or Rows (compat)'s taps along the row near a tie (tableTaps: rounded one by one)
             perPixel<clamp>(fx, fy, J, tmpPix);
 
             return;
         }
         const double wc = ofxsFilterPrefilterClampWidth(std::abs(rows ? J[3] : J[1]), kOfxsFilterRowsMaxWidth);
         Run& run = _runs[rows ? 0 : 1];
-        cover(run, rows, _entries[1].of(wc), wc, ta.first + ta.offset[0], ta.first + ta.offset[ta.n - 1]);
+        // (Rows (compat) in perspective: each column has the width of the row's line, -1 in the run)
+        const int nc = (perColumn(rows) ? -1 : _entries[1].of(wc));
+        cover(run, rows, nc, wc, ta.first + ta.offset[0], ta.first + ta.offset[ta.n - 1]);
         // along the row, over the column results
         const Store& st = *run.store;
         double acc[nComponents];
@@ -3815,8 +4053,37 @@ private:
                   const double J[4],
                   float* tmpPix) const
     {
-        ofxsFilterInterpolate2DRows<PIX, nComponents, filter, clamp>(fx, fy, J[0], J[1], J[2], J[3], _srcImg, _blackOutside, tmpPix, _clampMode,
-                                                                     _clipNegative);
+        ofxsFilterInterpolate2DRows<PIX, nComponents, filter, clamp, Traits>(fx, fy, J[0], J[1], J[2], J[3], _srcImg, _blackOutside, tmpPix,
+                                                                             _clampMode, _clipNegative, _compat);
+    }
+
+    // with Black Outside, whether the columns along the row beyond the source are black (else they repeat its edge:
+    // Rows (compat) on a translation or a skew)
+    bool blackAlong() const
+    {
+        if constexpr (Traits::repeatEdgeX) {
+            return _blackAlong;
+        } else {
+            return _blackOutside;
+        }
+    }
+
+    // The column (or source row) where the row's line is crossed for the result of col (ofxsFilterRowsCrossColumn)
+    int crossColumn(bool rows,
+                    int col) const
+    {
+        return rows ? ofxsFilterRowsCrossColumn<Traits>(col, blackAlong(), _blackOutside, _bounds.x1, _bounds.x2) :
+               ofxsFilterRowsCrossColumn<Traits>(col, blackAlong(), _blackOutside, _bounds.y1, _bounds.y2);
+    }
+
+    // Rows (compat) in perspective, a row along the source rows: each column has the width of the row's line
+    bool perColumn(bool rows) const
+    {
+        if constexpr (Traits::perspectiveLine) {
+            return rows && _perColumn;
+        } else {
+            return false;
+        }
     }
 
     int size(const Run& run) const
@@ -3854,7 +4121,7 @@ private:
         // where the row follows the source rows without a slope (an axis-aligned scale), every column has the same taps:
         // the new columns are computed together, and a few ahead for the next pixels (up to the source's edge: beyond it
         // with Black Outside, a column only has flags)
-        const bool uniform = rows && (_lines[0].slope == 0.);
+        const bool uniform = rows && (_lines[0].slope == 0.) && !perColumn(rows);
         if (b > run.hi) {
             if (uniform) {
                 const int to = (std::max)( b, (std::min)( { b + kAhead, _bounds.x2 - 1, run.base + size(run) - 1 } ) );
@@ -3948,7 +4215,14 @@ private:
         Store& st = *run.store;
         const size_t e = (size_t)(col - run.base);
         double* const r = &st.v[e * nComponents];
-        if ( !columnTaps(rows, cross(rows, col), n, w) ) {
+        if constexpr (Traits::perspectiveLine) {
+            if ( perColumn(rows) ) {
+                // the width of the row's line at the column
+                w = ofxsFilterRowsColumnWidth<Traits>(_compat, true, col, w);
+                n = _entries[1].of(w);
+            }
+        }
+        if ( !columnTaps(rows, cross( rows, crossColumn(rows, col) ), n, w) ) {
             st.flags[e] = 0;
             for (int c = 0; c < nComponents; ++c) {
                 r[c] = 0.;
@@ -3957,8 +4231,8 @@ private:
             return;
         }
         constexpr std::ptrdiff_t pixelBytes = nComponents * sizeof(PIX);
-        const int index = rows ? ofxsFilterPrefilterTapIndex(col, _blackOutside, _bounds.x1, _bounds.x2, _rod.x1, _rod.x2) :
-                          ofxsFilterPrefilterTapIndex(col, _blackOutside, _bounds.y1, _bounds.y2, _rod.y1, _rod.y2);
+        const int index = rows ? ofxsFilterPrefilterTapIndex(col, blackAlong(), _bounds.x1, _bounds.x2, _rod.x1, _rod.x2) :
+                          ofxsFilterPrefilterTapIndex(col, blackAlong(), _bounds.y1, _bounds.y2, _rod.y1, _rod.y2);
         const std::ptrdiff_t step = rows ? _rowBytes : pixelBytes;
         const char* const base = (index < 0) ? nullptr :
                                  ( rows ? _data + (std::ptrdiff_t)index * pixelBytes : _data + index * _rowBytes ) + _col.shift * step;
@@ -3984,10 +4258,10 @@ private:
     {
         // the columns beyond the source (Black Outside) are computed one by one: the others, [d1, d2], together
         int d1 = c1, d2 = c2;
-        while ( (d1 <= d2) && (ofxsFilterPrefilterTapIndex(d1, _blackOutside, _bounds.x1, _bounds.x2, _rod.x1, _rod.x2) < 0) ) {
+        while ( (d1 <= d2) && (ofxsFilterPrefilterTapIndex(d1, blackAlong(), _bounds.x1, _bounds.x2, _rod.x1, _rod.x2) < 0) ) {
             compute(run, true, d1++, n, w);
         }
-        while ( (d2 >= d1) && (ofxsFilterPrefilterTapIndex(d2, _blackOutside, _bounds.x1, _bounds.x2, _rod.x1, _rod.x2) < 0) ) {
+        while ( (d2 >= d1) && (ofxsFilterPrefilterTapIndex(d2, blackAlong(), _bounds.x1, _bounds.x2, _rod.x1, _rod.x2) < 0) ) {
             compute(run, true, d2--, n, w);
         }
         if (d1 > d2) {
@@ -4016,7 +4290,7 @@ private:
         }
         int* const index = st.index.data();
         for (int i = 0; i < count; ++i) {
-            index[i] = ofxsFilterPrefilterTapIndex(d1 + i, _blackOutside, _bounds.x1, _bounds.x2, _rod.x1, _rod.x2) * nComponents;
+            index[i] = ofxsFilterPrefilterTapIndex(d1 + i, blackAlong(), _bounds.x1, _bounds.x2, _rod.x1, _rod.x2) * nComponents;
         }
         unsigned char flags = 0;
         for (int j = 0; j < _col.n; ++j) {
@@ -4072,9 +4346,10 @@ private:
         const int r1 = rows ? _rod.y1 : _rod.x1, r2 = rows ? _rod.y2 : _rod.x2;
         Taps t;
         bool ok = true;
-        if ( !tableTaps(f, n, &t) ) {
-            // beyond the tables, or a phase with no tap (then ofxsFilterRowsTaps finds none either)
-            ok = ofxsFilterRowsTaps<filter>(f, w, _blackOutside, b1, b2, r1, r2, &_tc);
+        if ( !tableTaps(f, n, w, &t) ) {
+            // beyond the tables, or a phase with no tap (then ofxsFilterRowsTaps finds none either), or Rows (compat)'s
+            // taps near a tie (ofxsFilterRowsNearTie)
+            ok = ofxsFilterRowsTaps<filter, Traits>(f, w, _blackOutside, b1, b2, r1, r2, &_tc);
             _col = { _tc.n, _tc.k, _tc.index, 0, _tc.black }; // (no tap: _tc.n is 0)
         } else if ( (t.first + t.offset[0] >= b1) && (t.first + t.offset[t.n - 1] < b2) ) {
             // every tap in the bounds: the table's offsets from the first pixel (measured: numbering each tap instead
@@ -4095,12 +4370,20 @@ private:
     // The taps of ofxsFilterRowsTaps<filter>(f, w) whose weight is not 0, n = ofxsFilterRowsEntries(w), from the
     // scratch's tables. The tap at the pixel i reads the entry i n + Q, Q = ceil(n / 2 - 0.5 - f n) (as
     // ofxsFilterRowsTaps computes it): with Q = p - m n (p in [0, n)), the tap m + j reads the entry j n + p, so its
-    // weight depends on n and the phase p alone. False if there is no tap, or if f n is beyond the tables (|Q| >= 1e9).
+    // weight depends on n and the phase p alone. False if there is no tap, or if f n is beyond the tables (|Q| >= 1e9),
+    // or with Rows (compat), if the taps are near a tie (ofxsFilterRowsNearTie: they are rounded one by one). w: the
+    // width (Rows (compat): ofxsFilterRowsEntryOffsetOf).
     bool tableTaps(double f,
                    int n,
+                   [[maybe_unused]] double w,
                    Taps* t)
     {
-        const double y = ofxsFilterRowsEntryOffset(f, n); // Q, as ofxsFilterRowsTaps computes it
+        if constexpr (Traits::floatTaps) {
+            if ( ofxsFilterRowsNearTie<Traits, filter>(f, n, w) ) {
+                return false;
+            }
+        }
+        const double y = ofxsFilterRowsEntryOffsetOf<Traits>(f, n, w); // Q, as ofxsFilterRowsTaps computes it
         if ( !(std::abs(y) < 1e9) ) {
             return false;
         }
@@ -4129,7 +4412,7 @@ private:
         if ( phases.empty() ) {
             constexpr int R = (std::min)(ofxsFilterRadius(filter), kOfxsFilterRowsTableRadius) * kOfxsFilterRowsTable;
             static_assert(R >= kOfxsFilterRowsTable, "R + p and R - p are not negative");
-            const double* table = ofxsFilterRowsTable<filter>();
+            const double* table = ofxsFilterRowsTable<filter, Traits::mitchell033>();
             phases.resize(n);
             for (int p = 0; p < n; ++p) {
                 const int j1 = -( (R + p) / n ), j2 = (R - p) / n;
@@ -4163,6 +4446,9 @@ private:
     const char* const _data;
     const std::ptrdiff_t _rowBytes;
     OfxsFilterRowsScratch* const _scratch;
+    const OfxsFilterRowsCompatRow* const _compat; // Rows (compat): the row, or nullptr
+    bool _blackAlong = true; // Rows (compat): blackAlong()
+    bool _perColumn = false; // Rows (compat): perColumn()
     Line _lines[2]; // 0: along the source rows, 1: along the source columns
     Run _runs[2]; // the same
     Entries _entries[2]; // along the row, across it
@@ -4211,6 +4497,19 @@ ofxsFilterOutputQuadOf(const OFX::Matrix3x3& H,
     return true;
 }
 
+// The bounding box of quad's corners
+inline OfxRectD
+ofxsFilterOutputQuadBounds(const OfxsFilterOutputQuad& quad)
+{
+    OfxRectD r = { HUGE_VAL, HUGE_VAL, -HUGE_VAL, -HUGE_VAL };
+    for (int c = 0; c < 4; ++c) {
+        r.x1 = (std::min)(r.x1, quad.x[c]); r.x2 = (std::max)(r.x2, quad.x[c]);
+        r.y1 = (std::min)(r.y1, quad.y[c]); r.y2 = (std::max)(r.y2, quad.y[c]);
+    }
+
+    return r;
+}
+
 // The image of the source RoD grown by grow.x source pixels on each side in x and grow.y in y, in output pixel
 // coordinates: the bounding box of its corners mapped by the inverse of H (ofxsFilterOutputQuadOf, false where it is)
 inline bool
@@ -4234,6 +4533,268 @@ ofxsFilterOutputRect(const OFX::Matrix3x3& H,
     rect->y2 = y2;
 
     return true;
+}
+
+// Rows (compat) with Black Outside: the output pixels that overlap the bounding box of quad (the image of the source
+// grown by one source pixel, ofxsFilterRowsCompatMeets), those that it reaches into rounded out
+inline void
+ofxsFilterRowsCompatBox(const OfxsFilterOutputQuad& quad,
+                        OfxRectI* box)
+{
+    const OfxRectD b = ofxsFilterOutputQuadBounds(quad);
+    box->x1 = ofxsFloorToPixel(b.x1);
+    box->y1 = ofxsFloorToPixel(b.y1);
+    box->x2 = -ofxsFloorToPixel(-b.x2); // ceil
+    box->y2 = -ofxsFloorToPixel(-b.y2);
+}
+
+// Rows (compat) with Black Outside: whether the output pixel (x, y) is rendered, as the reference renders it: it overlaps
+// the image quad of the source RoD grown by one source pixel on each side (ofxsFilterOutputQuadOf with a grow of 1), by
+// more than an edge (a pixel that only touches it is black, measured on translations by whole pixels along x); the
+// others are black. box: the pixels that overlap the bounding box of quad (ofxsFilterRowsCompatBox). The separating
+// axes of two convex polygons: those of the pixel are the box's, then the quad's edges.
+inline bool
+ofxsFilterRowsCompatMeets(const OfxsFilterOutputQuad& quad,
+                          const OfxRectI& box,
+                          int x,
+                          int y)
+{
+    if ( (x < box.x1) || (x >= box.x2) || (y < box.y1) || (y >= box.y2) ) {
+        return false;
+    }
+    const double cx = x + 0.5, cy = y + 0.5;
+    for (int i = 0; i < 4; ++i) {
+        const int j = (i + 1) & 3;
+        // the normal of the edge from corner i to corner j, and the quad and the pixel projected on it, from the pixel's
+        // centre
+        const double nx = quad.y[i] - quad.y[j];
+        const double ny = quad.x[j] - quad.x[i];
+        const double r = 0.5 * ( std::abs(nx) + std::abs(ny) );
+        double lo = HUGE_VAL, hi = -HUGE_VAL;
+        for (int c = 0; c < 4; ++c) {
+            const double d = nx * (quad.x[c] - cx) + ny * (quad.y[c] - cy);
+            lo = (std::min)(lo, d);
+            hi = (std::max)(hi, d);
+        }
+        if ( (lo >= r) || (hi <= -r) ) {
+            return false;
+        }
+    }
+
+    return true;
+}
+
+// The output pixels that the reference host renders with Black Outside (see the note on the reference host above
+// ofxsFilterInterpolate2DRows): those that overlap the image of the source RoD grown by one source pixel on each
+// side, as a box (Rows (compat) renders the pixels in it that meet that image, ofxsFilterRowsCompatMeets);
+// ofxsFilterRowsCrossOfRow needs it to tell whether the reference's output passes the format. H is the inverse
+// transform in pixel coordinates (output to source), rod the source RoD in pixels. False if H can't be inverted, or a corner maps to infinity or behind the camera.
+inline bool
+ofxsFilterRowsReferenceBox(const OFX::Matrix3x3& H,
+                           const OfxRectI& rod,
+                           OfxRectI* box)
+{
+    OfxsFilterOutputQuad quad = {};
+    const OfxPointD one = { 1., 1. };
+    if ( !ofxsFilterOutputQuadOf(H, rod, one, &quad) ) {
+        return false;
+    }
+    ofxsFilterRowsCompatBox(quad, box);
+
+    return true;
+}
+
+// The widths across the output row y of ofxsFilterInterpolate2DRows() when H (output to source, in pixels) has
+// perspective, as the reference sizes them (measured: one white source pixel at a time through its corner pin,
+// some 200 rows; doc/filtering.md). rod is the source RoD in pixels; format, if hasFormat, the output format in
+// pixels. False (cross->on too) if H has no perspective or the row is not one the rule was measured for: the
+// width is then |Jyy| at each pixel.
+// - The row is the strip [y, y + 1] of the output. pL and pR are the pixels of the lowest and highest x of its
+//   part inside the source RoD grown by one pixel. When the output box (ofxsFilterRowsReferenceBox) passes the
+//   format on the right, both are kept inside the format.
+// - wL and wR are |Jyy| at the centres of pL and pR.
+// - The reference filters a buffer of source columns [A, B]: two output pixels of source (one source pixel at
+//   least each) beyond the centres of pL and pR, and one column more. The width of a column is the line from
+//   wL to wR over B - A columns, counted from the first column of the buffer that exists (the source RoD's
+//   first one, or the first one that the format needs).
+inline bool
+ofxsFilterRowsCrossOfRow(const OFX::Matrix3x3& H,
+                         int y,
+                         const OfxRectI& rod,
+                         bool hasFormat,
+                         const OfxRectI& format,
+                         OfxsFilterRowsCross* cross)
+{
+    cross->on = false;
+    const double g = H(2,0), h = H(2,1);
+    if ( ( (g == 0.) && (h == 0.) ) || (rod.x1 >= rod.x2) || (rod.y1 >= rod.y2) ) {
+        return false;
+    }
+    const double reach = 1e6; // an x beyond it is "no end"
+    const double s0 = rod.x1 - 1., s1 = rod.x2 + 1., t0 = rod.y1 - 1., t1 = rod.y2 + 1.;
+    double xlo = HUGE_VAL, xhi = -HUGE_VAL;
+    for (int k = 0; k < 3; ++k) {
+        // the part of the line y + k / 2 inside the grown RoD: between two of the places where it meets an edge
+        const double yy = y + 0.5 * k;
+        const double w0 = h * yy + H(2,2);
+        double cuts[5];
+        int n = 0;
+        for (int e = 0; e < 4; ++e) {
+            const double v = (e == 0) ? s0 : (e == 1) ? s1 : (e == 2) ? t0 : t1;
+            const int r = (e < 2) ? 0 : 1;
+            const double den = H(r,0) - g * v;
+            if (den != 0.) {
+                const double x = (v * w0 - H(r,1) * yy - H(r,2)) / den;
+                if ( (x > -reach) && (x < reach) ) {
+                    // kept sorted
+                    int i = n++;
+                    for (; (i > 0) && (cuts[i - 1] > x); --i) {
+                        cuts[i] = cuts[i - 1];
+                    }
+                    cuts[i] = x;
+                }
+            }
+        }
+        cuts[n] = reach;
+        for (int i = 0; i < n; ++i) {
+            const double mid = 0.5 * ( cuts[i] + (std::min)(cuts[i + 1], cuts[i] + 4.) );
+            const double z = g * mid + w0;
+            if (z <= 0.) {
+                continue;
+            }
+            const double u = (H(0,0) * mid + H(0,1) * yy + H(0,2)) / z;
+            const double v = (H(1,0) * mid + H(1,1) * yy + H(1,2)) / z;
+            if ( (u >= s0) && (u <= s1) && (v >= t0) && (v <= t1) ) {
+                xlo = (std::min)(xlo, cuts[i]);
+                xhi = (std::max)(xhi, cuts[i + 1]);
+            }
+        }
+    }
+    if ( !(xlo <= xhi) ) {
+        return false;
+    }
+    OfxRectI box = {0, 0, 0, 0};
+    const bool boxed = ofxsFilterRowsReferenceBox(H, rod, &box);
+    const bool past = hasFormat && ( !boxed || (box.x2 > format.x2) );
+    if ( (xhi >= reach) && !hasFormat ) {
+        return false;
+    }
+    double pL = std::floor(xlo), pR = std::floor(xhi);
+    if (hasFormat) {
+        pR = (std::min)(pR, format.x2 - 1.);
+    }
+    if (past) {
+        pL = (std::max)(pL, (double)format.x1);
+    }
+    if ( !(pR > pL) ) {
+        return false;
+    }
+    // the source x and the derivatives at the centre of the row
+    const double yc = y + 0.5;
+    const double x4[4] = { pL + 0.5, pL + 1.5, pR - 0.5, pR + 0.5 };
+    double u4[4];
+    double jyy[4], jxx[4], jyx[4];
+    for (int i = 0; i < 4; ++i) {
+        const double z = g * x4[i] + h * yc + H(2,2);
+        if ( !(z > 0.) ) {
+            return false;
+        }
+        const double tx = H(0,0) * x4[i] + H(0,1) * yc + H(0,2);
+        const double ty = H(1,0) * x4[i] + H(1,1) * yc + H(1,2);
+        u4[i] = tx / z;
+        jxx[i] = (H(0,0) * z - tx * g) / (z * z);
+        jyx[i] = (H(1,0) * z - ty * g) / (z * z);
+        jyy[i] = (H(1,1) * z - ty * h) / (z * z);
+    }
+    // measured for rows that follow the rows of the source, from left to right
+    if ( !(u4[1] > u4[0]) || !(u4[3] > u4[2]) || (std::abs(jxx[0]) < std::abs(jyx[0])) || (std::abs(jxx[3]) < std::abs(jyx[3])) ) {
+        return false;
+    }
+    const double dL = (std::max)(1., u4[1] - u4[0]);
+    const double dR = (std::max)(1., u4[3] - u4[2]);
+    const double a = std::floor(u4[0] - 2. * dL + 0.5) - 1.;
+    const double b = std::floor(u4[3] + 2. * dR + 0.5) + 1.;
+    if ( !(b > a) || !(std::abs(a) < 1e9) || !(std::abs(b) < 1e9) ) {
+        return false;
+    }
+    double first = (std::max)(a, (double)rod.x1);
+    if (past) {
+        // the source columns that the output cut at the format needs: from the image of its left edge
+        const double ex = boxed ? (std::max)(box.x1, format.x1) : format.x1;
+        const double ey[2] = { (double)( boxed ? (std::max)(box.y1, format.y1) : format.y1 ),
+                               (double)( boxed ? (std::min)(box.y2, format.y2) : format.y2 ) };
+        double umin = HUGE_VAL;
+        for (int i = 0; i < 2; ++i) {
+            const double z = g * ex + h * ey[i] + H(2,2);
+            if (z > 0.) {
+                umin = (std::min)( umin, (H(0,0) * ex + H(0,1) * ey[i] + H(0,2)) / z );
+            }
+        }
+        if ( (umin < HUGE_VAL) && (std::abs(umin) < 1e9) ) {
+            first = (std::max)(first, std::floor(umin) - 1.);
+        }
+    }
+    cross->wL = std::abs(jyy[0]);
+    cross->wR = std::abs(jyy[3]);
+    cross->first = (int)first;
+    cross->count = (int)(b - a);
+    cross->on = true;
+
+    return true;
+} // ofxsFilterRowsCrossOfRow
+
+// The output pixels whose widths bound those of ofxsFilterInterpolate2DRows() at the output pixels dstRect (both in
+// the output pixel coordinates of H), for the source RoI: in perspective the width across a row comes from the two
+// ends of the row inside the source (ofxsFilterRowsCrossOfRow), which may be outside dstRect (a tile). The ends are
+// inside the image of the source RoD grown by one pixel, so dstRect is widened in x to it (ofxsFilterRowsReferenceBox),
+// and without bound where that image has none, or where the source RoD is not known (rod nullptr: an infinite or empty
+// RoD; ofxsFilterPrefilterWidthsBound then gives the cap). Without perspective, dstRect.
+inline OfxRectD
+ofxsFilterRowsWidthsRegion(const OFX::Matrix3x3& H,
+                           const OfxRectD& dstRect,
+                           const OfxRectI* rod)
+{
+    OfxRectD r = dstRect;
+    if ( (H(2,0) == 0.) && (H(2,1) == 0.) ) {
+        return r;
+    }
+    OfxRectI box = {0, 0, 0, 0};
+    if ( rod && ofxsFilterRowsReferenceBox(H, *rod, &box) ) {
+        r.x1 = (std::min)(r.x1, (double)box.x1);
+        r.x2 = (std::max)(r.x2, (double)box.x2);
+    } else {
+        r.x1 = -HUGE_VAL;
+        r.x2 = HUGE_VAL;
+    }
+
+    return r;
+}
+
+// Rows (compat) with Black Outside: whether the taps along the output rows repeat the edge pixels of the source instead
+// of black, as the reference does where a step along the output row is one source pixel along x (measured on sub-pixel
+// translations of a card along x, y and both, and on a skew: beyond the source, its edge column repeated along x, black
+// along y; not on scales by 0.9 and 1.2 or a rotation by 5 degrees). H (output to source, in pixels, up to its scale) is
+// affine with H(0,0) = H(2,2), its rows follow the source rows (|H(1,0)| <= |H(0,0)|, as measured: one step along the
+// output row is one source pixel along x, and Rows filters along x first), and it is not a translation by whole pixels (a copy, black beyond the
+// source). Within 1e-9: H is computed (from four pins, through the pixel aspect ratio), and a translation by four pins
+// renders as the Transform's.
+inline bool
+ofxsFilterRowsRepeatsEdge(const OFX::Matrix3x3& H)
+{
+    const double z = H(2,2);
+    if ( !(z != 0.) ) {
+        return false;
+    }
+    const auto at = [&](int i, int j) {
+        return H(i, j) / z;
+    };
+    const auto is = [](double v, double to) {
+        return std::abs(v - to) <= 1e-9;
+    };
+    const bool copy = is(at(0, 1), 0.) && is(at(1, 0), 0.) && is(at(1, 1), 1.) && is( at(0, 2), std::round( at(0, 2) ) ) &&
+                      is( at(1, 2), std::round( at(1, 2) ) );
+
+    return is(at(2, 0), 0.) && is(at(2, 1), 0.) && is(at(0, 0), 1.) && !( std::abs( at(1, 0) ) > 1. ) && !copy;
 }
 
 // ofxsFilterInterpolate2DPrefilter() for a filter and Clamp known at run time: the per-pixel fallback of
@@ -5188,7 +5749,7 @@ ofxsFilterEdgeReach(FilterEnum filter,
 
         return none;
     }
-    if (downscale == eFilterDownscaleRows) {
+    if ( ofxsFilterDownscaleIsRows(downscale) ) {
         const double r = ofxsFilterRowsReach( filter, ofxsFilterPrefilterClampWidth(w.x, kOfxsFilterRowsMaxWidth) ) +
                          ofxsFilterRowsReach( filter, ofxsFilterPrefilterClampWidth(w.y, kOfxsFilterRowsMaxWidth) ) - 0.5;
         const OfxPointD reach = { r, r };

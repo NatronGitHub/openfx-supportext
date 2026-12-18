@@ -168,15 +168,15 @@ Downscale Filtering
 -------------------
 
 The choice `kParamFilterDownscale` (`ofxsFilterDescribeParamDownscale`). The
-indices are `FilterDownscaleEnum`, in the order Exact, Rows, Feline,
-Supersampling, None (see "Choosing an option" below for why). The C++ default
-argument is Exact; a plug-in version that rendered with supersampling before
-the parameter existed passes Supersampling, so that its projects render as
-before. The plug-ins of openfx-misc pass Exact in their new versions
+indices are `FilterDownscaleEnum`, in the order Exact, Rows, Rows (compat),
+Feline, Supersampling, None (see "Choosing an option" below for why). The C++
+default argument is Exact; a plug-in version that rendered with supersampling
+before the parameter existed passes Supersampling, so that its projects render
+as before. The plug-ins of openfx-misc pass Exact in their new versions
 (Transform, TransformMasked, Card3D, CornerPin and CornerPinMasked from
-version 2, Reformat from version 3) and Supersampling in their released ones, and DirBlur
-passes Supersampling. A `Transform3x3Plugin` without the parameter renders
-with Supersampling. A value outside the options fails the render with
+version 2, Reformat from version 3) and Supersampling in their released ones,
+and DirBlur passes Supersampling. A `Transform3x3Plugin` without the parameter
+renders with Supersampling. A value outside the options fails the render with
 "Unknown downscale filtering", as an unknown Filter does.
 
 - **Exact**: the chosen filter's kernel is widened by the norm of each row of J
@@ -233,12 +233,16 @@ with Supersampling. A value outside the options fails the render with
   otherwise reach beyond the RoD. The RoD grows by the larger reach of the two fields, in
   canonical units: a field line is two canonical rows, so it grows twice as
   much in y (Cubic at 1/2: 1 pixel in x, 2 in y).
-- **Rows**: renders as the reference host's Transform does, filtering along
-  the rows of the output, then across them ("Rows" below). Apart from None
-  with Box, it is the only option that changes the image where it is not
-  scaled down: a rotated image stays sharper. With Black Outside, its edges are
-  antialiased as Exact's, up to the reach of its widened filters. It is not a
-  default of any plug-in.
+- **Rows**: follows the design of the reference host's Transform filter,
+  along the rows of the output, then across them ("Rows" below); Rows
+  (compat) adds the reference's defects back. Apart from None with Box, Rows
+  and Rows (compat) are the only options that change the image where it is
+  not scaled down: a rotated image stays sharper. With Black Outside, its
+  edges are antialiased as Exact's, up to the reach of its widened filters. It
+  is not a default of any plug-in.
+- **Rows (compat)**: Rows with the reference host's defects, to render as it
+  does, within about 1e-6 where its rules are known ("Rows (compat)" below).
+  It is not a default of any plug-in.
 - **Feline**: the elliptical Gaussian (EWA, Heckbert 1989) of each output
   pixel's footprint, approximated by Feline (McCormack, Perry, Farkas and
   Jouppi, SIGGRAPH 1999; WRL research report 99/1): isotropic Gaussian probes
@@ -308,7 +312,9 @@ filter outside the source.
 
 This section compares the five options on one footing: how fast each renders,
 how much detail it keeps, and how much aliasing it lets through, and explains
-the order of the options and the default. The
+the order of the options and the default. Rows (compat) is not among them: it
+is Rows with the reference host's defects, for renders that must match it, and
+its cost against Rows is in "Rows (compat)" below. The
 correctness numbers come from an analytic resolution chart, so that none of
 the options serves as the reference.
 
@@ -321,7 +327,8 @@ follow by decreasing correctness, and None, the fastest, comes last:
 
 1. **Rows** equals Exact on the axis-aligned scales and comes close on the
    perspective, lets more aliasing through on rotations, and costs more; it
-   renders as the reference host's Transform does.
+   follows the design of the reference host's Transform filter. Rows (compat)
+   comes right after it: the same filter with the reference host's defects.
 2. **Feline** is about as correct as Exact on scales and rotations up to a
    downscale of 16 and aliases beyond; on the perspective it lets through
    about as much far aliasing as Supersampling. It costs more than Exact,
@@ -749,14 +756,16 @@ None with Impulse.
 
 ### Rows
 
-**Why it exists.** Rows renders as the reference host's Transform does. The
-reference host is the compositing application that the compatibility tests of
-openfx-misc compare its plug-ins with; this document does not name it. Choose
-Rows when the output must match renders made there, for example to compare them
-pixel by pixel, or to keep the look of a project made there. Otherwise prefer
-Exact or Feline. Where nothing is scaled down, Rows spreads a pixel only along
-the output rows, not across them: a rotated picture stays sharper than with
-Exact or Feline. Unlike them, Rows changes the image even there.
+**Why it exists.** Rows follows the design of the reference host's Transform
+filter, without its defects ("What still differs" below). The reference host
+is the compositing application that the compatibility tests of openfx-misc
+compare its plug-ins with; this document does not name it. To match renders
+made there pixel by pixel, or to keep the exact look of a project made there,
+choose Rows (compat), which adds the reference's defects back. Otherwise
+prefer Exact or Feline, or Rows for its look: where nothing is scaled down,
+Rows spreads a pixel only along the output rows, not across them, so a rotated
+picture stays sharper than with Exact or Feline. Unlike them, Rows changes the
+image even there.
 
 **The idea.** The output is rendered row by row. One output row, mapped back
 to the source, is a straight line across the source image. Rows filters along
@@ -819,14 +828,16 @@ options, all eight neighbours get a part.
   values to about 2e-6 (2e-7 on Card3D), but Mitchell (below). For example,
   the two centre pixels of a 32 × 32 opaque card scaled down by 20 are 0.5906
   and 0.5714.
-  The remaining differences are ties of the table: at exact ties at
-  downscales of 64, 96 and 128 the reference rounds half up, where Rows
-  rounds half down (no single rule fits every tie); near ties at a few
-  scales differ by up to 1.2e-2 on a high-contrast step; and taps within
-  single precision of a tie but off it in exact arithmetic (as with rotations
-  by 45° scaled down) read their nearest entry in Rows, where the reference
-  rounds them onto the tie (see "Taps near a tie, in single precision"
-  below). The tap of the pixel i, at the signed distance d = i + 0.5 − c from
+  The remaining differences come from the way the reference reads the
+  table, which Rows (compat) reproduces where its rule is known (see "Rows
+  (compat)" below): beyond a downscale of 48 the reference reads, for every
+  tap, the entry after its distance, where Rows reads the nearest one; taps
+  within single precision of a tie but off it in exact arithmetic (as with
+  rotations by 45° scaled down) read their nearest entry in Rows, where the
+  reference rounds them onto the tie; and a few taps near a tie read the
+  other entry in the reference for a reason not found, in both modes (up to
+  2.2e-2 on a checker, "What remains" below). The tap of
+  the pixel i, at the signed distance d = i + 0.5 − c from
   its filter's centre c, reads the entry ⌈d E − ½⌉: the nearest entry, and at
   a tie the lower one, toward −∞ (−23 for −22.5, 22 for 22.5). Rows computes
   it as i E + ⌈E / 2 − ½ − c E⌉, computed once for all the taps, so
@@ -847,8 +858,8 @@ options, all eight neighbours get a part.
   along the rotated row (unlike Exact, which keeps the plain filter beyond
   the pixels that the image covers), and the RoD grows by its reach at the
   width 1, 2 R + 1/64 − ½ source pixels. Either way the render is that of the
-  source padded with black. The reference cuts its edge instead (see "What
-  still differs"), which Rows does not reproduce.
+  source padded with black. The reference cuts its edge instead, which Rows
+  does not reproduce (Rows (compat) does).
 - Impulse is the nearest pixel along the row, then, in its column, the
   nearest pixel on the line. Box is supersampled where the image is scaled
   down, as with Supersampling, Exact and Feline (the reference has no Box).
@@ -891,96 +902,23 @@ with Rows less one rule:
 they differ in the last column only, by about the same amounts. Mitchell
 differs because of its B and C (below).
 
-**What still differs.**
-
-- **Mitchell.** The reference's table of Mitchell is a cubic of B = C = 0.33
-  (0.89 at 0, 0.055 at one pixel), a rounding of the Mitchell–Netravali ⅓,
-  which Rows uses. On the renders of `functional_rows_reference`, Mitchell
-  differs by up to 1.3e-3 (a white pixel rotated by 30°).
-- **Perspective.** The positions and the filter along the row match the
-  reference. The filter across the row is centred on the line, but it does not
-  read the table with round(64 / |Jyy|) entries per pixel. Measured on single
-  white pixels in each source column: with perspective and a rotation, it reads
-  1 or 2 entries more where the image shrinks toward its far side (in 80 % of
-  the samples), and 1 or 2 fewer where it grows (in 70 %). That is a width 1 to
-  6 % below or above |Jyy|, which can change from one source column to the next
-  within an output pixel. A perspective along y only (a trapezoid) matches.
-  Every affine transform matches |Jyy|, rotations, skews and magnification
-  along the row included, so the rule involves the perspective terms. With a
-  dot in every source column, the width follows |Jyy| where the line crosses
-  each column, times a factor of the transform: 0.96 to 1.07 for four corner
-  pins, and up to 2 where a strong perspective magnifies the row. No rule tried
-  gives it: |Jyy| or det J / |Jxx| at the pixel, at a corner or edge of it, at
-  a neighbour, held over blocks of 2 to 64 pixels or at a fixed row or column,
-  or where the line crosses the column; the speed of the line across the
-  column; the distance to the lines of the next or the previous row;
-  differences of the positions over one pixel; the forward transform's
-  derivatives at the sample or at the source pixel; and |Jyy| times a power of
-  the homogeneous coordinate. Rows uses |Jyy| at the pixel. On a hard-edged
-  checker shrunk in perspective (openfx-misc's "CornerPin2D shrink, checker"),
-  the largest difference is 0.037 (0.059 with Exact); on a ramp with four
-  corner pins, 2.5e-3.
-- **Near a tie, with non-square pixels.** Rotated by 75° with the pixel aspect
-  ratio 16/15, the reference's sample along the source column is 1.5e-4 to
-  1.7e-4 pixel further than Rows' (the same offset at every pixel). A tap
-  within 0.01 entry of a tie then reads the other entry: 11 of 1024 pixels of a
-  ramp differ (by up to 6.7e-3), and 3 of a checker (3.6e-2). Moving the centre
-  or the ratio by small amounts does not explain it. Without scaling, with
-  square pixels, and at 15°, 30°, 45° and 60° with 16/15, every pixel
-  matches.
-- **Taps near a tie, in single precision.** The reference rounds each tap's
-  distance in entries to single precision before it rounds it to an entry, so
-  a tap within about 1e-7 (relative) of a tie is on it and reads the lower
-  entry. Rows rounds once for all the taps of a filter, in double (the rules,
-  above). Where a scale puts taps on ties in exact arithmetic, both read the
-  entry of the tie: scaled by 0.7 about x = 16.2, the output column 15 is at
-  15.2, and its taps are 13.5 entries (and 31.5 and 58.5) from its centre
-  plus about 3e-14 in double, and both read 13 (and −32 and 58); on the
-  scales by 0.7 and 0.55 of `functional_rows_reference`, that column is
-  within 1e-8 of the reference (Mitchell: its own difference, above). Taps
-  within single precision of a tie but off it in exact arithmetic read their
-  nearest entry in Rows, the tie's lower entry in the reference. Rotations by
-  45° scaled down have such taps: on the reference's renders of an opaque
-  32 × 32 card with ramps (Cubic), up to
-  8.0e-3 at the scale 0.5 (10 pixels) and 5.8e-3 at 0.25 (7 pixels), which the
-  single-precision rule matched to 1.2e-7. Rotations by 15° and 30° scaled by
-  0.5 and 0.25, and the scales whose taps are not on ties, do not change;
-  those rotations by 15° differ from the reference by up to 1.0e-2 with either
-  rule.
-- **The cut of the edge, with Black Outside.** The reference cuts the edge
-  of the image: an output pixel is black from 0.5 + s output pixels beyond
-  the image of the source's edge, s the scale, that is, the output pixels
-  that overlap the image of the source grown by one source pixel on each side
-  are rendered and the others are black, also near the corners of a rotated
-  picture, which the bounding box of that image holds. Where that bound is
-  exactly on a pixel edge, its rounding decides whether the pixel is black:
-  measured once in x and once in y, with opposite results. Rotated by 30° and
-  scaled by 0.1, it also leaves black two output pixels of a square card that
-  overlap the card by 4 % of their area (2 % with the pixel aspect ratio
-  16/15), and renders the two pixels that a quarter turn of the card maps
-  them to. Where the image is scaled down, its filters still reach the source
-  from beyond the cut, so the edge ends on a step. Rows does not reproduce the
-  cut: it renders the whole fade, as the source padded with black gives it,
-  and differs from the reference on the pixels that the cut leaves black, at
-  every scale (on each edge scene of `functional_rows_reference`, all scaled
-  down, 4 pixels, by up to 7.3e-3).
-- **Rotated and scaled down, near a tie.** A tap within about 0.01 entry of
-  a tie can read the other entry than the reference's, as near a tie with
-  non-square pixels (above). On the reference's renders of the opaque card,
-  with Rows' distances in double: rotated by 15° and scaled by 0.5, 20
-  pixels differ, by up to 1.0e-2; at 15° and 0.25, 10 pixels (4.0e-3); at
-  15° and 0.1, 2 pixels (1.1e-3); at 30° and 0.5, 14 pixels (4.6e-4); at 45°
-  and 0.5, 10 pixels (8.0e-3), and at 45° and 0.25, 7 pixels (5.8e-3), the
-  taps that single precision puts on a tie (taps near a tie, above). At 30°
-  and 0.25, at 45° and 0.1 and at 30° and 0.1, every pixel matches (on the
-  pixels that the reference renders, see the cut of the edge above). A
-  constant bias of 0.01 entry on both axes fits all of these renders, but not
-  the unscaled rotations, so Rows keeps its rule.
-- **Translations near the edges, with Black Outside.** Translated by a fraction
-  of a pixel (not scaled), the reference repeats the edge pixels into the taps
-  beyond them, within two pixels of the edges, where Rows (as every option)
-  reads black: up to 0.4 on the checker. The openfx-misc cases record this for
-  every option.
+**What still differs.** Rows differs from the reference where the reference
+has defects: roundings and rules that its users don't choose and that no other
+option has. Rows (compat) reproduces them, and its section below lists each
+one with its size and when it applies. In short, on the reference's renders:
+Mitchell's table (up to 1.3e-3 on a white pixel rotated by 30°, 2.1e-2 on a
+ramp scaled by 0.7 and 0.55); taps near a tie in single precision (up to 0.16
+with Sinc4 scaled by 0.4); the entries beyond a downscale of 48 (up to 4.2e-4
+on a line, 0.11 on a point scaled differently along x and y); the cut of the
+edge with Black Outside (up to 4.8e-2 at the edge of a picture scaled by
+0.45); the width across a row in perspective (up to 5.4e-2 on a checker in a
+wide corner pin); and the edge repeated along the rows with Black Outside
+where a step along the row is one source pixel, as in a translation or a skew
+(up to 1.2 on the column beside an opaque card with Lanczos4). A few pixels
+near ties of the table differ from the reference in both modes ("What
+remains", in "Rows (compat)"). Supersampling, Exact and Feline differ from the
+reference on those translations too: like Rows, they filter the edge with
+black.
 
 **The cost.** Rows reads (2 reach(wa) + 1) × (2 reach(wc) + 1) taps per
 output pixel (reach below), up to 129 × 129 with Cubic and 385 × 385 with
@@ -1015,6 +953,222 @@ against the per-pixel render, in every mode, in tiles and with threads) and
 `functional_transform3x3_paths` (Rows' render paths,
 its RoD, its whole fade with Black Outside, and tiles rendered from their RoI)
 check Rows.
+
+### Rows (compat)
+
+**Why it exists.** Rows follows the reference host's design: the filter
+along the output rows, then across them, read from the same table. It leaves
+out what in the reference is a defect rather than a design: a constant
+rounded to two digits, distances rounded to single precision, an edge cut
+where the filter still reaches the source, entries read half an entry late
+beyond a downscale of 48. Rows (compat) adds these defects back, so that it
+renders as the reference does, within about 1e-6 wherever their rules are
+known. Choose it to compare renders with the reference pixel by pixel, or to
+keep the exact look of a project made there. Rows stays as it is: its output
+does not change.
+
+**What it shares with Rows.** Everything that is not listed below: the
+table, the rules, the reach, the RoI (larger in perspective, see the width
+across a row below), the row buffer and its fast paths (the phase tables,
+the columns computed together where the row has no slope, the per-pixel
+fallback). It is the same code: the kernels and the row buffer take a traits
+type (`OfxsFilterRowsTraits` for Rows, `OfxsFilterRowsCompatTraits` for Rows
+(compat)) whose flags turn each difference on at compile time
+(`if constexpr`), and `transform3x3InterpolateRow` picks one of the two for
+each row. Rows' renders do not change, bit for bit (on Apple clang and GCC),
+and neither does its speed (see the cost, below).
+
+**The differences from Rows.** Each one is the reference's, measured on its
+renders (black-box renders of 32-bit float pictures, sampled at pixel
+centres); the sizes are the largest differences of Rows from those renders,
+and of Rows (compat) from them, over the compared pixels.
+
+| Difference | What Rows (compat) does | When it applies | Rows | Rows (compat) |
+|---|---|---|---|---|
+| Mitchell's table | B = C = 0.33 instead of ⅓ (0.89 at 0, 0.055 at one pixel) | Mitchell | 2.1e-2 | 2.4e-7 |
+| Taps near a tie | each tap's distance in entries rounded to single precision first, so a tap within about 1e-7 (relative) of a tie is on it and reads the lower entry | taps near a tie, mostly scales and rotations by 45° scaled down | 0.16 | 3.6e-7 |
+| Entries beyond a downscale of 48 | every tap reads the entry ⌊d⌋ + 1 of its distance d in entries, not the nearest one, where the filter is widened by more than 48, per axis | downscales beyond 48 along an axis | 0.11 | 1.1e-6 |
+| The cut of the edge | with Black Outside, only the output pixels that overlap the image of the source's RoD grown by one source pixel on each side (by more than an edge) are rendered, the others are black | Black Outside, every filter but Box | 4.8e-2 | 3.6e-7 |
+| The width across a row in perspective | in each source column, the width of a line between the widths at the row's two ends, as the reference sizes it | perspective, rows that follow the source rows | 5.4e-2 | 3.1e-2 (below) |
+| The edge repeated along the row | with Black Outside, the taps along the row beyond the source read its edge column, and the line is crossed at that column; across the row, black | Black Outside, affine with one source pixel per step along the row (∂fx/∂x = 1, \|∂fy/∂x\| ≤ 1): translations and skews, not translations by whole pixels | 1.2 | 3.6e-7 |
+
+- **Mitchell's table.** The reference's Mitchell–Netravali cubic has
+  B = C = 0.33, a rounding of ⅓. Measured on translations by k / 64 pixel
+  and on a white pixel rotated by 30°.
+- **Taps near a tie.** The tap of the pixel i reads the entry
+  ⌈(i + ½ − c) E − ½⌉ (the rules of Rows). The reference computes the
+  distance (i + ½ − c) E in single precision, then rounds it. Rows (compat)
+  does the same for the taps of a filter near a tie, those within the
+  rounding of single precision (`ofxsFilterRowsNearTie`); the other taps read
+  the entries that Rows computes once for all of them, which are the same.
+- **Entries beyond a downscale of 48.** Where the filter is widened by at
+  most 48, the reference reads the nearest entry to each tap's distance d (in
+  entries), as Rows does. Where it is widened by more, it reads the entry
+  ⌊d⌋ + 1 for every tap (`ofxsFilterRowsNextEntry`): the nearest entry to
+  d + ½, half an entry later on average; at an integer d, the entry after it,
+  and at a tie (d an integer plus ½), the entry after the lower one. Where the
+  fraction of d is above ½, that is the nearest entry, so about half the taps
+  read the entry after Rows'. The change is between 48 and 48.0001, along each
+  axis on its own. Measured with line impulses at shrinks of 9 to 128, odd
+  ones included, at every phase (integer distances, ties and the fractions
+  between them), and with point impulses shrunk differently along x and y.
+- **The cut of the edge.** With Black Outside, the reference renders an
+  output pixel only if it overlaps the image of the source's RoD grown by one
+  source pixel on each side: the image quadrilateral, not its bounding box,
+  and a pixel that only touches it (a translation by whole pixels along an
+  axis) is black. Where the image is scaled down, its filters still reach the
+  source from beyond the cut, so the edge ends on a step. Measured on scales
+  by 0.3 to 0.8, an opaque card rotated by 15°, 30° and 45° and scaled by
+  0.5, 0.25 and 0.1, and sub-pixel translations of a card.
+- **The width across a row in perspective.** The reference does not use
+  |Jyy| at each pixel. The output row is the strip [y, y + 1]; its two ends
+  are its pixels of lowest and highest x inside the image of the source's
+  RoD grown by one pixel (kept inside the project's format when the output
+  passes it), with the widths wL and wR at their centres. Each source column
+  c gets wL + (wR − wL)(c − O) / (B − A), kept between wL and wR, where
+  [A, B] are the source columns that the row reads, from the ends' positions
+  and steps, and O the first of them that exists (`ofxsFilterRowsCrossOfRow`).
+  This applies to the rows that follow the source rows in perspective; the
+  others keep |Jyy|. It depends on the format
+  (`Transform3x3ProcessorBase::setRowsFormat`, from the project's size and
+  offset; without them, the output is taken to fit the format) and on the
+  source's RoD. A tile's rows can reach beyond the tile, up to the row's ends,
+  so the source RoI of Rows (compat) is sized from the widths of the whole
+  rows (`ofxsFilterRowsWidthsRegion`), and is larger than Rows' on tiled
+  renders; with an infinite or empty source RoD, it takes the widths of every
+  column, up to the cap. This is a bound: on every tiled case tested (corner
+  pins and keystones with Cubic, Lanczos4 and Lanczos6, tiles down to 5 × 3
+  pixels, fields), Rows' own RoI already holds what the tiles read. The rule
+  was measured by a contributor on about 200
+  rows of 30 corner pins, one white source pixel at a time.
+- **The edge repeated along the row.** With Black Outside, where one step
+  along the output row is one source pixel along x and the row follows the
+  source rows (a sub-pixel translation along either axis, or a skew), the
+  reference repeats the source's edge column into the taps along the row
+  beyond it, and filters across the row where the row's line crosses that
+  column; across the row, the taps beyond the source are black. Combined with
+  the cut, the column beside each side of a card comes out opaque. A
+  translation by whole pixels along both axes is a copy, black beyond the
+  source. Measured on translations of an opaque card along x, y and both,
+  with Cubic, Bilinear and Lanczos4, on skews, and on openfx-misc's Card3D
+  translated with Rifman; scales by 0.9 and 1.2 and a rotation by 5° don't
+  repeat the edge. The transform (`ofxsFilterRowsRepeatsEdge`) is taken up to
+  its homogeneous scale, and compared with that rule within 1e-9, as it is
+  computed (from four corner pins, or through the pixel aspect ratio).
+
+**What remains.** The reference renders a few pixels in a way that no rule
+found explains. Rows (compat) differs from it there, as Rows does:
+
+- **Near a tie.** A tap within about 0.005 to 0.015 entry of a tie, but not
+  on it, can read the other entry. At a shrink of 47.99, one compared pixel
+  of a line differs in each of the 16 phases measured, by up to 3.4e-4 (the
+  test compares one phase). An opaque card rotated by 15° and scaled by 0.5
+  differs at 20 pixels (1.05e-2), scaled by 0.25 at 10 pixels (4.0e-3), and
+  scaled by 0.1 at 2 pixels (1.1e-3); at 30° and 0.5, at 14 pixels
+  (4.6e-4). A ramp and a checker rotated by 75° with the pixel aspect ratio
+  16/15 differ at 10 pixels each (7.0e-4 and 2.2e-2). Rows (compat) uses
+  the rule of the taps near a tie, above. Accumulating the positions along
+  the row in single precision does not explain these taps.
+- **A card translated and rotated by 5°.** Two pixels near a corner differ,
+  by up to 4.3e-4, in both modes, for a reason not found.
+- **The cut, rotated by 30° and scaled by 0.1.** Two output pixels of a
+  square card that overlap the card by 4 % of their area (2 % with the pixel
+  aspect ratio 16/15) are left black by the reference, which renders the two
+  pixels that a quarter turn of the card maps them to: no rule on the overlap
+  separates them. Those 2 pixels differ, by up to 0.13 (0.11 with the pixel
+  aspect ratio 16/15).
+- **The width in perspective.** The rule gives the reference's entries in
+  every column for about 60 % of the rows, and in all but one column for
+  80 %. Elsewhere a column is one entry off (the rounding of A), and rows that
+  enter the source through its bottom far to the right, or a source cropped
+  on its left with an output past the format, are not fitted. On the 14
+  perspective scenes measured (three corner pins with Cubic, Lanczos4 and
+  Mitchell, two crops, openfx-misc's two CornerPin2D scenes, and Card3D turned
+  about y), 1.5 to 11 % of the compared pixels differ from the reference by
+  more than 1e-5, by up to 1.7e-2 on the checker of a corner pin (1.2e-2 on
+  its ramps) and 3.1e-2 on openfx-misc's checker shrunk by about 3 (Rows: 5
+  to 88 % of them, by up to 5.4e-2).
+- **Perspective rows that follow the source columns.** Where a row in
+  perspective follows the source columns (|Jxx| < |Jyx|, a picture turned by
+  more than 45° in perspective), Rows (compat) keeps |Jxy| across the row, as
+  Rows does: the reference's width there was not measured.
+- **Card3D, skewed by 20° and rotated by 30°.** Eleven pixels near ties of
+  the table differ by 1e-3 to 2.7e-3, and one pixel at the edge by 6.4e-2, in
+  both modes, for a reason not found.
+- **The edge repeated along the row, beyond those measured.** Only
+  translations, skews, scales and a small rotation were measured. Other
+  transforms with ∂fx/∂x = 1 (a flip of y, a skew with a perspective) follow
+  the rule above without a measurement.
+
+**The cost.** Rows (compat) keeps the fast paths of Rows, with three
+exceptions. The taps of a filter near a tie are rounded one by one, without
+the phase tables of the row buffer (only the columns whose position is within
+single precision of a tie). In perspective, the width across the row changes
+from one source column to the next, so the row buffer recomputes the taps of
+a column where its width changes, and draws the line of widths once per
+output row (`ofxsFilterRowsCrossOfRow`); the columns computed together for an
+axis-aligned scale are not affected, as a scale has no perspective. With
+Black Outside, the cut tests each output pixel against the image of the
+source, a quadrilateral computed once per row. With motion blur, the cut and
+the widths are computed again for the transform of each sample. On tiled
+renders in perspective, the source RoI of each tile covers the ends of its
+rows, so it is larger than Rows'. Measured with `rows_bench`
+(`tests/cmake/tools/rows_bench.cpp`: a 1024 × 1024 RGBA float picture, rounds
+that alternate the versions, medians), Rows (compat) takes, against Rows,
+with Cubic and with Lanczos4:
+
+| Scene | Apple clang, arm64 | GCC 13, x86-64-v2 |
+|---|---|---|
+| downscale by 3 | −8 %, +8 % | +4 %, +1 % |
+| perspective that shrinks the picture by about 3 | +14 %, +17 % | +37 %, +19 % |
+| keystone with Black Outside | +8 %, +6.5 % | +15 %, −8.5 % |
+| rotation by 20°, scaled by ½ | +6 %, +5 % | +10 %, +1 % |
+| the same with motion blur | +10 %, +3 % | +4.5 %, +4 % |
+| upscale by 2 | +4.5 %, +4 % | +3 %, +5 % |
+
+Rows' renders are bit-identical to those of Rows built without Rows (compat),
+with both compilers (`rows_bench hash`). With GCC 13 (15 rounds, where two
+runs of one build differ by at most 0.6 %), Rows keeps its speed within −2.3 %
+to +1.8 % in every case but one: the keystone with Black Outside and Cubic is
+17.5 % slower, although Rows' code for it is unchanged: across the steps that
+add Rows (compat), none of which touches that path, it moves between +1 %
+and +22 %, and keeping either variant's kernel out of line does not remove it.
+With GCC, the speed of Rows changes by up to 30 % with the layout of unrelated
+code in the same file, so each change of these headers is measured again. With
+Apple clang, on a shared machine (45 rounds), the medians of Rows lean slower
+than those of Rows built without Rows (compat), by +0.6 % to +7 %, while two
+runs of one build differ by up to 4.7 % either way: on that loaded machine, a
+slowdown of a few percent can't be ruled out. The Apple clang column above has
+the same noise. Both variants are instantiated for every depth, number of
+components and filter, which makes `ofxsTransform3x3.cpp` and the plug-ins
+that link it larger: openfx-misc's `Misc.ofx` grows from 26.0 to 28.8 MB
+(+11 %) with Apple clang on arm64, and from 40.3 to 44.7 MB (+11 %) with GCC
+on x86-64.
+
+**The tests.** `functional_rows_reference` renders its 30 scenes in both
+modes: Rows (compat) is within 1e-5 of every one, the Mitchell scenes and the
+edges included, which are expected failures of Rows. `functional_rows_compat`
+compares Rows (compat), per pixel and through the row buffer, with 59 of the
+reference's 32-bit float renders (each difference above, on ramps, cards,
+checkers, and line and point impulses, and openfx-misc's CornerPin2D and
+Card3D scenes), sampled every 4 pixels and at every pixel that differed when
+they were written: 34 of them within 1e-5; the 25 others, those of "What
+remains" and the perspective scenes, are strict expected failures at 1e-5,
+each with a twin that allows its pixels past 1e-5 up to a bound, set just
+above the deviation measured with Apple clang on arm64 and GCC on x86-64 (CI
+prints the deviations of every platform). It also checks the rules on their
+own: the entries at 48 and beyond, on ties and off them, the pixels that the
+cut renders, and the transforms that repeat the edge. `parity/rows_compat.py`
+writes its table (`rows_compat.inc`) from the reference's renders and
+`tests/cmake/tools/rows_compat_measure.cpp`. `functional_rows_buffer` renders
+Rows (compat) through the row buffer against its per-pixel render, in every
+mode, in tiles and with threads, translations and skews included;
+`functional_prefilter_rows` checks the widths in perspective against the
+reference's entries on four rows of three corner pins, and their use by the
+render; `functional_transform3x3_roi` checks that its renders read only their
+RoI, and that tiles rendered in perspective from their RoI equal the whole
+render. `tests/cmake/tools/rows_bench.cpp` measures the speed of both modes,
+and hashes Rows' renders to compare two versions.
 
 ### Feline as implemented
 

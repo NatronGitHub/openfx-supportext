@@ -145,7 +145,12 @@ add_subdirectory(otherdir)
 #      also rotated, and the pixel aspect ratio 16/15), through transform3x3InterpolateRow, within 1e-5; the column of
 #      the scale scenes whose taps are on a tie in exact arithmetic and a few ulps off it in double included; the
 #      Mitchell scenes (the reference's B = C = 0.33) and the edges that the reference cuts are strict expected
-#      failures at 1e-5, each with a twin bound per scene (see rows_reference.cpp);
+#      failures at 1e-5, each with a twin bound per scene (see rows_reference.cpp); Rows (compat) renders every scene
+#      within 1e-5;
+#    - rows_compat: Rows (compat) renders as the reference host's Transform and CornerPin2D, and openfx-misc's Card3D
+#      on it, defects included, on its 32-bit float renders (rows_compat.inc), per pixel and through the row buffer, within 1e-5; the scenes it
+#      does not reproduce are strict expected failures at 1e-5, each with a twin bound (see rows_compat.cpp); and the
+#      rules of its defects on their own;
 #    - rows_buffer: Rows' row buffer (OfxsFilterRowsRow) renders as Rows per pixel, through
 #      transform3x3InterpolateRow: within a few float ulps for affine transforms (the column sums come first), within
 #      the rounding of the row's line in perspective, in tiles as in whole rows, and with threads as without;
@@ -387,6 +392,9 @@ target_link_libraries(functional_prefilter_rows PRIVATE openfx::Support)
 sx_test_program(functional_rows_reference rows_reference.cpp)
 target_include_directories(functional_rows_reference PRIVATE "${SX_SUPPORTEXT_DIR}")
 target_link_libraries(functional_rows_reference PRIVATE openfx::Support)
+sx_test_program(functional_rows_compat rows_compat.cpp)
+target_include_directories(functional_rows_compat PRIVATE "${SX_SUPPORTEXT_DIR}")
+target_link_libraries(functional_rows_compat PRIVATE openfx::Support)
 sx_test_program(functional_rows_buffer rows_buffer.cpp)
 target_include_directories(functional_rows_buffer PRIVATE "${SX_SUPPORTEXT_DIR}")
 target_link_libraries(functional_rows_buffer PRIVATE openfx::Support)
@@ -496,6 +504,16 @@ target_compile_definitions(functional_mask_from_input PRIVATE NDEBUG)
 sx_test_program(functional_transform3x3_paths transform3x3_paths.cpp)
 supportext_add_sources(functional_transform3x3_paths COMPONENTS TRANSFORM3X3)
 sx_test_optimise(functional_transform3x3_paths)
+# The maintainer tools of ../tools, built on demand only (cmake --build <dir> --target <tool>): rows_bench, the speed of
+# Rows and Rows (compat) and a hash of Rows' renders, to compare two versions of the headers; rows_compat_measure, the
+# renders of Rows and Rows (compat) that parity/rows_compat.py compares with the reference host's, for rows_compat.inc
+foreach(tool rows_bench rows_compat_measure)
+  add_executable(${tool} EXCLUDE_FROM_ALL ../tools/${tool}.cpp)
+  target_include_directories(${tool} PRIVATE "${OPENFX_DIR}/Support/Library" "${SX_COMMON_DIR}")
+  ofx_target_optflag(${tool})
+  sx_test_warnings(${tool})
+  supportext_add_sources(${tool} COMPONENTS TRANSFORM3X3)
+endforeach()
 sx_test_program(functional_unconnected_clips unconnected_clips.cpp)
 supportext_add_sources(functional_unconnected_clips COMPONENTS TRACKING TRANSFORM3X3)
 target_compile_options(functional_unconnected_clips PRIVATE $<IF:$<CXX_COMPILER_ID:MSVC>,/UNDEBUG,-UNDEBUG>)

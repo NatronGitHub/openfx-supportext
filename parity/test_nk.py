@@ -178,6 +178,31 @@ class TransformTest(unittest.TestCase):
         knobs = nk.conv_transform(transform_ctx(16 / 15), 'Transform1')[1]
         self.assertEqual(knobs['center'], '{300 240}')
 
+    def test_downscale_table(self):
+        # Rows and Rows (compat) read the reference's table: no note on the
+        # exact positions of the other options
+        for option, noted in (('exact', True), ('rows', False),
+                              ('rowsCompat', False)):
+            with self.subTest(downscale=option):
+                ctx = transform_ctx(scale=[0.7, 0.7],
+                                    downscaleFiltering=('option', option))
+                rows = nk.conv_transform(ctx, 'Transform1')[3]
+                self.assertEqual(
+                    any('exact positions' in r for r in rows), noted)
+
+    def test_border_pixels(self):
+        # a sub-pixel translation with black outside: the reference repeats
+        # the edge, as Rows (compat) does, not the other options
+        for option, noted in (('exact', True), ('rows', True),
+                              ('rowsCompat', False)):
+            with self.subTest(downscale=option):
+                ctx = transform_ctx(translate=[0.5, 0.25],
+                                    black_outside=[True],
+                                    downscaleFiltering=('option', option))
+                rows = nk.conv_transform(ctx, 'Transform1')[3]
+                self.assertEqual(
+                    any('border pixels' in r for r in rows), noted)
+
     def test_table_exact_downscale(self):
         # scale 0.5: an offset of 1/64 pixel is half a table entry, off the
         # table

@@ -210,7 +210,7 @@ class DiffRowTest(unittest.TestCase):
 
 
 class RunnerTest(unittest.TestCase):
-    """refhost.run() through a fake $REFHOST_RUN."""
+    """refhost.run() and run_checked() through a fake $REFHOST_RUN."""
 
     def setUp(self):
         self.saved = os.environ.get('REFHOST_RUN')
@@ -239,6 +239,32 @@ class RunnerTest(unittest.TestCase):
             self.assertEqual(refhost.run('s.py', log, 42), 3)
             with open(log, encoding='utf-8') as f:
                 self.assertEqual(f.read(), 's.py 42\n')
+
+    def runner(self, d, body):
+        """Makes d/run the fake $REFHOST_RUN, a shell script of body."""
+        runner = os.path.join(d, 'run')
+        with open(runner, 'w', encoding='utf-8') as f:
+            f.write('#!/bin/sh\n' + body)
+        os.chmod(runner, stat.S_IRWXU)
+        os.environ['REFHOST_RUN'] = runner
+
+    def test_checked(self):
+        with tempfile.TemporaryDirectory() as d:
+            log = os.path.join(d, 'log')
+            self.runner(d, 'echo DONE > "$2"\n')
+            refhost.run_checked('s.py', log, 10, 'tool', 'it')
+            for body in ('echo DONE > "$2"\nexit 3\n',
+                         'echo crashed > "$2"\n'):
+                self.runner(d, body)
+                with self.assertRaises(SystemExit) as e:
+                    refhost.run_checked('s.py', log, 10, 'tool', 'it')
+                self.assertIn('tool: the reference render of it failed',
+                              str(e.exception))
+                self.assertIn(log, str(e.exception))
+            os.environ.pop('REFHOST_RUN', None)
+            with self.assertRaises(SystemExit) as e:
+                refhost.run_checked('s.py', log, 10, 'tool', 'it')
+            self.assertIn('tool: set REFHOST_RUN', str(e.exception))
 
 
 if __name__ == '__main__':

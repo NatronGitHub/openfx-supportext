@@ -17,6 +17,9 @@
 //   a horizon (in the few modes only), where the buffer draws the row's line once per row and the per-pixel render
 //   draws it from each pixel, so the rounding of where it crosses a column can move a tap to the next table entry,
 //   near the horizon: at most kPerspDiffer of the values differ, by at most kPerspMax;
+// - Rows (compat) (OfxsFilterRowsCompatTraits) in the same cases with Cubic, Lanczos4 and Mitchell, its perspective
+//   widths (the format is the output) and its cut of the edge included, and a translation and a skew, where it repeats
+//   the edge along the row with Black Outside: held to the same bounds;
 // - in every case, a NaN on one side only is a failure;
 // - with Cubic, in every mode: the arrays of the buffer kept from row to row (as Transform3x3Processor keeps them)
 //   give the pixels of arrays made for each row; tiles (segments of the rows of 51 to 64 pixels, starting anywhere)
@@ -158,6 +161,7 @@ struct Case
     // a horizon in the output, near which the row's line rounds differently (the perspective bounds); checked in the
     // modes Mode::few only (its pixels near the horizon are slow per pixel)
     bool horizon = false;
+    bool compatOnly = false; // checked with Rows (compat) only
 };
 
 std::vector<Case>
@@ -180,6 +184,9 @@ cases()
         const double s = 2.;
         c.push_back( { "keystone", Matrix3x3(k[0], k[1], k[2] * s, k[3], k[4], k[5] * s, k[6] / s, k[7] / s, k[8]), 128, 128, true } );
     }
+    // Rows (compat) repeats the edge along the row of these with Black Outside
+    c.push_back( { "translation 0.3, 0.6", Matrix3x3(1., 0., -0.3, 0., 1., -0.6, 0., 0., 1.), 258, 258, false, true } );
+    c.push_back( { "skew 0.3, 0.15", Matrix3x3(1., -0.3, 40., 0.15, 0.955, -10., 0., 0., 1.), 258, 258, false, true } );
 
     return c;
 }
@@ -210,10 +217,15 @@ typedef void (*RowFn)(const OFX::Transform3x3Sampling&, const Matrix3x3&, int, i
 
 OFX::Transform3x3Sampling
 sampling(const Source& src,
-         const Mode& m)
+         const Mode& m,
+         const Case& c,
+         bool compat)
 {
     OFX::Transform3x3Sampling s = { src.image.get(), src.image->getBounds(), m.blackOutside, true, m.clamp, false };
     s.rows = true;
+    s.rowsCompat = compat;
+    s.rowsFormat = compat;
+    s.format = { 0, 0, c.ow, c.oh };
     s.clampMode = m.clampMode;
     s.clipNegative = m.clipNegative;
 
@@ -292,16 +304,20 @@ void
 check(const char* fname,
       const Source& src,
       bool allModes, // else the modes Mode::few only
-      bool orders) // also the arrays made for each row, tiles and threads
+      bool orders, // also the arrays made for each row, tiles and threads
+      bool compat = false) // Rows (compat)
 {
     const RowFn fn = &OFX::transform3x3InterpolateRow<float, 4, filter>;
     for (const Case& c : cases()) {
+        if (c.compatOnly && !compat) {
+            continue;
+        }
         for (const Mode& m : kModes) {
             if ( !m.few && (!allModes || c.horizon) ) {
                 continue;
             }
             const size_t n = (size_t)c.ow * c.oh * 4;
-            const OFX::Transform3x3Sampling s = sampling(src, m);
+            const OFX::Transform3x3Sampling s = sampling(src, m, c, compat);
             std::vector<float> ref(n), buf(n);
             render(fn, s, Arrays::eNone, c, 0, c.oh, &ref);
             render(fn, s, Arrays::eKept, c, 0, c.oh, &buf);
@@ -384,6 +400,9 @@ main()
     check<OFX::eFilterLanczos4>("Lanczos4", src, true, false);
     check<OFX::eFilterLanczos6>("Lanczos6", src, false, false);
     check<OFX::eFilterMitchell>("Mitchell", src, false, false);
+    check<OFX::eFilterCubic>("Cubic (compat)", src, true, true, true);
+    check<OFX::eFilterLanczos4>("Lanczos4 (compat)", src, false, false, true);
+    check<OFX::eFilterMitchell>("Mitchell (compat)", src, false, false, true);
     if (g_failures == 0) {
         std::printf("functional_rows_buffer: all passed\n");
     }

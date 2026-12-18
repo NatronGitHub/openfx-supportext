@@ -22,8 +22,12 @@
 // scale (the output pixels that overlap the image of the source grown by one source pixel are rendered, the others
 // black), which Rows does not reproduce: it renders the whole fade, as Exact does (see ofxsFilterInterpolate2DRows).
 //
-// Why: Rows exists to render as the reference does; the other tests check that it computes its definition, not
-// that the definition is the reference's.
+// Rows (compat), which reproduces those differences (the reference's Mitchell table and its cut of the edge,
+// OfxsFilterRowsCompatTraits), renders every scene within 1e-5, Mitchell's and the edges' included: no expected
+// failure.
+//
+// Why: Rows exists to render as the reference does, and Rows (compat) to render as it does with its defects; the other
+// tests check that they compute their definitions, not that the definitions are the reference's.
 //
 // Prints one line per failed check and the largest difference, and exits with 0 if all passed.
 #include <algorithm>
@@ -168,107 +172,124 @@ main()
     double worst = 0.;
     double worstMitchell = 0.;
     double worstOther = 0.; // the other filters
-    for (const RowsReferenceScene& sc : kRowsReferenceScenes) {
-        const Source src(sc.par);
-        const OFX::Matrix3x3 H(sc.H[0], sc.H[1], sc.H[2], sc.H[3], sc.H[4], sc.H[5], sc.H[6], sc.H[7], sc.H[8]);
-        OFX::Transform3x3Sampling s = { src.image.get(), src.image->getBounds(), true, false, false, false };
-        s.rows = true;
-        void (*interpolateRow)(const OFX::Transform3x3Sampling&, const OFX::Matrix3x3&, int, int, int, float*) = NULL;
-        const bool known = OFX::ofxsFilterDispatch<OFX::eFilterSetSinc>(sc.filter, false, [&](auto f, auto /*c*/) {
-            interpolateRow = &OFX::transform3x3InterpolateRow<float, 4, decltype(f)::value>;
-        });
-        ++checks;
-        if (!known || !interpolateRow) {
-            ++failures;
-            std::printf("FAIL %s: unknown filter\n", sc.name);
-            continue;
-        }
-        // an edge scene that the reference's cut makes differ (kCutScenes), or NULL
-        const CutScene* cut = NULL;
-        for (const CutScene& c : kCutScenes) {
-            cut = (std::strcmp(c.name, sc.name) == 0) ? &c : cut;
-        }
-        // the render of the window
-        const int x1 = sc.window[0], y1 = sc.window[1], x2 = sc.window[2], y2 = sc.window[3];
-        const int w = x2 - x1;
-        std::vector<float> out( (size_t)w * (y2 - y1) * 4 );
-        for (int y = y1; y < y2; ++y) {
-            interpolateRow(s, H, y, x1, x2, &out[(size_t)(y - y1) * w * 4]);
-        }
-        // the listed samples, and B = 0 at the other pixels
-        std::vector<bool> listedB( (size_t)w * (y2 - y1), false );
-        double sceneWorst = 0.;
-        std::vector<double> pixelWorst( (size_t)w * (y2 - y1), 0. );
-        for (int i = sc.first; i < sc.first + sc.n; ++i) {
-            const RowsReferenceSample& r = kRowsReferenceSamples[i];
-            const size_t p = (size_t)(r.y - y1) * w + (r.x - x1);
-            if (r.c == 2) {
-                listedB[p] = true;
-            }
-            const double d = std::abs(out[p * 4 + r.c] - r.v);
-            sceneWorst = (std::max)(sceneWorst, d);
-            pixelWorst[p] = (std::max)(pixelWorst[p], d);
-        }
-        for (size_t p = 0; p < listedB.size(); ++p) {
-            if (!listedB[p]) {
-                sceneWorst = (std::max)( sceneWorst, (double)std::abs(out[p * 4 + 2]) );
-                pixelWorst[p] = (std::max)( pixelWorst[p], (double)std::abs(out[p * 4 + 2]) );
-            }
-        }
-        worst = (std::max)(worst, sceneWorst);
-        if (cut) {
-            // (the cut scenes are bounded by their own twins)
-        } else if (sc.filter == OFX::eFilterMitchell) {
-            worstMitchell = (std::max)(worstMitchell, sceneWorst);
-        } else {
-            worstOther = (std::max)(worstOther, sceneWorst);
-        }
-        const bool mitchell = sc.filter == OFX::eFilterMitchell;
-        const double tolerance = mitchell ? kMitchellTolerance : kTolerance;
-        std::printf("rows reference: %s: %.4g from the reference\n", sc.name, sceneWorst);
-        ++checks;
-        if (cut) {
-            // the expected failure, strict, and its twin: the pixels past the tolerance, counted and bounded
-            int past = 0;
-            for (double d : pixelWorst) {
-                past += !(d <= tolerance);
-            }
-            std::printf("rows reference: %s, the reference's cut: %d of %zu pixels past %g, up to %.3g (allowed %d, %g)\n", sc.name,
-                        past, pixelWorst.size(), tolerance, sceneWorst, cut->pixels, cut->beyond);
-            if (sceneWorst <= tolerance) {
-                ++failures;
-                std::printf("FAIL %s: expected to differ from the reference where it cuts the edge, but within %g (%.3g)\n", sc.name,
-                            tolerance, sceneWorst);
-            }
+    double worstCompat = 0.; // Rows (compat)
+    for (const bool compat : { false, true }) {
+        for (const RowsReferenceScene& sc : kRowsReferenceScenes) {
+            const Source src(sc.par);
+            const OFX::Matrix3x3 H(sc.H[0], sc.H[1], sc.H[2], sc.H[3], sc.H[4], sc.H[5], sc.H[6], sc.H[7], sc.H[8]);
+            OFX::Transform3x3Sampling s = { src.image.get(), src.image->getBounds(), true, false, false, false };
+            s.rows = true;
+            s.rowsCompat = compat;
+            s.rowsFormat = compat;
+            s.format = { 0, 0, kW, kH };
+            void (*interpolateRow)(const OFX::Transform3x3Sampling&, const OFX::Matrix3x3&, int, int, int, float*) = nullptr;
+            const bool known = OFX::ofxsFilterDispatch<OFX::eFilterSetSinc>(sc.filter, false, [&](auto f, auto /*c*/) {
+                interpolateRow = &OFX::transform3x3InterpolateRow<float, 4, decltype(f)::value>;
+            });
             ++checks;
-            if ( !(past <= cut->pixels) || !(sceneWorst <= cut->beyond) ) {
+            if (!known || !interpolateRow) {
                 ++failures;
-                std::printf("FAIL %s: %d pixels past %g (allowed %d), up to %.3g (allowed %g)\n", sc.name, past, tolerance, cut->pixels,
-                            sceneWorst, cut->beyond);
+                std::printf("FAIL %s: unknown filter\n", sc.name);
+                continue;
             }
-        } else if (mitchell) {
-            // the expected failure, strict: the reference's rounded constant makes it differ; and its twin
-            const KnownScene* known = findScene(kMitchellScenes, sc.name);
-            if (sceneWorst <= kTolerance) {
-                ++failures;
-                std::printf("FAIL %s: expected to differ from the reference's Mitchell (B = C = 0.33), but within %g (%.3g)\n",
-                            sc.name, kTolerance, sceneWorst);
+            // an edge scene that the reference's cut makes differ from Rows (kCutScenes), or nullptr
+            const CutScene* cut = nullptr;
+            for (const CutScene& c : kCutScenes) {
+                cut = (!compat && std::strcmp(c.name, sc.name) == 0) ? &c : cut;
             }
+            // the render of the window
+            const int x1 = sc.window[0], y1 = sc.window[1], x2 = sc.window[2], y2 = sc.window[3];
+            const int w = x2 - x1;
+            std::vector<float> out( (size_t)w * (y2 - y1) * 4 );
+            for (int y = y1; y < y2; ++y) {
+                interpolateRow(s, H, y, x1, x2, &out[(size_t)(y - y1) * w * 4]);
+            }
+            // the listed samples, and B = 0 at the other pixels
+            std::vector<bool> listedB( (size_t)w * (y2 - y1), false );
+            double sceneWorst = 0.;
+            std::vector<double> pixelWorst( (size_t)w * (y2 - y1), 0. );
+            for (int i = sc.first; i < sc.first + sc.n; ++i) {
+                const RowsReferenceSample& r = kRowsReferenceSamples[i];
+                const size_t p = (size_t)(r.y - y1) * w + (r.x - x1);
+                if (r.c == 2) {
+                    listedB[p] = true;
+                }
+                const double d = std::abs(out[p * 4 + r.c] - r.v);
+                sceneWorst = (std::max)(sceneWorst, d);
+                pixelWorst[p] = (std::max)(pixelWorst[p], d);
+            }
+            for (size_t p = 0; p < listedB.size(); ++p) {
+                if (!listedB[p]) {
+                    sceneWorst = (std::max)( sceneWorst, (double)std::abs(out[p * 4 + 2]) );
+                    pixelWorst[p] = (std::max)( pixelWorst[p], (double)std::abs(out[p * 4 + 2]) );
+                }
+            }
+            if (compat) {
+                // Rows (compat): every scene within the tolerance
+                worstCompat = (std::max)(worstCompat, sceneWorst);
+                std::printf("rows reference (compat): %s: %.4g from the reference\n", sc.name, sceneWorst);
+                ++checks;
+                if ( !(sceneWorst <= kTolerance) ) {
+                    ++failures;
+                    std::printf("FAIL %s (compat): %.3g from the reference (allowed %g)\n", sc.name, sceneWorst, kTolerance);
+                }
+                continue;
+            }
+            worst = (std::max)(worst, sceneWorst);
+            if (cut) {
+                // (the cut scenes are bounded by their own twins)
+            } else if (sc.filter == OFX::eFilterMitchell) {
+                worstMitchell = (std::max)(worstMitchell, sceneWorst);
+            } else {
+                worstOther = (std::max)(worstOther, sceneWorst);
+            }
+            const bool mitchell = sc.filter == OFX::eFilterMitchell;
+            const double tolerance = mitchell ? kMitchellTolerance : kTolerance;
+            std::printf("rows reference: %s: %.4g from the reference\n", sc.name, sceneWorst);
             ++checks;
-            if ( !known || !(sceneWorst <= known->beyond) ) {
+            if (cut) {
+                // the expected failure, strict, and its twin: the pixels past the tolerance, counted and bounded
+                int past = 0;
+                for (double d : pixelWorst) {
+                    past += !(d <= tolerance);
+                }
+                std::printf("rows reference: %s, the reference's cut: %d of %zu pixels past %g, up to %.3g (allowed %d, %g)\n", sc.name,
+                            past, pixelWorst.size(), tolerance, sceneWorst, cut->pixels, cut->beyond);
+                if (sceneWorst <= tolerance) {
+                    ++failures;
+                    std::printf("FAIL %s: expected to differ from the reference where it cuts the edge, but within %g (%.3g)\n", sc.name,
+                                tolerance, sceneWorst);
+                }
+                ++checks;
+                if ( !(past <= cut->pixels) || !(sceneWorst <= cut->beyond) ) {
+                    ++failures;
+                    std::printf("FAIL %s: %d pixels past %g (allowed %d), up to %.3g (allowed %g)\n", sc.name, past, tolerance, cut->pixels,
+                                sceneWorst, cut->beyond);
+                }
+            } else if (mitchell) {
+                // the expected failure, strict: the reference's rounded constant makes it differ; and its twin
+                const KnownScene* known = findScene(kMitchellScenes, sc.name);
+                if (sceneWorst <= kTolerance) {
+                    ++failures;
+                    std::printf("FAIL %s: expected to differ from the reference's Mitchell (B = C = 0.33), but within %g (%.3g)\n",
+                                sc.name, kTolerance, sceneWorst);
+                }
+                ++checks;
+                if ( !known || !(sceneWorst <= known->beyond) ) {
+                    ++failures;
+                    std::printf("FAIL %s: %.4g from the reference (allowed %g)\n", sc.name, sceneWorst, known ? known->beyond : 0.);
+                }
+            } else if ( !(sceneWorst <= kTolerance) ) {
                 ++failures;
-                std::printf("FAIL %s: %.4g from the reference (allowed %g)\n", sc.name, sceneWorst, known ? known->beyond : 0.);
+                std::printf("FAIL %s: %.3g from the reference (allowed %g)\n", sc.name, sceneWorst, kTolerance);
             }
-        } else if ( !(sceneWorst <= kTolerance) ) {
-            ++failures;
-            std::printf("FAIL %s: %.3g from the reference (allowed %g)\n", sc.name, sceneWorst, kTolerance);
         }
     }
     std::printf("rows reference: %zu scenes, %zu samples, largest difference %.3g\n",
                 sizeof(kRowsReferenceScenes) / sizeof(kRowsReferenceScenes[0]),
                 sizeof(kRowsReferenceSamples) / sizeof(kRowsReferenceSamples[0]), worst);
     std::printf("rows reference: Mitchell within %.3g (tolerance %g), the other filters within %.3g "
-                "(tolerance %g)\n", worstMitchell, kMitchellTolerance, worstOther, kTolerance);
+                "(tolerance %g); Rows (compat) within %.3g\n", worstMitchell, kMitchellTolerance, worstOther, kTolerance, worstCompat);
     std::printf("rows reference: %d checks, %d failed\n", checks, failures);
 
     return failures ? 1 : 0;

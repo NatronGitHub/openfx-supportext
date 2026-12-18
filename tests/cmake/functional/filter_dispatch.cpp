@@ -343,10 +343,10 @@ main()
     for (int f : { -1000, -1, 0, 12, 13, 15, 16, 1000 }) {
         check(OFX::ofxsFilterIsValid(f) == (f >= 0 && f <= 12), "ofxsFilterIsValid", f, false);
     }
-    for (int d : { -1000, -1, 0, 1, 2, 3, 4, 5, 1000 }) {
-        check(OFX::ofxsFilterDownscaleIsValid(d) == (d >= 0 && d <= 4), "ofxsFilterDownscaleIsValid", d, false);
+    for (int d : { -1000, -1, 0, 1, 2, 3, 4, 5, 6, 1000 }) {
+        check(OFX::ofxsFilterDownscaleIsValid(d) == (d >= 0 && d <= 5), "ofxsFilterDownscaleIsValid", d, false);
     }
-    static_assert(OFX::ofxsFilterDownscaleIsValid(4) && !OFX::ofxsFilterDownscaleIsValid(5), "a constant expression");
+    static_assert(OFX::ofxsFilterDownscaleIsValid(5) && !OFX::ofxsFilterDownscaleIsValid(6), "a constant expression");
     testSet<OFX::eFilterSetSinc>();
     testSet<OFX::eFilterSetCubic>();
     testSincAxis<OFX::eFilterLanczos4>();

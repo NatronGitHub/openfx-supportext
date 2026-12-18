@@ -22,7 +22,11 @@
 //   effects, and hosts without canTransform, keep the rule above;
 // - Prefilter off, or a filter without a kernel (Impulse), adds nothing, whatever canTransform; but Rows' Impulse adds
 //   half a source pixel (it reads the nearest pixel on the row's line), plus canTransform's half pixel;
-// - None (one sample per output pixel) adds nothing either: its RoI is Supersampling's in every case.
+// - None (one sample per output pixel) adds nothing either: its RoI is Supersampling's in every case;
+// - Rows (compat) in perspective (testRowsCompatTiles): its widths across a row come from the row's ends, so its RoI
+//   is sized from whole rows (ofxsFilterRowsWidthsRegion); on keystones, tiles rendered from their RoI equal the
+//   whole render, at render scale 1 and 0.5, with a PAR of 16/15, a cropped source and without the project's format,
+//   and with an infinite source RoD the RoI holds the finite one's.
 // The cases vary the render scale, both PARs, canTransform, the mask, Exact, Feline and Rows, the filter (Cubic,
 // Keys, Lanczos6, Impulse), scale-only, 90-degree, rotated and projective transforms, scaled down or not;
 // a few cases have their margins written out by hand.
@@ -1023,6 +1027,7 @@ struct RowsCfg
     bool blackOutside = false;
     bool hasImgRoD = false; // the source image's RoD is imgRoD, not its bounds (a host's crop of a larger image)
     OfxRectI imgRoD = { 0, 0, 0, 0 };
+    bool project = false; // the render knows the 100 x 100 project (Rows (compat) in perspective: setRowsFormat)
 };
 
 template <class PIX>
@@ -1101,6 +1106,11 @@ rowsRender(const RowsCfg& c,
     }
     if (c.hasImgRoD) {
         src.props.i[kOfxImagePropRegionOfDefinition] = { c.imgRoD.x1, c.imgRoD.y1, c.imgRoD.x2, c.imgRoD.y2 };
+    }
+    if (c.project) {
+        in.mock.props.d[kOfxImageEffectPropProjectSize] = { 100., 100. };
+        in.mock.props.d[kOfxImageEffectPropProjectOffset] = { 0., 0. };
+        in.mock.props.d[kOfxImageEffectPropProjectExtent] = { 100., 100. };
     }
     gImages[in.mock.clips[kOfxImageEffectOutputClipName].get()] = &dst.props;
     gImages[in.mock.clips[kOfxImageEffectSimpleSourceClipName].get()] = &src.props;
@@ -1637,6 +1647,102 @@ testExtendEdgesTiles()
     gSrcRoD = savedSrcRoD;
 }
 
+// Rows (compat) in perspective, Black Outside: its widths across a row come from the row's ends inside the source
+// (ofxsFilterRowsCrossOfRow), which a tile may not hold, so its source RoI is wider (ofxsFilterRowsWidthsRegion, from the
+// source RoD), and they depend on the project's format (setRowsFormat). On a keystone that shrinks the 100 x 100 source
+// by about 3, with an output that passes the format on the right, Cubic and Lanczos4: the RoI of every tile is valid
+// and the tiles rendered from it equal those rendered from the whole source (extendTiles, the source image keeping the
+// source's RoD), and tiles rendered separately equal the whole render (rowsTiled), at render scale 1 and 0.5, with a
+// PAR of 16/15, with a source cropped on its left, without the project, and fielded. With an infinite source RoD, the
+// RoI of a tile is valid and holds the one of the finite RoD (the widths of every column of its rows, up to the cap).
+// These cases check that code path and the tiles against the whole render, but none of them fails without the widened
+// region: Rows' own margins already cover the widths at the row's ends there, also with Lanczos6, tiles of 5 x 3
+// pixels, stronger keystones and other corner pins (measured). The widening is a bound that no tested case needs yet.
+void
+testRowsCompatTiles()
+{
+    const OfxRectD savedSrcRoD = gSrcRoD;
+    // the source's right edge three times shorter than its left; and a steep one, where the widths at a row's ends
+    // are up to 6 times the bound over a tile (the source RoI may need the row's ends, ofxsFilterRowsWidthsRegion)
+    const double kKeystone[4][2] = { { 0., 0. }, { 110., 35. }, { 110., 65. }, { 0., 100. } };
+    const double kSteep[4][2] = { { 25., 119. }, { 12., 90. }, { 11., 106. }, { -2., 97. } };
+    int tiles = 0;
+    const struct
+    {
+        const char* id;
+        OfxPointD rs;
+        double par;
+        OfxRectD rod;
+        bool project;
+        OFX::FilterEnum filter;
+        bool steep = false;
+        bool fielded = false;
+    } cases[] = {
+        { "Rows (compat), keystone", { 1., 1. }, 1., { 0., 0., 100., 100. }, true, OFX::eFilterCubic },
+        { "Rows (compat), keystone, Lanczos4", { 1., 1. }, 1., { 0., 0., 100., 100. }, true, OFX::eFilterLanczos4 },
+        { "Rows (compat), keystone, render scale 0.5", { 0.5, 0.5 }, 1., { 0., 0., 100., 100. }, true, OFX::eFilterCubic },
+        { "Rows (compat), keystone, PAR 16/15", { 1., 1. }, 16. / 15., { 0., 0., 100., 100. }, true, OFX::eFilterCubic },
+        { "Rows (compat), keystone, source cropped on its left", { 1., 1. }, 1., { 13., 0., 100., 100. }, true, OFX::eFilterCubic },
+        { "Rows (compat), keystone, no project", { 1., 1. }, 1., { 0., 0., 100., 100. }, false, OFX::eFilterCubic },
+        { "Rows (compat), steep keystone", { 1., 1. }, 1., { 0., 0., 100., 100. }, true, OFX::eFilterCubic, true },
+        { "Rows (compat), steep keystone, Lanczos4, render scale 0.5", { 0.5, 0.5 }, 1., { 0., 0., 100., 100. }, true, OFX::eFilterLanczos4, true },
+        { "Rows (compat), keystone, fielded", { 1., 1. }, 1., { 0., 0., 100., 100. }, true, OFX::eFilterCubic, false, true },
+    };
+    for (const auto& k : cases) {
+        gSrcRoD = k.rod;
+        RowsCfg c;
+        c.id = k.id;
+        c.H = rowsCornerPin(k.steep ? kSteep : kKeystone);
+        c.filter = k.filter;
+        c.extend = -1;
+        c.blackOutside = true;
+        c.down = OFX::eFilterDownscaleRowsCompat;
+        c.rs = k.rs;
+        c.par = k.par;
+        c.fielded = k.fielded;
+        c.project = k.project;
+        c.hasImgRoD = true;
+        c.imgRoD = rowsSrcPix(c);
+        // the window in render pixels, whose rows are field lines when fielded (as in rowsSrcPix)
+        const double fx = c.rs.x / c.par, fy = c.rs.y * rowsFs(c);
+        c.win = k.steep ? OfxRectI{ (int)std::floor(-5. * fx), (int)std::floor(85. * fy), (int)std::ceil(30. * fx), (int)std::ceil(125. * fy) } :
+                OfxRectI{ 0, 0, (int)std::ceil(120. * fx), (int)std::ceil(100. * fy) };
+        extendTiles(c, c.win, 13, 11, &tiles);
+        rowsTiled<float>(c);
+    }
+    // an infinite source RoD: the RoI of each tile holds the one of the finite RoD
+    {
+        RowsCfg c;
+        c.id = "Rows (compat), keystone, infinite source";
+        c.H = rowsCornerPin(kKeystone);
+        c.filter = OFX::eFilterCubic;
+        c.extend = -1;
+        c.blackOutside = true;
+        c.down = OFX::eFilterDownscaleRowsCompat;
+        int bad = 0;
+        for (int y = 0; y < 100; y += 11) {
+            for (int x = 0; x < 120; x += 13) {
+                const OfxRectD t = { (double)x, (double)y, x + 13., y + 11. };
+                gSrcRoD = { 0., 0., 100., 100. };
+                const OfxRectD finite = rowsRoI(c, t);
+                gSrcRoD = { (double)kOfxFlagInfiniteMin, (double)kOfxFlagInfiniteMin, (double)kOfxFlagInfiniteMax, (double)kOfxFlagInfiniteMax };
+                const OfxRectD r = rowsRoI(c, t);
+                ++gChecks;
+                if ( !(r.x1 <= r.x2) || !(r.y1 <= r.y2) || !(r.x1 <= finite.x1) || !(r.x2 >= finite.x2) || !(r.y1 <= finite.y1) ||
+                     !(r.y2 >= finite.y2) ) {
+                    ++gFailures;
+                    if (++bad <= 3) {
+                        std::printf("FAIL %s: tile (%d %d), the source RoI (%g %g %g %g) does not hold the finite RoD's (%g %g %g %g)\n",
+                                    c.id, x, y, r.x1, r.y1, r.x2, r.y2, finite.x1, finite.y1, finite.x2, finite.y2);
+                    }
+                }
+            }
+        }
+    }
+    std::printf("rows compat, tiles: %d tiles from their RoI\n", tiles);
+    gSrcRoD = savedSrcRoD;
+}
+
 void
 testExtendEdgesRender()
 {
@@ -1649,7 +1755,7 @@ testExtendEdgesRender()
     const OfxRectD savedSrcRoD = gSrcRoD;
     gSrcRoD = { 0., 0., 8., 6. };
     const OFX::FilterDownscaleEnum downs[] = { OFX::eFilterDownscaleSupersampling, OFX::eFilterDownscaleExact,
-                                               OFX::eFilterDownscaleRows };
+                                               OFX::eFilterDownscaleRows, OFX::eFilterDownscaleRowsCompat };
     const OFX::Matrix3x3 rot = rowsRotation(30., 1., 3.3, 2.6);
     int cases = 0, outside = 0;
     char id[128];
@@ -1698,7 +1804,8 @@ testExtendEdgesRender()
     }
     // rotated: the padded source, at render scale 1 and 0.5, also in bytes and with motion blur over a moving transform
     for (OFX::FilterDownscaleEnum d : { OFX::eFilterDownscaleSupersampling, OFX::eFilterDownscaleExact,
-                                        OFX::eFilterDownscaleFeline, OFX::eFilterDownscaleRows, OFX::eFilterDownscaleNone }) {
+                                        OFX::eFilterDownscaleFeline, OFX::eFilterDownscaleRows, OFX::eFilterDownscaleRowsCompat,
+                                        OFX::eFilterDownscaleNone }) {
         for (const auto& f : { std::make_pair(OFX::eFilterBilinear, false), std::make_pair(OFX::eFilterCubic, false),
                                std::make_pair(OFX::eFilterKeys, true), std::make_pair(OFX::eFilterLanczos4, false),
                                std::make_pair(OFX::eFilterLanczos6, false), std::make_pair(OFX::eFilterBox, false) }) {
@@ -1731,6 +1838,7 @@ testExtendEdgesRender()
     }
     std::printf("extend edges, render: %d cases, %d pixels outside the source\n", cases, outside);
     testExtendEdgesTiles();
+    testRowsCompatTiles();
     gSrcRoD = savedSrcRoD;
     OFX::Private::gEffectSuite = savedEffectSuite;
 }
@@ -2461,7 +2569,7 @@ testBoxFoldedPerspective()
         { "perspective", perspective },
     };
     const OFX::FilterDownscaleEnum modes[] = { OFX::eFilterDownscaleSupersampling, OFX::eFilterDownscaleExact, OFX::eFilterDownscaleFeline,
-                                               OFX::eFilterDownscaleRows };
+                                               OFX::eFilterDownscaleRows, OFX::eFilterDownscaleRowsCompat };
     // the image of (x, y) by m; false behind the camera or at infinity
     const auto project = [](const OFX::Matrix3x3& m, double x, double y, double* px, double* py) {
         const OFX::Point3D p = m * OFX::Point3D(x, y, 1.);
@@ -2630,7 +2738,7 @@ testBoxFoldedPerspective()
                         float ref[4] = { 0.f, 0.f, 0.f, 0.f };
                         double fx, fy, J[4];
                         // Rows keeps the derivatives outside the source; the others zero them beyond its edges
-                        if ( OFX::ofxsFilterTransformPixel(C, x, y, (d == OFX::eFilterDownscaleRows) ? anywhere : srcB, false, &fx, &fy, J) ) {
+                        if ( OFX::ofxsFilterTransformPixel(C, x, y, OFX::ofxsFilterDownscaleIsRows(d) ? anywhere : srcB, false, &fx, &fy, J) ) {
                             OFX::ofxsFilterInterpolate2DSuper<float, 4, OFX::eFilterBox, false>(fx, fy, J[0], J[1], J[2], J[3], &srcImg, false, ref);
                         }
                         for (int ch = 0; ch < 4; ++ch) {
@@ -3437,10 +3545,11 @@ paramDefine(OfxParamSetHandle paramSet,
     return kOfxStatOK;
 }
 
-// The Downscale Filtering choice (#292, #312): ofxsFilterDescribeParamDownscale describes Exact, Rows, Feline,
-// Supersampling and None, in the order of FilterDownscaleEnum (their indices are what projects store), or Exact and
-// Supersampling, indices 0 and 1, with eFilterDownscaleSetExactSupersampling (Reformat), with the default given, Exact
-// without one. With Exact and Supersampling, a Feline, Rows or None default is Exact. expectedDefault is the index.
+// The Downscale Filtering choice (#292, #312): ofxsFilterDescribeParamDownscale describes Exact, Rows, Rows (compat),
+// Feline, Supersampling and None, in the order of FilterDownscaleEnum (their indices are what projects store), or Exact
+// and Supersampling, indices 0 and 1, with eFilterDownscaleSetExactSupersampling (Reformat), with the default given,
+// Exact without one. With Exact and Supersampling, a Rows, Rows (compat), Feline or None default is Exact.
+// expectedDefault is the index.
 void
 testDescribe()
 {
@@ -3458,15 +3567,17 @@ testDescribe()
         int expectedDefault; // the option index
     } const cases[] = {
         { "describe/no default", 0, OFX::eFilterDownscaleExact, all, 0 },
-        { "describe/Feline", 1, OFX::eFilterDownscaleFeline, all, 2 },
-        { "describe/Supersampling", 1, OFX::eFilterDownscaleSupersampling, all, 3 },
+        { "describe/Feline", 1, OFX::eFilterDownscaleFeline, all, 3 },
+        { "describe/Supersampling", 1, OFX::eFilterDownscaleSupersampling, all, 4 },
         { "describe/Exact", 1, OFX::eFilterDownscaleExact, all, 0 },
         { "describe/Rows", 1, OFX::eFilterDownscaleRows, all, 1 },
-        { "describe/None", 1, OFX::eFilterDownscaleNone, all, 4 },
+        { "describe/Rows (compat)", 1, OFX::eFilterDownscaleRowsCompat, all, 2 },
+        { "describe/None", 1, OFX::eFilterDownscaleNone, all, 5 },
         { "describe/Exact-Supersampling Exact", 2, OFX::eFilterDownscaleExact, two, 0 },
         { "describe/Exact-Supersampling Supersampling", 2, OFX::eFilterDownscaleSupersampling, two, 1 },
         { "describe/Exact-Supersampling Feline", 2, OFX::eFilterDownscaleFeline, two, 0 },
         { "describe/Exact-Supersampling Rows", 2, OFX::eFilterDownscaleRows, two, 0 },
+        { "describe/Exact-Supersampling Rows (compat)", 2, OFX::eFilterDownscaleRowsCompat, two, 0 },
         { "describe/Exact-Supersampling None", 2, OFX::eFilterDownscaleNone, two, 0 },
     };
     for (const auto& c : cases) {
@@ -3489,9 +3600,9 @@ testDescribe()
         SxMock::Props& props = it->second->props;
         const std::vector<std::string>& options = props.s[kOfxParamPropChoiceOption];
         const bool both = (c.set == two);
-        const char* const labels[] = { "Exact", both ? "Supersampling" : "Rows", "Feline", "Supersampling", "None" };
-        const char* const enums[] = { "exact", both ? "supersampling" : "rows", "feline", "supersampling", "none" };
-        const size_t n = both ? 2 : 5;
+        const char* const labels[] = { "Exact", both ? "Supersampling" : "Rows", "Rows (compat)", "Feline", "Supersampling", "None" };
+        const char* const enums[] = { "exact", both ? "supersampling" : "rows", "rowsCompat", "feline", "supersampling", "none" };
+        const size_t n = both ? 2 : 6;
         bool ok = (options.size() == n);
         for (size_t k = 0; ok && k < n; ++k) {
             ok = (options[k] == labels[k]);
@@ -3540,18 +3651,19 @@ testDescribe()
             std::printf("FAIL %s: Downscale Filtering's default is not %d\n", e.id, e.expectedDefault);
         }
     }
-    std::printf("describe: Downscale Filtering with Exact, Rows, Feline, Supersampling and None, and with Exact and Supersampling; "
+    std::printf("describe: Downscale Filtering with Exact, Rows, Rows (compat), Feline, Supersampling and None, and with Exact and "
+                "Supersampling; "
                 "Transform3x3 with the sinc filters, with Feline and without a default\n");
 }
 
-// Transform3x3Plugin reads a Downscale Filtering value by the options of the param: with all five (or options it
+// Transform3x3Plugin reads a Downscale Filtering value by the options of the param: with all six (or options it
 // doesn't know, as on this fake host), the index is FilterDownscaleEnum; with two (Reformat's
 // eFilterDownscaleSetExactSupersampling), 0 is Exact and 1 Supersampling. A value that is not an option is unknown
 // (the render fails), and the regions are Exact's.
 void
 testDownscaleIndex()
 {
-    static_assert(OFX::ofxsFilterDownscaleNOptions(OFX::eFilterDownscaleSetAll) == 5, "five options");
+    static_assert(OFX::ofxsFilterDownscaleNOptions(OFX::eFilterDownscaleSetAll) == 6, "six options");
     static_assert(OFX::ofxsFilterDownscaleNOptions(OFX::eFilterDownscaleSetExactSupersampling) == 2, "two options");
     struct
     {
@@ -3562,23 +3674,24 @@ testDownscaleIndex()
     } const cases[] = {
         { 0, 0, true, OFX::eFilterDownscaleExact },
         { 0, 1, true, OFX::eFilterDownscaleRows },
-        { 0, 3, true, OFX::eFilterDownscaleSupersampling },
-        { 5, 2, true, OFX::eFilterDownscaleFeline },
-        { 5, 4, true, OFX::eFilterDownscaleNone },
-        { 5, 5, false, OFX::eFilterDownscaleExact },
+        { 0, 2, true, OFX::eFilterDownscaleRowsCompat },
+        { 0, 4, true, OFX::eFilterDownscaleSupersampling },
+        { 6, 3, true, OFX::eFilterDownscaleFeline },
+        { 6, 5, true, OFX::eFilterDownscaleNone },
+        { 6, 6, false, OFX::eFilterDownscaleExact },
         { 2, 0, true, OFX::eFilterDownscaleExact },
         { 2, 1, true, OFX::eFilterDownscaleSupersampling },
         { 2, 2, false, OFX::eFilterDownscaleExact },
         { 2, -1, false, OFX::eFilterDownscaleExact },
     };
-    static const char* const labels[] = { "Exact", "Rows", "Feline", "Supersampling", "None" };
+    static const char* const labels[] = { "Exact", "Rows", "Rows (compat)", "Feline", "Supersampling", "None" };
     for (const auto& c : cases) {
         Instance in(false);
         SxMock::Param& p = *in.mock.params.params[kParamFilterDownscale];
         if (c.nOptions == 2) {
             p.props.s[kOfxParamPropChoiceOption] = { "Exact", "Supersampling" };
-        } else if (c.nOptions == 5) {
-            p.props.s[kOfxParamPropChoiceOption] = std::vector<std::string>(labels, labels + 5);
+        } else if (c.nOptions == 6) {
+            p.props.s[kOfxParamPropChoiceOption] = std::vector<std::string>(labels, labels + 6);
         }
         p.value[0] = c.value;
         in.construct(false); // the plug-in reads the number of options when it is constructed

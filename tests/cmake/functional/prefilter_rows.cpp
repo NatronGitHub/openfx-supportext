@@ -25,7 +25,10 @@
 //   card scaled down by 20 and by 22 (Card3D with a Lens-In Focal of 10 and 11, measured), within 1e-6, where a cap
 //   at 16 gives 0.69 and 0.62; a filter widened by 64 or more has its 385 taps (Lanczos6), the largest reach;
 // - Impulse and Box, which are not kernel filters: Impulse is the nearest pixel along the row, then on the line,
-//   and Box the supersampling ofxsFilterInterpolate2DSuper (as Exact and Feline do), bit for bit.
+//   and Box the supersampling ofxsFilterInterpolate2DSuper (as Exact and Feline do), bit for bit;
+// - Rows (compat) in perspective: the widths across a row (ofxsFilterRowsCrossOfRow) against the entries per pixel that
+//   the reference reads in each source column, for four measured rows of three corner pins, and that its interpolation
+//   and the render of Transform3x3 (transform3x3InterpolateRow) use them.
 //
 // Why: Rows must compute its definition, which is what the reference host's Transform computes (measured: see
 // doc/filtering.md), and the host must be asked for every pixel it reads. Its tap arrays are sized per filter for
@@ -34,6 +37,7 @@
 //
 // Prints one line per failed check, and exits with 0 if all passed.
 #include <algorithm>
+#include <climits>
 #include <cmath>
 #include <cstdio>
 #include <memory>
@@ -43,6 +47,7 @@
 #include "SxCheck.h"
 
 #include "ofxsFilter.h"
+#include "ofxsTransform3x3Processor.h"
 
 namespace {
 
@@ -454,12 +459,154 @@ testCap()
 
 } // namespace
 
+// Rows (compat): the widths across a row in perspective (ofxsFilterRowsCrossOfRow), against the reference: the entries
+// per pixel of the table that its corner pin reads in each source column (one white source pixel at a time, the filter
+// across the row fitted to the output), for four rows of three pins whose source fills the format: two that cross the
+// source from its left to its right, one that enters it through its top and one that leaves it through its bottom.
+void
+testCross()
+{
+    struct Row
+    {
+        const char* name;
+        double h[9]; // output to source, in pixels
+        int y;
+        int w, ht; // the source and the format
+        int first; // the first source column measured
+        std::vector<int> entries;
+    };
+    const Row rows[] = {
+        { "keystone64_y14", { 0.8255638645163346, 0.020639096612908338, -5.035939573549639, -0.23371092638547672, 1.324361916184368, -3.895182106424612, -0.013409992808071619, -0.002308456934537244, 1.0 }, 14, 64, 64, 0,
+          { 43, 42, 41, 41, 40, 40, 39, 39, 38, 38, 37, 37, 36, 36, 36, 35, 35, 34, 34, 34, 33, 33, 33, 32, 32, 32, 31, 31, 31, 30, 30, 30, 29, 29, 29, 29, 28, 28, 28, 28, 27, 27, 27, 27, 26, 26, 26, 26, 25, 25, 25, 25, 25, 24, 24, 24, 24, 24, 23, 23, 23, 23, 23, 23 } },
+        { "mild64_y13", { 3.9752544606585576, -0.20922391898202997, -37.241857578801216, 0.1793347876988824, 3.586695753977646, -44.83369692472057, 0.008489485704780851, -0.0008316753139574417, 1.0 }, 13, 64, 64, 0,
+          { 19, 19, 19, 19, 19, 19, 19, 19, 19, 19, 19, 19, 19, 19, 20, 20, 20, 20, 20, 20, 20, 20, 20, 20, 20, 20, 20, 20, 20, 20, 20, 20, 20, 20, 20, 20, 20, 20, 20, 20, 20, 21, 21, 21, 21, 21, 21, 21, 21, 21, 21, 21, 21, 21, 21, 21, 21, 21, 21, 21, 21, 21, 21, 21 } },
+        { "wide96_y31", { 2.925269760658717, -0.7313174401646794, -7.3131744016467914, 0.11025587361261385, 1.5435822305765943, -9.70251687791002, 0.012660236748738006, -0.01136764226658354, 1.0 }, 31, 96, 48, 30,
+          { 28, 28, 28, 28, 29, 29, 29, 29, 29, 29, 30, 30, 30, 30, 30, 30, 31, 31, 31, 31, 31, 31, 32, 32, 32, 32, 32, 33, 33, 33, 33, 33, 34, 34, 34, 34, 35, 35, 35, 35, 35, 36, 36, 36, 36, 37, 37, 37, 37, 38, 38, 38, 38, 39, 39, 39, 40, 40, 40, 41, 41, 41, 41, 42, 42, 42 } },
+        { "keystone64_y36", { 0.8255638645163346, 0.020639096612908338, -5.035939573549639, -0.23371092638547672, 1.324361916184368, -3.895182106424612, -0.013409992808071619, -0.002308456934537244, 1.0 }, 36, 64, 64, 0,
+          { 38, 37, 37, 36, 36, 36, 35, 35, 34, 34, 33, 33, 33, 32, 32, 32, 31, 31, 30, 30, 30 } },
+    };
+    for (const Row& r : rows) {
+        const OFX::Matrix3x3 H(r.h[0], r.h[1], r.h[2], r.h[3], r.h[4], r.h[5], r.h[6], r.h[7], r.h[8]);
+        const OfxRectI box = {0, 0, r.w, r.ht};
+        OFX::OfxsFilterRowsCross cross;
+        const bool ok = OFX::ofxsFilterRowsCrossOfRow(H, r.y, box, true, box, &cross);
+        check(ok && cross.on, r.name, 0);
+        if (!ok) {
+            continue;
+        }
+        for (size_t i = 0; i < r.entries.size(); ++i) {
+            const int column = r.first + (int)i;
+            const int e = OFX::ofxsFilterRowsEntries( OFX::ofxsFilterPrefilterClampWidth(cross.width(column), OFX::kOfxsFilterRowsMaxWidth) );
+            check(e == r.entries[i], r.name, column);
+        }
+        // the source RoI is sized for these widths: none is beyond the bound over the row's part in the image of the
+        // source (ofxsFilterRowsWidthsRegion), whatever the tile (here one pixel, at each end of the format)
+        for (int tile = 0; tile < 2; ++tile) {
+            const OfxRectD pixel = { tile ? r.w - 1. : 0., (double)r.y, tile ? (double)r.w : 1., r.y + 1. };
+            const OfxRectD region = OFX::ofxsFilterRowsWidthsRegion(H, pixel, &box);
+            const double bound = OFX::ofxsFilterPrefilterWidthsBound(H, region, OFX::kOfxsFilterRowsMaxWidth).y;
+            check( (cross.width(INT_MIN / 2) <= bound) && (cross.width(INT_MAX / 2) <= bound) && (cross.wL <= bound) && (cross.wR <= bound),
+                   "the widths of the row are within the bound of the source RoI", bound );
+        }
+        // without the format: the same, as the output fits it
+        OFX::OfxsFilterRowsCross plain;
+        check(OFX::ofxsFilterRowsCrossOfRow(H, r.y, box, false, box, &plain) && (plain.wL == cross.wL) && (plain.wR == cross.wR) &&
+              (plain.first == cross.first) && (plain.count == cross.count), "the widths without the format", r.y);
+    }
+    // no perspective, an empty source, a row that misses the source: the width of each pixel
+    {
+        const OfxRectI box = {0, 0, 64, 64};
+        const OfxRectI none = {0, 0, 0, 0};
+        OFX::OfxsFilterRowsCross cross;
+        check(!OFX::ofxsFilterRowsCrossOfRow(OFX::Matrix3x3(2., 0.3, 1., 0.1, 3., 2., 0., 0., 1.), 10, box, true, box, &cross) && !cross.on, "no widths without perspective", 0);
+        const Row& r = rows[0];
+        const OFX::Matrix3x3 H(r.h[0], r.h[1], r.h[2], r.h[3], r.h[4], r.h[5], r.h[6], r.h[7], r.h[8]);
+        check(!OFX::ofxsFilterRowsCrossOfRow(H, 14, none, true, box, &cross) && !cross.on, "no widths of an empty source", 0);
+        check(!OFX::ofxsFilterRowsCrossOfRow(H, 200, box, true, box, &cross) && !cross.on, "no widths of a row outside the source", 0);
+        // an infinite or empty source RoD (not known): the source RoI is sized for every column of the row, the cap
+        const OfxRectD pixel = { 0., 14., 1., 15. };
+        const OfxRectD all = OFX::ofxsFilterRowsWidthsRegion(H, pixel, nullptr);
+        check( (all.x1 == -HUGE_VAL) && (all.x2 == HUGE_VAL) &&
+               (OFX::ofxsFilterPrefilterWidthsBound(H, all, OFX::kOfxsFilterRowsMaxWidth).y == OFX::kOfxsFilterRowsMaxWidth),
+               "an unknown source RoD: the widths of every column, the cap", 0 );
+    }
+}
+
+// Rows (compat)'s ofxsFilterInterpolate2DRows with the widths of a row: in each source column the filter across the row
+// has the width of the column, so with the same width at both ends it is the plain one with that Jyy, bit for bit, and
+// with two widths it is not
+void
+testCrossInterpolate(const Source& src)
+{
+    using Compat = OFX::OfxsFilterRowsCompatTraits;
+    const auto interpolate = [&](double jxx, double jxy, double jyx, double jyy, const OFX::OfxsFilterRowsCompatRow* row) {
+        float v = -1.f;
+        OFX::ofxsFilterInterpolate2DRows<float, 1, OFX::eFilterCubic, false, Compat>(30.3, 28.6, jxx, jxy, jyx, jyy, src.image.get(), true, &v,
+                                                                                    OFX::FilterClampEnum::eFilterClampSourceRange, false, row);
+
+        return v;
+    };
+    OFX::OfxsFilterRowsCompatRow row;
+    row.cross.on = true;
+    row.cross.wL = row.cross.wR = 2.3;
+    row.cross.first = 3;
+    row.cross.count = 40;
+    const float b = interpolate(1.4, 0.2, 0.3, 2.3, nullptr);
+    float a = interpolate(1.4, 0.2, 0.3, 5., &row);
+    check(a == b, "the widths of the row replace Jyy", a - b);
+    row.cross.wR = 4.;
+    const float c = interpolate(1.4, 0.2, 0.3, 5., &row);
+    check(c != b, "the width changes along the row", c - b);
+    // a row that follows the columns of the source keeps its own widths
+    row.cross.wL = row.cross.wR = 2.3;
+    a = interpolate(0.3, 2., -1.7, 0.4, &row);
+    check(a == interpolate(0.3, 2., -1.7, 0.4, nullptr), "a row along the columns is unchanged", a);
+}
+
+// The render of Transform3x3 (transform3x3InterpolateRow) with Rows (compat) gives each row of a perspective its widths:
+// a row of a corner pin is, pixel by pixel, ofxsFilterInterpolate2DRows with the widths of ofxsFilterRowsCrossOfRow, bit
+// for bit, and not the one without them
+void
+testCrossRender(const Source& src)
+{
+    using Compat = OFX::OfxsFilterRowsCompatTraits;
+    const OFX::Matrix3x3 H(0.8255638645163346, 0.020639096612908338, -5.035939573549639, -0.23371092638547672, 1.324361916184368, -3.895182106424612,
+                           -0.013409992808071619, -0.002308456934537244, 1.0);
+    const OfxRectI box = {0, 0, kW, kH};
+    const int y = 14, x1 = 6, x2 = 38;
+    OFX::Transform3x3Sampling s = { src.image.get(), src.image->getBounds(), false, false, false, false };
+    s.rows = true;
+    s.rowsCompat = true;
+    s.rowsFormat = true;
+    s.format = box;
+    float row[x2 - x1];
+    OFX::transform3x3InterpolateRow<float, 1, OFX::eFilterCubic>(s, H, y, x1, x2, row);
+    OFX::OfxsFilterRowsCompatRow compat;
+    check(OFX::ofxsFilterRowsCrossOfRow(H, y, box, true, box, &compat.cross), "the widths of the rendered row", 0);
+    int differ = 0;
+    for (int x = x1; x < x2; ++x) {
+        double fx, fy, J[4];
+        const OfxRectI anywhere = {INT_MIN, INT_MIN, INT_MAX, INT_MAX};
+        check(OFX::ofxsFilterTransformPixel(H, x, y, anywhere, false, &fx, &fy, J), "the rendered row is in front of the camera", x);
+        float a = -1.f, b = -1.f;
+        OFX::ofxsFilterInterpolate2DRows<float, 1, OFX::eFilterCubic, false, Compat>(fx, fy, J[0], J[1], J[2], J[3], src.image.get(), false, &a,
+                                                                                    OFX::FilterClampEnum::eFilterClampSourceRange, false, &compat);
+        OFX::ofxsFilterInterpolate2DRows<float, 1, OFX::eFilterCubic, false, Compat>(fx, fy, J[0], J[1], J[2], J[3], src.image.get(), false, &b);
+        check(row[x - x1] == a, "the render uses the widths of the row", x);
+        differ += (a != b);
+    }
+    check(differ > (x2 - x1) / 2, "the widths of the row change the render", differ);
+}
+
 int
 main()
 {
     SxMock::install();
     SxMock::Host host;
     SxMock::currentHost() = &host;
+
+    // Rows (compat): the widths across a row in perspective
+    testCross();
 
     // the table
     testTable<OFX::eFilterBilinear>("the table of Bilinear");
@@ -518,6 +665,8 @@ main()
 
     const Source src;
     testCap();
+    testCrossInterpolate(src);
+    testCrossRender(src);
     testDefinition<OFX::eFilterCubic, false>(src, "Cubic is its definition");
     testDefinition<OFX::eFilterCubic, true>(src, "Cubic with Clamp is its definition");
     testDefinition<OFX::eFilterMitchell, false>(src, "Mitchell is its definition");
