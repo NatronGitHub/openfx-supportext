@@ -2244,6 +2244,22 @@ ofxsFilterInterpolate2DBoxCorners(const OFX::Matrix3x3& H,
     return true;
 }
 
+// The number of Supersampling samples along an output axis, as a power k of 3 (ofxsFilterInterpolate2DSuper): for d2 the
+// squared norm of the derivative along that axis (the squared distance in source pixels between neighbouring output
+// pixels), k = 0 where d2 <= 1 or NaN, else log3(sqrt(d2)) rounded to the nearest integer, halves down, at most 4
+// (81 samples, for a scale below 1/46.8). k = 0 on both axes (no axis scaled below 1/sqrt(3)) is the centre sample
+// alone, the chosen filter's interpolation, which None renders too (Transform3x3Processor takes None's render there,
+// #459).
+inline int
+ofxsFilterSuperLevel(double d2)
+{
+    // rather than taking sqrt(d2), its log is divided by 2; s is in [0, 4], or NaN for a NaN derivative (then no
+    // supersampling, instead of an undefined int conversion)
+    const double s = (d2 <= 1.) ? 0. : (std::min)(std::log(d2) / ( 2 * std::log(3.) ), 4.);
+
+    return (s >= 0.) ? (int)std::ceil(s - 0.5) : 0;
+}
+
 // Interpolation using the given filter and supersampling for minification
 // note that the center of pixel (0,0) has pixel coordinates (0.5,0.5)
 template <class PIX, int nComponents, FilterEnum filter, bool clamp>
@@ -2330,12 +2346,12 @@ ofxsFilterInterpolate2DSuper(double fx,
         return;
     }
 
+//#define OFX_FILTER_SUPERSAMPLING_TRILINEAR
+#ifdef OFX_FILTER_SUPERSAMPLING_TRILINEAR
     // maximum scale is 4, which is 81x81 pixels for a scale factor < 1/81
     // rather than taking sqrt(dx), we divide its log by 2
     double sx = (dx <= 1.) ? 0. : (std::min)(std::log(dx) / ( 2 * std::log(3.) ), 4.); // scale over x as a power of 3
     double sy = (dy <= 1.) ? 0. : (std::min)(std::log(dy) / ( 2 * std::log(3.) ), 4.); // scale over y as a power of 3
-//#define OFX_FILTER_SUPERSAMPLING_TRILINEAR
-#ifdef OFX_FILTER_SUPERSAMPLING_TRILINEAR
     // produces artifacts
     int isx = std::floor(sx);
     int isy = std::floor(sy);
@@ -2362,12 +2378,10 @@ ofxsFilterInterpolate2DSuper(double fx,
     // the problem is that sx = 1.0001 is supersampled, which gives a result very different from sx=1
     //int isx = std::ceil(sx);
     //int isy = std::ceil(sy);
-    // This is why we prefer rounding. The jump will be at sx=sqrt(3)=1.732.
+    // This is why we prefer rounding (ofxsFilterSuperLevel). The jump will be at sx=sqrt(3)=1.732.
     // This produces quicker renders too, since we supersample less.
-    // sx, sy are in [0, 4], or NaN for a NaN Jacobian (then no supersampling, instead of an
-    // undefined int conversion)
-    int isx = (sx >= 0.) ? (int)std::ceil(sx-0.5) : 0;
-    int isy = (sy >= 0.) ? (int)std::ceil(sy-0.5) : 0;
+    const int isx = ofxsFilterSuperLevel(dx);
+    const int isy = ofxsFilterSuperLevel(dy);
 
     return ofxsFilterInterpolate2DSuperInternal<PIX, nComponents, eFilterBilinear, false, false>(fx, fy, Jxx, Jxy, Jyx, Jyy, isx, isy, isx, isy, srcImg, blackOutside, tmpPix);
 #endif

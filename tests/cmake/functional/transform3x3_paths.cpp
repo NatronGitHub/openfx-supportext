@@ -2885,15 +2885,17 @@ renderDownscale(Instance& in,
 
 // Downscale Filtering None and Supersampling, against their definitions written out with the interpolations of
 // ofxsFilter.h, not through the processor's kernel: on float RGBA, with every filter, Clamp and Black Outside, for
-// scales of 1, an upscale, scales down by 0.6 (one sample per axis), 1/2, 1/3.5 on one axis, 1/10 by 1/6, 1/8 and
-// 1/32, a flip, swapped axes (1/2.5, 1/8, 1/32), a rotation and a perspective (per pixel, and in two passes for the
-// axis-aligned ones):
+// scales of 1, an upscale, scales down by 0.6, 1/1.5 and 1/1.73 by 1/1.2 (one sample per axis), 1/1.74 on one axis,
+// 1/2, 1/3.5 on one axis, 1/10 by 1/6, 1/8 and 1/32, a flip, swapped axes (1/1.5, 1/2.5, 1/8, 1/32), rotations (1/1.5,
+// 1/2.3) and a perspective (per pixel, and in two passes for the axis-aligned ones):
 // - None is ofxsFilterInterpolate2D at the centre of each output pixel, at every scale, bit for bit;
 // - Supersampling is ofxsFilterInterpolate2DSuper (Impulse: ofxsFilterInterpolate2D; Box under the perspective, the
 //   bounding box of the pixel's projected corners, boxCorners), as before None, bit for bit (with Black Outside, at the
 //   pixels whose centre maps inside the source: beyond, its antialiased edge, testEdge);
 // - where no axis is scaled below 1/sqrt(3) (one sample per axis), Supersampling is None's render, except with Box,
-//   which it integrates over the footprint; scaled down by 1/2, they differ (Cubic).
+//   which it integrates over the footprint: at scale 0.6, 1/1.5 (also with swapped axes and rotated) and 1/1.73 by
+//   1/1.2, where the render takes None's two passes or per-pixel render (#459), and not just below 1/sqrt(3) (1/1.74
+//   on one axis: three samples, Supersampling's own render) nor at 1/2, where they differ (Cubic).
 void
 testNone(Instance& in)
 {
@@ -2909,6 +2911,14 @@ testNone(Instance& in)
         { "fractional translation", affine(1., 0., 0.3, 0., 1., -0.2), true },
         { "upscale", affine(0.6, 0., 3., 0., 0.6, 2.), true },
         { "scale 0.6", affine(1. / 0.6, 0., -2., 0., 1. / 0.6, -1.5), true },
+        // one sample per axis while scaled down: the render takes None's, in two passes or per pixel (#459), so that
+        // "Supersampling is None" checks which transforms are routed (1/1.74, three samples, must not be), and
+        // "Supersampling is ofxsFilterInterpolate2DSuper" that the routing keeps Supersampling's definition
+        { "scale 1/1.5", affine(1.5, 0., -2., 0., 1.5, -1.5), true },
+        { "scale 1/1.73 by 1/1.2", affine(1.73, 0., 0.3, 0., 1.2, -0.2), true },
+        { "swapped axes, scale 1/1.5", affine(0., 1.5, -3., 1.5, 0., -4.), true },
+        { "rotation, scale 1/1.5", affine(1.5 * c, -1.5 * s, 4., 1.5 * s, 1.5 * c, -3.), true },
+        { "scale 1/1.74 in x", affine(1.74, 0., -2., 0., 1., 0.25), false },
         { "scale 1/2", affine(2., 0., -5., 0., 2., -4.), false },
         { "scale 1/3.5 in x", affine(3.5, 0., -10., 0., 1., 0.25), false },
         { "scale 1/10 by 1/6", affine(10., 0., -100., 0., 6., -50.), false },

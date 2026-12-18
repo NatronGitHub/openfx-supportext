@@ -321,10 +321,12 @@ the options serves as the reference.
 
 **In short.** Exact is the default, and the first option: it is the only one
 that removes the moiré on every transform measured, at every downscale. With
-Cubic, on the Mac, it is also faster than Supersampling wherever the image is
-scaled down, and the fastest option that filters up to a downscale of 16
-(beyond, Feline is faster, as it stops widening its filter). The other options
-follow by decreasing correctness, and None, the fastest, comes last:
+Cubic, on the Mac, it is also faster than Supersampling wherever Supersampling
+filters (from a downscale of 1/√3 on; above it, on affine transforms without
+motion blur, Supersampling renders as None, and as fast), and the fastest option
+that filters up to a downscale of 16 (beyond, Feline is faster, as it stops
+widening its filter). The other options follow by decreasing correctness, and
+None, the fastest, comes last:
 
 1. **Rows** equals Exact on the axis-aligned scales and comes close on the
    perspective, lets more aliasing through on rotations, and costs more; it
@@ -337,9 +339,9 @@ follow by decreasing correctness, and None, the fastest, comes last:
    and perspective.
 3. **Supersampling** is, with Cubic, the sharpest filtering option on most
    transforms, but it leaves a faint moiré and is the slowest option at heavy
-   downscales; at 1/1.5 it renders as None does, at about 3 times its time. It
-   renders as the plug-in versions before the parameter, which keep it as
-   their default.
+   downscales; at 1/1.5 it renders as None does, and as fast on affine
+   transforms without motion blur. It renders as the plug-in versions before
+   the parameter, which keep it as their default.
 4. **None** is the fastest and the sharpest, and aliases fully; it stays the
    last option.
 
@@ -451,7 +453,7 @@ machine. On an x86-64 server built for x86-64-v2 (GCC 13, -O3, an AMD EPYC
 as one vector of four doubles (`OfxsFilterD4`, which needs AVX), the same
 program, run with the options in their previous order, measured Exact 1.5 to
 18 times faster than Supersampling with Cubic from 1/2 on, but 1.1 to 1.25
-times slower at 1/1.5 and on a 4:1 anisotropic scale; Rows took 0.8 to 1.45
+times slower on a 4:1 anisotropic scale; Rows took 0.8 to 1.45
 times Exact's time with Cubic, and about half of it with Lanczos4 on the
 rotation and the perspective.
 
@@ -503,7 +505,7 @@ What the table shows:
   tenth of Supersampling's, at every scale and on the rotation and the
   perspective. It is also the fastest option that filters (2 to 9 times None up
   to 1/8), and 1.3 to 10 times faster than Supersampling with Cubic, on every
-  transform that scales down.
+  transform that Supersampling filters (from 1/√3 on).
   The price is a little sharpness with Cubic: 0.85 at half the Nyquist
   frequency against Supersampling's 0.90.
 - **Rows** equals Exact on the axis-aligned scales (the same two passes), and
@@ -530,7 +532,8 @@ What the table shows:
   about 0.06 of far aliasing (visible as faint moiré at the star's centre),
   and it is the slowest at heavy downscales (40 times None at 1/8, 90 at
   1/32). At 1/1.5, it renders exactly as None does (every measure is the
-  same), at about 3 times None's time.
+  same), and on affine transforms without motion blur it takes None's
+  render (1.06 times None's time with Cubic, 1.03 with Lanczos4).
 - **None** is the fastest and the sharpest, and it aliases fully beyond the
   Nyquist frequency: use it only where the source has no fine detail.
 
@@ -640,6 +643,11 @@ over the footprint, about one per source pixel (their spacing d / n is
 between 1/√3 and √3 source pixels, and grows beyond the cap). Every sample has the same weight,
 1 / (nx ny). The centre sample (i = j = 0) is the chosen filter's
 interpolation, clamped with Clamp; the others are bilinear, without Clamp.
+With one sample per axis (no axis scaled below 1/√3), the pixel is that
+centre sample alone, None's render: for an affine transform without motion
+blur, where that holds at every pixel, Transform3x3 then renders None, in two
+passes where the transform is axis-aligned or swaps the axes, with the same
+output (except with Box, below).
 
 Two filters are not sampled on that grid:
 - **Box** integrates the source over the axis-aligned bounding box of the
