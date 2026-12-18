@@ -70,6 +70,14 @@ myplugin(B DEBUG_ONLY)
 """
 
 
+def git(top, *args):
+    """Runs git in a test repository, without the user's settings."""
+    subprocess.run(("git", "-C", top, "-c", "user.name=t",
+                    "-c", "user.email=t@t", "-c", "commit.gpgsign=false",
+                    "-c", "tag.gpgsign=false") + args,
+                   check=True, capture_output=True)
+
+
 class FakeRepo:
     """A repository of files given as text, the same at every tag."""
 
@@ -110,11 +118,8 @@ class EndToEndTest(unittest.TestCase):
 
     @classmethod
     def git(cls, *args):
-        """Runs git in the test repository, without the user's settings."""
-        subprocess.run(("git", "-C", cls.top, "-c", "user.name=t",
-                        "-c", "user.email=t@t", "-c", "commit.gpgsign=false",
-                        "-c", "tag.gpgsign=false") + args,
-                       check=True, capture_output=True)
+        """Runs git in the test repository."""
+        git(cls.top, *args)
 
     @classmethod
     def write(cls, path, text):
@@ -170,6 +175,18 @@ class EndToEndTest(unittest.TestCase):
         # the higher major of V is declared first: the max, not the last
         self.assertEqual(self.body(out), ["# bundles Bundle", "org.test.A 2",
                                           "org.test.B 1", "org.test.V 4"])
+
+    def test_read_back(self):
+        # what the writer writes, check's reader reads
+        rc, out, err = self.run_tool(self.config(), "Natron-1.0.0")
+        self.assertEqual(rc, 0, err)
+        path = os.path.join(self.top, "released-versions.txt")
+        with open(path, "w", encoding="utf-8") as f:
+            f.write(out)
+        self.assertEqual(rv.read_versions(path),
+                         ("Natron-1.0.0", {"Bundle"},
+                          {"org.test.A": 2, "org.test.B": 1,
+                           "org.test.V": 4}))
 
     def test_cmake_target_and_default_tag(self):
         # the default is the newest Natron-X.Y.Z ancestor, not the RC
@@ -251,10 +268,200 @@ class EndToEndTest(unittest.TestCase):
             (self.config(cmake_sources={"file": "f", "exclude": "tests"}),
              "'exclude' is not a list"),
             ({"tag_prefix": "Natron-"}, "no 'make', 'cmake_target'"),
+            (self.config(header=["# release x"]),
+             "header line 1 starts with '# release '"),
+            (self.config(header=["# bundles B", "# bundles C"]),
+             "header line 2 starts with '# bundles '"),
         ]
         for config, message in cases:
             with self.subTest(message=message):
                 self.assert_fails(config, "Natron-1.0.0", message)
+
+
+VERSIONS = """\
+# release Natron-1.0.0 2020-01-01
+# bundles Bundle Other
+# a comment
+org.test.A 2
+
+org.test.B 1
+"""
+
+
+class CheckTest(unittest.TestCase):
+    """Runs the check mode on released-versions files."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory(prefix="relver-test.")
+        self.addCleanup(tmp.cleanup)
+        self.top = tmp.name
+
+    def write(self, name, text):
+        """Writes a file of the temporary directory; returns its path."""
+        path = os.path.join(self.top, name)
+        with open(path, "w", encoding="utf-8") as f:
+            f.write(text)
+        return path
+
+    def run_check(self, plugins, versions=VERSIONS, *repo):
+        """Runs check; returns (exit status, stdout lines, stderr)."""
+        p = subprocess.run((sys.executable, "-I", TOOL, "check",
+                            self.write("released-versions.txt", versions),
+                            self.write("plugins.txt", plugins)) + repo,
+                           capture_output=True, text=True, check=False)
+        return p.returncode, p.stdout.splitlines(), p.stderr
+
+    def test_ok(self):
+        # A one major up, B the same, a new plug-in at major 1; Other
+        # shipped nothing here
+        rc, out, err = self.run_check("Bundle org.test.A 3\n"
+                                      "Bundle org.test.B 1\n"
+                                      "Bundle org.test.New 1\n")
+        self.assertEqual((rc, err), (0, ""))
+        self.assertEqual(out, ["majors: ok, against Natron-1.0.0"
+                               " (tests/released-versions.txt)"])
+
+    def test_above_allowed_major(self):
+        rc, out, _ = self.run_check("Bundle org.test.A 4\n"
+                                    "Other org.test.B 3\n")
+        self.assertEqual(rc, 3)
+        self.assertEqual(out, [
+            "FAIL  org.test.A v4 (Bundle.ofx.bundle): major 4, at most 3"
+            " (its highest major in Natron-1.0.0 is 2)",
+            "FAIL  org.test.B v3 (Other.ofx.bundle): major 3, at most 2"
+            " (its highest major in Natron-1.0.0 is 1)",
+            "majors: 2 majors not allowed, against Natron-1.0.0"
+            " (tests/released-versions.txt)"])
+
+    def test_new_plugin_not_major_1(self):
+        rc, out, _ = self.run_check("Bundle org.test.New 2\n")
+        self.assertEqual(rc, 3)
+        self.assertEqual(out, [
+            "FAIL  org.test.New v2 (Bundle.ofx.bundle): major 2 (a plug-in"
+            " not in Natron-1.0.0 must be major 1)",
+            "majors: 1 major not allowed, against Natron-1.0.0"
+            " (tests/released-versions.txt)"])
+
+    def test_bundle_not_shipped(self):
+        # the release did not ship Later: its plug-ins are not checked
+        rc, out, _ = self.run_check("Later org.test.A 9\nLater org.test.L 5\n")
+        self.assertEqual(rc, 0)
+        self.assertEqual(out[-1], "majors: ok, against Natron-1.0.0"
+                                  " (tests/released-versions.txt)")
+
+    def test_malformed(self):
+        cases = [
+            ("org.test.A 2\n", 'line 1 is not "# release <tag> <date>"'),
+            ("# release\n# bundles Bundle\n",
+             'line 1 is not "# release <tag> <date>"'),
+            ("# release Natron-1.0.0 2020-01-01\n# bundles\n",
+             'line 2 is not "# bundles <bundle>..."'),
+            ("# release Natron-1.0.0 2020-01-01\norg.test.A 2\n",
+             'line 2 is not "# bundles <bundle>..."'),
+            ("# release Natron-1.0.0 2020-01-01\n", 'line 2 is not'),
+            (VERSIONS + "# release Natron-1.1.0 2021-01-01\n",
+             ':7: "# release" or "# bundles" after line 2'),
+            (VERSIONS + "# bundles Bundle\n",
+             ':7: "# release" or "# bundles" after line 2'),
+            (VERSIONS + "org.test.C\n", ':7: expected "identifier major"'),
+            (VERSIONS + "org.test.C 1 2\n",
+             ':7: expected "identifier major"'),
+            (VERSIONS + "org.test.C x\n", ':7: expected "identifier major"'),
+            (VERSIONS + "org.test.A 3\n",
+             ":7: duplicate identifier org.test.A"),
+        ]
+        for versions, message in cases:
+            with self.subTest(versions=versions):
+                rc, out, _ = self.run_check("Bundle org.test.A 2\n",
+                                            versions)
+                self.assertEqual(rc, 2)
+                self.assertEqual(len(out), 1, out)
+                self.assertTrue(out[0].startswith("FAIL  "), out)
+                self.assertIn(message, out[0])
+
+    def test_unreadable_file(self):
+        missing = os.path.join(self.top, "missing.txt")
+        for args in ((missing, self.write("plugins.txt", "")),
+                     (self.write("v.txt", VERSIONS), missing)):
+            with self.subTest(args=args):
+                p = subprocess.run((sys.executable, "-I", TOOL, "check")
+                                   + args, capture_output=True, text=True,
+                                   check=False)
+                self.assertEqual((p.returncode, p.stdout), (1, ""))
+                self.assertIn("missing.txt", p.stderr)
+                self.assertNotIn("Traceback", p.stderr)
+
+    def test_bad_plugins_line(self):
+        rc, out, err = self.run_check("Bundle org.test.A\n")
+        self.assertEqual((rc, out), (1, []))
+        self.assertIn('expected "bundle identifier major"', err)
+        self.assertNotIn("Traceback", err)
+
+    def test_newer_release(self):
+        repo = os.path.join(self.top, "repo")
+        os.mkdir(repo)
+        git(repo, "init", "-q")
+        # nothing without tags, nor outside a git work tree
+        for args in ((repo,), (self.top,), ()):
+            rc, out, _ = self.run_check("Bundle org.test.A 2\n", VERSIONS,
+                                        *args)
+            self.assertEqual((rc, len(out)), (0, 1), args)
+        for tag in ("Natron-1.0.0", "Natron-1.0.10", "Natron-1.1.0-rc1",
+                    "Other-9.0.0"):
+            git(repo, "commit", "-q", "--allow-empty", "-m", tag)
+            git(repo, "tag", tag)
+        git(repo, "checkout", "-q", "-b", "later")
+        git(repo, "commit", "-q", "--allow-empty", "-m", "2.0.0")
+        git(repo, "tag", "Natron-2.0.0")
+        git(repo, "checkout", "-q", "-")
+        # the newest Natron-X.Y.Z merged into HEAD: not the RC, not the
+        # other prefix, not 2.0.0 (another branch); compared by number
+        rc, out, _ = self.run_check("Bundle org.test.A 4\n", VERSIONS, repo)
+        self.assertEqual(rc, 3)
+        self.assertEqual(out[-1], "WARNING  majors baseline is Natron-1.0.0"
+                                  " but Natron-1.0.10 is released:"
+                                  " regenerate tests/released-versions.txt")
+        # without REPO, the repository of the directory of VERSIONS
+        sub = os.path.join(repo, "tests")
+        os.mkdir(sub)
+        with open(os.path.join(sub, "released-versions.txt"), "w",
+                  encoding="utf-8") as f:
+            f.write(VERSIONS)
+        plugins = self.write("plugins.txt", "Bundle org.test.A 2\n")
+        p = subprocess.run((sys.executable, "-I", TOOL, "check",
+                            os.path.join(sub, "released-versions.txt"),
+                            plugins),
+                           capture_output=True, text=True, check=False,
+                           cwd=self.top)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertIn("but Natron-1.0.10 is released", p.stdout)
+        # the prefix comes from the file's tag
+        other = VERSIONS.replace("Natron-1.0.0", "Other-1.0.0")
+        rc, out, _ = self.run_check("Bundle org.test.A 2\n", other, repo)
+        self.assertEqual(rc, 0)
+        self.assertEqual(out[-1], "WARNING  majors baseline is Other-1.0.0"
+                                  " but Other-9.0.0 is released:"
+                                  " regenerate tests/released-versions.txt")
+        # a release that is not <prefix>X.Y.Z: no warning
+        rc, out, _ = self.run_check("Bundle org.test.A 2\n",
+                                    VERSIONS.replace("1.0.0", "1.0.0-rc1"),
+                                    repo)
+        self.assertEqual((rc, len(out)), (0, 1), out)
+
+    def test_read_versions(self):
+        self.assertEqual(rv.read_versions(self.write("v.txt", VERSIONS)),
+                         ("Natron-1.0.0", {"Bundle", "Other"},
+                          {"org.test.A": 2, "org.test.B": 1}))
+
+    def test_usage(self):
+        for args in (("check",), ("check", "v"),
+                     ("check", "v", "p", "r", "x")):
+            with self.subTest(args=args):
+                p = subprocess.run((sys.executable, "-I", TOOL) + args,
+                                   capture_output=True, text=True,
+                                   check=False)
+                self.assertEqual(p.returncode, 1)
+                self.assertIn("usage", p.stderr)
 
 
 class MakefileTest(unittest.TestCase):

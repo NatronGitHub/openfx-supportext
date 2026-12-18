@@ -180,7 +180,8 @@ ignores it, and CMake only warns that the variable is unused.
   ```
 - `tools/` has the maintainer tools that the plug-in repositories run from
   their SupportExt submodule (such as `tools/released_versions.py`, which
-  lists the plug-in majors of a release); `.github/tools/` has the scripts of
+  lists the plug-in majors of a release and checks a repository's plug-ins
+  against that list); `.github/tools/` has the scripts of
   SupportExt's own CI. The tools use the Python standard library only, take
   everything repository-specific from the caller's configuration, and have
   their unit tests next to them (`python3 -I tools/test_<tool>.py`), which
