@@ -666,6 +666,13 @@ struct ChoiceParamClips
 
 
 
+// What Color.R of an Alpha-only (1-channel) color plane is in a channel menu (setAlphaOnlyRedIsAlpha)
+enum AlphaOnlyRedEnum
+{
+    eAlphaOnlyRed0, // 0: the clip has no red (the default)
+    eAlphaOnlyRedAlpha // the alpha (channel 0), as in Natron 2.5.0
+};
+
 struct MultiPlaneEffectPrivate
 {
     // Pointer to the public interface
@@ -690,6 +697,9 @@ struct MultiPlaneEffectPrivate
     std::list<ImagePlaneDesc> createdPlanesAvailable;
     std::mutex perClipPlanesAvailableMutex;
 
+    // Set in the plug-in's constructor (setAlphaOnlyRedIsAlpha), read on render threads.
+    AlphaOnlyRedEnum alphaOnlyRed;
+
     MultiPlaneEffectPrivate(MultiPlaneEffect* publicInterface)
     : _publicInterface(publicInterface)
     , params()
@@ -698,6 +708,7 @@ struct MultiPlaneEffectPrivate
     , perClipPlanesAvailable()
     , createdPlanesAvailable()
     , perClipPlanesAvailableMutex()
+    , alphaOnlyRed(eAlphaOnlyRed0)
     {
     }
 
@@ -742,6 +753,12 @@ MultiPlaneEffect::MultiPlaneEffect(OfxImageEffectHandle handle)
 
 MultiPlaneEffect::~MultiPlaneEffect()
 {
+}
+
+void
+MultiPlaneEffect::setAlphaOnlyRedIsAlpha(bool redIsAlpha)
+{
+    _imp->alphaOnlyRed = redIsAlpha ? eAlphaOnlyRedAlpha : eAlphaOnlyRed0;
 }
 
 void
@@ -1144,6 +1161,7 @@ static bool isNoneOptionSelected(const std::string& selectedOptionID,
 
 static bool findBuiltInSelectedChannel(const std::string& selectedOptionID,
                                        bool compareWithID,
+                                       AlphaOnlyRedEnum alphaOnlyRed,
                                        const ChoiceParamClips& param,
                                        MultiPlaneEffect::GetPlaneNeededRetCodeEnum* retCode,
                                        OFX::Clip** clip,
@@ -1225,11 +1243,11 @@ static bool findBuiltInSelectedChannel(const std::string& selectedOptionID,
                     int clipComponentsCount = (*clip)->getPixelComponentCount();
 
                     // For the color plane, Color.A is channel index 0 when the plane is Color.Alpha,
-                    // and R, G and B don't exist (0)
+                    // and R, G and B don't exist (0), except R with eAlphaOnlyRedAlpha: channel 0, the alpha
                     if (clipComponentsCount == 1) {
                         if (chanIndex == 3) {
                             chanIndex = 0;
-                        } else {
+                        } else if ( !( (alphaOnlyRed == eAlphaOnlyRedAlpha) && (chanIndex == 0) ) ) {
                             *retCode = MultiPlaneEffect::eGetPlaneNeededRetCodeReturnedConstant0;
 
                             return true;
@@ -1331,7 +1349,7 @@ MultiPlaneEffect::getPlaneNeeded(const std::string& paramName,
     // If the choice is split by channels, check for hard coded options
     if (found->second.splitPlanesIntoChannels) {
         MultiPlaneEffect::GetPlaneNeededRetCodeEnum retCode;
-        if (findBuiltInSelectedChannel(selectedOptionID, compareWithID, found->second, &retCode, &retClip, &retPlane, &retChannelIndexInPlane)) {
+        if (findBuiltInSelectedChannel(selectedOptionID, compareWithID, _imp->alphaOnlyRed, found->second, &retCode, &retClip, &retPlane, &retChannelIndexInPlane)) {
             if (clip) {
                 *clip = retClip;
             }

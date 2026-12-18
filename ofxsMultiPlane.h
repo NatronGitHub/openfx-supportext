@@ -513,7 +513,22 @@ public:
      **/
     virtual void changedClip(const InstanceChangedArgs &args, const std::string &clipName) OVERRIDE;
 
-    
+protected:
+    /**
+     * @brief Selects what getPlaneNeeded() returns, in a channel menu (one fetched with splitPlanesIntoChannelOptions),
+     * for Color.R of a connected clip whose color plane has one channel (an Alpha-only clip). Plane menus are not
+     * affected.
+     * Off (the default): Color.R, Color.G and Color.B are eGetPlaneNeededRetCodeReturnedConstant0, since the clip has
+     * no red, green or blue.
+     * On: Color.R is eGetPlaneNeededRetCodeReturnedChannelInPlane, channel 0 of the color plane, which is the alpha;
+     * Color.G and Color.B stay eGetPlaneNeededRetCodeReturnedConstant0. This is what the plug-ins of the official
+     * release Natron 2.5.0 returned for a connected clip, and the plug-in versions that Natron 2.5.0 projects load
+     * set it, so that they render as they did.
+     * Either way, Color.A is channel 0 of the color plane (the alpha), every channel of a disconnected clip is
+     * eGetPlaneNeededRetCodeReturnedConstant0, and clips with 2 or more channels are unchanged.
+     * Call it in the plug-in's constructor, before any render.
+     **/
+    void setAlphaOnlyRedIsAlpha(bool redIsAlpha);
 };
 
 namespace Factory {

@@ -40,12 +40,19 @@
 //   Color.R and for a plane that isn't built in;
 // - the constant options 0 and 1 are kept with a disconnected clip;
 // - a connected clip is unchanged: Color.A of an RGB clip is 1, Color.R is channel 0 of the Color
-//   plane, Color.A of an RGBA clip is channel 3.
+//   plane, Color.A of an RGBA clip is channel 3;
+// - a connected Alpha-only clip (#245, #465): Color.A is channel 0 of the Color plane (the alpha). By default
+//   Color.R, Color.G and Color.B are 0; with setAlphaOnlyRedIsAlpha(true), which the plug-in versions that
+//   Natron 2.5.0 projects load set, Color.R is channel 0 (the alpha), as in Natron 2.5.0, and Color.G and
+//   Color.B are still 0;
+// - the switch changes nothing else: with it on, every channel of a disconnected clip (Alpha-only or RGB) is
+//   still 0, and the channels of RGB, RGBA and (with the Natron extensions) XY clips are as without it.
 //
 // Why: before #326 the selector compared the channel with the clip's component count only, so the
 // Color.A of a disconnected clip that reports fewer than 4 components read 1, and Shuffle gave an
 // opaque output for a disconnected input, which the spec says is "black and transparent"
-// (clipGetImage).
+// (clipGetImage). Natron 2.5.0's plug-ins gave the alpha in Color.R of an Alpha-only clip, and #245 made it
+// 0; the projects of 2.5.0 must render as they did, so the versions that they load keep the alpha there.
 //
 // 3. The planes that the user created on the effect, in the input channel menus that ask for them
 // (FetchChoiceParamOptions::addCreatedPlanes), and the "None" option of a channel menu, run through the real
@@ -216,9 +223,11 @@ class TestEffect
     : public MPE
 {
 public:
-    explicit TestEffect(OfxImageEffectHandle handle)
+    TestEffect(OfxImageEffectHandle handle,
+               bool alphaOnlyRedIsAlpha)
         : MPE(handle)
     {
+        setAlphaOnlyRedIsAlpha(alphaOnlyRedIsAlpha);
         FetchChoiceParamOptions args = FetchChoiceParamOptions::createFetchChoiceParamOptionsForInputChannel();
         args.dependsClips.push_back( fetchClip("A") );
         args.dependsClips.push_back( fetchClip("B") );
@@ -238,6 +247,7 @@ struct Case
     const char* option; // the selected option's label
     MPE::GetPlaneNeededRetCodeEnum expected;
     int channel; // the channel index expected with eGetPlaneNeededRetCodeReturnedChannelInPlane
+    bool redIsAlpha = false; // setAlphaOnlyRedIsAlpha(true), as the plug-in versions of Natron 2.5.0
 };
 
 void
@@ -253,7 +263,7 @@ runCase(const Case& c)
     // the menu has the selected option only (its label, as a host without kOfxParamPropChoiceEnum shows it)
     SxMock::Param& selector = mock.addParam(kSelector, kOfxParamTypeChoice, V{0.});
     selector.props.s[kOfxParamPropChoiceOption] = { c.option };
-    TestEffect effect( mock.handle() );
+    TestEffect effect(mock.handle(), c.redIsAlpha);
 
     OFX::Clip* clip = NULL;
     OFX::MultiPlane::ImagePlaneDesc plane;
@@ -288,6 +298,25 @@ run()
         { "connected RGB, Color.A", true, kOfxImageComponentRGB, "B.Color.A", k1, -1 },
         { "connected RGB, Color.R", true, kOfxImageComponentRGB, "B.Color.R", kChannel, 0 },
         { "connected RGBA, Color.A", true, kOfxImageComponentRGBA, "B.Color.A", kChannel, 3 },
+        { "connected Alpha, Color.R, default", true, kOfxImageComponentAlpha, "B.Color.R", k0, -1 },
+        { "connected Alpha, Color.G, default", true, kOfxImageComponentAlpha, "B.Color.G", k0, -1 },
+        { "connected Alpha, Color.B, default", true, kOfxImageComponentAlpha, "B.Color.B", k0, -1 },
+        { "connected Alpha, Color.A, default", true, kOfxImageComponentAlpha, "B.Color.A", kChannel, 0 },
+        { "connected Alpha, Color.R, 2.5.0 switch on", true, kOfxImageComponentAlpha, "B.Color.R", kChannel, 0, true },
+        { "connected Alpha, Color.G, 2.5.0 switch on", true, kOfxImageComponentAlpha, "B.Color.G", k0, -1, true },
+        { "connected Alpha, Color.B, 2.5.0 switch on", true, kOfxImageComponentAlpha, "B.Color.B", k0, -1, true },
+        { "connected Alpha, Color.A, 2.5.0 switch on", true, kOfxImageComponentAlpha, "B.Color.A", kChannel, 0, true },
+        // the switch changes nothing else: a disconnected clip, and clips with more than one channel
+        { "disconnected Alpha, Color.R, 2.5.0 switch on", false, kOfxImageComponentAlpha, "B.Color.R", k0, -1, true },
+        { "disconnected RGB, Color.R, 2.5.0 switch on", false, kOfxImageComponentRGB, "B.Color.R", k0, -1, true },
+        { "connected RGB, Color.R, 2.5.0 switch on", true, kOfxImageComponentRGB, "B.Color.R", kChannel, 0, true },
+        { "connected RGB, Color.A, 2.5.0 switch on", true, kOfxImageComponentRGB, "B.Color.A", k1, -1, true },
+        { "connected RGBA, Color.A, 2.5.0 switch on", true, kOfxImageComponentRGBA, "B.Color.A", kChannel, 3, true },
+#ifdef OFX_EXTENSIONS_NATRON
+        { "connected XY, Color.R, 2.5.0 switch on", true, kNatronOfxImageComponentXY, "B.Color.R", kChannel, 0, true },
+        { "connected XY, Color.B, 2.5.0 switch on", true, kNatronOfxImageComponentXY, "B.Color.B", k0, -1, true },
+        { "connected XY, Color.A, 2.5.0 switch on", true, kNatronOfxImageComponentXY, "B.Color.A", k1, -1, true },
+#endif
     };
     for (const Case& c : cases) {
         runCase(c);
