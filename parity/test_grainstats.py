@@ -146,6 +146,43 @@ class CompareTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             gs.compare(first, second, paired=True)
 
+    def test_sample_spread(self):
+        # openfx-io's rule: the spread is half the bound of a paired
+        # compare() with floors of 0 and twice the spread, and 0 with a
+        # flat sample, whose statistics are not compared
+        tolerances = gs.SPREAD_TOLERANCES._replace(
+            floors=dict.fromkeys(gs.STATISTICS, 0.), standard_errors=2.)
+        first, second = (self.stats((1, 2, 3, 4), 1.),
+                         self.stats((5, 6, 7, 8), 1.))
+        for check in gs.compare(first, second, tolerances, paired=True):
+            spread = gs.sample_spread((first, second), check.statistic)
+            self.assertGreater(spread, 0.)
+            self.assertEqual(spread, check.bound / tolerances.standard_errors)
+        self.assertEqual(gs.sample_spread((first[:1], second[:1]), "size"),
+                         0.)
+        flat = gs.grain_statistics(np.full((256, 256), .25), self.LAGS)
+        self.assertEqual(gs.sample_spread((first, [flat]), "size"), 0.)
+
+    def test_repeat(self):
+        # openfx-misc's seed repeats: a grain repeats, independent grain
+        # doesn't, and the ratio is (1 - correlation) / (1 - REPEAT)
+        grain = noise(1, 2.)
+        same = gs.pair_correlation(grain, grain + 1e-3 * noise(2, 2.))
+        other = gs.pair_correlation(grain, noise(3, 2.))
+        check = gs.compare_repeat(same)
+        self.assertTrue(check.passed)
+        self.assertEqual(
+            (check.statistic, check.index, check.expected, check.actual),
+            ("repeat", 0, gs.REPEAT, same))
+        self.assertEqual(check.ratio, (1. - same) / (1. - gs.REPEAT))
+        check = gs.compare_repeat(other)
+        self.assertFalse(check.passed)
+        self.assertEqual(check.actual, other)
+        self.assertEqual(check.ratio,
+                         max(0., 1. - other) / (1. - gs.REPEAT))
+        self.assertEqual(gs.compare_repeat(1.).ratio, 0.)
+        self.assertFalse(gs.compare_repeat(same, least=1.).passed)
+
     def test_inputs(self):
         grain = self.stats((1,), 1.)
         masked = [gs.grain_statistics(noise(2, 1.), self.LAGS,
