@@ -671,8 +671,9 @@ DEFAULTS = {
         maximum=rgba(1.0), maximumEnable=[True], minClampTo=rgba(0.0),
         minClampToEnable=[False], maxClampTo=rgba(1.0),
         maxClampToEnable=[False]), ('Source', 'Mask')),
-    'net.sf.openfx.MultiplyPlugin': (2, 'Multiply', dict(
-        MASK_MIX, **PREMULT, value=rgba(1.0)), ('Source', 'Mask')),
+    'net.sf.openfx.MultiplyPlugin': (3, 'Multiply', dict(
+        MASK_MIX, **PREMULT, premultInvert=[False], value=rgba(1.0)),
+        ('Source', 'Mask')),
     'net.sf.openfx.GodRays': (2, 'GodRays', dict(
         TRANSFORM_2D, **MASK_MIX, fromColor=rgba(1.0), toColor=rgba(1.0),
         gamma=rgba(1.0), steps=[5], max=[False]), ('Source', 'Mask')),
@@ -911,6 +912,55 @@ class ParametersKeptTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'CImgNoise premult on r: N'):
             at_defaults(plugin, premult=[True],
                         premultChannel=('option', 'r'))
+
+    def test_multiply_versions(self):
+        # version 3: A on by default, and the reference's own unpremult (it
+        # leaves the alpha out and premultiplies by the input's alpha);
+        # version 2: A off by default, and the premult group
+        plugin = 'net.sf.openfx.MultiplyPlugin'
+        _, _, base, _ = DEFAULTS[plugin]
+        cls, knobs, _, rows = at_defaults(plugin)
+        self.assertEqual((cls, knobs['channels']), ('Multiply', 'rgba'))
+        self.assertNotIn('unpremult', knobs)
+        self.assertNotIn('version 3', ' '.join(rows))
+        cls, knobs, _, rows = at_defaults(plugin, premult=[True],
+                                          value=rgba(0.5), mix=[0.5])
+        self.assertEqual(cls, 'Multiply')
+        self.assertEqual(
+            (knobs['channels'], knobs['unpremult'], knobs['mix']),
+            ('rgba', 'rgba.alpha', '0.5'))
+        self.assertIn('version 3: the reference\'s own unpremult', rows[1])
+        self.assertTrue(rows[-1].startswith('exact (measured on Nuke 17.1'))
+        self.assertIn('not measured', rows[-1])
+        # Invert is refused with (Un)premult on, premultChannel is ignored
+        for version in (3, 2):
+            ctx = DefaultsCtx(
+                {'N': (plugin, dict(base, premult=[True],
+                                    premultInvert=[True]), {})},
+                {'N': version}, {})
+            with self.assertRaisesRegex(ValueError, 'Multiply premult on'):
+                nk.convert(ctx, 'N')
+        self.assertEqual(
+            at_defaults(plugin, premult=[True],
+                        premultChannel=('option', 'r'))[1]['unpremult'],
+            'rgba.alpha')
+        self.assertEqual(
+            at_defaults(plugin, premultInvert=[True])[1]['channels'], 'rgba')
+        for premult, expected in ((False, 'Multiply'), (True, 'GroupBody')):
+            ctx = DefaultsCtx(
+                {'N': (plugin, dict(base, premult=[premult]), {})},
+                {'N': 2}, {})
+            cls, knobs, _, rows = nk.convert(ctx, 'N')
+            self.assertEqual(cls, expected)
+            self.assertNotIn('version 3', ' '.join(rows))
+            if premult:
+                self.assertEqual(
+                    [(n, c) for n, c, _, _ in knobs['_g'].nodes],
+                    [('unpremult', 'Expression'), ('op', 'Multiply'),
+                     ('premult', 'Expression')])
+                self.assertEqual(knobs['_g'].nodes[1][2]['channels'], 'rgb')
+            else:
+                self.assertEqual(knobs['channels'], 'rgb')
 
     def test_cimg_noise_mask(self):
         plugin = 'net.sf.cimg.CImgNoise'

@@ -1795,34 +1795,65 @@ def conv_clamp(ctx, node):
 def conv_multiply(ctx, node):
     """Converts a net.sf.openfx.MultiplyPlugin node.
 
-    See the module docstring.
+    Major 3 processes A by default, and with (Un)premult on it leaves the
+    alpha out of the operation and re-multiplies the colour by the input's
+    alpha: the reference's Multiply with unpremult by alpha does the same
+    for alpha in (FLT_EPSILON, 1], which was measured on Nuke 17.1, so the
+    node converts as it is. Major 2 leaves A unchecked by default, and with
+    (Un)premult on it processes the alpha when A is checked and premultiplies
+    by the new alpha, which the reference's own unpremult never does:
+    premult_group() rebuilds it.
+
+    Args:
+        ctx: the conversion context.
+        node: the name of the node.
+
+    Returns:
+        The converted node, as the converters return it.
+
+    Raises:
+        ValueError: (Un)premult is on with Invert.
     """
+    major = ctx.version(node)
+    premult = bool(ctx.v(node, 'premult'))
+    # The plug-in applies Invert (Multiply.cpp:245, 259: ofxsUnPremult and
+    # ofxsPremult by 1 - alpha), which no unpremult knob does.
+    if premult and ctx.v(node, 'premultInvert'):
+        raise ValueError('Multiply premult on inverted: %s' % node)
+    # premultChannel is ignored: it is a secret parameter that Multiply passes
+    # (Multiply.cpp:245, 259) to ofxsUnPremult and ofxsPremult, which leave
+    # it unused (ofxsMaskMix.h:464, 552), so they always use the alpha.
+    # Multiply.cpp: A (Process A) is on by default from version 3
+    default = 'rgba' if major >= 3 else 'rgb'
     knobs = {
-        'channels': ctx.process_channels(node, 'rgba'),
+        'channels': ctx.process_channels(node, default),
         'value': onoff4(ctx, node, 'value'),
     }
-    if ctx.v(node, 'premult'):
+    if premult:
         knobs['unpremult'] = 'rgba.alpha'
     mix_knob(ctx, node, knobs)
     mask_knobs(ctx, node, knobs)
-    return premult_group(
-        ctx,
-        node,
-        (
-            'Multiply',
-            knobs,
-            {0: 'Source', 'mask': 'Mask'},
-            [
-                'value %s, channels %s, unpremult %s'
-                % (
-                    knobs['value'],
-                    knobs['channels'],
-                    bool(ctx.v(node, 'premult')),
-                ),
-                'exact',
-            ],
-        ),
-    )
+    rows = [
+        'value %s, channels %s, unpremult %s'
+        % (knobs['value'], knobs['channels'], premult),
+        'exact',
+    ]
+    res = ('Multiply', knobs, {0: 'Source', 'mask': 'Mask'}, rows)
+    if major >= 3:
+        if premult:
+            rows.insert(
+                1,
+                'version 3: the reference\'s own unpremult by alpha, which'
+                ' leaves the alpha out of the operation and premultiplies by'
+                ' the input\'s alpha, as the plug-in does',
+            )
+            rows[-1] = (
+                'exact (measured on Nuke 17.1 for alpha in (FLT_EPSILON, 1]'
+                ' without mix or mask; alpha <= FLT_EPSILON, below 0 or above'
+                ' 1, and mix and mask, were not measured)'
+            )
+        return res
+    return premult_group(ctx, node, res)
 
 
 def conv_godrays(ctx, node):
