@@ -51,7 +51,15 @@ effective number of samples; SPREAD_TOLERANCES adds the floor to the
 standard errors, computed from the spread of the samples. A paired
 comparison compares the samples of the same rank (seed s with seed s),
 within the floor plus a number of times the largest difference between two
-samples of one side.
+samples of one side (sample_spread()). compare_repeat() checks that grains
+that must repeat, two seeds or two frames, correlate at least REPEAT.
+
+The two plug-in repositories each use one rule. openfx-misc's grain tests
+take SPREAD_TOLERANCES (or their own floors) with compare() and
+compare_correlation(), and compare_repeat() for their seed repeats.
+openfx-io's SeGrain tests take a paired compare() with floors of 0 and twice
+the spread, and bound its differences by their cases' own tolerances,
+twice the spread that sample_spread() measures.
 """
 
 import collections
@@ -67,7 +75,7 @@ RANKS = (.01, .05, .1, .25, .5, .75, .9, .95, .99)
 SPECTRUM_BINS = (0., .5, 33)  # first edge, last edge, edges
 # a standard deviation below this is no grain (a flat output)
 FLAT = 1e-9
-# the least correlation of two grains that must repeat (pair_correlation())
+# the least correlation of two grains that must repeat (compare_repeat())
 REPEAT = .99
 # the largest lag, in pixels along x and y, of the correlation area
 AREA_LAG = 32
@@ -513,13 +521,38 @@ def _deviation(statistic, expected, actual):
     return differences[index], index
 
 
+def sample_spread(sides, statistic):
+    """The sampling spread of a statistic: how much its samples differ.
+
+    Args:
+        sides: the sides, each a list of the grain_statistics() of its
+            samples (such as one per seed).
+        statistic: the name of the statistic, of STATISTICS.
+
+    Returns:
+        The largest difference of the statistic between two samples of one
+        side, over the sides, as a paired compare() measures a difference
+        (0 for a side of one sample). 0 if a sample is flat: its statistics
+        are not compared, so they have no spread.
+    """
+    sides = [list(side) for side in sides]
+    if any(s["sigma"] < FLAT for side in sides for s in side):
+        return 0.
+    spread = 0.
+    for side in sides:
+        for i, first in enumerate(side):
+            for second in side[i + 1:]:
+                spread = max(spread, _deviation(statistic, first, second)[0])
+    return spread
+
+
 def _paired_check(statistic, expected, actual, tolerances):
     """Compares one statistic of the samples of both sides, paired.
 
     The difference is the largest over the pairs of samples of the same
     rank (seed s with seed s), the spread the largest between two samples
-    of one side, and the bound the floor plus tolerances.standard_errors
-    times that spread.
+    of one side (sample_spread()), and the bound the floor plus
+    tolerances.standard_errors times that spread.
 
     Args:
         statistic: the name of the statistic, of STATISTICS.
@@ -535,11 +568,7 @@ def _paired_check(statistic, expected, actual, tolerances):
         difference, index = _deviation(statistic, e, a)
         if difference > worst[0]:
             worst = (difference, index, e, a)
-    spread = 0.
-    for side in (expected, actual):
-        for i, first in enumerate(side):
-            for second in side[i + 1:]:
-                spread = max(spread, _deviation(statistic, first, second)[0])
+    spread = sample_spread((expected, actual), statistic)
     difference, index, e, a = worst
     values = _vectors(e)[statistic], _vectors(a)[statistic]
     if index is None:
@@ -685,3 +714,22 @@ def compare_correlation(statistic, expected, actual, tolerances=TOLERANCES,
 
     return _check(statistic, side(expected, effective[0]),
                   side(actual, effective[1]), tolerances)
+
+
+def compare_repeat(correlation, least=REPEAT):
+    """Checks that two grains that must repeat do (a seed or a frame repeat).
+
+    Args:
+        correlation: the pair_correlation() of the two grains, such as the
+            renders of two seeds that the plug-in maps to one grain.
+        least: the least correlation of a repeat.
+
+    Returns:
+        The Check "repeat": least (the expected value), the correlation, the
+        difference 1 - correlation (0 above 1), the bound 1 - least, their
+        ratio and whether it passes. A caller with several pairs keeps the
+        worst Check.
+    """
+    correlation = float(correlation)
+    return _make_check("repeat", 0, least, correlation,
+                       max(0., 1. - correlation), 1. - least)

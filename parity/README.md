@@ -236,10 +236,10 @@ source level. `grain_statistics(values, lags, mask)` gives, for that channel:
 
 A grain whose σ is below `FLAT` has no grain: all its statistics are 0 but the
 mean. `pair_correlation(first, second)` is the correlation of two grains, two
-frames or two seeds, both minus their means (0 if either is flat); a pair that
-must repeat correlates at least `REPEAT`. `channel_correlation(grain)` gives
-the matrix of the correlations between the channels of an `(h, w, channels)`
-grain.
+frames or two seeds, both minus their means (0 if either is flat), and
+`compare_repeat(correlation)` checks that a pair that must repeat correlates
+at least `REPEAT`. `channel_correlation(grain)` gives the matrix of the
+correlations between the channels of an `(h, w, channels)` grain.
 
 The standard errors come from the effective number of independent samples,
 the pixel count divided by the correlation area: neighbouring pixels of a
@@ -278,13 +278,22 @@ of tolerances are given:
 With `paired=True` and `SPREAD_TOLERANCES`, `compare()` compares each sample
 with the sample of the same rank on the other side (seed s with seed s): the
 difference is the largest over those pairs, and the bound the floor plus the
-number of standard errors times the largest difference between two samples
-of one side. A test replaces the floors and that number with `_replace()`,
-as here for a bound of twice the spread of the seeds:
+number of standard errors times the sampling spread, the largest difference
+between two samples of one side, which `sample_spread(sides, statistic)`
+gives. A test replaces the floors and that number with `_replace()`, as here
+for a bound of twice the spread of the seeds:
 
     tolerances = grainstats.SPREAD_TOLERANCES._replace(
         floors=dict.fromkeys(grainstats.STATISTICS, 0.), standard_errors=2.)
     checks = grainstats.compare(expected, actual, tolerances, paired=True)
+
+The two plug-in repositories each keep their rule, and their results. The
+grain tests of openfx-misc compare the seeds' means with `SPREAD_TOLERANCES`
+(or a case's own floors), through `compare()` and `compare_correlation()`,
+and check their seed repeats with `compare_repeat()`. The SeGrain tests of
+openfx-io compare seed s with seed s, paired as above, and bound the
+differences by each case's own tolerances, twice the sampling spread that
+`sample_spread()` measured.
 
 ## Grain fit: grainfit.py
 
@@ -370,32 +379,33 @@ differences of one frame needs numpy and is skipped without it. Both need only
 the standard library. `test_grainstats.py` tests `grainstats.py` on synthetic
 grain, white noise through a Gaussian filter: two seeds pass, also on small
 images and masks, and a 10 % size change fails with both sets of tolerances
-and paired, a cosine has its known centroid, anisotropic grain has other
-correlations along x and y, a grain correlates with itself at 1 and with
-independent grain near 0, the correlation area of Gaussian grain is its 2π
-s², gradient noise keeps a mean's error, and wrong inputs are refused; it
-needs numpy and is skipped without it. `test_grainfit.py` tests
-`grainfit.py` on samples of SeGrain's model on the fBm of `ofxsNoise.h`
-(ported to numpy there, its recorded values checked): the fit recovers the
-parameters, reports the sizes below the limit and fixes the black of a single
-level, identifies a blur of 1 pixel, with and without a mix, with the
-intensity and the black of the grain before the blur, and none in unblurred
-grain, a black strip
-without grain and pixels that aren't finite leave the fit unchanged, the measured
-statistics are `grainstats.py`'s, two seeds compare equal and a 10 % size
-change doesn't; with `GRAINFIT_CPP` naming the C++ test program
-`functional_grain_fit`, it also checks that the twin gives the C++ results on
-that program's samples, within 1e-9 of each statistic's scale. It needs
-numpy and is skipped without it. `test_rows_compat.py` tests the parts of
-`rows_compat.py` that need no reference host: the inverse transforms of the
-Transform (a translation, a scale about a centre, a rotation, on points
-mapped by hand), of four point pairs and of Card3D (its defaults are the
-identity, a turn in its plane is the Transform's rotation, a card twice as
-far is a scale of one half, a tilt keeps the centre and its horizontal line),
-the source expressions against numpy, and the `render` step with a fake
-`$REFHOST_RUN`, which fails on a non-zero status or a log without `DONE`;
-all but the `render` checks need numpy and are skipped without it.
-SupportExt's CI runs the five (`test_grainfit.py` with the C++ program):
+and paired, the sampling spread of a side is the largest difference between
+its seeds, a grain repeats and independent grain doesn't, a cosine has its
+known centroid, anisotropic grain has other correlations along x and y, a
+grain correlates with itself at 1 and with independent grain near 0, the
+correlation area of Gaussian grain is its 2π s², gradient noise keeps a
+mean's error, and wrong inputs are refused; it needs numpy and is skipped
+without it. `test_grainfit.py` tests `grainfit.py` on
+samples of SeGrain's model on the fBm of `ofxsNoise.h` (ported to numpy there,
+its recorded values checked): the fit recovers the parameters, reports the
+sizes below the limit and fixes the black of a single level, identifies a blur
+of 1 pixel, with and without a mix, with the intensity and the black of the
+grain before the blur, and none in unblurred grain, a black strip without grain
+and pixels that aren't finite leave the fit unchanged, the measured statistics
+are `grainstats.py`'s, two seeds compare equal and a 10 % size change doesn't;
+with `GRAINFIT_CPP` naming the C++ test program `functional_grain_fit`, it also
+checks that the twin gives the C++ results on that program's samples, within
+1e-9 of each statistic's scale. It needs numpy and is skipped without it.
+`test_rows_compat.py` tests the parts of `rows_compat.py` that need no
+reference host: the inverse transforms of the Transform (a translation, a scale
+about a centre, a rotation, on points mapped by hand), of four point pairs and
+of Card3D (its defaults are the identity, a turn in its plane is the
+Transform's rotation, a card twice as far is a scale of one half, a tilt keeps
+the centre and its horizontal line), the source expressions against numpy, and
+the `render` step with a fake `$REFHOST_RUN`, which fails on a non-zero status
+or a log without `DONE`; all but the `render` checks need numpy and are skipped
+without it. SupportExt's CI runs the five (`test_grainfit.py` with the C++
+program):
 
     python3 -I parity/test_nk.py
     python3 -I parity/test_refhost_diff.py
