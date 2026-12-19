@@ -283,10 +283,11 @@ options.
 Filter and Downscale Filtering values. Transform3x3 never supersamples
 Impulse, so a draft render takes the nearest source pixel at the centre of
 each output pixel: the same image as None with Impulse. With Impulse, on the
-Mac, Exact, Feline and Supersampling take 0.9 to 1.05 times None's time on the
-transforms of "Choosing an option" (512 × 512 windows), and Rows 1.6 to 2.7
-times (the Impulse table that `filtering_table.sh` prints), so the choice of
-Supersampling for drafts changes neither their image nor their speed.
+Mac, Exact, Feline and Supersampling take 0.9 to 1.15 times None's time on the
+transforms of "Choosing an option" (Feline 1.5 times on the smaller rotated
+window), and Rows 1.7 to 3.5 times (the Impulse table that
+`filtering_table.sh` prints), so the choice of Supersampling for drafts
+changes neither their image nor their speed.
 
 **In a plug-in.** Describe the choice with
 `ofxsFilterDescribeParamDownscale(desc, page, default, set)`, or through
@@ -320,10 +321,12 @@ the options serves as the reference.
 
 **In short.** Exact is the default, and the first option: it is the only one
 that removes the moiré on every transform measured, at every downscale. With
-Cubic, on the Mac, it is also faster than Supersampling wherever the image is
-scaled down, and the fastest option that filters up to a downscale of 16
-(beyond, Feline is faster, as it stops widening its filter). The other options
-follow by decreasing correctness, and None, the fastest, comes last:
+Cubic, on the Mac, it is also faster than Supersampling wherever Supersampling
+filters (from a downscale of 1/√3 on; above it, on affine transforms without
+motion blur, Supersampling renders as None, and as fast), and the fastest option
+that filters up to a downscale of 16 (beyond, Feline is faster, as it stops
+widening its filter). The other options follow by decreasing correctness, and
+None, the fastest, comes last:
 
 1. **Rows** equals Exact on the axis-aligned scales and comes close on the
    perspective, lets more aliasing through on rotations, and costs more; it
@@ -331,13 +334,14 @@ follow by decreasing correctness, and None, the fastest, comes last:
    comes right after it: the same filter with the reference host's defects.
 2. **Feline** is about as correct as Exact on scales and rotations up to a
    downscale of 16 and aliases beyond; on the perspective it lets through
-   about as much far aliasing as Supersampling. It costs more than Exact,
-   most on rotations and perspective.
+   half the far aliasing of Supersampling (three times Exact's with Cubic,
+   twenty times with Lanczos4). It costs more than Exact, most on rotations
+   and perspective.
 3. **Supersampling** is, with Cubic, the sharpest filtering option on most
    transforms, but it leaves a faint moiré and is the slowest option at heavy
-   downscales; at 1/1.5 it renders as None does, at about 3 times its time. It
-   renders as the plug-in versions before the parameter, which keep it as
-   their default.
+   downscales; at 1/1.5 it renders as None does, and as fast on affine
+   transforms without motion blur. It renders as the plug-in versions before
+   the parameter, which keep it as their default.
 4. **None** is the fastest and the sharpest, and aliases fully; it stays the
    last option.
 
@@ -436,7 +440,7 @@ Supersampling's moiré as correct and an option that removes it as wrong.
 
 **Speed.** One thread, float RGBA, on an Apple M5 Pro (Apple clang, -O3), the
 median of 15 rounds in which the options alternate, on a shared machine (a
-load of about 15): the absolute times vary from run to run, but the ratios
+load of about 5): the absolute times vary from run to run, but the ratios
 between options hold, since each round runs all of them. The timed source is
 not the star but a sum of four sinusoids across the band, at the same size. The window is 512 × 512
 about the centre of the source; where that window leaves the source (1/8 and
@@ -449,7 +453,7 @@ machine. On an x86-64 server built for x86-64-v2 (GCC 13, -O3, an AMD EPYC
 as one vector of four doubles (`OfxsFilterD4`, which needs AVX), the same
 program, run with the options in their previous order, measured Exact 1.5 to
 18 times faster than Supersampling with Cubic from 1/2 on, but 1.1 to 1.25
-times slower at 1/1.5 and on a 4:1 anisotropic scale; Rows took 0.8 to 1.45
+times slower on a 4:1 anisotropic scale; Rows took 0.8 to 1.45
 times Exact's time with Cubic, and about half of it with Lanczos4 on the
 rotation and the perspective.
 
@@ -457,36 +461,36 @@ rotation and the perspective.
 
 | Transform | Option | ns per pixel | × None | MTF(0.25) | MTF(0.4) | Aliasing | Far aliasing | SNR (dB) |
 |---|---|---|---|---|---|---|---|---|
-| scale 1/2 | Exact | 17 | 2.0 | 0.84 | 0.64 | 0.16 | — | 22.1 |
-| | Rows | 26 | 3.1 | 0.84 | 0.64 | 0.16 | — | 22.1 |
-| | Feline | 27 | 3.2 | 0.81 | 0.59 | 0.15 | — | 20.7 |
-| | Supersampling | 69 | 8.3 | 0.86 | 0.69 | 0.20 | — | 23.1 |
-| | None | 8 | 1.0 | 0.92 | 0.81 | 0.29 | — | 24.4 |
-| scale 1/8 | Exact | 90 | 8.9 | 0.85 | 0.65 | 0.13 | 0.006 | 22.1 |
-| | Rows | 137 | 13.6 | 0.85 | 0.65 | 0.13 | 0.006 | 22.1 |
-| | Feline | 151 | 15.0 | 0.83 | 0.62 | 0.13 | 0.011 | 21.1 |
-| | Supersampling | 400 | 39.6 | 0.90 | 0.75 | 0.20 | 0.067 | 23.2 |
-| | None | 10 | 1.0 | 1.00 | 0.99 | 0.63 | 0.537 | 16.1 |
-| scale 1/32 | Exact | 1307 | 31.0 | 0.85 | — | 0.12 | 0.011 | 20.9 |
-| | Rows | 2308 | 54.7 | 0.85 | — | 0.12 | 0.011 | 20.9 |
-| | Feline | 1086 | 25.7 | 0.95 | — | 0.39 | 0.147 | 18.3 |
-| | Supersampling | 3457 | 81.9 | 0.90 | — | 0.20 | 0.058 | 21.9 |
-| | None | 42 | 1.0 | 1.00 | — | 0.76 | 0.869 | 12.8 |
-| rotated 30°, 1/8 | Exact | 183 | 4.9 | 0.85 | 0.65 | 0.13 | 0.007 | 20.1 |
-| | Rows | 215 | 5.8 | 0.85 | 0.66 | 0.18 | 0.027 | 19.6 |
-| | Feline | 558 | 15.1 | 0.83 | 0.62 | 0.13 | 0.011 | 19.3 |
-| | Supersampling | 457 | 12.4 | 0.90 | 0.76 | 0.21 | 0.060 | 21.1 |
-| | None | 37 | 1.0 | 1.00 | 0.99 | 0.66 | 0.600 | 13.4 |
-| perspective, about 1/3 | Exact | 61 | 3.2 | 0.85 | 0.64 | 0.14 | 0.007 | 21.4 |
-| | Rows | 85 | 4.4 | 0.85 | 0.65 | 0.14 | 0.007 | 21.4 |
-| | Feline | 323 | 16.7 | 0.83 | 0.64 | 0.17 | 0.056 | 20.2 |
-| | Supersampling | 79 | 4.1 | 0.89 | 0.74 | 0.20 | 0.042 | 22.6 |
-| | None | 19 | 1.0 | 0.98 | 0.95 | 0.54 | 0.447 | 17.4 |
-| upscale ×2 | Exact | 4 | 0.9 | — | — | — | — | 13.6 |
-| | Rows | 16 | 4.2 | — | — | — | — | 13.6 |
-| | Feline | 4 | 1.0 | — | — | — | — | 13.6 |
-| | Supersampling | 4 | 1.0 | — | — | — | — | 13.6 |
-| | None | 4 | 1.0 | — | — | — | — | 13.6 |
+| scale 1/2 | Exact | 14 | 2.0 | 0.84 | 0.64 | 0.16 | — | 22.1 |
+| | Rows | 22 | 3.1 | 0.84 | 0.64 | 0.16 | — | 22.1 |
+| | Feline | 21 | 3.0 | 0.80 | 0.57 | 0.12 | — | 20.6 |
+| | Supersampling | 56 | 8.1 | 0.86 | 0.69 | 0.20 | — | 23.1 |
+| | None | 7 | 1.0 | 0.92 | 0.81 | 0.29 | — | 24.4 |
+| scale 1/8 | Exact | 71 | 9.1 | 0.85 | 0.65 | 0.13 | 0.006 | 22.1 |
+| | Rows | 107 | 13.8 | 0.85 | 0.65 | 0.13 | 0.006 | 22.1 |
+| | Feline | 119 | 15.3 | 0.83 | 0.61 | 0.13 | 0.009 | 21.2 |
+| | Supersampling | 307 | 39.4 | 0.90 | 0.75 | 0.20 | 0.067 | 23.2 |
+| | None | 8 | 1.0 | 1.00 | 0.99 | 0.63 | 0.537 | 16.1 |
+| scale 1/32 | Exact | 974 | 32.2 | 0.85 | — | 0.12 | 0.011 | 20.9 |
+| | Rows | 1720 | 56.8 | 0.85 | — | 0.12 | 0.011 | 20.9 |
+| | Feline | 823 | 27.1 | 0.95 | — | 0.39 | 0.146 | 18.3 |
+| | Supersampling | 2774 | 91.6 | 0.90 | — | 0.20 | 0.058 | 21.9 |
+| | None | 30 | 1.0 | 1.00 | — | 0.76 | 0.869 | 12.8 |
+| rotated 30°, 1/8 | Exact | 142 | 5.5 | 0.85 | 0.65 | 0.13 | 0.007 | 20.1 |
+| | Rows | 173 | 6.7 | 0.85 | 0.66 | 0.18 | 0.027 | 19.6 |
+| | Feline | 427 | 16.6 | 0.83 | 0.62 | 0.13 | 0.010 | 19.3 |
+| | Supersampling | 349 | 13.5 | 0.90 | 0.76 | 0.21 | 0.060 | 21.1 |
+| | None | 26 | 1.0 | 1.00 | 0.99 | 0.66 | 0.600 | 13.4 |
+| perspective, about 1/3 | Exact | 51 | 3.5 | 0.85 | 0.64 | 0.14 | 0.007 | 21.4 |
+| | Rows | 71 | 4.8 | 0.85 | 0.65 | 0.14 | 0.007 | 21.4 |
+| | Feline | 286 | 19.4 | 0.83 | 0.62 | 0.14 | 0.019 | 20.3 |
+| | Supersampling | 64 | 4.3 | 0.89 | 0.74 | 0.20 | 0.042 | 22.6 |
+| | None | 15 | 1.0 | 0.98 | 0.95 | 0.54 | 0.447 | 17.4 |
+| upscale ×2 | Exact | 3 | 1.0 | — | — | — | — | 13.6 |
+| | Rows | 14 | 4.7 | — | — | — | — | 13.6 |
+| | Feline | 3 | 1.0 | — | — | — | — | 13.6 |
+| | Supersampling | 3 | 1.0 | — | — | — | — | 13.6 |
+| | None | 3 | 1.0 | — | — | — | — | 13.6 |
 
 The MTF at 0.4 is missing at 1/32, where the 64-pixel output holds too few
 pixels near that frequency; the upscale has no frequency above the output's
@@ -497,34 +501,39 @@ The perspective scales by 1/2.3 to 1/4.2 across the 512-pixel window.
 
 What the table shows:
 
-- **Exact** removes the moiré: its far aliasing is 0.006 to 0.011, a fifth to
-  a sixteenth of Supersampling's, at every scale and on the rotation and the perspective. It
-  is also the fastest option that filters (2 to 9 times None up to 1/8), and
-  1.3 to 10 times faster than Supersampling with Cubic, on every transform
-  that scales down.
+- **Exact** removes the moiré: its far aliasing is 0.006 to 0.011, a fifth to a
+  tenth of Supersampling's, at every scale and on the rotation and the
+  perspective. It is also the fastest option that filters (2 to 9 times None up
+  to 1/8), and 1.3 to 10 times faster than Supersampling with Cubic, on every
+  transform that Supersampling filters (from 1/√3 on).
   The price is a little sharpness with Cubic: 0.85 at half the Nyquist
   frequency against Supersampling's 0.90.
 - **Rows** equals Exact on the axis-aligned scales (the same two passes), and
   is about as close on the perspective; on the rotation it lets four times
   more far aliasing through (0.027), as it filters along the output's rows. It
-  is about 1.2 to 2 times slower than Exact with Cubic, and its upscale is about 4
-  times slower than the other options'.
+  is about 1.2 to 1.8 times slower than Exact with Cubic, and its upscale is
+  about 5 times slower than the other options'.
 - **Feline** comes close to Exact's correctness on the scales and the
-  rotation up to 1/16, but costs more, especially on rotations (3 times
-  Exact) and in perspective (5 times). Beyond 1/16, its Gaussians stop growing
-  (`kOfxsFilterFelineMaxWidth`) and it aliases: at 1/32 its far aliasing is
-  0.15. On the perspective, its far aliasing (0.056 with Cubic, 0.059 with
-  Lanczos4) is that of Supersampling (0.042), eight times Exact's, and its
-  fits leave a residual of 0.017 where the other filtering options leave 0.005
-  or less.
+  rotation up to 1/16, but costs more, especially on rotations (2.4 to 3
+  times Exact) and in perspective (5.6 times). Beyond 1/16, its Gaussians stop
+  growing (`kOfxsFilterFelineMaxWidth`) and it aliases: at 1/32 its far aliasing
+  is 0.15. On the perspective, its far aliasing (0.019 with Cubic, 0.020 with
+  Lanczos4) is half Supersampling's (0.042 and 0.040), three times Exact's
+  with Cubic and twenty times with Lanczos4. With Cubic, its fits leave a
+  residual of 0.017 on the perspective and 0.030 on the rotation by 30° at
+  1/2, where the other filtering options leave 0.007 or less: its Gaussian is
+  discrete, and passes copies of the source's spectrum that the output's grid
+  folds onto other frequencies wherever it is not a whole-number subsampling
+  of the source's grid ("Feline as implemented").
   Its strength is the strongly anisotropic footprints (skews, rotated
   non-uniform scales), which "Feline as implemented" measures.
 - **Supersampling** is, with Cubic, the sharpest of the filtering options on
   most transforms (Rows is as sharp on the rotation at 1/2), but it leaves
   about 0.06 of far aliasing (visible as faint moiré at the star's centre),
-  and it is the slowest at heavy downscales (40 times None at 1/8, 80 at
+  and it is the slowest at heavy downscales (40 times None at 1/8, 90 at
   1/32). At 1/1.5, it renders exactly as None does (every measure is the
-  same), at about 3 times None's time.
+  same), and on affine transforms without motion blur it takes None's
+  render (1.06 times None's time with Cubic, 1.03 with Lanczos4).
 - **None** is the fastest and the sharpest, and it aliases fully beyond the
   Nyquist frequency: use it only where the source has no fine detail.
 
@@ -532,36 +541,36 @@ What the table shows:
 
 | Transform | Option | ns per pixel | × None | MTF(0.25) | MTF(0.4) | Aliasing | Far aliasing | SNR (dB) |
 |---|---|---|---|---|---|---|---|---|
-| scale 1/2 | Exact | 24 | 2.0 | 0.96 | 0.79 | 0.13 | — | 31.4 |
-| | Rows | 35 | 2.9 | 0.96 | 0.79 | 0.13 | — | 31.5 |
-| | Feline | 29 | 2.4 | 0.87 | 0.69 | 0.20 | — | 23.2 |
-| | Supersampling | 85 | 7.0 | 0.87 | 0.70 | 0.21 | — | 23.3 |
-| | None | 12 | 1.0 | 0.99 | 0.97 | 0.42 | — | 23.1 |
-| scale 1/8 | Exact | 160 | 6.7 | 0.95 | 0.76 | 0.10 | 0.001 | 30.3 |
-| | Rows | 269 | 11.2 | 0.95 | 0.76 | 0.10 | 0.003 | 30.4 |
-| | Feline | 160 | 6.7 | 0.83 | 0.62 | 0.13 | 0.012 | 21.3 |
-| | Supersampling | 416 | 17.3 | 0.90 | 0.75 | 0.20 | 0.066 | 23.2 |
-| | None | 24 | 1.0 | 1.00 | 1.00 | 0.68 | 0.624 | 15.5 |
-| scale 1/32 | Exact | 2564 | 31.0 | 0.95 | — | 0.09 | 0.002 | 29.5 |
-| | Rows | 4945 | 59.7 | 0.95 | — | 0.09 | 0.003 | 29.6 |
-| | Feline | 1077 | 13.0 | 0.95 | — | 0.40 | 0.148 | 18.3 |
-| | Supersampling | 3660 | 44.2 | 0.90 | — | 0.20 | 0.058 | 21.9 |
-| | None | 83 | 1.0 | 1.00 | — | 0.77 | 0.894 | 12.7 |
-| rotated 30°, 1/8 | Exact | 625 | 5.7 | 0.95 | 0.77 | 0.13 | 0.002 | 26.3 |
-| | Rows | 383 | 3.5 | 0.96 | 0.79 | 0.19 | 0.014 | 23.7 |
-| | Feline | 631 | 5.7 | 0.83 | 0.62 | 0.13 | 0.012 | 19.4 |
-| | Supersampling | 475 | 4.3 | 0.90 | 0.76 | 0.21 | 0.060 | 21.1 |
-| | None | 110 | 1.0 | 1.00 | 1.00 | 0.68 | 0.644 | 13.1 |
-| perspective, about 1/3 | Exact | 161 | 3.8 | 0.95 | 0.77 | 0.11 | 0.001 | 29.9 |
-| | Rows | 111 | 2.6 | 0.95 | 0.76 | 0.11 | 0.004 | 29.8 |
-| | Feline | 523 | 12.2 | 0.85 | 0.67 | 0.18 | 0.059 | 20.8 |
-| | Supersampling | 102 | 2.4 | 0.89 | 0.74 | 0.21 | 0.040 | 22.6 |
-| | None | 43 | 1.0 | 1.00 | 1.00 | 0.59 | 0.482 | 16.8 |
-| upscale ×2 | Exact | 5 | 1.0 | — | — | — | — | 22.1 |
-| | Rows | 20 | 3.8 | — | — | — | — | 22.1 |
-| | Feline | 5 | 1.0 | — | — | — | — | 22.1 |
-| | Supersampling | 5 | 1.0 | — | — | — | — | 22.1 |
-| | None | 5 | 1.0 | — | — | — | — | 22.1 |
+| scale 1/2 | Exact | 19 | 1.8 | 0.96 | 0.79 | 0.13 | — | 31.4 |
+| | Rows | 28 | 2.7 | 0.96 | 0.79 | 0.13 | — | 31.5 |
+| | Feline | 24 | 2.4 | 0.86 | 0.67 | 0.16 | — | 23.4 |
+| | Supersampling | 66 | 6.6 | 0.87 | 0.70 | 0.21 | — | 23.3 |
+| | None | 10 | 1.0 | 0.99 | 0.97 | 0.42 | — | 23.1 |
+| scale 1/8 | Exact | 130 | 7.0 | 0.95 | 0.76 | 0.10 | 0.001 | 30.3 |
+| | Rows | 207 | 11.1 | 0.95 | 0.76 | 0.10 | 0.003 | 30.4 |
+| | Feline | 126 | 6.8 | 0.83 | 0.62 | 0.13 | 0.010 | 21.3 |
+| | Supersampling | 321 | 17.2 | 0.90 | 0.75 | 0.20 | 0.066 | 23.2 |
+| | None | 19 | 1.0 | 1.00 | 1.00 | 0.68 | 0.624 | 15.5 |
+| scale 1/32 | Exact | 2041 | 36.7 | 0.95 | — | 0.09 | 0.002 | 29.5 |
+| | Rows | 3284 | 59.1 | 0.95 | — | 0.09 | 0.003 | 29.6 |
+| | Feline | 860 | 15.5 | 0.95 | — | 0.39 | 0.147 | 18.3 |
+| | Supersampling | 2794 | 50.3 | 0.90 | — | 0.20 | 0.058 | 21.9 |
+| | None | 56 | 1.0 | 1.00 | — | 0.77 | 0.894 | 12.7 |
+| rotated 30°, 1/8 | Exact | 509 | 6.9 | 0.95 | 0.77 | 0.13 | 0.002 | 26.3 |
+| | Rows | 350 | 4.7 | 0.96 | 0.79 | 0.19 | 0.014 | 23.7 |
+| | Feline | 508 | 6.9 | 0.83 | 0.62 | 0.13 | 0.010 | 19.4 |
+| | Supersampling | 359 | 4.9 | 0.90 | 0.76 | 0.21 | 0.060 | 21.1 |
+| | None | 74 | 1.0 | 1.00 | 1.00 | 0.68 | 0.644 | 13.1 |
+| perspective, about 1/3 | Exact | 131 | 3.9 | 0.95 | 0.77 | 0.11 | 0.001 | 29.9 |
+| | Rows | 90 | 2.7 | 0.95 | 0.76 | 0.11 | 0.004 | 29.8 |
+| | Feline | 420 | 12.6 | 0.85 | 0.65 | 0.15 | 0.020 | 21.1 |
+| | Supersampling | 79 | 2.4 | 0.89 | 0.74 | 0.21 | 0.040 | 22.6 |
+| | None | 33 | 1.0 | 1.00 | 1.00 | 0.59 | 0.482 | 16.8 |
+| upscale ×2 | Exact | 4 | 1.0 | — | — | — | — | 22.1 |
+| | Rows | 15 | 3.8 | — | — | — | — | 22.1 |
+| | Feline | 4 | 1.0 | — | — | — | — | 22.1 |
+| | Supersampling | 4 | 1.0 | — | — | — | — | 22.1 |
+| | None | 4 | 1.0 | — | — | — | — | 22.1 |
 
 **With Lanczos4,** Exact and Rows gain the most: their MTF at half the
 Nyquist frequency rises to 0.95 and Exact's far aliasing falls to 0.001 to
@@ -570,8 +579,8 @@ and aliasing barely change with the filter at these scales, since it averages
 samples over the footprint). Exact costs more with Lanczos4's wider kernel: it
 stays faster than Supersampling on the axis-aligned scales (0.2 to 0.75 times
 its time), but becomes slower on the rotation (1.2 to 1.4 times) and in
-perspective (1.6 times); there the fastest filtering options are Rows (rotation) and
-Supersampling (perspective).
+perspective (1.7 times); there the fastest filtering options are Rows (rotation)
+and Supersampling (perspective).
 
 **The star through each option.** The two figures show the centre of the
 star with Cubic (the central 96 × 96 output pixels, enlarged twice), through
@@ -634,6 +643,11 @@ over the footprint, about one per source pixel (their spacing d / n is
 between 1/√3 and √3 source pixels, and grows beyond the cap). Every sample has the same weight,
 1 / (nx ny). The centre sample (i = j = 0) is the chosen filter's
 interpolation, clamped with Clamp; the others are bilinear, without Clamp.
+With one sample per axis (no axis scaled below 1/√3), the pixel is that
+centre sample alone, None's render: for an affine transform without motion
+blur, where that holds at every pixel, Transform3x3 then renders None, in two
+passes where the transform is axis-aligned or swaps the axes, with the same
+output (except with Box, below).
 
 Two filters are not sampled on that grid:
 - **Box** integrates the source over the axis-aligned bounding box of the
@@ -1224,11 +1238,18 @@ reconstruction included: T = √(R² + ρ²), with ρ = σ_recon / c from the ta
 - **The Gaussian** (deviation): each probe is the chosen filter's
   interpolation of the source filtered by a discrete separable Gaussian, shared
   by all of a pixel's probes. The paper uses a mip-mapped Gaussian on the
-  texels. Lindeberg's discrete Gaussian exp(−v) Iₙ(v) (Iₙ the modified Bessel
-  function) is used, truncated to the taps |n| ≤ ⌈4√v⌉ and renormalised.
-  Before the truncation its variance is exactly v for every v, the small ones
-  included, where a sampled Gaussian has almost none,
-  and it is the identity at v = 0.
+  texels. Here it is the Gaussian sampled at the integer offsets |n| ≤ ⌈4√v⌉,
+  normalised, its width chosen so that its variance over those taps is exactly
+  v, the small ones included, where a Gaussian sampled at the width √v has
+  almost none; it is the identity at v = 0. Its transfer function is the
+  continuous Gaussian's, periodised, so that it removes the frequencies of a
+  downscale as the continuous Gaussian does. Lindeberg's discrete Gaussian
+  exp(−v) Iₙ(v) (Iₙ the modified Bessel function), also exact in variance, was
+  rejected: its transfer function exp(−v (1 − cos 2πf)) is much weaker at
+  those frequencies (0.16 against 0.07 at 1/3 cycle per pixel and a downscale
+  of 1/3), and it lets through two to three times as much far aliasing (on
+  the sector star with Cubic, 0.017 against 0.0085 at 1/4, and 0.056 against
+  0.019 on the perspective).
 - **Aligned footprints** (the rows of J orthogonal): the same probes, along the
   longer source axis. The Gaussian and the interpolation are separable, so the
   probes' taps are merged per axis, and the two-pass path renders them as the
@@ -1284,19 +1305,30 @@ hard-edged discs) and a zone plate. Exact is compared with the same reference.
 | rotated 4:1 | 0.24–0.25 | 0.31–0.37 |
 | rotated 8:1 | 0.26 | 0.34 |
 | rotated 16:1 | 0.20–0.21 | 0.20 |
-| rotated 16:2 | 0.62–0.64 | 1.10–1.11 |
-| perspective | 0.40–0.43 | 0.87–0.89 |
-| aligned: scale 1/8, 1/2 | 7.0–14.7 | 18–113 |
-| aligned: rotation, uniform 1/4 | 3.0–3.8 | 2.3–12.9 |
+| rotated 16:2 | 0.62–0.63 | 1.10–1.11 |
+| perspective | 0.17–0.19 | 0.77–0.79 |
+| aligned: scale 1/8, 1/2 | 7.1–15.0 | 18–113 |
+| aligned: rotation, uniform 1/4 | 2.1–3.4 | 2.3–13.0 |
 
 The test asserts at most 1.15 on the unaligned footprints; the worst measured
-is 1.11. It checks only the unaligned rows; the aligned ones were measured
-with the same renders and are not re-measured. On aligned footprints Feline is
+is 1.11. It checks only the unaligned rows; the aligned rows come from the
+same renders, with the check left out. On aligned footprints Feline is
 2 to 113 times further from EWA than Exact, which is exact for them: Feline's
 Gaussian is discrete, on the source grid, before the interpolation, so the
 copies of the image's spectrum at the multiples of the sampling frequency are
 attenuated only by the interpolation kernel; Exact and EWA filter
-continuously. Without the probe line along the major axis (a separable
+continuously. The same copies raise Feline's fit residual on the sector star
+("Choosing an option") wherever the output's grid is not a whole-number
+subsampling of the source's, a scale that is not an integer or a rotation,
+since the grid then folds them onto other frequencies than the star's. With
+Cubic, it is 0.017 on the perspective and 0.030 on the rotation by 30° at 1/2
+(rendered lazily), against 0.002 to 0.003 at the integer scales 1/2 to 1/16,
+where the copies fold back onto the star's own frequency; the other filtering
+options leave 0.007 or less on those transforms. An experimental build that
+convolves the Gaussian with the interpolation in continuous coordinates, in the
+per-pixel and two-pass renders only, brought the perspective's residual to
+0.002; the lazy render could not share such a filter between the probes, and
+the residual is kept. Without the probe line along the major axis (a separable
 Gaussian of each axis's own width) the gap was 2 to 24 times, with a jump of
 up to 0.07 where the footprint stops being aligned; the probe line everywhere
 keeps Feline continuous. For aligned transforms, Exact is the better choice.
@@ -1304,9 +1336,10 @@ keeps Feline continuous. For aligned transforms, Exact is the better choice.
 **Speed** (64 × 64 windows about the centre of a 4096² source, Apple clang
 -O3): the Feline render the processor takes with Cubic (two passes, lazy or per
 pixel, by the cost rule), the per-pixel and the lazy renders forced, and Exact
-per pixel with three filters. The perspective is the rotated 30°, uniform 1/4
-footprint at the window's centre, with a scale that changes by about 10 %
-across the window.
+per pixel with three filters. The program that measured it is not in the
+repository. A perspective, where Feline computes its Gaussian at every pixel
+(an affine transform computes it once), is not in this table: its speed is in
+"Choosing an option", which `filtering_table` measures.
 
 | Footprint | Feline (path) | Feline per pixel | Feline lazy | Exact Cubic | Exact Keys | Exact Lanczos6 |
 |---|---|---|---|---|---|---|
@@ -1316,7 +1349,6 @@ across the window.
 | rotated 45°, 16:1 | 369 (lazy) | 745 | 385 | 232 | 852 | 1994 |
 | rotated 30°, 8:2 | 287 (lazy) | 381 | 270 | 86 | 244 | 568 |
 | rotated 30°, 16:4 | 915 (lazy) | 1131 | 922 | 216 | 884 | 2369 |
-| perspective | 385 (per pixel) | 385 | — | 63 | 154 | 317 |
 | scale 1/8, 1/2 | 53 (two passes) | 274 | — | 56 | 149 | 326 |
 | rotated 30°, uniform 1/2 | 65 (lazy) | 108 | 66 | 29 | 65 | 131 |
 | rotated 30°, uniform 1/4 | 185 (per pixel) | 184 | 206 | 60 | 145 | 309 |
@@ -1324,11 +1356,10 @@ across the window.
 | rotated 30°, uniform 1/16 | 1339 (per pixel) | 1266 | 3431 | 427 | 2227 | 5084 |
 | rotated 30°, uniform 1/32 | 2256 (per pixel) | 2290 | — | 2766 | 9278 | 21609 |
 
-The cost rule takes the faster path in every case. Feline costs 1.6 to 6
+The cost rule takes the faster path in every case. Feline costs 1.6 to 4.2
 times Exact with Cubic (about as much in two passes, and less at 1/32, where
-Exact's widths go past Feline's cap), at most 2.5 times Exact with Keys (1.4
-times except in perspective), and less than Exact with Lanczos6 except in
-perspective (1.2 times).
+Exact's widths go past Feline's cap), at most 1.4 times Exact with Keys, and
+less than Exact with Lanczos6 in every case.
 
 **Rejected: a Gaussian pyramid.** For heavy uniform downscales, a
 mip-map-like pyramid (discrete Gaussian of variance ¾ and halving per level,

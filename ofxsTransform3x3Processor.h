@@ -1038,7 +1038,10 @@ private:
         return _effect.abort();
     }
 
-    Transform3x3Sampling sampling() const
+    // What the interpolation reads, for the inverse transform H: None also where Supersampling renders as None
+    // (rendersAsNone), which the renders without motion blur decide here, once; with motion blur (no H), the
+    // downscale filtering as it is
+    Transform3x3Sampling sampling(const OFX::Matrix3x3* H = nullptr) const
     {
         Transform3x3Sampling s{ _srcImg, _srcImg ? _srcImg->getBounds() : OfxRectI{0, 0, 0, 0}, _blackOutside, _prefilter, _clamp,
                                 _downscale == eFilterDownscaleFeline };
@@ -1046,7 +1049,7 @@ private:
         s.rowsCompat = (_downscale == eFilterDownscaleRowsCompat);
         s.rowsFormat = _rowsFormat;
         s.format = _rowsFormatBox;
-        s.none = (_downscale == eFilterDownscaleNone);
+        s.none = H ? rendersAsNone(*H) : (_downscale == eFilterDownscaleNone);
         s.clampMode = _clampMode;
         s.clipNegative = _clipNegative;
         s.edgeGrows = _edgeGrows;
@@ -1095,8 +1098,10 @@ private:
         // to d = T, per pixel beyond it (the same bytes). T is a conservative bound: per pixel also computes the T^2
         // weights at every pixel, so the sinc filters stay faster in two passes up to about d = 2T. Measured with
         // Cubic (T = 2) and Lanczos6 (T = 6): at 1/2, Lanczos6 in two passes is 7x faster than per pixel; at 1/32,
-        // per pixel is 6x (Lanczos6) to 21x (Cubic) faster than two passes.
-        const bool none = (_downscale == eFilterDownscaleNone) &&
+        // per pixel is 6x (Lanczos6) to 21x (Cubic) faster than two passes. Supersampling whose grid is its centre
+        // sample alone renders as None (rendersAsNone).
+        const Transform3x3Sampling sH = sampling(&H);
+        const bool none = sH.none &&
                           ( ofxsFilterIsAxisAligned(H) ||
                             ( J[0] * J[0] + J[2] * J[2] <= (double)_twoPassRows.taps * _twoPassRows.taps ) );
         const bool down = !none && ( _prefilter ?
@@ -1105,7 +1110,7 @@ private:
         if (down) {
             return false;
         }
-        transform3x3RenderTwoPass<PIX, nComponents>(sampling(), H, procWindow, _twoPassRows, *this);
+        transform3x3RenderTwoPass<PIX, nComponents>(sH, H, procWindow, _twoPassRows, *this);
 
         return true;
     }
@@ -1207,13 +1212,36 @@ private:
         return false;
     }
 
+    // Whether the render without motion blur of the inverse transform H renders None: with None, and with Supersampling
+    // whose grid is its centre sample alone at every pixel (#459): an affine inverse transform H, whose
+    // derivatives are the same everywhere, that scales no output axis below 1/sqrt(3) (ofxsFilterSuperLevel 0 on both),
+    // with a filter other than Box (which Supersampling integrates over the footprint). ofxsFilterInterpolate2DSuper is
+    // then the chosen filter's interpolation at the pixel's centre, None's render, bit for bit, with Black Outside too
+    // (functional_transform3x3_paths, testNone): the render takes None's paths, which don't compute the derivatives.
+    bool rendersAsNone(const OFX::Matrix3x3& H) const
+    {
+        if (_downscale == eFilterDownscaleNone) {
+            return true;
+        }
+        if ( _prefilter || (_downscale != eFilterDownscaleSupersampling) || (_filter == eFilterBox) || !ofxsFilterIsAffine(H) ) {
+            return false;
+        }
+        double fx, fy, J[4];
+        const OfxRectI anywhere = { INT_MIN, INT_MIN, INT_MAX, INT_MAX };
+        if ( !ofxsFilterTransformPixel(H, 0, 0, anywhere, false, &fx, &fy, J) ) {
+            return false;
+        }
+
+        return (ofxsFilterSuperLevel(J[0] * J[0] + J[2] * J[2]) == 0) && (ofxsFilterSuperLevel(J[1] * J[1] + J[3] * J[3]) == 0);
+    }
+
     // the render without motion blur, row by row
     void renderRows(const OfxRectI &procWindow)
     {
         const OFX::Matrix3x3 & H = _invtransform[0];
         OfxsFilterFelineGaussCache felineCache; // this thread's
         OfxsFilterRowsScratch rowsScratch; // this thread's
-        Transform3x3Sampling s = sampling();
+        Transform3x3Sampling s = sampling(&H);
         s.felineCache = &felineCache;
         s.rowsScratch = &rowsScratch;
         const Transform3x3EdgeCut edgeCut = transform3x3EdgeCutOf(s, H, _filter); // once, not per row

@@ -29,8 +29,9 @@
 // - Exact's widened sinc taps (ofxsFilterPrefilterTaps), whose sines are rotated from tap to tap: within 1e-15
 //   of the normalised ofxsFilterKernel for widths 1 to 64, and exactly 0 at the nonzero integer distances
 //   (#317), so that an axis that is not scaled down copies its pixels at a pixel centre;
-// - Feline's discrete Gaussian (ofxsFilterFelineGaussCompute, a backward recurrence), within 1e-15 of the
-//   normalised power series of the Bessel functions for variances from 1e-300 to 40, finite, summing to 1.
+// - Feline's discrete Gaussian (ofxsFilterFelineGaussCompute, a sampled Gaussian whose width Newton's method
+//   finds): for variances from 1e-300 to 40, finite, positive, symmetric, summing to 1, sampled from a Gaussian,
+//   of variance v within 1e-13, and attenuating the frequencies of a downscale as the continuous Gaussian does.
 // Why: these come out of the render tests' tolerances; a weight that drifts, or an exact zero that is lost,
 // changes rendered pixels without failing them.
 //
@@ -283,51 +284,67 @@ testPrefilterSincTaps()
     check(copy, "prefilter sinc taps: width 1 at a pixel centre is the pixel", filter, false);
 }
 
-// Feline's discrete Gaussian against the normalised power series exp(-v) I_n(v), I_n(v) = sum_k (v/2)^(2k+n) / (k!
-// (k+n)!), for variances from 1e-300 to 40
+// Feline's discrete Gaussian (ofxsFilterFelineGaussCompute), for variances from 1e-300 to 40: finite, positive,
+// symmetric, summing to 1, a sampled Gaussian (each tap q^(n^2) times the centre, q the ratio of the first tap to
+// the centre), of variance v; and, from v = 0.5 on (a downscale of 1/2 and beyond), its transfer function at 1/4 and
+// 1/3 cycle per pixel at most that of the continuous Gaussian of variance v, times 1.05 for the periodisation (up
+// to 1.035 measured, at v = 0.5) plus 1e-4 for the truncation: the attenuation of the frequencies that a downscale
+// must remove, which Lindeberg's discrete Gaussian exp(-v) I_n(v), used before #458, lacked (0.16 against 0.07 at
+// 1/3 cycle per pixel and v = 1.2).
 void
 testFelineGauss()
 {
-    double worst = 0.;
-    bool finite = true;
-    double worstSum = 0.;
-    // 1e-300 ... 1 by decades, then the range where N grows to its cap (39.06, N = 25) and the cap's 40
-    const double large[] = { 2., 5., 10., 20., 30., 38., 39.06, 40. };
+    const double kPi = 3.14159265358979323846;
+    bool finite = true, symmetric = true, positive = true;
+    double worstSum = 0., worstVar = 0., worstShape = 0., worstResponse = 0.;
+    // 1e-300 ... 1 by decades, then the range where N grows to its cap (39.06, N = 25) and the cap's 40, and about
+    // the switch from three taps to more (1/16)
+    const double large[] = { 0.0625, 0.0626, 0.07, 0.1, 0.2, 0.5, 0.75, 1.21, 2., 5., 10., 20., 30., 38., 39.06, 40. };
     const int nLarge = (int)( sizeof(large) / sizeof(large[0]) );
     for (int i = 0; i < 301 + nLarge; ++i) {
         const double v = (i < 301) ? std::pow(10., -300. + i) : large[i - 301];
         OFX::OfxsFilterFelineGauss g;
         OFX::ofxsFilterFelineGaussCompute(v, &g);
         const int N = g.N;
-        double ref[2 * OFX::OfxsFilterFelineGauss::kMaxN + 1];
-        double refSum = 0.;
-        for (int n = 0; n <= N; ++n) {
-            // the series, its first term (v/2)^n / n! computed as a product, so that it underflows only to 0
-            double t = 1.;
-            for (int m = 1; m <= n; ++m) {
-                t *= (v / 2.) / m;
-            }
-            double In = 0.;
-            for (int k = 0; k < 200 && t > 0.; ++k) {
-                In += t;
-                t *= (v / 2.) * (v / 2.) / ( (k + 1.) * (k + 1. + n) );
-            }
-            ref[N + n] = In;
-            ref[N - n] = In;
-            refSum += (n == 0) ? In : 2. * In;
-        }
-        double sum = 0.;
-        for (int k = 0; k <= 2 * N; ++k) {
-            finite = finite && std::isfinite(g.k[k]);
-            worst = (std::max)( worst, std::abs(g.k[k] - ref[k] / refSum) );
-            sum += g.k[k];
+        double sum = 0., var = 0.;
+        for (int n = -N; n <= N; ++n) {
+            const double k = g.k[N + n];
+            finite = finite && std::isfinite(k);
+            positive = positive && (k > 0.);
+            symmetric = symmetric && ( k == g.k[N - n] );
+            sum += k;
+            var += (double)n * n * k;
         }
         worstSum = (std::max)( worstSum, std::abs(sum - 1.) );
+        worstVar = (std::max)( worstVar, std::abs(var - v) / v );
+        // k[n] / k[0] = q^(n^2), q = k[1] / k[0], relative to k[0] (log q from k[1] alone, so that a large n doesn't
+        // scale its rounding)
+        if (N >= 2) {
+            const double lq = std::log(g.k[N + 1] / g.k[N]);
+            for (int n = 2; n <= N; ++n) {
+                worstShape = (std::max)( worstShape, std::abs(g.k[N + n] - g.k[N] * std::exp(lq * n * n) ) / g.k[N] );
+            }
+        }
+        if (v >= 0.5) {
+            for (double f : { 0.25, 1. / 3. }) {
+                double h = 0.;
+                for (int n = -N; n <= N; ++n) {
+                    h += g.k[N + n] * std::cos(2. * kPi * f * n);
+                }
+                const double cont = std::exp(-2. * kPi * kPi * v * f * f);
+                worstResponse = (std::max)( worstResponse, std::abs(h) / (1.05 * cont + 1e-4) );
+            }
+        }
     }
     check(finite, "Feline Gaussian: finite", 0, false);
-    check(worst <= 1e-15, "Feline Gaussian: within 1e-15 of the series", 0, false);
+    check(positive, "Feline Gaussian: positive", 0, false);
+    check(symmetric, "Feline Gaussian: symmetric", 0, false);
     check(worstSum <= 1e-15, "Feline Gaussian: sums to 1", 0, false);
-    std::printf("Feline Gaussian: %.2g from the series\n", worst);
+    check(worstVar <= 1e-13, "Feline Gaussian: of variance v", 0, false);
+    check(worstShape <= 1e-12, "Feline Gaussian: a sampled Gaussian", 0, false);
+    check(worstResponse <= 1., "Feline Gaussian: attenuates as the continuous Gaussian", 0, false);
+    std::printf("Feline Gaussian: sum %.2g, variance %.2g (relative), shape %.2g from 1, response %.3g of its bound\n", worstSum,
+                worstVar, worstShape, worstResponse);
 }
 } // namespace
 

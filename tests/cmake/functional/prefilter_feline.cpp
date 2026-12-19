@@ -9,8 +9,9 @@
 //   Lanczos6, without and with Clamp, on footprints that are not aligned with the source axes (a skew scaled
 //   down by 4, rotated anisotropic scale-downs from 4:1 to 16:1 and 16:2, a perspective) and aligned ones (an
 //   anisotropic scale, a rotation with a uniform scale): the footprint from J J^T, the probes' count,
-//   positions and weights, the discrete Gaussian exp(-v) I_n(v) with I_n by its integral, and the chosen
-//   filter's interpolation of the Gaussian-filtered source, every weight computed directly;
+//   positions and weights, the discrete Gaussian (the sampled Gaussian of variance v, its width by
+//   bisection), and the chosen filter's interpolation of the Gaussian-filtered source, every weight computed
+//   directly;
 // - not scaled down: Feline is the chosen filter's per-pixel prefilter, bit for bit (a rotation at scale 0.9);
 // - continuity: a change of 1e-6 changes the output by at most 1e-4 across scale 1 (for every filter, with
 //   and without Clamp), where the probe count crosses a half integer and an integer, where a pair of probes
@@ -194,23 +195,23 @@ radius(double s)
     return w > 1. ? std::sqrt(w * w - 1.) : 0.;
 }
 
-// exp(-v) I_n(v), by I_n(v) = (1 / pi) int_0^pi exp(v cos t) cos(n t) dt (midpoints)
+// the variance of the Gaussian of variance s2 sampled at the integers |n| <= N, normalised, each weight by its exp
 double
-besselWeight(int n,
-             double v)
+sampledVariance(int N,
+                double s2)
 {
-    const int K = 4000;
-    double s = 0.;
-    for (int k = 0; k < K; ++k) {
-        const double t = kPi * (k + 0.5) / K;
-        s += std::exp( v * (std::cos(t) - 1.) ) * std::cos(n * t);
+    double a = 0., b = 0.;
+    for (int n = -N; n <= N; ++n) {
+        const double e = std::exp(-n * n / (2. * s2));
+        a += e;
+        b += n * n * e;
     }
 
-    return s / K;
+    return b / a;
 }
 
-// the discrete Gaussian of variance v, exp(-v) I_n(v) for |n| <= N = ceil(4 sqrt(v)), normalised (kept per
-// variance: the integrals are slow)
+// the discrete Gaussian of variance v: the Gaussian sampled at |n| <= N = ceil(4 sqrt(v)), normalised, its width
+// found by bisection so that its variance is v (kept per variance)
 const std::vector<double>&
 gaussian(double v)
 {
@@ -220,14 +221,22 @@ gaussian(double v)
         return it->second;
     }
     const int N = (v > 0.) ? (int)std::ceil( 4. * std::sqrt(v) ) : 0;
-    std::vector<double> g(2 * N + 1);
-    double gs = 0.;
-    for (int n = -N; n <= N; ++n) {
-        g[n + N] = (v > 0.) ? besselWeight(n, v) : 1.;
-        gs += g[n + N];
-    }
-    for (auto& x : g) {
-        x /= gs;
+    std::vector<double> g(2 * N + 1, 1.);
+    if (v > 0.) {
+        double lo = 1e-3 * v, hi = 4. * v + 1.;
+        for (int i = 0; i < 200; ++i) {
+            const double mid = 0.5 * (lo + hi);
+            (sampledVariance(N, mid) < v ? lo : hi) = mid;
+        }
+        const double s2 = 0.5 * (lo + hi);
+        double gs = 0.;
+        for (int n = -N; n <= N; ++n) {
+            g[n + N] = std::exp(-n * n / (2. * s2));
+            gs += g[n + N];
+        }
+        for (auto& x : g) {
+            x /= gs;
+        }
     }
 
     return known[v] = g;
