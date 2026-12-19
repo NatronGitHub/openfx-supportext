@@ -11,7 +11,11 @@ place.
 Usage:
 
     released_versions.py CONFIG [TAG] > tests/released-versions.txt
+    released_versions.py check VERSIONS PLUGINS [REPO]
     released_versions.py --help
+
+The first form writes the file, and "check" reads it (below). A CONFIG file
+named "check" is given as ./check.
 
 CONFIG is a JSON file of the calling repository (the repository is the git
 work tree that contains it). TAG is the release tag; by default, the newest
@@ -20,6 +24,37 @@ betas, <tag_prefix>X.Y.Z-*, are not releases). The tag must be fetched.
 
 The output is a line "# release TAG DATE" (the commit date of the tag), the
 "header" lines of CONFIG, then one line "identifier major" per plug-in, sorted.
+For "check", the first "header" line is "# bundles BUNDLE...", the bundles
+(BUNDLE.ofx.bundle) that the release shipped; no other "header" line starts
+with "# release " or "# bundles ".
+
+"check" checks the plug-ins of PLUGINS against VERSIONS, a file of the first
+form. Only the plug-ins of the release's bundles are checked: a plug-in that
+the release shipped may be at most 1 above its highest major in the release,
+and one that it did not ship must be major 1. It prints a "FAIL" line for each
+other plug-in and a "majors: ..." summary, then a warning if a <prefix>X.Y.Z
+release newer than that of VERSIONS is merged into HEAD of REPO (by default,
+the directory of VERSIONS), the prefix being that of the tag of VERSIONS;
+without git or tags, there is no warning.
+
+PLUGINS has one line "bundle identifier major" per plug-in of the build being
+checked, such as openfx-misc's smoketest.sh writes from the plug-ins that
+ofxload lists in each bundle.
+
+The exit status of "check" is:
+- 0: every major is allowed;
+- 3: a major is not allowed;
+- 2, with a "FAIL" line: VERSIONS is malformed. Line 1 or line 2 is not as
+  above, a later line starts with "# release " or "# bundles ", a line that
+  does not start with "#" (a comment) is not "identifier major", or two lines
+  have the same identifier;
+- 1, with an error: a file cannot be read, or a line of PLUGINS is not
+  "bundle identifier major".
+
+A script that needs the release of VERSIONS, such as smoketest's check that
+another file names the same release, imports this module from the tools/
+directory and calls read_versions(VERSIONS), whose first value is the release
+tag.
 
 CONFIG has "tag_prefix", and "make" or one CMake section ("cmake_target",
 "cmake_plugin_function" or "cmake_sources"), or both "make" and one CMake
@@ -29,7 +64,8 @@ the Makefiles is an error. The keys, which are all required unless a default
 is given:
 - "tag_prefix" (string): the prefix of the release tags, such as "Natron-".
 - "header" (list of strings, default none): the comment lines printed after
-  the "# release" line.
+  the "# release" line. None starts with "# release ", and only the first may
+  start with "# bundles ".
 - "make": the releases built with make:
   - "makefiles" (list of paths): the Makefiles, whose PLUGINOBJECTS are the
     objects of the release build. A word $(NAME) or ${NAME} of PLUGINOBJECTS
@@ -146,6 +182,14 @@ CMAKE_COMMAND = re.compile(r"([A-Za-z_]\w*)[ \t]*\(")
 CMAKE_STRING = re.compile(r'"(?:\\.|[^"\\])*"', re.S)
 CMAKE_WORD = re.compile(r'(?:\\.|[^\s()#"\\])+')
 CMAKE_BRACKET = re.compile(r"\[(=*)\[")
+# the first two lines of a released-versions file: the release, which main()
+# writes, and the bundles that it shipped, the first "header" line
+RELEASE_LINE = "# release "
+BUNDLES_LINE = "# bundles "
+# the release tags, after their prefix
+RELEASE_VERSION = r"\d+\.\d+\.\d+"
+# a plug-in major, in a released-versions file and in the plug-ins of "check"
+MAJOR = re.compile(r"[0-9]+")
 
 
 def fail(msg: str) -> typing.NoReturn:
@@ -203,6 +247,13 @@ def check_config(config, name):
     if "make" not in config and not cmake:
         fail("%s: no 'make', 'cmake_target', 'cmake_plugin_function' or"
              " 'cmake_sources'" % name)
+    for num, line in enumerate(config.get("header", [])):
+        # only the release line and the first header line name the release
+        # and the bundles (read_versions())
+        starts = (RELEASE_LINE, BUNDLES_LINE) if num else (RELEASE_LINE,)
+        if line.startswith(starts):
+            fail("%s: header line %d starts with %r"
+                 % (name, num + 1, line[:10]))
 
 
 class Repo:
@@ -256,6 +307,24 @@ def version(tag, prefix):
     return tuple(int(x) for x in tag[len(prefix):].split("."))
 
 
+def release_tags(repo, prefix):
+    """Returns the <prefix>X.Y.Z tags that are ancestors of HEAD.
+
+    Release candidates and betas (<prefix>X.Y.Z-*) are not releases.
+
+    Args:
+        repo: the repository.
+        prefix: the prefix of the release tags.
+
+    Raises:
+        OSError: git cannot run.
+        subprocess.CalledProcessError: git fails.
+    """
+    return [t for t in repo.git("tag", "--merged", "HEAD", "--list",
+                                prefix + "*").split()
+            if re.fullmatch(re.escape(prefix) + RELEASE_VERSION, t)]
+
+
 def default_tag(repo, prefix):
     """Returns the newest <prefix>X.Y.Z tag that is an ancestor of HEAD.
 
@@ -266,9 +335,7 @@ def default_tag(repo, prefix):
         repo: the repository.
         prefix: the prefix of the release tags.
     """
-    tags = [t for t in repo.git("tag", "--merged", "HEAD", "--list",
-                                prefix + "*").split()
-            if re.fullmatch(re.escape(prefix) + r"\d+\.\d+\.\d+", t)]
+    tags = release_tags(repo, prefix)
     if not tags:
         fail("no %sX.Y.Z tag is an ancestor of HEAD (git fetch --tags)"
              % prefix)
@@ -998,17 +1065,167 @@ def split_args(text):
     return args + [cur]
 
 
+def read_versions(path):
+    """Reads a released-versions file, as main() writes it.
+
+    Line 1 is "# release TAG DATE", line 2 "# bundles BUNDLE...", then come
+    "identifier major" lines, one per identifier. No later line starts with
+    "# release " or "# bundles "; any other line that starts with "#" is a
+    comment.
+
+    Args:
+        path: the file.
+
+    Returns:
+        (release, bundles, majors): the release tag, the set of the bundles
+        that the release shipped, and the {identifier: major} of the release.
+
+    Raises:
+        OSError: the file cannot be read.
+        ValueError: the file is malformed; the message says where.
+    """
+    release, bundles, majors = None, None, {}
+    with open(path, encoding="utf-8") as f:
+        for num, line in enumerate(f, 1):
+            words = line.split()
+            if (num == 1 and line.startswith(RELEASE_LINE)
+                    and len(words) >= 3):
+                release = words[2]
+            elif (num == 2 and line.startswith(BUNDLES_LINE)
+                  and len(words) >= 3):
+                bundles = set(words[2:])
+            elif num > 2 and line.startswith((RELEASE_LINE, BUNDLES_LINE)):
+                raise ValueError('%s:%d: "# release" or "# bundles" after'
+                                 " line 2: %r"
+                                 % (path, num, line.rstrip("\n")))
+            elif words and not line.startswith("#"):
+                if len(words) != 2 or not MAJOR.fullmatch(words[1]):
+                    raise ValueError('%s:%d: expected "identifier major": %r'
+                                     % (path, num, line.rstrip("\n")))
+                if words[0] in majors:
+                    raise ValueError("%s:%d: duplicate identifier %s"
+                                     % (path, num, words[0]))
+                majors[words[0]] = int(words[1])
+    if release is None:
+        raise ValueError('%s: line 1 is not "%s<tag> <date>"'
+                         % (path, RELEASE_LINE))
+    if bundles is None:
+        raise ValueError('%s: line 2 is not "%s<bundle>..."'
+                         % (path, BUNDLES_LINE))
+    return release, bundles, majors
+
+
+def newer_release(top, release):
+    """Returns the newest release merged into HEAD if it is newer than release.
+
+    The releases are the tags with the prefix of release. Returns None when
+    there is none, when release is not a <prefix>X.Y.Z tag, or without git or
+    tags (a shallow clone).
+
+    Args:
+        top: a directory of the repository.
+        release: the release tag of the released-versions file.
+    """
+    m = re.fullmatch("(.*?)" + RELEASE_VERSION, release)
+    if not m:
+        return None
+    prefix = m.group(1)
+    try:
+        tags = release_tags(Repo(top), prefix)
+    except (OSError, subprocess.CalledProcessError):
+        return None
+    newest = max(tags, key=lambda t: version(t, prefix), default=None)
+    if newest and version(newest, prefix) > version(release, prefix):
+        return newest
+    return None
+
+
+def check(versions, plugins_path, top):
+    """Checks the plug-in majors against a release, with the messages.
+
+    Args:
+        versions: the released-versions file.
+        plugins_path: the plug-ins, one line "bundle identifier major" each.
+        top: a directory of the repository, for the newer-release warning.
+
+    Returns:
+        The exit status: 0 when every major is allowed, 3 when one is not,
+        2 when versions is malformed.
+
+    Raises:
+        SystemExit: with an error message (status 1), when a file cannot be
+            read or a line of plugins_path is not "bundle identifier major".
+    """
+    try:
+        release, bundles, majors = read_versions(versions)
+    except OSError as e:
+        fail("%s: %s" % (versions, e))
+    except ValueError as e:
+        print("FAIL  %s" % e)
+        return 2
+    try:
+        with open(plugins_path, encoding="utf-8") as f:
+            lines = f.read().splitlines()
+    except OSError as e:
+        fail("%s: %s" % (plugins_path, e))
+    bad = 0
+    for num, line in enumerate(lines, 1):
+        words = line.split()
+        if not words:
+            continue
+        if len(words) != 3 or not MAJOR.fullmatch(words[2]):
+            fail('%s:%d: expected "bundle identifier major": %r'
+                 % (plugins_path, num, line))
+        bundle, pid, major = words
+        if bundle not in bundles:
+            continue
+        if pid not in majors:
+            if int(major) != 1:
+                print("FAIL  %s v%s (%s.ofx.bundle): major %s (a plug-in not"
+                      " in %s must be major 1)"
+                      % (pid, major, bundle, major, release))
+                bad += 1
+        elif int(major) > majors[pid] + 1:
+            print("FAIL  %s v%s (%s.ofx.bundle): major %s, at most %d (its"
+                  " highest major in %s is %d)"
+                  % (pid, major, bundle, major, majors[pid] + 1, release,
+                     majors[pid]))
+            bad += 1
+    summary = ("%d major%s not allowed" % (bad, "" if bad == 1 else "s")
+               if bad else "ok")
+    print("majors: %s, against %s (tests/released-versions.txt)"
+          % (summary, release))
+    newest = newer_release(top, release)
+    if newest:
+        print("WARNING  majors baseline is %s but %s is released: regenerate"
+              " tests/released-versions.txt" % (release, newest))
+    return 3 if bad else 0
+
+
 def main(argv):
-    """Prints the file for the tag of the command line, or the default tag.
+    """Runs the mode of the command line (see the usage).
+
+    Without a mode, prints the file for the tag of the command line, or the
+    default tag.
 
     Args:
         argv: the command-line arguments, without the program name.
+
+    Returns:
+        The exit status.
     """
     if argv in (["-h"], ["--help"]):
         print(__doc__.strip())
-        return
-    if not 1 <= len(argv) <= 2 or any(a.startswith("-") for a in argv):
-        fail("usage: released_versions.py CONFIG [TAG]; --help for the details")
+        return 0
+    if argv[:1] == ["check"] and 3 <= len(argv) <= 4:
+        return check(argv[1], argv[2],
+                     argv[3] if len(argv) == 4
+                     else os.path.dirname(os.path.abspath(argv[1])))
+    if (not 1 <= len(argv) <= 2 or argv[0] == "check"
+            or any(a.startswith("-") for a in argv)):
+        fail("usage: released_versions.py CONFIG [TAG] or"
+             " released_versions.py check VERSIONS PLUGINS [REPO];"
+             " --help for the details")
     try:
         with open(argv[0], encoding="utf-8") as f:
             config = json.load(f)
@@ -1031,12 +1248,13 @@ def main(argv):
     date = repo.git("log", "-1", "--format=%cs", tag).strip()
     if isinstance(sys.stdout, io.TextIOWrapper):
         sys.stdout.reconfigure(newline="\n")
-    print("# release %s %s" % (tag, date))
+    print("%s%s %s" % (RELEASE_LINE, tag, date))
     for line in config.get("header", []):
         print(line)
     for pid in sorted(majors):
         print("%s %d" % (pid, majors[pid]))
+    return 0
 
 
 if __name__ == "__main__":
-    main(sys.argv[1:])
+    sys.exit(main(sys.argv[1:]))
