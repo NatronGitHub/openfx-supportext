@@ -33,7 +33,8 @@ existing projects in all four repositories.
   `ofxsRGBAProcessing.h`, `ofxsCurves.h`, `ofxsNoise.h` (gradient noise, fBm,
   turbulence, and the rotated plane that an image samples the noise on),
   `ofxsGrainFit` (grain parameter fitting, no OFX dependency; its numpy twin
-  `parity/grainfit.py` changes with it),
+  `parity/grainfit.py` changes with it) and `ofxsGrainAnalyze.h` (its OFX
+  side: the sample fetch of an "Analyze Sample" button),
   `ofxsSectorStar.h` (the exact box-filtered sector star, no OFX dependency;
   its Python twin `tools/sectorstar.py` changes with it).
 - **Plug-in scaffolding**: `ofxsGenerator`, `ofxsMultiPlane`,

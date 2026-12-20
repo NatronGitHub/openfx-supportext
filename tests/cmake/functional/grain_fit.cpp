@@ -61,7 +61,8 @@
 #include <vector>
 
 #include "ofxsGrainFit.h"
-#include "ofxsNoise.h"
+
+#include "SxGrainField.h"
 
 namespace {
 namespace GF = OFX::GrainFit;
@@ -83,8 +84,6 @@ check(bool ok,
         }
     }
 }
-
-constexpr double kPi = 3.14159265358979323846;
 
 // The reference generator's parameters.
 struct Params
@@ -112,18 +111,7 @@ field(const Params& p,
       double X,
       double Y)
 {
-    const double a = p.irregularity * 45. * kPi / 180.;
-    const double ca = std::cos(a);
-    const double sa = std::sin(a);
-    const double z = p.frame + (1 + k) * p.seed + p.irregularity / 2.;
-    // Rx(-a) Ry(-a) (X, Y, z), as SeGrain's version 2
-    const double x0 = X * ca - z * sa; // Ry(-a) (X, Y, z) = (x0, Y, z0)
-    const double z0 = X * sa + z * ca;
-    const double q[3] = { x0, Y * ca + z0 * sa, -Y * sa + z0 * ca };
-    double n;
-    OFX::Noise::fbm<3, 1>(q, &n, 2, 2., 0.5);
-
-    return n;
+    return SxGrainField::grainField(k, p.frame, p.irregularity, p.seed, X, Y);
 }
 
 GF::Model
@@ -286,8 +274,9 @@ measure(const Sample& s,
         bool withSource = true)
 {
     const float* frames[1] = { s.image.data() };
+    const float* sources[1] = { s.source.data() };
 
-    return GF::measure(frames, 1, withSource ? s.source.data() : nullptr, s.width, s.height, std::ptrdiff_t(s.width) * 4, 4, options);
+    return GF::measure(frames, 1, withSource ? sources : nullptr, s.width, s.height, std::ptrdiff_t(s.width) * 4, 4, options);
 }
 
 double
@@ -751,11 +740,12 @@ checkOptions()
         GF::MeasureOptions options;
         options.frameLags = { 1, 2, 5 };
         const float* same[2] = { a.image.data(), a.image.data() };
-        GF::SampleStats stats = GF::measure(same, 2, a.source.data(), a.width, a.height, std::ptrdiff_t(a.width) * 4, 4, options);
+        const float* sources[2] = { a.source.data(), a.source.data() };
+        GF::SampleStats stats = GF::measure(same, 2, sources, a.width, a.height, std::ptrdiff_t(a.width) * 4, 4, options);
         check(std::fabs(stats.levels[0].frameCorr[1][0] - 1.) < 1e-12, "identical frames correlate at 1", stats.levels[0].frameCorr[1][0], 1.);
         check(std::isnan(stats.levels[0].frameCorr[1][1]) && std::isnan(stats.levels[0].frameCorr[1][2]), "frame lags past the frames are NaN");
         const float* successive[2] = { a.image.data(), b.image.data() };
-        stats = GF::measure(successive, 2, a.source.data(), a.width, a.height, std::ptrdiff_t(a.width) * 4, 4, options);
+        stats = GF::measure(successive, 2, sources, a.width, a.height, std::ptrdiff_t(a.width) * 4, 4, options);
         for (const GF::LevelStats& l : stats.levels) {
             for (int c = 0; c < 3; ++c) {
                 check(std::fabs(l.frameCorr[c][0]) < 0.1, "successive frames hardly correlate", l.frameCorr[c][0], 0.);
@@ -933,9 +923,9 @@ checkErrors()
         return false;
     };
     check(throws([&] { GF::measure(frames, 1, nullptr, 4, 4, 16, 4, GF::MeasureOptions()); }), "measure without a source or a local mean throws");
-    check(throws([&] { GF::measure(frames, 1, image.data(), 4, 4, 16, 2, GF::MeasureOptions()); }), "measure with 2 components throws");
-    check(throws([&] { GF::measure(frames, 0, image.data(), 4, 4, 16, 4, GF::MeasureOptions()); }), "measure without a frame throws");
-    check(throws([&] { GF::measure(frames, 1, image.data(), 4, 4, -15, 4, GF::MeasureOptions()); }), "measure with short rows throws");
+    check(throws([&] { GF::measure(frames, 1, frames, 4, 4, 16, 2, GF::MeasureOptions()); }), "measure with 2 components throws");
+    check(throws([&] { GF::measure(frames, 0, frames, 4, 4, 16, 4, GF::MeasureOptions()); }), "measure without a frame throws");
+    check(throws([&] { GF::measure(frames, 1, frames, 4, 4, -15, 4, GF::MeasureOptions()); }), "measure with short rows throws");
     check(throws([&] { GF::fit(GF::SampleStats(), GF::Model()); }), "fit without a level throws");
     check(throws([] { GF::planeStatsOfGrid(std::vector<double>(16, 0.25), 4, 0.25); }), "planeStatsOfGrid of a constant noise throws");
     // a valid sample and model, then invalid fit options
@@ -1020,6 +1010,7 @@ dump(const std::string& directory)
         int frames;
         std::vector<double> levels = std::vector<double>( kLevels.begin(), kLevels.end() );
         bool nanPixel = false;
+        bool moving = false; // the second frame has the strips in the reverse order, and its own source
     };
     std::vector<Case> cases;
     Params p;
@@ -1042,6 +1033,14 @@ dump(const std::string& directory)
     p.black = { { 0., 0., 0. } };
     p.mix = 0.4;
     cases.push_back( { "no_grain_nan", p, 64, true, 1, { 0., 0.25, 0.5, 1. }, true } );
+    // a moving plate: two frames with the strips in another order, each with its own clean source
+    p = Params();
+    p.sizeX = p.sizeY = { { 3.34, 2.94, 2.55 } };
+    {
+        Case moving = { "moving_source", p, 64, true, 2 };
+        moving.moving = true;
+        cases.push_back(moving);
+    }
     // blurred grain
     p = Params();
     p.sizeX = p.sizeY = { { 3., 3., 3. } };
@@ -1066,7 +1065,11 @@ dump(const std::string& directory)
         for (int f = 0; f < c.frames; ++f) {
             Params q = c.p;
             q.frame = f;
-            samples.push_back( render(q, c.side, c.levels) );
+            std::vector<double> levels = c.levels;
+            if (c.moving && f == 1) {
+                std::reverse( levels.begin(), levels.end() );
+            }
+            samples.push_back( render(q, c.side, levels) );
         }
         if (c.nanPixel) {
             samples.front().image[(std::size_t(100) * std::size_t(c.side) + 20) * 4 + 1] = std::numeric_limits<float>::quiet_NaN();
@@ -1075,13 +1078,17 @@ dump(const std::string& directory)
         GF::MeasureOptions options;
         if (!c.withSource) {
             options.localMeanRadius = 8;
+        }
+        if (c.frames > 1) {
             options.frameLags = { 1 };
         }
         std::vector<const float*> frames;
+        std::vector<const float*> sources;
         for (const Sample& f : samples) {
             frames.push_back( f.image.data() );
+            sources.push_back( f.source.data() );
         }
-        const GF::SampleStats stats = GF::measure(frames.data(), c.frames, c.withSource ? s.source.data() : nullptr, s.width, s.height,
+        const GF::SampleStats stats = GF::measure(frames.data(), c.frames, c.withSource ? sources.data() : nullptr, s.width, s.height,
                                                   std::ptrdiff_t(s.width) * 4, 4, options);
         const GF::Model& m = cachedModel(c.p);
         const GF::Fit f = GF::fit(stats, m);
@@ -1089,18 +1096,20 @@ dump(const std::string& directory)
             first = stats;
         }
         const GF::Comparison cmp = GF::compare(first, stats);
-        // the frames, then the source: float32 RGBA, row by row
+        // the frames, then their sources: float32 RGBA, row by row
         const std::string base = directory + "/" + c.name;
         std::FILE* raw = std::fopen( (base + ".f32").c_str(), "wb" );
         for (const Sample& g : samples) {
             std::fwrite(g.image.data(), sizeof(float), g.image.size(), raw);
         }
-        std::fwrite(s.source.data(), sizeof(float), s.source.size(), raw);
+        for (const Sample& g : samples) {
+            std::fwrite(g.source.data(), sizeof(float), g.source.size(), raw);
+        }
         std::fclose(raw);
         std::FILE* out = std::fopen( (base + ".json").c_str(), "w" );
         std::fprintf(out, "{\"width\": %d, \"height\": %d, \"frames\": %d, \"with_source\": %s, \"local_mean_radius\": %d,\n",
                      s.width, s.height, c.frames, c.withSource ? "true" : "false", options.localMeanRadius);
-        std::fprintf(out, "\"frame_lags\": [%s], \"irregularity\": %.17g, \"seed\": %.17g,\n", c.withSource ? "" : "1", c.p.irregularity, c.p.seed);
+        std::fprintf(out, "\"frame_lags\": [%s], \"irregularity\": %.17g, \"seed\": %.17g,\n", (c.frames > 1) ? "1" : "", c.p.irregularity, c.p.seed);
         for (int k = 0; k < 3; ++k) {
             const std::string pre = "plane" + std::to_string(k) + "_";
             std::fprintf(out, "\"%svariance\": %.17g,\n", pre.c_str(), m.planes[k].variance);

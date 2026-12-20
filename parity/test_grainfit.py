@@ -385,6 +385,11 @@ class ErrorTest(unittest.TestCase):
             gf.measure(image, image, gf.MeasureOptions(level_bins=0))
         with self.assertRaises(ValueError):
             gf.measure(image, image[:2])
+        # one source per frame: as many as the frames
+        frames = np.stack([image, image])
+        gf.measure(frames, frames, gf.MeasureOptions(level_bins=1))
+        with self.assertRaises(ValueError):
+            gf.measure(frames, np.stack([image] * 3))
         with self.assertRaises(ValueError):
             gf.fit(gf.SampleStats([]), gf.Model([]))
         with self.assertRaises(ValueError):
@@ -402,14 +407,14 @@ class ErrorTest(unittest.TestCase):
 
 
 def _load_case(directory, name):
-    """The C++ dump of one case: its description and its frames, source."""
+    """The C++ dump of one case: its description, its frames and sources."""
     with open(os.path.join(directory, name + ".json"),
               encoding="utf-8") as f:
         case = json.load(f)
     raw = np.fromfile(os.path.join(directory, name + ".f32"), np.float32)
     shape = (case["height"], case["width"], 4)
-    images = raw.reshape((case["frames"] + 1,) + shape)
-    return case, images[:-1], images[-1]
+    images = raw.reshape((2 * case["frames"],) + shape)
+    return case, images[:case["frames"]], images[case["frames"]:]
 
 
 def _dump_model(case):
@@ -458,7 +463,7 @@ class CppTwinTest(unittest.TestCase):
             with open(os.path.join(directory, "cases.txt"),
                       encoding="utf-8") as f:
                 names = f.read().split()
-            self.assertEqual(len(names), 7)
+            self.assertEqual(len(names), 8)
             first = None
             for name in names:
                 with self.subTest(case=name):

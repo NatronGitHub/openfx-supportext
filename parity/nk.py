@@ -128,9 +128,10 @@ def tcl_quote(text, always=False):
     return '"%s"' % _TCL_SPECIAL.sub(r'\\\g<0>', text)
 
 
-# The 2D positions and sizes (OFX double types XY and XYAbsolute) that the
-# converters write: OFX gives them in canonical coordinates, the reference host
-# in pixels, so x is divided by the pixel aspect ratio (y is the same in both).
+# The 2D positions and sizes that the converters write in canonical
+# coordinates, by their OFX double type (XY and XYAbsolute) or by the plug-in's
+# convention (GrainOFX's Plain sizes): the reference host has them in pixels, so
+# x is divided by the pixel aspect ratio (y is the same in both).
 # Keyed by plug-in ID, or by (plug-in ID, major version) for a plug-in whose
 # majors have different parameters; look them up with canonical_xy().
 CANONICAL_XY = {
@@ -157,6 +158,8 @@ CANONICAL_XY = {
         'p0',
         'p1',
     },
+    # its sizes are canonical, the reference Grain2's in pixels
+    'net.sf.openfx.GrainPlugin': {'redSize', 'greenSize', 'blueSize'},
 }
 
 
@@ -2506,6 +2509,54 @@ def conv_noiseofx(ctx, node):
     return ('Noise', knobs, {0: 'Source', 1: 'Mask'}, rows)
 
 
+GRAIN_CHANNELS = ('red', 'green', 'blue')
+
+
+def conv_grain(ctx, node):
+    """Converts GrainOFX (net.sf.openfx.GrainPlugin): the reference's Grain2.
+
+    The knobs map one to one: seed; per channel (red, green, blue) its size
+    (redSize to red_size...), its irregularity (redIrregularity to red_i...)
+    and its intensity (redIntensity to red_m...); black, minimum, maskgrain
+    (Apply Only Through Alpha, maskGrain) and maskinvert (maskInvert). The
+    plug-in's sizes are canonical and the reference's in pixels, which its
+    Noise nodes use without the pixel aspect ratio, so the width is divided by
+    it and the height kept (CANONICAL_XY). The context carries no render or
+    proxy scale: the sizes are those of render scale 1.
+    The reference's presets knob is a menu of commands that set the other
+    knobs, not a value: it is not written, and the plug-in's Presets (which
+    also only sets the other parameters) is a row of the mapping table. The
+    pattern differs (another gradient hash), so the conversion is
+    approximate: the same statistics, not the same pixels.
+    """
+    knobs = {'seed': ctx.scalar(node, 'seed')}
+    for c in GRAIN_CHANNELS:
+        knobs['%s_size' % c] = ctx.vec(node, '%sSize' % c, 2)
+    for c in GRAIN_CHANNELS:
+        knobs['%s_i' % c] = ctx.scalar(node, '%sIrregularity' % c)
+    for c in GRAIN_CHANNELS:
+        knobs['%s_m' % c] = ctx.scalar(node, '%sIntensity' % c)
+    knobs.update({
+        'black': ctx.vec(node, 'black', 3),
+        'minimum': ctx.vec(node, 'minimum', 3),
+        'maskgrain': fmt(bool(ctx.v(node, 'maskGrain'))),
+        'maskinvert': fmt(bool(ctx.v(node, 'maskInvert'))),
+    })
+    rows = [
+        'seed %(seed)s, size %(red_size)s %(green_size)s %(blue_size)s (x in'
+        ' pixels), irregularity %(red_i)s %(green_i)s %(blue_i)s, intensity'
+        ' %(red_m)s %(green_m)s %(blue_m)s, black %(black)s, minimum'
+        ' %(minimum)s, maskgrain %(maskgrain)s, maskinvert %(maskinvert)s'
+        % knobs,
+        'presets %s: not written (the reference\'s presets knob is a menu of'
+        ' commands; the values it set are the knobs above)'
+        % ctx.opt(node, 'presets'),
+        'approximate (another gradient hash: the same statistics, not the same'
+        ' pattern)',
+    ]
+    return ('Grain2', knobs, {0: 'Source'}, rows)
+
+
 def conv_solid(ctx, node):
     """Converts a net.sf.openfx.Solid node (see the module docstring)."""
     c = [ctx.v(node, 'color', d) for d in range(3)]
@@ -2990,6 +3041,7 @@ CONVERTERS = {
     'net.sf.openfx.LensDistortion': conv_lensdistortion,
     'net.sf.openfx.SeNoise': conv_senoise,
     'net.sf.openfx.NoisePlugin': conv_noiseofx,
+    'net.sf.openfx.GrainPlugin': conv_grain,
     'net.sf.openfx.Solid': conv_solid,
     'net.sf.openfx.switchPlugin': conv_switch,
 }

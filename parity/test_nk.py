@@ -714,6 +714,16 @@ DEFAULTS = {
         'color': rgba(1.0), 'p1': [100.0, 400.0], 'color0': rgba(0.0),
         'p0': [100.0, 100.0],
     }, ('Source', 'Mask')),
+    'net.sf.openfx.GrainPlugin': (1, 'Grain2', {
+        'seed': [134], 'presets': ('option', 'kodak5248'),
+        **{c + 'Size': [s, s] for c, s in
+           zip(nk.GRAIN_CHANNELS, (3.3, 2.9, 2.5))},
+        **{c + 'Irregularity': [0.6] for c in nk.GRAIN_CHANNELS},
+        **{c + 'Intensity': [m] for c, m in
+           zip(nk.GRAIN_CHANNELS, (0.416, 0.46, 0.85))},
+        'black': [0.0] * 3, 'minimum': [0.0] * 3, 'maskGrain': [True],
+        'maskInvert': [False],
+    }, ('Source',)),
     'net.sf.openfx.Solid': (1, 'Constant', {'color': [0.0] * 3}, ()),
     'net.sf.openfx.switchPlugin': (1, 'Switch', {'which': [0]}, ('0', '1')),
 }
@@ -975,6 +985,7 @@ class ParametersKeptTest(unittest.TestCase):
 
 # One other option for each choice parameter of the table
 OFF_CHOICES = {
+    ('net.sf.openfx.GrainPlugin', 'presets'): 'other',
     ('fr.inria.openfx.OCIOLookTransform', 'direction'): 'inverse',
     ('fr.inria.openfx.OCIOLookTransform', 'lookChoice'): 'look2',
     ('net.sf.cimg.CImgBlur', 'boundary'): 'nearest',
@@ -1227,6 +1238,64 @@ class NoiseOFXTest(unittest.TestCase):
                 self.assertIn(pushes + 'Noise {\n inputs 2\n', text)
                 self.assertNotIn('Group', text)
                 self.assertNotIn('Keymix', text)
+
+
+GRAIN = 'net.sf.openfx.GrainPlugin'
+
+
+def grain_conv(par=1.0, **params):
+    """The context and conversion of a GrainOFX at its defaults, changed."""
+    _, _, base, _ = DEFAULTS[GRAIN]
+    ctx = DefaultsCtx({'N': (GRAIN, dict(base, **params), {})}, {'N': 1}, {})
+    ctx.par = par
+    return ctx, nk.convert(ctx, 'N')
+
+
+class GrainTest(unittest.TestCase):
+    """GrainOFX: the reference's Grain2, its knobs one to one."""
+
+    def test_knobs(self):
+        params = dict(seed=[7], black=[0.01, 0.02, 0.03],
+                      minimum=[0.0, 0.0, 0.001], maskGrain=[False],
+                      maskInvert=[True])
+        for c, size, irregularity, intensity in (
+                ('red', [1.0, 1.5], 0.1, 0.2), ('green', [2.0, 2.5], 0.2, 0.3),
+                ('blue', [3.0, 3.5], 0.3, 0.4)):
+            params['%sSize' % c] = size
+            params['%sIrregularity' % c] = [irregularity]
+            params['%sIntensity' % c] = [intensity]
+        knobs = grain_conv(**params)[1][1]
+        self.assertEqual(knobs['seed'], '7')
+        self.assertEqual(
+            [(knobs[c + '_size'], knobs[c + '_i'], knobs[c + '_m'])
+             for c in ('red', 'green', 'blue')],
+            [('{1 1.5}', '0.1', '0.2'), ('{2 2.5}', '0.2', '0.3'),
+             ('{3 3.5}', '0.3', '0.4')])
+        self.assertEqual(knobs['black'], '{0.01 0.02 0.03}')
+        self.assertEqual(knobs['minimum'], '{0 0 0.001}')
+        self.assertEqual((knobs['maskgrain'], knobs['maskinvert']),
+                         ('false', 'true'))
+        self.assertNotIn('presets', knobs)
+
+    def test_anamorphic_size(self):
+        # the width in pixels is the canonical width over the pixel aspect
+        # ratio (8 canonical is 4 pixels at 2); the height is unchanged
+        _, (cls, knobs, labels, rows) = grain_conv(
+            2.0, redSize=[8.0, 3.0], greenSize=[2.0, 2.0],
+            blueSize=[-6.0, 4.0])
+        self.assertEqual((cls, labels), ('Grain2', {0: 'Source'}))
+        self.assertEqual(knobs['red_size'], '{4 3}')
+        self.assertEqual(knobs['green_size'], '{1 2}')
+        self.assertEqual(knobs['blue_size'], '{-3 4}')
+        self.assertIn('size {4 3} {1 2} {-3 4} (x in pixels)', rows[0])
+        # at a pixel aspect ratio of 1, the sizes as they are
+        knobs = grain_conv(redSize=[8.0, 3.0])[1][1]
+        self.assertEqual(knobs['red_size'], '{8 3}')
+        self.assertEqual(knobs['green_size'], '2.9')
+
+    def test_presets_row(self):
+        rows = grain_conv(presets=('option', 'kodak5279'))[1][3]
+        self.assertIn('presets kodak5279: not written', rows[1])
 
 
 class FilterNamesTest(unittest.TestCase):

@@ -388,7 +388,7 @@ binLabels(const std::vector<double>& levels,
 Pixels
 readPixels(const float* const* frames,
            int frameCount,
-           const float* source,
+           const float* const* sources,
            int width,
            int height,
            std::ptrdiff_t rowFloats,
@@ -400,10 +400,9 @@ readPixels(const float* const* frames,
     pixels.grain.resize(index(plane * frameCount * 3));
     pixels.levels.resize(pixels.grain.size());
     std::vector<char> valid(index(plane * frameCount));
-    const std::vector<double> sourceRGB = source ? readRGB(source, width, height, rowFloats, nComponents) : std::vector<double>();
     for (int f = 0; f < frameCount; ++f) {
         const std::vector<double> frame = readRGB(frames[f], width, height, rowFloats, nComponents);
-        const std::vector<double> level = source ? sourceRGB : boxMean(frame, width, height, options.localMeanRadius);
+        const std::vector<double> level = sources ? readRGB(sources[f], width, height, rowFloats, nComponents) : boxMean(frame, width, height, options.localMeanRadius);
         for (std::ptrdiff_t p = 0; p < plane; ++p) {
             bool ok = true;
             for (int c = 0; c < 3; ++c) {
@@ -629,7 +628,7 @@ frameCorrelations(const Pixels& pixels,
 SampleStats
 measure(const float* const* frames,
         int frameCount,
-        const float* source,
+        const float* const* sources,
         int width,
         int height,
         std::ptrdiff_t rowFloats,
@@ -639,13 +638,13 @@ measure(const float* const* frames,
     if ( !frames || frameCount < 1 || width < 2 || height < 2 || nComponents < 3 || std::abs(rowFloats) < std::ptrdiff_t(width) * nComponents ) {
         throw std::invalid_argument("GrainFit::measure: needs at least one frame of 2 x 2 pixels of 3 or more components");
     }
-    if (!source && options.localMeanRadius <= 0) {
+    if (!sources && options.localMeanRadius <= 0) {
         throw std::invalid_argument("GrainFit::measure: without a source, set localMeanRadius");
     }
     if (options.levelBins < 1) {
         throw std::invalid_argument("GrainFit::measure: levelBins must be at least 1");
     }
-    Pixels pixels = readPixels(frames, frameCount, source, width, height, rowFloats, nComponents, options);
+    Pixels pixels = readPixels(frames, frameCount, sources, width, height, rowFloats, nComponents, options);
     SampleStats stats = keptLevels(pixels, options.levelBins);
     centreAndMoments(pixels, stats);
     const int maxLag = std::min( { (options.maxLag > 0) ? options.maxLag : std::max(1, std::min(width, height) / 4), width - 1, height - 1 } );

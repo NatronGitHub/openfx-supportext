@@ -374,8 +374,10 @@ def measure(frames, source=None, options=None):
         frames: the grainy region, (h, w, channels) or (frames, h, w,
             channels), with 3 or more channels (the first 3 are measured).
         source: its clean source, (h, w, channels), the same for every
-            frame, or None: the source is then the box mean of each frame
-            of radius options.local_mean_radius.
+            frame, or one per frame, (frames, h, w, channels), as the
+            frames; or None: the source is then the box mean of each frame
+            of radius options.local_mean_radius. The grain of a frame is
+            the frame minus its source.
         options: the MeasureOptions.
 
     The pixels whose value or level isn't finite are left out (the box
@@ -407,8 +409,12 @@ def measure(frames, source=None, options=None):
         raise ValueError("level_bins must be at least 1")
     frames = frames[..., :3]
     count, h, w, _ = frames.shape
-    if source is not None and np.shape(source)[:2] != (h, w):
-        raise ValueError("the source must have the frames' size")
+    if source is not None and (
+            np.ndim(source) not in (3, 4)
+            or np.shape(source)[-3:-1] != (h, w)
+            or (np.ndim(source) == 4 and np.shape(source)[0] != count)):
+        raise ValueError("the source must have the frames' size, and one"
+                         " frame or as many as the frames")
     if source is not None:
         levels = np.broadcast_to(np.asarray(source, np.float64)[..., :3],
                                  frames.shape)

@@ -150,7 +150,12 @@ the intensities, the blacks and a Gaussian blur of the grain, with flags for wha
 identify (a size finer than the noise's limit, a blur too narrow or too weak to tell from none; the
 black of a single level). `compare()` compares the statistics of two samples within standard errors. Its
 numpy twin is `parity/grainfit.py`, and [doc/film-grain.md](doc/film-grain.md) explains the
-statistics of film grain, the method and its accuracy. It uses the header-only FFT
+statistics of film grain, the method and its accuracy. Its OFX side,
+[ofxsGrainAnalyze.h](ofxsGrainAnalyze.h) (header-only, in the same component), is what a grain
+generator's "Analyze Sample" button calls: `analyzeSample()` fetches a rectangle of a clip over a
+frame range, at any render scale and pixel aspect ratio, in 8-bit, 16-bit or float, with its clean
+source if there is one, and returns the fit, the statistics and the pixel counts; the plug-in sets
+its own params from them. It uses the header-only FFT
 [pocketfft](https://github.com/mreineck/pocketfft) (BSD-3-Clause), which `cmake/SupportExt.cmake`'s
 `supportext_pocketfft()` downloads at configure time at the commit pinned in `cmake/pocketfft.cmake`
 (or takes from `-DSUPPORTEXT_POCKETFFT=<path>`), checks and patches; any consumer can call it for

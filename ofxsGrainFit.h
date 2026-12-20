@@ -46,7 +46,8 @@
  *     for (int k = 0; k < 3; ++k) {
  *         model.planes[k] = planeStats([&](double X, double Y) { return myNoise(k, X, Y); });
  *     }
- *     const SampleStats stats = measure(frames, 1, source, width, height, rowFloats, 4);
+ *     const float* sources[1] = { source }; // one clean source per frame, or nullptr
+ *     const SampleStats stats = measure(frames, 1, sources, width, height, rowFloats, 4);
  *     const Fit result = fit(stats, model);
  *
  * What the fit can't identify, and how it says so:
@@ -76,11 +77,13 @@
  * - Clamped pixels (MeasureOptions::minimum) and pixels that aren't finite are left out. Leaving out the clamped
  *   pixels cuts the lower tail of the grain at the levels where the clamp acts: their sigma comes out low and their
  *   skew positive, so the caller should leave those levels out of the sample. Real plates need flat regions, a
- *   clean source (the same for every frame: a moving plate needs one region per frame), or the high-pass of
+ *   clean source (one per frame, so that a moving plate has its own), or the high-pass of
  *   MeasureOptions::localMeanRadius, which also takes away some of the grain of large sizes. The sample is meant to
  *   be a crop: measure() holds about 80 bytes per pixel and frame.
  *
- * The numpy twin is parity/grainfit.py, and doc/film-grain.md explains the method and its accuracy.
+ * The numpy twin is parity/grainfit.py, and doc/film-grain.md explains the method and its accuracy. The OFX side,
+ * ofxsGrainAnalyze.h, fetches a sample from a clip (a rectangle over a frame range, at any render scale and depth) and
+ * runs measure() and fit() on it, for a generator's "Analyze Sample" button.
  */
 
 #ifndef openfx_supportext_ofxsGrainFit_h
@@ -136,13 +139,15 @@ struct SampleStats
 
 constexpr int kMinBinPixels = 64;
 
-// Measures a grain sample: frameCount frames of width x height pixels of nComponents floats (3 or more: the first
-// 3 are measured), each pointer at its row y = 0, the rows rowFloats floats apart (negative for an image stored
-// bottom-up), and their clean source (the same for every frame, of the same layout), or nullptr: the source is then
-// each frame's box mean of radius options.localMeanRadius. The pixels are binned on the mean of the source's 3
+// Measures a grain sample: frameCount frames (frameCount non-null pointers) of width x height pixels of nComponents
+// floats (3 or more: the first 3 are measured), each at its row y = 0, the rows rowFloats floats apart (negative for an
+// image stored bottom-up), and sources, their clean sources (frameCount non-null pointers, one per frame, of the same
+// layout: the same one repeated for a still plate), or nullptr: the source is then each frame's box mean of radius
+// options.localMeanRadius.
+// The grain of frame f is frames[f] minus sources[f]. The pixels are binned on the mean of the source's 3
 // channels, and each LevelStats records each channel's own mean level, which the line fit of fit() uses.
 // Throws std::invalid_argument on a size, a layout or options it can't measure.
-SampleStats measure(const float* const* frames, int frameCount, const float* source, int width, int height,
+SampleStats measure(const float* const* frames, int frameCount, const float* const* sources, int width, int height,
                     std::ptrdiff_t rowFloats, int nComponents, const MeasureOptions& options = MeasureOptions());
 
 // 2. A generator's model

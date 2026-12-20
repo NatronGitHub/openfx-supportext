@@ -283,9 +283,9 @@ flowchart LR
   F --> R["sizes along x and y per channel, blur, mix, intensity, black, residual, skew, below-limit and blur flags"]
 ```
 
-The sample's statistics come from [`measure()`](../ofxsGrainFit.cpp#L629-L656), the generator's from
-[`planeStats()`](../ofxsGrainFit.h#L177-L191) and [`planeStatsOfGrid()`](../ofxsGrainFit.cpp#L658-L723), computed once
-per irregularity, seed and frame, and [`fit()`](../ofxsGrainFit.cpp#L1248-L1381) combines them. All three are in
+The sample's statistics come from [`measure()`](../ofxsGrainFit.cpp#L628-L655), the generator's from
+[`planeStats()`](../ofxsGrainFit.h#L182-L196) and [`planeStatsOfGrid()`](../ofxsGrainFit.cpp#L657-L722), computed once
+per irregularity, seed and frame, and [`fit()`](../ofxsGrainFit.cpp#L1247-L1380) combines them. All three are in
 `ofxsGrainFit.h`, in the namespace `OFX::GrainFit`, with a numpy twin in [`parity/grainfit.py`](../parity/grainfit.py)
 that gives the same results within the rounding.
 
@@ -315,31 +315,31 @@ table the blur (section 8.6).
 
 The inversion runs in five steps, in this order because each one uses the results of the previous ones.
 
-1. **Colour mix** ([`fitMix()`](../ofxsGrainFit.cpp#L737-L751)). The model's lag-0 correlation between channels depends
+1. **Colour mix** ([`fitMix()`](../ofxsGrainFit.cpp#L736-L750)). The model's lag-0 correlation between channels depends
    only on $\rho$ and the $V_k$: it is a ratio of quadratics in $\rho$. A 1-D lookup over $\rho \in [-1, 0.999]$,
    refined by a parabola, matches it to the measured correlations, pooled over the levels where both channels have
    grain.
-2. **Scale per level** ([`unmix()`](../ofxsGrainFit.cpp#L783-L802)). With $\rho$ known, the variance of each mixed
+2. **Scale per level** ([`unmix()`](../ofxsGrainFit.cpp#L782-L801)). With $\rho$ known, the variance of each mixed
    channel $n_c$ is known, and the measured variance gives $a_c = \sqrt{\mathrm{Var}(r_c) / \mathrm{Var}(n_c)}$ at each
    level.
-3. **Un-mixing** ([`channelRho()`](../ofxsGrainFit.cpp#L762-L779) and [`unmix()`](../ofxsGrainFit.cpp#L783-L802)). The
+3. **Un-mixing** ([`channelRho()`](../ofxsGrainFit.cpp#L761-L778) and [`unmix()`](../ofxsGrainFit.cpp#L782-L801)). The
    cross terms vanish, because the fields are independent, so the normalised autocovariance of channel $c$ at lag $d$ is
    $`\sum_k A_{ck}\, \rho_k(d / s_k)`$ with $A_{ck} = M_{ck}^2 V_k$. The channels' autocorrelations are pooled over the
    levels where the channel has grain, each level weighing by its pixels: a level without grain, such as a black area
    with a black of 0, drops out. Inverting the 3 × 3 matrix $A$ gives $\rho_k(d / s_k)$ for each field, along $x$ and
    along $y$.
-4. **Sizes** ([`fitLength()`](../ofxsGrainFit.cpp#L806-L832), [`sizeLimits()`](../ofxsGrainFit.cpp#L278-L299)). Each
+4. **Sizes** ([`fitLength()`](../ofxsGrainFit.cpp#L805-L831), [`sizeLimits()`](../ofxsGrainFit.cpp#L278-L299)). Each
    $\rho_k$ is a known curve, decreasing from 1 to its first zero, so a 1-D lookup on it, by least squares over the
    lags, gives $s_{x,k}$ and $s_{y,k}$, reported at a render scale of 1. The lookup keeps to the sizes whose one-pixel
    lag falls before the minimum that follows that zero (section 8.5). A grid over a Gaussian blur of the grain, one
    for the three fields, each point with the size lookups, then gives the blur; when one is identified, steps 1, 3
    and 4 run again with each field's variance $V_k$ times the blur's variance factor $r_k$, and give the mix and
    the sizes under the blur (section 8.6).
-5. **Intensity and black** ([`fitLine()`](../ofxsGrainFit.cpp#L1218-L1245)). A line fit of $a_c$ against the level,
+5. **Intensity and black** ([`fitLine()`](../ofxsGrainFit.cpp#L1217-L1244)). A line fit of $a_c$ against the level,
    weighted by the pixel counts, gives $m_c$ and $b_c$. With a single level, the two can't be told apart, and black is
    fixed at 0 unless the caller gives another value.
 
-The fit also reports the residual ([`residual()`](../ofxsGrainFit.cpp#L1195-L1214)), the RMS difference between the
+The fit also reports the residual ([`residual()`](../ofxsGrainFit.cpp#L1194-L1213)), the RMS difference between the
 channels' measured autocorrelations and those of the fitted model, and the measured skew.
 
 ### 8.4 Accuracy
@@ -400,7 +400,7 @@ white noise, blurred.
 
 A blur after the grain, by a lens, a scanner, a resize or a Blur node after the generator, smooths it, and the size
 lookup alone reads blurred grain as coarser, weaker grain. So the fit also looks up a Gaussian blur, one for the three
-channels, jointly with the sizes ([`fitBlur()`](../ofxsGrainFit.cpp#L1114-L1157)). This section gives the model of a blurred field, the
+channels, jointly with the sizes ([`fitBlur()`](../ofxsGrainFit.cpp#L1113-L1156)). This section gives the model of a blurred field, the
 lookup, the rules that decide whether a blur is identified, and the measured accuracy.
 
 A blur by the sampled Gaussian kernel $K$ of standard deviation $\sigma$ pixels (radius $\lceil 4\sigma \rceil$,
@@ -534,8 +534,8 @@ or at the caller's value), and a mix can be fixed too, or left out for a generat
 can't render a blur can ask for the fit without one: the blur is then never identified, the sizes are those of the
 unblurred fit, and the evidence of a blur is still reported. On real plates, image
 content adds to the grain, so the sample should be a flat region with its clean source, or the box-mean high-pass
-should be used, which also takes away some of the grain of large sizes. The clean source is the same for every frame,
-so a moving plate needs one region per frame. Sizes coarser than 100 sample pixels per noise unit, the end of the
+should be used, which also takes away some of the grain of large sizes. Each frame has its own clean source, so a
+moving plate can be measured over several frames. Sizes coarser than 100 sample pixels per noise unit, the end of the
 lookup, are reported as that end.
 
 ### 8.8 Comparing two grains
@@ -546,7 +546,7 @@ autocorrelation along $x$ and $y$ at the lags 1 to 32, the 3 × 3 correlation an
 tolerance is the larger of a fixed floor (5 % on the standard deviation, 0.03 on the correlations, 0.05 on the frame
 correlations) and four standard errors of the difference. The standard errors come from the effective number of
 samples of each side, the pixel count divided by the correlation area, the sum of the squared autocorrelation over
-the 2-D lags. [`compare()`](../ofxsGrainFit.cpp#L1415-L1493) takes that area as separable, the product of the sums
+the 2-D lags. [`compare()`](../ofxsGrainFit.cpp#L1414-L1492) takes that area as separable, the product of the sums
 along $x$ and along $y$, which is 0.97 to 0.99 times the 2-D sum that `parity/grainstats.py` computes, on this noise
 from 1.5 to 12 pixels. A small sample so
 gets a wider tolerance, and a real difference still fails: in the functional test, three other seeds pass, and a 10 %
