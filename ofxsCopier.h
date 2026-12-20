@@ -409,6 +409,9 @@ public:
     } // multiThreadProcessImages
 };
 
+// Unpremultiplies with the rule of setPremultMaskMix (PremultRuleEnum, ePremultRuleLegacy by default): with
+// ePremultRuleReference, PixelCopierPremult and PixelCopierPremultMaskMix then multiply by the alpha of this source
+// pixel, the one that was unpremultiplied
 template <class SRCPIX, int srcNComponents, int srcMaxValue, class DSTPIX, int dstNComponents, int dstMaxValue>
 class PixelCopierUnPremult
     : public OFX::PixelProcessorFilterBase
@@ -493,7 +496,7 @@ public:
                         dstPix[c] = DSTPIX();
                     }
                 } else {
-                    ofxsUnPremult<SRCPIX, srcNComponents, srcMaxValue>(srcPix, unpPix, _premult, _premultChannel, _premultInvert);
+                    ofxsUnPremult<SRCPIX, srcNComponents, srcMaxValue>(srcPix, unpPix, _premult, _premultChannel, _premultInvert, _premultRule);
                     for (int c = 0; c < dstNComponents; ++c) {
                         // the only component of an Alpha image is the alpha, in unpPix[3]
                         // (unpPix[0] is 0 for an Alpha source)
@@ -508,6 +511,9 @@ public:
     } // multiThreadProcessImages
 };
 
+// Premultiplies with the rule of setPremultMaskMix (PremultRuleEnum, ePremultRuleLegacy by default): with
+// ePremultRuleReference, by the alpha of this source pixel, which must be that of the pixel that was unpremultiplied
+// (the plug-in processed the colour only)
 template <class SRCPIX, int srcNComponents, int srcMaxValue, class DSTPIX, int dstNComponents, int dstMaxValue>
 class PixelCopierPremult
     : public OFX::PixelProcessorFilterBase
@@ -604,7 +610,11 @@ public:
                     // unpPix is in [0, 1]
                     // premultiply and denormalize in [0, maxValue]
                     // if premult is false, just denormalize
-                    ofxsPremult<DSTPIX, dstNComponents, dstMaxValue>(unpPix, pPix, _premult, _premultChannel, _premultInvert);
+                    // ePremultRuleReference multiplies by the alpha of this source (the image that the plug-in
+                    // processed without its alpha, whose alpha is that of the pixel that was unpremultiplied) and
+                    // writes it; an RGB destination is premultiplied too, an RGB source is not
+                    ofxsPremult<DSTPIX, dstNComponents, dstMaxValue>(unpPix, pPix, _premult, _premultChannel, _premultInvert, _premultRule,
+                                                                     (srcNComponents == 4) ? &unpPix[3] : nullptr);
                     for (int c = 0; c < dstNComponents; ++c) {
                         dstPix[c] = ofxsClampIfInt<DSTPIX, dstMaxValue>(pPix[c], 0, dstMaxValue);
                     }
@@ -618,6 +628,11 @@ public:
 
 // srcBoundary The border condition type { 0=zero |  1=nearest (Neumann) | 2=periodic }.
 // template to do the RGBA processing
+// Premultiplies with the rule of setPremultMaskMix (PremultRuleEnum, ePremultRuleLegacy by default): with
+// ePremultRuleReference, by the alpha of the orig image, the input that was unpremultiplied, which has the
+// destination's components (by this source's alpha without an orig image or with an RGB destination), and that alpha
+// is the output alpha at every Mix and mask weight; an Alpha source into RGBA with an orig image takes the orig's
+// alpha, not its own, and pixels outside the orig image come out black and transparent
 template <class SRCPIX, int srcNComponents, int srcMaxValue, class DSTPIX, int dstNComponents, int dstMaxValue>
 class PixelCopierPremultMaskMix
     : public OFX::PixelProcessorFilterBase
@@ -711,8 +726,36 @@ public:
                         unpPix[2] = (srcNComponents > 2) ? (srcPix[2] * (1.f / srcMaxValue)) : 0.f;
                         unpPix[3] = (srcNComponents == 4) ? (srcPix[3] * (1.f / srcMaxValue)) : 1.0f;
                     }
-                    // dstx,dsty are the mask image coordinates (no boundary conditions)
-                    ofxsPremultMaskMixPix<DSTPIX, dstNComponents, dstMaxValue, true>(unpPix, _premult, _premultChannel, _premultInvert, dstx, dsty, origPix, _doMasking, _maskImg, (float)_mix, _maskInvert, dstPix, _maskFringe, _maskClamp);
+                    // ePremultRuleReference multiplies by the input alpha and writes it: with an RGBA destination
+                    // and an orig image (the input that was unpremultiplied, which has the destination's components,
+                    // as the mix assumes), the alpha of the orig pixel (0 where it has none), also for an Alpha
+                    // source; else the alpha of this source when it is RGBA (an RGB destination is premultiplied
+                    // too); else none (an Alpha or RGB source without an RGBA orig image is not premultiplied)
+                    float inputAlpha = unpPix[3];
+                    const float* inputAlphaPtr = (srcNComponents == 4) ? &inputAlpha : nullptr;
+                    bool alphaFromOrig = false;
+                    if constexpr (dstNComponents == 4) {
+                        if (_origImg) {
+                            inputAlpha = ofxsPremultInputAlpha<DSTPIX, dstNComponents, dstMaxValue>(origPix);
+                            inputAlphaPtr = &inputAlpha;
+                            alphaFromOrig = true;
+                        }
+                    }
+                    float pPix[dstNComponents];
+                    ofxsPremult<DSTPIX, dstNComponents, dstMaxValue>(unpPix, pPix, _premult, _premultChannel, _premultInvert, _premultRule, inputAlphaPtr);
+                    // dstx,dsty are the mask image coordinates (no boundary conditions): ofxsPremultMaskMixPix
+                    ofxsMaskMixPix<DSTPIX, dstNComponents, dstMaxValue, true>(pPix, dstx, dsty, origPix, _doMasking, _maskImg, (float)_mix, _maskInvert, dstPix, _maskFringe, _maskClamp);
+                    if constexpr (dstNComponents == 4) {
+                        // the input alpha as stored, after the mask and the mix (ofxsPremultKeepInputAlpha)
+                        if ( _premult && inputAlphaPtr && (_premultRule == PremultRuleEnum::ePremultRuleReference) ) {
+                            if (alphaFromOrig) {
+                                ofxsPremultKeepInputAlpha<DSTPIX, dstNComponents>(true, _premultRule, origPix, dstPix);
+                            } else {
+                                dstPix[3] = (dstMaxValue == 1) ? DSTPIX(inputAlpha)
+                                                               : ofxsClampIfInt<DSTPIX, dstMaxValue>(inputAlpha * dstMaxValue, 0, dstMaxValue);
+                            }
+                        }
+                    }
                 }
                 // increment the dst pixel
                 dstPix += dstNComponents;

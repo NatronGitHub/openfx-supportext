@@ -225,6 +225,10 @@ add_subdirectory(otherdir)
 #    - multiview_views: hostHasViews() and clampView() (ofxsMultiView.h) on a fake host with the multiview plane
 #      suite, the Vegas stereoscopic suite or neither; the view params' describe and fetch on a host with views
 #      or not, and view params or not (#348);
+#    - premult_reference: the (un)premult rule ePremultRuleReference (ofxsMaskMix.h), the reference host's, at
+#      every row of its edge table (alpha <= 0, in (0, 1), >= 1, +-inf, NaN, with and without Invert, float, 8-bit
+#      and 16-bit), in ofxsUnPremult, ofxsPremult, the pixel functions and the premult copiers, and that the
+#      default, ePremultRuleLegacy, gives the former results (#414);
 #    - premult_changed: ofxsPremultDescribeParamChanged() describes the hidden param that records a user change of
 #      (Un)premult, which ofxsPremultUpdateFromSourceClip() follows (#348);
 #    - filter_ties: ofxsNearestPixel() takes a source position within 1e-9 pixel of an edge as on the edge, and
@@ -493,6 +497,9 @@ target_link_libraries(functional_filter_ties PRIVATE openfx::Support)
 sx_test_program(functional_mask_fringe_premult_invert mask_fringe_premult_invert.cpp)
 target_include_directories(functional_mask_fringe_premult_invert PRIVATE "${SX_SUPPORTEXT_DIR}")
 target_link_libraries(functional_mask_fringe_premult_invert PRIVATE openfx::Support)
+sx_test_program(functional_premult_reference premult_reference.cpp)
+target_include_directories(functional_premult_reference PRIVATE "${SX_SUPPORTEXT_DIR}")
+target_link_libraries(functional_premult_reference PRIVATE openfx::Support)
 sx_test_program(functional_merge_infinite merge_infinite.cpp)
 target_include_directories(functional_merge_infinite PRIVATE "${SX_SUPPORTEXT_DIR}")
 target_link_libraries(functional_merge_infinite PRIVATE openfx::Support)

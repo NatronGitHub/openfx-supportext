@@ -1802,7 +1802,11 @@ def conv_multiply(ctx, node):
     node converts as it is. Major 2 leaves A unchecked by default, and with
     (Un)premult on it processes the alpha when A is checked and premultiplies
     by the new alpha, which the reference's own unpremult never does:
-    premult_group() rebuilds it.
+    premult_group() rebuilds it. Both majors use SupportExt's legacy
+    (un)premult rule (PremultRuleEnum::ePremultRuleLegacy), whose edges
+    (alpha <= FLT_EPSILON, above 1, infinite or NaN) differ from the
+    reference's; Multiply 3 gets the reference's edges once openfx-misc
+    switches it to ePremultRuleReference.
 
     Args:
         ctx: the conversion context.
@@ -1821,8 +1825,8 @@ def conv_multiply(ctx, node):
     if premult and ctx.v(node, 'premultInvert'):
         raise ValueError('Multiply premult on inverted: %s' % node)
     # premultChannel is ignored: it is a secret parameter that Multiply passes
-    # (Multiply.cpp:245, 259) to ofxsUnPremult and ofxsPremult, which leave
-    # it unused (ofxsMaskMix.h:464, 552), so they always use the alpha.
+    # (Multiply.cpp:245, 259) to ofxsUnPremult and ofxsPremult
+    # (ofxsMaskMix.h), which leave it unused, so they always use the alpha.
     # Multiply.cpp: A (Process A) is on by default from version 3
     default = 'rgba' if major >= 3 else 'rgb'
     knobs = {
