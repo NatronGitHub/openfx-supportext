@@ -47,6 +47,8 @@
 #define kParamLuminanceMath "luminanceMath"
 #define kParamLuminanceMathLabel "Luminance Math"
 #define kParamLuminanceMathOptionRec709 "Rec. 709", "Use Rec. 709 (0.2126r + 0.7152g + 0.0722b).", "rec709"
+// the Rec. 709 option of the Luminance Math param of the plug-in versions that use Color::rec709Luminance()
+#define kParamLuminanceMathOptionRec709Weights "Rec. 709", "Use Rec. 709 (0.2125r + 0.7154g + 0.0721b).", "rec709"
 #define kParamLuminanceMathOptionRec2020 "Rec. 2020", "Use Rec. 2020 (0.2627r + 0.6780g + 0.0593b).", "rec2020"
 #define kParamLuminanceMathOptionACESAP0 "ACES AP0", "Use ACES AP0 (0.3439664498r + 0.7281660966g + -0.0721325464b).", "acesap0"
 #define kParamLuminanceMathOptionACESAP1 "ACES AP1", "Use ACES AP1 (0.2722287168r +  0.6740817658g +  0.0536895174b).", "acesap1"
@@ -664,6 +666,19 @@ T rgb709_to_y( T r, T g, T b )
     // coefficients are those of http://www.brucelindbloom.com/index.html?Eqn_RGB_XYZ_Matrix.html
     // from 07 Apr 2017
     return (T)(0.2126729f * r + 0.7151522f * g + 0.0721750f * b);
+}
+
+// The luminance of linear RGB with the Rec. 709 weights 0.2125, 0.7154 and 0.0721, which some plug-in versions use.
+// They round the ITU-R BT.709 weights (0.2126, 0.7152, 0.0722) differently from rgb709_to_y() (0.2126729, 0.7151522,
+// 0.0721750), which luminance() uses. Computed in double for the arithmetic types; T may also be a type with the
+// double products and the sum, such as MergeImages2D::MergeLimit.
+template<typename T>
+inline T
+rec709Luminance(const T& r,
+                const T& g,
+                const T& b)
+{
+    return 0.2125 * r + 0.7154 * g + 0.0721 * b;
 }
 
 template<typename T>
