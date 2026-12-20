@@ -174,8 +174,11 @@ public:
 
     // Downscale Filtering (default Supersampling): Exact prefilters every transform per pixel
     // (ofxsFilterInterpolate2DPrefilter), Feline with EWA by Feline (ofxsFilterInterpolate2DFeline); both in
-    // two passes for the separable transforms (renderPrefiltered). None interpolates one sample per pixel at
-    // every scale (ofxsFilterInterpolate2D), in two passes for the separable transforms (renderTwoPass).
+    // two passes for the separable transforms (renderPrefiltered). Rows and Rows (compat) filter along the rows of
+    // the output (ofxsFilterInterpolate2DRows), through the row buffer OfxsFilterRowsRow (per pixel with motion
+    // blur). Supersampling averages samples of the footprint where it is scaled down (ofxsFilterInterpolate2DSuper).
+    // None interpolates one sample per pixel at every scale (ofxsFilterInterpolate2D), in two passes for the
+    // separable transforms (renderTwoPass).
     void setDownscale(FilterDownscaleEnum v)
     {
         _downscale = v;
@@ -254,8 +257,12 @@ struct Transform3x3Sampling
     bool edgeGrows = true; // with Black Outside, the edge grows where scaled down (OfxsFilterEdge::grows)
     // Supersampling, Exact, Feline and Rows with Black Outside: the antialiased edge of the inverse transform that
     // transform3x3InterpolateRow is called with (transform3x3EdgeCutOf), computed once by the caller, or NULL: computed
-    // by each call
+    // by each call; with Rows (compat), also what it knows of that transform
     const Transform3x3EdgeCut* edgeCut = NULL;
+    // Rows (compat) in perspective: the widths across the row that transform3x3InterpolateRow is called with
+    // (ofxsFilterRowsCrossOfRow), computed once by the caller (motion blur, which renders a row one sample at a time), or
+    // NULL: computed by each call
+    const OfxsFilterRowsCross* rowsCross = NULL;
 };
 
 // The antialiased edge of Supersampling, Exact, Feline and Rows with Black Outside for the inverse transform H (in
@@ -264,6 +271,13 @@ struct Transform3x3EdgeCut
 {
     bool cut = false;
     OfxsFilterEdge rule;
+    // Rows (compat) (s.rowsCompat), what doesn't depend on the row: whether its taps along a row repeat the source's
+    // edge (ofxsFilterRowsRepeatsEdge, with Black Outside), and the reference's box of the output (boxed: there is one,
+    // ofxsFilterRowsReferenceBox) and its quad
+    bool repeatAlong = false;
+    bool boxed = false;
+    OfxRectI box = {0, 0, 0, 0};
+    OfxsFilterOutputQuad quad = {};
 };
 
 inline Transform3x3EdgeCut
@@ -276,6 +290,10 @@ transform3x3EdgeCutOf(const Transform3x3Sampling& s,
     const FilterDownscaleEnum downscale = s.rows ? eFilterDownscaleRows : !s.prefilter ? eFilterDownscaleSupersampling :
                                           s.feline ? eFilterDownscaleFeline : eFilterDownscaleExact;
     c.cut = edge && s.srcImg && ofxsFilterEdgeBox(H, s.srcImg->getRegionOfDefinition(), filter, downscale, s.edgeGrows, &c.rule);
+    if (s.rowsCompat && s.srcImg) {
+        c.repeatAlong = s.blackOutside && ofxsFilterRowsRepeatsEdge(H);
+        c.boxed = ofxsFilterRowsReferenceBox(H, s.srcImg->getRegionOfDefinition(), &c.box, &c.quad);
+    }
 
     return c;
 }
@@ -349,18 +367,22 @@ transform3x3InterpolateRowOf(const Transform3x3Sampling& s,
     const OfxsFilterRowsCompatRow* compat = nullptr;
     if constexpr (Traits::perspectiveLine || Traits::repeatEdgeX || Traits::cutEdge) {
         if (s.srcImg) {
-            const OfxRectI& rod = s.srcImg->getRegionOfDefinition();
             if constexpr (Traits::perspectiveLine) {
-                ofxsFilterRowsCrossOfRow(H, y, rod, s.rowsFormat, s.format, &compatRow.cross);
+                if (s.rowsCross) {
+                    compatRow.cross = *s.rowsCross;
+                } else {
+                    ofxsFilterRowsCrossOfRow(H, y, s.srcImg->getRegionOfDefinition(), s.rowsFormat, s.format, edge.boxed ? &edge.box : nullptr,
+                                             &compatRow.cross);
+                }
             }
             if constexpr (Traits::repeatEdgeX) {
-                compatRow.repeatAlong = s.blackOutside && ofxsFilterRowsRepeatsEdge(H);
+                compatRow.repeatAlong = edge.repeatAlong;
             }
             if constexpr (Traits::cutEdge) {
-                const OfxPointD one = { 1., 1. };
-                compatCut = s.blackOutside && (filter != eFilterBox) && ofxsFilterOutputQuadOf(H, rod, one, &compatQuad);
+                compatCut = s.blackOutside && (filter != eFilterBox) && edge.boxed;
                 if (compatCut) {
-                    ofxsFilterRowsCompatBox(compatQuad, &compatBox);
+                    compatQuad = edge.quad;
+                    compatBox = edge.box;
                     edgeCut = false; // the cut replaces Rows' edge
                 }
             }
@@ -1064,10 +1086,10 @@ private:
     }
 
     // An axis-aligned or axis-swapping transform (ofxsFilterPrefilterIsSeparable) that scales no pixel down,
-    // with or without Prefilter Downscaling, or with None an axis-aligned one at any scale, or an axis-swapping
-    // one whose output rows are scaled by 1/T or more (T taps per axis): every pixel is then
+    // with any Downscale Filtering but Rows and Rows (compat), or with None an axis-aligned one at any scale, or an
+    // axis-swapping one whose output rows are scaled by 1/T or more (T taps per axis): every pixel is then
     // ofxsFilterInterpolate2D, rendered in two passes (transform3x3RenderTwoPass, #314). The transforms that
-    // scale down are otherwise rendered by renderPrefiltered() (Prefilter Downscaling) or per pixel
+    // scale down are otherwise rendered by renderPrefiltered() (Exact and Feline) or per pixel
     // (supersampling, and None with the axes swapped and the output rows scaled by less than 1/T). False if
     // not rendered.
     bool renderTwoPass(const OfxRectI& procWindow)
@@ -1265,21 +1287,32 @@ private:
         OfxsFilterFelineGaussCache felineCache; // this thread's
         Transform3x3Sampling s = sampling();
         s.felineCache = &felineCache;
-        // the edge of each sample's transform, once, not per pixel and sample
+        // the edge of each sample's transform (and with Rows (compat), what it knows of the transform), once, not per
+        // pixel and sample
         std::vector<Transform3x3EdgeCut> edgeCuts;
-        if (s.blackOutside) {
+        if (s.blackOutside || s.rowsCompat) {
             edgeCuts.reserve(_invtransformsize);
             for (std::size_t t = 0; t < _invtransformsize; ++t) {
                 edgeCuts.push_back( transform3x3EdgeCutOf(s, _invtransform[t], _filter) );
             }
         }
         std::vector<float> pixels = rowBuffer(procWindow);
+        // Rows (compat): the widths across the row of each sample's transform, computed at its first sample in the row
+        std::vector<OfxsFilterRowsCross> rowsCrosses;
+        std::vector<unsigned char> rowsCrossed;
+        const bool crossPerRow = s.rowsCompat && s.srcImg;
+        if (crossPerRow) {
+            rowsCrosses.resize(_invtransformsize);
+        }
 
         // Monte Carlo integration, starting with at least 13 regularly spaced samples, and then low discrepancy
         // samples from the van der Corput sequence.
         for (int y = procWindow.y1; y < procWindow.y2; ++y) {
             if ( _effect.abort() ) {
                 break;
+            }
+            if (crossPerRow) {
+                rowsCrossed.assign(_invtransformsize, 0);
             }
 
             float* pix = pixels.data();
@@ -1311,6 +1344,14 @@ private:
                         }
                         // NON-GENERIC TRANSFORM
                         s.edgeCut = edgeCuts.empty() ? NULL : &edgeCuts[t];
+                        if (crossPerRow) {
+                            if (!rowsCrossed[t]) {
+                                ofxsFilterRowsCrossOfRow(_invtransform[t], y, s.srcImg->getRegionOfDefinition(), s.rowsFormat, s.format,
+                                                         edgeCuts[t].boxed ? &edgeCuts[t].box : nullptr, &rowsCrosses[t]);
+                                rowsCrossed[t] = 1;
+                            }
+                            s.rowsCross = &rowsCrosses[t];
+                        }
                         _interpolateRow(s, _invtransform[t], y, x, x + 1, tmpPix);
                         if (!_invtransformalpha) {
                             for (int c = 0; c < nComponents; ++c) {

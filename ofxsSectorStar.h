@@ -322,7 +322,7 @@ edgeSums(const Point& q0,
     if ( (s0 < 0.) && (0. < s1) ) {
         ts[nt++] = tStar;
     }
-    const double sMax = std::max( std::abs(s0), std::abs(s1) );
+    const double sMax = (std::max)( std::abs(s0), std::abs(s1) );
     for (double v = 1.; v <= sMax && nt < 128; v *= 2.) {
         if ( (s0 < v) && (v < s1) ) {
             ts[nt++] = tStar + v * d / L;
@@ -333,10 +333,10 @@ edgeSums(const Point& q0,
     }
     ts[nt++] = 1.;
     for (int i = 0; i < nt; ++i) {
-        ts[i] = std::min( 1., std::max(0., ts[i]) );
+        ts[i] = (std::min)( 1., (std::max)(0., ts[i]) );
     }
     std::sort(ts.begin(), ts.begin() + nt);
-    const double maxAngle = std::min(1. / n, kPi / 8);
+    const double maxAngle = (std::min)(1. / n, kPi / 8);
     const double orientation = c > 0. ? 1. : -1.;
     Complex total = 0.;
     for (int i = 0; i + 1 < nt; ++i) {
@@ -348,7 +348,7 @@ edgeSums(const Point& q0,
         const Point pa = { q0[0] + ta * dq[0], q0[1] + ta * dq[1] };
         const Point pb = { q0[0] + tb * dq[0], q0[1] + tb * dq[1] };
         const double span = std::abs( signedAngle(pa, pb) );
-        const int m = std::max( 1, static_cast<int>( std::ceil(span / maxAngle) ) );
+        const int m = (std::max)( 1, static_cast<int>( std::ceil(span / maxAngle) ) );
         const double thetaA = std::atan2(pa[1], pa[0]);
         double u0 = ta;
         for (int j = 1; j <= m; ++j) {
@@ -357,7 +357,7 @@ edgeSums(const Point& q0,
             if (j < m) {
                 const double theta = thetaA + orientation * span * j / m;
                 const Point e = { std::cos(theta), std::sin(theta) };
-                u1 = std::min( tb, std::max( ta, cross(q0, e) / cross(e, dq) ) );
+                u1 = (std::min)( tb, (std::max)( ta, cross(q0, e) / cross(e, dq) ) );
             }
             const double halfWidth = 0.5 * (u1 - u0);
             const double mid = 0.5 * (u0 + u1);
@@ -398,8 +398,8 @@ arcSums(double r,
 
         return sums;
     }
-    const double maxAngle = std::min(1. / std::max(n, 1), kPi / 8);
-    const int m = std::max( 1, static_cast<int>( std::ceil(std::abs(dtheta) / maxAngle) ) );
+    const double maxAngle = (std::min)(1. / (std::max)(n, 1), kPi / 8);
+    const int m = (std::max)( 1, static_cast<int>( std::ceil(std::abs(dtheta) / maxAngle) ) );
     const double h = dtheta / m;
     for (int j = 0; j < m; ++j) {
         const double mid = theta0 + (j + 0.5) * h;
@@ -554,12 +554,12 @@ binarySectors(const Params& p,
         if (dtheta == 0.) {
             return;
         }
-        const double lo = std::min(thetaA, thetaA + dtheta);
-        const double hi = std::max(thetaA, thetaA + dtheta);
+        const double lo = (std::min)(thetaA, thetaA + dtheta);
+        const double hi = (std::max)(thetaA, thetaA + dtheta);
         // the sector edges N theta + phase = k pi inside (lo, hi)
         const long long k0 = static_cast<long long>( std::floor( (N * lo + phase) / kPi ) ) + 1;
         const long long k1 = static_cast<long long>( std::ceil( (N * hi + phase) / kPi ) ) - 1;
-        const long long cuts = std::max(0LL, k1 - k0 + 1);
+        const long long cuts = (std::max)(0LL, k1 - k0 + 1);
         const Point dq = { b[0] - a[0], b[1] - a[1] };
         Point prev = a;
         double t0 = thetaA;
@@ -732,7 +732,7 @@ meanOverParallelogram(const Params& p,
     const double rad = 0.5 * std::hypot( std::abs(e1[0]) + std::abs(e2[0]), std::abs(e1[1]) + std::abs(e2[1]) );
     const double dist = std::hypot(x - p.cx, y - p.cy);
     if ( !p.binary && (dist > rad) && (dist - rad > p.rMin) && (dist + rad < p.rMax) &&
-         (std::max(p.cycles, detail::kTensorMinCycles) * 2. * std::asin(rad / dist) <= detail::kTensorSpan) ) {
+         ((std::max)(p.cycles, detail::kTensorMinCycles) * 2. * std::asin(rad / dist) <= detail::kTensorSpan) ) {
         const detail::GaussLegendre& g = detail::kGL8;
         double acc = 0.;
         for (int i = 0; i < g.n; ++i) {

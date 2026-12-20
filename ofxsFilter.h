@@ -432,19 +432,19 @@ ofxsFilterDispatch(FilterEnum filter,
     return false;
 }
 
-#define kFilterImpulse "Impulse", "(nearest neighbor / box) Use original values.", "impulse"
-#define kFilterBox "Box", "Integrate the source image over the bounding box of the back-transformed pixel.", "box"
-#define kFilterBilinear "Bilinear", "(tent / triangle) Bilinear interpolation between original values.", "bilinear"
-#define kFilterCubic "Cubic", "(cubic spline) Some smoothing.", "cubic"
-#define kFilterKeys "Keys", "(Catmull-Rom / Hermite spline) Some smoothing, plus minor sharpening (*).", "keys"
-#define kFilterSimon "Simon", "Some smoothing, plus medium sharpening (*).", "simon"
-#define kFilterRifman "Rifman", "Some smoothing, plus significant sharpening (*).", "rifman"
-#define kFilterMitchell "Mitchell", "Some smoothing, plus blurring to hide pixelation (*)(+).", "mitchell"
-#define kFilterParzen "Parzen", "(cubic B-spline) Greatest smoothing of all filters (+).", "parzen"
-#define kFilterNotch "Notch", "Flat smoothing (which tends to hide moire' patterns) (+).", "notch"
-#define kFilterLanczos4 "Lanczos4", "(Lanczos, 4 taps) Some sharpening, useful when scaling down (*).", "lanczos4"
-#define kFilterLanczos6 "Lanczos6", "(Lanczos, 6 taps) More sharpening than Lanczos4, useful when scaling down (*).", "lanczos6"
-#define kFilterSinc4 "Sinc4", "(sinc, 4 taps) Greatest sharpening of all filters, useful when scaling down (*).", "sinc4"
+#define kFilterImpulse "Impulse", "(nearest neighbor) Takes the value of the nearest source pixel, without interpolation.", "impulse"
+#define kFilterBox "Box", "Integrates the source image over the bounding box of the back-transformed pixel.", "box"
+#define kFilterBilinear "Bilinear", "(tent / triangle) Linear interpolation between the 2 x 2 nearest source pixels.", "bilinear"
+#define kFilterCubic "Cubic", "(cubic spline) Smooth interpolation between the 2 x 2 nearest source pixels, flatter at the pixel centres than Bilinear.", "cubic"
+#define kFilterKeys "Keys", "(Catmull-Rom / Hermite spline) Smooth, with slight sharpening (*).", "keys"
+#define kFilterSimon "Simon", "Smooth, with moderate sharpening (*).", "simon"
+#define kFilterRifman "Rifman", "Smooth, with strong sharpening (*).", "rifman"
+#define kFilterMitchell "Mitchell", "Smooth and slightly blurry, which hides the pixel edges (*)(+).", "mitchell"
+#define kFilterParzen "Parzen", "(cubic B-spline) Very soft (+).", "parzen"
+#define kFilterNotch "Notch", "The softest of the filters, which tends to hide moire patterns (+).", "notch"
+#define kFilterLanczos4 "Lanczos4", "(Lanczos, 4 taps) Slight sharpening; good for downscaling (*).", "lanczos4"
+#define kFilterLanczos6 "Lanczos6", "(Lanczos, 6 taps) Sharper than Lanczos4; good for downscaling (*).", "lanczos6"
+#define kFilterSinc4 "Sinc4", "(sinc, 4 taps) The sharpest of the filters; good for downscaling (*).", "sinc4"
 
 // The Filter, Clamp and Black Outside params, and with filterClamp eFilterClampNegative (the plug-in's new versions:
 // ofxsFilterClampFromMajor) also Deringing, right after Clamp; Clamp's hint is that of the mode (FilterClampEnum)
@@ -1907,21 +1907,17 @@ ofxsFilterInterpolate2D(double fx,
 
    We chose to use a standard supersampling method without jitter (to avoid randomness in rendered images).
 
-   The first implementation was interpolating accross scales between supersampled pixels (see OFX_FILTER_SUPERSAMPLING_TRILINEAR below), but since we noticed that using the highest scale produces less moire, and it even costs a bit less (less tests in the processing).
+   The first implementation was interpolating across scales between supersampled pixels (trilinear, which produced artifacts; removed), but we noticed that using the highest scale produces less moire, and it even costs a bit less (less tests in the processing).
 
    We also noticed that supersampled pixels don't need to use anything better than bilinear filter. The impulse filter still produces moire, and other filters are overkill or may even produce more moire.
 
  */
 
-#ifdef DEBUG
-#define _DBG_COUNT(x) (x)
-#else
-#define _DBG_COUNT(x) ( (void)0 )
-#endif
-
-// Internal function for supersampling (should never be called by the user)
+// Internal function for supersampling (should never be called by the user): the mean of a grid of 3^isx x 3^isy
+// samples over the footprint (the derivatives J), interpolated with filter (Bilinear, from ofxsFilterInterpolate2DSuper),
+// and of the centre sample, which the caller passes in tmpPix (interpolated with the user's filter).
 // note that the center of pixel (0,0) has pixel coordinates (0.5,0.5)
-template <class PIX, int nComponents, FilterEnum filter, int subx, int suby>
+template <class PIX, int nComponents, FilterEnum filter>
 void
 ofxsFilterInterpolate2DSuperInternal(double fx,
                                      double fy,            //!< coordinates of the pixel to be interpolated in srcImg in pixel coordinates
@@ -1929,17 +1925,12 @@ ofxsFilterInterpolate2DSuperInternal(double fx,
                                      double Jxy, //!< derivative of fx over y
                                      double Jyx, //!< derivative of fy over x
                                      double Jyy, //!< derivative of fy over y
-                                     double sx, //!< scale over x as a power of 3
-                                     double sy, //!< scale over y as a power of 3
-                                     int isx, //!< floor(sx)
-                                     int isy,  //!< floor(sy)
+                                     int isx, //!< the supersampling level over x (ofxsFilterSuperLevel)
+                                     int isy, //!< the supersampling level over y
                                      const OFX::Image *srcImg, //!< image to be transformed
                                      bool blackOutside,
                                      float *tmpPix) //!< input: interpolated center filter. output: destination pixel in float format
 {
-    // do supersampling.
-    // All values are computed using nearest neighbor interpolation, except for the center value
-
     // compute number of samples over each dimension, i.e. pow(nis*,3)
     // see http://stackoverflow.com/a/101613/2607517
     int nisx;
@@ -1956,11 +1947,6 @@ ofxsFilterInterpolate2DSuperInternal(double fx,
         }
         nisx = result;
     }
-    /// linear version:
-    //nisx = 1;
-    //for (int p = 0; p < isx; ++p) {
-    //    nisx *= 3;
-    //}
     int nisy;
     {
         int base = 3;
@@ -1975,154 +1961,30 @@ ofxsFilterInterpolate2DSuperInternal(double fx,
         }
         nisy = result;
     }
-
-    /// linear version:
-    //nisy = 1;
-    //for (int p = 0; p < isy; ++p) {
-    //    nisy *= 3;
-    //}
     assert( nisx == std::pow( (double)3, (double)isx ) && nisy == std::pow( (double)3, (double)isy ) );
 
-    // compute the pixel value at scales (isx,isy) (nsx,isy) (isx,nsy) (nsx,nsy), and interpolate bilinearly using sx,sy
-    float *pii = tmpPix;
-    float pni[nComponents];
-    float pin[nComponents];
-    float pnn[nComponents];
-#ifdef DEBUG
-    int piicount = 1;
-    int pnicount = 0;
-    int pincount = 0;
-    int pnncount = 0;
-#endif
-
-    // initialize to value of center pixel
-    if (subx) {
-        std::copy(tmpPix, tmpPix + nComponents, pni);
-        _DBG_COUNT(pnicount = 1);
-        if (suby) {
-            std::copy(tmpPix, tmpPix + nComponents, pnn);
-            _DBG_COUNT(pnncount = 1);
-        }
-    }
-    if (suby) {
-        std::copy(tmpPix, tmpPix + nComponents, pin);
-        _DBG_COUNT(pincount = 1);
-    }
-
-    // accumulate
+    // accumulate, from the value of the center pixel
     for (int y = -nisy / 2; y <= nisy / 2; ++y) {
         for (int x = -nisx / 2; x <= nisx / 2; ++x) {
-            // subsample position
-            double sfx = fx + (Jxx * x) / nisx + (Jxy * y) / nisy;
-            double sfy = fy + (Jyx * x) / nisx + (Jyy * y) / nisy;
             if ( (x != 0) || (y != 0) ) { // center pixel was already accumulated
+                // subsample position
+                const double sfx = fx + (Jxx * x) / nisx + (Jxy * y) / nisy;
+                const double sfy = fy + (Jyx * x) / nisx + (Jyy * y) / nisy;
                 float tmp[nComponents];
                 ofxsFilterInterpolate2D<PIX, nComponents, filter, false>(sfx, sfy, srcImg, blackOutside, tmp);
                 for (int c = 0; c < nComponents; ++c) {
-                    pii[c] += tmp[c];
-                    _DBG_COUNT( piicount += (c == 0) );
-                    // other scales
-                    if (subx) {
-                        pni[c] += tmp[c];
-                        _DBG_COUNT( pnicount += (c == 0) );
-                        if (suby) {
-                            pnn[c] += tmp[c];
-                            _DBG_COUNT( pnncount += (c == 0) );
-                        }
-                    }
-                    if (suby) {
-                        pin[c] += tmp[c];
-                        _DBG_COUNT( pincount += (c == 0) );
-                    }
-                }
-            }
-            // subsamples from next scales
-            for (int j = -suby; j <= suby; ++j) {
-                for (int i = -subx; i <= subx; ++i) {
-                    if ( (i != 0) || (j != 0) ) { // center subsample was already accumulated
-                        double subfx = sfx + (Jxx * i) / (nisx * 3) + (Jxy * j) / (nisy * 3);
-                        double subfy = sfy + (Jyx * i) / (nisx * 3) + (Jyy * j) / (nisy * 3);
-                        {
-                            float tmp[nComponents];
-                            ofxsFilterInterpolate2D<PIX, nComponents, filter, false>(subfx, subfy, srcImg, blackOutside, tmp);
-                            for (int c = 0; c < nComponents; ++c) {
-                                // other scales
-                                if (subx) {
-                                    if (j == 0) {
-                                        pni[c] += tmp[c];
-                                        _DBG_COUNT( pnicount += (c == 0) );
-                                    }
-                                    if (suby) {
-                                        pnn[c] += tmp[c];
-                                        _DBG_COUNT( pnncount += (c == 0) );
-                                    }
-                                }
-                                if (suby) {
-                                    if (i == 0) {
-                                        pin[c] += tmp[c];
-                                        _DBG_COUNT( pincount += (c == 0) );
-                                    }
-                                }
-                            }
-                        }
-                    }
+                    tmpPix[c] += tmp[c];
                 }
             }
         }
     }
 
     // divide by number of values
-    int insamples = nisx * nisy;
-
-#ifdef DEBUG
-    assert(piicount == insamples);
-    if (subx) {
-        assert(pnicount == insamples * 3);
-        if (suby) {
-            assert(pnncount == insamples * 9);
-        }
-    }
-    if (suby) {
-        assert(pincount == insamples * 3);
-    }
-#endif
-
+    const int insamples = nisx * nisy;
     for (int c = 0; c < nComponents; ++c) {
-        pii[c] /= insamples;
-        if (subx) {
-            pni[c] /= insamples * 3;
-            if (suby) {
-                pnn[c] /= insamples * 9;
-            }
-        }
-        if (suby) {
-            pin[c] /= insamples * 3;
-        }
+        tmpPix[c] /= insamples;
     }
-    if (subx) {
-        // interpolate linearly over sx
-        float alpha = (float)(sx - isx);
-        for (int c = 0; c < nComponents; ++c) {
-            pii[c] = pii[c] + alpha * (pni[c] - pii[c]);
-        }
-        if (suby) {
-            for (int c = 0; c < nComponents; ++c) {
-                pin[c] = pin[c] + alpha * (pnn[c] - pin[c]);
-            }
-        }
-    }
-    if (suby) {
-        // interpolate linearly over sy
-        float alpha = (float)(sy - isy);
-        for (int c = 0; c < nComponents; ++c) {
-            pii[c] = pii[c] + alpha * (pin[c] - pii[c]);
-        }
-    }
-
-    // pii is actually an alias to tmpPix, so everything is done
 } // ofxsFilterInterpolate2DSuperInternal
-
-#undef _DBG_COUNT
 
 inline bool
 ofxsFilterOutside(double x,
@@ -2339,40 +2201,13 @@ ofxsFilterInterpolate2DSuper(double fx,
     }
 
     double dx = Jxx * Jxx + Jyx * Jyx; // squared norm of the derivative over x
-    double dy = Jxy * Jxy + Jyy * Jyy; // squared norm of the derivative over x
+    double dy = Jxy * Jxy + Jyy * Jyy; // squared norm of the derivative over y
 
     if ( (dx <= 1.) && (dy <= 1.) ) {
-        // no minificationin either direction, means no supersampling
+        // no minification in either direction, means no supersampling
         return;
     }
 
-//#define OFX_FILTER_SUPERSAMPLING_TRILINEAR
-#ifdef OFX_FILTER_SUPERSAMPLING_TRILINEAR
-    // maximum scale is 4, which is 81x81 pixels for a scale factor < 1/81
-    // rather than taking sqrt(dx), we divide its log by 2
-    double sx = (dx <= 1.) ? 0. : (std::min)(std::log(dx) / ( 2 * std::log(3.) ), 4.); // scale over x as a power of 3
-    double sy = (dy <= 1.) ? 0. : (std::min)(std::log(dy) / ( 2 * std::log(3.) ), 4.); // scale over y as a power of 3
-    // produces artifacts
-    int isx = std::floor(sx);
-    int isy = std::floor(sy);
-    int subx = (sx > isx);
-    int suby = (sy > isy);
-
-    // we use bilinear filtering for the supersamples (except for the center point).
-    if (subx) {
-        if (suby) {
-            return ofxsFilterInterpolate2DSuperInternal<PIX, nComponents, eFilterBilinear, true, true>(fx, fy, Jxx, Jxy, Jyx, Jyy, sx, sy, isx, isy, srcImg, blackOutside, tmpPix);
-        } else {
-            return ofxsFilterInterpolate2DSuperInternal<PIX, nComponents, eFilterBilinear, true, false>(fx, fy, Jxx, Jxy, Jyx, Jyy, sx, sy, isx, isy, srcImg, blackOutside, tmpPix);
-        }
-    } else {
-        if (suby) {
-            return ofxsFilterInterpolate2DSuperInternal<PIX, nComponents, eFilterBilinear, false, true>(fx, fy, Jxx, Jxy, Jyx, Jyy, sx, sy, isx, isy, srcImg, blackOutside, tmpPix);
-        } else {
-            return ofxsFilterInterpolate2DSuperInternal<PIX, nComponents, eFilterBilinear, false, false>(fx, fy, Jxx, Jxy, Jyx, Jyy, sx, sy, isx, isy, srcImg, blackOutside, tmpPix);
-        }
-    }
-#else
     // always use the supersampled data
     // produces less artifacts, costs less
     // the problem is that sx = 1.0001 is supersampled, which gives a result very different from sx=1
@@ -2383,8 +2218,7 @@ ofxsFilterInterpolate2DSuper(double fx,
     const int isx = ofxsFilterSuperLevel(dx);
     const int isy = ofxsFilterSuperLevel(dy);
 
-    return ofxsFilterInterpolate2DSuperInternal<PIX, nComponents, eFilterBilinear, false, false>(fx, fy, Jxx, Jxy, Jyx, Jyy, isx, isy, isx, isy, srcImg, blackOutside, tmpPix);
-#endif
+    return ofxsFilterInterpolate2DSuperInternal<PIX, nComponents, eFilterBilinear>(fx, fy, Jxx, Jxy, Jyx, Jyy, isx, isy, srcImg, blackOutside, tmpPix);
 } // ofxsFilterInterpolate2DSuper
 
 // The largest widening of the kernel by ofxsFilterInterpolate2DPrefilter() (Exact, a scale of 1/64): at most
@@ -3179,7 +3013,7 @@ ofxsFilterRowsTable()
                     k[e + R * N] = ofxsFilterKernel(filter, (double)e / N);
                 }
             }
-            if ( (filter == eFilterLanczos4) || (filter == eFilterLanczos6) || (filter == eFilterSinc4) ) {
+            if constexpr ( (filter == eFilterLanczos4) || (filter == eFilterLanczos6) || (filter == eFilterSinc4) ) {
                 for (int e = -N / 2 + 1; e <= N / 2; ++e) {
                     double others = 0.;
                     for (int j = -R; j <= R; ++j) {
@@ -3721,6 +3555,27 @@ ofxsFilterInterpolate2DRows(double fx,
     const char* data = (const char*)srcImg->getPixelData();
     const std::ptrdiff_t rowBytes = srcImg->getRowBytes();
     constexpr std::ptrdiff_t pixelBytes = nComponents * sizeof(PIX);
+    // The taps across the column (or row) ta.first + i along the row, or nullptr where there are none (a zero weight
+    // along the row, or no tap across it). They depend only on where the line crosses the column (and, Rows (compat) in
+    // perspective, on its width): without a slope (a scale), every column has the same taps, computed once. The same
+    // values in the same order, so the same result.
+    double fPrev = 0.;
+    [[maybe_unused]] double wPrev = 0.; // (Rows (compat) in perspective: the width of that column)
+    int have = 0; // 0: none yet; 1: tc holds the taps at fPrev (and wPrev); -1: there are none at fPrev
+    const auto columnTaps = [&](int i) -> const OfxsFilterRowsTaps<filter>* {
+        if (ta.k[i] == 0.) {
+            return nullptr;
+        }
+        const double f = fc + slope * (alongColumn(ta.first + i) + 0.5 - fa);
+        const double wci = ofxsFilterRowsColumnWidth<Traits>(compat, perColumn, ta.first + i, wc);
+        if ( (have == 0) || (f != fPrev) || (Traits::perspectiveLine && (wci != wPrev)) ) {
+            fPrev = f;
+            wPrev = wci;
+            have = ofxsFilterRowsTaps<filter, Traits>(f, wci, blackOutside, cb1, cb2, cr1, cr2, &tc) ? 1 : -1;
+        }
+
+        return (have > 0) ? &tc : nullptr;
+    };
     // Deringing: the range clamp of each pass
     const bool perPass = clamp && (clampMode == FilterClampEnum::eFilterClampNegative);
     if (perPass || clipNegative) {
@@ -3736,21 +3591,9 @@ ofxsFilterInterpolate2DRows(double fx,
             vmax[c] = -HUGE_VAL;
         }
         bool any = false;
-        double fPrev = 0.;
-        [[maybe_unused]] double wPrev = 0.; // (Rows (compat) in perspective: the width of that column)
-        int have = 0; // the taps of a column, computed once where they don't change (as below)
         for (int i = 0; i < ta.n; ++i) {
-            if (ta.k[i] == 0.) {
-                continue;
-            }
-            const double f = fc + slope * (alongColumn(ta.first + i) + 0.5 - fa);
-            const double wci = ofxsFilterRowsColumnWidth<Traits>(compat, perColumn, ta.first + i, wc);
-            if ( (have == 0) || (f != fPrev) || (Traits::perspectiveLine && (wci != wPrev)) ) {
-                fPrev = f;
-                wPrev = wci;
-                have = ofxsFilterRowsTaps<filter, Traits>(f, wci, blackOutside, cb1, cb2, cr1, cr2, &tc) ? 1 : -1;
-            }
-            if (have < 0) {
+            const OfxsFilterRowsTaps<filter>* const t = columnTaps(i);
+            if (!t) {
                 continue;
             }
             const int ia = ta.index[i];
@@ -3758,8 +3601,8 @@ ofxsFilterInterpolate2DRows(double fx,
             double r[nComponents];
             double lo[nComponents];
             double hi[nComponents];
-            const unsigned char fl = ofxsFilterRowsColumn<PIX, nComponents, clamp>(base, rows ? rowBytes : pixelBytes, tc.k, tc.index, tc.n,
-                                                                                  tc.black, perPass, clipNegative, r, lo, hi);
+            const unsigned char fl = ofxsFilterRowsColumn<PIX, nComponents, clamp>(base, rows ? rowBytes : pixelBytes, t->k, t->index, t->n,
+                                                                                  t->black, perPass, clipNegative, r, lo, hi);
             any = any || (fl & kOfxsFilterRowsAny);
             ofxsFilterRowsAdd<nComponents, clamp>(ta.k[i], fl, r, lo, hi, true, acc, vmin, vmax);
         }
@@ -3777,50 +3620,53 @@ ofxsFilterInterpolate2DRows(double fx,
     }
     bool any = false;
     bool black = false;
-    // The taps of a column (or row) depend only on where the line crosses it: without a slope (a scale), every
-    // column has the same taps, computed once. The same values in the same order, so the same result.
-    double fPrev = 0.;
-    [[maybe_unused]] double wPrev = 0.; // (Rows (compat) in perspective: the width of that column)
-    int have = 0; // 0: none yet; 1: tc holds the taps at fPrev (and wPrev); -1: there are none at fPrev
     for (int i = 0; i < ta.n; ++i) {
-        if (ta.k[i] == 0.) {
-            continue;
-        }
-        const double f = fc + slope * (alongColumn(ta.first + i) + 0.5 - fa);
-        const double wci = ofxsFilterRowsColumnWidth<Traits>(compat, perColumn, ta.first + i, wc);
-        if ( (have == 0) || (f != fPrev) || (Traits::perspectiveLine && (wci != wPrev)) ) {
-            fPrev = f;
-            wPrev = wci;
-            have = ofxsFilterRowsTaps<filter, Traits>(f, wci, blackOutside, cb1, cb2, cr1, cr2, &tc) ? 1 : -1;
-        }
-        if (have < 0) {
+        const OfxsFilterRowsTaps<filter>* const t = columnTaps(i);
+        if (!t) {
             continue;
         }
         const double ka = ta.k[i];
         const int ia = ta.index[i];
         if (ia < 0) {
             // a black column (or row): a zero sample wherever the weight is not 0
-            for (int j = 0; j < tc.n; ++j) {
-                if (ka * tc.k[j] != 0.) {
+            for (int j = 0; j < t->n; ++j) {
+                if (ka * t->k[j] != 0.) {
                     black = true;
                     break;
                 }
             }
             continue;
         }
-        // the tap j of the column (or row) is at base + tc.index[j] * step
+        // the tap j of the column (or row) is at base + t->index[j] * step
         const char* const base = rows ? data + (std::ptrdiff_t)ia * pixelBytes : data + ia * rowBytes;
         const std::ptrdiff_t step = rows ? rowBytes : pixelBytes;
-        const double* const kc = tc.k;
-        const int* const ic = tc.index;
-        const int nc = tc.n;
-        const bool read = tc.black ?
+        const double* const kc = t->k;
+        const int* const ic = t->index;
+        const int nc = t->n;
+        const bool read = t->black ?
                           ofxsFilterRowsColumnSum<PIX, nComponents, clamp, true>(base, step, ka, kc, ic, nc, acc, vmin, vmax, &black) :
                           ofxsFilterRowsColumnSum<PIX, nComponents, clamp, false>(base, step, ka, kc, ic, nc, acc, vmin, vmax, &black);
         any = any || read;
     }
     ofxsFilterRowsFinish<nComponents, clamp>(acc, vmin, vmax, any, black, false, tmpPix);
 } // ofxsFilterInterpolate2DRows
+
+// The derivatives J = (dfx/dX, dfx/dY, dfy/dX, dfy/dY) of the source position (fx, fy) = (t.x / t.z, t.y / t.z) of the
+// output point (X, Y), whose homogeneous image under the inverse transform H (in pixel coordinates, from the output to
+// the source) is t = H (X, Y, 1). The one formula of ofxsFilterTransformPixel, OfxsFilterRowsRow and
+// ofxsFilterRowsCrossOfRow. Where t.z * t.z is 0 (it underflows for 0 < |t.z| < ~1.6e-162), J is infinite or NaN: the
+// callers check it.
+inline void
+ofxsFilterHomographyJacobian(const OFX::Matrix3x3& H,
+                             const OFX::Point3D& t,
+                             double J[4])
+{
+    const double zz = t.z * t.z;
+    J[0] = (H(0,0) * t.z - t.x * H(2,0)) / zz;
+    J[1] = (H(0,1) * t.z - t.x * H(2,1)) / zz;
+    J[2] = (H(1,0) * t.z - t.y * H(2,0)) / zz;
+    J[3] = (H(1,1) * t.z - t.y * H(2,1)) / zz;
+}
 
 // Rows' row buffer for one render thread (OfxsFilterRowsRow): its arrays, kept by the caller from row to row (as
 // OfxsFilterFelineGaussCache), so that a row allocates nothing. Empty at first.
@@ -3908,15 +3754,12 @@ public:
             _runs[a].store = &st;
         }
         // the row's line, through the centre of its pixel x = 0, as ofxsFilterTransformPixel computes it
-        const double X = 0.5, Y = y + 0.5;
-        const double tx = H(0,0) * X + H(0,1) * Y + H(0,2) * 1.;
-        const double ty = H(1,0) * X + H(1,1) * Y + H(1,2) * 1.;
-        const double tz = H(2,0) * X + H(2,1) * Y + H(2,2) * 1.;
-        const double zz = tz * tz;
-        if (zz != 0.) {
-            const double fx = tx / tz, fy = ty / tz;
-            const double Jxx = ( H(0,0) * tz - tx * H(2,0) ) / zz;
-            const double Jyx = ( H(1,0) * tz - ty * H(2,0) ) / zz;
+        const OFX::Point3D t = H * OFX::Point3D(0.5, y + 0.5, 1.);
+        if (t.z * t.z != 0.) {
+            const double fx = t.x / t.z, fy = t.y / t.z;
+            double J[4];
+            ofxsFilterHomographyJacobian(H, t, J);
+            const double Jxx = J[0], Jyx = J[2];
             for (int a = 0; a < 2; ++a) {
                 Line& ln = _lines[a];
                 const double along = a ? Jyx : Jxx;
@@ -4536,15 +4379,7 @@ ofxsFilterOutputRect(const OFX::Matrix3x3& H,
     if ( !ofxsFilterOutputQuadOf(H, rod, grow, &quad) ) {
         return false;
     }
-    double x1 = HUGE_VAL, y1 = HUGE_VAL, x2 = -HUGE_VAL, y2 = -HUGE_VAL;
-    for (int c : { 0, 1, 3, 2 }) { // (x1, y1), (x2, y1), (x1, y2), (x2, y2): the corners in x, then y
-        x1 = (std::min)(x1, quad.x[c]); x2 = (std::max)(x2, quad.x[c]);
-        y1 = (std::min)(y1, quad.y[c]); y2 = (std::max)(y2, quad.y[c]);
-    }
-    rect->x1 = x1;
-    rect->y1 = y1;
-    rect->x2 = x2;
-    rect->y2 = y2;
+    *rect = ofxsFilterOutputQuadBounds(quad);
 
     return true;
 }
@@ -4602,18 +4437,23 @@ ofxsFilterRowsCompatMeets(const OfxsFilterOutputQuad& quad,
 // ofxsFilterInterpolate2DRows): those that overlap the image of the source RoD grown by one source pixel on each
 // side, as a box (Rows (compat) renders the pixels in it that meet that image, ofxsFilterRowsCompatMeets);
 // ofxsFilterRowsCrossOfRow needs it to tell whether the reference's output passes the format. H is the inverse
-// transform in pixel coordinates (output to source), rod the source RoD in pixels. False if H can't be inverted, or a corner maps to infinity or behind the camera.
+// transform in pixel coordinates (output to source), rod the source RoD in pixels; quad, if given, receives that image
+// (ofxsFilterOutputQuadOf). False if H can't be inverted, or a corner maps to infinity or behind the camera.
 inline bool
 ofxsFilterRowsReferenceBox(const OFX::Matrix3x3& H,
                            const OfxRectI& rod,
-                           OfxRectI* box)
+                           OfxRectI* box,
+                           OfxsFilterOutputQuad* quad = nullptr)
 {
-    OfxsFilterOutputQuad quad = {};
+    OfxsFilterOutputQuad q = {};
     const OfxPointD one = { 1., 1. };
-    if ( !ofxsFilterOutputQuadOf(H, rod, one, &quad) ) {
+    if ( !ofxsFilterOutputQuadOf(H, rod, one, &q) ) {
         return false;
     }
-    ofxsFilterRowsCompatBox(quad, box);
+    ofxsFilterRowsCompatBox(q, box);
+    if (quad) {
+        *quad = q;
+    }
 
     return true;
 }
@@ -4631,12 +4471,15 @@ ofxsFilterRowsReferenceBox(const OFX::Matrix3x3& H,
 //   least each) beyond the centres of pL and pR, and one column more. The width of a column is the line from
 //   wL to wR over B - A columns, counted from the first column of the buffer that exists (the source RoD's
 //   first one, or the first one that the format needs).
+// reference: the reference's box of the output for H and rod (ofxsFilterRowsReferenceBox), or nullptr where there is
+// none; it doesn't depend on the row, so a caller of many rows computes it once.
 inline bool
 ofxsFilterRowsCrossOfRow(const OFX::Matrix3x3& H,
                          int y,
                          const OfxRectI& rod,
                          bool hasFormat,
                          const OfxRectI& format,
+                         const OfxRectI* reference,
                          OfxsFilterRowsCross* cross)
 {
     cross->on = false;
@@ -4687,8 +4530,8 @@ ofxsFilterRowsCrossOfRow(const OFX::Matrix3x3& H,
     if ( !(xlo <= xhi) ) {
         return false;
     }
-    OfxRectI box = {0, 0, 0, 0};
-    const bool boxed = ofxsFilterRowsReferenceBox(H, rod, &box);
+    const bool boxed = (reference != nullptr);
+    const OfxRectI box = boxed ? *reference : OfxRectI{0, 0, 0, 0};
     const bool past = hasFormat && ( !boxed || (box.x2 > format.x2) );
     if ( (xhi >= reach) && !hasFormat ) {
         return false;
@@ -4709,16 +4552,16 @@ ofxsFilterRowsCrossOfRow(const OFX::Matrix3x3& H,
     double u4[4];
     double jyy[4], jxx[4], jyx[4];
     for (int i = 0; i < 4; ++i) {
-        const double z = g * x4[i] + h * yc + H(2,2);
-        if ( !(z > 0.) ) {
+        const OFX::Point3D t = H * OFX::Point3D(x4[i], yc, 1.);
+        if ( !(t.z > 0.) ) {
             return false;
         }
-        const double tx = H(0,0) * x4[i] + H(0,1) * yc + H(0,2);
-        const double ty = H(1,0) * x4[i] + H(1,1) * yc + H(1,2);
-        u4[i] = tx / z;
-        jxx[i] = (H(0,0) * z - tx * g) / (z * z);
-        jyx[i] = (H(1,0) * z - ty * g) / (z * z);
-        jyy[i] = (H(1,1) * z - ty * h) / (z * z);
+        double J[4];
+        ofxsFilterHomographyJacobian(H, t, J);
+        u4[i] = t.x / t.z;
+        jxx[i] = J[0];
+        jyx[i] = J[2];
+        jyy[i] = J[3];
     }
     // measured for rows that follow the rows of the source, from left to right
     if ( !(u4[1] > u4[0]) || !(u4[3] > u4[2]) || (std::abs(jxx[0]) < std::abs(jyx[0])) || (std::abs(jxx[3]) < std::abs(jyx[3])) ) {
@@ -4782,6 +4625,21 @@ ofxsFilterRowsWidthsRegion(const OFX::Matrix3x3& H,
     }
 
     return r;
+}
+
+// ofxsFilterRowsCrossOfRow with the reference's box computed here
+inline bool
+ofxsFilterRowsCrossOfRow(const OFX::Matrix3x3& H,
+                         int y,
+                         const OfxRectI& rod,
+                         bool hasFormat,
+                         const OfxRectI& format,
+                         OfxsFilterRowsCross* cross)
+{
+    OfxRectI box = {0, 0, 0, 0};
+    const bool boxed = ofxsFilterRowsReferenceBox(H, rod, &box);
+
+    return ofxsFilterRowsCrossOfRow(H, y, rod, hasFormat, format, boxed ? &box : nullptr, cross);
 }
 
 // Rows (compat) with Black Outside: whether the taps along the output rows repeat the edge pixels of the source instead
@@ -4890,11 +4748,14 @@ ofxsFilterTransformPixel(const OFX::Matrix3x3& H,
     if ( blackOutside && !(xinside && yinside) ) {
         xinside = yinside = false;
     }
-    const double zz = t.z * t.z;
-    J[0] = (xinside && zz != 0.) ? (H(0,0) * t.z - t.x * H(2,0)) / zz : 0.;
-    J[1] = (xinside && zz != 0.) ? (H(0,1) * t.z - t.x * H(2,1)) / zz : 0.;
-    J[2] = (yinside && zz != 0.) ? (H(1,0) * t.z - t.y * H(2,0)) / zz : 0.;
-    J[3] = (yinside && zz != 0.) ? (H(1,1) * t.z - t.y * H(2,1)) / zz : 0.;
+    const bool derivable = (t.z * t.z != 0.);
+    ofxsFilterHomographyJacobian(H, t, J);
+    if (!xinside || !derivable) {
+        J[0] = J[1] = 0.;
+    }
+    if (!yinside || !derivable) {
+        J[2] = J[3] = 0.;
+    }
 
     return true;
 }
@@ -5989,7 +5850,7 @@ public:
     virtual bool abort() = 0;
 };
 
-// Prefilter Downscaling (ofxsFilterInterpolate2DPrefilter) of a window of the output, for a transform
+// Downscale Filtering Exact (ofxsFilterInterpolate2DPrefilter) of a window of the output, for a transform
 // that is axis-aligned (ofxsFilterIsAxisAligned) or swaps the axes (ofxsFilterIsAxisSwapped). Then the
 // taps and weights along the source y axis are those of an output line (a row when axis-aligned, a column
 // when swapped), and along the source x axis those of the position on that line (the column, or the

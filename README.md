@@ -54,8 +54,10 @@ Filtering and transforms
 ------------------------
 
 [doc/filtering.md](doc/filtering.md) describes the filters, the render paths of
-Transform3x3, Downscale Filtering (Exact, Feline and Rows: their definitions, and the
-measurements of Feline and Rows), and the RoI rules.
+Transform3x3, the six Downscale Filtering options (Exact, Rows, Rows (compat), Feline,
+Supersampling and None: their definitions, how to choose one in "Choosing an option",
+the measurements of Feline and Rows, and the reference-host behaviour that Rows (compat)
+reproduces), and the RoI rules.
 
 Noise
 -----

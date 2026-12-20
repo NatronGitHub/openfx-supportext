@@ -311,7 +311,7 @@ struct Transform
 {
     const char* name;
     OFX::Matrix3x3 H;
-    bool prefilterOff; // only without Prefilter Downscaling (a separable downscale, see the header)
+    bool prefilterOff; // only without Downscale Filtering Exact and Feline (a separable downscale, see the header)
 };
 
 // a render, and what it is compared with
@@ -551,7 +551,7 @@ check(Instance& in,
     return ref;
 }
 
-// Every transform: on float RGBA with every filter, Clamp, Black Outside and Prefilter Downscaling (and on the
+// Every transform: on float RGBA with every filter, Clamp, Black Outside and Downscale Filtering (and on the
 // special sources if special), then on byte, short and float, masked or not, with or without motion blur, with
 // every filter. With copyDiffers, the number of renders of each filter whose reference is not the source pixel
 // (the pixel maps).
@@ -591,7 +591,7 @@ testDepth(Instance* inst[2],
                         r.clamp = k & 1; r.blackOutside = k & 2; r.prefilter = (k >= 4) && (k < 12); r.feline = (k >= 8) && (k < 12);
                         r.rows = (k >= 12) && (k < 16); r.none = k >= 16; r.masked = false; r.blur = false;
                     } else if (k < 4) {
-                        // masked or not, blur or not, Clamp, Black Outside and Prefilter alternating
+                        // masked or not, blur or not, Clamp, Black Outside and Exact or Feline alternating
                         r.masked = k & 1; r.blur = k & 2; r.clamp = (filter + k) & 1; r.blackOutside = (filter + k) & 2;
                         r.prefilter = (k == 1) || (k == 3); // Exact, Feline
                         r.feline = k == 3;

@@ -545,8 +545,11 @@ Transform3x3Plugin::setupAndProcess(Transform3x3ProcessorBase &processor,
             const double sx = args.renderScale.x / ( (par > 0.) ? par : 1. );
             const double sy = ( (args.fieldToRender == eFieldLower) || (args.fieldToRender == eFieldUpper) ) ? args.renderScale.y * 0.5 : args.renderScale.y;
             if ( (size.x > 0.) && (size.y > 0.) && (size.x < 1e7) && (size.y < 1e7) ) {
-                const OfxRectI format = { (int)std::floor(offset.x * sx + 0.5), (int)std::floor(offset.y * sy + 0.5),
-                                          (int)std::floor( (offset.x + size.x) * sx + 0.5 ), (int)std::floor( (offset.y + size.y) * sy + 0.5 ) };
+                // rounded half up (not toPixelNearest, whose x2 and y2 round half down), clamped to the int range: the
+                // offset is not bounded
+                const auto nearest = [](double v) { return Coords::pixelToIntClamped(std::floor(v + 0.5), kOfxFlagInfiniteMin); };
+                const OfxRectI format = { nearest(offset.x * sx), nearest(offset.y * sy), nearest( (offset.x + size.x) * sx ),
+                                          nearest( (offset.y + size.y) * sy ) };
                 processor.setRowsFormat(format);
             }
         } catch (const OFX::Exception::PropertyUnknownToHost&) {
@@ -1117,11 +1120,10 @@ Transform3x3Plugin::getPrefilterRoIExpansion(double time,
             const OfxRectD srcRoD = _srcClip->getRegionOfDefinition(time);
             srcBounded = !Coords::rectIsInfinite(srcRoD) && !Coords::rectIsEmpty(srcRoD);
             if (srcBounded) {
-                const double px = renderScale.x / srcPar;
-                srcPixels.x1 = (int)std::floor(srcRoD.x1 * px);
-                srcPixels.y1 = (int)std::floor(srcRoD.y1 * sy);
-                srcPixels.x2 = (int)std::ceil(srcRoD.x2 * px);
-                srcPixels.y2 = (int)std::ceil(srcRoD.y2 * sy);
+                // clamped to the int range: with a PAR below 1, a finite RoD may be beyond it in pixels. The scale is
+                // renderScale.x / srcPar with a PAR of 1, so that x is rounded as x * (s / p), as before, not (x * s) / p
+                const OfxPointD scale = { renderScale.x / srcPar, sy };
+                Coords::toPixelEnclosing(srcRoD, scale, 1., &srcPixels);
             }
         }
         double wx = 1.;

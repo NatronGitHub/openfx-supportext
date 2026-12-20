@@ -1,9 +1,9 @@
 // functional_transform3x3_roi: the source RoI that Transform3x3Plugin's RoI action asks for with
-// Prefilter Downscaling (#288), run through the real getRegionsOfInterest of a minimal subclass with
-// a fixed inverse transform, on the fake host of common/MockHost.h.
+// Downscale Filtering Exact (#288), Feline and Rows, run through the real getRegionsOfInterest of a minimal subclass
+// with a fixed inverse transform, on the fake host of common/MockHost.h.
 //
-// What it checks: the margin that Prefilter Downscaling adds to the source RoI (the RoI with Prefilter
-// on minus the RoI with it off, on each side) is the one of getPrefilterRoIExpansion's rule, computed
+// What it checks: the margin that Downscale Filtering Exact, Feline or Rows adds to the source RoI (the RoI with
+// it minus the RoI with Supersampling, on each side) is the one of getPrefilterRoIExpansion's rule, computed
 // here independently from the canonical inverse transform:
 // - the canonical-to-pixel step: the inverse transform and the output RoI in the pixel coordinates of
 //   the render (render scale, source and output PAR, and a field line being 2 canonical rows), the
@@ -20,13 +20,15 @@
 // - the canTransform rule (#282): on a host that can attach a transform to the source image
 //   (kFnOfxImageEffectCanTransform) and with no mask, half a source pixel more on each side; masked
 //   effects, and hosts without canTransform, keep the rule above;
-// - Prefilter off, or a filter without a kernel (Impulse), adds nothing, whatever canTransform; but Rows' Impulse adds
+// - Supersampling, or a filter without a kernel (Impulse), adds nothing, whatever canTransform; but Rows' Impulse adds
 //   half a source pixel (it reads the nearest pixel on the row's line), plus canTransform's half pixel;
 // - None (one sample per output pixel) adds nothing either: its RoI is Supersampling's in every case;
 // - Rows (compat) in perspective (testRowsCompatTiles): its widths across a row come from the row's ends, so its RoI
 //   is sized from whole rows (ofxsFilterRowsWidthsRegion); on keystones, tiles rendered from their RoI equal the
 //   whole render, at render scale 1 and 0.5, with a PAR of 16/15, a cropped source and without the project's format,
-//   and with an infinite source RoD the RoI holds the finite one's.
+//   and with an infinite source RoD, or a finite one beyond the int range in pixels (at a PAR below 1), the RoI holds
+//   the finite one's; a project offset beyond that range renders as no project; and motion blur over a shutter whose
+//   samples are all the same image renders exactly as without motion blur.
 // The cases vary the render scale, both PARs, canTransform, the mask, Exact, Feline and Rows, the filter (Cubic,
 // Keys, Lanczos6, Impulse), scale-only, 90-degree, rotated and projective transforms, scaled down or not;
 // a few cases have their margins written out by hand.
@@ -92,6 +94,21 @@ namespace {
 int gChecks = 0;
 int gFailures = 0;
 
+// a pixel coordinate already rounded (std::floor, std::ceil) as an int, clamped to the int range: the RoIs and RoDs
+// of the checks may be infinite or beyond it (functional_transform3x3_roi_sanitize stops on an overflowing cast). A NaN
+// is a failure (the clamp would turn it into an empty rectangle, which some checks skip).
+int
+pixInt(double v)
+{
+    if ( std::isnan(v) ) {
+        ++gChecks;
+        ++gFailures;
+        std::printf("FAIL a NaN pixel coordinate\n");
+    }
+
+    return OFX::Coords::pixelToIntClamped(v, kOfxFlagInfiniteMin);
+}
+
 typedef std::vector<double> V;
 
 // a Transform3x3 plug-in whose inverse transform (canonical, output to source) is set by the test
@@ -111,6 +128,9 @@ public:
     OFX::Matrix3x3 inverse;
     double velocity = 0.; // the inverse transform's translation in x per frame (0: not animated)
     double offTimeShift = 0.; // the inverse transform's translation in x at every time but 0 (a step at time 0)
+    // the inverse transform times 2^floor(time * scaleSteps) (0: none): the same projective transform, but another matrix at
+    // each step, so that motion blur renders (no transform is equal to the others) a shutter whose samples are all one image
+    double scaleSteps = 0.;
     bool identity = false; // what isIdentity(time) says at time 0, and at every time without offTimeShift
 
     bool isIdentity(double time) OVERRIDE { return identity && ( (time == 0.) || (offTimeShift == 0.) ); }
@@ -154,6 +174,12 @@ private:
         H.m[2] += velocity * time;
         if (time != 0.) {
             H.m[2] += offTimeShift;
+        }
+        if (scaleSteps != 0.) {
+            const double k = std::ldexp( 1., (int)std::floor(time * scaleSteps) );
+            for (double& v : H.m) {
+                v *= k;
+            }
         }
         if (invert) {
             // the forward transform, which the RoD action asks for
@@ -395,7 +421,7 @@ isNear(double a,
     return std::abs(a - b) <= 1e-9 * (1. + std::abs(b));
 }
 
-// run the case: the margin of Prefilter Downscaling on each side, against expected (if given, else
+// run the case: the margin of Downscale Filtering on each side, against expected (if given, else
 // expectedMargin); the RoI with Downscale Filtering Supersampling doesn't depend on canTransform or Feline
 void
 runCase(Instance& in,
@@ -1015,6 +1041,7 @@ struct RowsCfg
     int extend = 1; // the Extend Edges param (-1: none)
     bool motionBlur = false;
     double velocity = 0.;
+    double scaleSteps = 0.; // TestTransform::scaleSteps
     OfxPointD rs = { 1., 1. };
     double par = 1.;
     bool fielded = false;
@@ -1028,6 +1055,7 @@ struct RowsCfg
     bool hasImgRoD = false; // the source image's RoD is imgRoD, not its bounds (a host's crop of a larger image)
     OfxRectI imgRoD = { 0, 0, 0, 0 };
     bool project = false; // the render knows the 100 x 100 project (Rows (compat) in perspective: setRowsFormat)
+    OfxPointD projectOffset = { 0., 0. }; // with project, its offset
 };
 
 template <class PIX>
@@ -1051,8 +1079,8 @@ double rowsFs(const RowsCfg& c) { return c.fielded ? 0.5 : 1.; }
 OfxRectI
 rowsSrcPix(const RowsCfg& c)
 {
-    return { (int)std::floor(gSrcRoD.x1 * c.rs.x / c.par), (int)std::floor(gSrcRoD.y1 * c.rs.y * rowsFs(c) ),
-             (int)std::ceil(gSrcRoD.x2 * c.rs.x / c.par), (int)std::ceil(gSrcRoD.y2 * c.rs.y * rowsFs(c) ) };
+    return { pixInt(std::floor(gSrcRoD.x1 * c.rs.x / c.par)), pixInt(std::floor(gSrcRoD.y1 * c.rs.y * rowsFs(c) )),
+             pixInt(std::ceil(gSrcRoD.x2 * c.rs.x / c.par)), pixInt(std::ceil(gSrcRoD.y2 * c.rs.y * rowsFs(c) )) };
 }
 
 // the RGBA ramp of the rule checks, in [0, 1) (times the depth's maximum)
@@ -1086,6 +1114,7 @@ rowsRender(const RowsCfg& c,
     }
     in.plugin->inverse = c.H;
     in.plugin->velocity = c.velocity;
+    in.plugin->scaleSteps = c.scaleSteps;
     RenderImageOf<PIX> src( srcB, [](int, int) { return 0; } );
     for (int y = srcB.y1; y < srcB.y2; ++y) {
         for (int x = srcB.x1; x < srcB.x2; ++x) {
@@ -1109,7 +1138,7 @@ rowsRender(const RowsCfg& c,
     }
     if (c.project) {
         in.mock.props.d[kOfxImageEffectPropProjectSize] = { 100., 100. };
-        in.mock.props.d[kOfxImageEffectPropProjectOffset] = { 0., 0. };
+        in.mock.props.d[kOfxImageEffectPropProjectOffset] = { c.projectOffset.x, c.projectOffset.y };
         in.mock.props.d[kOfxImageEffectPropProjectExtent] = { 100., 100. };
     }
     gImages[in.mock.clips[kOfxImageEffectOutputClipName].get()] = &dst.props;
@@ -1210,8 +1239,8 @@ rowsTile(const RowsCfg& c,
         hostClampRoI(gSrcRoD, 2. * c.par / c.rs.x, 2. / c.rs.y, &r);
     }
     const OfxRectI crop = {
-        (std::max)( sp.x1, (int)std::floor(r.x1 / fx) ), (std::max)( sp.y1, (int)std::floor(r.y1 / fy) ),
-        (std::min)( sp.x2, (int)std::ceil(r.x2 / fx) ), (std::min)( sp.y2, (int)std::ceil(r.y2 / fy) )
+        (std::max)( sp.x1, pixInt(std::floor(r.x1 / fx)) ), (std::max)( sp.y1, pixInt(std::floor(r.y1 / fy)) ),
+        (std::min)( sp.x2, pixInt(std::ceil(r.x2 / fx)) ), (std::min)( sp.y2, pixInt(std::ceil(r.y2 / fy)) )
     };
     ++gChecks;
     if ( (crop.x1 >= crop.x2) || (crop.y1 >= crop.y2) ) {
@@ -1271,7 +1300,7 @@ rowsRoD(const RowsCfg& c)
     in.plugin->inverse = c.H;
     const OfxRectD r = rodOf(in);
 
-    return { (int)std::floor(r.x1), (int)std::floor(r.y1), (int)std::ceil(r.x2), (int)std::ceil(r.y2) };
+    return { pixInt(std::floor(r.x1)), pixInt(std::floor(r.y1)), pixInt(std::ceil(r.x2)), pixInt(std::ceil(r.y2)) };
 }
 
 // the inverse transform of c in render pixels
@@ -1300,8 +1329,8 @@ extendWindow(const RowsCfg& c,
     const OfxRectD r = rodOf(in);
     const OfxRectI sp = rowsSrcPix(c);
     const double fx = c.rs.x / c.par, fy = c.rs.y * rowsFs(c);
-    const auto lo = [](double v, int l) { return (int)(std::max)( (double)l, std::floor(v) ); };
-    const auto hi = [](double v, int h) { return (int)(std::min)( (double)h, std::ceil(v) ); };
+    const auto lo = [](double v, int l) { return pixInt( (std::max)( (double)l, std::floor(v) ) ); };
+    const auto hi = [](double v, int h) { return pixInt( (std::min)( (double)h, std::ceil(v) ) ); };
 
     return { lo(r.x1 * fx, sp.x1 - margin), lo(r.y1 * fy, sp.y1 - margin), hi(r.x2 * fx, sp.x2 + margin), hi(r.y2 * fy, sp.y2 + margin) };
 }
@@ -1381,9 +1410,9 @@ extendClampedFilter(OFX::FilterEnum filter,
 {
     const double cx = (std::max)( b.x1 + 0.5, (std::min)(sx, b.x2 - 0.5) ), cy = (std::max)( b.y1 + 0.5, (std::min)(sy, b.y2 - 0.5) );
     if (filter == OFX::eFilterImpulse) {
-        return rowsRamp( (int)std::floor(cx), (int)std::floor(cy), ch );
+        return rowsRamp( pixInt(std::floor(cx)), pixInt(std::floor(cy)), ch );
     }
-    const int x0 = (int)std::floor(cx - 0.5), y0 = (int)std::floor(cy - 0.5);
+    const int x0 = pixInt(std::floor(cx - 0.5)), y0 = pixInt(std::floor(cy - 0.5));
     const double fx = cx - 0.5 - x0, fy = cy - 0.5 - y0;
     const int x1 = (std::min)(x0 + 1, b.x2 - 1), y1 = (std::min)(y0 + 1, b.y2 - 1);
 
@@ -1653,8 +1682,11 @@ testExtendEdgesTiles()
 // by about 3, with an output that passes the format on the right, Cubic and Lanczos4: the RoI of every tile is valid
 // and the tiles rendered from it equal those rendered from the whole source (extendTiles, the source image keeping the
 // source's RoD), and tiles rendered separately equal the whole render (rowsTiled), at render scale 1 and 0.5, with a
-// PAR of 16/15, with a source cropped on its left, without the project, and fielded. With an infinite source RoD, the
-// RoI of a tile is valid and holds the one of the finite RoD (the widths of every column of its rows, up to the cap).
+// PAR of 16/15, with a source cropped on its left, without the project, and fielded. With an infinite source RoD, or a
+// finite one beyond the int range in pixels (+-2e9 at PAR 0.5), the RoI of a tile is valid and holds the one of the
+// finite RoD (the widths of every column of its rows, up to the cap); a project offset beyond that range renders as no
+// project. Motion blur over a shutter whose samples are all the same image (as different matrices) renders exactly as
+// without motion blur.
 // These cases check that code path and the tiles against the whole render, but none of them fails without the widened
 // region: Rows' own margins already cover the widths at the row's ends there, also with Lanczos6, tiles of 5 x 3
 // pixels, stronger keystones and other corner pins (measured). The widening is a bound that no tested case needs yet.
@@ -1705,8 +1737,8 @@ testRowsCompatTiles()
         c.imgRoD = rowsSrcPix(c);
         // the window in render pixels, whose rows are field lines when fielded (as in rowsSrcPix)
         const double fx = c.rs.x / c.par, fy = c.rs.y * rowsFs(c);
-        c.win = k.steep ? OfxRectI{ (int)std::floor(-5. * fx), (int)std::floor(85. * fy), (int)std::ceil(30. * fx), (int)std::ceil(125. * fy) } :
-                OfxRectI{ 0, 0, (int)std::ceil(120. * fx), (int)std::ceil(100. * fy) };
+        c.win = k.steep ? OfxRectI{ pixInt(std::floor(-5. * fx)), pixInt(std::floor(85. * fy)), pixInt(std::ceil(30. * fx)), pixInt(std::ceil(125. * fy)) } :
+                OfxRectI{ 0, 0, pixInt(std::ceil(120. * fx)), pixInt(std::ceil(100. * fy)) };
         extendTiles(c, c.win, 13, 11, &tiles);
         rowsTiled<float>(c);
     }
@@ -1737,6 +1769,90 @@ testRowsCompatTiles()
                     }
                 }
             }
+        }
+    }
+    // a finite source RoD beyond the int range in pixels: at a PAR below 1, a RoD inside the int range (finite for
+    // rectIsInfinite) is wider in pixels, here +-2e9 at PAR 0.5, +-4e9 pixels in x. Its conversion is clamped, not cast
+    // (functional_transform3x3_roi_sanitize), and the RoI of each tile holds the one of the 100 x 100 RoD
+    {
+        RowsCfg c;
+        c.id = "Rows (compat), keystone, PAR 0.5, a source RoD of 2e9";
+        c.H = rowsCornerPin(kKeystone);
+        c.filter = OFX::eFilterCubic;
+        c.extend = -1;
+        c.blackOutside = true;
+        c.down = OFX::eFilterDownscaleRowsCompat;
+        c.par = 0.5;
+        int bad = 0;
+        for (int y = 0; y < 100; y += 11) {
+            for (int x = 0; x < 120; x += 13) {
+                const OfxRectD t = { (double)x, (double)y, x + 13., y + 11. };
+                gSrcRoD = { 0., 0., 100., 100. };
+                const OfxRectD finite = rowsRoI(c, t);
+                gSrcRoD = { -2e9, -2e9, 2e9, 2e9 };
+                const OfxRectD r = rowsRoI(c, t);
+                ++gChecks;
+                if ( !(r.x1 <= r.x2) || !(r.y1 <= r.y2) || !(r.x1 <= finite.x1) || !(r.x2 >= finite.x2) || !(r.y1 <= finite.y1) ||
+                     !(r.y2 >= finite.y2) ) {
+                    ++gFailures;
+                    if (++bad <= 3) {
+                        std::printf("FAIL %s: tile (%d %d), the source RoI (%g %g %g %g) does not hold the finite RoD's (%g %g %g %g)\n",
+                                    c.id, x, y, r.x1, r.y1, r.x2, r.y2, finite.x1, finite.y1, finite.x2, finite.y2);
+                    }
+                }
+            }
+        }
+    }
+    // motion blur (renderRowsMotionBlur, one pixel per sample) over a shutter whose samples are all the same image (the
+    // same projective transform, as matrices that differ by a power of 2, TestTransform::scaleSteps): the render without
+    // motion blur, exactly, since the mean of equal floats in double is exact. Rows (compat)'s setup of each transform and
+    // its widths across each row in perspective are cached there per transform and per row (a stale row's widths, or a
+    // missing edge cut, would differ), with Black Outside, the project's format, Cubic and Lanczos4
+    for (OFX::FilterEnum filter : { OFX::eFilterCubic, OFX::eFilterLanczos4 }) {
+        gSrcRoD = { 0., 0., 100., 100. };
+        RowsCfg c;
+        c.id = (filter == OFX::eFilterCubic) ? "Rows (compat), keystone, motion blur over one image" :
+               "Rows (compat), keystone, Lanczos4, motion blur over one image";
+        c.H = rowsCornerPin(kKeystone);
+        c.filter = filter;
+        c.extend = -1;
+        c.blackOutside = true;
+        c.down = OFX::eFilterDownscaleRowsCompat;
+        c.project = true;
+        c.win = OfxRectI{ 0, 0, 120, 100 };
+        const std::vector<float> still = rowsRender<float>(c, c.win);
+        c.motionBlur = true;
+        c.scaleSteps = 8.; // 4 matrices over the shutter of 0.5
+        const std::vector<float> blurred = rowsRender<float>(c, c.win);
+        size_t differ = 0;
+        for (size_t i = 0; i < still.size(); ++i) {
+            differ += (blurred[i] != still[i]);
+        }
+        ++gChecks;
+        if ( still.empty() || (blurred.size() != still.size()) || (differ != 0) ) {
+            ++gFailures;
+            std::printf("FAIL %s: %zu of %zu values differ from the render without motion blur\n", c.id, differ, still.size());
+        }
+    }
+    // a project offset beyond the int range of the pixels: its format is clamped, not converted
+    // (functional_transform3x3_roi_sanitize), and it clips nothing, so the render is the one without a project
+    {
+        gSrcRoD = { 0., 0., 100., 100. };
+        RowsCfg c;
+        c.id = "Rows (compat), keystone, a project offset of 1e10";
+        c.H = rowsCornerPin(kKeystone);
+        c.filter = OFX::eFilterCubic;
+        c.extend = -1;
+        c.blackOutside = true;
+        c.down = OFX::eFilterDownscaleRowsCompat;
+        c.win = OfxRectI{ 0, 0, 120, 100 };
+        const std::vector<float> none = rowsRender<float>(c, c.win);
+        c.project = true;
+        c.projectOffset = { 1e10, 1e10 };
+        ++gChecks;
+        if (rowsRender<float>(c, c.win) != none) {
+            ++gFailures;
+            std::printf("FAIL %s: the render differs from the one without a project\n", c.id);
         }
     }
     std::printf("rows compat, tiles: %d tiles from their RoI\n", tiles);
@@ -2361,8 +2477,8 @@ testTransformEdges()
                         // the host's clamp (Natron's EffectInstance::clampRoIToSourceEdges()), at scale 1 and PAR 1: a
                         // 2-pixel strip
                         hostClampRoI({ (double)srcB.x1, (double)srcB.y1, (double)srcB.x2, (double)srcB.y2 }, 2., 2., &m);
-                        const OfxRectI crop = { (std::max)( srcB.x1, (int)std::floor(m.x1) ), (std::max)( srcB.y1, (int)std::floor(m.y1) ),
-                                                (std::min)( srcB.x2, (int)std::ceil(m.x2) ), (std::min)( srcB.y2, (int)std::ceil(m.y2) ) };
+                        const OfxRectI crop = { (std::max)( srcB.x1, pixInt(std::floor(m.x1)) ), (std::max)( srcB.y1, pixInt(std::floor(m.y1)) ),
+                                                (std::min)( srcB.x2, pixInt(std::ceil(m.x2)) ), (std::min)( srcB.y2, pixInt(std::ceil(m.y2)) ) };
                         ++tiles;
                         if ( (crop.x1 >= crop.x2) || (crop.y1 >= crop.y2) ) {
                             // the host gives no image: the tile must be transparent in the whole render
@@ -2600,7 +2716,7 @@ testBoxFoldedPerspective()
                 project(Hfwd, (k & 1) ? band.x2 : band.x1, (k & 2) ? band.y2 : band.y1, &px, &py);
                 w = { (std::min)(w.x1, px), (std::min)(w.y1, py), (std::max)(w.x2, px), (std::max)(w.y2, py) };
             }
-            const OfxRectI win = { (int)std::floor(w.x1), (int)std::floor(w.y1), (int)std::ceil(w.x2), (int)std::ceil(w.y2) };
+            const OfxRectI win = { pixInt(std::floor(w.x1)), pixInt(std::floor(w.y1)), pixInt(std::ceil(w.x2)), pixInt(std::ceil(w.y2)) };
             // the inverse transform that the render integrates, in pixels (render scale 1, PAR 1)
             const OFX::Matrix3x3 C = Minv * r.H;
             for (OFX::FilterDownscaleEnum d : modes) {
@@ -2642,8 +2758,8 @@ testBoxFoldedPerspective()
                                 if (!c.blackOutside) {
                                     hostClampRoI({ (double)u.srcB.x1, (double)u.srcB.y1, (double)u.srcB.x2, (double)u.srcB.y2 }, 2., 2., &m);
                                 }
-                                const OfxRectI crop = { (std::max)( u.srcB.x1, (int)std::floor(m.x1) ), (std::max)( u.srcB.y1, (int)std::floor(m.y1) ),
-                                                        (std::min)( u.srcB.x2, (int)std::ceil(m.x2) ), (std::min)( u.srcB.y2, (int)std::ceil(m.y2) ) };
+                                const OfxRectI crop = { (std::max)( u.srcB.x1, pixInt(std::floor(m.x1)) ), (std::max)( u.srcB.y1, pixInt(std::floor(m.y1)) ),
+                                                        (std::min)( u.srcB.x2, pixInt(std::ceil(m.x2)) ), (std::min)( u.srcB.y2, pixInt(std::ceil(m.y2)) ) };
                                 if ( (crop.x1 >= crop.x2) || (crop.y1 >= crop.y2) ) {
                                     continue; // (the windows hold the image of the source: no tile misses it here)
                                 }
@@ -3744,8 +3860,8 @@ testBoxRoICoversCorners()
             const OfxRectD r = rowsRoI(c, roi);
             const OFX::Matrix3x3 H = rowsPixelH(c);
             const double sx = c.rs.x / c.par, sy = c.rs.y * rowsFs(c);
-            for (int y = (int)std::floor(roi.y1 * sy); y < (int)std::ceil(roi.y2 * sy); ++y) {
-                for (int x = (int)std::floor(roi.x1 * sx); x < (int)std::ceil(roi.x2 * sx); ++x) {
+            for (int y = pixInt(std::floor(roi.y1 * sy)); y < pixInt(std::ceil(roi.y2 * sy)); ++y) {
+                for (int x = pixInt(std::floor(roi.x1 * sx)); x < pixInt(std::ceil(roi.x2 * sx)); ++x) {
                     OfxRectD b = { 0., 0., 0., 0. };
                     if ( !OFX::ofxsFilterPixelCornersBox(H, x, y, &b) ) {
                         continue;
@@ -3863,8 +3979,8 @@ testFieldedSupportRoI()
                                     const double fx = par / rs, fy = (f ? 2. : 1.) / rs;
                                     const bool empty = !(r.x1 < r.x2) || !(r.y1 < r.y2);
                                     const OfxRectI p = empty ? OfxRectI{ 0, 0, 0, 0 } :
-                                                       OfxRectI{ (int)std::floor(r.x1 / fx), (int)std::floor(r.y1 / fy), (int)std::ceil(r.x2 / fx),
-                                                                 (int)std::ceil(r.y2 / fy) };
+                                                       OfxRectI{ pixInt(std::floor(r.x1 / fx)), pixInt(std::floor(r.y1 / fy)), pixInt(std::ceil(r.x2 / fx)),
+                                                                 pixInt(std::ceil(r.y2 / fy)) };
                                     const OfxRectI& q = previous[f];
                                     if ( (i > 0) && (q.x1 < q.x2) && (q.y1 < q.y2) &&
                                          ( (p.x1 > q.x1) || (p.y1 > q.y1) || (p.x2 < q.x2) || (p.y2 < q.y2) ) ) {
