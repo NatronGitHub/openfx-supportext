@@ -231,6 +231,10 @@ add_subdirectory(otherdir)
 #      default, ePremultRuleLegacy, gives the former results (#414);
 #    - premult_changed: ofxsPremultDescribeParamChanged() describes the hidden param that records a user change of
 #      (Un)premult, which ofxsPremultUpdateFromSourceClip() follows (#348);
+#    - shared_helpers: the helpers that moved from openfx-misc (#475): Color::rec709Luminance (ofxsLut.h) is its
+#      formula in double, bit for bit; mul0 (ofxsNonFinite.h) is 0 when a factor is 0, whatever the other; and
+#      the components helpers of ofxsMerging.h convert a pixel to the Output's components, ask for a connected
+#      clip's own RGBA, RGB or Alpha, and tell when an input's components differ from the Output's;
 #    - filter_ties: ofxsNearestPixel() takes a source position within 1e-9 pixel of an edge as on the edge, and
 #      Impulse and Box give the exact source pixel of a 90-degree rotation at PAR 16/15 (openfx-misc#492).
 #      Header-only, as prefilter_roi;
@@ -242,7 +246,7 @@ add_subdirectory(otherdir)
 #      for it (#326); Color.R, G and B of an Alpha-only clip are 0 (#245), except Color.R with
 #      setAlphaOnlyRedIsAlpha, which is the alpha as in Natron 2.5.0, for a connected clip only (#465); a
 #      channel menu lists the planes created on the effect only if it asks for them, and can have a None
-#      option (#372);
+#      option (#372); getPlaneNeeded reads the selector and "All planes" at the time it is given (#474);
 #    - mask_fringe_premult_invert: the Fringe of the shared mask block and the Invert of the shared (un)premult
 #      block (ofxsMaskMix.h) give the weights and quotients of openfx-misc's reference cases, and their
 #      defaults the former results; the runtime channel selector helpers of ofxsRGBAProcessing.h
@@ -491,6 +495,8 @@ sx_test_program(functional_multiview_views multiview_views.cpp)
 supportext_add_sources(functional_multiview_views) # header-only: the include directories and openfx::Support
 sx_test_program(functional_premult_changed premult_changed.cpp)
 supportext_add_sources(functional_premult_changed) # header-only: the include directories and openfx::Support
+sx_test_program(functional_shared_helpers shared_helpers.cpp)
+supportext_add_sources(functional_shared_helpers) # header-only: the include directories and openfx::Support
 sx_test_program(functional_filter_ties filter_ties.cpp)
 target_include_directories(functional_filter_ties PRIVATE "${SX_SUPPORTEXT_DIR}")
 target_link_libraries(functional_filter_ties PRIVATE openfx::Support)

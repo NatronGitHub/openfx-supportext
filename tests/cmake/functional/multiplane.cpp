@@ -22,7 +22,11 @@
 //   components, returned as a plane (only the components check skips it);
 // - in every case, no clip preference is set but the expected Output components: no depth, no pixel
 //   aspect ratio, and none of the output's own (premultiplication, frame rate, fielding...);
-// - an output selector registered without a source clip sets nothing, and doesn't crash.
+// - an output selector registered without a source clip sets nothing, and doesn't crash;
+// - getPlaneNeeded reads "All planes" at the time it is given (#474), with getValueAtTime: render actions must not
+//   call getValue ("paramGetValue should only be called from within a kOfxActionInstanceChanged or interact action
+//   and never from the render actions (which should always use paramGetValueAtTime)", ofxParam.h). The fake host's
+//   checkbox is off at time 0 and on at time 1.
 //
 // Why: from 2017 to #246 the base set the components of the selector's first source clip instead of
 // the Output clip, in every context, and set a failed or "All planes" selector's clip to None; a
@@ -46,7 +50,10 @@
 //   Natron 2.5.0 projects load set, Color.R is channel 0 (the alpha), as in Natron 2.5.0, and Color.G and
 //   Color.B are still 0;
 // - the switch changes nothing else: with it on, every channel of a disconnected clip (Alpha-only or RGB) is
-//   still 0, and the channels of RGB, RGBA and (with the Natron extensions) XY clips are as without it.
+//   still 0, and the channels of RGB, RGBA and (with the Natron extensions) XY clips are as without it;
+// - the selector is read at the time getPlaneNeeded is given (#474): the fake host's selector is B.Color.R at time
+//   0 and B.Color.A at time 1; the overload without a time, which the consumers use until their next SupportExt
+//   bump, reads it at the timeline's time (1, on a host whose timeline suite gives 1).
 //
 // Why: before #326 the selector compared the channel with the clip's component count only, so the
 // Color.A of a disconnected clip that reports fewer than 4 components read 1, and Shuffle gave an
@@ -69,7 +76,7 @@
 // - a channel menu of A and B with addCreatedPlanes lists the created planes for each clip, and "B.depth.Z" is the
 //   created plane's channel on B;
 // - getClipComponents asks B for the planes selected in its menus, but not for a created plane that B lacks: the
-//   effect writes that one;
+//   effect writes that one; it reads the menus at the action's time (#474);
 // - on a host without option IDs on Choice params and without dynamic choices (an OFX 1.4 host with the multi-plane
 //   suite v1, as the reference host), where getPlaneNeeded compares labels, "None" is the None plane in a channel menu
 //   and in a plane menu.
@@ -208,6 +215,35 @@ run()
     for (const Case& c : cases) {
         runCase(c);
     }
+
+    // "All planes" at the time given (#474): off at time 0, on at time 1
+    SxMock::Effect mock(NULL);
+    mock.props.s[kOfxImageEffectPropContext] = { kOfxImageEffectContextGeneral };
+    mock.addClip(kOfxImageEffectOutputClipName);
+    mock.addClip(kOfxImageEffectSimpleSourceClipName);
+    std::string optionID, optionLabel;
+    OFX::MultiPlane::ImagePlaneDesc::getRGBAComponents().getPlaneOption(&optionID, &optionLabel);
+    SxMock::Param& selector = mock.addParam(kSelector, kOfxParamTypeChoice, V{0.});
+    selector.props.s[kOfxParamPropChoiceOption] = { optionLabel, kMultiPlanePlaneParamOptionNone };
+    SxMock::Param& allPlanes = mock.addParam(kMultiPlaneProcessAllPlanesParam, kOfxParamTypeBoolean, V{0.});
+    allPlanes.rate = V{1.};
+    TestEffect effect(mock.handle(), false);
+    effect.refreshPlaneChoiceMenus(); // the menus that getClipPreferences builds
+    typedef OFX::MultiPlane::MultiPlaneEffect MPE;
+    for (const double time : {0., 1.}) {
+        OFX::Clip* clip = NULL;
+        OFX::MultiPlane::ImagePlaneDesc plane;
+        int channel = -1;
+        const MPE::GetPlaneNeededRetCodeEnum got = effect.getPlaneNeeded(time, kSelector, &clip, &plane, &channel);
+        const MPE::GetPlaneNeededRetCodeEnum expected = (time == 0.) ? MPE::eGetPlaneNeededRetCodeReturnedPlane
+                                                                     : MPE::eGetPlaneNeededRetCodeReturnedAllPlanes;
+        ++gChecks;
+        if (got != expected) {
+            ++gFailures;
+            std::printf("FAIL All planes at time %g: getPlaneNeeded returned %d, expected %d\n", time, (int)got,
+                        (int)expected);
+        }
+    }
 }
 } // namespace clip_prefs
 
@@ -217,6 +253,16 @@ namespace disconnected {
 typedef OFX::MultiPlane::MultiPlaneEffect MPE;
 
 const char* const kSelector = "channel";
+
+// the timeline suite's getTime of a host whose timeline is at time 1
+OfxStatus
+timeLineAt1(void*,
+            double* time)
+{
+    *time = 1.;
+
+    return kOfxStatOK;
+}
 
 // a multi-plane effect with one input channel selector on the A and B clips
 class TestEffect
@@ -268,7 +314,7 @@ runCase(const Case& c)
     OFX::Clip* clip = NULL;
     OFX::MultiPlane::ImagePlaneDesc plane;
     int channel = -1;
-    const MPE::GetPlaneNeededRetCodeEnum got = effect.getPlaneNeeded(kSelector, &clip, &plane, &channel);
+    const MPE::GetPlaneNeededRetCodeEnum got = effect.getPlaneNeeded(0., kSelector, &clip, &plane, &channel);
     ++gChecks;
     if (got != c.expected) {
         ++gFailures;
@@ -320,6 +366,50 @@ run()
     };
     for (const Case& c : cases) {
         runCase(c);
+    }
+
+    // the selector at the time given (#474): B.Color.R at time 0, B.Color.A at time 1, of a connected RGBA clip
+    SxMock::Effect mock(NULL);
+    mock.props.s[kOfxImageEffectPropContext] = { kOfxImageEffectContextGeneral };
+    mock.addClip(kOfxImageEffectOutputClipName);
+    mock.addClip("A");
+    SxMock::Props& b = mock.addClip("B");
+    b.i[kOfxImageClipPropConnected] = { 1 };
+    b.s[kOfxImageEffectPropComponents] = { kOfxImageComponentRGBA };
+    SxMock::Param& selector = mock.addParam(kSelector, kOfxParamTypeChoice, V{0.});
+    selector.props.s[kOfxParamPropChoiceOption] = { "B.Color.R", "B.Color.A" };
+    selector.rate = V{1.};
+    TestEffect effect(mock.handle(), false);
+    for (const double time : {0., 1.}) {
+        OFX::Clip* clip = NULL;
+        OFX::MultiPlane::ImagePlaneDesc plane;
+        int channel = -1;
+        const MPE::GetPlaneNeededRetCodeEnum got = effect.getPlaneNeeded(time, kSelector, &clip, &plane, &channel);
+        const int expected = (time == 0.) ? 0 : 3;
+        ++gChecks;
+        if ( (got != kChannel) || (channel != expected) ) {
+            ++gFailures;
+            std::printf("FAIL selector at time %g: getPlaneNeeded returned %d, channel %d, expected channel %d\n",
+                        time, (int)got, channel, expected);
+        }
+    }
+    // the overload without a time reads at the timeline's time: 1 on a host whose timeline suite says so, where
+    // getValue() would read B.Color.R
+    {
+        static OfxTimeLineSuiteV1 ts = { timeLineAt1, NULL, NULL };
+        OfxTimeLineSuiteV1* const savedTimeLine = OFX::Private::gTimeLineSuite;
+        OFX::Private::gTimeLineSuite = &ts;
+        OFX::Clip* clip = NULL;
+        OFX::MultiPlane::ImagePlaneDesc plane;
+        int channel = -1;
+        const MPE::GetPlaneNeededRetCodeEnum got = effect.getPlaneNeeded(kSelector, &clip, &plane, &channel);
+        OFX::Private::gTimeLineSuite = savedTimeLine;
+        ++gChecks;
+        if ( (got != kChannel) || (channel != 3) ) {
+            ++gFailures;
+            std::printf("FAIL selector without a time: getPlaneNeeded returned %d, channel %d, expected channel 3\n",
+                        (int)got, channel);
+        }
     }
 }
 } // namespace disconnected
@@ -514,16 +604,16 @@ run()
     Plane plane;
     int channel = -1;
     pc.value = V{ (double)indexOf(ec, "depth.Z") };
-    MPE::GetPlaneNeededRetCodeEnum got = effect.getPlaneNeeded(kCreated, &clip, &plane, &channel);
+    MPE::GetPlaneNeededRetCodeEnum got = effect.getPlaneNeeded(0., kCreated, &clip, &plane, &channel);
     check(got == MPE::eGetPlaneNeededRetCodeReturnedChannelInPlane && plane.getPlaneID() == "depth" && channel == 0 &&
           clip && clip->name() == "B", "with addCreatedPlanes: the created plane's channel, on B");
     pc.value = V{ (double)indexOf(ec, "uv.V") };
-    got = effect.getPlaneNeeded(kCreated, &clip, &plane, &channel);
+    got = effect.getPlaneNeeded(0., kCreated, &clip, &plane, &channel);
     check(got == MPE::eGetPlaneNeededRetCodeReturnedChannelInPlane && plane.getPlaneID() == "uv" && channel == 1,
           "with addCreatedPlanes: B's planes are still found");
     pt.value = V{ (double)indexOf(et, "B.depth.Z") };
     clip = NULL;
-    got = effect.getPlaneNeeded(kTwo, &clip, &plane, &channel);
+    got = effect.getPlaneNeeded(0., kTwo, &clip, &plane, &channel);
     check(got == MPE::eGetPlaneNeededRetCodeReturnedChannelInPlane && plane.getPlaneID() == "depth" && channel == 0 &&
           clip && clip->name() == "B", "two clips with addCreatedPlanes: B.depth.Z is the created plane's channel, on B");
 
@@ -545,17 +635,34 @@ run()
         const std::vector<std::string>& bPlanes = compsOut.s[propNames["B"]];
         check(st == kOfxStatOK && has(bPlanes, uv) && !has(bPlanes, depth),
               "getClipComponents: B is asked for uv, not for the created depth");
+        // the selectors at the action's time (#474): the other menu is B's Color channel before uv.U at time 0,
+        // uv.U at time 1
+        const int u = indexOf(eo, "uv.U");
+        check(u > 0 && eo[u - 1].compare(0, 3, "uv.") != 0, "the option before uv.U is not uv's");
+        po.value = V{ (double)(u - 1) };
+        po.rate = V{1.};
+        for (const double time : {0., 1.}) {
+            SxMock::Props timeOut;
+            OFX::ClipComponentsSetter timeComps(OFX::PropertySet( timeOut.handle() ), propNames);
+            const OFX::ClipComponentsArguments timeArgs = { time, 0 };
+            const OfxStatus ts = effect.getClipComponents(timeArgs, timeComps);
+            timeComps.setOutProperties();
+            check(ts == kOfxStatOK && has(timeOut.s[propNames["B"]], uv) == (time == 1.),
+                  time == 0. ? "getClipComponents at time 0: B is not asked for uv"
+                             : "getClipComponents at time 1: B is asked for uv");
+        }
+        po.rate.clear();
     }
     // a created plane selected in the other menu (as a host that kept an older menu) is not one of B's
     po.props.s[kOfxParamPropChoiceOption] = { "depth.Z" };
     po.props.s[kOfxParamPropChoiceEnum] = { "depth.Z" };
     po.value = V{0.};
     clip = NULL;
-    got = effect.getPlaneNeeded(kOther, &clip, &plane, &channel);
+    got = effect.getPlaneNeeded(0., kOther, &clip, &plane, &channel);
     check(got == MPE::eGetPlaneNeededRetCodeFailed, "without addCreatedPlanes: a created plane is not found");
     pn.value = V{0.};
     clip = NULL;
-    got = effect.getPlaneNeeded(kNone, &clip, &plane, &channel);
+    got = effect.getPlaneNeeded(0., kNone, &clip, &plane, &channel);
     check(got == MPE::eGetPlaneNeededRetCodeReturnedPlane && plane.getNumComponents() == 0 && !clip,
           "None: the None plane, no clip");
 
@@ -584,11 +691,11 @@ run()
         }
         TestEffect leffect( lmock.handle() );
         clip = NULL;
-        got = leffect.getPlaneNeeded(kNone, &clip, &plane, &channel);
+        got = leffect.getPlaneNeeded(0., kNone, &clip, &plane, &channel);
         check(got == MPE::eGetPlaneNeededRetCodeReturnedPlane && plane.getNumComponents() == 0 && !clip,
               "no option IDs: None in a channel menu is the None plane, no clip");
         clip = NULL;
-        got = leffect.getPlaneNeeded(kNonePlane, &clip, &plane, &channel);
+        got = leffect.getPlaneNeeded(0., kNonePlane, &clip, &plane, &channel);
         check(got == MPE::eGetPlaneNeededRetCodeReturnedPlane && plane.getNumComponents() == 0 && !clip,
               "no option IDs: None in a plane menu is the None plane, no clip");
         gChoiceEnums = true;

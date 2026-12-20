@@ -126,6 +126,16 @@ finiteSampleToFloat(PIX value)
 {
     return clampToFloatRange( sampleToFloat<PIX, maxValue>(value) );
 }
+
+// a * b, but 0 when either factor is 0, so that 0 times an infinite value is 0, not NaN: where a factor that means
+// "nothing" (a zero opacity, mask, colour or weight) multiplies a value that may be infinite (openfx-misc's Grain
+// and Noise, whose noise is infinite where the octave sum overflows)
+inline double
+mul0(double a,
+     double b)
+{
+    return ( (a == 0.) || (b == 0.) ) ? 0. : a * b;
+}
 } // namespace OFX
 
 #endif // ifndef openfx_supportext_ofxsNonFinite_h

@@ -463,6 +463,10 @@ public:
     
     /**
      * @brief Returns the plane and channel index selected by the user in the given dynamic choice parameter "paramName".
+     * @param time The time at which the parameters are read (with getValueAtTime): the time of the action that calls
+     * it, such as args.time in a render action, where the OFX spec forbids getValue(). In an action without a time
+     * (getClipPreferences, the constructor), pass timeLineGetTime().
+     * @param paramName The name of the choice parameter
      * @param clip Contains in output the clip of the selected plane or channel (NULL for the constants 0 and 1, "None" and "All planes")
      * @param plane Contains in output the plane selected by the user
      * @param channelIndexInPlane Contains in output the selected channel index in plane
@@ -477,10 +481,21 @@ public:
      * If the result is eGetPlaneNeededRetCodeReturnedAllPlanes, the plug-in is expected to render what is requested and should act as 
      * plane agnostic.
      **/
-    GetPlaneNeededRetCodeEnum getPlaneNeeded(const std::string& paramName,
+    GetPlaneNeededRetCodeEnum getPlaneNeeded(double time,
+                                             const std::string& paramName,
                                              OFX::Clip** clip,
                                              ImagePlaneDesc* plane,
                                              int* channelIndexInPlane);
+
+    // Kept so that the consumers build as they are: they move to the time version above at their next SupportExt
+    // bump, and this overload is removed after that (#474).
+    GetPlaneNeededRetCodeEnum getPlaneNeeded(const std::string& paramName,
+                                             OFX::Clip** clip,
+                                             ImagePlaneDesc* plane,
+                                             int* channelIndexInPlane)
+    {
+        return getPlaneNeeded(timeLineGetTime(), paramName, clip, plane, channelIndexInPlane);
+    }
 
 
     /**

@@ -1082,7 +1082,8 @@ MultiPlaneEffect::getClipPreferences(ClipPreferencesSetter &clipPreferences)
         {
             OFX::Clip* clip = 0;
             int channelIndex = -1;
-            MultiPlane::MultiPlaneEffect::GetPlaneNeededRetCodeEnum stat = getPlaneNeeded(it->second.param->getName(), &clip, &dstPlane, &channelIndex);
+            // the action has no time: read the params at the current time
+            MultiPlane::MultiPlaneEffect::GetPlaneNeededRetCodeEnum stat = getPlaneNeeded(timeLineGetTime(), it->second.param->getName(), &clip, &dstPlane, &channelIndex);
             // no plane with components, keep the host's default: the components count skips "All planes", a
             // failed lookup and "None" (returned as a plane); the status also guards against a non-plane result
             if ( (stat != MultiPlane::MultiPlaneEffect::eGetPlaneNeededRetCodeReturnedPlane) || (dstPlane.getNumComponents() == 0) ) {
@@ -1114,7 +1115,7 @@ MultiPlaneEffect::getClipComponents(const ClipComponentsArguments& args, ClipCom
         MultiPlane::ImagePlaneDesc plane;
         OFX::Clip* clip = 0;
         int channelIndex = -1;
-        MultiPlane::MultiPlaneEffect::GetPlaneNeededRetCodeEnum stat = getPlaneNeeded(it->second.param->getName(), &clip, &plane, &channelIndex);
+        MultiPlane::MultiPlaneEffect::GetPlaneNeededRetCodeEnum stat = getPlaneNeeded(args.time, it->second.param->getName(), &clip, &plane, &channelIndex);
         if (stat == MultiPlane::MultiPlaneEffect::eGetPlaneNeededRetCodeFailed) {
             return kOfxStatFailed;
         }
@@ -1277,7 +1278,8 @@ static bool findBuiltInSelectedChannel(const std::string& selectedOptionID,
 } // findBuiltInSelectedChannel
 
 MultiPlaneEffect::GetPlaneNeededRetCodeEnum
-MultiPlaneEffect::getPlaneNeeded(const std::string& paramName,
+MultiPlaneEffect::getPlaneNeeded(double time,
+                                 const std::string& paramName,
                                  OFX::Clip** clip,
                                  ImagePlaneDesc* plane,
                                  int* channelIndexInPlane)
@@ -1305,7 +1307,8 @@ MultiPlaneEffect::getPlaneNeeded(const std::string& paramName,
 
 
     if (found->second.isOutput && _imp->allPlanesCheckbox) {
-        bool processAll = _imp->allPlanesCheckbox->getValue();
+        // getValueAtTime: this runs in render actions, where the spec forbids getValue()
+        bool processAll = _imp->allPlanesCheckbox->getValueAtTime(time);
         if (processAll) {
             if (clip) {
                 *clip = retClip;
@@ -1326,7 +1329,7 @@ MultiPlaneEffect::getPlaneNeeded(const std::string& paramName,
     bool compareWithID = true;
     {
         int choice_i;
-        found->second.param->getValue(choice_i);
+        found->second.param->getValueAtTime(time, choice_i);
         const SelectedOption selected = getChoiceOption(*found->second.param, choice_i);
         selectedOptionID = selected.option;
         compareWithID = !selected.byLabel;
