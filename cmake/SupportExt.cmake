@@ -27,9 +27,10 @@
 #   LUT                 ofxsLut.cpp
 #   MULTIPLANE          ofxsMultiPlane.cpp ofxsMaskFromInput.cpp
 #   SHUTTER             ofxsShutter.cpp (the shutter functions of ofxsTime.h)
-#   TRANSFORM3X3        ofxsTransform3x3.cpp ofxsTransform3x3Describe.cpp, Transform3x3Plugin, its render
-#                       and its describe helpers (+ SHUTTER; adds /bigobj with MSVC, -Wa,-mbig-obj with
-#                       MinGW GCC)
+#   TRANSFORM3X3        ofxsTransform3x3.cpp ofxsTransform3x3Describe.cpp ofxsTransform3x3Render1.cpp to
+#                       ofxsTransform3x3Render4.cpp, Transform3x3Plugin, its render (one source per number
+#                       of components, compiled in parallel) and its describe helpers (+ SHUTTER; adds
+#                       /bigobj with MSVC, -Wa,-mbig-obj with MinGW GCC)
 #   TEXT                ofxsOGLTextRenderer.cpp ofxsOGLFontData.cpp (ofxsOGLTextRenderer.h)
 #   OVERLAY             no source, for plug-ins whose own code draws text with the
 #                       header-only overlay code (OverlayDraw::bitmapString,
@@ -294,7 +295,8 @@ function(supportext_add_sources TARGET)
   set(_LUT_SOURCES                ofxsLut.cpp)
   set(_MULTIPLANE_SOURCES         ofxsMultiPlane.cpp ofxsMaskFromInput.cpp)
   set(_SHUTTER_SOURCES            ofxsShutter.cpp)
-  set(_TRANSFORM3X3_SOURCES       ofxsTransform3x3.cpp ofxsTransform3x3Describe.cpp)
+  set(_TRANSFORM3X3_SOURCES       ofxsTransform3x3.cpp ofxsTransform3x3Describe.cpp ofxsTransform3x3Render1.cpp
+                                  ofxsTransform3x3Render2.cpp ofxsTransform3x3Render3.cpp ofxsTransform3x3Render4.cpp)
   set(_TRANSFORM3X3_DEPENDS       SHUTTER)
   set(_TEXT_SOURCES               ofxsOGLTextRenderer.cpp ofxsOGLFontData.cpp)
   set(_OVERLAY_DEPENDS            TEXT)
@@ -365,7 +367,7 @@ function(supportext_add_sources TARGET)
   if(_sources)
     target_sources(${TARGET} PRIVATE ${_sources})
   endif()
-  # ofxsTransform3x3.cpp instantiates its render for every depth, component count, filter and Clamp:
+  # ofxsTransform3x3Render<n>.cpp instantiate the render for every depth, filter and Clamp:
   # with MSVC, more sections than the COFF object format allows without /bigobj (C1128), and MinGW GCC
   # needs -Wa,-mbig-obj likewise (as openfx's add_ofx_plugin does). Once per target, on the target (its
   # other sources only get a larger object format), so that it also applies when the target is defined

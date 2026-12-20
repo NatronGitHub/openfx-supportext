@@ -2,10 +2,10 @@ Filtering and transforms in SupportExt
 ======================================
 
 This note covers the filters of `ofxsFilter.h`, the render paths of
-`Transform3x3Plugin` (`ofxsTransform3x3.cpp`, `ofxsTransform3x3Processor.h`),
-and the Downscale Filtering parameter. Pixel centres are at integer + 0.5. J
-is the derivative of the inverse transform (source per output pixel), and s₁ ≥
-s₂ are its singular values.
+`Transform3x3Plugin` (`ofxsTransform3x3.cpp`, `ofxsTransform3x3Render.h`,
+`ofxsTransform3x3Processor.h`), and the Downscale Filtering parameter. Pixel
+centres are at integer + 0.5. J is the derivative of the inverse transform
+(source per output pixel), and s₁ ≥ s₂ are its singular values.
 
 The filters
 -----------
@@ -1154,8 +1154,9 @@ than those of Rows built without Rows (compat), by +0.6 % to +7 %, while two
 runs of one build differ by up to 4.7 % either way: on that loaded machine, a
 slowdown of a few percent can't be ruled out. The Apple clang column above has
 the same noise. Both variants are instantiated for every depth, number of
-components and filter, which makes `ofxsTransform3x3.cpp` and the plug-ins
-that link it larger: openfx-misc's `Misc.ofx` grows from 26.0 to 28.8 MB
+components and filter, which makes the render's objects
+(`ofxsTransform3x3Render1.cpp` to `ofxsTransform3x3Render4.cpp`, one per number
+of components) and the plug-ins that link them larger: openfx-misc's `Misc.ofx` grows from 26.0 to 28.8 MB
 (+11 %) with Apple clang on arm64, and from 40.3 to 44.7 MB (+11 %) with GCC
 on x86-64.
 
