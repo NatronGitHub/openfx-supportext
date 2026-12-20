@@ -174,8 +174,11 @@ public:
 
     // Downscale Filtering (default Supersampling): Exact prefilters every transform per pixel
     // (ofxsFilterInterpolate2DPrefilter), Feline with EWA by Feline (ofxsFilterInterpolate2DFeline); both in
-    // two passes for the separable transforms (renderPrefiltered). None interpolates one sample per pixel at
-    // every scale (ofxsFilterInterpolate2D), in two passes for the separable transforms (renderTwoPass).
+    // two passes for the separable transforms (renderPrefiltered). Rows and Rows (compat) filter along the rows of
+    // the output (ofxsFilterInterpolate2DRows), through the row buffer OfxsFilterRowsRow (per pixel with motion
+    // blur). Supersampling averages samples of the footprint where it is scaled down (ofxsFilterInterpolate2DSuper).
+    // None interpolates one sample per pixel at every scale (ofxsFilterInterpolate2D), in two passes for the
+    // separable transforms (renderTwoPass).
     void setDownscale(FilterDownscaleEnum v)
     {
         _downscale = v;
@@ -1062,10 +1065,10 @@ private:
     }
 
     // An axis-aligned or axis-swapping transform (ofxsFilterPrefilterIsSeparable) that scales no pixel down,
-    // with or without Prefilter Downscaling, or with None an axis-aligned one at any scale, or an axis-swapping
-    // one whose output rows are scaled by 1/T or more (T taps per axis): every pixel is then
+    // with any Downscale Filtering but Rows and Rows (compat), or with None an axis-aligned one at any scale, or an
+    // axis-swapping one whose output rows are scaled by 1/T or more (T taps per axis): every pixel is then
     // ofxsFilterInterpolate2D, rendered in two passes (transform3x3RenderTwoPass, #314). The transforms that
-    // scale down are otherwise rendered by renderPrefiltered() (Prefilter Downscaling) or per pixel
+    // scale down are otherwise rendered by renderPrefiltered() (Exact and Feline) or per pixel
     // (supersampling, and None with the axes swapped and the output rows scaled by less than 1/T). False if
     // not rendered.
     bool renderTwoPass(const OfxRectI& procWindow)

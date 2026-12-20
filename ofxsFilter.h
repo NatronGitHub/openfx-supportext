@@ -5832,7 +5832,7 @@ public:
     virtual bool abort() = 0;
 };
 
-// Prefilter Downscaling (ofxsFilterInterpolate2DPrefilter) of a window of the output, for a transform
+// Downscale Filtering Exact (ofxsFilterInterpolate2DPrefilter) of a window of the output, for a transform
 // that is axis-aligned (ofxsFilterIsAxisAligned) or swaps the axes (ofxsFilterIsAxisSwapped). Then the
 // taps and weights along the source y axis are those of an output line (a row when axis-aligned, a column
 // when swapped), and along the source x axis those of the position on that line (the column, or the

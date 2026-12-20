@@ -1,9 +1,9 @@
 // functional_transform3x3_roi: the source RoI that Transform3x3Plugin's RoI action asks for with
-// Prefilter Downscaling (#288), run through the real getRegionsOfInterest of a minimal subclass with
-// a fixed inverse transform, on the fake host of common/MockHost.h.
+// Downscale Filtering Exact (#288), Feline and Rows, run through the real getRegionsOfInterest of a minimal subclass
+// with a fixed inverse transform, on the fake host of common/MockHost.h.
 //
-// What it checks: the margin that Prefilter Downscaling adds to the source RoI (the RoI with Prefilter
-// on minus the RoI with it off, on each side) is the one of getPrefilterRoIExpansion's rule, computed
+// What it checks: the margin that Downscale Filtering Exact, Feline or Rows adds to the source RoI (the RoI with
+// it minus the RoI with Supersampling, on each side) is the one of getPrefilterRoIExpansion's rule, computed
 // here independently from the canonical inverse transform:
 // - the canonical-to-pixel step: the inverse transform and the output RoI in the pixel coordinates of
 //   the render (render scale, source and output PAR, and a field line being 2 canonical rows), the
@@ -20,7 +20,7 @@
 // - the canTransform rule (#282): on a host that can attach a transform to the source image
 //   (kFnOfxImageEffectCanTransform) and with no mask, half a source pixel more on each side; masked
 //   effects, and hosts without canTransform, keep the rule above;
-// - Prefilter off, or a filter without a kernel (Impulse), adds nothing, whatever canTransform; but Rows' Impulse adds
+// - Supersampling, or a filter without a kernel (Impulse), adds nothing, whatever canTransform; but Rows' Impulse adds
 //   half a source pixel (it reads the nearest pixel on the row's line), plus canTransform's half pixel;
 // - None (one sample per output pixel) adds nothing either: its RoI is Supersampling's in every case;
 // - Rows (compat) in perspective (testRowsCompatTiles): its widths across a row come from the row's ends, so its RoI
@@ -411,7 +411,7 @@ isNear(double a,
     return std::abs(a - b) <= 1e-9 * (1. + std::abs(b));
 }
 
-// run the case: the margin of Prefilter Downscaling on each side, against expected (if given, else
+// run the case: the margin of Downscale Filtering on each side, against expected (if given, else
 // expectedMargin); the RoI with Downscale Filtering Supersampling doesn't depend on canTransform or Feline
 void
 runCase(Instance& in,

@@ -123,7 +123,7 @@ add_subdirectory(otherdir)
 #    - points_draw: the OpenGL calls (a recorder: the program defines the gl* functions) and the
 #      DrawSuite calls (a fake DrawSuite) of PointsInteract's draws, against golden logs, and
 #      its styled points (pointStyle()), and TransformInteract's motion path (DrawSuite only);
-#    - prefilter_roi: the Prefilter Downscaling RoI bound and the clamp of the taps the host
+#    - prefilter_roi: the Downscale Filtering Exact RoI bound and the clamp of the taps the host
 #      didn't fetch (#281), the two-pass render of the scale-only and 90-degree transforms (bit
 #      for bit the per-pixel one, with the filter's taps and with Feline's), Feline's RoI reach, Exact's
 #      widths beyond 16 (a scale by 1/40 gets its full width), the taps inside the bounds (the source pixels

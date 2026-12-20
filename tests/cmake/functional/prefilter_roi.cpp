@@ -1,4 +1,4 @@
-// functional_prefilter_roi: the two contracts of Prefilter Downscaling that let Transform3x3
+// functional_prefilter_roi: the two contracts of Downscale Filtering Exact that let Transform3x3
 // request a source RoI smaller than the whole source (#281, #283), checked with the real
 // ofxsFilter.h on OFX::Image objects of the fake host (common/MockHost.h):
 // - bound: ofxsFilterPrefilterWidthsBound(H, rect) bounds the kernel widths that
