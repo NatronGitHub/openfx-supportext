@@ -293,6 +293,12 @@ add_subdirectory(otherdir)
 #      level, a fixed mix, render scale, a local mean, the minimum clamp, frames, a level without grain, pixels that
 #      aren't finite, a negative row stride) and compare() (seeds pass, a 10 % size or intensity change fails).
 #      Built with -O2 (see sx_test_optimise below); functional_grain_fit_twin checks parity/grainfit.py against it.
+#    - grain_analyze: GrainFit::analyzeSample() (ofxsGrainAnalyze.h, GRAINFIT) on the fake host, with synthetic grain
+#      of GrainOFX's model: the fitted sizes, intensities and blacks on 8-bit, 16-bit and float RGBA and 8-bit RGB
+#      samples, at render scales 1 and 0.5 and pixel aspect ratios 1 and 2, the sample window (partly outside the
+#      image), the clipped and transparent pixels left out, without a source (local mean), the frames (the clip's
+#      range, a moving plate with a clean source per frame, missing images and a gap, a later frame with smaller
+#      bounds, a host without temporal clip access, the progress and its cancel) and the error messages. Built with -O2.
 sx_test_program(functional_overlay_pen overlay_pen.cpp)
 supportext_add_sources(functional_overlay_pen COMPONENTS POSITION_INTERACT TRANSFORM_INTERACT
                        RECTANGLE_INTERACT RAMP TRACKING)
@@ -539,6 +545,9 @@ target_compile_options(functional_unconnected_clips PRIVATE $<IF:$<CXX_COMPILER_
 sx_test_program(functional_grain_fit grain_fit.cpp)
 supportext_add_sources(functional_grain_fit COMPONENTS GRAINFIT)
 sx_test_optimise(functional_grain_fit)
+sx_test_program(functional_grain_analyze grain_analyze.cpp)
+supportext_add_sources(functional_grain_analyze COMPONENTS GRAINFIT)
+sx_test_optimise(functional_grain_analyze)
 # functional_grain_fit_twin: the numpy twin (parity/grainfit.py) gives the C++ results on the samples that
 # functional_grain_fit --dump writes (parity/test_grainfit.py runs it), with a Python 3 that has numpy (the CI's
 # Linux jobs install it); without one, the test is not defined
