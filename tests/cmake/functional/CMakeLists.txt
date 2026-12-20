@@ -203,9 +203,9 @@ add_subdirectory(otherdir)
 #      hashed lattice, fbm and turbulence with 1 octave are the noise and its absolute value, they are never
 #      NaN with a huge or NaN gain, and nyquistOctaves stops after the first octave at or past the Nyquist
 #      limit. Header-only, as prefilter_roi;
-#    - noise_plane: ofxsNoise.h's noisePlane() gives the rotated noise plane of NoiseOFX, Grain and SeGrain 2
-#      (verbatim copies of their formulas) within 4 ulp, plus, for SeGrain 2, a bound for its sine and cosine at
-#      the quarter turns, over random matrices and angles (prints the largest difference against each); NoisePlane's
+#    - noise_plane: ofxsNoise.h's noisePlane() gives the rotated noise plane of NoiseOFX's and SeGrain 2's
+#      former formulas within 4 ulp, plus, for SeGrain 2, a bound for its sine and cosine at the quarter turns,
+#      over random matrices and angles (prints the largest difference against each); NoisePlane's
 #      point() and cellsPerPixel() give NoiseOFX's values; no rotation keeps the columns bit for bit, the last row
 #      of m is ignored, the quarter turns map the axes exactly, and the rotation keeps the lengths and angles.
 #      Header-only, as prefilter_roi;

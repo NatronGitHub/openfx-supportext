@@ -1,31 +1,34 @@
 // functional_noise_plane: noisePlane() and NoisePlane (ofxsNoise.h), the rotated plane of the noise that
-// NoiseOFX and Grain (openfx-misc; Grain is in its pull request 705) and SeGrain 2 (openfx-io) build, each
-// with its own copy of the formula.
+// NoiseOFX and Grain (openfx-misc) and SeGrain 2 (openfx-io) render through.
 //
 // What it checks:
-// - the copies: noisePlane() gives the plane of each plug-in's code (the ref* copies below, verbatim
-//   from NoiseOFX's getNoiseValues, Grain's getChannels and SeGrain's setValues for version 2), over
-//   random matrices, depths and angles, every degree in [-720, 720] and the quarter turns; the largest
-//   difference against each copy is printed, in ulp of the largest component of each column.
-//   NoiseOFX's and Grain's copies are the helper's formula: within 4 ulp (they differ only where the
-//   compiler contracts differently). SeGrain 2 multiplies the matrices (another association: within
-//   4 ulp) and takes std::sin and std::cos of the same radians, which are the helper's values except at
-//   the quarter turns, where ofxsSinCos gives exact 0 and +-1 and std::sin and std::cos leave a residual
-//   of about k 6.1e-17 at k 90 degrees (sin(4 pi) is -4.9e-16). Its bound adds that residual: with d
-//   the largest residual of the sine and cosine, each entry of the rotation is off by at most
-//   2 d + d^2, so each component of the rotated column R c by at most (2 d + d^2) |c|_1, with
+// - the former formulas: noisePlane() gives the plane of NoiseOFX's code (refNoise below, frozen from its
+//   getNoiseValues before it called noisePlane(): a golden that a later edit of noisePlane() must still
+//   match, and the only check of a general affine plane with two different angles) and of SeGrain 2's
+//   (refSeGrain2, from its setValues before it called noisePlane(): another computation), over random
+//   matrices, sizes, render scales, every degree in [-720, 720] and the quarter turns; the largest
+//   difference against each is printed, in ulp of the largest component of each column. NoiseOFX's is the
+//   helper's formula: within 4 ulp (they differ only where the compiler contracts differently). Grain's
+//   former formula was NoiseOFX's code, applied to a diagonal plane with equal angles: it has no copy of its
+//   own. SeGrain 2 multiplies the matrices (another association: within 4 ulp) and
+//   takes std::sin and std::cos of the same radians, which are the helper's values except at the quarter
+//   turns, where ofxsSinCos gives exact 0 and +-1 and std::sin and std::cos leave a residual of about
+//   k 6.1e-17 at k 90 degrees (sin(4 pi) is -4.9e-16). Its bound adds that residual: with d the largest
+//   residual of the sine and cosine, each entry of the rotation is off by at most 2 d + d^2, so each
+//   component of the rotated column R c by at most (2 d + d^2) |c|_1, with
 //   |c|_1 <= sqrt(3) |c|_2 = sqrt(3) |R c|_2 <= 3 max|(R c)_i|, and one ulp of the column (of its largest
-//   component) is more than max|(R c)_i| / 2^53: at most (2 d + d^2) 3 2^53 ulp of the column. Measured: 4.1 ulp at the quarter turns past
-//   360 degrees, at most 2 ulp elsewhere (Apple clang arm64, GCC 13 x86-64);
-// - point() and cellsPerPixel() give what NoiseOFX's noiseValue and getNoiseValues (and Grain's copies of
-//   them) compute, within 4 ulp, and the hand values of exact planes; matrix() has the columns dx, dy and
-//   origin, and its product with (x, y, 1) is point(x, y) on an exact plane;
+//   component) is more than max|(R c)_i| / 2^53: at most (2 d + d^2) 3 2^53 ulp of the column. Measured:
+//   4.1 ulp at the quarter turns past 360 degrees, at most 2 ulp elsewhere (Apple clang arm64, GCC 13
+//   x86-64);
+// - point() and cellsPerPixel() give the lattice point and the cells per pixel as NoiseOFX computed them,
+//   within 4 ulp, on random affine planes, and the hand values of exact planes; matrix() has the columns dx,
+//   dy and origin, and its product with (x, y, 1) is point(x, y) on an exact plane;
 // - hand values: no rotation gives the columns of m and z unchanged, bit for bit; the last row of m is
 //   ignored; Y Rotate 90 maps the x axis to z and z to -x, X Rotate 90 maps y to -z and z to y,
 //   exactly (right-handed rotations by -90 degrees); the rotation keeps the lengths and the angles of
 //   the columns.
-// Why: the plug-ins' copies are replaced by the helper, and their rendered output must stay within a
-// few ulp. SeGrain 1 and SeNoise 1 have another rotation, which stays in their own code.
+// Why: the plug-ins render through the helper, and their output must stay within a few ulp of what their
+// former formulas gave. SeGrain 1 and SeNoise 1 have another rotation, which stays in their own code.
 //
 // Prints one line per failed check (at most 20), and exits with 0 if all passed.
 #include <algorithm>
@@ -50,7 +53,8 @@ using OFX::Noise::NoisePlane;
 using OFX::Noise::noisePlane;
 using SxCheck::sameBits;
 
-// NoiseOFX (openfx-misc Noise/Noise.cpp, NoisePlugin::getNoiseValues): m and z as there, the angles in degrees
+// NoiseOFX (openfx-misc Noise/Noise.cpp, NoisePlugin::getNoiseValues), frozen as it was before it called
+// noisePlane(): m and z as there, the angles in degrees
 NoisePlane
 refNoise(const Matrix3x3& m,
          double z,
@@ -78,38 +82,6 @@ refNoise(const Matrix3x3& m,
     }
 
     return r;
-}
-
-// Grain (openfx-misc Grain/Grain.cpp, GrainPlugin::getChannels), for a size that is not 0
-NoisePlane
-refGrain(const OfxPointD& size,
-         const OfxPointD& renderScale,
-         double parOk,
-         double irregularity,
-         double z)
-{
-    NoisePlane ch;
-    // the columns of the plane, before the 3D rotation
-    const double col[3][3] = {
-        { parOk / (renderScale.x * size.x), 0., 0. },
-        { 0., 1. / (renderScale.y * size.y), 0. },
-        { 0., 0., z },
-    };
-    // about Y by -a, then about X by -a
-    // (the same angle for both)
-    double s, c;
-    OFX::ofxsSinCosDegrees(-45. * irregularity, &s, &c);
-    double* out[3] = { ch.dx, ch.dy, ch.origin };
-    for (int j = 0; j < 3; ++j) {
-        const double X = col[j][0], Y = col[j][1], Z = col[j][2];
-        const double X1 = c * X + s * Z;
-        const double Z1 = -s * X + c * Z;
-        out[j][0] = X1;
-        out[j][1] = c * Y - s * Z1;
-        out[j][2] = s * Y + c * Z1;
-    }
-
-    return ch;
 }
 
 constexpr double kSizeMin = 0.001; // minimum grain size (SeGrain's #define kSizeMin)
@@ -275,7 +247,7 @@ main()
         angles.push_back(a);
     }
 
-    double maxNoise = 0., maxGrain = 0., maxSeGrain = 0., maxSeGrainOther = 0., maxPoint = 0., maxCells = 0.;
+    double maxNoise = 0., maxSeGrain = 0., maxSeGrainOther = 0., maxPoint = 0., maxCells = 0.;
     for (std::size_t i = 0; i < angles.size(); ++i) {
         const double a = angles[i];
         const std::string what = "angle " + std::to_string(a);
@@ -308,16 +280,12 @@ main()
             maxCells = (std::max)(maxCells, cellsUlps);
             check(cellsUlps <= kMaxUlp, what + ": cellsPerPixel() is NoiseOFX's");
         }
-        // Grain and SeGrain 2: the irregularity a / 45, the same angle about x and y
+        // SeGrain 2: the irregularity a / 45, the same angle about x and y
         {
             const double irregularity = a / 45.;
             const OfxPointD size = { positive(rng), positive(rng) };
             const OfxPointD rs = { (i % 3) ? 1. : 0.5, (i % 5) ? 1. : 0.25 };
-            const double parOk = (i % 2) ? 1. : 2.;
             const double z = 1000. * unit(rng) + irregularity / 2.; // the frame plus (k + 1) seed plus that
-            const Matrix3x3 mGrain(parOk / (rs.x * size.x), 0., 0., 0., 1. / (rs.y * size.y), 0., 0., 0., 1.);
-            compare(noisePlane(mGrain, z, 45. * irregularity, 45. * irregularity),
-                    refGrain(size, rs, parOk, irregularity, z), "Grain", &maxGrain, what);
             const double size2[2] = { size.x, size.y };
             const Matrix3x3 mSeGrain(1. / rs.x / size.x, 0., 0., 0., 1. / rs.y / size.y, 0., 0., 0., 1.);
             bool quarterTurn = false;
@@ -329,8 +297,8 @@ main()
             }
         }
     }
-    std::printf("largest difference, in ulp of the column: NoiseOFX %g, Grain %g, SeGrain 2 %g (%g away from the quarter turns)\n",
-                maxNoise, maxGrain, maxSeGrain, maxSeGrainOther);
+    std::printf("largest difference, in ulp of the column: NoiseOFX %g, SeGrain 2 %g (%g away from the quarter turns)\n",
+                maxNoise, maxSeGrain, maxSeGrainOther);
     std::printf("largest difference of point() and cellsPerPixel(), in ulp: %g, %g\n", maxPoint, maxCells);
 
     // hand values
