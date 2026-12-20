@@ -10,13 +10,14 @@
 //   parallelograms, parallelograms that contain the centre or touch it (a vertex, an edge's midpoint),
 //   that straddle r_min or r_max, a pixel that contains the whole centre disc, the binary star (centre,
 //   r_min, r_max, affine) and image-space boxes of perspective views (the centre's pixel, the image of
-//   a circle, anywhere), for N = 7 to 144, 6 random footprints per family (or the argument's count),
-//   within 2e-11 (the largest difference per family is printed; it was at most 4.3e-12 with 100 per
-//   family, at r_max = 875: the rounding grows like the radius times the machine epsilon); then,
-//   deterministic, the worst footprints of the tensor fast path (N = 1, 7 and 144, a square, the same at
-//   45 degrees and a thin tangential parallelogram, just inside and just outside kTensorSpan), and
-//   unit boxes within 1.5 pixels of a perspective view's vanishing line, within 5e-10 there (see
-//   kHorizonTolerance);
+//   a circle, anywhere), for N = 7 to 144, and squares for N = 4000 to 100000 out to r = N/2 or across a
+//   circle of radius 875, whose edges take the closed form's asymptotic series or Gauss-Legendre at a
+//   large phase, 6 random footprints per family (or the argument's count), within 2e-11, or 8e-12 with
+//   many cycles (the largest difference per family is printed; see kTolerance); then, deterministic,
+//   squares around the centre or with an edge 1e-6 from it for N = 4000 to 100000, within 5e-14, the
+//   worst footprints of the tensor fast path (N = 1, 7 and 144, a square, the same at 45 degrees and a
+//   thin tangential parallelogram, just inside and just outside kTensorSpan), and unit boxes within
+//   1.5 pixels of a perspective view's vanishing line, within 5e-10 there (see kHorizonTolerance);
 // - exact properties: a footprint inside the centre disc is `inner`, one outside r_max is `outer`, a
 //   binary footprint in the middle of a sector is mean +- amplitude, a square that contains the whole
 //   star averages the levels by area (the cosine integrates to 0), the mean over a square is the mean of
@@ -43,6 +44,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <limits>
+#include <optional>
 #include <queue>
 #include <string>
 #include <vector>
@@ -57,7 +59,7 @@ using Pt = std::array<double, 2>;
 
 constexpr double kPi = OFXS_PI;
 constexpr double kInf = std::numeric_limits<double>::infinity();
-// the agreement with the brute force (the largest measured difference is 4.3e-12, over 100
+// the agreement with the brute force (the largest measured difference is 3.0e-12, over 100
 // cases per family)
 constexpr double kTolerance = 2e-11;
 // near the vanishing line of a perspective view, where the chart-space preimage's radius reaches 1e6
@@ -65,8 +67,18 @@ constexpr double kTolerance = 2e-11;
 // against an image-space tensor rule, up to 1.5e-10 against the brute force, whose own rounding grows
 // there too)
 constexpr double kHorizonTolerance = 5e-10;
-// the agreement of the C++ and Python twins elsewhere (measured: 6.7e-13 with Apple clang on arm64)
+// the agreement of the C++ and Python twins elsewhere (measured: 1.3e-12 with Apple clang on arm64 and
+// GCC 13 on x86-64)
 constexpr double kTwinTolerance = 5e-12;
+// the agreement with the brute force of the squares with many cycles, out to r = N/2 or across a circle:
+// just above the largest measured difference (6.6e-12 with GCC 13 on x86-64, 4.2e-12 for x86-64-v3,
+// 5.7e-12 with Apple clang on arm64, 5.8e-12 with -ffp-contract=fast, over 100 cases; against a
+// long-double quadrature, the header is within 5.2e-12 and the brute force within 2.2e-12), so that a
+// regression of the series or of the node or arc angles shows (it was 5e-11 on the circle)
+constexpr double kManyCyclesTolerance = 8e-12;
+// the squares at the centre with many cycles: just above the largest measured difference (1.6e-14 with
+// GCC 13, 6.5e-15 with Apple clang)
+constexpr double kCentreManyTolerance = 5e-14;
 
 using SxCheck::check;
 
@@ -375,6 +387,15 @@ bruteMean(const SS::Params& p,
             breaks.push_back( (k * kPi - phase) / p.cycles - rot );
         }
     }
+    // many cycles: a break every quarter period of the angle (pi/4 of phase), so that each adaptive piece
+    // sees a small phase change (its 4000 intervals could not follow a pixel around the centre at
+    // N = 100000)
+    if (!p.binary && p.cycles >= 1000) {
+        const double quarter = 0.25 * kPi / p.cycles;
+        for (double k = std::ceil(lo / quarter); k * quarter < hi; k += 1.) {
+            breaks.push_back(k * quarter);
+        }
+    }
     breaks.push_back(lo);
     breaks.push_back(hi);
     std::sort( breaks.begin(), breaks.end() );
@@ -596,6 +617,51 @@ makeCases(int perFamily)
         }
         cases.push_back(c);
     }
+    // many cycles (N = 4000, 20000 or 100000), squares at r from N/1000 to N/2, whose edges have phase
+    // spans from 2 to 1000, where most take the closed form's asymptotic series and the others
+    // Gauss-Legendre (#460); their own generator, so that the other families keep their cases
+    Random many = { 460 };
+    for (int k = 0; k < perFamily; ++k) {
+        static const int kMany[3] = { 4000, 20000, 100000 };
+        SS::Params p = randomStar(many, kMany[k % 3]);
+        const double h = k % 2 ? 1. : std::sqrt(0.5);
+        const double s1[2] = { h, 0. }, s2[2] = { 0., h };
+        const double r = std::exp( many.uniform( std::log(p.cycles / 1000.), std::log(p.cycles / 2.) ) );
+        cases.push_back( parallelogramCase("many cycles", p, r, many.uniform(-kPi, kPi), s1, s2) );
+        cases.back().tolerance = kManyCyclesTolerance;
+    }
+    // many cycles at the centre, deterministic: a unit square around it, and one whose bottom edge passes
+    // 1e-6 from it (an edge left to the recurrence, next to series edges)
+    for (int cycles : { 4000, 20000, 100000 }) {
+        SS::Params p = randomStar(many, cycles);
+        Case around = parallelogramCase("centre many", p, 0., 0., unit1, unit2);
+        around.x = p.cx + many.uniform(-0.45, 0.45);
+        around.y = p.cy + many.uniform(-0.45, 0.45);
+        around.tolerance = kCentreManyTolerance;
+        cases.push_back(around);
+        Case grazing = parallelogramCase("centre many", p, 0., 0., unit1, unit2);
+        grazing.x = p.cx + 0.3;
+        grazing.y = p.cy + 0.5 + 1e-6;
+        grazing.tolerance = kCentreManyTolerance;
+        cases.push_back(grazing);
+    }
+    // many cycles across a circle of radius 875 (r_max, an 18 % grey surround, or r_min), a third of them
+    // next to theta = +-pi, where an angle's ulp is largest: the arcs' end terms, about r^2 / N, must cancel
+    // those of the edges that end on them
+    for (int k = 0; k < perFamily; ++k) {
+        static const int kMany[3] = { 4000, 20000, 100000 };
+        SS::Params p = randomStar( many, kMany[(k / 2) % 3] );
+        if (k % 2) {
+            p.rMin = 875.;
+            p.inner = 0.25;
+        } else {
+            p.rMax = 875.;
+            p.outer = 0.18;
+        }
+        const double theta = k % 3 ? many.uniform(-kPi, kPi) : (kPi - many.uniform(0., 0.01) ) * (k % 2 ? -1. : 1.);
+        cases.push_back( parallelogramCase("rim many", p, 875. + many.uniform(-0.7, 0.7), theta, unit1, unit2) );
+        cases.back().tolerance = kManyCyclesTolerance;
+    }
     // the worst footprints of the tensor rule, deterministic: just inside and just outside its largest
     // phase span (kTensorSpan), for N = 1 (the span counted with kTensorMinCycles), 7 (the footprint
     // nearest the centre, where the angle curves most) and 144, a unit square, the same at 45 degrees,
@@ -689,6 +755,81 @@ checkBruteForce(int perFamily)
         checkClose(got, expected, cases[k].tolerance, family + " case " + std::to_string(k) );
     }
 }
+
+// The asymptotic series of the closed form (secSquaredSeries) against a quadrature of
+// J_n = integral exp(i n u) sec^2(u) du, GK15 on pieces of a phase change of pi/4 from u0: the phase at a
+// node is n u0 + k pi/4 + beta, beta in [0, pi/4], so that exp(i n u) is exp(i n u0) exp(i k pi/4)
+// exp(i beta), each accurate, whatever the span (a phase rounded to double precision would be off by
+// epsilon times itself, 1e-12 radians at 1e4); the series only runs where the distance to the
+// singularities at u = +-pi/2 is at least 56 / n, 70 pieces' widths. On a grid (N = 40 to 100000, phase
+// spans n (u1 - u0) from 8.5 to 1e4) and on 400 random edges (N log-uniform from 40 to 100000, spans
+// from 8 to 2000, the largest |s| up to N/50, so that some are just past the ratio), the series is taken
+// exactly when n >= 56 max(1, |s|), and is then within 4 epsilon (1 + max s^2), the size of its first
+// terms (measured: 1.9 with GCC 13, 1.6 with Apple clang).
+void
+checkSeries()
+{
+    constexpr double eps = std::numeric_limits<double>::epsilon();
+    constexpr double kPiece = 0.25 * kPi;
+    double worst = 0.;
+    int taken = 0;
+    const auto one = [&](int n, double s0, double s1, const std::string& what) {
+        const double u0 = std::atan(s0), u1 = std::atan(s1);
+        const double phase = n * (u1 - u0);
+        if ( !(phase > SS::detail::kClosedFormSpan) ) {
+            return;
+        }
+        const std::optional<SS::detail::Complex> got = SS::detail::secSquaredSeries(s0, s1, n, n * u0, n * u1);
+        const double sMax = std::max( std::abs(s0), std::abs(s1) );
+        check( got.has_value() == ( n >= SS::detail::kSeriesMinRatio * std::max(1., sMax) ),
+               "series taken iff n >= 56 max(1, |s|), " + what );
+        if (!got) {
+            return;
+        }
+        ++taken;
+        SS::detail::Complex ref = 0.;
+        const int pieces = static_cast<int>( std::ceil(phase / kPiece) );
+        for (int k = 0; k < pieces; ++k) {
+            const double width = std::min(kPiece, phase - k * kPiece);
+            const auto sec2 = [&](double beta) {
+                const double c = std::cos(u0 + (k * kPiece + beta) / n);
+
+                return 1. / (c * c);
+            };
+            const double re = gk15([&](double beta) { return std::cos(beta) * sec2(beta); }, 0., width)[0];
+            const double im = gk15([&](double beta) { return std::sin(beta) * sec2(beta); }, 0., width)[0];
+            ref += std::polar(1., (k % 8) * kPiece) * SS::detail::Complex(re, im);
+        }
+        ref *= std::polar(1., n * u0) / static_cast<double>(n);
+        const double err = std::abs(*got - ref) / ( eps * (1. + sMax * sMax) );
+        worst = std::max(worst, err);
+        checkClose(err, 0., 4., "series against the quadrature, " + what);
+    };
+    for (int n : { 40, 41, 144, 145, 1000, 4000, 20000, 100000 }) {
+        for (double sc : { 0., 0.3, -1., 2.5, -10., 100. }) {
+            for (double span : { 8.5, 20., 300., 1e4 }) {
+                const double uc = std::atan(sc);
+                const double half = 0.5 * span / n;
+                if (half >= 0.5 * kPi) {
+                    continue;
+                }
+                one( n, std::tan( std::max(-0.5 * kPi + 1e-3, uc - half) ), std::tan( std::min(0.5 * kPi - 1e-3, uc + half) ),
+                     "n = " + std::to_string(n) + ", s = " + std::to_string(sc) + ", span " + std::to_string(span) );
+            }
+        }
+    }
+    Random rng = { 56 };
+    for (int k = 0; k < 400; ++k) {
+        const int n = static_cast<int>( std::exp( rng.uniform( std::log(40.), std::log(1e5) ) ) );
+        const double sEnd = std::max( 1., n / 50. ) * rng.uniform(0.2, 1.) * (rng.uniform(0., 1.) < 0.5 ? -1. : 1.);
+        const double du = std::exp( rng.uniform( std::log(8. / n), std::log( std::min(2000. / n, 3.) ) ) );
+        const double uEnd = std::atan(sEnd);
+        const double uOther = sEnd > 0. ? std::max(-0.5 * kPi + 1e-3, uEnd - du) : std::min(0.5 * kPi - 1e-3, uEnd + du);
+        const double sOther = std::tan(uOther);
+        one( n, std::min(sEnd, sOther), std::max(sEnd, sOther), "random edge " + std::to_string(k) + ", n = " + std::to_string(n) );
+    }
+    std::printf("%-12s max |series - quadrature| = %.2f epsilon (1 + s^2), %d edges\n", "series", worst, taken);
+} // checkSeries
 
 void
 checkExact()
@@ -920,6 +1061,7 @@ main(int argc,
     }
     // the random footprints per family (the measured figures of doc/sector-star.md use 100)
     checkBruteForce(argc == 2 ? std::atoi(argv[1]) : 6);
+    checkSeries();
     checkExact();
     return SxCheck::summary("sector star");
 }

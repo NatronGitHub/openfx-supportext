@@ -29,21 +29,31 @@
  *     r >  rMax          outer
  * so that phase 0 puts a maximum (a light sector's middle) at theta = 0.
  *
- * The means over footprints (a box filter) are exact up to rounding: within 4.3e-12 of a brute-force
- * quadrature, on values in [0, 1], over 900 random footprints up to a radius of 1500 and 18 worst
- * cases of the fast path (measured). The rounding grows like the distance of the footprint's
- * chart-space preimage to the centre times the machine epsilon, which is unbounded near the vanishing
- * line of a perspective view (up to 8e-11 measured within 1.5 pixels of it, a chart-space radius of
- * 1e6 to 1e9). They are the ground truth of
- * filter benchmarks and the pixels of a test pattern. The method, in doc/sector-star.md: for g a
+ * The means over footprints (a box filter) are exact up to rounding: within 3e-12 of a brute-force
+ * quadrature, on values in [0, 1], over 900 random footprints up to a radius of 1500 and 144 cycles
+ * and 18 worst cases of the fast path, within 2e-13 over 100 squares across a circle of radius 875
+ * with 4000 to 100000 cycles, and within 6.6e-12 over 106 squares with 4000 to 100000 cycles, out to a
+ * radius of N/2, where a long-double quadrature puts the header within 5.2e-12 and the brute force
+ * within 2.2e-12 (measured). An ulp in a vertex's angle costs about N epsilon in phase over triangles
+ * of the radius times the edge, so the largest errors are at 100000 cycles. The rounding also grows
+ * like the distance of the footprint's chart-space preimage to the centre times the machine epsilon,
+ * which is unbounded near the vanishing line of a perspective view (up to 8e-11 measured within 1.5
+ * pixels of it, a chart-space radius of 1e6 to 1e9). They are the ground truth of filter benchmarks
+ * and the pixels of a test pattern. The method, in doc/sector-star.md: for g a
  * function of the angle alone and any simple polygon P,
  *     integral_P g dA = 1/2 sum_edges cross(q0, q1) integral_0^1 g(theta(q0 + t (q1 - q0))) dt
  * (Green's theorem with the 1-form g/2 (x dy - y dx), which vanishes at the centre, so the centre
  * needs no special case). Each edge is clipped by the circles rMin and rMax, its parts outside a
  * circle replaced by the circle's arc. An edge integral of exp(i N theta) is Gauss-Legendre relative
  * to a reference phase when the edge subtends a phase span N dtheta of at most 8, and a closed form
- * (a two-term recurrence of N/2 + 1 steps) otherwise, near the centre. The binary star cuts the polygon
- * into triangles and sectors. Under a homography, the image-space box is the chart-space
+ * otherwise, near the centre: an asymptotic series of a few terms, its remainder bounded by its last
+ * term, when N is at least 56 times the edge's largest |tan u|, u the angle between the ray to a point
+ * of the edge and the edge's normal (N >= 56 suffices when both ends are within 45 degrees of the
+ * normal), and a two-term recurrence of N/2 + 1 steps for the other edges, whose line passes within
+ * 56/N times their ends' distance of the centre, and for N below 56. So the cost of an affine view's
+ * pixel does not grow with N, apart from those few edges; the binary star and perspective views still
+ * cost in proportion to the footprint's phase span. The binary star cuts the polygon into triangles
+ * and sectors. Under a homography, the image-space box is the chart-space
  * quadrilateral with the weight det(H) / (h33 D^2) on the 1-form, D the homogeneous denominator.
  *
  * The Python twin tools/sectorstar.py has the same functions and formulas: a change to one is
@@ -75,6 +85,7 @@
 #include <cmath>
 #include <complex>
 #include <limits>
+#include <optional>
 #include <vector>
 
 #include "ofxsMacros.h" // OFXS_PI (macros only, no OFX dependency)
@@ -136,6 +147,32 @@ dot(const Point& a,
     const Point& b)
 {
     return a[0] * b[0] + a[1] * b[1];
+}
+
+// cross(a, b) = a0 b1 - a1 b0 by Kahan's algorithm: w = a1 b0 rounded, e = w - a1 b0 exactly (a fused
+// multiply-add), then fma(a0, b1, -w) + e. Its relative error is at most 2u, u = 2^-53 (Jeannerod,
+// Louvet and Muller, "Further analysis of Kahan's algorithm for the accurate computation of 2x2
+// determinants", Math. Comp. 82 (2013), https://doi.org/10.1090/S0025-5718-2013-02679-8), so a vertex's
+// angle relative to a direction a, atan2(cross, dot), is within about an ulp of that angle rather than
+// of epsilon (N epsilon in phase). Every product is either inside an fma or rounded and used only by
+// fmas, so contraction (-ffp-contract=fast) has nothing to fuse that would count an error twice.
+inline double
+crossAccurate(const Point& a,
+              const Point& b)
+{
+    const double w = a[1] * b[0];
+    const double e = std::fma(-a[1], b[0], w);
+    const double f = std::fma(a[0], b[1], -w);
+
+    return f + e;
+}
+
+// the angle of q relative to the unit direction ref, within about an ulp of it
+inline double
+angleFrom(const Point& ref,
+          const Point& q)
+{
+    return std::atan2( crossAccurate(ref, q), dot(ref, q) );
 }
 
 // the signed angle from a to b, in (-pi, pi]
@@ -225,36 +262,90 @@ asinhDiff(double s0,
     return std::asinh(s1) - std::asinh(s0);
 }
 
-// The closed form of the integral of exp(i n theta) dA over the signed triangle (O, q0, q1), n >= 1.
-// With the edge's line at the distance d from O, its normal at the angle alpha, u = theta - alpha and
-// s = tan(u) (the position along the line over d), the integral is d^2/2 exp(i n alpha) J_n, with
-// J_n the integral of exp(i n u) sec^2(u) du. With E_m and K_m the integrals of exp(i m u) and
-// exp(i m u) sec(u), the identity exp(i m u) = 2 cos(u) exp(i (m-1) u) - exp(i (m-2) u) gives
-// K_m = 2 E_{m-1} - K_{m-2} and J_m = 2 K_{m-1} - J_{m-2}, from J_0, J_1, K_0 and K_1. Each step only
-// adds, so the rounding grows linearly in n.
-inline Complex
-triangleExp(const Point& q0in,
-            const Point& q1in,
-            int n)
+// The asymptotic series of J_n (secSquaredSeries) has at most kSeriesTerms terms, and is taken when
+// n >= kSeriesMinRatio max(1, |s0|, |s1|), where it always converges within them (measured on 72000
+// random edges with n from 56 to 100000: at most 29 terms, at the corner n = 56, |s| = 1, where the
+// singularity is pi/4 away; at a ratio of 52, a few short edges need more than 40)
+inline constexpr int kSeriesTerms = 40;
+inline constexpr double kSeriesMinRatio = 56.;
+
+// J_n = integral_{u0}^{u1} exp(i n u) sec^2(u) du (s = tan u, s0 < s1) by integration by parts, for a
+// large n, as exp(i c) J_n: phi0 and phi1 are n u0 + c and n u1 + c. sec^2 is analytic on
+// (-pi/2, pi/2); with P_k(s) = d^k sec^2(u) / du^k, a polynomial in s (P_0 = 1 + s^2,
+// P_{k+1} = (1 + s^2) P_k'), and A_k = P_k / n^(k+1),
+//     J_n = sum_{k=0}^{K-1} [ -i^(k+1) A_k(s) exp(i n u) ]_{u0}^{u1} + R_K,
+//     R_K = (-1)^K / (i n)^K integral_{u0}^{u1} exp(i n u) P_K du.
+// P_k has the parity of k and nonnegative coefficients, so |P_K(s)| = P_K(|s|) grows with |s|, and
+// since P_K = dP_{K-1}/du, integral |P_K| du <= P_{K-1}(|s0|) + P_{K-1}(|s1|): the remainder is at most
+// |A_{K-1}(s0)| + |A_{K-1}(s1)|, the sizes of the last terms, which fall like (k |s| / n)^k. The sum
+// stops at the first term whose size is at most epsilon/2 J_0, J_0 = s1 - s0 >= |J_n| (epsilon the
+// machine epsilon): its truncation error is below the rounding of the triangle's area. Its rounding is
+// that of the first terms, (1 + s^2) / n at each end, and of the phases. Nothing when n is below the
+// ratio, or (never measured above it) when the terms do not get that small.
+inline std::optional<Complex>
+secSquaredSeries(double s0,
+                 double s1,
+                 int n,
+                 double phi0,
+                 double phi1)
 {
-    const double c = crossEdge(q0in, q1in);
-    if (c == 0.) {
-        return 0.;
+    if ( n < kSeriesMinRatio * (std::max)( 1., (std::max)( std::abs(s0), std::abs(s1) ) ) ) {
+        return std::nullopt;
     }
-    const double L = std::hypot(q1in[0] - q0in[0], q1in[1] - q0in[1]);
-    Point q0 = q0in;
-    Point t = { (q1in[0] - q0in[0]) / L, (q1in[1] - q0in[1]) / L };
-    double d = c / L;
-    double sign = 1.;
-    if (d < 0.) { // work with a positive distance: reverse the edge
-        q0 = q1in;
-        t = { -t[0], -t[1] };
-        d = -d;
-        sign = -1.;
+    const double tol = 0.5 * std::numeric_limits<double>::epsilon() * (s1 - s0);
+    // c[j]: the coefficient of s^j in A_k, of degree k + 2 and the parity of k (c[k + 4] is read)
+    std::array<double, kSeriesTerms + 5> c{};
+    c[0] = 1. / n;
+    c[2] = 1. / n;
+    const double t0 = s0 * s0;
+    const double t1 = s1 * s1;
+    Complex sum0 = 0.; // sum_k i^k A_k(s0)
+    Complex sum1 = 0.;
+    Complex ik = 1.;   // i^k
+    for (int k = 0; k < kSeriesTerms; ++k) {
+        const int parity = k % 2;
+        double a0 = 0.;
+        double a1 = 0.;
+        for (int j = k + 2; j >= 0; j -= 2) { // Horner in s^2, on the coefficients of the parity of k
+            a0 = a0 * t0 + c[j];
+            a1 = a1 * t1 + c[j];
+        }
+        if (parity) {
+            a0 *= s0;
+            a1 *= s1;
+        }
+        sum0 += ik * a0;
+        sum1 += ik * a1;
+        if (std::abs(a0) + std::abs(a1) <= tol) {
+            return Complex(0., -1.) * ( sum1 * std::polar(1., phi1) - sum0 * std::polar(1., phi0) );
+        }
+        // A_{k+1}: its coefficient of s^m, of the other parity, is ((m + 1) c[m + 1] + (m - 1) c[m - 1]) / n;
+        // it goes where c is 0, then the parity of k is cleared
+        for (int m = 1 - parity; m <= k + 3; m += 2) {
+            c[m] = ( (m + 1) * c[m + 1] + (m >= 1 ? (m - 1) * c[m - 1] : 0.) ) / n;
+        }
+        for (int j = parity; j <= k + 2; j += 2) {
+            c[j] = 0.;
+        }
+        ik *= Complex(0., 1.);
     }
-    const double alpha = std::atan2(-t[0], t[1]); // the normal (t_y, -t_x)
-    const double s0 = dot(q0, t) / d;
-    const double s1 = s0 + L / d;
+
+    return std::nullopt;
+} // secSquaredSeries
+
+// J_n = integral_{u0}^{u1} exp(i n u) sec^2(u) du (s = tan u, s0 < s1), n >= 1, by a recurrence: with
+// E_m and K_m the integrals of exp(i m u) and exp(i m u) sec(u), the identity
+// exp(i m u) = 2 cos(u) exp(i (m-1) u) - exp(i (m-2) u) gives K_m = 2 E_{m-1} - K_{m-2} and
+// J_m = 2 K_{m-1} - J_{m-2}, from J_0, J_1, K_0 and K_1: n/2 + 1 steps. Its phases (m + 1) ubar are large
+// angles and its steps accumulate their rounding, so a pixel's error grows about like n^2 r epsilon at
+// the radius r (measured on whole frames: 2.9e-12 at n = 144, 6.4e-7 at 4000, 8.5e-6 at 20000 and
+// 1.2e-4 at 100000, at r from 15 to 240). It is used only where the series is not: n below 56, or
+// edges that nearly point at the centre.
+inline Complex
+secSquaredRecurrence(double s0,
+                     double s1,
+                     int n)
+{
     const double du = std::atan2(s1 - s0, 1. + s0 * s1);
     const double ubar = std::atan(s0) + 0.5 * du;
     const double h0 = std::hypot(1., s0);
@@ -264,26 +355,70 @@ triangleExp(const Point& q0in,
     const Complex K1( du, std::abs(q) < 0.5 ? 0.5 * std::log1p(q) : std::log(h1 / h0) );
     const Complex J0 = s1 - s0;
     const Complex J1 = K0 + Complex(0., (s1 - s0) * (s1 + s0) / (h0 + h1) );
-    Complex Jn = J1;
-    if (n > 1) {
-        // J_n needs the K of the parity of n - 1
-        const bool nOdd = (n % 2) == 1;
-        Complex K = nOdd ? K0 : K1;
-        int m = nOdd ? 0 : 1;
-        Complex J = nOdd ? J1 : J0;
-        int j = nOdd ? 1 : 0;
-        while (j < n) {
-            while (m < j + 1) {
-                K = 2. * sinHalfOver(m + 1, du) * std::polar(1., (m + 1) * ubar) - K;
-                m += 2;
-            }
-            J = 2. * K - J;
-            j += 2;
+    if (n == 1) {
+        return J1;
+    }
+    // J_n needs the K of the parity of n - 1
+    const bool nOdd = (n % 2) == 1;
+    Complex K = nOdd ? K0 : K1;
+    int m = nOdd ? 0 : 1;
+    Complex J = nOdd ? J1 : J0;
+    int j = nOdd ? 1 : 0;
+    while (j < n) {
+        while (m < j + 1) {
+            K = 2. * sinHalfOver(m + 1, du) * std::polar(1., (m + 1) * ubar) - K;
+            m += 2;
         }
-        Jn = J;
+        J = 2. * K - J;
+        j += 2;
     }
 
-    return sign * 0.5 * d * d * std::polar(1., n * alpha) * Jn;
+    return J;
+} // secSquaredRecurrence
+
+// The closed form of the integral of exp(i n theta') dA over the signed triangle (O, q0, q1), n >= 1,
+// theta' = theta - thetaRef, ref = (cos thetaRef, sin thetaRef). With the edge's line at the distance d
+// from O, its normal at the angle alpha, u = theta - alpha and s = tan(u) (the position along the line
+// over d), the integral is d^2/2 exp(i n (alpha - thetaRef)) J_n, with J_n the integral of
+// exp(i n u) sec^2(u) du. When n is large against |s0| and |s1|, J_n is its asymptotic series
+// (secSquaredSeries), a few terms, whose phases at the ends are n theta', each end's angle from ref
+// within about an ulp (angleFrom: no large angle, and the same angles as edgeSums'); otherwise the
+// recurrence (secSquaredRecurrence).
+inline Complex
+triangleExp(const Point& q0in,
+            const Point& q1in,
+            int n,
+            double thetaRef,
+            const Point& ref)
+{
+    const double c = crossEdge(q0in, q1in);
+    if (c == 0.) {
+        return 0.;
+    }
+    const double L = std::hypot(q1in[0] - q0in[0], q1in[1] - q0in[1]);
+    Point q0 = q0in;
+    Point q1 = q1in;
+    Point t = { (q1in[0] - q0in[0]) / L, (q1in[1] - q0in[1]) / L };
+    double d = c / L;
+    double sign = 1.;
+    if (d < 0.) { // work with a positive distance: reverse the edge
+        q0 = q1in;
+        q1 = q0in;
+        t = { -t[0], -t[1] };
+        d = -d;
+        sign = -1.;
+    }
+    const double s0 = dot(q0, t) / d;
+    const double s1 = s0 + L / d;
+    const std::optional<Complex> series = secSquaredSeries( s0, s1, n, n * angleFrom(ref, q0), n * angleFrom(ref, q1) );
+    if (series) {
+        return sign * 0.5 * d * d * *series;
+    }
+    const double alpha = std::atan2(-t[0], t[1]); // the normal (t_y, -t_x)
+
+    const Complex Jn = secSquaredRecurrence(s0, s1, n);
+
+    return std::polar(1., -n * thetaRef) * (sign * 0.5 * d * d * std::polar(1., n * alpha) * Jn);
 } // triangleExp
 
 // One edge, with the weight 1 / D(t)^2, D(t) = D0 + t (D1 - D0): its area 1/2 cross / (D0 D1)
@@ -339,6 +474,11 @@ edgeSums(const Point& q0,
     const double maxAngle = (std::min)(1. / n, kPi / 8);
     const double orientation = c > 0. ? 1. : -1.;
     Complex total = 0.;
+    // a node's angle from ref is q0's plus the angle from q0 to the node, atan2(t c, q0.q0 + t q0.dq),
+    // with no rounded node position (whose angle would be off by epsilon, N epsilon in phase)
+    const double theta0 = angleFrom(ref, q0);
+    const double qq = dot(q0, q0);
+    const double qd = dot(q0, dq);
     for (int i = 0; i + 1 < nt; ++i) {
         const double ta = ts[i];
         const double tb = ts[i + 1];
@@ -364,9 +504,8 @@ edgeSums(const Point& q0,
             Complex acc = 0.;
             for (int k = 0; k < kGL8.n; ++k) {
                 const double tt = mid + halfWidth * kGL8.x[k];
-                const Point pt = { q0[0] + tt * dq[0], q0[1] + tt * dq[1] };
                 const double D = D0 + tt * (D1 - D0);
-                const double thetaRel = std::atan2( cross(ref, pt), dot(ref, pt) );
+                const double thetaRel = theta0 + std::atan2(tt * c, qq + tt * qd);
                 acc += kGL8.w[k] * expIMinusOne(n * thetaRel) / (D * D);
             }
             total += acc * halfWidth;
@@ -378,11 +517,14 @@ edgeSums(const Point& q0,
     return sums;
 } // edgeSums
 
-// One arc of the circle of radius r, from the angle theta0 over dtheta (signed): r^2/2 integral of
-// (1, exp(i n theta') - 1) / D^2 dtheta, theta' = theta - thetaRef; closed forms in the affine case.
+// One arc of the circle of radius r, from the angle t0 relative to thetaRef over dtheta (signed):
+// r^2/2 integral of (1, exp(i n theta') - 1) / D^2 dtheta, theta' = theta - thetaRef; closed forms in
+// the affine case. t0 is the arc's start vertex's angleFrom(ref, .), the same angle as the edge that
+// ends there: the large end terms of the two, about r^2 / n each, then cancel (an angle taken as
+// atan2 minus thetaRef would be off by about an ulp of pi, epsilon r^2 in the mean).
 inline Sums
 arcSums(double r,
-        double theta0,
+        double t0,
         double dtheta,
         int n,
         const Denominator& den,
@@ -392,7 +534,6 @@ arcSums(double r,
     if ( den.affine() ) {
         sums.area = 0.5 * r * r * dtheta;
         if (n != 0) {
-            const double t0 = std::remainder(theta0 - thetaRef, kTwoPi);
             sums.wave = 0.5 * r * r * ( sinHalfOver(n, dtheta) * std::polar(1., n * (t0 + 0.5 * dtheta) ) - dtheta );
         }
 
@@ -402,13 +543,14 @@ arcSums(double r,
     const int m = (std::max)( 1, static_cast<int>( std::ceil(std::abs(dtheta) / maxAngle) ) );
     const double h = dtheta / m;
     for (int j = 0; j < m; ++j) {
-        const double mid = theta0 + (j + 0.5) * h;
+        const double mid = t0 + (j + 0.5) * h;
         for (int k = 0; k < kGL8.n; ++k) {
-            const double theta = mid + 0.5 * h * kGL8.x[k];
+            const double thetaRel = mid + 0.5 * h * kGL8.x[k];
+            const double theta = thetaRef + thetaRel; // for the position only
             const double D = den.at( { r * std::cos(theta), r * std::sin(theta) } );
             sums.area += kGL8.w[k] / (D * D);
             if (n != 0) {
-                sums.wave += kGL8.w[k] * expIMinusOne( n * std::remainder(theta - thetaRef, kTwoPi) ) / (D * D);
+                sums.wave += kGL8.w[k] * expIMinusOne(n * thetaRel) / (D * D);
             }
         }
     }
@@ -518,7 +660,7 @@ regionSums(const Point* poly,
                             // a wide phase span, near the centre: the closed form
                             Sums s;
                             s.area = 0.5 * c;
-                            s.wave = std::polar(1., -n * thetaRef) * triangleExp(a, b, n) - s.area;
+                            s.wave = triangleExp(a, b, n, thetaRef, ref) - s.area;
                             add(s);
                         } else {
                             add( edgeSums( a, b, n, den.at(a), den.at(b), ref ) );
@@ -526,7 +668,7 @@ regionSums(const Point* poly,
                     },
                     [&](const Point& a, const Point& b) {
                         region.clipped = true;
-                        add( arcSums( r, std::atan2(a[1], a[0]), signedAngle(a, b), n, den, thetaRef ) );
+                        add( arcSums( r, angleFrom(ref, a), signedAngle(a, b), n, den, thetaRef ) );
                     });
     }
 
