@@ -50,9 +50,6 @@
 
 namespace {
 
-using SxCheck::gChecks;
-using SxCheck::gFailures;
-
 double gWorstRatio = 0.; // of the quality checks
 
 const double kPi = 3.14159265358979323846;
@@ -484,9 +481,7 @@ testDefinitionAndQuality(const Source& src)
                 }
             }
         }
-        ++gChecks;
-        if ( !(worst <= 1e-6) ) {
-            ++gFailures;
+        if ( SxCheck::fails(!(worst <= 1e-6)) ) {
             std::printf("FAIL definition %s: Feline differs from its naive evaluation by %.3g\n", k.id, worst);
         }
         if (k.aligned) {
@@ -513,10 +508,8 @@ testDefinitionAndQuality(const Source& src)
                 }
                 std::printf("%-14s filter %d %-10s: from its definition %.2g; RMS against EWA: Feline %.5f, Exact (best) %.5f, ratio %.2f\n",
                             k.id, (int)chosen, images[ch], worst, e, best, e / best);
-                ++gChecks;
                 gWorstRatio = (std::max)(gWorstRatio, e / best);
-                if ( !(e <= 1.15 * best) ) {
-                    ++gFailures;
+                if ( SxCheck::fails( !(e <= 1.15 * best) ) ) {
                     std::printf("FAIL quality %s, filter %d, %s: Feline's RMS against EWA %.5f is above 1.15 times the best Exact's %.5f\n",
                                 k.id, (int)chosen, images[ch], e, best);
                 }
@@ -632,8 +625,8 @@ testAffine(const Source& src)
                         }
                         WindowOut out(&a);
                         if ( !r.render(out) ) {
+                            SxCheck::fails(true); // (a failure that no check counts: counted as one)
                             std::printf("FAIL affine %s: not rendered\n", k.id);
-                            ++gFailures;
                         }
                         // with Black Outside, the edge (as transform3x3InterpolateRow, ofxsFilterEdgeCovers)
                         const OfxRectI& rod = src.img->getRegionOfDefinition();
@@ -671,15 +664,11 @@ testAffine(const Source& src)
         if (k.lazyCubic >= 0) {
             // the cost rule's choice, where the speed table settles it (4:1: lazy 96 ns against 203 per pixel;
             // uniform 1/4: per pixel 184 against 206 lazy): a change to the rule must be a visible decision
-            ++gChecks;
-            if ( (int)lazy != k.lazyCubic ) {
-                ++gFailures;
+            if ( SxCheck::fails((int)lazy != k.lazyCubic) ) {
                 std::printf("FAIL affine %s: lazy() is %d with Cubic, not %d as measured\n", k.id, (int)lazy, k.lazyCubic);
             }
         }
-        ++gChecks;
-        if ( !(worstPixel <= 1e-6) || !(worstNaive <= 1e-6) ) {
-            ++gFailures;
+        if ( SxCheck::fails(!(worstPixel <= 1e-6) || !(worstNaive <= 1e-6)) ) {
             std::printf("FAIL affine %s: the lazy render differs from per pixel by %.3g, from the definition by %.3g\n",
                         k.id, worstPixel, worstNaive);
         }
@@ -737,9 +726,7 @@ testLazySplit(const Source& src)
         }
     }
     std::printf("lazy split: %d split renders, %d differ from the whole window\n", renders, differ);
-    ++gChecks;
-    if (differ != 0) {
-        ++gFailures;
+    if ( SxCheck::fails(differ != 0) ) {
         std::printf("FAIL lazy split: %d split renders differ from the whole window\n", differ);
     }
 }
@@ -754,18 +741,14 @@ testContinuity(const Source& src)
         for (int clamp = 0; clamp < 2; ++clamp) {
             render(src, rotated(30., 0.9, 0.9), filter, clamp, true, &a);
             render(src, rotated(30., 0.9, 0.9), filter, clamp, false, &b);
-            ++gChecks;
-            if (std::memcmp( &a[0], &b[0], a.size() * sizeof(float) ) != 0) {
-                ++gFailures;
+            if ( SxCheck::fails(std::memcmp( &a[0], &b[0], a.size() * sizeof(float) ) != 0) ) {
                 std::printf("FAIL scale 0.9: filter %d, Clamp %d: Feline is not the filter's prefilter\n", fi, clamp);
             }
             for (double s2 : { 1., 0.5 }) {
                 render(src, rotated(20., 1. + 1e-6, s2 * (1. + 1e-6)), filter, clamp, true, &a);
                 render(src, rotated(20., 1. - 1e-6, s2 * (1. - 1e-6)), filter, clamp, true, &b);
                 const double d = maxDiff(a, b);
-                ++gChecks;
-                if ( !(d <= 1e-4) ) {
-                    ++gFailures;
+                if ( SxCheck::fails(!(d <= 1e-4)) ) {
                     std::printf("FAIL continuity: filter %d, Clamp %d: a jump of %.3g across scale 1 (minor %g)\n", fi, clamp, d, s2);
                 }
             }
@@ -786,9 +769,7 @@ testContinuity(const Source& src)
         render(src, rotated(30., s1 + 1e-6, k.s2), OFX::eFilterCubic, false, true, &b);
         const double d = maxDiff(a, b);
         std::printf("continuity: count %g (s2 %g) -+ 1e-6: %.2g\n", k.count, k.s2, d);
-        ++gChecks;
-        if ( !(d <= 1e-4) ) {
-            ++gFailures;
+        if ( SxCheck::fails(!(d <= 1e-4)) ) {
             std::printf("FAIL continuity: count %g: a jump of %.3g\n", k.count, d);
         }
     }
@@ -799,9 +780,7 @@ testContinuity(const Source& src)
             render(src, rotated(0., s1, s2), OFX::eFilterCubic, false, true, &b);
             const double d = maxDiff(a, b);
             std::printf("continuity: %g:%g, 1e-9 degrees against the aligned scale: %.2g\n", s1, s2, d);
-            ++gChecks;
-            if ( !(d <= 1e-4) ) {
-                ++gFailures;
+            if ( SxCheck::fails(!(d <= 1e-4)) ) {
                 std::printf("FAIL continuity: %g:%g: the unaligned computation differs from the aligned one by %.3g\n", s1, s2, d);
             }
         }

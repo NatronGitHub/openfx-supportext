@@ -36,7 +36,6 @@
 
 namespace {
 
-using SxCheck::gChecks;
 using SxCheck::gFailures;
 
 // the builders as they were before #296 (ofxsMatrix2D.h at 472a249), with std::cos and std::sin
@@ -147,10 +146,10 @@ build(int m,
     }
 }
 
+// prints a failed check (counted by SxCheck::fails()), the first 20 only
 void
-fail(const char* what)
+report(const char* what)
 {
-    ++gFailures;
     if (gFailures <= 20) {
         std::printf("FAIL %s\n", what);
     }
@@ -181,13 +180,12 @@ checkUnchanged(double rads,
         }
         const OFX::Matrix3x3 n = build(m, false, a);
         const OFX::Matrix3x3 r = build(m, true, a);
-        ++gChecks;
         ++gMatrices;
-        if (std::memcmp(n.m, r.m, sizeof(n.m)) != 0) {
+        if ( SxCheck::fails(std::memcmp(n.m, r.m, sizeof(n.m)) != 0) ) {
             char buf[256];
             std::snprintf(buf, sizeof buf, "unchanged: %s at %.17g %s: not bit for bit the matrix of std::sin and std::cos",
                           kNames[m], a, (m < 5) ? "radians" : "degrees");
-            fail(buf);
+            report(buf);
         }
     }
 }
@@ -255,13 +253,12 @@ testExact()
                 OFX::ofxsSinCosDegrees(90. * k, &s, &c);
                 R = OFX::ofxsMatRotation( -OFX::ofxsToRadians(-90. * k) );
             }
-            ++gChecks;
             ++n;
-            if ( (s != se) || (c != ce) || !(R == Re) ) {
+            if ( SxCheck::fails( (s != se) || (c != ce) || !(R == Re) ) ) {
                 char buf[256];
                 std::snprintf(buf, sizeof buf, "exact: %d degrees (%s): sin %.17g, cos %.17g instead of %g, %g",
                               90 * k, form == 0 ? "ofxsToRadians" : form == 1 ? "k * pi / 2" : "ofxsSinCosDegrees", s, c, se, ce);
-                fail(buf);
+                report(buf);
             }
         }
     }
@@ -330,15 +327,14 @@ testExactAboutCentre()
                         same = same && ( H(i, j) == He(i, j) );
                     }
                 }
-                ++gChecks;
                 ++n;
-                if (!same) {
+                if ( SxCheck::fails(!same) ) {
                     char buf[512];
                     std::snprintf(buf, sizeof buf, "exact about a centre: %s%d degrees (%s) about (%g, %g), scale (%g, %g): "
                                   "translation (%.17g, %.17g) instead of (%g, %g), or not the exact rotation",
                                   invert ? "inverted " : "", 90 * k, form ? "k * pi / 2" : "ofxsToRadians", cx, cy, scaleX, scaleY,
                                   H(0, 2), H(1, 2), He(0, 2), He(1, 2));
-                    fail(buf);
+                    report(buf);
                 }
             }
         }

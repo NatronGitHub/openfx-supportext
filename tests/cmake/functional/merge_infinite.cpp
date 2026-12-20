@@ -43,13 +43,12 @@
 #include <limits>
 #include <vector>
 
+#include "SxCheck.h"
+
 #include "ofxsLut.h" // OFX::luminance
 #include "ofxsMerging.h"
 
 namespace {
-
-int gChecks = 0;
-int gFailures = 0;
 
 // v is the value, expected the result: equal, or both NaN (never expected here)
 void
@@ -57,9 +56,7 @@ check(float v,
       float expected,
       const char* what)
 {
-    ++gChecks;
-    if ( !(v == expected) ) {
-        ++gFailures;
+    if ( !SxCheck::count(v == expected) ) {
         std::printf("FAIL: %s (%.9g, expected %.9g)\n", what, v, expected);
     }
 }
@@ -350,9 +347,7 @@ checkLimitHelpers()
         const double written = ( MergeLimit(r[0][0]) * r[1][0] + MergeLimit(r[0][1]) * r[1][1] + MergeLimit(r[0][2]) * r[1][2] +
                                  MergeLimit(r[0][3]) * r[1][3] ).value();
         const double dot = mergeLimitDot(r[0], r[1]);
-        ++gChecks;
-        if ( !( (dot == written) && ( std::signbit(dot) == std::signbit(written) ) ) ) {
-            ++gFailures;
+        if ( !SxCheck::count( (dot == written) && ( std::signbit(dot) == std::signbit(written) ) ) ) {
             std::printf("FAIL: mergeLimitDot (%.17g, expected %.17g)\n", dot, written);
         }
     }
@@ -367,9 +362,7 @@ checkSame(float v,
           float expected,
           const char* what)
 {
-    ++gChecks;
-    if ( !( (std::memcmp(&v, &expected, sizeof v) == 0) || ( std::isnan(v) && std::isnan(expected) ) ) ) {
-        ++gFailures;
+    if ( !SxCheck::count( (std::memcmp(&v, &expected, sizeof v) == 0) || ( std::isnan(v) && std::isnan(expected) ) ) ) {
         std::printf("FAIL: %s (%.9g, expected %.9g)\n", what, v, expected);
     }
 }
@@ -435,10 +428,8 @@ checkDeviation(const char* what,
                double exact,
                double largest)
 {
-    ++gChecks;
     const double tolerance = 4. * ulpOf( (std::max)( largest, std::fabs(exact) ) );
-    if ( !(std::fabs( (double)v - exact ) <= tolerance) ) {
-        ++gFailures;
+    if ( !SxCheck::count(std::fabs( (double)v - exact ) <= tolerance) ) {
         std::printf("FAIL: %s: float %.9g, double %.17g, tolerance %.3g\n", what, v, exact, tolerance);
     }
 }
@@ -711,7 +702,5 @@ main()
     checkFastPath();
     checkFloatDeviation();
     checkOutputCheck();
-    std::printf("merge infinite: %d checks, %d failed\n", gChecks, gFailures);
-
-    return gFailures ? 1 : 0;
+    return SxCheck::summary("merge infinite");
 }

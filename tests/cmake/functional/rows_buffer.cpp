@@ -41,6 +41,7 @@
 #include <vector>
 
 #include "MockHost.h"
+#include "SxCheck.h"
 
 #include "ofxsFilter.h"
 #include "ofxsTransform3x3Processor.h"
@@ -48,8 +49,6 @@
 using OFX::Matrix3x3;
 
 namespace {
-
-int g_failures = 0;
 
 // The bounds, each just above the largest difference measured on these cases with GCC 13 on x86-64 and Apple clang on
 // arm64. In affine transforms, at most kOrderDiffer of the values may differ, each by at most kOrderUlps FLT_EPSILON
@@ -301,11 +300,11 @@ same(const std::vector<float>& a,
 
 template <OFX::FilterEnum filter>
 void
-check(const char* fname,
-      const Source& src,
-      bool allModes, // else the modes Mode::few only
-      bool orders, // also the arrays made for each row, tiles and threads
-      bool compat = false) // Rows (compat)
+checkFilter(const char* fname,
+            const Source& src,
+            bool allModes, // else the modes Mode::few only
+            bool orders, // also the arrays made for each row, tiles and threads
+            bool compat = false) // Rows (compat)
 {
     const RowFn fn = &OFX::transform3x3InterpolateRow<float, 4, filter>;
     for (const Case& c : cases()) {
@@ -343,23 +342,20 @@ check(const char* fname,
             std::printf("%s, %s, %s: %ld of %zu values differ, by up to %g (%ld NaN on one side)\n", fname, c.name, m.name, differ, n,
                         maxDiff, nanOneSide);
             std::fflush(stdout);
-            if (!ok) {
+            if ( !SxCheck::count(ok) ) {
                 std::printf("FAIL %s, %s, %s: the buffer differs from the per-pixel render beyond the bounds\n", fname, c.name, m.name);
-                ++g_failures;
             }
             if (!orders) {
                 continue;
             }
             std::vector<float> perRow(n), tiled(n), threaded(n);
             render(fn, s, Arrays::ePerRow, c, 0, c.oh, &perRow);
-            if ( !same(perRow, buf) ) {
+            if ( !SxCheck::count(same(perRow, buf)) ) {
                 std::printf("FAIL %s, %s, %s: the arrays kept from row to row give other pixels\n", fname, c.name, m.name);
-                ++g_failures;
             }
             render(fn, s, Arrays::eKept, c, 0, c.oh, &tiled, 64);
-            if ( !same(tiled, buf) ) {
+            if ( !SxCheck::count(same(tiled, buf)) ) {
                 std::printf("FAIL %s, %s, %s: tiles differ from whole rows\n", fname, c.name, m.name);
-                ++g_failures;
             }
             {
                 std::vector<std::thread> threads;
@@ -378,9 +374,8 @@ check(const char* fname,
                     th.join();
                 }
             }
-            if ( !same(threaded, buf) ) {
+            if ( !SxCheck::count(same(threaded, buf)) ) {
                 std::printf("FAIL %s, %s, %s: 4 threads differ from one\n", fname, c.name, m.name);
-                ++g_failures;
             }
         }
     }
@@ -395,17 +390,13 @@ main()
     SxMock::Host host;
     SxMock::currentHost() = &host;
     const Source src(256, 256);
-    check<OFX::eFilterBilinear>("Bilinear", src, true, false);
-    check<OFX::eFilterCubic>("Cubic", src, true, true);
-    check<OFX::eFilterLanczos4>("Lanczos4", src, true, false);
-    check<OFX::eFilterLanczos6>("Lanczos6", src, false, false);
-    check<OFX::eFilterMitchell>("Mitchell", src, false, false);
-    check<OFX::eFilterCubic>("Cubic (compat)", src, true, true, true);
-    check<OFX::eFilterLanczos4>("Lanczos4 (compat)", src, false, false, true);
-    check<OFX::eFilterMitchell>("Mitchell (compat)", src, false, false, true);
-    if (g_failures == 0) {
-        std::printf("functional_rows_buffer: all passed\n");
-    }
-
-    return g_failures ? 1 : 0;
+    checkFilter<OFX::eFilterBilinear>("Bilinear", src, true, false);
+    checkFilter<OFX::eFilterCubic>("Cubic", src, true, true);
+    checkFilter<OFX::eFilterLanczos4>("Lanczos4", src, true, false);
+    checkFilter<OFX::eFilterLanczos6>("Lanczos6", src, false, false);
+    checkFilter<OFX::eFilterMitchell>("Mitchell", src, false, false);
+    checkFilter<OFX::eFilterCubic>("Cubic (compat)", src, true, true, true);
+    checkFilter<OFX::eFilterLanczos4>("Lanczos4 (compat)", src, false, false, true);
+    checkFilter<OFX::eFilterMitchell>("Mitchell (compat)", src, false, false, true);
+    return SxCheck::summary("rows buffer");
 }

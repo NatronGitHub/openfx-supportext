@@ -47,6 +47,8 @@
 #include <string>
 #include <vector>
 
+#include "SxCheck.h"
+
 #include "ofxsSectorStar.h"
 
 namespace {
@@ -66,19 +68,7 @@ constexpr double kHorizonTolerance = 5e-10;
 // the agreement of the C++ and Python twins elsewhere (measured: 6.7e-13 with Apple clang on arm64)
 constexpr double kTwinTolerance = 5e-12;
 
-int gChecks = 0;
-int gFailures = 0;
-
-void
-check(bool ok,
-      const std::string& what)
-{
-    ++gChecks;
-    if (!ok) {
-        ++gFailures;
-        std::printf("FAIL: %s\n", what.c_str());
-    }
-}
+using SxCheck::check;
 
 void
 checkClose(double got,
@@ -86,9 +76,7 @@ checkClose(double got,
            double tolerance,
            const std::string& what)
 {
-    ++gChecks;
-    if ( !(std::abs(got - expected) <= tolerance) ) {
-        ++gFailures;
+    if ( !SxCheck::count(std::abs(got - expected) <= tolerance) ) {
         std::printf("FAIL: %s: got %.17g, expected %.17g (difference %.2e)\n", what.c_str(), got, expected, got - expected);
     }
 }
@@ -933,7 +921,5 @@ main(int argc,
     // the random footprints per family (the measured figures of doc/sector-star.md use 100)
     checkBruteForce(argc == 2 ? std::atoi(argv[1]) : 6);
     checkExact();
-    std::printf("functional_sector_star: %d checks, %d failed\n", gChecks, gFailures);
-
-    return gFailures ? 1 : 0;
+    return SxCheck::summary("sector star");
 }

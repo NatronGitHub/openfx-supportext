@@ -19,6 +19,7 @@
 #include <vector>
 
 #include "MockHost.h"
+#include "SxCheck.h"
 
 #include "ofxsMacros.h" // OVERRIDE
 #include "ofxsRGBAProcessing.h"
@@ -28,19 +29,7 @@
 
 namespace {
 
-int gChecks = 0;
-int gFailures = 0;
-
-void
-check(bool ok,
-      const char* what)
-{
-    ++gChecks;
-    if (!ok) {
-        ++gFailures;
-        std::printf("FAIL: %s\n", what);
-    }
-}
+using SxCheck::check;
 
 // paramDefine of the fake host (which has none): the param, in the effect's param set
 OfxStatus
@@ -169,7 +158,5 @@ main()
               changed ? "changed by the user: (Un)premult is left" : "not changed: (Un)premult follows the source");
         SxMock::currentHost() = NULL;
     }
-    std::printf("premult changed: %d checks, %d failed\n", gChecks, gFailures);
-
-    return gFailures ? 1 : 0;
+    return SxCheck::summary("premult changed");
 }

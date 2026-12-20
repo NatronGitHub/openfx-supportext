@@ -60,6 +60,8 @@
 #include <string>
 #include <vector>
 
+#include "SxCheck.h"
+
 #include "ofxsGrainFit.h"
 
 #include "SxGrainField.h"
@@ -67,19 +69,14 @@
 namespace {
 namespace GF = OFX::GrainFit;
 
-int gChecks = 0;
-int gFailures = 0;
-
 void
 check(bool ok,
       const std::string& what,
       double got = 0.,
       double expected = 0.)
 {
-    ++gChecks;
-    if (!ok) {
-        ++gFailures;
-        if (gFailures <= 30) {
+    if ( !SxCheck::count(ok) ) {
+        if (SxCheck::gFailures <= 30) {
             std::printf("FAILED: %s (got %.9g, expected %.9g)\n", what.c_str(), got, expected);
         }
     }
@@ -1156,7 +1153,7 @@ main(int argc,
     checkAccuracy();
     checkBlur();
     checkBlurRoundTrip();
-    std::printf("%d checks, %d failed, %.1f s\n", gChecks, gFailures, seconds(start));
+    std::printf("grain fit: %.1f s\n", seconds(start));
 
-    return gFailures ? 1 : 0;
+    return SxCheck::summary("grain fit");
 }

@@ -39,6 +39,7 @@
 #include <vector>
 
 #include "MockHost.h"
+#include "SxCheck.h"
 
 #include "ofxsFilter.h"
 #include "ofxsTransform3x3Processor.h"
@@ -144,17 +145,9 @@ struct Source
                 p[3] = 1.f;
             }
         }
-        props.p[kOfxImagePropData] = { (void*)&data[0] };
-        props.i[kOfxImagePropRowBytes] = { (int)(kW * 4 * sizeof(float)) };
-        props.d[kOfxImagePropPixelAspectRatio] = { par };
-        props.s[kOfxImageEffectPropComponents] = { kOfxImageComponentRGBA };
-        props.s[kOfxImageEffectPropPixelDepth] = { kOfxBitDepthFloat };
-        props.s[kOfxImageEffectPropPreMultiplication] = { kOfxImagePreMultiplied };
-        props.i[kOfxImagePropRegionOfDefinition] = { 0, 0, kW, kH };
-        props.i[kOfxImagePropBounds] = { 0, 0, kW, kH };
-        props.s[kOfxImagePropField] = { kOfxImageFieldNone };
-        props.s[kOfxImagePropUniqueIdentifier] = { "source" };
-        props.d[kOfxImageEffectPropRenderScale] = { 1., 1. };
+        const OfxRectI rect = { 0, 0, kW, kH };
+        SxMock::setImageProps(props, &data[0], rect, rect, kOfxImageComponentRGBA, kOfxBitDepthFloat, kOfxImagePreMultiplied,
+                              "source", par);
         image.reset( new OFX::Image( props.handle() ) );
     }
 };
@@ -167,8 +160,6 @@ main()
     SxMock::Host host;
     SxMock::currentHost() = &host;
 
-    int checks = 0;
-    int failures = 0;
     double worst = 0.;
     double worstMitchell = 0.;
     double worstOther = 0.; // the other filters
@@ -186,9 +177,7 @@ main()
             const bool known = OFX::ofxsFilterDispatch<OFX::eFilterSetSinc>(sc.filter, false, [&](auto f, auto /*c*/) {
                 interpolateRow = &OFX::transform3x3InterpolateRow<float, 4, decltype(f)::value>;
             });
-            ++checks;
-            if (!known || !interpolateRow) {
-                ++failures;
+            if ( SxCheck::fails(!known || !interpolateRow) ) {
                 std::printf("FAIL %s: unknown filter\n", sc.name);
                 continue;
             }
@@ -228,9 +217,7 @@ main()
                 // Rows (compat): every scene within the tolerance
                 worstCompat = (std::max)(worstCompat, sceneWorst);
                 std::printf("rows reference (compat): %s: %.4g from the reference\n", sc.name, sceneWorst);
-                ++checks;
-                if ( !(sceneWorst <= kTolerance) ) {
-                    ++failures;
+                if ( SxCheck::fails( !(sceneWorst <= kTolerance) ) ) {
                     std::printf("FAIL %s (compat): %.3g from the reference (allowed %g)\n", sc.name, sceneWorst, kTolerance);
                 }
                 continue;
@@ -246,7 +233,6 @@ main()
             const bool mitchell = sc.filter == OFX::eFilterMitchell;
             const double tolerance = mitchell ? kMitchellTolerance : kTolerance;
             std::printf("rows reference: %s: %.4g from the reference\n", sc.name, sceneWorst);
-            ++checks;
             if (cut) {
                 // the expected failure, strict, and its twin: the pixels past the tolerance, counted and bounded
                 int past = 0;
@@ -255,32 +241,25 @@ main()
                 }
                 std::printf("rows reference: %s, the reference's cut: %d of %zu pixels past %g, up to %.3g (allowed %d, %g)\n", sc.name,
                             past, pixelWorst.size(), tolerance, sceneWorst, cut->pixels, cut->beyond);
-                if (sceneWorst <= tolerance) {
-                    ++failures;
+                if ( SxCheck::fails(sceneWorst <= tolerance) ) {
                     std::printf("FAIL %s: expected to differ from the reference where it cuts the edge, but within %g (%.3g)\n", sc.name,
                                 tolerance, sceneWorst);
                 }
-                ++checks;
-                if ( !(past <= cut->pixels) || !(sceneWorst <= cut->beyond) ) {
-                    ++failures;
+                if ( SxCheck::fails( !(past <= cut->pixels) || !(sceneWorst <= cut->beyond) ) ) {
                     std::printf("FAIL %s: %d pixels past %g (allowed %d), up to %.3g (allowed %g)\n", sc.name, past, tolerance, cut->pixels,
                                 sceneWorst, cut->beyond);
                 }
             } else if (mitchell) {
                 // the expected failure, strict: the reference's rounded constant makes it differ; and its twin
                 const KnownScene* known = findScene(kMitchellScenes, sc.name);
-                if (sceneWorst <= kTolerance) {
-                    ++failures;
+                if ( SxCheck::fails(sceneWorst <= kTolerance) ) {
                     std::printf("FAIL %s: expected to differ from the reference's Mitchell (B = C = 0.33), but within %g (%.3g)\n",
                                 sc.name, kTolerance, sceneWorst);
                 }
-                ++checks;
-                if ( !known || !(sceneWorst <= known->beyond) ) {
-                    ++failures;
+                if ( SxCheck::fails( !known || !(sceneWorst <= known->beyond) ) ) {
                     std::printf("FAIL %s: %.4g from the reference (allowed %g)\n", sc.name, sceneWorst, known ? known->beyond : 0.);
                 }
-            } else if ( !(sceneWorst <= kTolerance) ) {
-                ++failures;
+            } else if ( SxCheck::fails( !(sceneWorst <= kTolerance) ) ) {
                 std::printf("FAIL %s: %.3g from the reference (allowed %g)\n", sc.name, sceneWorst, kTolerance);
             }
         }
@@ -290,7 +269,6 @@ main()
                 sizeof(kRowsReferenceSamples) / sizeof(kRowsReferenceSamples[0]), worst);
     std::printf("rows reference: Mitchell within %.3g (tolerance %g), the other filters within %.3g "
                 "(tolerance %g); Rows (compat) within %.3g\n", worstMitchell, kMitchellTolerance, worstOther, kTolerance, worstCompat);
-    std::printf("rows reference: %d checks, %d failed\n", checks, failures);
 
-    return failures ? 1 : 0;
+    return SxCheck::summary("rows reference");
 }

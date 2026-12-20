@@ -39,6 +39,7 @@
 
 #include "SxCheck.h"
 
+#include "ofxCore.h" // OfxPointD
 #include "ofxsNoise.h"
 
 namespace {
