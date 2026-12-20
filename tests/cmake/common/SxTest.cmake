@@ -4,14 +4,18 @@
 get_filename_component(SX_SUPPORTEXT_DIR "${CMAKE_CURRENT_LIST_DIR}/../../.." ABSOLUTE)
 set(SX_COMMON_DIR "${CMAKE_CURRENT_LIST_DIR}")
 
-# sx_test_warnings(<target>): the compile check's warnings (the top-level CMakeLists.txt), but for
-# unused parameters, on a test target, as errors (CMake 3.24 or later), with GCC and clang: ctest
+# sx_test_warnings(<target>): on a test target, warnings as errors (CMake 3.24 or later): ctest
 # shows a passing test's output (its build) only on failure, so a warning that isn't an error would
-# never be seen. With MSVC, nothing is added (CMake's defaults, as the plug-in builds): its compile
-# check (ci.yml) prints its warnings without failing.
+# never be seen. GCC and clang: the compile check's warnings (the top-level CMakeLists.txt), but for
+# unused parameters. MSVC: /W3, the level of ci.yml's compile check, without the deprecations of
+# the C library functions that have no standard replacement (fopen, sscanf: C4996).
 function(sx_test_warnings TARGET)
   if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
     target_compile_options(${TARGET} PRIVATE -Wall -Wextra -Wno-unused-parameter)
+    set_target_properties(${TARGET} PROPERTIES COMPILE_WARNING_AS_ERROR ON)
+  elseif(MSVC)
+    target_compile_options(${TARGET} PRIVATE /W3)
+    target_compile_definitions(${TARGET} PRIVATE _CRT_SECURE_NO_WARNINGS)
     set_target_properties(${TARGET} PROPERTIES COMPILE_WARNING_AS_ERROR ON)
   endif()
 endfunction()

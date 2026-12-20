@@ -529,7 +529,8 @@ target_compile_definitions(functional_mask_from_input PRIVATE NDEBUG)
 sx_test_program(functional_transform3x3_paths transform3x3_paths.cpp)
 supportext_add_sources(functional_transform3x3_paths COMPONENTS TRANSFORM3X3)
 sx_test_optimise(functional_transform3x3_paths)
-# The maintainer tools of ../tools, built on demand only (cmake --build <dir> --target <tool>): rows_bench, the speed of
+# The maintainer tools of ../tools, not built by default (cmake --build <dir> --target <tool>; CI's Linux job
+# builds them, build-one.yml): rows_bench, the speed of
 # Rows and Rows (compat) and a hash of Rows' renders, to compare two versions of the headers; rows_compat_measure, the
 # renders of Rows and Rows (compat) that parity/rows_compat.py compares with the reference host's, for rows_compat.inc
 foreach(tool rows_bench rows_compat_measure)
