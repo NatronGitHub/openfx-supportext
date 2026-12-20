@@ -3668,6 +3668,13 @@ ofxsFilterHomographyJacobian(const OFX::Matrix3x3& H,
     J[3] = (H(1,1) * t.z - t.y * H(2,1)) / zz;
 }
 
+// Bounds that hold every pixel: ofxsFilterTransformPixel keeps the derivatives everywhere with them
+inline constexpr OfxRectI kOfxsFilterAnywhere = { INT_MIN, INT_MIN, INT_MAX, INT_MAX };
+
+// (defined below, with ofxsFilterTransformCentre)
+inline bool ofxsFilterTransformPixel(const OFX::Matrix3x3& H, int x, int y, const OfxRectI& bounds, bool blackOutside, double* fx, double* fy,
+                                     double J[4]);
+
 // Rows' row buffer for one render thread (OfxsFilterRowsRow): its arrays, kept by the caller from row to row (as
 // OfxsFilterFelineGaussCache), so that a row allocates nothing. Empty at first.
 struct OfxsFilterRowsScratch
@@ -3788,6 +3795,77 @@ public:
         }
     }
 
+    // The taps of the tables (tableTaps): the tap i at the pixel first + offset[i], with the weight k[i]
+    struct Taps
+    {
+        int first = 0;
+        int n = 0;
+        const int* offset = nullptr;
+        const double* k = nullptr;
+    };
+
+    // The taps along the row of the output pixels from x1 of an inverse transform that is affine and axis-aligned
+    // (ofxsFilterIsAffine, ofxsFilterIsAxisAligned), where the source position fx of a pixel, and so its taps along the
+    // row, are the same on every row, bit for bit: computed once for a window's rows (alongOf), from the tables of the
+    // scratch, and read by the rows of that scratch (interpolateAligned). ok[i] 0: the pixel x1 + i has no tap from the
+    // tables, and is rendered per pixel, as interpolate() renders it.
+    struct Along
+    {
+        int x1 = 0;
+        std::vector<double> fx;
+        std::vector<Taps> taps;
+        std::vector<unsigned char> ok;
+    };
+
+    // The taps along the row of its pixels [x1, x2) (Along), for an affine axis-aligned H; false where interpolate()
+    // renders every pixel of the row per pixel (no line, or a step along the row wider than the widest filter)
+    bool alongOf(const OFX::Matrix3x3& H,
+                 int x1,
+                 int x2,
+                 int y,
+                 Along* along)
+    {
+        double fx, fy, J[4];
+        if ( !_lines[0].ok || !ofxsFilterTransformPixel(H, x1, y, kOfxsFilterAnywhere, false, &fx, &fy, J) || (std::abs(J[0]) < std::abs(J[2])) ||
+             !(std::abs(J[0]) <= kOfxsFilterRowsMaxWidth) ) {
+            return false;
+        }
+        const double wa = ofxsFilterPrefilterClampWidth(std::abs(J[0]), kOfxsFilterRowsMaxWidth);
+        const int n = _entries[0].of(wa);
+        const int W = (std::max)(0, x2 - x1);
+        along->x1 = x1;
+        along->fx.resize(W);
+        along->taps.resize(W);
+        along->ok.resize(W);
+        for (int i = 0; i < W; ++i) {
+            ofxsFilterTransformPixel(H, x1 + i, y, kOfxsFilterAnywhere, false, &along->fx[i], &fy, J);
+            along->ok[i] = tableTaps(along->fx[i], n, wa, &along->taps[i]);
+        }
+
+        return true;
+    }
+
+    // interpolate() at the pixels [x1, x2) of the row, of an affine axis-aligned H whose taps along the row are along
+    // (alongOf, with this row's scratch), into pixels: fy and J are those of every pixel of the row
+    // (ofxsFilterTransformPixel). The same values as interpolate(), computed in the same order: the columns that a run
+    // of pixels reads are computed together, and each pixel's taps along the row are along's. black, if not nullptr:
+    // the pixels x with black[x - x1] nonzero are 0, and their columns are not computed (the pixels beyond the edge
+    // with Black Outside, ofxsFilterEdgeBlack).
+    void interpolateAligned(const Along& along,
+                            int x1,
+                            int x2,
+                            double fy,
+                            const double J[4],
+                            const unsigned char* black,
+                            float* pixels)
+    {
+        if (_clamp) {
+            aligned<true>(along, x1, x2, fy, J, black, pixels);
+        } else {
+            aligned<false>(along, x1, x2, fy, J, black, pixels);
+        }
+    }
+
 private:
     using Store = OfxsFilterRowsScratch::Axis;
     using Phase = OfxsFilterRowsScratch::Phase;
@@ -3808,15 +3886,6 @@ private:
         int n = 0; // 0: empty
         int base = 0;
         int lo = 0, hi = -1;
-    };
-
-    // The taps of the tables (tableTaps): the tap i at the pixel first + offset[i], with the weight k[i]
-    struct Taps
-    {
-        int first = 0;
-        int n = 0;
-        const int* offset = nullptr;
-        const double* k = nullptr;
     };
 
     // The taps across the row of a column (columnTaps): n of them, the tap i at the pixel shift + index[i] from the
@@ -3880,7 +3949,15 @@ private:
         // (Rows (compat) in perspective: each column has the width of the row's line, -1 in the run)
         const int nc = (perColumn(rows) ? -1 : _entries[1].of(wc));
         cover(run, rows, nc, wc, ta.first + ta.offset[0], ta.first + ta.offset[ta.n - 1]);
-        // along the row, over the column results
+        sum<clamp>(run, ta, tmpPix);
+    }
+
+    // a pixel: along the row, its taps ta over the column results of run (which holds them)
+    template <bool clamp>
+    void sum(const Run& run,
+             const Taps& ta,
+             float* tmpPix) const
+    {
         const Store& st = *run.store;
         double acc[nComponents];
         double vmin[nComponents];
@@ -3901,6 +3978,50 @@ private:
                                                   clamp ? &st.hi[e * nComponents] : nullptr, _perPass || _clipNegative, acc, vmin, vmax);
         }
         ofxsFilterRowsFinish<nComponents, clamp>(acc, vmin, vmax, any, black, _perPass || _clipNegative, tmpPix);
+    }
+
+    // interpolateAligned(), with clamp known at compile time: the pixels in chunks, each chunk's columns covered at once
+    // (a chunk keeps the run's store small at large downscales)
+    template <bool clamp>
+    void aligned(const Along& along,
+                 int x1,
+                 int x2,
+                 double fy,
+                 const double J[4],
+                 const unsigned char* black,
+                 float* pixels)
+    {
+        static constexpr int kChunk = 256;
+        // (the row is axis-aligned, Jxy = Jyx = 0: its width across the row is |Jyy|)
+        const double wc = ofxsFilterPrefilterClampWidth(std::abs(J[3]), kOfxsFilterRowsMaxWidth);
+        const int nc = _entries[1].of(wc);
+        Run& run = _runs[0];
+        for (int a = x1; a < x2; a += kChunk) {
+            const int b = (std::min)(x2, a + kChunk);
+            int lo = INT_MAX, hi = INT_MIN;
+            for (int x = a; x < b; ++x) {
+                const int i = x - along.x1;
+                if ( along.ok[i] && !(black && black[x - x1]) ) {
+                    const Taps& ta = along.taps[i];
+                    lo = (std::min)(lo, ta.first + ta.offset[0]);
+                    hi = (std::max)(hi, ta.first + ta.offset[ta.n - 1]);
+                }
+            }
+            if (lo <= hi) {
+                cover(run, true, nc, wc, lo, hi);
+            }
+            for (int x = a; x < b; ++x) {
+                const int i = x - along.x1;
+                float* const pix = pixels + (size_t)(x - x1) * nComponents;
+                if (black && black[x - x1]) {
+                    std::fill_n(pix, nComponents, 0.f);
+                } else if (along.ok[i]) {
+                    sum<clamp>(run, along.taps[i], pix);
+                } else {
+                    perPixel<clamp>(along.fx[i], fy, J, pix);
+                }
+            }
+        }
     }
 
     // ofxsFilterInterpolate2DRows at the pixel

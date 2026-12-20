@@ -959,6 +959,20 @@ where the per-pixel render takes 35 ms (a downscale by 3 with a mild
 perspective), 4.9 against 18 ms (a downscale by 3), 13 against 46 ms (a
 rotation by 20 degrees with a downscale by 2) and 65 against 159 ms (an
 upscale by 2), with Apple clang on arm64.
+Where the transform is also axis-aligned and affine (a scale, a translation,
+a flip), without motion blur, the source position along a row depends on x
+only: each output column's taps along the row are computed once per render
+window, not at each pixel, and each row's columns once per run of 256 pixels
+(`transform3x3RenderRowsAligned`). The sums are the same, in the same order,
+so the output is that of the row buffer, but for the compiler's fusing of
+multiply-adds. On the sector star with Cubic ("Choosing an option"), this
+takes an upscale by 2 from 4.6 to 2.1 times None's time (with Lanczos4, from
+3.7 to 1.9), and the axis-aligned downscales to 0.5 to 0.7 of their former
+time (with Cubic, 15 instead of 26 ns per pixel at 1/2, 78 instead of 116 at
+1/8, 930 instead of 1874 at 1/32). The rest of the gap on an upscale is the
+table: Rows reads its kernels from the table of 64 entries per pixel even at
+the width 1, where the other options evaluate the plain filter, so it can't
+take their render without changing its output.
 
 The tests `functional_prefilter_rows` (the table, the ties, the definition,
 the reach, the edge's reach and the cap), `functional_rows_reference` (the

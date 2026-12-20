@@ -16,9 +16,9 @@
 //   #317);
 // - the two passes (#314): the axis-aligned and axis-swapping transforms that scale no pixel down (fractional
 //   translations, upscales, flips, a homogeneous coordinate other than 1), and the downscales by 3.5 of one
-//   axis without Downscale Filtering (supersampled per pixel, never in two passes; with None, in two passes when
-//   axis-aligned, and with the axes swapped while the output rows are scaled by 1/T or more, for T taps per
-//   axis, per pixel beyond);
+//   axis, along the rows or across them (Rows' aligned path either way), without Downscale Filtering
+//   (supersampled per pixel, never in two passes; with None, in two passes when axis-aligned, and with the axes
+//   swapped while the output rows are scaled by 1/T or more, for T taps per axis, per pixel beyond);
 // - the rotations with a uniform scale down (#315), isotropic footprints that Exact renders per pixel (no
 //   grid approximates them any more);
 // - Feline's lazy render (#292, OfxsFilterFelineLazy) of rotations, a skew and a rotated output scaled down,
@@ -715,6 +715,7 @@ testTwoPass(Instance* inst[2])
         { "270 degrees, half pixel", affine(0., 1., -5.5, -1., 0., 37.), false },
         { "90 degrees, upscale", affine(0., -0.75, 25.3, 0.6, 0., 3.1), false },
         { "upscale x, downscale y by 3.5", affine(0.7, 0., 1.25, 0., 3.5, 0.5), true },
+        { "downscale x by 3.5, upscale y", affine(3.5, 0., 1.25, 0., 0.7, 0.5), true },
         { "90 degrees, downscale x by 3.5", affine(0., -0.8, 30.2, 3.5, 0., 2.5), true },
     };
     testTransforms(inst, transforms, sizeof(transforms) / sizeof(transforms[0]), NULL);
