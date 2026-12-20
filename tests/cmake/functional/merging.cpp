@@ -1,4 +1,5 @@
-// functional_merge_infinite: the Merge operators of ofxsMerging.h on infinite float inputs.
+// functional_merging: the Merge operators of ofxsMerging.h: infinite and huge inputs, the fast path, rows and
+// integer depths, the output check, and the MergeLimit helpers.
 //
 // What it checks:
 // - an infinite input is kept, not clamped to +-FLT_MAX: Plus, Copy, Min, Max and Hypot of an infinity are
@@ -702,5 +703,5 @@ main()
     checkFastPath();
     checkFloatDeviation();
     checkOutputCheck();
-    return SxCheck::summary("merge infinite");
+    return SxCheck::summary("merging");
 }

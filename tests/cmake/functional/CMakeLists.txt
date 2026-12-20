@@ -257,7 +257,7 @@ add_subdirectory(otherdir)
 #      ofxsMaskClampFromMajor picks it from a first major version on; the mix keeps infinities and gives
 #      opposite infinities the one with the larger weight (0 for equal weights); ofxsMaskMixWeight is the weight
 #      that ofxsMaskMixPix applies, bit for bit, for every mask, Mix and clamp (#405). Header-only, as prefilter_roi;
-#    - merge_infinite: the Merge operators of ofxsMerging.h keep an infinite input (Plus of inf is inf), and
+#    - merging: the Merge operators of ofxsMerging.h keep an infinite input (Plus of inf is inf), and
 #      give the limit of their formula where it would make a NaN (inf - inf, inf * 0, inf / inf), each
 #      infinity being the same huge value; the HSL modes give no NaN; MergeLimit's operator<, mergeLimitValue()
 #      and mergeLimitDot(), which the colour plug-ins use; the fast path of ordinary inputs (#441), and
@@ -389,7 +389,7 @@ if(NOT MSVC)
 endif()
 # sx_test_optimise(<target>): -O2 with GCC and clang, for the test programs whose unoptimised build takes minutes
 # (transform3x3_paths: 288 s at -O0, 29 s at -O2, on an Apple M-series Mac; prefilter_feline: 37 s and 5 s), and
-# for merge_infinite, whose row checks need the vectorized loops of mergePixels() (at -O0, a vectorized test that
+# for merging, whose row checks need the vectorized loops of mergePixels() (at -O0, a vectorized test that
 # takes a signaling NaN for a number, as in screen before its NaN-safe branch, can't happen), with
 # the compiler's default contraction (no -ffp-contract option): clang's within a statement, as at -O0, where
 # transform3x3_paths_contract adds -ffp-contract=fast; GCC, on x86-64 without -mfma, contracts nothing, as at -O0
@@ -512,10 +512,10 @@ target_link_libraries(functional_mask_fringe_premult_invert PRIVATE openfx::Supp
 sx_test_program(functional_premult_reference premult_reference.cpp)
 target_include_directories(functional_premult_reference PRIVATE "${SX_SUPPORTEXT_DIR}")
 target_link_libraries(functional_premult_reference PRIVATE openfx::Support)
-sx_test_program(functional_merge_infinite merge_infinite.cpp)
-target_include_directories(functional_merge_infinite PRIVATE "${SX_SUPPORTEXT_DIR}")
-target_link_libraries(functional_merge_infinite PRIVATE openfx::Support)
-sx_test_optimise(functional_merge_infinite)
+sx_test_program(functional_merging merging.cpp)
+target_include_directories(functional_merging PRIVATE "${SX_SUPPORTEXT_DIR}")
+target_link_libraries(functional_merging PRIVATE openfx::Support)
+sx_test_optimise(functional_merging)
 sx_test_program(functional_mock_host mock_host.cpp)
 target_link_libraries(functional_mock_host PRIVATE openfx::Support)
 sx_test_program(functional_multiplane multiplane.cpp)
