@@ -272,6 +272,13 @@ constexpr double kBlurAmbiguous = 15.;
 constexpr int kBlurLags = 32;
 
 // 4. Comparing two grain samples
+//
+// compare(), with CompareTolerances and correlationArea(), is the C++ side of SeGrain's planned sample analysis
+// (the fitted grain's render compared with the sample); grain_fit.cpp's round trip uses it today. The consumers'
+// parity tests compare grain with parity/grainstats.py's compare() instead, whose correlation area is the sum of
+// the squared 2-D autocorrelation over every (dx, dy) lag up to its AREA_LAG, from the Fourier transform of the
+// grain, with each squared lag corrected for its estimation bias (Bartlett's variance); correlationArea() below
+// takes the autocorrelation as separable, from the lags along x and along y only, which measure() gives.
 
 struct CompareTolerances
 {

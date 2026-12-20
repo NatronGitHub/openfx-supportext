@@ -50,118 +50,77 @@ reference host accepts, SeNoise's histogram, grain statistics
 repositories call them through their SupportExt submodule
 (`SupportExt/parity/`). They are not part of any CMake component.
 
-Filtering and transforms
-------------------------
+Components
+----------
 
-[doc/filtering.md](doc/filtering.md) describes the filters, the render paths of
-Transform3x3, the six Downscale Filtering options (Exact, Rows, Rows (compat), Feline,
-Supersampling and None: their definitions, how to choose one in "Choosing an option",
-the measurements of Feline and Rows, and the reference-host behaviour that Rows (compat)
-reproduces), and the RoI rules.
+Each header documents its own API at its top. The CMake component that
+compiles a header's sources is in parentheses; a header without one is header
+only. [cmake/SupportExt.cmake](cmake/SupportExt.cmake) lists the components,
+their sources and what they link.
 
-Noise
------
-
-[ofxsNoise.h](ofxsNoise.h) (header only, namespace `OFX::Noise`) has Perlin's gradient noise, on a
-lattice hashed with lowbias32. It repeats only every 2^32 cells along each axis, so an animated z
-does not loop. A `NoisePeriod` (the last argument, aperiodic by default) gives a period in lattice
-cells along x, y, z and w (0: aperiodic): each lattice coordinate is taken modulo its period before
-the hash, so the noise repeats after a period along that axis, and only along it (bit for bit where
-the shifted coordinate is exact in double, else within the rounding of that coordinate). fbm and
-turbulence loop with it only if the lacunarity is an integer, and a lattice that the plug-in rotates
-hides the period. A period along z that is a multiple of 16 (32 in 4D) also adds z to the hash
-instead of hashing it, so that z neighbours take consecutive gradients (anticorrelated in 3D), and the
-noise also repeats every 16 (32) cells. In 3D, that is the lattice of the reference host's Noise,
-which repeats every 16 cells along z when unrotated, with its statistics (3D std 0.229, z
-correlation -0.28, against 0.258 and -0.025 for the hashed lattice; measured): a converted graph
-uses the periods (0, 0, 16). Every other period keeps the hashed lattice and its statistics.
-
-The functions:
-
-- `hash32(v, seed)`: the lowbias32 hash of `v ^ seed`;
-- `noise<dIn, dOut>(in, out, seed, period)`: the gradient noise at a point of 1 to 4
-  dimensions, 0 at the lattice points, within [-1, 1] in 1D and 2D (with gradients distributed as
-  the reference's 1D and 2D noises, measured); in 3D within about [-1, 1] (its bound is about
-  1.045), and in 4D within about [-1.5, 1.5] (beyond [-1, 1] at about 1 point in 10^5); each of
-  the 1 to 3 output components is an independent noise;
-- `fbm<dIn, dOut>(in, out, octaves, lacunarity, gain, seed, period)`: the sum over the
-  octaves i of gain^i times the noise at in × lacunarity^i;
-- `turbulence<dIn, dOut>(...)`: the same sum, of the absolute values of the noises;
-- `nyquistOctaves(octaves, lacunarity, cellsPerPixel)`: how many octaves to compute: octave i > 0 is
-  computed while octave i - 1 has fewer than 0.5 lattice cells per pixel (along the pixel axis where
-  it has the fewest), so the sum stops after the first octave at or past the Nyquist limit.
-
-The values are frozen to about 1e-15, not bit for bit across platforms: a fused multiply-add,
-which some compilers and processors use, changes their last bits.
-
-`noisePlane(m, z, xRotate, yRotate)` builds the plane of the 3D noise that an image samples. It
-takes the 2D affine matrix `m` from the pixel (x, y) to the noise plane (the plug-in's transform and
-size; its last row is ignored), puts the plane at depth `z`, and turns it about the lattice origin by
--yRotate degrees about the lattice's y axis, then by -xRotate degrees about its x axis (right-handed
-rotations), so that the image shows the noise turned by X Rotate and Y Rotate. It returns a
-`NoisePlane`, whose `dx`, `dy` and `origin` give the lattice point origin + x dx + y dy of the
-pixel (x, y), which its `point(x, y, p)` computes; its `matrix()` is the same plane as a `Matrix3x3`
-of columns dx, dy and origin; its `cellsPerPixel()` is the smaller of |dx| and |dy|, the argument of
-`nyquistOctaves`. NoiseOFX's X Rotate and Y Rotate and SeGrain's version 2 use
-this rotation.
-
-Sector star
------------
-
-[ofxsSectorStar.h](ofxsSectorStar.h) (header only, namespace `OFX::SectorStar`, no OFX
-dependency) gives the exact mean of a sector star over a pixel's footprint, in double precision: the
-sinusoidal star of ISO 12233:2014 ($m + a\cos(N\theta + \varphi)$ between an inner and an outer
-radius, phase 0 a maximum at θ = 0) or its binary variant, with its own levels inside and outside.
-It is the ground truth for filter comparisons (resampling, Downscale Filtering, blurs) and the
-pixels of a test pattern: `meanOverParallelogram` and `meanOverRow` give an affine view's pixels,
-with an optional aperture, `meanOverPolygon` the mean over any simple polygon, and
-`meanOverBoxHomography` a perspective view's output pixel (the image-space box, not the uniform mean
-over its preimage); `value` and `localFrequency` give the chart and its frequency at a point. The
-means are within 4.3e-12 of a brute-force quadrature (measured; 1.5e-10 within 1.5 pixels of a
-perspective view's vanishing line), and its Python twin is
-`tools/sectorstar.py`; [doc/sector-star.md](doc/sector-star.md) explains the method.
-
-Time domain
------------
-
-[ofxsTime.h](ofxsTime.h) holds the time helpers: the Shutter params of motion blur (compiled from
-`ofxsShutter.cpp`, the `SHUTTER` component) and, header only,
-`OFX::ofxsTimeDomainUnionOfConnectedClips()`: the time domain of an effect whose image inputs are
-all optional. The spec's default time domain is the union of the frame ranges of the non-optional
-inputs, infinite without one, so a host that follows it gives such an effect an infinite range even
-when a finite input is connected. The effect traps `kOfxImageEffectActionGetTimeDomain` in the
-general context and returns this function's result: the union of the frame ranges of its connected
-image inputs (unconnected ones never count: Natron reports the project's range for them; mask inputs
-are optional too, may cover only part of the frames, and are not passed). As in the spec's default,
-an input that is infinite on a side (a generator) makes the union infinite on that side. When no
-input counts (none connected, or only NaN or empty ranges), the function returns false and the
-effect should return false too, which leaves the time domain to the host. `ofxsFrameIsInfiniteMin()`
-and `ofxsFrameIsInfiniteMax()` tell the infinite ends (`kOfxFlagInfiniteMin` and
-`kOfxFlagInfiniteMax`, or beyond), which an effect that offsets a range keeps as they are.
-
-Grain fitting
--------------
-
-[ofxsGrainFit.h](ofxsGrainFit.h) (the `GRAINFIT` component, namespace `OFX::GrainFit`, no OFX
-dependency) fits a lattice-noise grain generator, such as SeGrain or GrainOFX, to a grain sample in
-closed form: `measure()` gives the statistics of a sample per source level, `planeStats()` those of
-the generator's noise on each channel's plane, and `fit()` the sizes along x and y, the colour mix,
-the intensities, the blacks and a Gaussian blur of the grain, with flags for what the sample can't
-identify (a size finer than the noise's limit, a blur too narrow or too weak to tell from none; the
-black of a single level). `compare()` compares the statistics of two samples within standard errors. Its
-numpy twin is `parity/grainfit.py`, and [doc/film-grain.md](doc/film-grain.md) explains the
-statistics of film grain, the method and its accuracy. Its OFX side,
-[ofxsGrainAnalyze.h](ofxsGrainAnalyze.h) (header-only, in the same component), is what a grain
-generator's "Analyze Sample" button calls: `analyzeSample()` fetches a rectangle of a clip over a
-frame range, at any render scale and pixel aspect ratio, in 8-bit, 16-bit or float, with its clean
-source if there is one, and returns the fit, the statistics and the pixel counts; the plug-in sets
-its own params from them. It uses the header-only FFT
-[pocketfft](https://github.com/mreineck/pocketfft) (BSD-3-Clause), which `cmake/SupportExt.cmake`'s
-`supportext_pocketfft()` downloads at configure time at the commit pinned in `cmake/pocketfft.cmake`
-(or takes from `-DSUPPORTEXT_POCKETFFT=<path>`), checks and patches; any consumer can call it for
-its own targets. A binary that includes pocketfft ships its licence notice, which CMake writes to
-`<build>/pocketfft/LICENSE_pocketfft.txt`, also named by the global property
-`SUPPORTEXT_POCKETFFT_LICENCE`.
+- Images and processing: [ofxsPixelProcessor.h](ofxsPixelProcessor.h),
+  [ofxsCopier.h](ofxsCopier.h), [ofxsCoords.h](ofxsCoords.h) (pixel and
+  canonical coordinates), [ofxsMatrix2D.h](ofxsMatrix2D.h),
+  [ofxsMacros.h](ofxsMacros.h), [ofxsNonFinite.h](ofxsNonFinite.h)
+  (comparison-only clamps of non-finite values), and the plug-in side thread
+  suite [ofxsThreadSuite.h](ofxsThreadSuite.h) (`THREADS`, and `OPENMP`).
+- Masking, mixing and merging: [ofxsMaskMix.h](ofxsMaskMix.h),
+  [ofxsMerging.h](ofxsMerging.h) (the Merge operators),
+  [ofxsImageBlenderMasked.h](ofxsImageBlenderMasked.h) and
+  [ofxsRGBAProcessing.h](ofxsRGBAProcessing.h) (the R, G, B and A selection of
+  the colour plug-ins).
+- Planes, views and inputs: [ofxsMultiPlane.h](ofxsMultiPlane.h) and
+  [ofxsMaskFromInput.h](ofxsMaskFromInput.h) with
+  [ofxsInjectProcessor.h](ofxsInjectProcessor.h) (`MULTIPLANE`),
+  [ofxsMultiView.h](ofxsMultiView.h).
+- Filtering and transforms: [ofxsFilter.h](ofxsFilter.h) (header only), and
+  [ofxsTransform3x3.h](ofxsTransform3x3.h) with
+  [ofxsTransform3x3Processor.h](ofxsTransform3x3Processor.h)
+  (`TRANSFORM3X3`). [doc/filtering.md](doc/filtering.md) describes the
+  filters, the render paths of Transform3x3, the six Downscale Filtering
+  options (Exact, Rows, Rows (compat), Feline, Supersampling and None: their
+  definitions, and how to choose one), the measurements of Feline and Rows,
+  the reference-host behaviour that Rows (compat) reproduces, and the RoI
+  rules.
+- Generators: [ofxsGenerator.h](ofxsGenerator.h) (`GENERATOR`),
+  [ofxsRamp.h](ofxsRamp.h) (`RAMP`), [ofxsCurves.h](ofxsCurves.h) (the ramp
+  and soft-edge curves), [ofxsNoise.h](ofxsNoise.h) (lattice gradient noise,
+  its fractal sums and the rotated noise plane), and
+  [ofxsSectorStar.h](ofxsSectorStar.h) (the exactly box-filtered sector star,
+  no OFX dependency; its Python twin is `tools/sectorstar.py`, and
+  [doc/sector-star.md](doc/sector-star.md) explains the method).
+- Grain fitting: [ofxsGrainFit.h](ofxsGrainFit.h) (`GRAINFIT`, no OFX
+  dependency) measures a grain sample and fits a lattice-noise grain
+  generator to it; its numpy twin is `parity/grainfit.py`, and
+  [doc/film-grain.md](doc/film-grain.md) explains the method. Its OFX side,
+  [ofxsGrainAnalyze.h](ofxsGrainAnalyze.h) (header only, in the same
+  component), is what a grain generator's "Analyze Sample" button calls:
+  `analyzeSample()` fetches a rectangle of a clip over a frame range, at any
+  render scale and pixel aspect ratio, in 8-bit, 16-bit or float, with its
+  clean source if there is one, and returns the fit, the statistics and the
+  pixel counts. The fit uses the
+  header-only FFT [pocketfft](https://github.com/mreineck/pocketfft)
+  (BSD-3-Clause), which `supportext_pocketfft()` downloads at configure time:
+  a binary that includes it ships its licence notice, which CMake writes to
+  `<build>/pocketfft/LICENSE_pocketfft.txt`.
+- Time: [ofxsTime.h](ofxsTime.h), the Shutter params of motion blur
+  (`SHUTTER`) and the time domain of an effect from its connected inputs.
+- Params and files: [ofxsParamHelpers.h](ofxsParamHelpers.h),
+  [ofxsFormatResolution.h](ofxsFormatResolution.h),
+  [ofxsFileOpen.h](ofxsFileOpen.h) (`FILEOPEN`), [ofxsLut.h](ofxsLut.h)
+  (colour-space and bit-depth conversions, `LUT`), and
+  [ofxsAnalysisScope.h](ofxsAnalysisScope.h) (the scope of an analysis).
+- Overlays and interacts: [ofxsOverlayDraw.h](ofxsOverlayDraw.h) (OpenGL or
+  the OFX 1.5 DrawSuite, `OVERLAY`), [ofxsOGLTextRenderer.h](ofxsOGLTextRenderer.h)
+  (`TEXT`), [ofxsPositionInteract.h](ofxsPositionInteract.h)
+  (`POSITION_INTERACT`), [ofxsTransformInteract.h](ofxsTransformInteract.h)
+  (`TRANSFORM_INTERACT`), [ofxsRectangleInteract.h](ofxsRectangleInteract.h)
+  (`RECTANGLE_INTERACT`) and [ofxsTracking.h](ofxsTracking.h) (`TRACKING`).
+- OpenGL: the loader [ofxsOGLUtilities.h](ofxsOGLUtilities.h) with glad
+  (the `OPENGL` and `EGL` options), [ofxsOGLDebug.h](ofxsOGLDebug.h), and the
+  function tables of [ofxsOGLFunctions.h](ofxsOGLFunctions.h)
+  (`OGL_FUNCTIONS`, and the `OSMESA` option; see
+  [ofxsOGLFunctions-README.md](ofxsOGLFunctions-README.md)).
 
 Contributing
 ------------

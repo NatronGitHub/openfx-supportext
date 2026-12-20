@@ -30,9 +30,10 @@ with `venv` and access to PyPI (`PYTHON=python3.13` picks another
 interpreter). It runs glad with `--reproducible`, which uses the OpenGL
 specification (`gl.xml`) and `khrplatform.h` packaged with glad 0.1.34 instead
 of downloading the latest ones, renames `glad.c` to `glad.cpp` (the plug-ins'
-build files compile no `.c` files), and applies `tools/glad/patches/*.patch`
-in name order, all in a temporary directory: `glad/` (or `OUTDIR`) changes only
-when every patch applied.
+build files compile no `.c` files), all in a temporary directory. The
+generated files are glad's output unchanged: a problem in them is fixed outside
+them (a hand fix would need a patch that the script applies, added with the
+first such fix).
 
 Adding an extension
 -------------------
@@ -42,20 +43,3 @@ run `tools/glad/regenerate.sh`, and commit the script with the regenerated
 files. The header comment of `glad.h` records the new list and command line.
 Moving to another glad version, or to a newer specification, changes more than
 the new extension: review the whole diff of the generated files.
-
-Adding a patch
---------------
-
-Prefer fixing the problem outside the generated files. When a hand fix to them
-is unavoidable:
-
-1. edit `glad/glad.h`, `glad/glad.cpp` or `glad/KHR/khrplatform.h`;
-2. write the patch, a header (what it fixes, why, and the issue URL), then the
-   diff from the top of the checkout:
-   `{ cat header.txt; echo; git diff --no-color --no-ext-diff --src-prefix=a/ --dst-prefix=b/ -- glad/glad.h glad/glad.cpp glad/KHR/; } > tools/glad/patches/NNNN-short-name.patch`,
-   with `NNNN` one more than the last patch (the explicit options keep the
-   `a/` and `b/` prefixes that the script strips, whatever your git settings);
-3. run `tools/glad/regenerate.sh --check`, and commit the patch with the edited
-   files.
-
-There are no patches today: the generated files are glad's output unchanged.

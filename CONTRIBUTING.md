@@ -157,12 +157,17 @@ ignores it, and CMake only warns that the variable is unused.
   helper tests only, informative) and the unit tests of `parity/` and `tools/`
   on ready pull requests, then macOS once Linux and MSVC pass; drafts run
   none, and neither do pull requests that change only `doc/`, Markdown files,
-  `LICENSE`, the `.gitignore` files, the license header template or
-  `tests/cmake/tools/` (tests-only ones do run it). A pull request labelled
+  `LICENSE`, the `.gitignore` files, the license header template, the Python
+  and shell scripts of `tests/cmake/tools/` or `tools/glad/` (tests-only ones
+  do run it). `glad.yml` checks, when `glad/` or `tools/glad/` changes, that
+  `tools/glad/regenerate.sh` reproduces the committed loader byte for byte
+  ([tools/glad/README.md](tools/glad/README.md)). A pull request labelled
   `ci:skip` runs only MSVC. Maintainers can also start it on demand
   (`gh workflow run ci.yml --ref <branch>`), which runs every job but macOS.
   MSVC compile-checks and runs the functional and regression tests; Linux and
-  macOS also build openfx-misc with the branch and render its plug-ins.
+  macOS also build openfx-misc with the branch and render its plug-ins, and
+  Linux builds the C++ maintainer tools of `tests/cmake/tools/` without
+  running them.
   `extended.yml` runs weekly: the Linux and macOS builds, Windows with MSYS2
   UCRT64, and compile checks in C++20 and C++23. To check rendered output and
   OFX 1.4 hosts locally, from an openfx-misc clone with its submodules:
@@ -193,12 +198,12 @@ ignores it, and CMake only warns that the variable is unused.
   `functional_sector_star_twin` does.
 - `parity/` has the Natron-independent tools of the parity tests against a
   reference host ([parity/README.md](parity/README.md)). Their unit tests run
-  without the reference host, and `ci.yml` runs them:
-  `python3 -I parity/test_nk.py` and `python3 -I parity/test_refhost_diff.py`
-  (the latter needs numpy for one of its tests). `parity/test_grainfit.py`
-  also checks that `grainfit.py` gives the C++ results when `GRAINFIT_CPP`
-  names the `functional_grain_fit` test program, as ctest's
-  `functional_grain_fit_twin` does.
+  without the reference host, and `ci.yml` runs every `parity/test_*.py` with
+  numpy (`python3 -I parity/test_<tool>.py`).
+  `parity/test_grainfit.py` also checks that `grainfit.py` gives the C++
+  results when `GRAINFIT_CPP` names the `functional_grain_fit` test program,
+  as ctest's `functional_grain_fit_twin` does (defined where CMake finds a
+  Python 3 with numpy: in CI, the Linux jobs); the Parity job skips that test.
 - Check the OpenFX specification before writing or reviewing code that uses
   the OFX API: the `include/` headers and `Documentation/sources/Reference/`
   of [AcademySoftwareFoundation/openfx](https://github.com/AcademySoftwareFoundation/openfx),
