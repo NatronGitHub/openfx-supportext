@@ -753,7 +753,11 @@ template <typename PIX>
 inline PIX
 mergeFiniteInput(PIX v)
 {
-    return std::numeric_limits<PIX>::is_integer ? v : clampBeyondFloatRange<PIX>(v);
+    if constexpr (std::numeric_limits<PIX>::is_integer) {
+        return v;
+    } else {
+        return clampBeyondFloatRange<PIX>(v);
+    }
 }
 
 /**

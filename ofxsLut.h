@@ -678,7 +678,7 @@ rec709Luminance(const T& r,
                 const T& g,
                 const T& b)
 {
-    return 0.2125 * r + 0.7154 * g + 0.0721 * b;
+    return static_cast<T>(0.2125 * r + 0.7154 * g + 0.0721 * b);
 }
 
 template<typename T>

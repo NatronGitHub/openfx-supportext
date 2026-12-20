@@ -35,6 +35,14 @@
 // responsibility of the operator that would make it.
 //
 // Prints one line per failed check, and exits with 0 if all passed.
+//
+// The checks pass constants beyond the float range (1e39) to the conversions, and MSVC, once it has inlined
+// roundFromDouble(), folds its first T(v) although its range test excludes such a value, and warns of an
+// overflow in constant arithmetic (C4756). Plug-ins convert pixel values, never such constants.
+#ifdef _MSC_VER
+#pragma warning(disable : 4756)
+#endif
+
 #include <algorithm>
 #include <cfloat>
 #include <cmath>
@@ -231,6 +239,10 @@ checkInteger()
     const unsigned char Bzero[4] = { 0, 0, 0, 0 };
     mergePixel<eMergePinLight, unsigned char, 4, 255>(false, Amax, Amax[3], Bzero, Bzero[3], d8);
     check(d8[0], 255, "8-bit Pin Light: 2 (255 - 127) = 256 gives 255, not a wrapped value");
+    const unsigned char greyA[4] = { 100, 100, 100, 255 };
+    const unsigned char greyB[4] = { 50, 50, 50, 255 };
+    mergePixel<eMergeHue, unsigned char, 4, 255>(false, greyA, greyA[3], greyB, greyB[3], d8);
+    check(d8[0], 50, "8-bit Hue (an HSL mode, whose inputs mergeFiniteInput leaves unchanged): a grey's hue on a grey gives B");
     const unsigned short A16[3] = { 10000, 60000, 32768 };
     const unsigned short B16[3] = { 50000, 20000, 0 };
     unsigned short d16[3];

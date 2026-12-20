@@ -1387,7 +1387,7 @@ ofxsFilterResize2d(const PIX* a, // pointer to the first sample of line 0 (not t
                                   v);
             // normalize by the surface of the pixel
             for (size_t k = 0; k < depth; ++k) {
-                v[k] /= vwidth * vheight;
+                v[k] = static_cast<float>( v[k] / (vwidth * vheight) ); // (the division in double)
             }
         }
     }
