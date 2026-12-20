@@ -27,7 +27,8 @@
 //   is sized from whole rows (ofxsFilterRowsWidthsRegion); on keystones, tiles rendered from their RoI equal the
 //   whole render, at render scale 1 and 0.5, with a PAR of 16/15, a cropped source and without the project's format,
 //   and with an infinite source RoD, or a finite one beyond the int range in pixels (at a PAR below 1), the RoI holds
-//   the finite one's; a project offset beyond that range renders as no project.
+//   the finite one's; a project offset beyond that range renders as no project; and motion blur over a shutter whose
+//   samples are all the same image renders exactly as without motion blur.
 // The cases vary the render scale, both PARs, canTransform, the mask, Exact, Feline and Rows, the filter (Cubic,
 // Keys, Lanczos6, Impulse), scale-only, 90-degree, rotated and projective transforms, scaled down or not;
 // a few cases have their margins written out by hand.
@@ -127,6 +128,9 @@ public:
     OFX::Matrix3x3 inverse;
     double velocity = 0.; // the inverse transform's translation in x per frame (0: not animated)
     double offTimeShift = 0.; // the inverse transform's translation in x at every time but 0 (a step at time 0)
+    // the inverse transform times 2^floor(time * scaleSteps) (0: none): the same projective transform, but another matrix at
+    // each step, so that motion blur renders (no transform is equal to the others) a shutter whose samples are all one image
+    double scaleSteps = 0.;
     bool identity = false; // what isIdentity(time) says at time 0, and at every time without offTimeShift
 
     bool isIdentity(double time) OVERRIDE { return identity && ( (time == 0.) || (offTimeShift == 0.) ); }
@@ -170,6 +174,12 @@ private:
         H.m[2] += velocity * time;
         if (time != 0.) {
             H.m[2] += offTimeShift;
+        }
+        if (scaleSteps != 0.) {
+            const double k = std::ldexp( 1., (int)std::floor(time * scaleSteps) );
+            for (double& v : H.m) {
+                v *= k;
+            }
         }
         if (invert) {
             // the forward transform, which the RoD action asks for
@@ -1031,6 +1041,7 @@ struct RowsCfg
     int extend = 1; // the Extend Edges param (-1: none)
     bool motionBlur = false;
     double velocity = 0.;
+    double scaleSteps = 0.; // TestTransform::scaleSteps
     OfxPointD rs = { 1., 1. };
     double par = 1.;
     bool fielded = false;
@@ -1103,6 +1114,7 @@ rowsRender(const RowsCfg& c,
     }
     in.plugin->inverse = c.H;
     in.plugin->velocity = c.velocity;
+    in.plugin->scaleSteps = c.scaleSteps;
     RenderImageOf<PIX> src( srcB, [](int, int) { return 0; } );
     for (int y = srcB.y1; y < srcB.y2; ++y) {
         for (int x = srcB.x1; x < srcB.x2; ++x) {
@@ -1673,7 +1685,8 @@ testExtendEdgesTiles()
 // PAR of 16/15, with a source cropped on its left, without the project, and fielded. With an infinite source RoD, or a
 // finite one beyond the int range in pixels (+-2e9 at PAR 0.5), the RoI of a tile is valid and holds the one of the
 // finite RoD (the widths of every column of its rows, up to the cap); a project offset beyond that range renders as no
-// project.
+// project. Motion blur over a shutter whose samples are all the same image (as different matrices) renders exactly as
+// without motion blur.
 // These cases check that code path and the tiles against the whole render, but none of them fails without the widened
 // region: Rows' own margins already cover the widths at the row's ends there, also with Lanczos6, tiles of 5 x 3
 // pixels, stronger keystones and other corner pins (measured). The widening is a bound that no tested case needs yet.
@@ -1788,6 +1801,37 @@ testRowsCompatTiles()
                     }
                 }
             }
+        }
+    }
+    // motion blur (renderRowsMotionBlur, one pixel per sample) over a shutter whose samples are all the same image (the
+    // same projective transform, as matrices that differ by a power of 2, TestTransform::scaleSteps): the render without
+    // motion blur, exactly, since the mean of equal floats in double is exact. Rows (compat)'s setup of each transform and
+    // its widths across each row in perspective are cached there per transform and per row (a stale row's widths, or a
+    // missing edge cut, would differ), with Black Outside, the project's format, Cubic and Lanczos4
+    for (OFX::FilterEnum filter : { OFX::eFilterCubic, OFX::eFilterLanczos4 }) {
+        gSrcRoD = { 0., 0., 100., 100. };
+        RowsCfg c;
+        c.id = (filter == OFX::eFilterCubic) ? "Rows (compat), keystone, motion blur over one image" :
+               "Rows (compat), keystone, Lanczos4, motion blur over one image";
+        c.H = rowsCornerPin(kKeystone);
+        c.filter = filter;
+        c.extend = -1;
+        c.blackOutside = true;
+        c.down = OFX::eFilterDownscaleRowsCompat;
+        c.project = true;
+        c.win = OfxRectI{ 0, 0, 120, 100 };
+        const std::vector<float> still = rowsRender<float>(c, c.win);
+        c.motionBlur = true;
+        c.scaleSteps = 8.; // 4 matrices over the shutter of 0.5
+        const std::vector<float> blurred = rowsRender<float>(c, c.win);
+        size_t differ = 0;
+        for (size_t i = 0; i < still.size(); ++i) {
+            differ += (blurred[i] != still[i]);
+        }
+        ++gChecks;
+        if ( still.empty() || (blurred.size() != still.size()) || (differ != 0) ) {
+            ++gFailures;
+            std::printf("FAIL %s: %zu of %zu values differ from the render without motion blur\n", c.id, differ, still.size());
         }
     }
     // a project offset beyond the int range of the pixels: its format is clamped, not converted

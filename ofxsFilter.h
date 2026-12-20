@@ -4471,12 +4471,15 @@ ofxsFilterRowsReferenceBox(const OFX::Matrix3x3& H,
 //   least each) beyond the centres of pL and pR, and one column more. The width of a column is the line from
 //   wL to wR over B - A columns, counted from the first column of the buffer that exists (the source RoD's
 //   first one, or the first one that the format needs).
+// reference: the reference's box of the output for H and rod (ofxsFilterRowsReferenceBox), or nullptr where there is
+// none; it doesn't depend on the row, so a caller of many rows computes it once.
 inline bool
 ofxsFilterRowsCrossOfRow(const OFX::Matrix3x3& H,
                          int y,
                          const OfxRectI& rod,
                          bool hasFormat,
                          const OfxRectI& format,
+                         const OfxRectI* reference,
                          OfxsFilterRowsCross* cross)
 {
     cross->on = false;
@@ -4527,8 +4530,8 @@ ofxsFilterRowsCrossOfRow(const OFX::Matrix3x3& H,
     if ( !(xlo <= xhi) ) {
         return false;
     }
-    OfxRectI box = {0, 0, 0, 0};
-    const bool boxed = ofxsFilterRowsReferenceBox(H, rod, &box);
+    const bool boxed = (reference != nullptr);
+    const OfxRectI box = boxed ? *reference : OfxRectI{0, 0, 0, 0};
     const bool past = hasFormat && ( !boxed || (box.x2 > format.x2) );
     if ( (xhi >= reach) && !hasFormat ) {
         return false;
@@ -4622,6 +4625,21 @@ ofxsFilterRowsWidthsRegion(const OFX::Matrix3x3& H,
     }
 
     return r;
+}
+
+// ofxsFilterRowsCrossOfRow with the reference's box computed here
+inline bool
+ofxsFilterRowsCrossOfRow(const OFX::Matrix3x3& H,
+                         int y,
+                         const OfxRectI& rod,
+                         bool hasFormat,
+                         const OfxRectI& format,
+                         OfxsFilterRowsCross* cross)
+{
+    OfxRectI box = {0, 0, 0, 0};
+    const bool boxed = ofxsFilterRowsReferenceBox(H, rod, &box);
+
+    return ofxsFilterRowsCrossOfRow(H, y, rod, hasFormat, format, boxed ? &box : nullptr, cross);
 }
 
 // Rows (compat) with Black Outside: whether the taps along the output rows repeat the edge pixels of the source instead
