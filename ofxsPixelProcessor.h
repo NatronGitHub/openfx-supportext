@@ -33,7 +33,7 @@
 #include "ofxsImageEffect.h"
 #include "ofxsMultiThread.h"
 #include "ofxsThreadSuite.h"
-#include "ofxsMaskMix.h" // MaskClampEnum
+#include "ofxsMaskMix.h" // MaskClampEnum, PremultRuleEnum
 
 /** @file This file contains a useful base class that can be used to process images
 
@@ -352,6 +352,7 @@ protected:
     bool _premult;
     int _premultChannel;
     bool _premultInvert; // (un)premult by 1 - alpha (ofxsPremult)
+    PremultRuleEnum _premultRule; // the (un)premult rule of the premult copiers (ofxsCopier.h)
     bool _doMasking;
     double _mix;
     bool _maskInvert;
@@ -375,6 +376,7 @@ public:
         , _premult(false)
         , _premultChannel(3)
         , _premultInvert(false)
+        , _premultRule(PremultRuleEnum::ePremultRuleLegacy)
         , _doMasking(false)
         , _mix(1.)
         , _maskInvert(false)
@@ -453,12 +455,14 @@ public:
     void setPremultMaskMix(bool premult,
                            int premultChannel,
                            double mix,
-                           bool premultInvert = false)
+                           bool premultInvert = false,
+                           PremultRuleEnum premultRule = PremultRuleEnum::ePremultRuleLegacy)
     {
         _premult = premult;
         _premultChannel = premultChannel;
         _mix = mix;
         _premultInvert = premultInvert;
+        _premultRule = premultRule;
     }
 
 protected:
