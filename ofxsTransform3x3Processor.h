@@ -357,10 +357,8 @@ transform3x3InterpolateRowOf(const Transform3x3Sampling& s,
                 compatRow.repeatAlong = s.blackOutside && ofxsFilterRowsRepeatsEdge(H);
             }
             if constexpr (Traits::cutEdge) {
-                const OfxPointD one = { 1., 1. };
-                compatCut = s.blackOutside && (filter != eFilterBox) && ofxsFilterOutputQuadOf(H, rod, one, &compatQuad);
+                compatCut = s.blackOutside && (filter != eFilterBox) && ofxsFilterRowsReferenceBox(H, rod, &compatBox, &compatQuad);
                 if (compatCut) {
-                    ofxsFilterRowsCompatBox(compatQuad, &compatBox);
                     edgeCut = false; // the cut replaces Rows' edge
                 }
             }

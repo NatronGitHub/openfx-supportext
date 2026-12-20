@@ -3721,6 +3721,27 @@ ofxsFilterInterpolate2DRows(double fx,
     const char* data = (const char*)srcImg->getPixelData();
     const std::ptrdiff_t rowBytes = srcImg->getRowBytes();
     constexpr std::ptrdiff_t pixelBytes = nComponents * sizeof(PIX);
+    // The taps across the column (or row) ta.first + i along the row, or nullptr where there are none (a zero weight
+    // along the row, or no tap across it). They depend only on where the line crosses the column (and, Rows (compat) in
+    // perspective, on its width): without a slope (a scale), every column has the same taps, computed once. The same
+    // values in the same order, so the same result.
+    double fPrev = 0.;
+    [[maybe_unused]] double wPrev = 0.; // (Rows (compat) in perspective: the width of that column)
+    int have = 0; // 0: none yet; 1: tc holds the taps at fPrev (and wPrev); -1: there are none at fPrev
+    const auto columnTaps = [&](int i) -> const OfxsFilterRowsTaps<filter>* {
+        if (ta.k[i] == 0.) {
+            return nullptr;
+        }
+        const double f = fc + slope * (alongColumn(ta.first + i) + 0.5 - fa);
+        const double wci = ofxsFilterRowsColumnWidth<Traits>(compat, perColumn, ta.first + i, wc);
+        if ( (have == 0) || (f != fPrev) || (Traits::perspectiveLine && (wci != wPrev)) ) {
+            fPrev = f;
+            wPrev = wci;
+            have = ofxsFilterRowsTaps<filter, Traits>(f, wci, blackOutside, cb1, cb2, cr1, cr2, &tc) ? 1 : -1;
+        }
+
+        return (have > 0) ? &tc : nullptr;
+    };
     // Deringing: the range clamp of each pass
     const bool perPass = clamp && (clampMode == FilterClampEnum::eFilterClampNegative);
     if (perPass || clipNegative) {
@@ -3736,21 +3757,9 @@ ofxsFilterInterpolate2DRows(double fx,
             vmax[c] = -HUGE_VAL;
         }
         bool any = false;
-        double fPrev = 0.;
-        [[maybe_unused]] double wPrev = 0.; // (Rows (compat) in perspective: the width of that column)
-        int have = 0; // the taps of a column, computed once where they don't change (as below)
         for (int i = 0; i < ta.n; ++i) {
-            if (ta.k[i] == 0.) {
-                continue;
-            }
-            const double f = fc + slope * (alongColumn(ta.first + i) + 0.5 - fa);
-            const double wci = ofxsFilterRowsColumnWidth<Traits>(compat, perColumn, ta.first + i, wc);
-            if ( (have == 0) || (f != fPrev) || (Traits::perspectiveLine && (wci != wPrev)) ) {
-                fPrev = f;
-                wPrev = wci;
-                have = ofxsFilterRowsTaps<filter, Traits>(f, wci, blackOutside, cb1, cb2, cr1, cr2, &tc) ? 1 : -1;
-            }
-            if (have < 0) {
+            const OfxsFilterRowsTaps<filter>* const t = columnTaps(i);
+            if (!t) {
                 continue;
             }
             const int ia = ta.index[i];
@@ -3758,8 +3767,8 @@ ofxsFilterInterpolate2DRows(double fx,
             double r[nComponents];
             double lo[nComponents];
             double hi[nComponents];
-            const unsigned char fl = ofxsFilterRowsColumn<PIX, nComponents, clamp>(base, rows ? rowBytes : pixelBytes, tc.k, tc.index, tc.n,
-                                                                                  tc.black, perPass, clipNegative, r, lo, hi);
+            const unsigned char fl = ofxsFilterRowsColumn<PIX, nComponents, clamp>(base, rows ? rowBytes : pixelBytes, t->k, t->index, t->n,
+                                                                                  t->black, perPass, clipNegative, r, lo, hi);
             any = any || (fl & kOfxsFilterRowsAny);
             ofxsFilterRowsAdd<nComponents, clamp>(ta.k[i], fl, r, lo, hi, true, acc, vmin, vmax);
         }
@@ -3777,50 +3786,53 @@ ofxsFilterInterpolate2DRows(double fx,
     }
     bool any = false;
     bool black = false;
-    // The taps of a column (or row) depend only on where the line crosses it: without a slope (a scale), every
-    // column has the same taps, computed once. The same values in the same order, so the same result.
-    double fPrev = 0.;
-    [[maybe_unused]] double wPrev = 0.; // (Rows (compat) in perspective: the width of that column)
-    int have = 0; // 0: none yet; 1: tc holds the taps at fPrev (and wPrev); -1: there are none at fPrev
     for (int i = 0; i < ta.n; ++i) {
-        if (ta.k[i] == 0.) {
-            continue;
-        }
-        const double f = fc + slope * (alongColumn(ta.first + i) + 0.5 - fa);
-        const double wci = ofxsFilterRowsColumnWidth<Traits>(compat, perColumn, ta.first + i, wc);
-        if ( (have == 0) || (f != fPrev) || (Traits::perspectiveLine && (wci != wPrev)) ) {
-            fPrev = f;
-            wPrev = wci;
-            have = ofxsFilterRowsTaps<filter, Traits>(f, wci, blackOutside, cb1, cb2, cr1, cr2, &tc) ? 1 : -1;
-        }
-        if (have < 0) {
+        const OfxsFilterRowsTaps<filter>* const t = columnTaps(i);
+        if (!t) {
             continue;
         }
         const double ka = ta.k[i];
         const int ia = ta.index[i];
         if (ia < 0) {
             // a black column (or row): a zero sample wherever the weight is not 0
-            for (int j = 0; j < tc.n; ++j) {
-                if (ka * tc.k[j] != 0.) {
+            for (int j = 0; j < t->n; ++j) {
+                if (ka * t->k[j] != 0.) {
                     black = true;
                     break;
                 }
             }
             continue;
         }
-        // the tap j of the column (or row) is at base + tc.index[j] * step
+        // the tap j of the column (or row) is at base + t->index[j] * step
         const char* const base = rows ? data + (std::ptrdiff_t)ia * pixelBytes : data + ia * rowBytes;
         const std::ptrdiff_t step = rows ? rowBytes : pixelBytes;
-        const double* const kc = tc.k;
-        const int* const ic = tc.index;
-        const int nc = tc.n;
-        const bool read = tc.black ?
+        const double* const kc = t->k;
+        const int* const ic = t->index;
+        const int nc = t->n;
+        const bool read = t->black ?
                           ofxsFilterRowsColumnSum<PIX, nComponents, clamp, true>(base, step, ka, kc, ic, nc, acc, vmin, vmax, &black) :
                           ofxsFilterRowsColumnSum<PIX, nComponents, clamp, false>(base, step, ka, kc, ic, nc, acc, vmin, vmax, &black);
         any = any || read;
     }
     ofxsFilterRowsFinish<nComponents, clamp>(acc, vmin, vmax, any, black, false, tmpPix);
 } // ofxsFilterInterpolate2DRows
+
+// The derivatives J = (dfx/dX, dfx/dY, dfy/dX, dfy/dY) of the source position (fx, fy) = (t.x / t.z, t.y / t.z) of the
+// output point (X, Y), whose homogeneous image under the inverse transform H (in pixel coordinates, from the output to
+// the source) is t = H (X, Y, 1). The one formula of ofxsFilterTransformPixel, OfxsFilterRowsRow and
+// ofxsFilterRowsCrossOfRow. Where t.z * t.z is 0 (it underflows for 0 < |t.z| < ~1.6e-162), J is infinite or NaN: the
+// callers check it.
+inline void
+ofxsFilterHomographyJacobian(const OFX::Matrix3x3& H,
+                             const OFX::Point3D& t,
+                             double J[4])
+{
+    const double zz = t.z * t.z;
+    J[0] = (H(0,0) * t.z - t.x * H(2,0)) / zz;
+    J[1] = (H(0,1) * t.z - t.x * H(2,1)) / zz;
+    J[2] = (H(1,0) * t.z - t.y * H(2,0)) / zz;
+    J[3] = (H(1,1) * t.z - t.y * H(2,1)) / zz;
+}
 
 // Rows' row buffer for one render thread (OfxsFilterRowsRow): its arrays, kept by the caller from row to row (as
 // OfxsFilterFelineGaussCache), so that a row allocates nothing. Empty at first.
@@ -3908,15 +3920,12 @@ public:
             _runs[a].store = &st;
         }
         // the row's line, through the centre of its pixel x = 0, as ofxsFilterTransformPixel computes it
-        const double X = 0.5, Y = y + 0.5;
-        const double tx = H(0,0) * X + H(0,1) * Y + H(0,2) * 1.;
-        const double ty = H(1,0) * X + H(1,1) * Y + H(1,2) * 1.;
-        const double tz = H(2,0) * X + H(2,1) * Y + H(2,2) * 1.;
-        const double zz = tz * tz;
-        if (zz != 0.) {
-            const double fx = tx / tz, fy = ty / tz;
-            const double Jxx = ( H(0,0) * tz - tx * H(2,0) ) / zz;
-            const double Jyx = ( H(1,0) * tz - ty * H(2,0) ) / zz;
+        const OFX::Point3D t = H * OFX::Point3D(0.5, y + 0.5, 1.);
+        if (t.z * t.z != 0.) {
+            const double fx = t.x / t.z, fy = t.y / t.z;
+            double J[4];
+            ofxsFilterHomographyJacobian(H, t, J);
+            const double Jxx = J[0], Jyx = J[2];
             for (int a = 0; a < 2; ++a) {
                 Line& ln = _lines[a];
                 const double along = a ? Jyx : Jxx;
@@ -4536,15 +4545,7 @@ ofxsFilterOutputRect(const OFX::Matrix3x3& H,
     if ( !ofxsFilterOutputQuadOf(H, rod, grow, &quad) ) {
         return false;
     }
-    double x1 = HUGE_VAL, y1 = HUGE_VAL, x2 = -HUGE_VAL, y2 = -HUGE_VAL;
-    for (int c : { 0, 1, 3, 2 }) { // (x1, y1), (x2, y1), (x1, y2), (x2, y2): the corners in x, then y
-        x1 = (std::min)(x1, quad.x[c]); x2 = (std::max)(x2, quad.x[c]);
-        y1 = (std::min)(y1, quad.y[c]); y2 = (std::max)(y2, quad.y[c]);
-    }
-    rect->x1 = x1;
-    rect->y1 = y1;
-    rect->x2 = x2;
-    rect->y2 = y2;
+    *rect = ofxsFilterOutputQuadBounds(quad);
 
     return true;
 }
@@ -4602,18 +4603,23 @@ ofxsFilterRowsCompatMeets(const OfxsFilterOutputQuad& quad,
 // ofxsFilterInterpolate2DRows): those that overlap the image of the source RoD grown by one source pixel on each
 // side, as a box (Rows (compat) renders the pixels in it that meet that image, ofxsFilterRowsCompatMeets);
 // ofxsFilterRowsCrossOfRow needs it to tell whether the reference's output passes the format. H is the inverse
-// transform in pixel coordinates (output to source), rod the source RoD in pixels. False if H can't be inverted, or a corner maps to infinity or behind the camera.
+// transform in pixel coordinates (output to source), rod the source RoD in pixels; quad, if given, receives that image
+// (ofxsFilterOutputQuadOf). False if H can't be inverted, or a corner maps to infinity or behind the camera.
 inline bool
 ofxsFilterRowsReferenceBox(const OFX::Matrix3x3& H,
                            const OfxRectI& rod,
-                           OfxRectI* box)
+                           OfxRectI* box,
+                           OfxsFilterOutputQuad* quad = nullptr)
 {
-    OfxsFilterOutputQuad quad = {};
+    OfxsFilterOutputQuad q = {};
     const OfxPointD one = { 1., 1. };
-    if ( !ofxsFilterOutputQuadOf(H, rod, one, &quad) ) {
+    if ( !ofxsFilterOutputQuadOf(H, rod, one, &q) ) {
         return false;
     }
-    ofxsFilterRowsCompatBox(quad, box);
+    ofxsFilterRowsCompatBox(q, box);
+    if (quad) {
+        *quad = q;
+    }
 
     return true;
 }
@@ -4709,16 +4715,16 @@ ofxsFilterRowsCrossOfRow(const OFX::Matrix3x3& H,
     double u4[4];
     double jyy[4], jxx[4], jyx[4];
     for (int i = 0; i < 4; ++i) {
-        const double z = g * x4[i] + h * yc + H(2,2);
-        if ( !(z > 0.) ) {
+        const OFX::Point3D t = H * OFX::Point3D(x4[i], yc, 1.);
+        if ( !(t.z > 0.) ) {
             return false;
         }
-        const double tx = H(0,0) * x4[i] + H(0,1) * yc + H(0,2);
-        const double ty = H(1,0) * x4[i] + H(1,1) * yc + H(1,2);
-        u4[i] = tx / z;
-        jxx[i] = (H(0,0) * z - tx * g) / (z * z);
-        jyx[i] = (H(1,0) * z - ty * g) / (z * z);
-        jyy[i] = (H(1,1) * z - ty * h) / (z * z);
+        double J[4];
+        ofxsFilterHomographyJacobian(H, t, J);
+        u4[i] = t.x / t.z;
+        jxx[i] = J[0];
+        jyx[i] = J[2];
+        jyy[i] = J[3];
     }
     // measured for rows that follow the rows of the source, from left to right
     if ( !(u4[1] > u4[0]) || !(u4[3] > u4[2]) || (std::abs(jxx[0]) < std::abs(jyx[0])) || (std::abs(jxx[3]) < std::abs(jyx[3])) ) {
@@ -4890,11 +4896,14 @@ ofxsFilterTransformPixel(const OFX::Matrix3x3& H,
     if ( blackOutside && !(xinside && yinside) ) {
         xinside = yinside = false;
     }
-    const double zz = t.z * t.z;
-    J[0] = (xinside && zz != 0.) ? (H(0,0) * t.z - t.x * H(2,0)) / zz : 0.;
-    J[1] = (xinside && zz != 0.) ? (H(0,1) * t.z - t.x * H(2,1)) / zz : 0.;
-    J[2] = (yinside && zz != 0.) ? (H(1,0) * t.z - t.y * H(2,0)) / zz : 0.;
-    J[3] = (yinside && zz != 0.) ? (H(1,1) * t.z - t.y * H(2,1)) / zz : 0.;
+    const bool derivable = (t.z * t.z != 0.);
+    ofxsFilterHomographyJacobian(H, t, J);
+    if (!xinside || !derivable) {
+        J[0] = J[1] = 0.;
+    }
+    if (!yinside || !derivable) {
+        J[2] = J[3] = 0.;
+    }
 
     return true;
 }
