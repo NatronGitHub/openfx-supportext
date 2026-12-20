@@ -164,7 +164,14 @@ ignores it, and CMake only warns that the variable is unused.
   ([tools/glad/README.md](tools/glad/README.md)). A pull request labelled
   `ci:skip` runs only MSVC. Maintainers can also start it on demand
   (`gh workflow run ci.yml --ref <branch>`), which runs every job but macOS.
-  MSVC compile-checks and runs the functional and regression tests; Linux and
+  MSVC compile-checks and runs the functional and regression tests, in the
+  developer environment of the composite action `.github/actions/msvc-dev`
+  (input `arch`: `x64`, or `arm64` from the x64 tools; CI runs only `x64` on an
+  x64 runner), which also serves the other repositories: after checking the
+  repository out with its submodules, a workflow step calls it with
+  `uses: ./SupportExt/.github/actions/msvc-dev`; a repository without the
+  SupportExt submodule calls it as
+  `uses: NatronGitHub/openfx-supportext/.github/actions/msvc-dev@<commit sha>`. Linux and
   macOS also build openfx-misc with the branch and render its plug-ins, and
   Linux builds the C++ maintainer tools of `tests/cmake/tools/` without
   running them.
