@@ -415,7 +415,8 @@ supportext_add_sources(functional_transform3x3_roi COMPONENTS TRANSFORM3X3)
 # then fail if SupportExt casts a value to its enum before checking it (ofxsChoiceToEnum), which no other check
 # sees (#319, #327):
 # - functional_transform3x3_roi_sanitize: the render, RoI and RoD with an unknown Filter (#306), Downscale
-#   Filtering (#312) or Shutter Offset;
+#   Filtering (#312) or Shutter Offset; also with -fsanitize=float-cast-overflow, for Rows (compat)'s conversions of a
+#   source RoD (at a PAR below 1) and a project offset beyond the int range in pixels;
 # - functional_overlay_pen_sanitize: the Ramp overlay with an unknown Type;
 # - functional_generator_choices_sanitize: the generator's RoD with an unknown Extent; also with
 #   -fsanitize=float-cast-overflow, for From Source's conversion of an infinite Source range to int.
@@ -435,9 +436,10 @@ if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU" AND NOT WIN32)
     target_compile_options(${_t} PRIVATE -fsanitize=enum -fno-sanitize-recover=enum)
     target_link_options(${_t} PRIVATE -fsanitize=enum)
   endforeach()
-  target_compile_options(functional_generator_choices_sanitize PRIVATE
-                         -fsanitize=float-cast-overflow -fno-sanitize-recover=float-cast-overflow)
-  target_link_options(functional_generator_choices_sanitize PRIVATE -fsanitize=float-cast-overflow)
+  foreach(_t functional_transform3x3_roi_sanitize functional_generator_choices_sanitize)
+    target_compile_options(${_t} PRIVATE -fsanitize=float-cast-overflow -fno-sanitize-recover=float-cast-overflow)
+    target_link_options(${_t} PRIVATE -fsanitize=float-cast-overflow)
+  endforeach()
 endif()
 sx_test_program(functional_matrix_rotation matrix_rotation.cpp)
 target_include_directories(functional_matrix_rotation PRIVATE "${SX_SUPPORTEXT_DIR}")
