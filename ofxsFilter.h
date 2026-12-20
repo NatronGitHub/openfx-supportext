@@ -432,19 +432,19 @@ ofxsFilterDispatch(FilterEnum filter,
     return false;
 }
 
-#define kFilterImpulse "Impulse", "(nearest neighbor / box) Use original values.", "impulse"
-#define kFilterBox "Box", "Integrate the source image over the bounding box of the back-transformed pixel.", "box"
-#define kFilterBilinear "Bilinear", "(tent / triangle) Bilinear interpolation between original values.", "bilinear"
-#define kFilterCubic "Cubic", "(cubic spline) Some smoothing.", "cubic"
-#define kFilterKeys "Keys", "(Catmull-Rom / Hermite spline) Some smoothing, plus minor sharpening (*).", "keys"
-#define kFilterSimon "Simon", "Some smoothing, plus medium sharpening (*).", "simon"
-#define kFilterRifman "Rifman", "Some smoothing, plus significant sharpening (*).", "rifman"
-#define kFilterMitchell "Mitchell", "Some smoothing, plus blurring to hide pixelation (*)(+).", "mitchell"
-#define kFilterParzen "Parzen", "(cubic B-spline) Greatest smoothing of all filters (+).", "parzen"
-#define kFilterNotch "Notch", "Flat smoothing (which tends to hide moire' patterns) (+).", "notch"
-#define kFilterLanczos4 "Lanczos4", "(Lanczos, 4 taps) Some sharpening, useful when scaling down (*).", "lanczos4"
-#define kFilterLanczos6 "Lanczos6", "(Lanczos, 6 taps) More sharpening than Lanczos4, useful when scaling down (*).", "lanczos6"
-#define kFilterSinc4 "Sinc4", "(sinc, 4 taps) Greatest sharpening of all filters, useful when scaling down (*).", "sinc4"
+#define kFilterImpulse "Impulse", "(nearest neighbor) Takes the value of the nearest source pixel, without interpolation.", "impulse"
+#define kFilterBox "Box", "Integrates the source image over the bounding box of the back-transformed pixel.", "box"
+#define kFilterBilinear "Bilinear", "(tent / triangle) Linear interpolation between the 2 x 2 nearest source pixels.", "bilinear"
+#define kFilterCubic "Cubic", "(cubic spline) Smooth interpolation between the 2 x 2 nearest source pixels, flatter at the pixel centres than Bilinear.", "cubic"
+#define kFilterKeys "Keys", "(Catmull-Rom / Hermite spline) Smooth, with slight sharpening (*).", "keys"
+#define kFilterSimon "Simon", "Smooth, with moderate sharpening (*).", "simon"
+#define kFilterRifman "Rifman", "Smooth, with strong sharpening (*).", "rifman"
+#define kFilterMitchell "Mitchell", "Smooth and slightly blurry, which hides the pixel edges (*)(+).", "mitchell"
+#define kFilterParzen "Parzen", "(cubic B-spline) Very soft (+).", "parzen"
+#define kFilterNotch "Notch", "The softest of the filters, which tends to hide moire patterns (+).", "notch"
+#define kFilterLanczos4 "Lanczos4", "(Lanczos, 4 taps) Slight sharpening; good for downscaling (*).", "lanczos4"
+#define kFilterLanczos6 "Lanczos6", "(Lanczos, 6 taps) Sharper than Lanczos4; good for downscaling (*).", "lanczos6"
+#define kFilterSinc4 "Sinc4", "(sinc, 4 taps) The sharpest of the filters; good for downscaling (*).", "sinc4"
 
 // The Filter, Clamp and Black Outside params, and with filterClamp eFilterClampNegative (the plug-in's new versions:
 // ofxsFilterClampFromMajor) also Deringing, right after Clamp; Clamp's hint is that of the mode (FilterClampEnum)

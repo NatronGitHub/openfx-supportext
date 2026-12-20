@@ -52,7 +52,7 @@
 #define kParamTransformSkewYHint "Skew along the y axis."
 #define kParamTransformSkewOrder "transformSkewOrder"
 #define kParamTransformSkewOrderLabel "Skew Order"
-#define kParamTransformSkewOrderHint "The order in which skew transforms are applied: X then Y, or Y then X."
+#define kParamTransformSkewOrderHint "The order of the two skews in the transform: XY applies the Y skew to the image first, then the X skew (the matrix Skew X times Skew Y); YX applies the X skew first, then the Y skew."
 #define kParamTransformAmount "transformAmount"
 #define kParamTransformAmountLabel "Amount"
 #define kParamTransformAmountHint "Amount of transform to apply. 0 means the transform is identity, 1 means to apply the full transform."
