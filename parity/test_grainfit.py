@@ -81,9 +81,9 @@ INTENSITY = (.5, .55, 1.)
 BLACK = (.02, .01, 0.)
 SEED = 134.
 # fit()'s SampleError for a sample without grain
-NO_GRAIN = ("the sample has no grain (it is the same as its clean input):"
-            " draw the rectangle over a grainy area of the plate, or connect"
-            " the degrained plate to the clean input")
+NO_GRAIN = ("the sample has no grain (it is the same as its clean input,"
+            " or flat): draw the rectangle over a grainy area of the plate,"
+            " or connect the degrained plate to the clean input")
 # the irregularity of every test's model: one Model of 2048 x 2048 samples
 # per plane (about 1 s per plane in numpy), which the C++ dump's planes are
 # checked against; the dump's planes of other irregularities are used as

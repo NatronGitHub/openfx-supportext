@@ -68,8 +68,8 @@ const std::array<double, 3> kSize = { 4., 5., 6. };
 const std::array<double, 3> kIntensity = { 0.3, 0.35, 0.4 };
 const std::array<double, 3> kBlack = { 0.02, 0.01, 0. };
 // fit()'s SampleError for a sample without grain
-const std::string kNoGrain = "the sample has no grain (it is the same as its clean input): draw the rectangle over a grainy area "
-                             "of the plate, or connect the degrained plate to the clean input";
+const std::string kNoGrain = "the sample has no grain (it is the same as its clean input, or flat): draw the rectangle "
+                             "over a grainy area of the plate, or connect the degrained plate to the clean input";
 
 // GrainOFX's noise of channel k at the plane point (X, Y) of frame, in noise units.
 double

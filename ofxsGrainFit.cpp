@@ -1286,8 +1286,8 @@ fit(const SampleStats& stats,
     }
     if (!grain) {
         // (else the sizes would be those of white noise, the limit, and the intensities 0)
-        throw SampleError("the sample has no grain (it is the same as its clean input): draw the rectangle over a grainy area of the plate, "
-                          "or connect the degrained plate to the clean input");
+        throw SampleError("the sample has no grain (it is the same as its clean input, or flat): draw the rectangle over a "
+                          "grainy area of the plate, or connect the degrained plate to the clean input");
     }
     Fit result;
     std::array<double, 3> variance{}; // the fields', V_k, times r_k under a blur

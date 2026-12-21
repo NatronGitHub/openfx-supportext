@@ -1012,8 +1012,8 @@ def fit(stats, model, options=None):
     if not any(np.any(np.asarray(s.sigma) > MIN_GRAIN_SIGMA * np.maximum(
             1., np.abs(np.asarray(s.level)))) for s in stats.levels):
         raise SampleError("the sample has no grain (it is the same as its"
-                          " clean input): draw the rectangle over a grainy"
-                          " area of the plate, or connect the degrained"
+                          " clean input, or flat): draw the rectangle over a"
+                          " grainy area of the plate, or connect the degrained"
                           " plate to the clean input")
     variance = np.array([p.variance for p in model.planes])
     mix_fixed = not model.has_mix or options.fixed_mix is not None
