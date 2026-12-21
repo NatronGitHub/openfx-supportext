@@ -257,8 +257,12 @@ class Fit:
             noise of a lag correlation.
         mix: the mix.
         mix_fixed: the mix was fixed by the options or the model.
-        black_fixed: the black was fixed by the options, or because the
-            sample can't identify it (a single level).
+        black_fixed: per channel, the black was fixed by the options, or
+            because the sample can't identify it (a single level L > 0:
+            the black is 0).
+        no_signal: per channel, its levels are all 0, so its intensity
+            can't be identified: it is 0, and its black the mean
+            amplitude (unless the options fix it).
         intensity: (3,) the intensity of each channel.
         black: (3,) the black of each channel.
         residual: the RMS misfit of the channels' autocorrelations at the
@@ -274,7 +278,8 @@ class Fit:
     blur_evidence: float
     mix: float
     mix_fixed: bool
-    black_fixed: bool
+    black_fixed: typing.List[bool]
+    no_signal: typing.List[bool]
     intensity: np.ndarray
     black: np.ndarray
     residual: float
@@ -899,34 +904,43 @@ def _residual(cov, a_mat, channels, predicted):
 
 
 def _fit_line(stats, cov, fixed_black):
-    """5. The intensity and the black: a weighted line fit of the amplitude
-    against the level; with the black fixed (by fixed_black, or because a
-    channel's levels don't spread), the intensity alone. Returns
-    (intensity, black, black fixed)."""
+    """5. The intensity and the black, per channel: a weighted line fit of
+    the amplitude against the level. A channel whose levels don't spread
+    can't tell the two apart: at a level L > 0, its black is fixed at 0;
+    at the level 0 (no signal), its black is the mean amplitude and its
+    intensity 0. fixed_black, if not None, fixes every channel's black.
+    Returns (intensity, black, black fixed, no signal)."""
     weights = np.array([s.pixel_count for s in stats.levels], np.float64)
     level = np.array([s.level for s in stats.levels])
     amplitude = np.array([np.sqrt(s.sigma ** 2 / np.diag(cov))
                           for s in stats.levels])
-    mean_l = (weights[:, None] * level).sum(axis=0) / weights.sum()
-    spread = ((weights[:, None] * (level - mean_l) ** 2).sum(axis=0)
-              / weights.sum())
-    black_fixed = fixed_black is not None or bool(
-        np.any(spread <= 1e-12 * np.maximum(1., mean_l * mean_l)))
     intensity = np.zeros(3)
     black = np.zeros(3)
+    black_fixed = [False] * 3
+    no_signal = [False] * 3
     for c in range(3):
         lv, a = level[:, c], amplitude[:, c]
-        if black_fixed:
+        mean_l = (weights * lv).sum() / weights.sum()
+        spread = (weights * (lv - mean_l) ** 2).sum() / weights.sum()
+        mean_a = (weights * a).sum() / weights.sum()
+        flat = bool(spread <= 1e-12 * max(1., mean_l * mean_l))
+        # (the spread's tolerance: a level within 1e-6 of 0)
+        no_signal[c] = flat and bool(mean_l * mean_l <= 1e-12)
+        black_fixed[c] = fixed_black is not None or (flat
+                                                     and not no_signal[c])
+        if black_fixed[c]:
             b = 0. if fixed_black is None else fixed_black
             black[c] = b
-            intensity[c] = ((weights * lv * (a - b)).sum()
-                            / (weights * lv * lv).sum())
+            power = (weights * lv * lv).sum()
+            intensity[c] = ((weights * lv * (a - b)).sum() / power
+                            if power > 0. else 0.)
+        elif no_signal[c]:
+            black[c] = mean_a
         else:
-            mean_a = (weights * a).sum() / weights.sum()
-            intensity[c] = ((weights * (lv - mean_l[c]) * (a - mean_a)).sum()
-                            / weights.sum() / spread[c])
-            black[c] = mean_a - intensity[c] * mean_l[c]
-    return intensity, black, black_fixed
+            intensity[c] = ((weights * (lv - mean_l) * (a - mean_a)).sum()
+                            / weights.sum() / spread)
+            black[c] = mean_a - intensity[c] * mean_l
+    return intensity, black, black_fixed, no_signal
 
 
 def fit(stats, model, options=None):
@@ -1038,13 +1052,14 @@ def fit(stats, model, options=None):
                                             max_lag)
     sizes = lengths.T / (model.pixels_per_size * scale[:, None])
     residual = _residual(cov, a_mat, channels, predicted)
-    intensity, black, black_fixed = _fit_line(stats, cov, options.fixed_black)
+    intensity, black, black_fixed, no_signal = _fit_line(
+        stats, cov, options.fixed_black)
     skew = np.array([_pooled(stats, lambda s, c=c: s.skew[c],
                              lambda s, c=c: s.sigma[c] > 0.)
                      for c in range(3)])
     return Fit(sizes[0], sizes[1], below, blur_sigma, identified, ambiguous,
-               evidence, mix, mix_fixed, black_fixed, intensity, black,
-               residual, skew)
+               evidence, mix, mix_fixed, black_fixed, no_signal, intensity,
+               black, residual, skew)
 
 
 def correlation_area(level, c, area_lag=AREA_LAG):

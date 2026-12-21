@@ -67,9 +67,11 @@
  *   blurred differently are fitted with one blur (doc/film-grain.md, section 8.6, measures all of them).
  * - Sizes coarser than 100 sample pixels per noise unit: they are reported as 100 / (pixelsPerSize renderScale).
  * - The irregularity (the fit uses the model's planes), and the sign of a size.
- * - The intensity and the black with a single level: the black is then fixed (FitOptions::fixedBlack, or 0) and
- *   blackFixed says so; likewise the mix with FitOptions::fixedMix or a model without a mix (mixFixed), and the
- *   blur with FitOptions::identifyBlur false (for a generator that can't render one).
+ * - The intensity and the black of a channel whose levels don't spread: at a single level L > 0, the black is fixed
+ *   (FitOptions::fixedBlack, or 0) and blackFixed says so for that channel; at the level 0 (no signal, as the green and
+ *   blue of a red plate), the amplitude is the black, and the intensity, which can't be identified, is 0 (noSignal).
+ * - The mix with FitOptions::fixedMix or a model without a mix (mixFixed), and the blur with FitOptions::identifyBlur
+ *   false (for a generator that can't render one): fixed, not fitted.
  * - The skew: measured and reported, never fitted.
  * - Levels without grain in a channel (a black area with a black of 0, a clipped highlight) give that channel no
  *   correlation: they weigh nothing in the mix, the autocorrelations and the skew, and count as an amplitude of 0 in
@@ -240,7 +242,10 @@ struct Fit
     double mix = 0.;
     // Fixed by the options or the model, or the sample can't identify it:
     bool mixFixed = false;
-    bool blackFixed = false;
+    std::array<bool, 3> blackFixed{}; // per channel: by FitOptions::fixedBlack, or a single level L > 0 (black 0)
+    // per channel: its levels are all 0 (no signal), so its intensity can't be identified: it is 0, and its black the
+    // mean amplitude (unless fixedBlack fixes it)
+    std::array<bool, 3> noSignal{};
     std::array<double, 3> intensity{};
     std::array<double, 3> black{};
     double residual = 0.; // RMS misfit of the channels' autocorrelations at lags 1..maxLag along x and y

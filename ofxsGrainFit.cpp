@@ -1212,33 +1212,41 @@ residual(const NoiseCov& noise,
     return std::sqrt( squares / double(2 * 3 * std::max<std::size_t>(maxLag, 1)) );
 }
 
-// 5. The intensity and the black: a weighted line fit of the amplitude against the level; with the black fixed (by
-// the options, or because a channel's levels don't spread), the intensity alone.
+// 5. The intensity and the black, per channel: a weighted line fit of the amplitude against the level. A channel whose
+// levels don't spread can't tell the two apart: at a level L > 0 (a single level), its black is fixed, at 0, and its
+// intensity fitted; at the level 0 (no signal, as the green of a red plate), a = b + I 0 gives its black, the mean
+// amplitude, and its intensity, which any value fits as well, is the smallest, 0. FitOptions::fixedBlack fixes the
+// black of every channel.
 void
 fitLine(const SampleStats& stats,
         const NoiseCov& noise,
         const FitOptions& options,
         Fit& result)
 {
-    std::array<double, 3> meanL{};
-    std::array<double, 3> spread{};
-    result.blackFixed = options.fixedBlack.has_value();
-    for (int c = 0; c < 3; ++c) {
-        meanL[c] = pooled(stats, [&](const LevelStats& s) { return s.level[c]; });
-        spread[c] = pooled(stats, [&](const LevelStats& s) { return (s.level[c] - meanL[c]) * (s.level[c] - meanL[c]); });
-        result.blackFixed = result.blackFixed || spread[c] <= 1e-12 * std::max(1., meanL[c] * meanL[c]);
-    }
     for (int c = 0; c < 3; ++c) {
         auto amplitude = [&](const LevelStats& s) { return std::sqrt(s.sigma[c] * s.sigma[c] / noise.cov[c][c]); };
-        if (result.blackFixed) {
+        const double meanL = pooled(stats, [&](const LevelStats& s) { return s.level[c]; });
+        const double spread = pooled(stats, [&](const LevelStats& s) { return (s.level[c] - meanL) * (s.level[c] - meanL); });
+        const double meanA = pooled(stats, amplitude);
+        const bool flat = spread <= 1e-12 * std::max(1., meanL * meanL);
+        result.noSignal[c] = flat && meanL * meanL <= 1e-12; // (the spread's tolerance: a level within 1e-6 of 0)
+        result.blackFixed[c] = options.fixedBlack.has_value() || (flat && !result.noSignal[c]);
+        if (result.blackFixed[c]) {
             const double b = options.fixedBlack.value_or(0.);
+            const double power = pooled(stats, [&](const LevelStats& s) { return s.level[c] * s.level[c]; });
             result.black[c] = b;
-            result.intensity[c] = pooled(stats, [&](const LevelStats& s) { return s.level[c] * (amplitude(s) - b); })
-                                  / pooled(stats, [&](const LevelStats& s) { return s.level[c] * s.level[c]; });
+            result.intensity[c] = 0.;
+            if (power > 0.) {
+                result.intensity[c] = pooled(stats, [&](const LevelStats& s) { return s.level[c] * (amplitude(s) - b); })
+                                      / power;
+            }
+        } else if (result.noSignal[c]) {
+            result.black[c] = meanA;
+            result.intensity[c] = 0.;
         } else {
-            const double meanA = pooled(stats, amplitude);
-            result.intensity[c] = pooled(stats, [&](const LevelStats& s) { return (s.level[c] - meanL[c]) * (amplitude(s) - meanA); }) / spread[c];
-            result.black[c] = meanA - result.intensity[c] * meanL[c];
+            result.intensity[c] = pooled(stats, [&](const LevelStats& s) { return (s.level[c] - meanL) * (amplitude(s) - meanA); })
+                                  / spread;
+            result.black[c] = meanA - result.intensity[c] * meanL;
         }
     }
 }
