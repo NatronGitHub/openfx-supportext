@@ -67,7 +67,9 @@
 //
 // What it checks:
 // - a channel menu of B with addCreatedPlanes lists B's planes and the created ones, and getPlaneNeeded returns a
-//   created plane's channel on B;
+//   created plane's channel on B; the color plane, which Natron lists among the created planes (with the project's
+//   layers), is skipped there: no second Color entry, and no assert in mapOFXPlaneStringToPlane (asserts stay on in
+//   this test, NDEBUG or not);
 // - another channel menu of B, built after it, lists only B's planes, and a created plane selected in it is not
 //   found: the created planes are not added to the planes kept for B, which every menu of B shares;
 // - a channel menu described and fetched with the None option has None first (the described menu too), and
@@ -110,6 +112,10 @@
 // last).
 //
 // Prints one line per failed check, one summary line per section and one in total, and exits with 0 if all passed.
+#ifdef NDEBUG
+#error "functional_multiplane needs assert() (the color plane check): build it without NDEBUG"
+#endif
+
 #include <algorithm>
 #include <cstdio>
 #include <cstring>
@@ -540,7 +546,8 @@ run()
     mock.props.s[kOfxImageEffectPropContext] = { kOfxImageEffectContextGeneral };
     const std::string uv = Plane::mapPlaneToOFXPlaneString( Plane("uv", "uv", "", std::vector<std::string>{"U", "V"}) );
     const std::string depth = Plane::mapPlaneToOFXPlaneString( Plane("depth", "depth", "", std::vector<std::string>{"Z"}) );
-    mock.props.s[kNatronOfxExtraCreatedPlanes] = { depth };
+    // Natron lists the color plane with the project's layers, among the created planes
+    mock.props.s[kNatronOfxExtraCreatedPlanes] = { kFnOfxImagePlaneColour, depth };
     mock.addClip(kOfxImageEffectOutputClipName);
     mock.addClip("A").s[kFnOfxImageEffectPropComponentsPresent] = { kOfxMultiplaneColorPlaneID };
     SxMock::Props& b = mock.addClip("B");
@@ -565,6 +572,8 @@ run()
     const std::vector<std::string> et = pt.props.s[kOfxParamPropChoiceEnum];
     check(has(ec, colorA) && has(ec, "uv.U") && has(ec, "depth.Z") && has(ec, kMultiPlaneChannelParamOption1),
           "with addCreatedPlanes: B's channels, the created plane's and the constants");
+    check(std::count(ec.begin(), ec.end(), colorA) == 1 && std::count(et.begin(), et.end(), "B." + colorA) == 1,
+          "with addCreatedPlanes: the color plane among the created planes adds nothing");
     check(has(eo, colorA) && has(eo, "uv.U") && !has(eo, "depth.Z"), "without addCreatedPlanes: only B's channels");
     check(!en.empty() && en[0] == kMultiPlanePlaneParamOptionNone && has(en, "uv.V") && !has(en, kMultiPlaneChannelParamOption0),
           "with None and without constants: None first, then B's channels");

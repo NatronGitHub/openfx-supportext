@@ -402,7 +402,8 @@ public:
         // An input-channel or plane menu also lists the planes that the user created on the effect
         // (getExtraneousPlanesCreated(), Natron's kNatronOfxExtraCreatedPlanes), as the output plane selector does:
         // a menu whose planes are written, such as the "To" menu of a copy, can then name a plane that its clips
-        // lack. getPlaneNeeded() returns such a plane on the menu's clip, which may not have it. Off by default.
+        // lack. getPlaneNeeded() returns such a plane on the menu's clip, which may not have it. The color plane, which
+        // Natron lists there with the project's layers, is not a created plane. Off by default.
         bool addCreatedPlanes = false;
         // When the clips no longer have the selected option (a channel or plane of a layer that a clip lost), the
         // rebuilt menu keeps it, with the same name and label, after the other options, so that the plug-in still

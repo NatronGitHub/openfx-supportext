@@ -874,6 +874,9 @@ MultiPlaneEffectPrivate::buildChannelMenus()
             vector<string> extraPlanes;
             _publicInterface->getExtraneousPlanesCreated(&extraPlanes);
             for (std::size_t i = 0; i < extraPlanes.size(); ++i) {
+                if ( ImagePlaneDesc::isColorPlane(extraPlanes[i]) ) {
+                    continue; // the clips' color plane, not a created one: Natron lists it with the project's layers
+                }
                 const ImagePlaneDesc plane = ImagePlaneDesc::mapOFXPlaneStringToPlane(extraPlanes[i]);
                 if (plane.getNumComponents() > 0) {
                     createdPlanes.push_back(plane);
