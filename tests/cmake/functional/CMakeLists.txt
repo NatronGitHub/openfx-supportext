@@ -247,7 +247,9 @@ add_subdirectory(otherdir)
 #      for it (#326); Color.R, G and B of an Alpha-only clip are 0 (#245), except Color.R with
 #      setAlphaOnlyRedIsAlpha, which is the alpha as in Natron 2.5.0, for a connected clip only (#465); a
 #      channel menu lists the planes created on the effect only if it asks for them, and can have a None
-#      option (#372); getPlaneNeeded reads the selector and "All planes" at the time it is given (#474);
+#      option (#372); getPlaneNeeded reads the selector and "All planes" at the time it is given (#474); a menu
+#      with keepMissingOption keeps its selected option, last, when its clips lose it, and getPlaneNeeded fails for
+#      it (in a channel menu of a disconnected clip, the constant 0);
 #    - mask_fringe_premult_invert: the Fringe of the shared mask block and the Invert of the shared (un)premult
 #      block (ofxsMaskMix.h) give the weights and quotients of openfx-misc's reference cases, and their
 #      defaults the former results; the runtime channel selector helpers of ofxsRGBAProcessing.h
