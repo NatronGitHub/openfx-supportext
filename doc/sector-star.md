@@ -6,11 +6,12 @@
 footprint: a square, any parallelogram (an affine view), any simple polygon, or the image-space box
 of a perspective view. The method turns each area integral into a sum of one-dimensional integrals
 over the footprint's edges (Green's theorem), which have a closed form near the centre and are
-computed by Gauss–Legendre quadrature elsewhere. The results are within $4.3\cdot10^{-12}$ of a
-brute-force quadrature on 900 random footprints and 18 worst cases of the fast path, and within
-$1.5\cdot10^{-10}$ just before the vanishing line of a perspective view. A 1920×1080 frame takes about
-one second on one thread. The Python twin `tools/sectorstar.py` gives the same values within a tolerance of
-$5\cdot10^{-12}$ (measured: $6.7\cdot10^{-13}$).
+computed by Gauss–Legendre quadrature elsewhere. The results are within $3.0\cdot10^{-12}$ of a
+brute-force quadrature on 900 random footprints and 18 worst cases of the fast path, within
+$6.6\cdot10^{-12}$ on 206 squares with 4,000 to 100,000 cycles, and within $1.5\cdot10^{-10}$ just
+before the vanishing line of a perspective view. A 1920×1080 frame takes about one second on one
+thread. The Python twin `tools/sectorstar.py` gives the same values within a tolerance of
+$5\cdot10^{-12}$ (measured: $1.3\cdot10^{-12}$).
 
 ## Summary
 
@@ -26,8 +27,9 @@ test pattern.
 The computation rests on one identity: the integral of a function of the angle over a polygon is a
 sum over its edges of a one-dimensional integral along each edge. The 1-form behind it vanishes at
 the centre, so footprints that contain or touch the centre need no special case. Near the centre an
-edge subtends a wide angle, and its integral of $e^{iN\theta}$ has a closed form, a recurrence of
-$N/2+1$ steps. Far from it, the closed form loses accuracy to cancellation, and an 8-point
+edge subtends a wide angle, and its integral of $e^{iN\theta}$ has a closed form: an asymptotic
+series of a few terms when $N$ is large, a recurrence of $N/2+1$ steps otherwise, so that the cost
+of a pixel does not grow with $N$. Far from it, the closed form loses accuracy to cancellation, and an 8-point
 Gauss–Legendre rule, written relative to a reference phase, is both faster and more accurate. The
 inner and outer circles clip each edge, the parts outside a circle being replaced by the circle's
 arc. The binary star is cut along its sector edges into triangles and sectors. Under a homography,
@@ -131,12 +133,48 @@ K_m=2E_{m-1}-K_{m-2},\qquad J_m=2K_{m-1}-J_{m-2},
 J_0=s_1-s_0,\quad J_1=K_0+i(\sec u_1-\sec u_0),\quad K_0=\mathrm{asinh}s_1-\mathrm{asinh}s_0,\quad K_1=\Delta u+i\ln\frac{\cos u_0}{\cos u_1}.
 ```
 
-$J_N$ takes $N/2+1$ steps, for an odd or even $N$. Each step adds or subtracts, so the rounding
-grows linearly in $N$. The differences are computed without cancellation: $s_1-s_0=L/d$ exactly,
-the asinh and log differences with log1p when their arguments are close, and
-$\Delta u=\mathrm{atan2}(s_1-s_0,1+s_0s_1)$. The closed form's error is still about
-$N r\varepsilon$: its phases $N\alpha$ and $m\bar u$ are large angles, and the edges' contributions,
-each about $rL/2$, cancel down to the pixel's area. That is small near the centre only.
+$J_N$ takes $N/2+1$ steps, for an odd or even $N$. The differences are computed without
+cancellation: $s_1-s_0=L/d$ exactly, the asinh and log differences with log1p when their arguments
+are close, and $\Delta u=\mathrm{atan2}(s_1-s_0,1+s_0s_1)$. Still, the recurrence's phases $N\alpha$
+and $m\bar u$ are large angles, its steps accumulate their rounding, and the edges' contributions,
+each about $rL/2$, cancel down to the pixel's area: its error grows about like $N^2r\varepsilon$.
+Measured on whole 720×486 frames of a star of radius 240 against the brute force of section 7, it
+is $2.9\cdot10^{-12}$ at 144 cycles, $6.4\cdot10^{-7}$ at 4,000, $8.5\cdot10^{-6}$ at 20,000 and
+$1.2\cdot10^{-4}$ at 100,000, at radii from 15 to 240. That is small only for few cycles.
+
+For a large $N$, the recurrence's $N/2+1$ steps also make a pixel's cost grow with $N$: that frame
+took 232 s at 100,000 cycles on one thread of an Apple M-series Mac. Integration by parts gives
+$J_N$ from the edge's ends alone instead.
+Since $\sec^2$ is analytic on $(-\pi/2,\pi/2)$, with $`P_k(s)=\frac{d^k}{du^k}\sec^2u`$, a polynomial in
+$s$ ($P_0=1+s^2$, $P_{k+1}=(1+s^2)P_k'$), and $A_k=P_k/N^{k+1}$, $K$ integrations by parts give
+
+```math
+J_N=\sum_{k=0}^{K-1}\Big[-i^{k+1}A_k(s)\,e^{iNu}\Big]_{u_0}^{u_1}+R_K,\qquad
+R_K=\frac{(-1)^K}{(iN)^K}\int_{u_0}^{u_1}e^{iNu}P_K\,du .
+```
+
+$P_k$ has the parity of $k$ and nonnegative coefficients, so $|P_K(s)|=P_K(|s|)$ grows with $|s|$,
+and since $P_K=dP_{K-1}/du$,
+
+```math
+|R_K|\le\frac{1}{N^K}\int_{u_0}^{u_1}|P_K|\,du\le|A_{K-1}(s_0)|+|A_{K-1}(s_1)| :
+```
+
+the remainder is at most the size of the last terms kept, a bound computed with the sum, not an
+estimate. The terms fall like $(k|s|/N)^k$, so the series is asymptotic: it reaches any precision
+only where $N$ is large against $|s|$. The header sums it until the last terms' size is at most
+$\tfrac{\varepsilon}{2}J_0$, with $J_0=s_1-s_0\ge|J_N|$, a truncation error below the rounding of the
+triangle's area. It takes the series when $N\ge56\max(1,|s_0|,|s_1|)$, with at most 40 terms. At
+that ratio it always converges: it takes at most 29 terms, at the corner $N=56$, $|s|=1$, where the
+singularity at $s=\pm i$ is $\pi/4$ away, at most 27 on 72,000 random edges, about 7 at a ratio of
+1,000 and 4 at 100,000, while at a ratio of 52 a few short edges still needed more than 40. Each
+end's phase $N\theta'$ comes from its point's angle from the reference direction of section 3.2,
+computed within about an ulp, so it holds no large angle, and the series' rounding is that of its first
+terms, $(1+s^2)/N$ at each end: against a quadrature of $J_N$ whose phases are exact, the series is
+within $2.7\varepsilon(1+s^2)$ on a grid and on random edges with $N$ from 40 to 100,000 (the test's
+bound is 4).
+The recurrence remains for the edges whose $|s|$ is above $N/56$: those whose line passes within
+$56/N$ times their ends' distance of the centre, a few near the centre's pixel, and for $N$ below 56.
 
 ### 3.2 Gauss–Legendre with a reference phase, away from it
 
@@ -154,8 +192,18 @@ only the small remainder goes through the edges, which removes the cancellation 
 Second, the pieces are fixed in advance: the edge is split at its closest point to the centre and at
 $s=\pm2^k$, so that each piece is no longer than its distance to the integrand's singularities at
 $s=\pm i$, then into pieces that subtend at most $\min(1/N,\pi/8)$ radians, a phase change of at
-most 1, with 8 points each. An edge whose phase span $N|\Delta\theta|$ exceeds 8 takes the closed
-form instead; such an edge is within a few units of the centre.
+most 1, with 8 points each. A node's angle $\theta'$ is that of the edge's first vertex, computed
+within about an ulp from Kahan's form of the cross product (two fused multiply-adds, within about
+an ulp, $2u$ with $u=2^{-53}$, whatever the compiler contracts), plus the angle from that
+vertex to the node, $`\mathrm{atan2}\big(t\,(q_0\times\Delta q),\,q_0\cdot q_0+t\,q_0\cdot\Delta q\big)`$:
+the node's rounded position never enters it. An angle computed from a rounded position would be off
+by about $\varepsilon$, so by $N\varepsilon$ in phase, weighted by triangles of about $rL/2$ that
+cancel down to the pixel's area; the oscillation averages these phase errors over the pixel, and the
+error measured was about $0.15\varepsilon r^2$ times the amplitude ($10^{-9}$ at a radius of
+6,000), falling as $N$ grows at a fixed radius. The closed form's series and the arcs of section 4
+take their ends' angles the same way, so that the pieces agree on each vertex and their large end
+terms cancel. An edge whose phase span $N|\Delta\theta|$ exceeds 8 takes the closed
+form instead; for a unit pixel, such an edge is within about $N/8$ units of the centre.
 
 ```mermaid
 flowchart TD
@@ -163,7 +211,9 @@ flowchart TD
     B -- yes --> D["8x8 tensor Gauss-Legendre<br/>of the point function"]
     B -- no --> E["polygon path: clip each edge<br/>by the circles r_min and r_max"]
     E --> F{"edge phase span<br/>above 8?"}
-    F -- yes --> G["closed form,<br/>(N/2+1)-step recurrence"]
+    F -- yes --> S{"N at least<br/>56 max(1, abs s)?"}
+    S -- yes --> G["asymptotic series,<br/>a few terms"]
+    S -- no --> R["closed form,<br/>(N/2+1)-step recurrence"]
     F -- no --> H["edge Gauss-Legendre<br/>with the reference phase"]
     E --> I["arcs: closed form"]
 ```
@@ -199,7 +249,9 @@ terms, each signed triangle $(O,q_0,q_1)$ clipped by the disc is $`\{\rho\le\min
 over the edge's angles. So each edge is split at its crossings with the circle, from a quadratic
 solved in its stable form. The parts inside keep the edge formula, and each part outside is replaced
 by the arc over the same angles, which contributes $`\tfrac{r^2}{2}\int e^{iN\theta}\,d\theta`$, or
-$\tfrac{r^2}{2}\Delta\theta$ for the area. This is the classic polygon–disc intersection, with an
+$\tfrac{r^2}{2}\Delta\theta$ for the area. An arc's start angle is its vertex's angle from the reference
+direction, as for the edges (section 3.2), so that its end terms, about $r^2/N$, cancel those of the
+edges that meet it. This is the classic polygon–disc intersection, with an
 angular weight. When the outer circle doesn't cut the footprint, its area inside the disc is the
 footprint's exact area.
 
@@ -257,28 +309,40 @@ the test's argument, 6 by default in CI) built with Apple clang at -O2 on an App
 
 | Family | Max difference |
 |---|---:|
-| squares, $r$ from $10^{-3}$ to 1500, full and half-area apertures | 1.5e-13 |
-| affine parallelograms (singular values 0.2 to 5), $r$ up to 300 | 9.4e-13 |
+| squares, $r$ from $10^{-3}$ to 1500, full and half-area apertures | 1.3e-13 |
+| affine parallelograms (singular values 0.2 to 5), $r$ up to 300 | 3.6e-14 |
 | parallelograms containing the centre | 2.9e-14 |
 | parallelograms touching it (a vertex, an edge's midpoint) | 2.5e-13 |
-| straddling $r_{\min}=20$ | 6.4e-13 |
-| a pixel containing the whole centre disc | 1.3e-14 |
-| straddling $r_{\max}=875$ | 4.3e-12 |
+| straddling $r_{\min}=20$ | 5.6e-15 |
+| a pixel containing the whole centre disc | 1.3e-15 |
+| straddling $r_{\max}=875$ | 1.3e-13 |
 | binary star (centre, $r_{\min}$, $r_{\max}$, affine) | 2.5e-13 |
 | perspective boxes | 2.5e-12 |
-| the fast path's worst cases at its threshold (18, fixed) | 1.4e-12 |
-| perspective boxes within 1.5 pixels of the vanishing line (3, fixed) | 1.5e-10 |
+| squares with 4,000 to 100,000 cycles, $r$ from $N/1000$ to $N/2$ | 5.7e-12 |
+| squares with 4,000 to 100,000 cycles straddling $r_{\max}=875$ or $r_{\min}=875$ | 1.1e-13 |
+| squares around the centre or with an edge $10^{-6}$ from it, 4,000 to 100,000 cycles (6, fixed) | 6.2e-15 |
+| the fast path's worst cases at its threshold (18, fixed) | 1.5e-13 |
+| perspective boxes within 1.5 pixels of the vanishing line (3, fixed) | 1.4e-10 |
 
-The same run with GCC 13 on x86-64 gives at most $4.0\cdot10^{-12}$, and $8.0\cdot10^{-11}$ next to
-the vanishing line. The largest errors, the vanishing line aside, are in footprints far from the
-centre, where the areas are summed over edges and arcs at a large radius, at a cost of about
-$r\varepsilon$ per term. They are 10,000 times below the rounding of a float pixel.
+The same run with GCC 13 on x86-64 gives at most $3.0\cdot10^{-12}$ apart from many cycles,
+$6.6\cdot10^{-12}$ with many cycles ($4.2\cdot10^{-12}$ for x86-64-v3), and $6.7\cdot10^{-11}$ next to the
+vanishing line; Apple clang with `-ffp-contract=fast` gives $5.8\cdot10^{-12}$ with many cycles. Those
+largest errors are in the squares with 100,000 cycles far from the centre: against a quadrature in
+long double, the header is within $5.2\cdot10^{-12}$ there and the brute force within
+$2.2\cdot10^{-12}$. A vertex angle off by an ulp puts $N\varepsilon$ times its angle from the
+reference direction, about $L/r$, into the phase, over triangles of about $rL/2$ that cancel down to
+the pixel's area: an error of the order of $N\varepsilon L^2$, which does not fall with the radius.
+They are 10,000 times below the rounding of a float pixel. For the brute force, a star with 1,000
+cycles or more gets a break every quarter period of the angle, so that each adaptive piece follows
+a phase change of at most $\pi/4$.
 
 The timings are from a loop over the 1080 rows of a 1920×1080 frame of an ISO-like star ($N=144$,
 $r_{\max}=875$, $r_{\min}=44$, centred), one `meanOverRow` call per row, and from 100,000 calls of
 `meanOverBoxHomography` on unit boxes under a homography with perspective terms of $4\cdot10^{-4}$,
 built with Apple clang at -O2 and run on one thread of the same Mac: about 1.0 s per frame and
-1.4 µs per perspective box.
+1.4 µs per perspective box. `tests/cmake/tools/sector_star_bench.cpp` times a 720×486 frame of a
+centred star of radius 240 on the same Mac: 0.14 s at 144 cycles, 0.15 s at 4,000, 0.09 s at
+20,000 and 0.09 s at 100,000, where the recurrence alone took 0.14 s, 7.7 s, 45 s and 232 s.
 
 ## 8. The Python twin and the tests
 
@@ -289,8 +353,8 @@ properties (the levels, the whole star, the quarters of a square, a rotation as 
 perspective homographies) and, given the C++ test program, the agreement of the two twins: the
 program writes its cases and results with `--dump`, and the Python twin recomputes them,
 within the tolerance written with each case:
-$5\cdot10^{-12}$ (measured: $6.7\cdot10^{-13}$ with Apple clang on arm64, $6\cdot10^{-14}$ with GCC 13
-on x86-64), or $5\cdot10^{-10}$ near the vanishing line (measured: $6.1\cdot10^{-11}$). CTest runs the
+$5\cdot10^{-12}$ (measured: $1.3\cdot10^{-12}$ with Apple clang on arm64 and with GCC 13 on x86-64),
+or $5\cdot10^{-10}$ near the vanishing line (measured: $6.7\cdot10^{-11}$). CTest runs the
 twin check as `functional_sector_star_twin` wherever Python 3 is found.
 Both twins also check that a zero-area box gives the chart's value, and that a box at or behind the
 vanishing line gives NaN. The Python test checks the fast path against a $40\times40$ rule at its

@@ -40,7 +40,9 @@ library only.
 
 import cmath
 import math
+import sys
 from dataclasses import dataclass
+from fractions import Fraction
 
 TWO_PI = 2.0 * math.pi
 # edges whose phase span N |dtheta| is above this use the closed form, the
@@ -59,6 +61,10 @@ GL8 = ((-0.960289856497536232, -0.796666477413626740, -0.525532409916328986,
 # linear across it
 TENSOR_SPAN = 2.5
 TENSOR_MIN_CYCLES = 7
+# the asymptotic series of _triangle_exp: at most SERIES_TERMS terms, taken
+# when n >= SERIES_MIN_RATIO max(1, |s0|, |s1|)
+SERIES_TERMS = 40
+SERIES_MIN_RATIO = 56.0
 
 
 @dataclass
@@ -92,6 +98,20 @@ def _cross_edge(a, b):
 
 def _dot(a, b):
     return a[0] * b[0] + a[1] * b[1]
+
+
+def _cross_accurate(a, b):
+    """Returns cross(a, b) correctly rounded (the C++ crossAccurate).
+
+    Exact rational products: Python 3.11 has no math.fma.
+    """
+    return float(Fraction(a[0]) * Fraction(b[1])
+                 - Fraction(a[1]) * Fraction(b[0]))
+
+
+def _angle_from(ref, q):
+    """Returns the angle of q from the unit direction ref (C++ angleFrom)."""
+    return math.atan2(_cross_accurate(ref, q), _dot(ref, q))
 
 
 def _signed_angle(a, b):
@@ -138,26 +158,50 @@ def _asinh_diff(s0, s1):
     return math.asinh(s1) - math.asinh(s0)
 
 
-def _triangle_exp(q0, q1, n):
-    """Returns the integral of exp(i n theta) dA over the triangle (O, q0, q1).
+def _sec_squared_series(s0, s1, n, phi0, phi1):
+    """Returns exp(i c) J_n, J_n = integral exp(i n u) sec^2(u) du, or None.
 
-    The closed form of the C++ triangleExp, n >= 1, signed.
+    The C++ secSquaredSeries (its comment has the error bound), phi0 and phi1
+    being n u0 + c and n u1 + c: the asymptotic series, the terms
+    -i^(k+1) A_k(s) exp(i n u) at both ends, A_k = P_k / n^(k+1), until a
+    term's size is at most epsilon/2 (s1 - s0); None when n is too small.
     """
-    c = _cross_edge(q0, q1)
-    if c == 0.0:
-        return 0j
-    length = math.hypot(q1[0] - q0[0], q1[1] - q0[1])
-    t = ((q1[0] - q0[0]) / length, (q1[1] - q0[1]) / length)
-    d = c / length
-    sign = 1.0
-    if d < 0.0:
-        q0 = q1
-        t = (-t[0], -t[1])
-        d = -d
-        sign = -1.0
-    alpha = math.atan2(-t[0], t[1])
-    s0 = _dot(q0, t) / d
-    s1 = s0 + length / d
+    if n < SERIES_MIN_RATIO * max(1.0, abs(s0), abs(s1)):
+        return None
+    tol = 0.5 * sys.float_info.epsilon * (s1 - s0)
+    c = [0.0] * (SERIES_TERMS + 5)
+    c[0] = c[2] = 1.0 / n
+    t0, t1 = s0 * s0, s1 * s1
+    sum0 = sum1 = 0j
+    ik = 1 + 0j
+    for k in range(SERIES_TERMS):
+        parity = k % 2
+        a0 = a1 = 0.0
+        for j in range(k + 2, -1, -2):
+            a0 = a0 * t0 + c[j]
+            a1 = a1 * t1 + c[j]
+        if parity:
+            a0 *= s0
+            a1 *= s1
+        sum0 += ik * a0
+        sum1 += ik * a1
+        if abs(a0) + abs(a1) <= tol:
+            return -1j * (sum1 * cmath.exp(1j * phi1)
+                          - sum0 * cmath.exp(1j * phi0))
+        for m in range(1 - parity, k + 4, 2):
+            c[m] = ((m + 1) * c[m + 1]
+                    + ((m - 1) * c[m - 1] if m >= 1 else 0.0)) / n
+        for j in range(parity, k + 3, 2):
+            c[j] = 0.0
+        ik *= 1j
+    return None
+
+
+def _sec_squared_recurrence(s0, s1, n):
+    """Returns J_n = integral exp(i n u) sec^2(u) du by the recurrence.
+
+    The C++ secSquaredRecurrence, n >= 1.
+    """
     du = math.atan2(s1 - s0, 1.0 + s0 * s1)
     ubar = math.atan(s0) + 0.5 * du
     h0, h1 = math.hypot(1.0, s0), math.hypot(1.0, s1)
@@ -167,20 +211,50 @@ def _triangle_exp(q0, q1, n):
                  else math.log(h1 / h0))
     j0 = complex(s1 - s0)
     j1 = k0 + 1j * ((s1 - s0) * (s1 + s0) / (h0 + h1))
-    jn = j1
-    if n > 1:
-        odd = n % 2 == 1
-        k, m = (k0, 0) if odd else (k1, 1)
-        j, jm = (j1, 1) if odd else (j0, 0)
-        while jm < n:
-            while m < jm + 1:
-                k = (2.0 * _sin_half_over(m + 1, du)
-                     * cmath.exp(1j * (m + 1) * ubar) - k)
-                m += 2
-            j = 2.0 * k - j
-            jm += 2
-        jn = j
-    return sign * 0.5 * d * d * cmath.exp(1j * n * alpha) * jn
+    if n == 1:
+        return j1
+    odd = n % 2 == 1
+    k, m = (k0, 0) if odd else (k1, 1)
+    j, jm = (j1, 1) if odd else (j0, 0)
+    while jm < n:
+        while m < jm + 1:
+            k = (2.0 * _sin_half_over(m + 1, du)
+                 * cmath.exp(1j * (m + 1) * ubar) - k)
+            m += 2
+        j = 2.0 * k - j
+        jm += 2
+    return j
+
+
+def _triangle_exp(q0, q1, n, theta_ref, ref):
+    """Returns the integral of exp(i n theta') dA over the triangle O q0 q1.
+
+    The closed form of the C++ triangleExp, n >= 1, signed, theta' relative
+    to theta_ref (ref its unit vector): the asymptotic series for a large n,
+    else the recurrence.
+    """
+    c = _cross_edge(q0, q1)
+    if c == 0.0:
+        return 0j
+    length = math.hypot(q1[0] - q0[0], q1[1] - q0[1])
+    t = ((q1[0] - q0[0]) / length, (q1[1] - q0[1]) / length)
+    d = c / length
+    sign = 1.0
+    if d < 0.0:
+        q0, q1 = q1, q0
+        t = (-t[0], -t[1])
+        d = -d
+        sign = -1.0
+    s0 = _dot(q0, t) / d
+    s1 = s0 + length / d
+    series = _sec_squared_series(s0, s1, n, n * _angle_from(ref, q0),
+                                 n * _angle_from(ref, q1))
+    if series is not None:
+        return sign * 0.5 * d * d * series
+    alpha = math.atan2(-t[0], t[1])
+    jn = _sec_squared_recurrence(s0, s1, n)
+    return (cmath.exp(-1j * n * theta_ref)
+            * (sign * 0.5 * d * d * cmath.exp(1j * n * alpha) * jn))
 
 
 def _edge_sums(q0, q1, n, d0, d1, ref):
@@ -213,6 +287,9 @@ def _edge_sums(q0, q1, n, d0, d1, ref):
     max_angle = min(1.0 / n, math.pi / 8)
     orientation = 1.0 if c > 0.0 else -1.0
     total = 0j
+    # a node's angle: q0's plus the angle from q0 to the node (C++ edgeSums)
+    theta0 = _angle_from(ref, q0)
+    qq, qd = _dot(q0, q0), _dot(q0, dq)
     for ta, tb in zip(ts[:-1], ts[1:]):
         if tb <= ta:
             continue
@@ -232,22 +309,23 @@ def _edge_sums(q0, q1, n, d0, d1, ref):
             acc = 0j
             for x, w in zip(*GL8):
                 tt = mid + half_width * x
-                pt = (q0[0] + tt * dq[0], q0[1] + tt * dq[1])
                 den = d0 + tt * (d1 - d0)
-                theta_rel = math.atan2(_cross(ref, pt), _dot(ref, pt))
+                theta_rel = theta0 + math.atan2(tt * c, qq + tt * qd)
                 acc += w * _exp_i_minus_one(n * theta_rel) / (den * den)
             total += acc * half_width
             u0 = u1
     return area, 0.5 * c * total
 
 
-def _arc_sums(r, theta0, dtheta, n, den, theta_ref):
-    """(area, wave) of one arc (the C++ arcSums)."""
+def _arc_sums(r, t0, dtheta, n, den, theta_ref):
+    """(area, wave) of one arc (the C++ arcSums).
+
+    t0 is the start vertex's angle relative to theta_ref (_angle_from).
+    """
     if den.affine():
         area = 0.5 * r * r * dtheta
         if n == 0:
             return area, 0j
-        t0 = math.remainder(theta0 - theta_ref, TWO_PI)
         return area, 0.5 * r * r * (
             _sin_half_over(n, dtheta) * cmath.exp(1j * n * (t0 + 0.5 * dtheta))
             - dtheta)
@@ -256,14 +334,14 @@ def _arc_sums(r, theta0, dtheta, n, den, theta_ref):
     h = dtheta / m
     area, wave = 0.0, 0j
     for j in range(m):
-        mid = theta0 + (j + 0.5) * h
+        mid = t0 + (j + 0.5) * h
         for x, w in zip(*GL8):
-            theta = mid + 0.5 * h * x
+            theta_rel = mid + 0.5 * h * x
+            theta = theta_ref + theta_rel  # for the position only
             d = den.at((r * math.cos(theta), r * math.sin(theta)))
             area += w / (d * d)
             if n != 0:
-                wave += w * _exp_i_minus_one(
-                    n * math.remainder(theta - theta_ref, TWO_PI)) / (d * d)
+                wave += w * _exp_i_minus_one(n * theta_rel) / (d * d)
     f = 0.5 * r * r * 0.5 * h
     return area * f, wave * f
 
@@ -327,14 +405,13 @@ def _region_sums(poly, r, n, theta_ref, den):
                         and n * abs(math.atan2(c, _dot(a, b)))
                         > CLOSED_FORM_SPAN):
                     s_area = 0.5 * c
-                    s_wave = (cmath.exp(-1j * n * theta_ref)
-                              * _triangle_exp(a, b, n) - s_area)
+                    s_wave = _triangle_exp(a, b, n, theta_ref, ref) - s_area
                 else:
                     s_area, s_wave = _edge_sums(a, b, n, den.at(a), den.at(b),
                                                 ref)
             else:
                 clipped = True
-                s_area, s_wave = _arc_sums(r, math.atan2(a[1], a[0]),
+                s_area, s_wave = _arc_sums(r, _angle_from(ref, a),
                                            _signed_angle(a, b), n, den,
                                            theta_ref)
             area += s_area

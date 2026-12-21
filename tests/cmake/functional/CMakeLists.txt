@@ -212,7 +212,8 @@ add_subdirectory(otherdir)
 #    - sector_star: ofxsSectorStar.h's exact box means over footprints (squares, parallelograms, the centre,
 #      across the inner and outer circles, the binary star, perspective boxes) within 2e-11 of a brute-force
 #      polar quadrature (prints the largest difference per family; an argument sets the random footprints
-#      per family, 6 by default), its worst tensor-rule footprints and footprints near a vanishing line,
+#      per family, 6 by default), up to 100000 cycles, its worst tensor-rule footprints and footprints near
+#      a vanishing line, the closed form's asymptotic series against a quadrature,
 #      and its exact properties (the levels, quarters, rotation as a phase, affine and perspective
 #      homographies, a zero-area box, the NaN of a broken precondition). Header-only, needs no OFX header;
 #      functional_sector_star_twin checks tools/sectorstar.py against it;
@@ -540,6 +541,12 @@ foreach(tool rows_bench rows_compat_measure)
   sx_test_warnings(${tool})
   supportext_add_sources(${tool} COMPONENTS TRANSFORM3X3)
 endforeach()
+# sector_star_bench, the speed of ofxsSectorStar.h on an SD frame at 144 to 100000 cycles and a dump of its pixels,
+# to compare two versions of the header (header-only)
+add_executable(sector_star_bench EXCLUDE_FROM_ALL ../tools/sector_star_bench.cpp)
+target_include_directories(sector_star_bench PRIVATE "${SX_SUPPORTEXT_DIR}")
+ofx_target_optflag(sector_star_bench)
+sx_test_warnings(sector_star_bench)
 sx_test_program(functional_unconnected_clips unconnected_clips.cpp)
 supportext_add_sources(functional_unconnected_clips COMPONENTS TRACKING TRANSFORM3X3)
 target_compile_options(functional_unconnected_clips PRIVATE $<IF:$<CXX_COMPILER_ID:MSVC>,/UNDEBUG,-UNDEBUG>)
