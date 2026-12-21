@@ -234,12 +234,14 @@ renders with Supersampling. A value outside the options fails the render with
   canonical units: a field line is two canonical rows, so it grows twice as
   much in y (Cubic at 1/2: 1 pixel in x, 2 in y).
 - **Rows**: follows the design of the reference host's Transform filter,
-  along the rows of the output, then across them ("Rows" below); Rows
+  along the rows of the output and across them ("Rows" below); Rows
   (compat) adds the reference's defects back. Apart from None with Box, Rows
   and Rows (compat) are the only options that change the image where it is
-  not scaled down: a rotated image stays sharper. With Black Outside, its
-  edges are antialiased as Exact's, up to the reach of its widened filters. It
-  is not a default of any plug-in.
+  not scaled down: a rotated image comes out a little softer than with
+  Exact. Where a rotation, or a skew that tilts the rows, scales the image
+  down, it aliases more than Exact. With Black Outside, its edges are
+  antialiased as Exact's, up to the reach of its widened filters. It is not a
+  default of any plug-in.
 - **Rows (compat)**: Rows with the reference host's defects, to render as it
   does, within about 1e-6 where its rules are known ("Rows (compat)" below).
   It is not a default of any plug-in.
@@ -777,9 +779,12 @@ compare its plug-ins with; this document does not name it. To match renders
 made there pixel by pixel, or to keep the exact look of a project made there,
 choose Rows (compat), which adds the reference's defects back. Otherwise
 prefer Exact or Feline, or Rows for its look: where nothing is scaled down,
-Rows spreads a pixel only along the output rows, not across them, so a rotated
-picture stays sharper than with Exact or Feline. Unlike them, Rows changes the
-image even there.
+Rows spreads a pixel only along the output rows, not across them. Unlike
+Exact and Feline, Rows changes the image even there (a rotated picture comes
+out a little softer than with Exact). What it does not do well: where a
+rotation, or a skew that tilts the rows, scales the image down, it aliases
+more than Exact, as the reference does (its width across a row, in "The rules"
+below).
 
 **The idea.** The output is rendered row by row. One output row, mapped back
 to the source, is a straight line across the source image. Rows filters along
@@ -830,6 +835,23 @@ options, all eight neighbours get a part.
 - Otherwise the same with x and y exchanged: along y, centred on fy and widened
   by |Jyx|; in each source row, along x, centred on the line and widened by
   |Jxy|.
+- The width across a row is the reference's: |Jyy| (or |Jxy|), the height of
+  one step to the next output row, not the height of the row's own image in
+  the source column, |det J / Jxx| (or |det J / Jyx|). The two are the same
+  where the row is level in the source (scales, translations, flips, skews
+  along the rows, keystones of vertical lines). Where it slopes (a rotation,
+  a skew across the rows, most perspectives), |Jyy| is the smaller: cos² θ of
+  the footprint on a rotation by θ (0.75 at 30°), and 0.2 % to 3.6 % below it
+  on the perspective rows measured. So Rows renders rotations as the
+  reference does, and where a rotation, or a skew that tilts the rows,
+  scales the image down, Rows is a little sharper than Exact but **filters
+  too little across the rows, and aliases**: rotated by 30° and scaled by 1/8, its far aliasing is
+  0.027 with Cubic against Exact's 0.007, and 0.014 with Lanczos4 against
+  0.002 ("Choosing an option"). Choose Exact for those transforms. Widening
+  the filter by the footprint would remove most of that aliasing (0.009 with
+  Cubic, measured), but it softens every rotated picture, also where nothing
+  is scaled down, and departs from the reference's look, which is what Rows
+  is for: Rows keeps |Jyy|.
 - The weights of each axis are divided by their sum.
 - The table (`ofxsFilterRowsTable`): a filter widened by w reads
   E = round(64 / w) entries per pixel (`ofxsFilterRowsEntries`), at least 1:

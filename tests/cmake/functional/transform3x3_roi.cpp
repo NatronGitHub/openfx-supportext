@@ -28,7 +28,9 @@
 //   whole render, at render scale 1 and 0.5, with a PAR of 16/15, a cropped source and without the project's format,
 //   and with an infinite source RoD, or a finite one beyond the int range in pixels (at a PAR below 1), the RoI holds
 //   the finite one's; a project offset beyond that range renders as no project; and motion blur over a shutter whose
-//   samples are all the same image renders exactly as without motion blur.
+//   samples are all the same image renders exactly as without motion blur. Rows in perspective, on the same keystones
+//   and on one that magnifies the source along its rows: tiles from their RoI equal the whole render, Cubic and
+//   Lanczos6, with and without Black Outside.
 // The cases vary the render scale, both PARs, canTransform, the mask, Exact, Feline and Rows, the filter (Cubic,
 // Keys, Lanczos6, Impulse), scale-only, 90-degree, rotated and projective transforms, scaled down or not;
 // a few cases have their margins written out by hand.
@@ -1685,6 +1687,41 @@ testRowsCompatTiles()
         extendTiles(c, c.win, 13, 11, &tiles);
         rowsTiled<float>(c);
     }
+    // Rows in perspective, whose widths come from each pixel's derivatives: the same keystones, Cubic and Lanczos6,
+    // with and without Black Outside, and one that magnifies the source three times along its rows while it shrinks it
+    // across them on the right (|Jxx| about 1/3): the tiles from their RoI equal those from the whole source, and the
+    // tiled render the whole one
+    const double kMagnified[4][2] = { { 0., 0. }, { 300., 40. }, { 300., 60. }, { 0., 100. } };
+    const struct
+    {
+        const char* id;
+        const double (*pins)[2];
+        OFX::FilterEnum filter;
+        bool blackOutside;
+        OfxRectI win;
+    } rowsCases[] = {
+        { "Rows, keystone", kKeystone, OFX::eFilterCubic, true, { 0, 0, 120, 100 } },
+        { "Rows, keystone, Lanczos6", kKeystone, OFX::eFilterLanczos6, true, { 0, 0, 120, 100 } },
+        { "Rows, keystone, no Black Outside", kKeystone, OFX::eFilterCubic, false, { 0, 0, 120, 100 } },
+        { "Rows, steep keystone, Lanczos6", kSteep, OFX::eFilterLanczos6, true, { -5, 85, 30, 125 } },
+        { "Rows, keystone magnified along the rows", kMagnified, OFX::eFilterCubic, true, { 0, 0, 310, 100 } },
+        { "Rows, keystone magnified along the rows, Lanczos6", kMagnified, OFX::eFilterLanczos6, true, { 0, 0, 310, 100 } },
+    };
+    gSrcRoD = { 0., 0., 100., 100. };
+    for (const auto& k : rowsCases) {
+        RowsCfg c;
+        c.id = k.id;
+        c.H = rowsCornerPin(k.pins);
+        c.filter = k.filter;
+        c.extend = -1;
+        c.blackOutside = k.blackOutside;
+        c.down = OFX::eFilterDownscaleRows;
+        c.hasImgRoD = true;
+        c.imgRoD = rowsSrcPix(c);
+        c.win = k.win;
+        extendTiles(c, c.win, 13, 11, &tiles);
+        rowsTiled<float>(c);
+    }
     // an infinite source RoD: the RoI of each tile holds the one of the finite RoD
     {
         RowsCfg c;
@@ -1790,7 +1827,7 @@ testRowsCompatTiles()
             std::printf("FAIL %s: the render differs from the one without a project\n", c.id);
         }
     }
-    std::printf("rows compat, tiles: %d tiles from their RoI\n", tiles);
+    std::printf("rows and rows compat, tiles: %d tiles from their RoI\n", tiles);
     gSrcRoD = savedSrcRoD;
 }
 

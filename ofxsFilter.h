@@ -101,8 +101,10 @@ namespace OFX {
     "elliptical Gaussian (EWA), approximated by Gaussian samples along its long axis (Feline, McCormack et al. 1999): " \
     "skews, rotations and perspectives are filtered along the directions they stretch and shrink the image. Where the " \
     "image is not scaled down, the filter interpolates it.", "feline"
-#define kParamFilterDownscaleOptionRows "Rows", "Filter along the rows of the output: a rotated or skewed image stays " \
-    "sharper than with Exact or Feline. Unlike them, this option changes the image even where it is not scaled down.", "rows"
+#define kParamFilterDownscaleOptionRows "Rows", "Filter along the rows of the output and across them, as the reference " \
+    "host's Transform does. Where a rotation, or a skew that tilts the rows, scales the image down, it aliases more " \
+    "than Exact: choose Exact there. Unlike Exact and Feline, this option changes the image even where it is not " \
+    "scaled down.", "rows"
 #define kParamFilterDownscaleOptionRowsCompat "Rows (compat)", "As Rows, but with the reference host's own roundings, " \
     "edge cut, repeated edge and widths in perspective too, so that renders match its Transform, CornerPin and Card3D: " \
     "within rounding on most pixels, but a few percent of the pixels in perspective differ. Choose Rows otherwise: it " \
@@ -2075,6 +2077,14 @@ ofxsFilterPixelCornersBox(const OFX::Matrix3x3& H,
     return true;
 }
 
+// True if the inverse transform H (in pixel coordinates) has a perspective: its last row is not (0, 0, z), so that the
+// derivatives change from pixel to pixel
+inline bool
+ofxsFilterHasPerspective(const OFX::Matrix3x3& H)
+{
+    return (H(2,0) != 0.) || (H(2,1) != 0.);
+}
+
 // Box at the output pixel (x, y) of the inverse transform H (in pixel coordinates), whose centre maps to (fx, fy) with
 // the derivatives J (ofxsFilterTransformPixel), under a perspective (H not affine): the mean of srcImg over the bounding
 // box of the pixel's projected corners (ofxsFilterPixelCornersBox), or the plain filter where that box has no area or is
@@ -2095,7 +2105,7 @@ ofxsFilterInterpolate2DBoxCorners(const OFX::Matrix3x3& H,
                                   float *tmpPix)
 {
     OfxRectD box = { 0., 0., 0., 0. };
-    if ( ( (H(2,0) == 0.) && (H(2,1) == 0.) ) || ( (J[0] == 0.) && (J[1] == 0.) ) || ( (J[2] == 0.) && (J[3] == 0.) ) ||
+    if ( !ofxsFilterHasPerspective(H) || ( (J[0] == 0.) && (J[1] == 0.) ) || ( (J[2] == 0.) && (J[3] == 0.) ) ||
          !srcImg || !srcImg->getPixelData() || !ofxsFilterPixelCornersBox(H, x, y, &box) ) {
         return false;
     }
@@ -2251,7 +2261,7 @@ ofxsFilterPrefilterWidthsBound(const OFX::Matrix3x3& H,
     double wx = cap;
     double wy = cap;
 
-    if ( (H(2,0) == 0.) && (H(2,1) == 0.) && (H(2,2) != 0.) ) {
+    if ( !ofxsFilterHasPerspective(H) && (H(2,2) != 0.) ) {
         // the same derivatives as the render, (H(0,0) z - x H(2,0)) / z^2 etc. with z = H(2,2)
         const double Jxx = H(0,0) / H(2,2);
         const double Jxy = H(0,1) / H(2,2);
@@ -4733,7 +4743,7 @@ ofxsFilterRowsWidthsRegion(const OFX::Matrix3x3& H,
                            const OfxRectI* rod)
 {
     OfxRectD r = dstRect;
-    if ( (H(2,0) == 0.) && (H(2,1) == 0.) ) {
+    if ( !ofxsFilterHasPerspective(H) ) {
         return r;
     }
     OfxRectI box = {0, 0, 0, 0};
@@ -4886,7 +4896,7 @@ ofxsFilterTransformPixel(const OFX::Matrix3x3& H,
 inline bool
 ofxsFilterIsAxisAligned(const OFX::Matrix3x3& H)
 {
-    return (H(0,1) == 0.) && (H(1,0) == 0.) && (H(2,0) == 0.) && (H(2,1) == 0.);
+    return (H(0,1) == 0.) && (H(1,0) == 0.) && !ofxsFilterHasPerspective(H);
 }
 
 // True if the inverse transform H swaps the axes, then scales and translates (a rotation by 90 or 270
@@ -4894,7 +4904,7 @@ ofxsFilterIsAxisAligned(const OFX::Matrix3x3& H)
 inline bool
 ofxsFilterIsAxisSwapped(const OFX::Matrix3x3& H)
 {
-    return (H(0,0) == 0.) && (H(1,1) == 0.) && (H(2,0) == 0.) && (H(2,1) == 0.);
+    return (H(0,0) == 0.) && (H(1,1) == 0.) && !ofxsFilterHasPerspective(H);
 }
 
 // True if the inverse transform H is affine (finite, its last row (0, 0, z), z > 0): then the derivatives
@@ -4910,7 +4920,7 @@ ofxsFilterIsAffine(const OFX::Matrix3x3& H)
         }
     }
 
-    return (H(2,0) == 0.) && (H(2,1) == 0.) && (H(2,2) > 0.);
+    return !ofxsFilterHasPerspective(H) && (H(2,2) > 0.);
 }
 
 // True if OfxsFilterPrefilterSeparable renders the transform H: it is axis-aligned or swaps the axes.
