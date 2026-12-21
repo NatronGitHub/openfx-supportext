@@ -340,8 +340,8 @@ The inversion runs in five steps, in this order because each one uses the result
    the sizes under the blur (section 8.6).
 5. **Intensity and black** ([`fitLine()`](../ofxsGrainFit.cpp#L1223-L1262)). A line fit of $a_c$ against the level,
    weighted by the pixel counts, gives $m_c$ and $b_c$, channel by channel. A channel whose levels don't spread can't
-   tell the two apart. At a single level $L > 0$, its black is fixed at 0, unless the caller gives another value, and
-   $m_c = a_c / L$. At the level 0, as in the green and blue of a red plate, the channel has no signal to scale the
+   tell the two apart. At a single level $L > 0$, its black $b$ is fixed at 0, unless the caller gives another value,
+   and $m_c = (a_c - b) / L$. At the level 0, as in the green and blue of a red plate, the channel has no signal to scale the
    grain by: its amplitude is its black, $b_c = a_c$, and every intensity fits it equally well, so the fit gives it
    0. The other channels are fitted as they are, so a red plate's red keeps its own line. Grain of about the same
    amplitude at every level, such as digital noise, gives a slope near 0, often negative. A generator whose intensity
