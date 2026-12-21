@@ -292,8 +292,9 @@ add_subdirectory(otherdir)
 #      sizes below the noise's limit, no blur on unblurred grain, the blur matrix (the blurs, sizes, intensities and
 #      blacks of blurred grain, and the blurIdentified and blurAmbiguous flags) and its round trips, the options (one
 #      level, a fixed mix, render scale, a local mean, the minimum clamp, frames, a level without grain, channels
-#      without signal, the bound of nonNegativeIntensity, with and without a fixed black, pixels that aren't finite, a
-#      negative row stride) and compare() (seeds pass, a 10 % size or intensity change fails).
+#      without signal, a channel flat above 0, a clean plate that doesn't match (aboveLimit), the bound of
+#      nonNegativeIntensity, with and without a fixed black, pixels that aren't finite, a negative row stride), the
+#      refusal of a sample without grain, and compare() (seeds pass, a 10 % size or intensity change fails).
 #      Built with -O2 (see sx_test_optimise below); functional_grain_fit_twin checks parity/grainfit.py against it.
 #    - grain_analyze: GrainFit::analyzeSample() (ofxsGrainAnalyze.h, GRAINFIT) on the fake host, with synthetic grain
 #      of GrainOFX's model: the fitted sizes, intensities and blacks on 8-bit, 16-bit and float RGBA and 8-bit RGB

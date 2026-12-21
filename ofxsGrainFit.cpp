@@ -1398,6 +1398,8 @@ fit(const SampleStats& stats,
         }
         result.sizeX[k] = length[k][0] / (model.pixelsPerSize * options.renderScale[0]);
         result.sizeY[k] = length[k][1] / (model.pixelsPerSize * options.renderScale[1]);
+        // (the lookup's last candidate is exp(log(kSizeMax)), within rounding of kSizeMax)
+        result.aboveLimit[k] = std::max(length[k][0], length[k][1]) >= kSizeMax * (1. - 1e-9);
     }
     result.residual = residual(noise, channels, predicted);
     fitLine(stats, noise, options, result);

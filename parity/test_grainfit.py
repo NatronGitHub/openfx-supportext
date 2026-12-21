@@ -383,6 +383,40 @@ class NoGrainTest(unittest.TestCase):
                     self.assertAlmostEqual(fit.black[0], 0., delta=.02)
                     for value in (fit.size_x, fit.size_y, fit.skew):
                         self.assertTrue(np.all(np.isfinite(value)))
+        # a green flat at 0.5 beside red and blue that spread: green's black
+        # alone is fixed at 0, and its intensity is its amplitude over 0.5
+        sample, source = render(sizes, sizes, 0., .6, 128,
+                                black=(0., .01, .01))
+        sample[..., 1] = sample[..., 1] - source[..., 1] + .5
+        source = source.copy()
+        source[..., 1] = .5
+        fit = gf.fit(gf.measure(sample, source), self.model)
+        self.assertEqual(fit.black_fixed, [False, True, False])
+        self.assertEqual(fit.no_signal, [False] * 3)
+        self.assertEqual(fit.above_limit, [False] * 3)
+        self.assertEqual(fit.black[1], 0.)
+        amplitude = .5 * INTENSITY[1] + .01
+        self.assertAlmostEqual(fit.intensity[1], amplitude / .5,
+                               delta=.1 * amplitude / .5)
+        for k, black in ((0, 0.), (2, .01)):
+            self.assertAlmostEqual(fit.intensity[k], INTENSITY[k],
+                                   delta=.1 * INTENSITY[k])
+            self.assertAlmostEqual(fit.black[k], black, delta=.02)
+
+    def test_wrong_source(self):
+        # a clean plate that doesn't match the sample (a constant red 0.3
+        # under grey strips): the strips are taken for grain, and the sizes
+        # of red and green come out at the lookup's coarse end (blue's,
+        # un-mixed with the mix that the strips give, about 0.76, comes out
+        # coarse but below it)
+        sizes = (3.34, 2.94, 2.55)
+        sample, source = render(sizes, sizes, 0., .6, 128)
+        source = np.zeros_like(source)
+        source[..., 0] = .3
+        fit = gf.fit(gf.measure(sample, source), self.model)
+        self.assertEqual(fit.above_limit[:2], [True] * 2)
+        self.assertEqual(fit.black_fixed, [True, False, False])
+        self.assertEqual(fit.no_signal, [False, True, True])
 
     def test_non_finite_pixels(self):
         sizes = (3.34, 2.94, 2.55)
@@ -556,7 +590,7 @@ class CppTwinTest(unittest.TestCase):
             with open(os.path.join(directory, "cases.txt"),
                       encoding="utf-8") as f:
                 names = f.read().split()
-            self.assertEqual(len(names), 10)
+            self.assertEqual(len(names), 12)
             first = None
             for name in names:
                 with self.subTest(case=name):
@@ -603,6 +637,8 @@ class CppTwinTest(unittest.TestCase):
                    max(1., abs(evidence)))
         self.assertEqual([float(b) for b in fit.below_limit],
                          case["below_limit"])
+        self.assertEqual([float(b) for b in fit.above_limit],
+                         case["above_limit"])
         self.close(fit.mix, case["mix"], name + " mix", 1.)
         self.close(fit.residual, case["residual"], name + " residual", 1.)
         self.assertEqual(fit.mix_fixed, case["mix_fixed"])

@@ -287,8 +287,8 @@ flowchart LR
 ```
 
 The sample's statistics come from [`measure()`](../ofxsGrainFit.cpp#L630-L657), the generator's from
-[`planeStats()`](../ofxsGrainFit.h#L188-L202) and [`planeStatsOfGrid()`](../ofxsGrainFit.cpp#L659-L724), computed once
-per irregularity, seed and frame, and [`fit()`](../ofxsGrainFit.cpp#L1265-L1409) combines them. All three are in
+[`planeStats()`](../ofxsGrainFit.h#L190-L204) and [`planeStatsOfGrid()`](../ofxsGrainFit.cpp#L659-L724), computed once
+per irregularity, seed and frame, and [`fit()`](../ofxsGrainFit.cpp#L1265-L1411) combines them. All three are in
 `ofxsGrainFit.h`, in the namespace `OFX::GrainFit`, with a numpy twin in [`parity/grainfit.py`](../parity/grainfit.py)
 that gives the same results within the rounding.
 
@@ -547,7 +547,9 @@ blur is then never identified, the sizes are those of the unblurred fit, and the
 On real plates, image content adds to the grain, so the sample should be a flat region with its clean source, or the
 box-mean high-pass should be used, which also takes away some of the grain of large sizes. Each frame has its own clean
 source, so a moving plate can be measured over several frames. Sizes coarser than 100 sample pixels per noise unit, the
-end of the lookup, are reported as that end.
+end of the lookup, are reported as that end, and `aboveLimit` says so. Real grain is much finer, so such a size comes
+from image detail in the sample or from a clean source that doesn't match it, and a plug-in should warn rather than
+set it.
 
 ### 8.8 Comparing two grains
 
@@ -557,7 +559,7 @@ autocorrelation along $x$ and $y$ at the lags 1 to 32, the 3 × 3 correlation an
 tolerance is the larger of a fixed floor (5 % on the standard deviation, 0.03 on the correlations, 0.05 on the frame
 correlations) and four standard errors of the difference. The standard errors come from the effective number of
 samples of each side, the pixel count divided by the correlation area, the sum of the squared autocorrelation over
-the 2-D lags. [`compare()`](../ofxsGrainFit.cpp#L1443-L1521) takes that area as separable, the product of the sums
+the 2-D lags. [`compare()`](../ofxsGrainFit.cpp#L1445-L1523) takes that area as separable, the product of the sums
 along $x$ and along $y$, which is 0.97 to 0.99 times the 2-D sum that `parity/grainstats.py` computes, on this noise
 from 1.5 to 12 pixels. A small sample so
 gets a wider tolerance, and a real difference still fails: in the functional test, three other seeds pass, and a 10 %

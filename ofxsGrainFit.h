@@ -65,7 +65,9 @@
  *   it is higher but the best blur is finer than kBlurIdentifiable, or when it is higher at the grid's top. A blur
  *   comparable to the size or wider leaves the size and the intensity poorly identified; with a mix, channels
  *   blurred differently are fitted with one blur (doc/film-grain.md, section 8.6, measures all of them).
- * - Sizes coarser than 100 sample pixels per noise unit: they are reported as 100 / (pixelsPerSize renderScale).
+ * - Sizes coarser than 100 sample pixels per noise unit: they are reported as 100 / (pixelsPerSize renderScale), and
+ *   aboveLimit is set. Real grain is much finer: such a size comes from image detail in the sample, or from a clean
+ *   plate that doesn't match it, and a plug-in should warn and leave that channel's size alone.
  * - The irregularity (the fit uses the model's planes), and the sign of a size.
  * - The intensity and the black of a channel whose levels don't spread: at a single level L > 0, the black is fixed
  *   (FitOptions::fixedBlack, or 0) and blackFixed says so for that channel; at the level 0 (no signal, as the green and
@@ -238,6 +240,7 @@ struct Fit
     std::array<double, 3> sizeX{};
     std::array<double, 3> sizeY{};
     std::array<bool, 3> belowLimit{}; // the size along x or y is finer than the limit, and reported as the limit
+    std::array<bool, 3> aboveLimit{}; // the size along x or y is at the coarse end of the lookup (see above)
     // the blur of the grain, one for the three fields: its standard deviation in pixels at render scale 1 (the sample's
     // over the geometric mean of its render scales), 0 unless identified, NaN with no lag; whether it is identified (at
     // least kBlurIdentifiable pixels and below kBlurSigmaMax, with an evidence of at least kBlurEvidence: the sizes are

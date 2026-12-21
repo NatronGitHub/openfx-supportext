@@ -249,6 +249,9 @@ class Fit:
         size_y: (3,) the same along y.
         below_limit: per field, whether its size along x or y is finer than
             the limit, and reported as the limit.
+        above_limit: per field, whether its size along x or y is at the
+            coarse end of the lookup (_SIZE_MAX): image detail in the
+            sample, or a clean plate that doesn't match it.
         blur_sigma: the standard deviation of the Gaussian blur of the
             grain, one for the three fields, in pixels at render scale 1
             (the sample's over the geometric mean of its render scales); 0
@@ -283,6 +286,7 @@ class Fit:
     size_x: np.ndarray
     size_y: np.ndarray
     below_limit: typing.List[bool]
+    above_limit: typing.List[bool]
     blur_sigma: float
     blur_identified: bool
     blur_ambiguous: bool
@@ -1095,15 +1099,18 @@ def fit(stats, model, options=None):
                                             sigma if pixels[k] else 0.,
                                             max_lag)
     sizes = lengths.T / (model.pixels_per_size * scale[:, None])
+    # (the lookup's last candidate is exp(log(_SIZE_MAX)), within rounding)
+    above = [bool(max(lengths[k]) >= _SIZE_MAX * (1. - 1e-9))
+             for k in range(3)]
     residual = _residual(cov, a_mat, channels, predicted)
     intensity, black, black_fixed, no_signal, at_zero = _fit_line(
         stats, cov, options)
     skew = np.array([_pooled(stats, lambda s, c=c: s.skew[c],
                              lambda s, c=c: s.sigma[c] > 0.)
                      for c in range(3)])
-    return Fit(sizes[0], sizes[1], below, blur_sigma, identified, ambiguous,
-               evidence, mix, mix_fixed, black_fixed, no_signal, intensity,
-               black, at_zero, residual, skew)
+    return Fit(sizes[0], sizes[1], below, above, blur_sigma, identified,
+               ambiguous, evidence, mix, mix_fixed, black_fixed, no_signal,
+               intensity, black, at_zero, residual, skew)
 
 
 def correlation_area(level, c, area_lag=AREA_LAG):
