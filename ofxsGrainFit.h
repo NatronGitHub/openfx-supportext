@@ -277,8 +277,8 @@ struct SampleError
     using std::invalid_argument::invalid_argument;
 };
 
-// A sample whose sigma is at most this in every level and channel has no grain (an exact copy of its clean source):
-// fit() refuses it (as the noise of float rounding, 1e-7 at a level of 1, is not grain).
+// A sample whose sigma is at most this times max(1, |level|) in every level and channel has no grain (a copy of its
+// clean source): fit() refuses it (as the noise of float rounding, about 1e-7 of the level, is not grain).
 constexpr double kMinGrainSigma = 1e-6;
 
 // Fits model's parameters to stats. Throws std::invalid_argument without a level, with a render scale that isn't

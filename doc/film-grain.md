@@ -288,7 +288,7 @@ flowchart LR
 
 The sample's statistics come from [`measure()`](../ofxsGrainFit.cpp#L630-L657), the generator's from
 [`planeStats()`](../ofxsGrainFit.h#L188-L202) and [`planeStatsOfGrid()`](../ofxsGrainFit.cpp#L659-L724), computed once
-per irregularity, seed and frame, and [`fit()`](../ofxsGrainFit.cpp#L1265-L1408) combines them. All three are in
+per irregularity, seed and frame, and [`fit()`](../ofxsGrainFit.cpp#L1265-L1409) combines them. All three are in
 `ofxsGrainFit.h`, in the namespace `OFX::GrainFit`, with a numpy twin in [`parity/grainfit.py`](../parity/grainfit.py)
 that gives the same results within the rounding.
 
@@ -557,7 +557,7 @@ autocorrelation along $x$ and $y$ at the lags 1 to 32, the 3 × 3 correlation an
 tolerance is the larger of a fixed floor (5 % on the standard deviation, 0.03 on the correlations, 0.05 on the frame
 correlations) and four standard errors of the difference. The standard errors come from the effective number of
 samples of each side, the pixel count divided by the correlation area, the sum of the squared autocorrelation over
-the 2-D lags. [`compare()`](../ofxsGrainFit.cpp#L1442-L1520) takes that area as separable, the product of the sums
+the 2-D lags. [`compare()`](../ofxsGrainFit.cpp#L1443-L1521) takes that area as separable, the product of the sums
 along $x$ and along $y$, which is 0.97 to 0.99 times the 2-D sum that `parity/grainstats.py` computes, on this noise
 from 1.5 to 12 pixels. A small sample so
 gets a wider tolerance, and a real difference still fails: in the functional test, three other seeds pass, and a 10 %

@@ -80,6 +80,10 @@ LEVELS = (.1, .25, .5, 1.)
 INTENSITY = (.5, .55, 1.)
 BLACK = (.02, .01, 0.)
 SEED = 134.
+# fit()'s SampleError for a sample without grain
+NO_GRAIN = ("the sample has no grain (it is the same as its clean input):"
+            " draw the rectangle over a grainy area of the plate, or connect"
+            " the degrained plate to the clean input")
 # the irregularity of every test's model: one Model of 2048 x 2048 samples
 # per plane (about 1 s per plane in numpy), which the C++ dump's planes are
 # checked against; the dump's planes of other irregularities are used as
@@ -480,8 +484,19 @@ class ErrorTest(unittest.TestCase):
         source = render(sizes, sizes, 0., .6, 64, levels=(.5,))[1]
         with self.assertRaises(gf.SampleError) as caught:
             gf.fit(gf.measure(source, source), m)
-        self.assertEqual(str(caught.exception), "the sample has no grain: draw"
-                         " the rectangle over a grainy area of the plate")
+        self.assertEqual(str(caught.exception), NO_GRAIN)
+        # a float plate at the level 100 that differs from its clean plate by
+        # 1 ulp up or down: no grain either, as the threshold scales with the
+        # level
+        plate = np.full((64, 64, 3), 100., np.float32)
+        ulp = np.random.default_rng(1).integers(-1, 2, plate.shape)
+        rounded = np.where(ulp < 0, np.nextafter(plate, np.float32(0.)),
+                           np.where(ulp > 0,
+                                    np.nextafter(plate, np.float32(200.)),
+                                    plate))
+        with self.assertRaises(gf.SampleError) as caught:
+            gf.fit(gf.measure(rounded, plate), m)
+        self.assertEqual(str(caught.exception), NO_GRAIN)
 
 
 def _load_case(directory, name):

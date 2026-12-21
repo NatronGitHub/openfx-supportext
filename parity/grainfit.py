@@ -85,8 +85,9 @@ _SIZE_MIN, _SIZE_MAX, _SIZE_CANDIDATES = 0.1, 100., 2000
 # the largest mix that fit() looks up or accepts: at 1, every channel is the
 # luminance and the un-mixing is singular
 MIX_MAX = .999
-# a sample whose sigma is at most this in every level and channel has no
-# grain, and fit() refuses it (ofxsGrainFit.h's kMinGrainSigma)
+# a sample whose sigma is at most this times max(1, |level|) in every level
+# and channel has no grain, and fit() refuses it (ofxsGrainFit.h's
+# kMinGrainSigma)
 MIN_GRAIN_SIGMA = 1e-6
 # the mix lookup: _MIX_CANDIDATES + 1 candidates from -1 to MIX_MAX
 _MIX_CANDIDATES = 2000
@@ -1004,10 +1005,12 @@ def fit(stats, model, options=None):
     if (options.fixed_mix is not None
             and not -1. <= options.fixed_mix <= MIX_MAX):
         raise ValueError("the fixed mix must be in [-1, MIX_MAX]")
-    if not any(np.any(np.asarray(s.sigma) > MIN_GRAIN_SIGMA)
-               for s in stats.levels):
-        raise SampleError("the sample has no grain: draw the rectangle over"
-                          " a grainy area of the plate")
+    if not any(np.any(np.asarray(s.sigma) > MIN_GRAIN_SIGMA * np.maximum(
+            1., np.abs(np.asarray(s.level)))) for s in stats.levels):
+        raise SampleError("the sample has no grain (it is the same as its"
+                          " clean input): draw the rectangle over a grainy"
+                          " area of the plate, or connect the degrained"
+                          " plate to the clean input")
     variance = np.array([p.variance for p in model.planes])
     mix_fixed = not model.has_mix or options.fixed_mix is not None
     if mix_fixed:

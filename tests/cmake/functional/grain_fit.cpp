@@ -46,7 +46,7 @@
 //   the same statistics;
 // - planeStatsOfGrid(): its 2-D autocorrelation is the direct one within 1e-12, and rhoX and rhoY are its rows;
 // - the errors of measure(), planeStatsOfGrid() and fit() on wrong inputs, and fit()'s SampleError on a sample without
-//   grain.
+//   grain, also on float rounding at the level 100.
 // With --dump <directory>, it also writes the samples of the C++/numpy agreement test (parity/test_grainfit.py)
 // and its own results on them, and checks nothing else.
 //
@@ -105,6 +105,9 @@ struct Params
 
 const std::array<double, 4> kLevels = { 0.1, 0.25, 0.5, 1. };
 const std::array<double, 3> kRec709 = { 0.2126, 0.7152, 0.0722 };
+// fit()'s SampleError for a sample without grain
+const std::string kNoGrain = "the sample has no grain (it is the same as its clean input): draw the rectangle over a grainy area "
+                             "of the plate, or connect the degrained plate to the clean input";
 
 // The reference noise of channel k at the plane point (X, Y), in noise units.
 double
@@ -1076,8 +1079,30 @@ checkErrors()
     } catch (const GF::SampleError& e) {
         message = e.what();
     }
-    check(message == "the sample has no grain: draw the rectangle over a grainy area of the plate", "fit of a sample without grain: "
+    check(message == kNoGrain, "fit of a sample without grain: "
           "SampleError, \"" + message + "\"");
+    // a float plate at the level 100 that differs from its clean plate by float rounding (1 ulp up or down, a sigma
+    // of about 8e-6, 8e-8 of the level): no grain either, as the threshold scales with the level
+    std::vector<float> plate(std::size_t(64) * 64 * 4, 100.f);
+    std::vector<float> rounded = plate;
+    for (std::size_t i = 0; i < rounded.size(); ++i) {
+        if (i % 4 != 3) {
+            const std::uint32_t h = (std::uint32_t(i) * 2654435761u) >> 29; // 0 to 7
+            rounded[i] = (h < 3) ? std::nextafter(100.f, 0.f) : (h < 6) ? std::nextafter(100.f, 200.f) : 100.f;
+        } else {
+            plate[i] = rounded[i] = 1.f;
+        }
+    }
+    const float* plateFrames[1] = { rounded.data() };
+    const float* plateSources[1] = { plate.data() };
+    const GF::SampleStats bright = GF::measure(plateFrames, 1, plateSources, 64, 64, 64 * 4, 4);
+    message.clear();
+    try {
+        GF::fit(bright, m);
+    } catch (const GF::SampleError& e) {
+        message = e.what();
+    }
+    check(message == kNoGrain, "fit of float rounding at the level 100: SampleError, \"" + message + "\"");
 }
 
 // --dump: the samples of parity/test_grainfit.py, and the C++ results on them.
