@@ -44,13 +44,14 @@
 //   given; without it, the mix within 0.01 and the sizes within 4 %; a noGrainSize of a channel with grain changes
 //   nothing; under a blur of 1 pixel, with noGrainSize, the blur within 0.05 and the sizes within 9 %;
 // - Fit::noGrain: a green whose grain is float rounding has none (kMinGrainSigma), with the fit of a green without any
-//   grain, exactly; a single negative level with nonNegativeIntensity (intensity and black 0) has grain;
+//   grain, exactly; a single negative level with nonNegativeIntensity (intensity 0, the grain in the black) has grain;
 // - a plate whose green and blue are 0 (no signal there): their intensities are 0 and their blacks their mean
 //   amplitudes, red is fitted on its own (without grain in green and blue, the mix is 0 and not fitted), and the fit
 //   is finite; a green flat at 0.5 beside red and blue that spread
 //   (only green's black fixed); a clean plate that doesn't match the sample (sizes at the coarse end, aboveLimit);
 // - FitOptions::nonNegativeIntensity: a negative intensity is 0 and its black the mean amplitude, the other channels
-//   and the single-level fit unchanged; with a fixed black, the black is kept and only the negative intensities are 0;
+//   and the single-level fit at L > 0 unchanged; at a single level L < 0 (a float plate), intensity 0 and the black
+//   the amplitude, no longer fixed; with a fixed black, the black is kept and only the negative intensities are 0;
 // - pixels that aren't finite are left out, with a source and with a local mean, and a negative row stride gives
 //   the same statistics;
 // - planeStatsOfGrid(): its 2-D autocorrelation is the direct one within 1e-12, and rhoX and rhoY are its rows;
@@ -992,7 +993,7 @@ checkGrainlessChannel()
 
 // Fit::noGrain, under the threshold of kMinGrainSigma: a green whose grain is float rounding (a black of 2e-7, which
 // the float32 sample rounds to a sigma of at most 6e-8) has none, and its fit is that of a green without any grain,
-// exactly; a single negative level (a float plate) with nonNegativeIntensity gives intensity 0 and black 0, with grain.
+// exactly; a single negative level (a float plate) with nonNegativeIntensity has grain, with intensity 0 and a black.
 void
 checkNoGrainFlag()
 {
@@ -1018,8 +1019,8 @@ checkNoGrainFlag()
     options.nonNegativeIntensity = true;
     const GF::Fit negative = GF::fit(measure( render(q, 64, { -0.3 }) ), m, options);
     check(negative.noGrain == std::array<bool, 3>{} && negative.intensityAtZero == std::array<bool, 3>{ { true, true, true } } &&
-          negative.blackFixed == std::array<bool, 3>{ { true, true, true } } && negative.intensity == std::array<double, 3>{} &&
-          negative.black == std::array<double, 3>{}, "a single negative level: intensity and black 0, with grain");
+          negative.intensity == std::array<double, 3>{} && negative.black[0] > 0. && negative.black[1] > 0. && negative.black[2] > 0.,
+          "a single negative level: grain, with intensity 0 and a black", negative.black[0], 0.);
 }
 
 // A plate whose green and blue are 0 (a red plate): those channels have no signal, so their levels can't tell an
@@ -1130,8 +1131,14 @@ checkNoSignal()
 // FitOptions::nonNegativeIntensity: on grain whose amplitude falls with the level in green (a negative intensity),
 // stays the same in red and rises in blue, the bound sets green's intensity to 0 and its black to the mean amplitude,
 // the unbounded line's value at the pixel-weighted mean level, and leaves the other channels' fit as it is; off by
-// default; on one level (the black fixed at 0) it changes nothing; with FitOptions::fixedBlack above the amplitude,
-// it sets the negative intensities to 0 and keeps the black.
+// default; on one level L > 0 (the black fixed at 0) it changes nothing; on one level L < 0 (a float plate, with an
+// amplitude of 0.23 at -0.5, intensity -0.46 unbounded), intensity 0 and the black the amplitude, no longer fixed
+// (before, the black stayed fixed at 0 and the grain was lost); with FitOptions::fixedBlack above the amplitude, it
+// sets the negative intensities to 0 and keeps the black.
+// The black of a single level at -0.5 with nonNegativeIntensity against the rendered amplitude, at most this far
+// apart (relative; just above the largest measured, 0.011).
+constexpr double kSingleNegativeBlack = 0.015;
+
 void
 checkNonNegativeIntensity()
 {
@@ -1169,6 +1176,29 @@ checkNonNegativeIntensity()
     const GF::Fit oneBound = GF::fit(one, m, options);
     check(oneBound.blackFixed == std::array<bool, 3>{ { true, true, true } } && oneBound.intensity == oneFree.intensity &&
           oneBound.black == oneFree.black && oneBound.intensityAtZero == std::array<bool, 3>{}, "nonNegativeIntensity, one level: unchanged");
+    // one level at -0.5 with an amplitude of 0.23: the bound tells the intensity from the black, which keeps the grain
+    Params floatPlate = p;
+    floatPlate.intensity = { { 0., 0., 0. } };
+    floatPlate.black = { { 0.23, 0.23, 0.23 } };
+    const GF::SampleStats negative = measure( render(floatPlate, 128, { -0.5 }) );
+    const GF::Fit negativeFree = GF::fit(negative, m);
+    const GF::Fit negativeBound = GF::fit(negative, m, options);
+    GF::FitOptions negativeFixed = options;
+    negativeFixed.fixedBlack = 0.06;
+    const GF::Fit negativeKept = GF::fit(negative, m, negativeFixed);
+    std::printf("nonNegativeIntensity, one level at -0.5: blacks %.4f %.4f %.4f (unbounded intensities %.4f %.4f %.4f)\n",
+                negativeBound.black[0], negativeBound.black[1], negativeBound.black[2], negativeFree.intensity[0],
+                negativeFree.intensity[1], negativeFree.intensity[2]);
+    for (int k = 0; k < 3; ++k) {
+        const std::string where = "nonNegativeIntensity, one level at -0.5, channel " + std::to_string(k);
+        check(negativeFree.intensity[k] < 0. && negativeFree.blackFixed[k] && negativeFree.black[k] == 0., where + ": unbounded, a "
+              "negative intensity and the black fixed at 0", negativeFree.intensity[k], 0.);
+        check(negativeBound.intensity[k] == 0. && negativeBound.intensityAtZero[k] && !negativeBound.blackFixed[k] &&
+              std::fabs(negativeBound.black[k] / 0.23 - 1.) <= kSingleNegativeBlack, where + ": intensity 0, the black the "
+              "amplitude", negativeBound.black[k], 0.23);
+        check(negativeKept.intensity[k] == 0. && negativeKept.intensityAtZero[k] && negativeKept.blackFixed[k] &&
+              negativeKept.black[k] == 0.06, where + ": a fixed black kept", negativeKept.black[k], 0.06);
+    }
     // a fixed black of 0.06, above red's and blue's amplitude at the low levels: the bound keeps it
     GF::FitOptions fixedOptions;
     fixedOptions.fixedBlack = 0.06;

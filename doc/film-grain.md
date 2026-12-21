@@ -287,8 +287,8 @@ flowchart LR
 ```
 
 The sample's statistics come from [`measure()`](../ofxsGrainFit.cpp#L635-L662), the generator's from
-[`planeStats()`](../ofxsGrainFit.h#L198-L212) and [`planeStatsOfGrid()`](../ofxsGrainFit.cpp#L664-L729), computed once
-per irregularity, seed and frame, and [`fit()`](../ofxsGrainFit.cpp#L1309-L1532) combines them. All three are in
+[`planeStats()`](../ofxsGrainFit.h#L200-L214) and [`planeStatsOfGrid()`](../ofxsGrainFit.cpp#L664-L729), computed once
+per irregularity, seed and frame, and [`fit()`](../ofxsGrainFit.cpp#L1312-L1535) combines them. All three are in
 `ofxsGrainFit.h`, in the namespace `OFX::GrainFit`, with a numpy twin in [`parity/grainfit.py`](../parity/grainfit.py)
 that gives the same results within the rounding.
 
@@ -362,9 +362,9 @@ The inversion runs in five steps, in this order because each one uses the result
    for the three fields, each point with the size lookups, then gives the blur; when one is identified, steps 1, 3
    and 4 run again with each field's variance $V_k$ times the blur's variance factor $r_k$, and give the mix and
    the sizes under the blur (section 8.6).
-5. **Intensity and black** ([`fitLine()`](../ofxsGrainFit.cpp#L1267-L1306)). A line fit of $a_c$ against the level,
+5. **Intensity and black** ([`fitLine()`](../ofxsGrainFit.cpp#L1268-L1309)). A line fit of $a_c$ against the level,
    weighted by the pixel counts, gives $m_c$ and $b_c$, channel by channel. A channel whose levels don't spread can't
-   tell the two apart. At a single level $L > 0$, its black $b$ is fixed at 0, unless the caller gives another value,
+   tell the two apart. At a single level $L \neq 0$, its black $b$ is fixed at 0, unless the caller gives another value,
    and $m_c = (a_c - b) / L$. At the level 0, as in the green and blue of a red plate, the channel has no signal to
    scale the grain by: its amplitude is its black, $b_c = a_c$, and every intensity fits it equally well, so the fit
    gives it 0. The other channels are fitted as they are, so a red plate's red keeps its own line. Grain of about the same
@@ -372,7 +372,8 @@ The inversion runs in five steps, in this order because each one uses the result
    can't be negative would clamp it to 0 and keep the line's black, which then renders the grain too strong at the
    sample's levels; with `FitOptions::nonNegativeIntensity`, the fit gives such a channel the least-squares line
    under that bound instead: an intensity of 0, and a black equal to the pixel-weighted mean amplitude (a fixed black
-   stays as it is).
+   stays as it is). This also holds at a single level $L < 0$, as on a float plate, where $(a_c - 0) / L$ is negative:
+   the bound tells the intensity from the black there, so the black is no longer fixed at 0 and keeps the grain.
 
 The fit also reports the residual ([`residual()`](../ofxsGrainFit.cpp#L1235-L1259)), the RMS difference between the
 measured autocorrelations of the channels with grain and those of the fitted model, and the measured skew.
@@ -564,19 +565,20 @@ residual grows with the blur, from 0.01 to 0.03, as the fitted shape departs fro
 
 The irregularity can't be identified, since it changes the statistics only near 0 and 2, and there it trades against the
 intensity: the fit uses the generator's current value, through the planes of its model. The sign of a size is not
-identifiable either. The skew is measured and reported, never fitted. In a channel with a single level above 0, the
-black is fixed (at 0, or at the caller's value); in a channel without signal, the intensity is 0; and a mix can be fixed
-too, or left out for a generator without one. The field of a channel without grain is assumed, not measured (section
-8.3), and with grain in one channel only, the mix is 0. A generator that can't render a blur can ask for the fit without
-one: the blur is then never identified, the sizes are those of the unblurred fit, and the evidence of a blur is still
-reported. On real plates, image content adds to the grain, so the sample should be a flat region with its clean source,
-or the box-mean high-pass should be used, which also takes away some of the grain of large sizes. Each frame has its own
-clean source, so a moving plate can be measured over several frames. Sizes coarser than 100 sample pixels per noise
-unit, the end of the lookup, are reported at that end, or beyond it after a blur refit, and `aboveLimit` says so. Real
-grain is much finer, so such a size comes from image detail in the sample or from a clean source that doesn't match it.
-The three channels share one mix and one un-mixing, so such a sample corrupts the fit of the other channels too, even
-where their sizes aren't flagged; its residual is high (about 0.12, against 0.004 to 0.03 on real grain). When any
-channel has `aboveLimit`, a plug-in should warn and set no parameter from the fit.
+identifiable either. The skew is measured and reported, never fitted. In a channel with a single level other than 0, the
+black is fixed (at 0, or at the caller's value), unless the bound on the intensity fits it; in a channel without signal,
+the intensity is 0; and a mix can be fixed too, or left out for a generator without one. The field of a channel without
+grain is assumed, not measured (section 8.3), and with grain in one channel only, the mix is 0. A generator that can't
+render a blur can ask for the fit without one: the blur is then never identified, the sizes are those of the unblurred
+fit, and the evidence of a blur is still reported. On real plates, image content adds to the grain, so the sample should
+be a flat region with its clean source, or the box-mean high-pass should be used, which also takes away some of the
+grain of large sizes. Each frame has its own clean source, so a moving plate can be measured over several frames. Sizes
+coarser than 100 sample pixels per noise unit, the end of the lookup, are reported at that end, or beyond it after a
+blur refit, and `aboveLimit` says so. Real grain is much finer, so such a size comes from image detail in the sample or
+from a clean source that doesn't match it. The three channels share one mix and one un-mixing, so such a sample corrupts
+the fit of the other channels too, even where their sizes aren't flagged; its residual is high (about 0.12, against
+0.004 to 0.03 on real grain). When any channel has `aboveLimit`, a plug-in should warn and set no parameter from the
+fit.
 
 ### 8.8 Comparing two grains
 
@@ -586,7 +588,7 @@ autocorrelation along $x$ and $y$ at the lags 1 to 32, the 3 × 3 correlation an
 tolerance is the larger of a fixed floor (5 % on the standard deviation, 0.03 on the correlations, 0.05 on the frame
 correlations) and four standard errors of the difference. The standard errors come from the effective number of
 samples of each side, the pixel count divided by the correlation area, the sum of the squared autocorrelation over
-the 2-D lags. [`compare()`](../ofxsGrainFit.cpp#L1566-L1644) takes that area as separable, the product of the sums
+the 2-D lags. [`compare()`](../ofxsGrainFit.cpp#L1569-L1647) takes that area as separable, the product of the sums
 along $x$ and along $y$, which is 0.97 to 0.99 times the 2-D sum that `parity/grainstats.py` computes, on this noise
 from 1.5 to 12 pixels. A small sample so
 gets a wider tolerance, and a real difference still fails: in the functional test, three other seeds pass, and a 10 %

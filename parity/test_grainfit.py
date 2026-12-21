@@ -98,6 +98,10 @@ IRREGULARITY = .6
 # pixel with green grainless and its size not given, just above those measured
 # (0.015 and 0.125)
 BLUR_MIX, BLUR_SIZE = .025, .14
+# the black of a single level at -0.5 with non_negative_intensity against
+# the rendered amplitude, at most this far apart (relative; just above the
+# largest measured, 0.011)
+SINGLE_NEGATIVE_BLACK = .015
 # the agreement of the numpy twin with the C++
 AGREEMENT = 1e-9
 
@@ -402,6 +406,25 @@ class FitTest(unittest.TestCase):
                          [bool(i < 0.) for i in fixed.intensity])
         np.testing.assert_array_equal(bound.intensity,
                                       np.maximum(fixed.intensity, 0.))
+        # a single level at -0.5 (a float plate), an amplitude of 0.23: the
+        # bound tells the intensity from the black, which keeps the grain
+        # (before, the black stayed fixed at 0 and the grain was lost)
+        stats = gf.measure(*render(sizes, sizes, 0., .6, 128, levels=(-.5,),
+                                   intensity=(0.,) * 3, black=(.23,) * 3))
+        free = gf.fit(stats, self.model)
+        self.assertTrue(all(i < 0. for i in free.intensity))
+        self.assertEqual(free.black_fixed, [True] * 3)
+        bound = gf.fit(stats, self.model,
+                       gf.FitOptions(non_negative_intensity=True))
+        self.assertEqual(list(bound.intensity), [0.] * 3)
+        self.assertEqual(bound.intensity_at_zero, [True] * 3)
+        self.assertEqual(bound.black_fixed, [False] * 3)
+        np.testing.assert_allclose(bound.black, .23,
+                                   rtol=SINGLE_NEGATIVE_BLACK)
+        kept = gf.fit(stats, self.model, gf.FitOptions(
+            fixed_black=.06, non_negative_intensity=True))
+        self.assertEqual((list(kept.black), kept.black_fixed),
+                         ([.06] * 3, [True] * 3))
 
 
 @unittest.skipIf(np is None, "numpy is missing")

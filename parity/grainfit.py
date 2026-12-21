@@ -286,8 +286,10 @@ class Fit:
             sample can't identify it (grain in one channel only: the mix is
             0).
         black_fixed: per channel, the black was fixed by the options, or
-            because the sample can't identify it (a single level L > 0:
-            the black is 0).
+            because the sample can't identify it (a single level L != 0:
+            the black is 0; not where non_negative_intensity sets a
+            negative intensity to 0, as at a single L < 0: the black is
+            then the mean amplitude).
         no_signal: per channel, its levels are all 0, so its intensity
             can't be identified: it is 0, and its black the mean
             amplitude (unless the options fix it).
@@ -987,13 +989,15 @@ def _residual(cov, a_mat, channels, predicted, no_grain):
 def _fit_line(stats, cov, options, no_grain):
     """5. The intensity and the black, per channel: a weighted line fit of
     the amplitude against the level. A channel whose levels don't spread
-    can't tell the two apart: at a level L > 0, its black is fixed at 0;
+    can't tell the two apart: at a level L != 0, its black is fixed at 0;
     at the level 0 (no signal), its black is the mean amplitude and its
     intensity 0. options.fixed_black, if not None, fixes every channel's
     black. With options.non_negative_intensity, a negative intensity is
-    0, and the black, if fitted, the mean amplitude. A channel without
-    grain (no_grain) has intensity 0. Returns (intensity,
-    black, black fixed, no signal, intensity at zero)."""
+    0, and the black, unless options.fixed_black fixes it, the mean
+    amplitude, also at a single level L < 0, where the bound tells the
+    two apart. A channel without grain (no_grain) has intensity 0.
+    Returns (intensity, black, black fixed, no signal, intensity at
+    zero)."""
     fixed_black = options.fixed_black
     weights = np.array([s.pixel_count for s in stats.levels], np.float64)
     level = np.array([s.level for s in stats.levels])
@@ -1030,8 +1034,11 @@ def _fit_line(stats, cov, options, no_grain):
             black[c] = mean_a - intensity[c] * mean_l
         if options.non_negative_intensity and intensity[c] < 0.:
             intensity[c] = 0.
-            if not black_fixed[c]:
+            # (a single level fixed the black at 0 only to tell it from the
+            # intensity, which the bound now fixes)
+            if fixed_black is None:
                 black[c] = mean_a
+                black_fixed[c] = False
             at_zero[c] = True
     return intensity, black, black_fixed, no_signal, at_zero
 

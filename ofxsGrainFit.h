@@ -72,9 +72,11 @@
  *   high, about 0.12, against 0.004 to 0.03 on real grain): when any channel has aboveLimit, a plug-in should warn
  *   and set no parameter from the fit.
  * - The irregularity (the fit uses the model's planes), and the sign of a size.
- * - The intensity and the black of a channel whose levels don't spread: at a single level L > 0, the black is fixed
- *   (FitOptions::fixedBlack, or 0) and blackFixed says so for that channel; at the level 0 (no signal, as the green and
- *   blue of a red plate), the amplitude is the black, and the intensity, which can't be identified, is 0 (noSignal).
+ * - The intensity and the black of a channel whose levels don't spread: at a single level L != 0, the black is fixed
+ *   (FitOptions::fixedBlack, or 0) and blackFixed says so for that channel (except where nonNegativeIntensity sets a
+ *   negative intensity to 0, as at a single L < 0: the black is then fitted); at the level 0 (no signal, as the green
+ *   and blue of a red plate), the amplitude is the black, and the intensity, which can't be identified, is 0
+ *   (noSignal).
  * - The mix with FitOptions::fixedMix or a model without a mix (mixFixed), and the blur with FitOptions::identifyBlur
  *   false (for a generator that can't render one): fixed, not fitted.
  * - The skew: measured and reported, never fitted.
@@ -278,7 +280,9 @@ struct Fit
     double mix = 0.;
     // Fixed by the options or the model, or the sample can't identify it (grain in one channel only: the mix is 0):
     bool mixFixed = false;
-    std::array<bool, 3> blackFixed{}; // per channel: by FitOptions::fixedBlack, or a single level L > 0 (black 0)
+    // per channel: by FitOptions::fixedBlack, or a single level L != 0 (black 0; with nonNegativeIntensity, not where
+    // the bound sets a negative intensity to 0, as at a single L < 0: the black is then the mean amplitude)
+    std::array<bool, 3> blackFixed{};
     // per channel: its levels are all 0 (no signal), so its intensity can't be identified: it is 0, and its black the
     // mean amplitude (unless fixedBlack fixes it)
     std::array<bool, 3> noSignal{};
@@ -287,8 +291,8 @@ struct Fit
     // per channel: the fitted intensity was negative, and FitOptions::nonNegativeIntensity set it to 0
     std::array<bool, 3> intensityAtZero{};
     // per channel: no level has grain (kMinGrainSigma): its intensity is 0 and its black 0 (unless fixedBlack fixes
-    // the black), its size not measured (see sizeX), and a generator keeps its own. It is not intensity == 0 &&
-    // black == 0: a single negative level with nonNegativeIntensity gives those too, with grain
+    // the black), its size not measured (see sizeX), and a generator keeps its own; a generator reads it rather than
+    // inferring it from intensity == 0 && black == 0
     std::array<bool, 3> noGrain{};
     double residual = 0.; // RMS misfit of the autocorrelations of the channels with grain at lags 1..maxLag along x and y
     std::array<double, 3> skew{}; // measured, reported, never fitted
