@@ -76,8 +76,11 @@ not resolve.
 
 A generator whose grain is band-limited at a frequency of $1/\mathrm{size}$ cycles per pixel does not follow Selwyn's
 law for sizes above a pixel: scaling its size keeps $\sigma$ constant. That is right for grain that the scan resolves.
-It is also why a generator's presets hold for one scan resolution only: SeGrain's presets, for example, "are the
-correct size for 2K scans", and its global size factor is for other scans ([SeGrain](#ref-segrain)).
+It is also why a generator's presets hold for one scan resolution only. SeGrain's help, for example, says that its
+presets "are the correct size for 2K scans", and that its global size factor, Size > All, is for scans that are not 2K;
+choosing a preset resets that factor to 1 ([SeGrain](#ref-segrain)). The factor scales the sizes only: by Selwyn's law
+above, a scan of the same film at another resolution also has another per-pixel $\sigma$ for the grain that its pixels
+don't resolve, so it may need other intensities as well.
 
 ## 2. The Wiener spectrum
 
@@ -599,9 +602,11 @@ change of the size or of the intensity fails.
 - <a id="ref-norkin2018"></a>A. Norkin, N. Birkbeck. "Film Grain Synthesis for AV1 Video Codec". *2018 Data
   Compression Conference*, pp. 3–12, 2018. https://doi.org/10.1109/DCC.2018.00008 ↩
   [§5](#5-statistical-synthesis-in-the-video-codecs)
-- <a id="ref-segrain"></a>openfx-io, `SeExpr/SeGrain.cpp`, the plug-in's description and the hint of its global size
-  factor.
-  https://github.com/NatronGitHub/openfx-io/blob/476bf9d14ea932e41210b44f8d53cccca0fcdb1c/SeExpr/SeGrain.cpp#L215 ↩
+- <a id="ref-segrain"></a>openfx-io, `SeExpr/SeGrain.cpp`: the plug-in's description, the hint of its global size
+  factor, Size > All, and the preset choice, which resets that factor to 1.
+  https://github.com/NatronGitHub/openfx-io/blob/94e1845d2c5e18d02656470d1c67aebf5ada84fb/SeExpr/SeGrain.cpp#L92
+  https://github.com/NatronGitHub/openfx-io/blob/94e1845d2c5e18d02656470d1c67aebf5ada84fb/SeExpr/SeGrain.cpp#L227
+  https://github.com/NatronGitHub/openfx-io/blob/94e1845d2c5e18d02656470d1c67aebf5ada84fb/SeExpr/SeGrain.cpp#L862 ↩
   [§1](#1-rms-granularity-and-selwyns-law)
 - <a id="ref-tian2026"></a>D. Tian, T. N. Pappas. "Efficient Digital Film Grain Simulation". *IEEE Transactions on
   Image Processing* 35:8851–8862, 2026. https://doi.org/10.1109/TIP.2026.3719463 ↩
