@@ -101,7 +101,12 @@ Requirements
     consumers' bundles, and keeps the checked, unpatched header as
     `<build>/pocketfft/original/pocketfft_hdronly.h`, so that a patch change
     needs no new download (tests/cmake's `functional_pocketfft_modes` uses
-    it as its `SUPPORTEXT_POCKETFFT`).
+    it as its `SUPPORTEXT_POCKETFFT`);
+  - sets the target property `SUPPORTEXT_POCKETFFT_THREADS` (`ON` with
+    `MULTITHREADING`, `OFF` without) on `<target>`. It is public, and keeps
+    its name: consumers may query it to tell the targets that ship
+    pocketfft's code, and so need its licence notice, by whether they have
+    it (`get_property(<var> TARGET <target> PROPERTY SUPPORTEXT_POCKETFFT_THREADS SET)`).
 
   To upgrade pocketfft or add a patch, see
   [cmake/pocketfft-patches/README.md](cmake/pocketfft-patches/README.md).

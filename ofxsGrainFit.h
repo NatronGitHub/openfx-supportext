@@ -65,15 +65,25 @@
  *   it is higher but the best blur is finer than kBlurIdentifiable, or when it is higher at the grid's top. A blur
  *   comparable to the size or wider leaves the size and the intensity poorly identified; with a mix, channels
  *   blurred differently are fitted with one blur (doc/film-grain.md, section 8.6, measures all of them).
- * - Sizes coarser than 100 sample pixels per noise unit: they are reported as 100 / (pixelsPerSize renderScale).
+ * - Sizes coarser than 100 sample pixels per noise unit, the end of the lookup: they are reported at that end, or
+ *   beyond it after a blur refit, and aboveLimit is set. Real grain is much finer: such a size comes from image detail
+ *   in the sample, or from a clean plate that doesn't match it. The three channels share one mix and one un-mixing,
+ *   so such a sample corrupts the fit of the others too, even where their sizes aren't flagged (the residual is then
+ *   high, about 0.12, against 0.004 to 0.03 on real grain): when any channel has aboveLimit, a plug-in should warn
+ *   and set no parameter from the fit.
  * - The irregularity (the fit uses the model's planes), and the sign of a size.
- * - The intensity and the black with a single level: the black is then fixed (FitOptions::fixedBlack, or 0) and
- *   blackFixed says so; likewise the mix with FitOptions::fixedMix or a model without a mix (mixFixed), and the
- *   blur with FitOptions::identifyBlur false (for a generator that can't render one).
+ * - The intensity and the black of a channel whose levels don't spread: at a single level L > 0, the black is fixed
+ *   (FitOptions::fixedBlack, or 0) and blackFixed says so for that channel; at the level 0 (no signal, as the green and
+ *   blue of a red plate), the amplitude is the black, and the intensity, which can't be identified, is 0 (noSignal).
+ * - The mix with FitOptions::fixedMix or a model without a mix (mixFixed), and the blur with FitOptions::identifyBlur
+ *   false (for a generator that can't render one): fixed, not fitted.
  * - The skew: measured and reported, never fitted.
  * - Levels without grain in a channel (a black area with a black of 0, a clipped highlight) give that channel no
  *   correlation: they weigh nothing in the mix, the autocorrelations and the skew, and count as an amplitude of 0 in
  *   the line fit.
+ * - A negative intensity (grain about as strong at every level, or stronger in the shadows) is a valid line; a
+ *   generator whose Intensity can't be negative sets FitOptions::nonNegativeIntensity, and intensityAtZero says
+ *   which channels the bound set to 0.
  * - Clamped pixels (MeasureOptions::minimum) and pixels that aren't finite are left out. Leaving out the clamped
  *   pixels cuts the lower tail of the grain at the levels where the clamp acts: their sigma comes out low and their
  *   skew positive, so the caller should leave those levels out of the sample. Real plates need flat regions, a
@@ -94,6 +104,7 @@
 #include <cstdint>
 #include <limits>
 #include <optional>
+#include <stdexcept>
 #include <string>
 #include <utility> // std::move
 #include <vector>
@@ -215,6 +226,12 @@ struct FitOptions
     // false fits the grain without a blur: the blur is never identified nor ambiguous, and the sizes are those of the
     // unblurred fit; blurEvidence is still measured, so that a caller sees the blur that the fit left out
     bool identifyBlur = true;
+    // true bounds the intensity at 0, for a generator whose Intensity can't be negative: grain of about the same
+    // amplitude at every level (digital noise, or a scan whose grain is a bit stronger in the shadows) gives a negative
+    // slope, which such a generator would clamp to 0 while keeping the line's black, rendering the grain too strong.
+    // With it, a negative intensity is 0 and the black (if fitted) the pixel-weighted mean amplitude, the least-squares
+    // line under that bound (Fit::intensityAtZero says which channels)
+    bool nonNegativeIntensity = false;
 };
 
 // The largest mix that fit() looks up or accepts: at 1, every channel is the luminance and the un-mixing is singular.
@@ -226,6 +243,7 @@ struct Fit
     std::array<double, 3> sizeX{};
     std::array<double, 3> sizeY{};
     std::array<bool, 3> belowLimit{}; // the size along x or y is finer than the limit, and reported as the limit
+    std::array<bool, 3> aboveLimit{}; // the size along x or y is at or beyond the coarse end of the lookup (see above)
     // the blur of the grain, one for the three fields: its standard deviation in pixels at render scale 1 (the sample's
     // over the geometric mean of its render scales), 0 unless identified, NaN with no lag; whether it is identified (at
     // least kBlurIdentifiable pixels and below kBlurSigmaMax, with an evidence of at least kBlurEvidence: the sizes are
@@ -240,9 +258,14 @@ struct Fit
     double mix = 0.;
     // Fixed by the options or the model, or the sample can't identify it:
     bool mixFixed = false;
-    bool blackFixed = false;
+    std::array<bool, 3> blackFixed{}; // per channel: by FitOptions::fixedBlack, or a single level L > 0 (black 0)
+    // per channel: its levels are all 0 (no signal), so its intensity can't be identified: it is 0, and its black the
+    // mean amplitude (unless fixedBlack fixes it)
+    std::array<bool, 3> noSignal{};
     std::array<double, 3> intensity{};
     std::array<double, 3> black{};
+    // per channel: the fitted intensity was negative, and FitOptions::nonNegativeIntensity set it to 0
+    std::array<bool, 3> intensityAtZero{};
     double residual = 0.; // RMS misfit of the channels' autocorrelations at lags 1..maxLag along x and y
     std::array<double, 3> skew{}; // measured, reported, never fitted
 };
@@ -251,8 +274,22 @@ struct Fit
 // (1 / sqrt(pixel count)).
 constexpr double kBelowLimitStandardErrors = 3.;
 
+// The error of a sample that fit() can't fit, whatever its options: its message is for the user, and says what to do
+// (a plug-in shows it as it is). The other std::invalid_argument errors of measure(), planeStatsOfGrid() and fit()
+// are wrong inputs or options of the caller, and their messages, which name the function, are for its developer.
+struct SampleError
+    : std::invalid_argument
+{
+    using std::invalid_argument::invalid_argument;
+};
+
+// A sample whose sigma is at most this times max(1, |level|) in every level and channel has no grain (a copy of its
+// clean source): fit() refuses it (as the noise of float rounding, about 1e-7 of the level, is not grain).
+constexpr double kMinGrainSigma = 1e-6;
+
 // Fits model's parameters to stats. Throws std::invalid_argument without a level, with a render scale that isn't
-// finite and positive, or a fixed mix outside [-1, kMixMax].
+// finite and positive, or a fixed mix outside [-1, kMixMax] (the caller's errors), and SampleError on a sample without
+// grain (kMinGrainSigma) or whose channels' grain can't be un-mixed.
 Fit fit(const SampleStats& stats, const Model& model, const FitOptions& options = FitOptions());
 
 // The blur fit: a blur of the sample's grain is the Gaussian kernel of standard deviation sigma sampled at the

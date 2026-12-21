@@ -389,7 +389,14 @@ mean's error, and wrong inputs are refused; it needs numpy and is skipped
 without it. `test_grainfit.py` tests `grainfit.py` on
 samples of SeGrain's model on the fBm of `ofxsNoise.h` (ported to numpy there,
 its recorded values checked): the fit recovers the parameters, reports the
-sizes below the limit and fixes the black of a single level, identifies a blur
+sizes below the limit and fixes the black of a single level, gives a channel
+whose levels are all 0 an intensity of 0 and its mean amplitude as the black,
+fixes the black of a channel flat at a level above 0 beside channels that
+spread, reports the sizes at the lookup's coarse end of a clean plate that
+doesn't match the sample, refuses a sample without grain (`SampleError`, also
+for float rounding at the level 100), bounds a negative intensity at 0 with
+`non_negative_intensity`, with and without a fixed black, identifies a
+blur
 of 1 pixel, with and without a mix, with the intensity and the black of the
 grain before the blur, and none in unblurred grain, a black strip without grain
 and pixels that aren't finite leave the fit unchanged, the measured statistics

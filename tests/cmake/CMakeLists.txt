@@ -9,7 +9,9 @@
 #
 #   common/      shared code: sx_test_module(), sx_test_program() and sx_expect_components()
 #                (SxTest.cmake), the fake host of the test programs (MockHost.h), and the
-#                sources used by several tests
+#                sources used by several tests. Other repositories' tests may include
+#                MockHost.h and SxCheck.h by path, through their SupportExt submodule: a rename
+#                or an API change of either needs those updated at the next SupportExt bump
 #   functional/  this build: the helper's contracts that the plug-in repositories rely
 #                on, and compile and link checks of SupportExt's header APIs. Each
 #                target is a test functional_<name> that builds it; the checks of the

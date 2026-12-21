@@ -291,15 +291,18 @@ add_subdirectory(otherdir)
 #      mix, intensities and blacks within the accuracy measured on strips of 512, 128 and 64 pixels (printed), the
 #      sizes below the noise's limit, no blur on unblurred grain, the blur matrix (the blurs, sizes, intensities and
 #      blacks of blurred grain, and the blurIdentified and blurAmbiguous flags) and its round trips, the options (one
-#      level, a fixed mix, render scale, a local mean, the minimum clamp, frames, a level without grain, pixels that
-#      aren't finite, a negative row stride) and compare() (seeds pass, a 10 % size or intensity change fails).
+#      level, a fixed mix, render scale, a local mean, the minimum clamp, frames, a level without grain, channels
+#      without signal, a channel flat above 0, a clean plate that doesn't match (aboveLimit), the bound of
+#      nonNegativeIntensity, with and without a fixed black, pixels that aren't finite, a negative row stride), the
+#      refusal of a sample without grain, and compare() (seeds pass, a 10 % size or intensity change fails).
 #      Built with -O2 (see sx_test_optimise below); functional_grain_fit_twin checks parity/grainfit.py against it.
 #    - grain_analyze: GrainFit::analyzeSample() (ofxsGrainAnalyze.h, GRAINFIT) on the fake host, with synthetic grain
 #      of GrainOFX's model: the fitted sizes, intensities and blacks on 8-bit, 16-bit and float RGBA and 8-bit RGB
-#      samples, at render scales 1 and 0.5 and pixel aspect ratios 1 and 2, the sample window (partly outside the
-#      image), the clipped and transparent pixels left out, without a source (local mean), the frames (the clip's
-#      range, a moving plate with a clean source per frame, missing images and a gap, a later frame with smaller
-#      bounds, a host without temporal clip access, the progress and its cancel) and the error messages. Built with -O2.
+#      samples, at render scales 1 and 0.5 and pixel aspect ratios 1 and 2, the fit options kept for a refit, the
+#      sample window (partly outside the image), the clipped and transparent pixels left out, without a source (local
+#      mean), the frames (the clip's range, a moving plate with a clean source per frame, missing images and a gap, a
+#      later frame with smaller bounds, a host without temporal clip access, the progress and its cancel) and the error
+#      messages. Built with -O2.
 sx_test_program(functional_overlay_pen overlay_pen.cpp)
 supportext_add_sources(functional_overlay_pen COMPONENTS POSITION_INTERACT TRANSFORM_INTERACT
                        RECTANGLE_INTERACT RAMP TRACKING)
@@ -556,6 +559,14 @@ sx_test_optimise(functional_grain_fit)
 sx_test_program(functional_grain_analyze grain_analyze.cpp)
 supportext_add_sources(functional_grain_analyze COMPONENTS GRAINFIT)
 sx_test_optimise(functional_grain_analyze)
+# the public target property SUPPORTEXT_POCKETFFT_THREADS (cmake/SupportExt.cmake) tells which targets use
+# pocketfft: GRAINFIT's, OFF (NO_MULTITHREADING); a target without pocketfft doesn't have it
+get_property(_sx_threads TARGET functional_grain_fit PROPERTY SUPPORTEXT_POCKETFFT_THREADS)
+get_property(_sx_other TARGET functional_unconnected_clips PROPERTY SUPPORTEXT_POCKETFFT_THREADS SET)
+if(NOT _sx_threads STREQUAL "OFF" OR _sx_other)
+  message(FATAL_ERROR "SUPPORTEXT_POCKETFFT_THREADS: '${_sx_threads}' on GRAINFIT's target (expected OFF), "
+                      "set ${_sx_other} on a target without pocketfft (expected 0)")
+endif()
 # functional_grain_fit_twin: the numpy twin (parity/grainfit.py) gives the C++ results on the samples that
 # functional_grain_fit --dump writes (parity/test_grainfit.py runs it), with a Python 3 that has numpy (the CI's
 # Linux jobs install it); without one, the test is not defined

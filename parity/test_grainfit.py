@@ -27,15 +27,20 @@ SeGrain's model on the 2-octave fBm of ofxsNoise.h, ported to numpy here
 - fit() identifies a blur of 1 pixel of grain of 1.5 pixels, with its size,
   within the C++ test's accuracy, and no blur in unblurred grain of 1.5 and
   3 pixels;
-- a black strip without grain leaves the fit unchanged, and measure()
-  leaves out the pixels that aren't finite;
+- a black strip without grain leaves the fit unchanged, a plate whose
+  green and blue are 0 gives them an intensity of 0 and their mean
+  amplitude as the black, the bound of
+  FitOptions.non_negative_intensity gives a falling amplitude an
+  intensity of 0 (and its mean as the black, unless it is fixed), and
+  measure() leaves out the pixels that aren't finite;
 - measure() gives grainstats.py's sigma, lag correlations and channel
   correlations on the same pixels (the same quantities);
 - compare() passes two seeds and fails a 10 % size change;
 - with GRAINFIT_CPP set to the functional_grain_fit program (ctest's
   functional_grain_fit_twin sets it), the numpy
   twin gives the C++ results on the samples that the program writes: the
-  plane statistics, the measured statistics and the fit within 1e-9
+  plane statistics, the measured statistics and the fit (without and
+  with non_negative_intensity, also with a fixed black) within 1e-9
   (relative to the scale of each statistic: its largest magnitude, 1 for
   the autocorrelations, the mix and the residual), compare()'s verdicts
   exactly.
@@ -75,6 +80,10 @@ LEVELS = (.1, .25, .5, 1.)
 INTENSITY = (.5, .55, 1.)
 BLACK = (.02, .01, 0.)
 SEED = 134.
+# fit()'s SampleError for a sample without grain
+NO_GRAIN = ("the sample has no grain (it is the same as its clean input,"
+            " or flat): draw the rectangle over a grainy area of the plate,"
+            " or connect the degrained plate to the clean input")
 # the irregularity of every test's model: one Model of 2048 x 2048 samples
 # per plane (about 1 s per plane in numpy), which the C++ dump's planes are
 # checked against; the dump's planes of other irregularities are used as
@@ -212,7 +221,8 @@ class FitTest(unittest.TestCase):
         np.testing.assert_allclose(fit.intensity, INTENSITY, rtol=.13)
         np.testing.assert_allclose(fit.black, BLACK, atol=.04)
         self.assertEqual(fit.below_limit, [False] * 3)
-        self.assertFalse(fit.mix_fixed or fit.black_fixed)
+        self.assertFalse(fit.mix_fixed)
+        self.assertEqual(fit.black_fixed, [False] * 3)
 
     def test_below_limit(self):
         sizes = (.5, .8, 1.)
@@ -273,7 +283,7 @@ class FitTest(unittest.TestCase):
         sample, source = render(sizes, sizes, 0., .6, 128, levels=(.5,))
         stats = gf.measure(sample, source)
         fit = gf.fit(stats, self.model)
-        self.assertTrue(fit.black_fixed)
+        self.assertEqual(fit.black_fixed, [True] * 3)
         self.assertEqual(list(fit.black), [0.] * 3)
         fit = gf.fit(stats, self.model, gf.FitOptions(fixed_black=.01,
                                                       fixed_mix=.25))
@@ -281,10 +291,44 @@ class FitTest(unittest.TestCase):
         self.assertTrue(fit.mix_fixed)
         self.assertEqual(fit.mix, .25)
 
+    def test_non_negative_intensity(self):
+        # green's amplitude falls with the level: the bound sets its
+        # intensity to 0 and its black to the mean amplitude
+        sizes = (3.34, 2.94, 2.55)
+        stats = gf.measure(*render(sizes, sizes, 0., .6, 128,
+                                   intensity=(0., -.02, .5),
+                                   black=(.05, .06, .01)))
+        free = gf.fit(stats, self.model)
+        self.assertLess(free.intensity[1], 0.)
+        self.assertEqual(free.intensity_at_zero, [False] * 3)
+        bound = gf.fit(stats, self.model,
+                       gf.FitOptions(non_negative_intensity=True))
+        weights = np.array([s.pixel_count for s in stats.levels], float)
+        mean_level = (weights * np.array([s.level[1] for s in stats.levels])
+                      ).sum() / weights.sum()
+        self.assertEqual(bound.intensity[1], 0.)
+        self.assertTrue(bound.intensity_at_zero[1])
+        self.assertAlmostEqual(
+            bound.black[1], free.black[1] + free.intensity[1] * mean_level,
+            delta=1e-12)
+        self.assertEqual(bound.intensity[2], free.intensity[2])
+        self.assertEqual(bound.black[2], free.black[2])
+        # with a fixed black above the amplitude, the bound keeps the black
+        fixed = gf.fit(stats, self.model, gf.FitOptions(fixed_black=.06))
+        bound = gf.fit(stats, self.model, gf.FitOptions(
+            fixed_black=.06, non_negative_intensity=True))
+        self.assertLess(fixed.intensity[1], 0.)
+        self.assertEqual(list(bound.black), [.06] * 3)
+        self.assertEqual(bound.intensity_at_zero,
+                         [bool(i < 0.) for i in fixed.intensity])
+        np.testing.assert_array_equal(bound.intensity,
+                                      np.maximum(fixed.intensity, 0.))
+
 
 @unittest.skipIf(np is None, "numpy is missing")
 class NoGrainTest(unittest.TestCase):
-    """A level without grain, and pixels that aren't finite."""
+    """A level without grain, channels without signal, and pixels that
+    aren't finite."""
 
     @classmethod
     def setUpClass(cls):
@@ -308,6 +352,71 @@ class NoGrainTest(unittest.TestCase):
         np.testing.assert_allclose(fit.intensity, INTENSITY, rtol=.1)
         np.testing.assert_allclose(fit.black, 0., atol=.02)
         self.assertTrue(np.all(np.isfinite(fit.skew)))
+
+    def test_no_signal(self):
+        # a plate whose green and blue are 0, with or without grain there:
+        # their levels can't tell an intensity, which is 0, and their black
+        # is their mean amplitude; red is fitted on its own
+        sizes = (3.34, 2.94, 2.55)
+        for keep_grain in (False, True):
+            for levels in ((.3,), LEVELS):
+                with self.subTest(keep_grain=keep_grain, levels=levels):
+                    sample, source = render(sizes, sizes, 0., .6, 128,
+                                            levels=levels,
+                                            black=(0., .01, .01))
+                    sample[..., 1:] = (sample[..., 1:] - source[..., 1:]
+                                       if keep_grain else 0.)
+                    source[..., 1:] = 0.
+                    with np.errstate(all="raise"):
+                        fit = gf.fit(gf.measure(sample, source), self.model)
+                    self.assertEqual(fit.black_fixed,
+                                     [len(levels) == 1, False, False])
+                    self.assertEqual(fit.no_signal, [False, True, True])
+                    self.assertEqual(list(fit.intensity[1:]), [0.] * 2)
+                    # the grain's own amplitude, averaged over the levels
+                    amplitude = (np.mean(levels) * np.asarray(INTENSITY[1:])
+                                 + .01 if keep_grain else np.zeros(2))
+                    np.testing.assert_allclose(fit.black[1:], amplitude,
+                                               rtol=.1)
+                    self.assertAlmostEqual(fit.intensity[0], INTENSITY[0],
+                                           delta=.1 * INTENSITY[0])
+                    self.assertAlmostEqual(fit.black[0], 0., delta=.02)
+                    for value in (fit.size_x, fit.size_y, fit.skew):
+                        self.assertTrue(np.all(np.isfinite(value)))
+        # a green flat at 0.5 beside red and blue that spread: green's black
+        # alone is fixed at 0, and its intensity is its amplitude over 0.5
+        sample, source = render(sizes, sizes, 0., .6, 128,
+                                black=(0., .01, .01))
+        sample[..., 1] = sample[..., 1] - source[..., 1] + .5
+        source = source.copy()
+        source[..., 1] = .5
+        fit = gf.fit(gf.measure(sample, source), self.model)
+        self.assertEqual(fit.black_fixed, [False, True, False])
+        self.assertEqual(fit.no_signal, [False] * 3)
+        self.assertEqual(fit.above_limit, [False] * 3)
+        self.assertEqual(fit.black[1], 0.)
+        amplitude = .5 * INTENSITY[1] + .01
+        self.assertAlmostEqual(fit.intensity[1], amplitude / .5,
+                               delta=.1 * amplitude / .5)
+        for k, black in ((0, 0.), (2, .01)):
+            self.assertAlmostEqual(fit.intensity[k], INTENSITY[k],
+                                   delta=.1 * INTENSITY[k])
+            self.assertAlmostEqual(fit.black[k], black, delta=.02)
+
+    def test_wrong_source(self):
+        # a clean plate that doesn't match the sample (a constant red 0.3
+        # under grey strips): the strips are taken for grain, and the sizes
+        # of red and green come out at the lookup's coarse end (blue's,
+        # un-mixed with the mix that the strips give, about 0.76, comes out
+        # coarse but below it)
+        sizes = (3.34, 2.94, 2.55)
+        sample, source = render(sizes, sizes, 0., .6, 128)
+        source = np.zeros_like(source)
+        source[..., 0] = .3
+        fit = gf.fit(gf.measure(sample, source), self.model)
+        self.assertEqual(fit.above_limit[:2], [True] * 2)
+        self.assertEqual(fit.black_fixed, [True, False, False])
+        self.assertEqual(fit.no_signal, [False, True, True])
 
     def test_non_finite_pixels(self):
         sizes = (3.34, 2.94, 2.55)
@@ -404,6 +513,24 @@ class ErrorTest(unittest.TestCase):
         for mix in (1., -1.5):
             with self.assertRaises(ValueError):
                 gf.fit(stats, m, gf.FitOptions(fixed_mix=mix))
+        # a sample without grain (its clean source): a SampleError, with
+        # ofxsGrainFit.cpp's message
+        source = render(sizes, sizes, 0., .6, 64, levels=(.5,))[1]
+        with self.assertRaises(gf.SampleError) as caught:
+            gf.fit(gf.measure(source, source), m)
+        self.assertEqual(str(caught.exception), NO_GRAIN)
+        # a float plate at the level 100 that differs from its clean plate by
+        # 1 ulp up or down: no grain either, as the threshold scales with the
+        # level
+        plate = np.full((64, 64, 3), 100., np.float32)
+        ulp = np.random.default_rng(1).integers(-1, 2, plate.shape)
+        rounded = np.where(ulp < 0, np.nextafter(plate, np.float32(0.)),
+                           np.where(ulp > 0,
+                                    np.nextafter(plate, np.float32(200.)),
+                                    plate))
+        with self.assertRaises(gf.SampleError) as caught:
+            gf.fit(gf.measure(rounded, plate), m)
+        self.assertEqual(str(caught.exception), NO_GRAIN)
 
 
 def _load_case(directory, name):
@@ -463,7 +590,7 @@ class CppTwinTest(unittest.TestCase):
             with open(os.path.join(directory, "cases.txt"),
                       encoding="utf-8") as f:
                 names = f.read().split()
-            self.assertEqual(len(names), 8)
+            self.assertEqual(len(names), 12)
             first = None
             for name in names:
                 with self.subTest(case=name):
@@ -510,10 +637,26 @@ class CppTwinTest(unittest.TestCase):
                    max(1., abs(evidence)))
         self.assertEqual([float(b) for b in fit.below_limit],
                          case["below_limit"])
+        self.assertEqual([float(b) for b in fit.above_limit],
+                         case["above_limit"])
         self.close(fit.mix, case["mix"], name + " mix", 1.)
         self.close(fit.residual, case["residual"], name + " residual", 1.)
         self.assertEqual(fit.mix_fixed, case["mix_fixed"])
-        self.assertEqual(fit.black_fixed, case["black_fixed"])
+        self.assertEqual([float(b) for b in fit.black_fixed],
+                         case["black_fixed"])
+        self.assertEqual([float(b) for b in fit.no_signal],
+                         case["no_signal"])
+        for key, options in (
+                ("non_negative", gf.FitOptions(non_negative_intensity=True)),
+                ("fixed_black_non_negative", gf.FitOptions(
+                    fixed_black=.06, non_negative_intensity=True))):
+            bound = gf.fit(stats, m, options)
+            self.close(bound.intensity, case[key + "_intensity"],
+                       name + " " + key + " intensity")
+            self.close(bound.black, case[key + "_black"],
+                       name + " " + key + " black")
+            self.assertEqual([float(z) for z in bound.intensity_at_zero],
+                             case[key + "_at_zero"])
         first = first or stats
         comparison = gf.compare(first, stats)
         self.assertEqual(comparison.passed, case["compare_first"]["pass"])

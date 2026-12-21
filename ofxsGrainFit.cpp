@@ -194,7 +194,9 @@ corrMisfit(const Model& model,
     return sum;
 }
 
-// The inverse of a 3x3 matrix, by its adjugate. Throws std::invalid_argument if it is singular.
+// The inverse of a 3x3 matrix, by its adjugate. Throws SampleError if it is singular: only the un-mixing inverts, and
+// its matrix is singular only where a field's variance is 0, or for mix weights other than Rec. 709's (with which it
+// is regular over the mixes [-1, kMixMax]).
 Matrix3
 inverse(const Matrix3& a)
 {
@@ -210,7 +212,7 @@ inverse(const Matrix3& a)
     }
     const double det = a[0][0] * adj[0][0] + a[0][1] * adj[1][0] + a[0][2] * adj[2][0];
     if ( !(std::fabs(det) > 0.) ) {
-        throw std::invalid_argument("GrainFit: singular mix matrix");
+        throw SampleError("the grain of the three channels could not be told apart: analyze another sample");
     }
     for (auto& row : adj) {
         for (double& v : row) {
@@ -1212,33 +1214,49 @@ residual(const NoiseCov& noise,
     return std::sqrt( squares / double(2 * 3 * std::max<std::size_t>(maxLag, 1)) );
 }
 
-// 5. The intensity and the black: a weighted line fit of the amplitude against the level; with the black fixed (by
-// the options, or because a channel's levels don't spread), the intensity alone.
+// 5. The intensity and the black, per channel: a weighted line fit of the amplitude against the level. A channel whose
+// levels don't spread can't tell the two apart: at a level L > 0 (a single level), its black is fixed, at 0, and its
+// intensity fitted; at the level 0 (no signal, as the green of a red plate), a = b + I 0 gives its black, the mean
+// amplitude, and its intensity, which any value fits as well, is the smallest, 0. FitOptions::fixedBlack fixes the
+// black of every channel. With FitOptions::nonNegativeIntensity, a negative intensity is the least-squares line under
+// the bound Intensity >= 0: Intensity 0, and the black, if fitted, the pixel-weighted mean amplitude.
 void
 fitLine(const SampleStats& stats,
         const NoiseCov& noise,
         const FitOptions& options,
         Fit& result)
 {
-    std::array<double, 3> meanL{};
-    std::array<double, 3> spread{};
-    result.blackFixed = options.fixedBlack.has_value();
-    for (int c = 0; c < 3; ++c) {
-        meanL[c] = pooled(stats, [&](const LevelStats& s) { return s.level[c]; });
-        spread[c] = pooled(stats, [&](const LevelStats& s) { return (s.level[c] - meanL[c]) * (s.level[c] - meanL[c]); });
-        result.blackFixed = result.blackFixed || spread[c] <= 1e-12 * std::max(1., meanL[c] * meanL[c]);
-    }
     for (int c = 0; c < 3; ++c) {
         auto amplitude = [&](const LevelStats& s) { return std::sqrt(s.sigma[c] * s.sigma[c] / noise.cov[c][c]); };
-        if (result.blackFixed) {
+        const double meanL = pooled(stats, [&](const LevelStats& s) { return s.level[c]; });
+        const double spread = pooled(stats, [&](const LevelStats& s) { return (s.level[c] - meanL) * (s.level[c] - meanL); });
+        const double meanA = pooled(stats, amplitude);
+        const bool flat = spread <= 1e-12 * std::max(1., meanL * meanL);
+        result.noSignal[c] = flat && meanL * meanL <= 1e-12; // (the spread's tolerance: a level within 1e-6 of 0)
+        result.blackFixed[c] = options.fixedBlack.has_value() || (flat && !result.noSignal[c]);
+        if (result.blackFixed[c]) {
             const double b = options.fixedBlack.value_or(0.);
+            const double power = pooled(stats, [&](const LevelStats& s) { return s.level[c] * s.level[c]; });
             result.black[c] = b;
-            result.intensity[c] = pooled(stats, [&](const LevelStats& s) { return s.level[c] * (amplitude(s) - b); })
-                                  / pooled(stats, [&](const LevelStats& s) { return s.level[c] * s.level[c]; });
+            result.intensity[c] = 0.;
+            if (power > 0.) {
+                result.intensity[c] = pooled(stats, [&](const LevelStats& s) { return s.level[c] * (amplitude(s) - b); })
+                                      / power;
+            }
+        } else if (result.noSignal[c]) {
+            result.black[c] = meanA;
+            result.intensity[c] = 0.;
         } else {
-            const double meanA = pooled(stats, amplitude);
-            result.intensity[c] = pooled(stats, [&](const LevelStats& s) { return (s.level[c] - meanL[c]) * (amplitude(s) - meanA); }) / spread[c];
-            result.black[c] = meanA - result.intensity[c] * meanL[c];
+            result.intensity[c] = pooled(stats, [&](const LevelStats& s) { return (s.level[c] - meanL) * (amplitude(s) - meanA); })
+                                  / spread;
+            result.black[c] = meanA - result.intensity[c] * meanL;
+        }
+        if (options.nonNegativeIntensity && result.intensity[c] < 0.) {
+            result.intensity[c] = 0.;
+            if (!result.blackFixed[c]) {
+                result.black[c] = meanA;
+            }
+            result.intensityAtZero[c] = true;
         }
     }
 }
@@ -1259,6 +1277,17 @@ fit(const SampleStats& stats,
     }
     if ( options.fixedMix && !(*options.fixedMix >= -1. && *options.fixedMix <= kMixMax) ) {
         throw std::invalid_argument("GrainFit::fit: the fixed mix must be in [-1, kMixMax]");
+    }
+    bool grain = false;
+    for (const LevelStats& s : stats.levels) {
+        for (int c = 0; c < 3; ++c) {
+            grain = grain || s.sigma[c] > kMinGrainSigma * std::max(1., std::fabs(s.level[c]));
+        }
+    }
+    if (!grain) {
+        // (else the sizes would be those of white noise, the limit, and the intensities 0)
+        throw SampleError("the sample has no grain (it is the same as its clean input, or flat): draw the rectangle over a "
+                          "grainy area of the plate, or connect the degrained plate to the clean input");
     }
     Fit result;
     std::array<double, 3> variance{}; // the fields', V_k, times r_k under a blur
@@ -1369,6 +1398,8 @@ fit(const SampleStats& stats,
         }
         result.sizeX[k] = length[k][0] / (model.pixelsPerSize * options.renderScale[0]);
         result.sizeY[k] = length[k][1] / (model.pixelsPerSize * options.renderScale[1]);
+        // (the lookup's last candidate is exp(log(kSizeMax)), within rounding of kSizeMax)
+        result.aboveLimit[k] = std::max(length[k][0], length[k][1]) >= kSizeMax * (1. - 1e-9);
     }
     result.residual = residual(noise, channels, predicted);
     fitLine(stats, noise, options, result);

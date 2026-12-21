@@ -16,8 +16,13 @@ if(SX_POCKETFFT_MIXED)
   return()
 endif()
 
-# <target> has pocketfft's include directory, and the thread pool iff THREADS
+# <target> has pocketfft's include directory, the thread pool iff THREADS, and the public property
+# SUPPORTEXT_POCKETFFT_THREADS at THREADS
 function(sx_expect_pocketfft TARGET THREADS)
+  get_property(_threads TARGET ${TARGET} PROPERTY SUPPORTEXT_POCKETFFT_THREADS)
+  if(NOT _threads STREQUAL "${THREADS}")
+    message(FATAL_ERROR "${TARGET}: SUPPORTEXT_POCKETFFT_THREADS is '${_threads}', not ${THREADS}")
+  endif()
   get_property(_include GLOBAL PROPERTY SUPPORTEXT_POCKETFFT_INCLUDE_DIR)
   get_property(_dirs TARGET ${TARGET} PROPERTY INCLUDE_DIRECTORIES)
   get_property(_defs TARGET ${TARGET} PROPERTY COMPILE_DEFINITIONS)

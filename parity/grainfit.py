@@ -85,6 +85,10 @@ _SIZE_MIN, _SIZE_MAX, _SIZE_CANDIDATES = 0.1, 100., 2000
 # the largest mix that fit() looks up or accepts: at 1, every channel is the
 # luminance and the un-mixing is singular
 MIX_MAX = .999
+# a sample whose sigma is at most this times max(1, |level|) in every level
+# and channel has no grain, and fit() refuses it (ofxsGrainFit.h's
+# kMinGrainSigma)
+MIN_GRAIN_SIGMA = 1e-6
 # the mix lookup: _MIX_CANDIDATES + 1 candidates from -1 to MIX_MAX
 _MIX_CANDIDATES = 2000
 # the blur fit (ofxsGrainFit.h's kBlur*): a blur is the Gaussian kernel of
@@ -223,11 +227,16 @@ class FitOptions:
             never identified nor ambiguous, and the sizes are those of the
             unblurred fit; blur_evidence is still measured, so that a caller
             sees the blur that the fit left out.
+        non_negative_intensity: True bounds the intensity at 0, for a
+            generator whose intensity can't be negative: a negative one is
+            then 0, and the black, if fitted, the pixel-weighted mean
+            amplitude (the least-squares line under that bound).
     """
     render_scale: typing.Sequence[float] = (1., 1.)
     fixed_black: typing.Optional[float] = None
     fixed_mix: typing.Optional[float] = None
     identify_blur: bool = True
+    non_negative_intensity: bool = False
 
 
 @dataclasses.dataclass
@@ -240,6 +249,9 @@ class Fit:
         size_y: (3,) the same along y.
         below_limit: per field, whether its size along x or y is finer than
             the limit, and reported as the limit.
+        above_limit: per field, whether its size along x or y is at the
+            coarse end of the lookup (_SIZE_MAX): image detail in the
+            sample, or a clean plate that doesn't match it.
         blur_sigma: the standard deviation of the Gaussian blur of the
             grain, one for the three fields, in pixels at render scale 1
             (the sample's over the geometric mean of its render scales); 0
@@ -257,10 +269,16 @@ class Fit:
             noise of a lag correlation.
         mix: the mix.
         mix_fixed: the mix was fixed by the options or the model.
-        black_fixed: the black was fixed by the options, or because the
-            sample can't identify it (a single level).
+        black_fixed: per channel, the black was fixed by the options, or
+            because the sample can't identify it (a single level L > 0:
+            the black is 0).
+        no_signal: per channel, its levels are all 0, so its intensity
+            can't be identified: it is 0, and its black the mean
+            amplitude (unless the options fix it).
         intensity: (3,) the intensity of each channel.
         black: (3,) the black of each channel.
+        intensity_at_zero: per channel, whether the fitted intensity was
+            negative and FitOptions.non_negative_intensity set it to 0.
         residual: the RMS misfit of the channels' autocorrelations at the
             lags 1..max_lag along x and y.
         skew: (3,) the measured skew, never fitted.
@@ -268,15 +286,18 @@ class Fit:
     size_x: np.ndarray
     size_y: np.ndarray
     below_limit: typing.List[bool]
+    above_limit: typing.List[bool]
     blur_sigma: float
     blur_identified: bool
     blur_ambiguous: bool
     blur_evidence: float
     mix: float
     mix_fixed: bool
-    black_fixed: bool
+    black_fixed: typing.List[bool]
+    no_signal: typing.List[bool]
     intensity: np.ndarray
     black: np.ndarray
+    intensity_at_zero: typing.List[bool]
     residual: float
     skew: np.ndarray
 
@@ -641,11 +662,25 @@ def _channel_rho(stats):
     return result
 
 
+class SampleError(ValueError):
+    """The error of a sample that fit() can't fit, whatever its options
+    (ofxsGrainFit.h's SampleError): its message is for the user."""
+
+
+def _inverse(a_mat):
+    """The inverse of the un-mixing matrix; SampleError if it is singular."""
+    try:
+        return np.linalg.inv(a_mat)
+    except np.linalg.LinAlgError:
+        raise SampleError("the grain of the three channels could not be told"
+                          " apart: analyze another sample") from None
+
+
 def _unmix(channels, cov, a_mat):
     """2 and 3. The amplitudes a_c^2 = sigma^2 / Var(n_c) and the
     un-mixing: the fields' autocorrelations A^-1 (Var(n_c) rho_c),
     (2, 3, max_lag)."""
-    a_inv = np.linalg.inv(a_mat)
+    a_inv = _inverse(a_mat)
     return np.array([a_inv @ (np.diag(cov)[:, None] * rho)
                      for rho in channels])
 
@@ -898,35 +933,53 @@ def _residual(cov, a_mat, channels, predicted):
     return math.sqrt(squares / (2 * 3 * max(max_lag, 1)))
 
 
-def _fit_line(stats, cov, fixed_black):
-    """5. The intensity and the black: a weighted line fit of the amplitude
-    against the level; with the black fixed (by fixed_black, or because a
-    channel's levels don't spread), the intensity alone. Returns
-    (intensity, black, black fixed)."""
+def _fit_line(stats, cov, options):
+    """5. The intensity and the black, per channel: a weighted line fit of
+    the amplitude against the level. A channel whose levels don't spread
+    can't tell the two apart: at a level L > 0, its black is fixed at 0;
+    at the level 0 (no signal), its black is the mean amplitude and its
+    intensity 0. options.fixed_black, if not None, fixes every channel's
+    black. With options.non_negative_intensity, a negative intensity is
+    0, and the black, if fitted, the mean amplitude. Returns (intensity,
+    black, black fixed, no signal, intensity at zero)."""
+    fixed_black = options.fixed_black
     weights = np.array([s.pixel_count for s in stats.levels], np.float64)
     level = np.array([s.level for s in stats.levels])
     amplitude = np.array([np.sqrt(s.sigma ** 2 / np.diag(cov))
                           for s in stats.levels])
-    mean_l = (weights[:, None] * level).sum(axis=0) / weights.sum()
-    spread = ((weights[:, None] * (level - mean_l) ** 2).sum(axis=0)
-              / weights.sum())
-    black_fixed = fixed_black is not None or bool(
-        np.any(spread <= 1e-12 * np.maximum(1., mean_l * mean_l)))
     intensity = np.zeros(3)
     black = np.zeros(3)
+    black_fixed = [False] * 3
+    no_signal = [False] * 3
+    at_zero = [False] * 3
     for c in range(3):
         lv, a = level[:, c], amplitude[:, c]
-        if black_fixed:
+        mean_l = (weights * lv).sum() / weights.sum()
+        spread = (weights * (lv - mean_l) ** 2).sum() / weights.sum()
+        mean_a = (weights * a).sum() / weights.sum()
+        flat = bool(spread <= 1e-12 * max(1., mean_l * mean_l))
+        # (the spread's tolerance: a level within 1e-6 of 0)
+        no_signal[c] = flat and bool(mean_l * mean_l <= 1e-12)
+        black_fixed[c] = fixed_black is not None or (flat
+                                                     and not no_signal[c])
+        if black_fixed[c]:
             b = 0. if fixed_black is None else fixed_black
             black[c] = b
-            intensity[c] = ((weights * lv * (a - b)).sum()
-                            / (weights * lv * lv).sum())
+            power = (weights * lv * lv).sum()
+            intensity[c] = ((weights * lv * (a - b)).sum() / power
+                            if power > 0. else 0.)
+        elif no_signal[c]:
+            black[c] = mean_a
         else:
-            mean_a = (weights * a).sum() / weights.sum()
-            intensity[c] = ((weights * (lv - mean_l[c]) * (a - mean_a)).sum()
-                            / weights.sum() / spread[c])
-            black[c] = mean_a - intensity[c] * mean_l[c]
-    return intensity, black, black_fixed
+            intensity[c] = ((weights * (lv - mean_l) * (a - mean_a)).sum()
+                            / weights.sum() / spread)
+            black[c] = mean_a - intensity[c] * mean_l
+        if options.non_negative_intensity and intensity[c] < 0.:
+            intensity[c] = 0.
+            if not black_fixed[c]:
+                black[c] = mean_a
+            at_zero[c] = True
+    return intensity, black, black_fixed, no_signal, at_zero
 
 
 def fit(stats, model, options=None):
@@ -942,7 +995,10 @@ def fit(stats, model, options=None):
 
     Raises:
         ValueError: stats has no level, a render scale isn't finite and
-            positive, or the fixed mix is outside [-1, MIX_MAX].
+            positive, or the fixed mix is outside [-1, MIX_MAX] (the
+            caller's errors).
+        SampleError: the sample has no grain (MIN_GRAIN_SIGMA), or its
+            channels' grain can't be un-mixed.
     """
     options = options or FitOptions()
     if not stats.levels:
@@ -953,6 +1009,12 @@ def fit(stats, model, options=None):
     if (options.fixed_mix is not None
             and not -1. <= options.fixed_mix <= MIX_MAX):
         raise ValueError("the fixed mix must be in [-1, MIX_MAX]")
+    if not any(np.any(np.asarray(s.sigma) > MIN_GRAIN_SIGMA * np.maximum(
+            1., np.abs(np.asarray(s.level)))) for s in stats.levels):
+        raise SampleError("the sample has no grain (it is the same as its"
+                          " clean input, or flat): draw the rectangle over a"
+                          " grainy area of the plate, or connect the degrained"
+                          " plate to the clean input")
     variance = np.array([p.variance for p in model.planes])
     mix_fixed = not model.has_mix or options.fixed_mix is not None
     if mix_fixed:
@@ -986,7 +1048,7 @@ def fit(stats, model, options=None):
         def blur_fields(fields, cov, a_mat):
             # the un-mixing scales the estimation noise of field k by its
             # gain sum_c |A^-1_kc| Var(n_c) at most (1 without a mix)
-            gain = np.abs(np.linalg.inv(a_mat)) @ np.diag(cov)
+            gain = np.abs(_inverse(a_mat)) @ np.diag(cov)
             result = []
             for k, plane in enumerate(model.planes):
                 measured = (fields[0, k], fields[1, k])
@@ -1037,14 +1099,18 @@ def fit(stats, model, options=None):
                                             sigma if pixels[k] else 0.,
                                             max_lag)
     sizes = lengths.T / (model.pixels_per_size * scale[:, None])
+    # (the lookup's last candidate is exp(log(_SIZE_MAX)), within rounding)
+    above = [bool(max(lengths[k]) >= _SIZE_MAX * (1. - 1e-9))
+             for k in range(3)]
     residual = _residual(cov, a_mat, channels, predicted)
-    intensity, black, black_fixed = _fit_line(stats, cov, options.fixed_black)
+    intensity, black, black_fixed, no_signal, at_zero = _fit_line(
+        stats, cov, options)
     skew = np.array([_pooled(stats, lambda s, c=c: s.skew[c],
                              lambda s, c=c: s.sigma[c] > 0.)
                      for c in range(3)])
-    return Fit(sizes[0], sizes[1], below, blur_sigma, identified, ambiguous,
-               evidence, mix, mix_fixed, black_fixed, intensity, black,
-               residual, skew)
+    return Fit(sizes[0], sizes[1], below, above, blur_sigma, identified,
+               ambiguous, evidence, mix, mix_fixed, black_fixed, no_signal,
+               intensity, black, at_zero, residual, skew)
 
 
 def correlation_area(level, c, area_lag=AREA_LAG):

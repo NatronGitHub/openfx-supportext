@@ -1,3 +1,5 @@
+// Other repositories' tests may include this header by path: a rename or an API change needs those updated at the
+// next SupportExt bump.
 // The check counters of the test programs (sx_test_program() in SxTest.cmake): each program counts its checks
 // and failures, prints one line per failed check, then the summary line "<name>: N checks, M failed", and exits
 // with 1 if a check failed. sameBits and sameRect compare numbers and rects bit for bit (-0 is not 0, and a NaN

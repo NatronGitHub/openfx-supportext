@@ -11,7 +11,7 @@
 //   and 1.3), the mixes 0 and 0.4, the fine sizes (3.34, 2.94, 2.55) and (1.5, 2, 2.5), the coarse sizes (8, 12, 20)
 //   and an anisotropic set ((2, 6, 12) along x, (4, 3, 6) along y), and strips of 512, 128 and 64 pixels, fit()
 //   recovers the sizes, the mix, the intensities and the blacks within kAccuracy (set just above the largest errors
-//   measured, per strip side and for the fine and the coarse sets), none below the limit; the largest errors per set
+//   measured, per strip side and for the fine and the coarse sets), none past a limit; the largest errors per set
 //   and the times are printed;
 // - no blur: on unblurred grain, the blur is neither identified nor ambiguous (Fit::blurIdentified, blurAmbiguous),
 //   on every set, mix and strip side; the largest evidence is printed;
@@ -30,18 +30,24 @@
 //   blurred sample (compare(): at most 2 of its 792 statistics out of tolerance; the generator's own parameters on
 //   that seed give 0), at the irregularities 0.3 and 0.6, for blurs within the lookup and past its top, where the
 //   blur is not identified;
-// - one level: the black is fixed (at 0, or at FitOptions::fixedBlack) and the intensity fitted; a fixed mix and a
-//   model without a mix are not fitted; a sample rendered at render scale 0.5 gives the sizes at scale 1;
+// - one level: the black of every channel is fixed (at 0, or at FitOptions::fixedBlack) and the intensity fitted; a
+//   fixed mix and a model without a mix are not fitted; a sample rendered at render scale 0.5 gives the sizes at scale 1;
 // - without a source, the box mean of localMeanRadius gives the level and the sizes;
 // - the pixels at MeasureOptions::minimum are left out; identical frames correlate at 1, and successive frames of
 //   the aperiodic lattice hardly at all;
 // - compare(): two seeds pass, a 10 % size change and a 10 % intensity change fail, and a different level count
 //   fails;
 // - a level without grain (a black strip) leaves the fit of the others unchanged;
+// - a plate whose green and blue are 0 (no signal there): their intensities are 0 and their blacks their mean
+//   amplitudes, red is fitted on its own, and the fit is finite; a green flat at 0.5 beside red and blue that spread
+//   (only green's black fixed); a clean plate that doesn't match the sample (sizes at the coarse end, aboveLimit);
+// - FitOptions::nonNegativeIntensity: a negative intensity is 0 and its black the mean amplitude, the other channels
+//   and the single-level fit unchanged; with a fixed black, the black is kept and only the negative intensities are 0;
 // - pixels that aren't finite are left out, with a source and with a local mean, and a negative row stride gives
 //   the same statistics;
 // - planeStatsOfGrid(): its 2-D autocorrelation is the direct one within 1e-12, and rhoX and rhoY are its rows;
-// - the errors of measure(), planeStatsOfGrid() and fit() on wrong inputs.
+// - the errors of measure(), planeStatsOfGrid() and fit() on wrong inputs, and fit()'s SampleError on a sample without
+//   grain, also on float rounding at the level 100.
 // With --dump <directory>, it also writes the samples of the C++/numpy agreement test (parity/test_grainfit.py)
 // and its own results on them, and checks nothing else.
 //
@@ -100,6 +106,9 @@ struct Params
 
 const std::array<double, 4> kLevels = { 0.1, 0.25, 0.5, 1. };
 const std::array<double, 3> kRec709 = { 0.2126, 0.7152, 0.0722 };
+// fit()'s SampleError for a sample without grain
+const std::string kNoGrain = "the sample has no grain (it is the same as its clean input, or flat): draw the rectangle "
+                             "over a grainy area of the plate, or connect the degrained plate to the clean input";
 
 // The reference noise of channel k at the plane point (X, Y), in noise units.
 double
@@ -369,7 +378,8 @@ checkAccuracy()
                             check(ey <= bound.size, std::string(where) + ": size y of channel " + std::to_string(k), f.sizeY[k], set.y[k]);
                             check(ei <= bound.intensity, std::string(where) + ": intensity of channel " + std::to_string(k), f.intensity[k], p.intensity[k]);
                             check(eb <= bound.black, std::string(where) + ": black of channel " + std::to_string(k), f.black[k], p.black[k]);
-                            check(!f.belowLimit[k], std::string(where) + ": not below the limit, channel " + std::to_string(k));
+                            check(!f.belowLimit[k] && !f.aboveLimit[k], std::string(where) + ": within the limits, channel " +
+                                  std::to_string(k));
                         }
                         // no blur read into unblurred grain, nor an ambiguous one
                         worst[4] = std::max(worst[4], f.blurEvidence);
@@ -377,7 +387,8 @@ checkAccuracy()
                         check(!f.blurIdentified && !f.blurAmbiguous && f.blurSigma == 0., std::string(where) + ": no blur", f.blurEvidence, 0.);
                         worst[1] = std::max(worst[1], std::fabs(f.mix - mix));
                         check(std::fabs(f.mix - mix) <= bound.mix, std::string(where) + ": mix", f.mix, mix);
-                        check(!f.mixFixed && !f.blackFixed, std::string(where) + ": mix and black fitted");
+                        check(!f.mixFixed && f.blackFixed == std::array<bool, 3>{} && f.noSignal == std::array<bool, 3>{},
+                              std::string(where) + ": mix and black fitted");
                     }
                 }
             }
@@ -664,14 +675,16 @@ checkOptions()
         const GF::SampleStats stats = measure( render(p, 256, { 0.5 }) );
         check(stats.levels.size() == 1, "one level", double( stats.levels.size() ), 1.);
         GF::Fit f = GF::fit(stats, m);
-        check(f.blackFixed && f.black[0] == 0. && f.black[2] == 0., "one level: black fixed at 0");
+        check(f.blackFixed == std::array<bool, 3>{ { true, true, true } } && f.black[0] == 0. && f.black[2] == 0.,
+              "one level: black fixed at 0");
         for (int k = 0; k < 3; ++k) {
             check(std::fabs(f.intensity[k] / p.intensity[k] - 1.) < 0.1, "one level: intensity", f.intensity[k], p.intensity[k]);
         }
         GF::FitOptions options;
         options.fixedBlack = 0.01;
         f = GF::fit(stats, m, options);
-        check(f.blackFixed && f.black[1] == 0.01, "one level: black fixed at fixedBlack", f.black[1], 0.01);
+        check(f.blackFixed == std::array<bool, 3>{ { true, true, true } } && f.black[1] == 0.01, "one level: black fixed at fixedBlack",
+              f.black[1], 0.01);
         // a fixed mix, and a model without a mix
         options = GF::FitOptions();
         options.fixedMix = 0.25;
@@ -773,6 +786,167 @@ checkNoGrainLevel()
         check(std::fabs(f.intensity[k] / p.intensity[k] - 1.) <= 0.1 && std::fabs(f.black[k]) <= 0.02, "no grain: the intensity and black of channel "
               + std::to_string(k), f.intensity[k], p.intensity[k]);
         check(std::isfinite(f.skew[k]) && std::isfinite(f.residual) && f.residual < 0.05, "no grain: finite skew and residual", f.residual);
+    }
+}
+
+// A plate whose green and blue are 0 (a red plate): those channels have no signal, so their levels can't tell an
+// intensity. The fit gives them an intensity of 0 and their mean amplitude as the black (noSignal), with finite sizes
+// and skews, whether they have no grain at all (black 0) or the sample has grain over a clean source of 0 (as a red
+// clean plate under a grey sample), at one level and at several; red is fitted on its own: its black fixed at 0 with
+// one level, fitted with several. A green flat at 0.5 beside red and blue that spread: green's black alone is fixed
+// at 0, its intensity is its amplitude over 0.5, and red and blue are fitted as usual. A clean plate that doesn't
+// match the sample (a constant red 0.3, under a sample of grey strips): the strips are taken for grain, and red's and
+// green's sizes come out at the lookup's coarse end, which aboveLimit says.
+void
+zeroGreenBlue(Sample& s,
+              bool keepGrain)
+{
+    for (std::size_t i = 0; i < s.image.size(); i += 4) {
+        for (std::size_t c = 1; c < 3; ++c) {
+            s.image[i + c] = keepGrain ? s.image[i + c] - s.source[i + c] : 0.f;
+            s.source[i + c] = 0.f;
+        }
+    }
+}
+
+// green: the grain alone, over a constant clean source of 0.5
+void
+flatGreen(Sample& s)
+{
+    for (std::size_t i = 0; i < s.image.size(); i += 4) {
+        s.image[i + 1] = s.image[i + 1] - s.source[i + 1] + 0.5f;
+        s.source[i + 1] = 0.5f;
+    }
+}
+
+// a clean source that doesn't match the sample: red 0.3, green and blue 0
+void
+wrongSource(Sample& s)
+{
+    for (std::size_t i = 0; i < s.source.size(); i += 4) {
+        s.source[i] = 0.3f;
+        s.source[i + 1] = s.source[i + 2] = 0.f;
+    }
+}
+
+void
+checkNoSignal()
+{
+    Params p;
+    p.sizeX = p.sizeY = { { 3.34, 2.94, 2.55 } };
+    p.black = { { 0., 0.01, 0.01 } };
+    const GF::Model& m = cachedModel(p);
+    for (bool keepGrain : { false, true }) {
+        for (const std::vector<double>& levels : { std::vector<double>{ 0.3 }, std::vector<double>( kLevels.begin(), kLevels.end() ) }) {
+            const std::string where = std::string("no signal in green and blue (") + (keepGrain ? "grain" : "no grain") + ", " +
+                                      std::to_string( levels.size() ) + " levels)";
+            Sample s = render(p, 128, levels);
+            zeroGreenBlue(s, keepGrain);
+            const GF::Fit f = GF::fit(measure(s), m);
+            const bool one = (levels.size() == 1);
+            check(f.blackFixed == std::array<bool, 3>{ { one, false, false } } &&
+                  f.noSignal == std::array<bool, 3>{ { false, true, true } },
+                  where + ": red's black fixed with one level, no signal in green and blue");
+            for (int k = 0; k < 3; ++k) {
+                check(std::isfinite(f.sizeX[k]) && std::isfinite(f.sizeY[k]) && std::isfinite(f.skew[k]) && std::isfinite(f.black[k]),
+                      where + ": finite size, skew and black, channel " + std::to_string(k), f.sizeX[k], p.sizeX[k]);
+            }
+            check(std::fabs(f.intensity[0] / p.intensity[0] - 1.) < 0.1 && std::fabs(f.black[0] - p.black[0]) <= 0.02, where + ": red",
+                  f.intensity[0], p.intensity[0]);
+            double meanLevel = 0.;
+            for (double l : levels) {
+                meanLevel += l / double( levels.size() ); // (as many pixels per level)
+            }
+            for (int k = 1; k < 3; ++k) {
+                // the grain's own amplitude, l intensity + black, averaged over the levels
+                const double amplitude = keepGrain ? meanLevel * p.intensity[k] + p.black[k] : 0.;
+                check(f.intensity[k] == 0. && std::fabs(f.black[k] - amplitude) <= 0.1 * amplitude,
+                      where + ": intensity 0 and black the mean amplitude, channel " + std::to_string(k), f.black[k], amplitude);
+            }
+            check(std::isfinite(f.residual) && std::isfinite(f.mix), where + ": finite residual and mix", f.residual);
+        }
+    }
+    {
+        Sample s = render(p, 128);
+        flatGreen(s);
+        const GF::Fit f = GF::fit(measure(s), m);
+        check(f.blackFixed == std::array<bool, 3>{ { false, true, false } } && f.noSignal == std::array<bool, 3>{},
+              "green flat at 0.5: only green's black fixed, no channel without signal");
+        const double amplitude = 0.5 * p.intensity[1] + p.black[1];
+        check(f.black[1] == 0. && std::fabs(f.intensity[1] - amplitude / 0.5) <= 0.1 * amplitude / 0.5,
+              "green flat at 0.5: black 0, intensity the amplitude over 0.5", f.intensity[1], amplitude / 0.5);
+        for (int k : { 0, 2 }) {
+            check(std::fabs(f.intensity[k] / p.intensity[k] - 1.) < 0.1 && std::fabs(f.black[k] - p.black[k]) <= 0.02,
+                  "green flat at 0.5: channel " + std::to_string(k) + " fitted", f.intensity[k], p.intensity[k]);
+        }
+        check(f.aboveLimit == std::array<bool, 3>{}, "green flat at 0.5: within the limits");
+    }
+    {
+        Sample s = render(p, 128);
+        wrongSource(s);
+        const GF::Fit f = GF::fit(measure(s), m);
+        // (blue's size, un-mixed with the mix that the strips give, about 0.76, comes out coarse but below that end)
+        check(f.aboveLimit[0] && f.aboveLimit[1] && f.blackFixed[0] && !f.noSignal[0] && f.noSignal[1] && f.noSignal[2],
+              "a clean plate that doesn't match: red's and green's sizes at the coarse end, red at one level, no signal in "
+              "green and blue", f.sizeX[2], 100.);
+    }
+}
+
+// FitOptions::nonNegativeIntensity: on grain whose amplitude falls with the level in green (a negative intensity),
+// stays the same in red and rises in blue, the bound sets green's intensity to 0 and its black to the mean amplitude,
+// the unbounded line's value at the pixel-weighted mean level, and leaves the other channels' fit as it is; off by
+// default; on one level (the black fixed at 0) it changes nothing; with FitOptions::fixedBlack above the amplitude,
+// it sets the negative intensities to 0 and keeps the black.
+void
+checkNonNegativeIntensity()
+{
+    Params p;
+    p.sizeX = p.sizeY = { { 3.34, 2.94, 2.55 } };
+    p.intensity = { { 0., -0.02, 0.5 } };
+    p.black = { { 0.05, 0.06, 0.01 } };
+    const GF::Model& m = cachedModel(p);
+    const GF::SampleStats stats = measure( render(p, 128) );
+    const GF::Fit free = GF::fit(stats, m);
+    check(free.intensity[1] < 0. && free.intensityAtZero == std::array<bool, 3>{}, "nonNegativeIntensity off: a negative intensity",
+          free.intensity[1], p.intensity[1]);
+    GF::FitOptions options;
+    options.nonNegativeIntensity = true;
+    const GF::Fit bound = GF::fit(stats, m, options);
+    double levels = 0.;
+    double pixels = 0.;
+    for (const GF::LevelStats& l : stats.levels) {
+        levels += double(l.pixelCount) * l.level[1];
+        pixels += double(l.pixelCount);
+    }
+    const double meanAmplitude = free.black[1] + free.intensity[1] * levels / pixels;
+    check(bound.intensity[1] == 0. && bound.intensityAtZero[1], "nonNegativeIntensity: green's intensity is 0", bound.intensity[1], 0.);
+    check(std::fabs(bound.black[1] - meanAmplitude) <= 1e-12, "nonNegativeIntensity: green's black is the mean amplitude", bound.black[1],
+          meanAmplitude);
+    for (int k : { 0, 2 }) {
+        const bool atZero = free.intensity[k] < 0.; // (red's slope is about 0, either sign)
+        check(bound.intensityAtZero[k] == atZero && ( atZero || (bound.intensity[k] == free.intensity[k] && bound.black[k] == free.black[k]) ),
+              "nonNegativeIntensity: channel " + std::to_string(k) + " as without it, unless negative", bound.intensity[k], free.intensity[k]);
+    }
+    check(bound.sizeX == free.sizeX && bound.sizeY == free.sizeY && bound.mix == free.mix && bound.residual == free.residual,
+          "nonNegativeIntensity: the sizes, the mix and the residual are the same");
+    const GF::SampleStats one = measure( render(p, 128, { 0.5 }) );
+    const GF::Fit oneFree = GF::fit(one, m);
+    const GF::Fit oneBound = GF::fit(one, m, options);
+    check(oneBound.blackFixed == std::array<bool, 3>{ { true, true, true } } && oneBound.intensity == oneFree.intensity &&
+          oneBound.black == oneFree.black && oneBound.intensityAtZero == std::array<bool, 3>{}, "nonNegativeIntensity, one level: unchanged");
+    // a fixed black of 0.06, above red's and blue's amplitude at the low levels: the bound keeps it
+    GF::FitOptions fixedOptions;
+    fixedOptions.fixedBlack = 0.06;
+    const GF::Fit fixedFree = GF::fit(stats, m, fixedOptions);
+    fixedOptions.nonNegativeIntensity = true;
+    const GF::Fit fixedBound = GF::fit(stats, m, fixedOptions);
+    check(fixedFree.intensity[1] < 0., "fixedBlack: a negative intensity", fixedFree.intensity[1], 0.);
+    for (int k = 0; k < 3; ++k) {
+        const bool atZero = fixedFree.intensity[k] < 0.;
+        check(fixedBound.black[k] == 0.06 && fixedBound.intensityAtZero[k] == atZero &&
+              fixedBound.intensity[k] == (atZero ? 0. : fixedFree.intensity[k]),
+              "fixedBlack and nonNegativeIntensity: the black kept, the intensity of channel " + std::to_string(k) + " bounded",
+              fixedBound.intensity[k], std::max(0., fixedFree.intensity[k]));
     }
 }
 
@@ -944,6 +1118,40 @@ checkErrors()
         options.fixedMix = mix;
         check(throws([&] { GF::fit(stats, m, options); }), "fit with a fixed mix of " + std::to_string(mix) + " throws");
     }
+    // a sample without grain (its clean source as the sample): a SampleError, for the user
+    const Sample s = render(p, 64, { 0.5 });
+    const float* clean[1] = { s.source.data() };
+    const GF::SampleStats none = GF::measure(clean, 1, clean, s.width, s.height, std::ptrdiff_t(s.width) * 4, 4);
+    std::string message;
+    try {
+        GF::fit(none, m);
+    } catch (const GF::SampleError& e) {
+        message = e.what();
+    }
+    check(message == kNoGrain, "fit of a sample without grain: "
+          "SampleError, \"" + message + "\"");
+    // a float plate at the level 100 that differs from its clean plate by float rounding (1 ulp up or down, a sigma
+    // of about 8e-6, 8e-8 of the level): no grain either, as the threshold scales with the level
+    std::vector<float> plate(std::size_t(64) * 64 * 4, 100.f);
+    std::vector<float> rounded = plate;
+    for (std::size_t i = 0; i < rounded.size(); ++i) {
+        if (i % 4 != 3) {
+            const std::uint32_t h = (std::uint32_t(i) * 2654435761u) >> 29; // 0 to 7
+            rounded[i] = (h < 3) ? std::nextafter(100.f, 0.f) : (h < 6) ? std::nextafter(100.f, 200.f) : 100.f;
+        } else {
+            plate[i] = rounded[i] = 1.f;
+        }
+    }
+    const float* plateFrames[1] = { rounded.data() };
+    const float* plateSources[1] = { plate.data() };
+    const GF::SampleStats bright = GF::measure(plateFrames, 1, plateSources, 64, 64, 64 * 4, 4);
+    message.clear();
+    try {
+        GF::fit(bright, m);
+    } catch (const GF::SampleError& e) {
+        message = e.what();
+    }
+    check(message == kNoGrain, "fit of float rounding at the level 100: SampleError, \"" + message + "\"");
 }
 
 // --dump: the samples of parity/test_grainfit.py, and the C++ results on them.
@@ -1008,6 +1216,9 @@ dump(const std::string& directory)
         std::vector<double> levels = std::vector<double>( kLevels.begin(), kLevels.end() );
         bool nanPixel = false;
         bool moving = false; // the second frame has the strips in the reverse order, and its own source
+        bool noSignal = false; // green and blue: the grain alone, over a source of 0 (zeroGreenBlue())
+        bool flatGreen = false; // green: the grain alone, over a source of 0.5 (flatGreen())
+        bool wrongSource = false; // a constant clean source, red 0.3 (wrongSource())
     };
     std::vector<Case> cases;
     Params p;
@@ -1050,6 +1261,30 @@ dump(const std::string& directory)
     p.blur = 3.5;
     p.irregularity = 0.3;
     cases.push_back( { "blur_past_top", p, 128, true, 1 } );
+    // a plate whose green and blue are 0
+    p = Params();
+    p.sizeX = p.sizeY = { { 3.34, 2.94, 2.55 } };
+    {
+        Case noSignal = { "no_signal", p, 64, true, 1 };
+        noSignal.noSignal = true;
+        cases.push_back(noSignal);
+    }
+    // a green flat at 0.5, and a clean plate that doesn't match the sample
+    {
+        Case flat = { "flat_green", p, 64, true, 1 };
+        flat.flatGreen = true;
+        cases.push_back(flat);
+        Case wrong = { "wrong_source", p, 64, true, 1 };
+        wrong.wrongSource = true;
+        cases.push_back(wrong);
+    }
+    // grain whose amplitude falls with the level in green: a negative intensity, which FitOptions::nonNegativeIntensity
+    // bounds (every case also records the fit with it)
+    p = Params();
+    p.sizeX = p.sizeY = { { 3.34, 2.94, 2.55 } };
+    p.intensity = { { 0., -0.02, 0.5 } };
+    p.black = { { 0.05, 0.06, 0.01 } };
+    cases.push_back( { "negative_intensity", p, 64, true, 1 } );
     std::FILE* index = std::fopen( (directory + "/cases.txt").c_str(), "w" );
     if (!index) {
         std::printf("cannot write in %s\n", directory.c_str());
@@ -1067,6 +1302,15 @@ dump(const std::string& directory)
                 std::reverse( levels.begin(), levels.end() );
             }
             samples.push_back( render(q, c.side, levels) );
+            if (c.noSignal) {
+                zeroGreenBlue(samples.back(), true);
+            }
+            if (c.flatGreen) {
+                flatGreen(samples.back());
+            }
+            if (c.wrongSource) {
+                wrongSource(samples.back());
+            }
         }
         if (c.nanPixel) {
             samples.front().image[(std::size_t(100) * std::size_t(c.side) + 20) * 4 + 1] = std::numeric_limits<float>::quiet_NaN();
@@ -1089,6 +1333,11 @@ dump(const std::string& directory)
                                                   std::ptrdiff_t(s.width) * 4, 4, options);
         const GF::Model& m = cachedModel(c.p);
         const GF::Fit f = GF::fit(stats, m);
+        GF::FitOptions nonNegative;
+        nonNegative.nonNegativeIntensity = true;
+        const GF::Fit n = GF::fit(stats, m, nonNegative);
+        nonNegative.fixedBlack = 0.06;
+        const GF::Fit nf = GF::fit(stats, m, nonNegative);
         if ( first.levels.empty() ) {
             first = stats;
         }
@@ -1118,12 +1367,22 @@ dump(const std::string& directory)
         writeArray( out, "size_x", std::vector<double>( f.sizeX.begin(), f.sizeX.end() ) );
         writeArray( out, "size_y", std::vector<double>( f.sizeY.begin(), f.sizeY.end() ) );
         writeArray( out, "below_limit", { double(f.belowLimit[0]), double(f.belowLimit[1]), double(f.belowLimit[2]) } );
+        writeArray( out, "above_limit", { double(f.aboveLimit[0]), double(f.aboveLimit[1]), double(f.aboveLimit[2]) } );
         writeArray( out, "blur", { f.blurSigma, double(f.blurIdentified), double(f.blurAmbiguous), f.blurEvidence } );
         writeArray( out, "intensity", std::vector<double>( f.intensity.begin(), f.intensity.end() ) );
         writeArray( out, "black", std::vector<double>( f.black.begin(), f.black.end() ) );
         writeArray( out, "skew", std::vector<double>( f.skew.begin(), f.skew.end() ) );
-        std::fprintf(out, "\"mix\": %.17g, \"mix_fixed\": %s, \"black_fixed\": %s, \"residual\": %.17g,\n", f.mix,
-                     f.mixFixed ? "true" : "false", f.blackFixed ? "true" : "false", f.residual);
+        for (const auto& bound : { std::make_pair("non_negative", n), std::make_pair("fixed_black_non_negative", nf) }) {
+            const std::string key = bound.first;
+            const GF::Fit& b = bound.second;
+            writeArray( out, (key + "_intensity").c_str(), std::vector<double>( b.intensity.begin(), b.intensity.end() ) );
+            writeArray( out, (key + "_black").c_str(), std::vector<double>( b.black.begin(), b.black.end() ) );
+            writeArray( out, (key + "_at_zero").c_str(),
+                        { double(b.intensityAtZero[0]), double(b.intensityAtZero[1]), double(b.intensityAtZero[2]) } );
+        }
+        writeArray( out, "black_fixed", { double(f.blackFixed[0]), double(f.blackFixed[1]), double(f.blackFixed[2]) } );
+        writeArray( out, "no_signal", { double(f.noSignal[0]), double(f.noSignal[1]), double(f.noSignal[2]) } );
+        std::fprintf(out, "\"mix\": %.17g, \"mix_fixed\": %s, \"residual\": %.17g,\n", f.mix, f.mixFixed ? "true" : "false", f.residual);
         std::fprintf(out, "\"compare_first\": {\"pass\": %s, \"failures\": %zu, \"statistics\": %zu}}\n", cmp.pass ? "true" : "false",
                      cmp.failures.size(), cmp.statistics);
         std::fclose(out);
@@ -1148,6 +1407,8 @@ main(int argc,
     checkLimit();
     checkOptions();
     checkNoGrainLevel();
+    checkNoSignal();
+    checkNonNegativeIntensity();
     checkNonFinite();
     checkCompare();
     checkAccuracy();

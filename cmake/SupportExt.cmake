@@ -106,6 +106,12 @@
 # The licence notice, which binary distributions must reproduce, is written to
 # ${CMAKE_BINARY_DIR}/pocketfft/LICENSE_pocketfft.txt, also in the global property
 # SUPPORTEXT_POCKETFFT_LICENCE.
+# Which targets use pocketfft: every target that supportext_pocketfft() gave it, directly or through
+# a component (GRAINFIT), has the target property SUPPORTEXT_POCKETFFT_THREADS (ON with
+# MULTITHREADING, OFF without), set when the function returns; other targets don't have it. It is a
+# public property, which keeps its name and meaning: consumers may query it to know whether a target
+# ships pocketfft's code, and so needs its licence notice, with
+#   get_property(<var> TARGET <target> PROPERTY SUPPORTEXT_POCKETFFT_THREADS SET)
 #
 # If a source tree contains several copies of SupportExt (e.g. openfx-arena's
 # SupportExt and OpenFX-IO/SupportExt), the first one included is used by every
