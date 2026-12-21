@@ -1,4 +1,6 @@
-.git* text export-ignore
+# Not .git*: that would also leave .github out of archives, which remote `uses:` of .github/actions need.
+.gitattributes text export-ignore
+.gitignore text export-ignore
 
 # Set the default behavior, in case people don't have core.autocrlf set.
 * text=auto
