@@ -27,6 +27,9 @@ SeGrain's model on the 2-octave fBm of ofxsNoise.h, ported to numpy here
 - fit() identifies a blur of 1 pixel of grain of 1.5 pixels, with its size,
   within the C++ test's accuracy, and no blur in unblurred grain of 1.5 and
   3 pixels;
+- a channel without grain beside two with grain under a mix gives the
+  others' sizes and the mix with its size given (FitOptions.no_grain_size),
+  and grain in one channel only a mix of 0, not fitted;
 - a black strip without grain leaves the fit unchanged, a plate whose
   green and blue are 0 gives them an intensity of 0 and their mean
   amplitude as the black, the bound of
@@ -43,7 +46,7 @@ SeGrain's model on the 2-octave fBm of ofxsNoise.h, ported to numpy here
   with non_negative_intensity, also with a fixed black) within 1e-9
   (relative to the scale of each statistic: its largest magnitude, 1 for
   the autocorrelations, the mix and the residual), compare()'s verdicts
-  exactly.
+  exactly; also the fit with FitOptions.no_grain_size in green.
 They need numpy, and are skipped without it.
 """
 
@@ -55,6 +58,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import warnings
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
@@ -89,6 +93,10 @@ NO_GRAIN = ("the sample has no grain (it is the same as its clean input,"
 # checked against; the dump's planes of other irregularities are used as
 # they are
 IRREGULARITY = .6
+# the largest errors of the mix and of the sizes allowed under a blur of 1
+# pixel with green grainless and its size not given, just above those measured
+# (0.015 and 0.125)
+BLUR_MIX, BLUR_SIZE = .025, .14
 # the agreement of the numpy twin with the C++
 AGREEMENT = 1e-9
 
@@ -290,6 +298,60 @@ class FitTest(unittest.TestCase):
         self.assertEqual(list(fit.black), [.01] * 3)
         self.assertTrue(fit.mix_fixed)
         self.assertEqual(fit.mix, .25)
+
+    def test_grainless_channel(self):
+        # green without grain beside red and blue under a mix of 0.3: with
+        # its size given, the mix and the other sizes as the C++ test's on
+        # strips of 128 pixels (measured: the mix 0.309, the sizes up to
+        # 2.4 % off); before, the mix came out 0.04
+        sizes_x, sizes_y = (3.2, 2.4, 4.), (2.6, 2.4, 3.4)
+        sample, source = render(sizes_x, sizes_y, .3, .6, 128,
+                                intensity=(.5, 0., 1.), black=(.02, 0., 0.))
+        stats = gf.measure(sample, source)
+        fit = gf.fit(stats, self.model, gf.FitOptions(
+            no_grain_size=(None, (2.4, 2.4), None)))
+        self.assertAlmostEqual(fit.mix, .3, delta=.015)
+        self.assertFalse(fit.mix_fixed)
+        np.testing.assert_allclose(fit.size_x, sizes_x, rtol=.03)
+        np.testing.assert_allclose(fit.size_y, sizes_y, rtol=.03)
+        self.assertEqual((fit.intensity[1], fit.black[1]), (0., 0.))
+        # under a blur of 1 pixel, without green's size: the hidden field
+        # has the mean of the measured fields' lengths, blurred
+        blurred, blurred_source = render(sizes_x, sizes_y, .3, .6, 128,
+                                         intensity=(.5, 0., 1.),
+                                         black=(.02, 0., 0.), blur=1.)
+        fit = gf.fit(gf.measure(blurred, blurred_source,
+                                gf.MeasureOptions(max_lag=gf.BLUR_LAGS)),
+                     self.model)
+        self.assertTrue(fit.blur_identified)
+        self.assertAlmostEqual(fit.blur_sigma, 1., delta=.05)
+        self.assertAlmostEqual(fit.mix, .3, delta=BLUR_MIX)
+        np.testing.assert_allclose(fit.size_x[::2], sizes_x[::2],
+                                   rtol=BLUR_SIZE)
+        np.testing.assert_allclose(fit.size_y[::2], sizes_y[::2],
+                                   rtol=BLUR_SIZE)
+        # a noGrainSize of 0 along one axis is no field, as along both,
+        # under the blur too (no autocorrelation of a 0 length, no warning)
+        stats = gf.measure(blurred, blurred_source,
+                           gf.MeasureOptions(max_lag=gf.BLUR_LAGS))
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            fits = [gf.fit(stats, self.model, gf.FitOptions(
+                no_grain_size=(None, size, None)))
+                    for size in ((0., 0.), (0., 2.4))]
+            # without a mix, the absent field's channel has a variance of 0
+            unmixed = gf.fit(stats, self.model, gf.FitOptions(
+                fixed_mix=0., no_grain_size=(None, (0., 0.), None)))
+        self.assertTrue(math.isfinite(unmixed.residual))
+        self.assertTrue(math.isfinite(fits[0].residual))
+        self.assertEqual((fits[1].mix, fits[1].residual),
+                         (fits[0].mix, fits[0].residual))
+        np.testing.assert_array_equal(fits[1].size_y[::2],
+                                      fits[0].size_y[::2])
+        # grain in red only: the mix is 0, not fitted
+        sample[..., 2] = source[..., 2]
+        fit = gf.fit(gf.measure(sample, source), self.model)
+        self.assertEqual((fit.mix, fit.mix_fixed), (0., True))
 
     def test_non_negative_intensity(self):
         # green's amplitude falls with the level: the bound sets its
@@ -513,6 +575,10 @@ class ErrorTest(unittest.TestCase):
         for mix in (1., -1.5):
             with self.assertRaises(ValueError):
                 gf.fit(stats, m, gf.FitOptions(fixed_mix=mix))
+        for size in ((-1., 1.), (1., math.nan), 2.4, (2.4,), (1., 2., 3.)):
+            with self.assertRaises(ValueError):
+                gf.fit(stats, m, gf.FitOptions(
+                    no_grain_size=(None, size, None)))
         # a sample without grain (its clean source): a SampleError, with
         # ofxsGrainFit.cpp's message
         source = render(sizes, sizes, 0., .6, 64, levels=(.5,))[1]
@@ -590,7 +656,7 @@ class CppTwinTest(unittest.TestCase):
             with open(os.path.join(directory, "cases.txt"),
                       encoding="utf-8") as f:
                 names = f.read().split()
-            self.assertEqual(len(names), 12)
+            self.assertEqual(len(names), 16)
             first = None
             for name in names:
                 with self.subTest(case=name):
@@ -657,6 +723,17 @@ class CppTwinTest(unittest.TestCase):
                        name + " " + key + " black")
             self.assertEqual([float(z) for z in bound.intensity_at_zero],
                              case[key + "_at_zero"])
+        # FitOptions.no_grain_size in green, ignored where green has grain
+        given = gf.fit(stats, m, gf.FitOptions(
+            no_grain_size=(None, case["given_size"], None)))
+        for key in ("size_x", "size_y"):
+            self.close(getattr(given, key), case["given_" + key],
+                       name + " given " + key)
+        mix, residual, blur_sigma, identified = case["given_fit"]
+        self.close(given.mix, mix, name + " given mix", 1.)
+        self.close(given.residual, residual, name + " given residual", 1.)
+        self.close(given.blur_sigma, blur_sigma, name + " given blur", 1.)
+        self.assertEqual(given.blur_identified, bool(identified))
         first = first or stats
         comparison = gf.compare(first, stats)
         self.assertEqual(comparison.passed, case["compare_first"]["pass"])

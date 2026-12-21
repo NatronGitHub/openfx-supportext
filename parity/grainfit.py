@@ -231,12 +231,22 @@ class FitOptions:
             generator whose intensity can't be negative: a negative one is
             then 0, and the black, if fitted, the pixel-weighted mean
             amplitude (the least-squares line under that bound).
+        no_grain_size: per channel, None or the size (x, y), at render
+            scale 1 as Fit.size_x and size_y, finite and at least 0, of its
+            field if the channel has no grain at any level of the sample,
+            ignored otherwise: the other channels' un-mixing assumes that
+            field's autocorrelation (without it, the mean of the measured
+            channels'), and it is the size reported for that channel. A size
+            of 0 along either axis means no field (a variance of 0); a
+            caller maps a NaN size to 0.
     """
     render_scale: typing.Sequence[float] = (1., 1.)
     fixed_black: typing.Optional[float] = None
     fixed_mix: typing.Optional[float] = None
     identify_blur: bool = True
     non_negative_intensity: bool = False
+    no_grain_size: typing.Sequence[typing.Optional[typing.Sequence[float]]] = (
+        None, None, None)
 
 
 @dataclasses.dataclass
@@ -245,7 +255,10 @@ class Fit:
 
     Attributes:
         size_x: (3,) the size of each field along x, at render scale 1
-            (its absolute value: the sign isn't identifiable).
+            (its absolute value: the sign isn't identifiable); for a channel
+            without grain, not measured: its FitOptions.no_grain_size, else
+            the size of the field assumed for it, neither below nor above
+            the limit.
         size_y: (3,) the same along y.
         below_limit: per field, whether its size along x or y is finer than
             the limit, and reported as the limit.
@@ -268,7 +281,9 @@ class Fit:
             of at least BLUR_IDENTIFIABLE, in variances of the estimation
             noise of a lag correlation.
         mix: the mix.
-        mix_fixed: the mix was fixed by the options or the model.
+        mix_fixed: the mix was fixed by the options or the model, or the
+            sample can't identify it (grain in one channel only: the mix is
+            0).
         black_fixed: per channel, the black was fixed by the options, or
             because the sample can't identify it (a single level L > 0:
             the black is 0).
@@ -279,8 +294,8 @@ class Fit:
         black: (3,) the black of each channel.
         intensity_at_zero: per channel, whether the fitted intensity was
             negative and FitOptions.non_negative_intensity set it to 0.
-        residual: the RMS misfit of the channels' autocorrelations at the
-            lags 1..max_lag along x and y.
+        residual: the RMS misfit of the autocorrelations of the channels
+            with grain at the lags 1..max_lag along x and y.
         skew: (3,) the measured skew, never fitted.
     """
     size_x: np.ndarray
@@ -557,12 +572,15 @@ def _noise_cov(model, mix, variance):
     return m @ np.diag(v) @ m.T, m ** 2 * v[None, :]
 
 
-def _corr_misfit(model, mix, variance, measured):
+def _corr_misfit(model, mix, variance, measured, paired):
+    """The squared misfit of the model's lag-0 correlations between the
+    channels against the measured ones, over the pairs c < d where
+    paired[c, d]."""
     cov, _ = _noise_cov(model, mix, variance)
     d = np.sqrt(np.diag(cov))
     corr = cov / np.outer(d, d)
     iu = np.triu_indices(3, 1)
-    return float(((corr[iu] - measured[iu]) ** 2).sum())
+    return float((((corr[iu] - measured[iu]) ** 2)[paired[iu]]).sum())
 
 
 def _limits(table, step):
@@ -630,20 +648,31 @@ def _pooled(stats, value, use=None):
 # The steps of fit(), in its order (doc/film-grain.md, section 8.3).
 
 
+def _has_grain(s, c):
+    return s.sigma[c] > 0.
+
+
 def _fit_mix(stats, model, variance):
     """1. The mix: the lookup of the model's lag-0 correlations between the
     channels on the measured ones, pooled over the levels where both
-    channels have grain, for the fields' variances."""
+    channels have grain, for the fields' variances. A pair of channels
+    without a level where both have grain is left out; without such a pair
+    (grain in one channel only), the mix can't be identified: None."""
     measured = np.zeros((3, 3))
+    paired = np.zeros((3, 3), bool)
     for c in range(3):
         for d in range(c + 1, 3):
+            def both(s, c=c, d=d):
+                return _has_grain(s, c) and _has_grain(s, d)
+            paired[c, d] = any(both(s) for s in stats.levels)
             measured[c, d] = _pooled(
-                stats, lambda s, c=c, d=d: s.corr[c, d],
-                lambda s, c=c, d=d: s.sigma[c] > 0. and s.sigma[d] > 0.)
+                stats, lambda s, c=c, d=d: s.corr[c, d], both)
+    if not paired.any():
+        return None
     candidates = np.linspace(-1., MIX_MAX, _MIX_CANDIDATES + 1)
     return float(_lookup(candidates,
                          lambda r: _corr_misfit(model, r, variance,
-                                                measured)))
+                                                measured, paired)))
 
 
 def _channel_rho(stats):
@@ -658,7 +687,7 @@ def _channel_rho(stats):
             result[axis, c] = _pooled(
                 stats,
                 lambda s, c=c, key=key: getattr(s, key)[c] / s.sigma[c] ** 2,
-                lambda s, c=c: s.sigma[c] > 0.)
+                lambda s, c=c: _has_grain(s, c))
     return result
 
 
@@ -676,13 +705,24 @@ def _inverse(a_mat):
                           " apart: analyze another sample") from None
 
 
-def _unmix(channels, cov, a_mat):
+def _unmixing(a_mat, no_grain):
+    """The un-mixing matrix: A, with the row of each channel without grain
+    replaced by that of the identity, inverted."""
+    a_mat = a_mat.copy()
+    a_mat[no_grain] = np.eye(3)[no_grain]
+    return _inverse(a_mat)
+
+
+def _unmix(channels, cov, a_mat, no_grain, assumed):
     """2 and 3. The amplitudes a_c^2 = sigma^2 / Var(n_c) and the
     un-mixing: the fields' autocorrelations A^-1 (Var(n_c) rho_c),
-    (2, 3, max_lag)."""
-    a_inv = _inverse(a_mat)
-    return np.array([a_inv @ (np.diag(cov)[:, None] * rho)
-                     for rho in channels])
+    (2, 3, max_lag), where A and the right side have, for each channel
+    without grain, the equation that its field's autocorrelation is
+    assumed[axis, field]."""
+    a_inv = _unmixing(a_mat, no_grain)
+    right = np.diag(cov)[None, :, None] * channels
+    right[:, no_grain] = assumed[:, no_grain]
+    return np.array([a_inv @ r for r in right])
 
 
 def _fit_length(plane, table, measured, zero_bound):
@@ -921,16 +961,20 @@ def _field_rho(plane, axis, length, sigma, lags):
                 np.arange(1, lags + 1, dtype=np.float64) / length[axis])
 
 
-def _residual(cov, a_mat, channels, predicted):
-    """The RMS misfit of the channels' measured normalised autocorrelations
-    against the model's, from the fields' (predicted[axis][field])."""
+def _residual(cov, a_mat, channels, predicted, no_grain):
+    """The RMS misfit of the measured normalised autocorrelations of the
+    channels with grain against the model's, from the fields'
+    (predicted[axis][field])."""
     max_lag = channels.shape[2]
+    grain = ~no_grain
     squares = 0.
     for axis, measured in enumerate(channels):
         fields = np.array(predicted[axis]).reshape(3, max_lag)
-        model_rho = (a_mat @ fields) / np.diag(cov)[:, None]
-        squares += float(((model_rho - measured) ** 2).sum())
-    return math.sqrt(squares / (2 * 3 * max(max_lag, 1)))
+        # (the channels with grain only: an absent field's channel can have a
+        # variance of 0)
+        model_rho = (a_mat[grain] @ fields) / np.diag(cov)[grain, None]
+        squares += float(((model_rho - measured[grain]) ** 2).sum())
+    return math.sqrt(squares / (2 * int(grain.sum()) * max(max_lag, 1)))
 
 
 def _fit_line(stats, cov, options):
@@ -945,8 +989,12 @@ def _fit_line(stats, cov, options):
     fixed_black = options.fixed_black
     weights = np.array([s.pixel_count for s in stats.levels], np.float64)
     level = np.array([s.level for s in stats.levels])
-    amplitude = np.array([np.sqrt(s.sigma ** 2 / np.diag(cov))
-                          for s in stats.levels])
+    # (an absent field's channel has a variance of 0 without a mix, and no
+    # amplitude)
+    variance = np.diag(cov)
+    amplitude = np.array([np.sqrt(np.divide(
+        np.asarray(s.sigma) ** 2, variance, out=np.zeros(3),
+        where=variance > 0.)) for s in stats.levels])
     intensity = np.zeros(3)
     black = np.zeros(3)
     black_fixed = [False] * 3
@@ -995,8 +1043,9 @@ def fit(stats, model, options=None):
 
     Raises:
         ValueError: stats has no level, a render scale isn't finite and
-            positive, or the fixed mix is outside [-1, MIX_MAX] (the
-            caller's errors).
+            positive, the fixed mix is outside [-1, MIX_MAX], or a
+            no_grain_size isn't finite and at least 0 (the caller's
+            errors).
         SampleError: the sample has no grain (MIN_GRAIN_SIGMA), or its
             channels' grain can't be un-mixed.
     """
@@ -1009,34 +1058,74 @@ def fit(stats, model, options=None):
     if (options.fixed_mix is not None
             and not -1. <= options.fixed_mix <= MIX_MAX):
         raise ValueError("the fixed mix must be in [-1, MIX_MAX]")
+    for size in options.no_grain_size:
+        if size is not None and not (np.shape(size) == (2,)
+                                     and np.all(np.isfinite(size))
+                                     and np.all(np.asarray(size) >= 0.)):
+            raise ValueError("a no_grain_size must be 2 sizes, finite and"
+                             " at least 0")
     if not any(np.any(np.asarray(s.sigma) > MIN_GRAIN_SIGMA * np.maximum(
             1., np.abs(np.asarray(s.level)))) for s in stats.levels):
         raise SampleError("the sample has no grain (it is the same as its"
                           " clean input, or flat): draw the rectangle over a"
                           " grainy area of the plate, or connect the degrained"
                           " plate to the clean input")
-    variance = np.array([p.variance for p in model.planes])
+    # per field, the pixels of the levels where its channel has grain; a
+    # channel without any measures nothing, but its field still enters the
+    # others through the mix, and is assumed
+    pixels = [sum(s.pixel_count for s in stats.levels if _has_grain(s, k))
+              for k in range(3)]
+    no_grain = np.array([not p for p in pixels])
+    # the lengths of the fields of the channels without grain, in sample
+    # pixels per noise unit: those that options.no_grain_size gives, and
+    # under a blur the mean of the measured fields' for the others; a size
+    # of 0 along either axis is no field at all (absent), of variance 0
+    hidden = [np.abs(np.asarray(size, np.float64)) * model.pixels_per_size
+              * scale if no_grain[k] and size is not None else None
+              for k, size in enumerate(options.no_grain_size)]
+    absent = [h is not None and bool(np.any(h == 0.)) for h in hidden]
+    plane_variance = np.array([0. if absent[k] else p.variance
+                               for k, p in enumerate(model.planes)])
+    variance = plane_variance.copy()
     mix_fixed = not model.has_mix or options.fixed_mix is not None
     if mix_fixed:
         mix = 0. if not model.has_mix else float(options.fixed_mix)
     else:
         mix = _fit_mix(stats, model, variance)
+        mix_fixed = mix is None  # (grain in one channel only)
+        mix = 0. if mix is None else mix
     cov, a_mat = _noise_cov(model, mix, variance)
     channels = _channel_rho(stats)
-    fields = _unmix(channels, cov, a_mat)
-    # per field, the pixels of the levels where its channel has grain
-    pixels = [sum(s.pixel_count for s in stats.levels if s.sigma[k] > 0.)
-              for k in range(3)]
     max_lag = channels.shape[2]
+
+    def assumed_fields(sigma):
+        # the assumed autocorrelations of the fields of the channels without
+        # grain: those of their lengths, else (without a blur) the mean of
+        # the measured channels' autocorrelations; 0 for an absent field,
+        # which enters nothing
+        assumed = np.zeros_like(channels)
+        for k in np.nonzero(no_grain & ~np.array(absent))[0]:
+            for axis in range(2):
+                assumed[axis, k] = (
+                    _field_rho(model.planes[k], axis, hidden[k], sigma,
+                               max_lag) if hidden[k] is not None
+                    else channels[axis, ~no_grain].mean(axis=0))
+        return assumed
+    assumed = assumed_fields(0.)
+    fields = _unmix(channels, cov, a_mat, no_grain, assumed)
     lengths = np.zeros((3, 2))
     below = [False] * 3
     for k, plane in enumerate(model.planes):
-        zero_bound = (BELOW_LIMIT_STANDARD_ERRORS / math.sqrt(pixels[k])
-                      if pixels[k] else math.inf)
+        if hidden[k] is not None:
+            lengths[k] = hidden[k]
+            continue
+        # without grain, the size of the assumed field, never below the limit
+        zero_bound = (-math.inf if no_grain[k] else
+                      BELOW_LIMIT_STANDARD_ERRORS / math.sqrt(pixels[k]))
         for axis, table in enumerate((plane.rho_x, plane.rho_y)):
             lengths[k, axis], under = _fit_length(plane, table,
                                                   fields[axis, k], zero_bound)
-            below[k] = below[k] or under
+            below[k] = below[k] or (under and not no_grain[k])
     modelled = lengths.copy()
     sigma = 0.
     blur_sigma = 0. if max_lag > 0 else math.nan
@@ -1048,7 +1137,7 @@ def fit(stats, model, options=None):
         def blur_fields(fields, cov, a_mat):
             # the un-mixing scales the estimation noise of field k by its
             # gain sum_c |A^-1_kc| Var(n_c) at most (1 without a mix)
-            gain = np.abs(_inverse(a_mat)) @ np.diag(cov)
+            gain = np.abs(_unmixing(a_mat, no_grain)) @ np.diag(cov)
             result = []
             for k, plane in enumerate(model.planes):
                 measured = (fields[0, k], fields[1, k])
@@ -1068,23 +1157,32 @@ def fit(stats, model, options=None):
                      and evidence >= BLUR_AMBIGUOUS)
         if identified:
             # the fields' variances under the blur, then the mix, the
-            # un-mixing and the sizes again, at that blur
+            # un-mixing and the sizes again, at that blur; a field without
+            # grain and without a given length has the mean of the measured
+            # fields' lengths
             sigma = blur
             blur_sigma = sigma / math.sqrt(scale[0] * scale[1])
+            for k in np.nonzero(no_grain)[0]:
+                if hidden[k] is None:
+                    hidden[k] = np.asarray(blurred, np.float64)[
+                        ~no_grain].mean(axis=0)
+                    lengths[k] = modelled[k] = hidden[k]
             for k, plane in enumerate(model.planes):
-                if pixels[k]:
-                    variance[k] = plane.variance * _blur_variance(
-                        plane, blurred[k], sigma)
+                variance[k] = 0. if absent[k] else (
+                    plane_variance[k] * _blur_variance(
+                        plane, blurred[k] if hidden[k] is None else hidden[k],
+                        sigma))
             if not mix_fixed:
                 mix = _fit_mix(stats, model, variance)
             cov, a_mat = _noise_cov(model, mix, variance)
-            fields = _unmix(channels, cov, a_mat)
+            assumed = assumed_fields(sigma)
+            fields = _unmix(channels, cov, a_mat, no_grain, assumed)
             inputs = blur_fields(fields, cov, a_mat)
             for k, plane in enumerate(model.planes):
                 if not pixels[k]:
                     continue
                 modelled[k] = _blur_lengths(inputs[k], sigma, lags)
-                variance[k] = plane.variance * _blur_variance(
+                variance[k] = plane_variance[k] * _blur_variance(
                     plane, modelled[k], sigma)
                 below[k] = False
                 for axis, table in enumerate((plane.rho_x, plane.rho_y)):
@@ -1095,18 +1193,19 @@ def fit(stats, model, options=None):
     predicted = [[None] * 3, [None] * 3]
     for k, plane in enumerate(model.planes):
         for axis in range(2):
-            predicted[axis][k] = _field_rho(plane, axis, modelled[k],
-                                            sigma if pixels[k] else 0.,
-                                            max_lag)
+            predicted[axis][k] = (
+                assumed[axis, k] if no_grain[k] else
+                _field_rho(plane, axis, modelled[k], sigma, max_lag))
     sizes = lengths.T / (model.pixels_per_size * scale[:, None])
     # (the lookup's last candidate is exp(log(_SIZE_MAX)), within rounding)
-    above = [bool(max(lengths[k]) >= _SIZE_MAX * (1. - 1e-9))
+    above = [bool(not no_grain[k]
+                  and max(lengths[k]) >= _SIZE_MAX * (1. - 1e-9))
              for k in range(3)]
-    residual = _residual(cov, a_mat, channels, predicted)
+    residual = _residual(cov, a_mat, channels, predicted, no_grain)
     intensity, black, black_fixed, no_signal, at_zero = _fit_line(
         stats, cov, options)
     skew = np.array([_pooled(stats, lambda s, c=c: s.skew[c],
-                             lambda s, c=c: s.sigma[c] > 0.)
+                             lambda s, c=c: _has_grain(s, c))
                      for c in range(3)])
     return Fit(sizes[0], sizes[1], below, above, blur_sigma, identified,
                ambiguous, evidence, mix, mix_fixed, black_fixed, no_signal,
