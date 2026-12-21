@@ -171,10 +171,12 @@ ignores it, and CMake only warns that the variable is unused.
   repository out with its submodules, a workflow step calls it with
   `uses: ./SupportExt/.github/actions/msvc-dev`; a repository without the
   SupportExt submodule calls it as
-  `uses: NatronGitHub/openfx-supportext/.github/actions/msvc-dev@<commit sha>`. Linux and
-  macOS also build openfx-misc with the branch and render its plug-ins, and
-  Linux builds the C++ maintainer tools of `tests/cmake/tools/` without
-  running them.
+  `uses: NatronGitHub/openfx-supportext/.github/actions/msvc-dev@<commit sha>`,
+  pinned to a commit whose `.gitattributes` keeps `.github` in GitHub's
+  archives (older commits' archives have no `.github`, so the runner finds no
+  `action.yml`). Linux and macOS also build openfx-misc with the branch and
+  render its plug-ins, and Linux builds the C++ maintainer tools of
+  `tests/cmake/tools/` without running them.
   `extended.yml` runs weekly: the Linux and macOS builds, Windows with MSYS2
   UCRT64, and compile checks in C++20 and C++23. To check rendered output and
   OFX 1.4 hosts locally, from an openfx-misc clone with its submodules:
