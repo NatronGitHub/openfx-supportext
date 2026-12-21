@@ -52,8 +52,7 @@
 // - the switch changes nothing else: with it on, every channel of a disconnected clip (Alpha-only or RGB) is
 //   still 0, and the channels of RGB, RGBA and (with the Natron extensions) XY clips are as without it;
 // - the selector is read at the time getPlaneNeeded is given (#474): the fake host's selector is B.Color.R at time
-//   0 and B.Color.A at time 1; the overload without a time, which the consumers use until their next SupportExt
-//   bump, reads it at the timeline's time (1, on a host whose timeline suite gives 1).
+//   0 and B.Color.A at time 1.
 //
 // Why: before #326 the selector compared the channel with the clip's component count only, so the
 // Color.A of a disconnected clip that reports fewer than 4 components read 1, and Shuffle gave an
@@ -244,16 +243,6 @@ typedef OFX::MultiPlane::MultiPlaneEffect MPE;
 
 const char* const kSelector = "channel";
 
-// the timeline suite's getTime of a host whose timeline is at time 1
-OfxStatus
-timeLineAt1(void*,
-            double* time)
-{
-    *time = 1.;
-
-    return kOfxStatOK;
-}
-
 // a multi-plane effect with one input channel selector on the A and B clips
 class TestEffect
     : public MPE
@@ -379,22 +368,6 @@ run()
         if ( !SxCheck::count( (got == kChannel) && (channel == expected) ) ) {
             std::printf("FAIL selector at time %g: getPlaneNeeded returned %d, channel %d, expected channel %d\n",
                         time, (int)got, channel, expected);
-        }
-    }
-    // the overload without a time reads at the timeline's time: 1 on a host whose timeline suite says so, where
-    // getValue() would read B.Color.R
-    {
-        static OfxTimeLineSuiteV1 ts = { timeLineAt1, NULL, NULL };
-        OfxTimeLineSuiteV1* const savedTimeLine = OFX::Private::gTimeLineSuite;
-        OFX::Private::gTimeLineSuite = &ts;
-        OFX::Clip* clip = NULL;
-        OFX::MultiPlane::ImagePlaneDesc plane;
-        int channel = -1;
-        const MPE::GetPlaneNeededRetCodeEnum got = effect.getPlaneNeeded(kSelector, &clip, &plane, &channel);
-        OFX::Private::gTimeLineSuite = savedTimeLine;
-        if ( !SxCheck::count( (got == kChannel) && (channel == 3) ) ) {
-            std::printf("FAIL selector without a time: getPlaneNeeded returned %d, channel %d, expected channel 3\n",
-                        (int)got, channel);
         }
     }
 }

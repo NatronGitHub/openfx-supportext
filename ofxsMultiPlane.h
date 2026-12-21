@@ -487,17 +487,6 @@ public:
                                              ImagePlaneDesc* plane,
                                              int* channelIndexInPlane);
 
-    // Kept so that the consumers build as they are: they move to the time version above at their next SupportExt
-    // bump, and this overload is removed after that (#474).
-    GetPlaneNeededRetCodeEnum getPlaneNeeded(const std::string& paramName,
-                                             OFX::Clip** clip,
-                                             ImagePlaneDesc* plane,
-                                             int* channelIndexInPlane)
-    {
-        return getPlaneNeeded(timeLineGetTime(), paramName, clip, plane, channelIndexInPlane);
-    }
-
-
     /**
      * @brief Must be called by derived class before anything else: it refreshes the channel menus.
      * By default, in the general context only, it also sets the output clip's pixel components from the plane
