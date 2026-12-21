@@ -32,10 +32,6 @@
 #include "ofxsMerging.h"
 #include "ofxsNonFinite.h"
 
-// openfx-misc's Saturation/Rec709Luminance.h defines it too, until its copy is removed: an identical redefinition,
-// no warning (-Werror)
-#define kParamLuminanceMathOptionRec709Weights "Rec. 709", "Use Rec. 709 (0.2125r + 0.7154g + 0.0721b).", "rec709"
-
 using SxCheck::check;
 using SxCheck::sameBits;
 
@@ -62,7 +58,9 @@ checkRec709Luminance()
     check( OFX::Color::rec709Luminance(0.f, 1.f, 0.f) != OFX::Color::rgb709_to_y(0.f, 1.f, 0.f),
            "not rgb709_to_y()" );
     const char* const option[] = { kParamLuminanceMathOptionRec709Weights };
-    check( std::string(option[0]) == "Rec. 709" && std::string(option[2]) == "rec709",
+    check( std::string(option[0]) == "Rec. 709" &&
+           std::string(option[1]) == "Use Rec. 709 (0.2125r + 0.7154g + 0.0721b)." &&
+           std::string(option[2]) == "rec709",
            "kParamLuminanceMathOptionRec709Weights is the Rec. 709 option" );
 }
 
