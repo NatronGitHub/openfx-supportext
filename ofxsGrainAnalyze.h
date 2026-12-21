@@ -71,9 +71,12 @@
  * - errors: every case above, and a sample that fit() can't fit (its SampleError: no grain, or channels that can't be
  *   un-mixed), gives a message for the user in SampleResult::error, which says what is wrong with the sample and what
  *   to do, for the plug-in to show as it is (sendMessage, after a prefix of its own such as "Analyze Sample: "); a
- *   direct call of fit() on the same sample gives the same message. Wrong options of the caller (MeasureOptions::
- *   levelBins 0, a fixed mix out of range...) are the caller's bug: measure()'s and fit()'s std::invalid_argument
- *   propagates, as do the Support library's exceptions of clipGetImage (kOfxStatErrMemory...).
+ *   direct call of fit() on the same sample gives the same message. checkSampleRequest() makes the checks that fetch
+ *   no image (the rectangle, the render scale, the frames, and the rectangle against the clip's region of definition),
+ *   which analyzeSample() makes first, for a plug-in to call before a costly step of its own.
+ *   Wrong options of the caller (MeasureOptions::levelBins 0, a fixed mix out of range...) are the caller's bug:
+ *   measure()'s and fit()'s std::invalid_argument propagates, as do the Support library's exceptions of clipGetImage
+ *   and clipGetRegionOfDefinition (kOfxStatErrMemory...).
  */
 
 #ifndef openfx_supportext_ofxsGrainAnalyze_h
@@ -105,6 +108,8 @@ constexpr int kMinSampleSide = 16;
 constexpr double kMaxSamplePixelFrames = 16777216.;
 // The smallest alpha of a float sample taken as opaque (8-bit and 16-bit: the largest value only).
 constexpr float kOpaqueFloatAlpha = 1.f - 1e-5f;
+// The SampleError of a rectangle outside the image, before (checkSampleRequest()) and after the fetch.
+constexpr const char* kOutsideImage = "the sample rectangle is outside the Sample input's image: move it over the image";
 
 struct SampleRequest
 {
@@ -133,6 +138,32 @@ struct SampleResult
 };
 
 namespace Detail {
+// The frames of request: its range within the sample clip's frame range (as ImageStatistics' Analyze Sequence), or the
+// current frame alone without temporal clip access. Throws SampleError for a range too long to fit the budget.
+inline std::vector<double>
+sampleTimes(Clip& sample,
+            const SampleRequest& request)
+{
+    std::vector<double> times;
+    if (!getImageEffectHostDescription()->temporalClipAccess) {
+        times.push_back(request.time);
+
+        return times;
+    }
+    const OfxRangeD range = sample.getFrameRange();
+    const double first = (std::max)( double( (std::min)(request.firstFrame, request.lastFrame) ), std::ceil(range.min) );
+    const double last = (std::min)( double( (std::max)(request.firstFrame, request.lastFrame) ), std::floor(range.max) );
+    // (each frame has kMinSampleSide x kMinSampleSide pixels at least)
+    if (last - first + 1. > kMaxSamplePixelFrames / double(kMinSampleSide * kMinSampleSide) ) {
+        throw SampleError("the frame range is too long: analyze fewer frames");
+    }
+    for (double t = first; t <= last; t += 1.) {
+        times.push_back(t);
+    }
+
+    return times;
+}
+
 // The 3 first channels of img over window into out (3 floats per pixel, rows bottom-up from window.y1). A pixel is NaN
 // where img has none, and, for a sample, where a channel is clipped (0 or maxValue, integer depths) or the alpha of
 // RGBA is below maxValue (below kOpaqueFloatAlpha on float).
@@ -203,7 +234,7 @@ sampleWindow(const Image& img,
     Coords::toPixelEnclosing(request.rect, request.renderScale, par, &window);
     if ( !Coords::rectIntersection(window, img.getBounds(), &window) || (window.x2 <= window.x1) ||
          (window.y2 <= window.y1) ) {
-        throw SampleError("the sample rectangle is outside the Sample input's image: move it over the image");
+        throw SampleError(kOutsideImage);
     }
     const long long w = window.x2 - window.x1;
     const long long h = window.y2 - window.y1;
@@ -306,6 +337,69 @@ fetchPlanes(Clip& sample,
 } // fetchPlanes
 } // namespace Detail
 
+namespace Detail {
+// checkSampleRequest(), which returns the frames of request (sampleTimes()).
+inline std::vector<double>
+checkedSampleTimes(Clip& sample,
+                   const SampleRequest& request)
+{
+    if ( Coords::rectIsEmpty(request.rect) ) {
+        throw SampleError("the sample rectangle is empty: draw it over a flat area of the Sample input");
+    }
+    if ( !(request.renderScale.x > 0. && request.renderScale.y > 0. && std::isfinite(request.renderScale.x) &&
+           std::isfinite(request.renderScale.y)) ) {
+        throw SampleError("the render scale is not finite and positive: analyze at full resolution");
+    }
+    std::vector<double> times = sampleTimes(sample, request);
+    if ( times.empty() ) {
+        throw SampleError("no frame of the frame range is in the Sample input's frame range: choose frames within "
+                          "the Sample input's range");
+    }
+    // the rectangle against the regions of definition, from the first frame on: a frame with an empty one (Natron's,
+    // without an upstream image) has no image, and is skipped as fetchPlanes() skips it
+    bool outside = false;
+    for (double t : times) {
+        OfxRectD rod;
+        try {
+            rod = sample.getRegionOfDefinition(t);
+        } catch (const Exception::Suite& e) {
+            if (e.status() != kOfxStatFailed) {
+                throw;
+            }
+
+            return times; // (no region of definition at that frame: the images decide)
+        }
+        if ( Coords::rectIsEmpty(rod) ) {
+            continue;
+        }
+        OfxRectD inside;
+        if ( Coords::rectIntersection(request.rect, rod, &inside) && !Coords::rectIsEmpty(inside) ) { // (not touching its edge)
+            return times;
+        }
+        outside = true;
+    }
+    if (outside) {
+        throw SampleError(kOutsideImage);
+    }
+
+    return times; // (no frame with a region of definition: the images decide)
+}
+} // namespace Detail
+
+// The checks of a request that fetch no image, which analyzeSample() makes first: a plug-in can call it before a costly
+// step of its own (such as building its Model), to fail early with the same messages. Throws SampleError, with a
+// message for the user, for an empty rectangle, a render scale that isn't finite and positive, a frame range too long
+// or with no frame in the sample clip's frame range, or a rectangle outside the clip's region of definition at every
+// frame of the range that has one (a frame whose region is empty has no image; where the host can't give the region,
+// or gives only empty ones, the images decide). The Support library's exceptions of clipGetRegionOfDefinition
+// (kOfxStatErrMemory...) propagate.
+inline void
+checkSampleRequest(Clip& sample,
+                   const SampleRequest& request)
+{
+    Detail::checkedSampleTimes(sample, request);
+}
+
 // Fetches the sample of request from sample (and its clean version from source, if not null), measures it with
 // measureOptions and fits model to it with fitOptions (whose renderScale it sets; SampleResult::fitOptions keeps them).
 // Call it from changedParam() on a user edit (see above).
@@ -319,34 +413,8 @@ analyzeSample(Clip& sample,
 {
     SampleResult result;
     try {
-        if ( Coords::rectIsEmpty(request.rect) ) {
-            throw SampleError("the sample rectangle is empty: draw it over a flat area of the Sample input");
-        }
-        if ( !(request.renderScale.x > 0. && request.renderScale.y > 0. && std::isfinite(request.renderScale.x) &&
-               std::isfinite(request.renderScale.y)) ) {
-            throw SampleError("the render scale is not finite and positive: analyze at full resolution");
-        }
-        // the frames: the range within the clip's (as ImageStatistics' Analyze Sequence), or the current frame alone
-        std::vector<double> times;
-        if (getImageEffectHostDescription()->temporalClipAccess) {
-            const OfxRangeD range = sample.getFrameRange();
-            const double first = (std::max)( double( (std::min)(request.firstFrame, request.lastFrame) ), std::ceil(range.min) );
-            const double last = (std::min)( double( (std::max)(request.firstFrame, request.lastFrame) ), std::floor(range.max) );
-            // (each frame has kMinSampleSide x kMinSampleSide pixels at least)
-            if (last - first + 1. > kMaxSamplePixelFrames / double(kMinSampleSide * kMinSampleSide) ) {
-                throw SampleError("the frame range is too long: analyze fewer frames");
-            }
-            for (double t = first; t <= last; t += 1.) {
-                times.push_back(t);
-            }
-        } else {
-            times.push_back(request.time);
-            result.onlyCurrentFrame = true;
-        }
-        if ( times.empty() ) {
-            throw SampleError("no frame of the frame range is in the Sample input's frame range: choose frames within "
-                              "the Sample input's range");
-        }
+        const std::vector<double> times = Detail::checkedSampleTimes(sample, request);
+        result.onlyCurrentFrame = !getImageEffectHostDescription()->temporalClipAccess;
 
         Detail::Planes planes;
         if ( !Detail::fetchPlanes(sample, source, request, times, &planes, &result) ) {
