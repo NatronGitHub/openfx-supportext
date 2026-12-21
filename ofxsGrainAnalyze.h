@@ -123,6 +123,7 @@ struct SampleResult
     bool cancelled = false; // SampleRequest::progress returned false: ok is false and error is empty
     std::string error;
     Fit fit; // the sizes at render scale 1, in canonical units along x
+    FitOptions fitOptions; // the options of fit: the caller's, with the render scale set, for a refit with another model
     SampleStats stats; // the per-level statistics (LevelStats::pixelCount: the pixels of each level, over the frames)
     std::int64_t pixelCount = 0; // the pixels measured, over every level and frame
     std::vector<double> frames; // the frames measured (with a sample image, and its source if one is given)
@@ -306,8 +307,8 @@ fetchPlanes(Clip& sample,
 } // namespace Detail
 
 // Fetches the sample of request from sample (and its clean version from source, if not null), measures it with
-// measureOptions and fits model to it with fitOptions (whose renderScale it sets). Call it from changedParam() on a
-// user edit (see above).
+// measureOptions and fits model to it with fitOptions (whose renderScale it sets; SampleResult::fitOptions keeps them).
+// Call it from changedParam() on a user edit (see above).
 inline SampleResult
 analyzeSample(Clip& sample,
               Clip* source,
@@ -380,8 +381,9 @@ analyzeSample(Clip& sample,
                               "draw the rectangle over a larger flat area");
         }
         // both generators divide x par by the size: the sizes are in canonical units along x
-        fitOptions.renderScale = { { request.renderScale.x / result.pixelAspectRatio, request.renderScale.y } };
-        result.fit = fit(result.stats, model, fitOptions);
+        result.fitOptions = fitOptions;
+        result.fitOptions.renderScale = { { request.renderScale.x / result.pixelAspectRatio, request.renderScale.y } };
+        result.fit = fit(result.stats, model, result.fitOptions);
         result.ok = true;
     } catch (const SampleError& e) {
         result.error = e.what();

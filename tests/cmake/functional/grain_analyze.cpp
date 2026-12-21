@@ -16,6 +16,7 @@
 //   and pixel aspect ratios 1 and 2, the sizes (at render scale 1, in canonical units along x: par size_k), the
 //   intensities and the blacks are the generator's within kAccuracy (just above the largest errors measured on macOS,
 //   printed for every case); the window is the rectangle's pixels at the render scale, and the pixel count is its area;
+//   SampleResult::fitOptions has the caller's options with the render scale set, and a refit with them is the same fit;
 // - a rectangle partly outside the image is measured on the image's part;
 // - the pixels left out: on 8-bit and 16-bit, those with a channel at 0 or at the largest value (clipped); on every
 //   depth, those of RGBA whose alpha is below 1; a float pixel at 0 or 1 is kept, and so is a float alpha of
@@ -269,9 +270,10 @@ struct Fixture
 
     GF::SampleResult analyze(const GF::SampleRequest& request,
                              bool withSource = true,
-                             const GF::MeasureOptions& options = GF::MeasureOptions())
+                             const GF::MeasureOptions& options = GF::MeasureOptions(),
+                             const GF::FitOptions& fitOptions = GF::FitOptions())
     {
-        return GF::analyzeSample(*effect->sample, withSource ? effect->source : nullptr, request, model(), options);
+        return GF::analyzeSample(*effect->sample, withSource ? effect->source : nullptr, request, model(), options, fitOptions);
     }
 };
 
@@ -376,6 +378,24 @@ checkFit()
         check(r.pixelCount == std::int64_t(w) * h, id, "every pixel of the window is measured");
         check(r.stats.levels.size() == kLevels.size(), id, "one level per strip");
         check(r.pixelAspectRatio == c.par, id, "the pixel aspect ratio");
+        // the fit's options, kept for a refit: the render scale over the pixel aspect ratio along x
+        check(r.fitOptions.renderScale == std::array<double, 2>{ { c.rs / c.par, c.rs } }, id, "the fit's options: the render scale");
+        const GF::Fit refit = GF::fit(r.stats, model(), r.fitOptions);
+        check(refit.sizeX == r.fit.sizeX && refit.sizeY == r.fit.sizeY && refit.intensity == r.fit.intensity && refit.black == r.fit.black,
+              id, "a refit with the result's options is the same fit");
+    }
+    {
+        // the caller's fit options are kept, with the render scale set
+        Fixture fx;
+        fx.add(Look(), 1.);
+        GF::FitOptions options;
+        options.identifyBlur = false;
+        options.nonNegativeIntensity = true;
+        options.fixedMix = 0.;
+        options.renderScale = { { 3., 3. } }; // (replaced)
+        const GF::SampleResult r = fx.analyze(request(1., 1.), true, GF::MeasureOptions(), options);
+        check(r.ok && !r.fitOptions.identifyBlur && r.fitOptions.nonNegativeIntensity && r.fitOptions.fixedMix == 0. &&
+              r.fitOptions.renderScale == std::array<double, 2>{ { 1., 1. } }, "fit options", "kept, with the render scale set");
     }
     {
         // a rectangle past the right edge of an image without a margin: its part on the image
