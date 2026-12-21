@@ -29,15 +29,18 @@ SeGrain's model on the 2-octave fBm of ofxsNoise.h, ported to numpy here
   3 pixels;
 - a black strip without grain leaves the fit unchanged, a plate whose
   green and blue are 0 gives them an intensity of 0 and their mean
-  amplitude as the black, and measure()
-  leaves out the pixels that aren't finite;
+  amplitude as the black, the bound of
+  FitOptions.non_negative_intensity gives a falling amplitude an
+  intensity of 0 (and its mean as the black, unless it is fixed), and
+  measure() leaves out the pixels that aren't finite;
 - measure() gives grainstats.py's sigma, lag correlations and channel
   correlations on the same pixels (the same quantities);
 - compare() passes two seeds and fails a 10 % size change;
 - with GRAINFIT_CPP set to the functional_grain_fit program (ctest's
   functional_grain_fit_twin sets it), the numpy
   twin gives the C++ results on the samples that the program writes: the
-  plane statistics, the measured statistics and the fit within 1e-9
+  plane statistics, the measured statistics and the fit (without and
+  with non_negative_intensity, also with a fixed black) within 1e-9
   (relative to the scale of each statistic: its largest magnitude, 1 for
   the autocorrelations, the mix and the residual), compare()'s verdicts
   exactly.
@@ -284,6 +287,39 @@ class FitTest(unittest.TestCase):
         self.assertTrue(fit.mix_fixed)
         self.assertEqual(fit.mix, .25)
 
+    def test_non_negative_intensity(self):
+        # green's amplitude falls with the level: the bound sets its
+        # intensity to 0 and its black to the mean amplitude
+        sizes = (3.34, 2.94, 2.55)
+        stats = gf.measure(*render(sizes, sizes, 0., .6, 128,
+                                   intensity=(0., -.02, .5),
+                                   black=(.05, .06, .01)))
+        free = gf.fit(stats, self.model)
+        self.assertLess(free.intensity[1], 0.)
+        self.assertEqual(free.intensity_at_zero, [False] * 3)
+        bound = gf.fit(stats, self.model,
+                       gf.FitOptions(non_negative_intensity=True))
+        weights = np.array([s.pixel_count for s in stats.levels], float)
+        mean_level = (weights * np.array([s.level[1] for s in stats.levels])
+                      ).sum() / weights.sum()
+        self.assertEqual(bound.intensity[1], 0.)
+        self.assertTrue(bound.intensity_at_zero[1])
+        self.assertAlmostEqual(
+            bound.black[1], free.black[1] + free.intensity[1] * mean_level,
+            delta=1e-12)
+        self.assertEqual(bound.intensity[2], free.intensity[2])
+        self.assertEqual(bound.black[2], free.black[2])
+        # with a fixed black above the amplitude, the bound keeps the black
+        fixed = gf.fit(stats, self.model, gf.FitOptions(fixed_black=.06))
+        bound = gf.fit(stats, self.model, gf.FitOptions(
+            fixed_black=.06, non_negative_intensity=True))
+        self.assertLess(fixed.intensity[1], 0.)
+        self.assertEqual(list(bound.black), [.06] * 3)
+        self.assertEqual(bound.intensity_at_zero,
+                         [bool(i < 0.) for i in fixed.intensity])
+        np.testing.assert_array_equal(bound.intensity,
+                                      np.maximum(fixed.intensity, 0.))
+
 
 @unittest.skipIf(np is None, "numpy is missing")
 class NoGrainTest(unittest.TestCase):
@@ -498,7 +534,7 @@ class CppTwinTest(unittest.TestCase):
             with open(os.path.join(directory, "cases.txt"),
                       encoding="utf-8") as f:
                 names = f.read().split()
-            self.assertEqual(len(names), 9)
+            self.assertEqual(len(names), 10)
             first = None
             for name in names:
                 with self.subTest(case=name):
@@ -552,6 +588,17 @@ class CppTwinTest(unittest.TestCase):
                          case["black_fixed"])
         self.assertEqual([float(b) for b in fit.no_signal],
                          case["no_signal"])
+        for key, options in (
+                ("non_negative", gf.FitOptions(non_negative_intensity=True)),
+                ("fixed_black_non_negative", gf.FitOptions(
+                    fixed_black=.06, non_negative_intensity=True))):
+            bound = gf.fit(stats, m, options)
+            self.close(bound.intensity, case[key + "_intensity"],
+                       name + " " + key + " intensity")
+            self.close(bound.black, case[key + "_black"],
+                       name + " " + key + " black")
+            self.assertEqual([float(z) for z in bound.intensity_at_zero],
+                             case[key + "_at_zero"])
         first = first or stats
         comparison = gf.compare(first, stats)
         self.assertEqual(comparison.passed, case["compare_first"]["pass"])

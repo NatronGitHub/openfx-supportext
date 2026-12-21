@@ -284,8 +284,8 @@ flowchart LR
 ```
 
 The sample's statistics come from [`measure()`](../ofxsGrainFit.cpp#L628-L655), the generator's from
-[`planeStats()`](../ofxsGrainFit.h#L184-L198) and [`planeStatsOfGrid()`](../ofxsGrainFit.cpp#L657-L722), computed once
-per irregularity, seed and frame, and [`fit()`](../ofxsGrainFit.cpp#L1255-L1388) combines them. All three are in
+[`planeStats()`](../ofxsGrainFit.h#L187-L201) and [`planeStatsOfGrid()`](../ofxsGrainFit.cpp#L657-L722), computed once
+per irregularity, seed and frame, and [`fit()`](../ofxsGrainFit.cpp#L1263-L1396) combines them. All three are in
 `ofxsGrainFit.h`, in the namespace `OFX::GrainFit`, with a numpy twin in [`parity/grainfit.py`](../parity/grainfit.py)
 that gives the same results within the rounding.
 
@@ -335,12 +335,17 @@ The inversion runs in five steps, in this order because each one uses the result
    for the three fields, each point with the size lookups, then gives the blur; when one is identified, steps 1, 3
    and 4 run again with each field's variance $V_k$ times the blur's variance factor $r_k$, and give the mix and
    the sizes under the blur (section 8.6).
-5. **Intensity and black** ([`fitLine()`](../ofxsGrainFit.cpp#L1220-L1252)). A line fit of $a_c$ against the level,
+5. **Intensity and black** ([`fitLine()`](../ofxsGrainFit.cpp#L1221-L1260)). A line fit of $a_c$ against the level,
    weighted by the pixel counts, gives $m_c$ and $b_c$, channel by channel. A channel whose levels don't spread can't
    tell the two apart. At a single level $L > 0$, its black is fixed at 0, unless the caller gives another value, and
    $m_c = a_c / L$. At the level 0, as in the green and blue of a red plate, the channel has no signal to scale the
    grain by: its amplitude is its black, $b_c = a_c$, and every intensity fits it equally well, so the fit gives it
-   0. The other channels are fitted as they are, so a red plate's red keeps its own line.
+   0. The other channels are fitted as they are, so a red plate's red keeps its own line. Grain of about the same
+   amplitude at every level, such as digital noise, gives a slope near 0, often negative. A generator whose intensity
+   can't be negative would clamp it to 0 and keep the line's black, which then renders the grain too strong at the
+   sample's levels; with `FitOptions::nonNegativeIntensity`, the fit gives such a channel the least-squares line
+   under that bound instead: an intensity of 0, and a black equal to the pixel-weighted mean amplitude (a fixed black
+   stays as it is).
 
 The fit also reports the residual ([`residual()`](../ofxsGrainFit.cpp#L1194-L1213)), the RMS difference between the
 channels' measured autocorrelations and those of the fitted model, and the measured skew.
@@ -549,7 +554,7 @@ autocorrelation along $x$ and $y$ at the lags 1 to 32, the 3 × 3 correlation an
 tolerance is the larger of a fixed floor (5 % on the standard deviation, 0.03 on the correlations, 0.05 on the frame
 correlations) and four standard errors of the difference. The standard errors come from the effective number of
 samples of each side, the pixel count divided by the correlation area, the sum of the squared autocorrelation over
-the 2-D lags. [`compare()`](../ofxsGrainFit.cpp#L1422-L1500) takes that area as separable, the product of the sums
+the 2-D lags. [`compare()`](../ofxsGrainFit.cpp#L1430-L1508) takes that area as separable, the product of the sums
 along $x$ and along $y$, which is 0.97 to 0.99 times the 2-D sum that `parity/grainstats.py` computes, on this noise
 from 1.5 to 12 pixels. A small sample so
 gets a wider tolerance, and a real difference still fails: in the functional test, three other seeds pass, and a 10 %

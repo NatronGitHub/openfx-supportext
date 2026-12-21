@@ -76,6 +76,9 @@
  * - Levels without grain in a channel (a black area with a black of 0, a clipped highlight) give that channel no
  *   correlation: they weigh nothing in the mix, the autocorrelations and the skew, and count as an amplitude of 0 in
  *   the line fit.
+ * - A negative intensity (grain about as strong at every level, or stronger in the shadows) is a valid line; a
+ *   generator whose Intensity can't be negative sets FitOptions::nonNegativeIntensity, and intensityAtZero says
+ *   which channels the bound set to 0.
  * - Clamped pixels (MeasureOptions::minimum) and pixels that aren't finite are left out. Leaving out the clamped
  *   pixels cuts the lower tail of the grain at the levels where the clamp acts: their sigma comes out low and their
  *   skew positive, so the caller should leave those levels out of the sample. Real plates need flat regions, a
@@ -217,6 +220,12 @@ struct FitOptions
     // false fits the grain without a blur: the blur is never identified nor ambiguous, and the sizes are those of the
     // unblurred fit; blurEvidence is still measured, so that a caller sees the blur that the fit left out
     bool identifyBlur = true;
+    // true bounds the intensity at 0, for a generator whose Intensity can't be negative: grain of about the same
+    // amplitude at every level (digital noise, or a scan whose grain is a bit stronger in the shadows) gives a negative
+    // slope, which such a generator would clamp to 0 while keeping the line's black, rendering the grain too strong.
+    // With it, a negative intensity is 0 and the black (if fitted) the pixel-weighted mean amplitude, the least-squares
+    // line under that bound (Fit::intensityAtZero says which channels)
+    bool nonNegativeIntensity = false;
 };
 
 // The largest mix that fit() looks up or accepts: at 1, every channel is the luminance and the un-mixing is singular.
@@ -248,6 +257,8 @@ struct Fit
     std::array<bool, 3> noSignal{};
     std::array<double, 3> intensity{};
     std::array<double, 3> black{};
+    // per channel: the fitted intensity was negative, and FitOptions::nonNegativeIntensity set it to 0
+    std::array<bool, 3> intensityAtZero{};
     double residual = 0.; // RMS misfit of the channels' autocorrelations at lags 1..maxLag along x and y
     std::array<double, 3> skew{}; // measured, reported, never fitted
 };

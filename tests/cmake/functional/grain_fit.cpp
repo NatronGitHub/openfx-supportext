@@ -40,6 +40,8 @@
 // - a level without grain (a black strip) leaves the fit of the others unchanged;
 // - a plate whose green and blue are 0 (no signal there): their intensities are 0 and their blacks their mean
 //   amplitudes, red is fitted on its own, and the fit is finite;
+// - FitOptions::nonNegativeIntensity: a negative intensity is 0 and its black the mean amplitude, the other channels
+//   and the single-level fit unchanged; with a fixed black, the black is kept and only the negative intensities are 0;
 // - pixels that aren't finite are left out, with a source and with a local mean, and a negative row stride gives
 //   the same statistics;
 // - planeStatsOfGrid(): its 2-D autocorrelation is the direct one within 1e-12, and rhoX and rhoY are its rows;
@@ -837,6 +839,64 @@ checkNoSignal()
     }
 }
 
+// FitOptions::nonNegativeIntensity: on grain whose amplitude falls with the level in green (a negative intensity),
+// stays the same in red and rises in blue, the bound sets green's intensity to 0 and its black to the mean amplitude,
+// the unbounded line's value at the pixel-weighted mean level, and leaves the other channels' fit as it is; off by
+// default; on one level (the black fixed at 0) it changes nothing; with FitOptions::fixedBlack above the amplitude,
+// it sets the negative intensities to 0 and keeps the black.
+void
+checkNonNegativeIntensity()
+{
+    Params p;
+    p.sizeX = p.sizeY = { { 3.34, 2.94, 2.55 } };
+    p.intensity = { { 0., -0.02, 0.5 } };
+    p.black = { { 0.05, 0.06, 0.01 } };
+    const GF::Model& m = cachedModel(p);
+    const GF::SampleStats stats = measure( render(p, 128) );
+    const GF::Fit free = GF::fit(stats, m);
+    check(free.intensity[1] < 0. && free.intensityAtZero == std::array<bool, 3>{}, "nonNegativeIntensity off: a negative intensity",
+          free.intensity[1], p.intensity[1]);
+    GF::FitOptions options;
+    options.nonNegativeIntensity = true;
+    const GF::Fit bound = GF::fit(stats, m, options);
+    double levels = 0.;
+    double pixels = 0.;
+    for (const GF::LevelStats& l : stats.levels) {
+        levels += double(l.pixelCount) * l.level[1];
+        pixels += double(l.pixelCount);
+    }
+    const double meanAmplitude = free.black[1] + free.intensity[1] * levels / pixels;
+    check(bound.intensity[1] == 0. && bound.intensityAtZero[1], "nonNegativeIntensity: green's intensity is 0", bound.intensity[1], 0.);
+    check(std::fabs(bound.black[1] - meanAmplitude) <= 1e-12, "nonNegativeIntensity: green's black is the mean amplitude", bound.black[1],
+          meanAmplitude);
+    for (int k : { 0, 2 }) {
+        const bool atZero = free.intensity[k] < 0.; // (red's slope is about 0, either sign)
+        check(bound.intensityAtZero[k] == atZero && ( atZero || (bound.intensity[k] == free.intensity[k] && bound.black[k] == free.black[k]) ),
+              "nonNegativeIntensity: channel " + std::to_string(k) + " as without it, unless negative", bound.intensity[k], free.intensity[k]);
+    }
+    check(bound.sizeX == free.sizeX && bound.sizeY == free.sizeY && bound.mix == free.mix && bound.residual == free.residual,
+          "nonNegativeIntensity: the sizes, the mix and the residual are the same");
+    const GF::SampleStats one = measure( render(p, 128, { 0.5 }) );
+    const GF::Fit oneFree = GF::fit(one, m);
+    const GF::Fit oneBound = GF::fit(one, m, options);
+    check(oneBound.blackFixed == std::array<bool, 3>{ { true, true, true } } && oneBound.intensity == oneFree.intensity &&
+          oneBound.black == oneFree.black && oneBound.intensityAtZero == std::array<bool, 3>{}, "nonNegativeIntensity, one level: unchanged");
+    // a fixed black of 0.06, above red's and blue's amplitude at the low levels: the bound keeps it
+    GF::FitOptions fixedOptions;
+    fixedOptions.fixedBlack = 0.06;
+    const GF::Fit fixedFree = GF::fit(stats, m, fixedOptions);
+    fixedOptions.nonNegativeIntensity = true;
+    const GF::Fit fixedBound = GF::fit(stats, m, fixedOptions);
+    check(fixedFree.intensity[1] < 0., "fixedBlack: a negative intensity", fixedFree.intensity[1], 0.);
+    for (int k = 0; k < 3; ++k) {
+        const bool atZero = fixedFree.intensity[k] < 0.;
+        check(fixedBound.black[k] == 0.06 && fixedBound.intensityAtZero[k] == atZero &&
+              fixedBound.intensity[k] == (atZero ? 0. : fixedFree.intensity[k]),
+              "fixedBlack and nonNegativeIntensity: the black kept, the intensity of channel " + std::to_string(k) + " bounded",
+              fixedBound.intensity[k], std::max(0., fixedFree.intensity[k]));
+    }
+}
+
 // Pixels that aren't finite are left out, and the box mean is that of the finite values; an image stored bottom-up
 // (a negative row stride) gives the same statistics.
 void
@@ -1120,6 +1180,13 @@ dump(const std::string& directory)
         noSignal.noSignal = true;
         cases.push_back(noSignal);
     }
+    // grain whose amplitude falls with the level in green: a negative intensity, which FitOptions::nonNegativeIntensity
+    // bounds (every case also records the fit with it)
+    p = Params();
+    p.sizeX = p.sizeY = { { 3.34, 2.94, 2.55 } };
+    p.intensity = { { 0., -0.02, 0.5 } };
+    p.black = { { 0.05, 0.06, 0.01 } };
+    cases.push_back( { "negative_intensity", p, 64, true, 1 } );
     std::FILE* index = std::fopen( (directory + "/cases.txt").c_str(), "w" );
     if (!index) {
         std::printf("cannot write in %s\n", directory.c_str());
@@ -1162,6 +1229,11 @@ dump(const std::string& directory)
                                                   std::ptrdiff_t(s.width) * 4, 4, options);
         const GF::Model& m = cachedModel(c.p);
         const GF::Fit f = GF::fit(stats, m);
+        GF::FitOptions nonNegative;
+        nonNegative.nonNegativeIntensity = true;
+        const GF::Fit n = GF::fit(stats, m, nonNegative);
+        nonNegative.fixedBlack = 0.06;
+        const GF::Fit nf = GF::fit(stats, m, nonNegative);
         if ( first.levels.empty() ) {
             first = stats;
         }
@@ -1195,6 +1267,14 @@ dump(const std::string& directory)
         writeArray( out, "intensity", std::vector<double>( f.intensity.begin(), f.intensity.end() ) );
         writeArray( out, "black", std::vector<double>( f.black.begin(), f.black.end() ) );
         writeArray( out, "skew", std::vector<double>( f.skew.begin(), f.skew.end() ) );
+        for (const auto& bound : { std::make_pair("non_negative", n), std::make_pair("fixed_black_non_negative", nf) }) {
+            const std::string key = bound.first;
+            const GF::Fit& b = bound.second;
+            writeArray( out, (key + "_intensity").c_str(), std::vector<double>( b.intensity.begin(), b.intensity.end() ) );
+            writeArray( out, (key + "_black").c_str(), std::vector<double>( b.black.begin(), b.black.end() ) );
+            writeArray( out, (key + "_at_zero").c_str(),
+                        { double(b.intensityAtZero[0]), double(b.intensityAtZero[1]), double(b.intensityAtZero[2]) } );
+        }
         writeArray( out, "black_fixed", { double(f.blackFixed[0]), double(f.blackFixed[1]), double(f.blackFixed[2]) } );
         writeArray( out, "no_signal", { double(f.noSignal[0]), double(f.noSignal[1]), double(f.noSignal[2]) } );
         std::fprintf(out, "\"mix\": %.17g, \"mix_fixed\": %s, \"residual\": %.17g,\n", f.mix, f.mixFixed ? "true" : "false", f.residual);
@@ -1223,6 +1303,7 @@ main(int argc,
     checkOptions();
     checkNoGrainLevel();
     checkNoSignal();
+    checkNonNegativeIntensity();
     checkNonFinite();
     checkCompare();
     checkAccuracy();

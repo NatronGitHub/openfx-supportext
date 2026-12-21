@@ -1216,7 +1216,8 @@ residual(const NoiseCov& noise,
 // levels don't spread can't tell the two apart: at a level L > 0 (a single level), its black is fixed, at 0, and its
 // intensity fitted; at the level 0 (no signal, as the green of a red plate), a = b + I 0 gives its black, the mean
 // amplitude, and its intensity, which any value fits as well, is the smallest, 0. FitOptions::fixedBlack fixes the
-// black of every channel.
+// black of every channel. With FitOptions::nonNegativeIntensity, a negative intensity is the least-squares line under
+// the bound Intensity >= 0: Intensity 0, and the black, if fitted, the pixel-weighted mean amplitude.
 void
 fitLine(const SampleStats& stats,
         const NoiseCov& noise,
@@ -1247,6 +1248,13 @@ fitLine(const SampleStats& stats,
             result.intensity[c] = pooled(stats, [&](const LevelStats& s) { return (s.level[c] - meanL) * (amplitude(s) - meanA); })
                                   / spread;
             result.black[c] = meanA - result.intensity[c] * meanL;
+        }
+        if (options.nonNegativeIntensity && result.intensity[c] < 0.) {
+            result.intensity[c] = 0.;
+            if (!result.blackFixed[c]) {
+                result.black[c] = meanA;
+            }
+            result.intensityAtZero[c] = true;
         }
     }
 }

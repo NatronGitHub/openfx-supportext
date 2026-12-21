@@ -223,11 +223,16 @@ class FitOptions:
             never identified nor ambiguous, and the sizes are those of the
             unblurred fit; blur_evidence is still measured, so that a caller
             sees the blur that the fit left out.
+        non_negative_intensity: True bounds the intensity at 0, for a
+            generator whose intensity can't be negative: a negative one is
+            then 0, and the black, if fitted, the pixel-weighted mean
+            amplitude (the least-squares line under that bound).
     """
     render_scale: typing.Sequence[float] = (1., 1.)
     fixed_black: typing.Optional[float] = None
     fixed_mix: typing.Optional[float] = None
     identify_blur: bool = True
+    non_negative_intensity: bool = False
 
 
 @dataclasses.dataclass
@@ -265,6 +270,8 @@ class Fit:
             amplitude (unless the options fix it).
         intensity: (3,) the intensity of each channel.
         black: (3,) the black of each channel.
+        intensity_at_zero: per channel, whether the fitted intensity was
+            negative and FitOptions.non_negative_intensity set it to 0.
         residual: the RMS misfit of the channels' autocorrelations at the
             lags 1..max_lag along x and y.
         skew: (3,) the measured skew, never fitted.
@@ -282,6 +289,7 @@ class Fit:
     no_signal: typing.List[bool]
     intensity: np.ndarray
     black: np.ndarray
+    intensity_at_zero: typing.List[bool]
     residual: float
     skew: np.ndarray
 
@@ -903,13 +911,16 @@ def _residual(cov, a_mat, channels, predicted):
     return math.sqrt(squares / (2 * 3 * max(max_lag, 1)))
 
 
-def _fit_line(stats, cov, fixed_black):
+def _fit_line(stats, cov, options):
     """5. The intensity and the black, per channel: a weighted line fit of
     the amplitude against the level. A channel whose levels don't spread
     can't tell the two apart: at a level L > 0, its black is fixed at 0;
     at the level 0 (no signal), its black is the mean amplitude and its
-    intensity 0. fixed_black, if not None, fixes every channel's black.
-    Returns (intensity, black, black fixed, no signal)."""
+    intensity 0. options.fixed_black, if not None, fixes every channel's
+    black. With options.non_negative_intensity, a negative intensity is
+    0, and the black, if fitted, the mean amplitude. Returns (intensity,
+    black, black fixed, no signal, intensity at zero)."""
+    fixed_black = options.fixed_black
     weights = np.array([s.pixel_count for s in stats.levels], np.float64)
     level = np.array([s.level for s in stats.levels])
     amplitude = np.array([np.sqrt(s.sigma ** 2 / np.diag(cov))
@@ -918,6 +929,7 @@ def _fit_line(stats, cov, fixed_black):
     black = np.zeros(3)
     black_fixed = [False] * 3
     no_signal = [False] * 3
+    at_zero = [False] * 3
     for c in range(3):
         lv, a = level[:, c], amplitude[:, c]
         mean_l = (weights * lv).sum() / weights.sum()
@@ -940,7 +952,12 @@ def _fit_line(stats, cov, fixed_black):
             intensity[c] = ((weights * (lv - mean_l) * (a - mean_a)).sum()
                             / weights.sum() / spread)
             black[c] = mean_a - intensity[c] * mean_l
-    return intensity, black, black_fixed, no_signal
+        if options.non_negative_intensity and intensity[c] < 0.:
+            intensity[c] = 0.
+            if not black_fixed[c]:
+                black[c] = mean_a
+            at_zero[c] = True
+    return intensity, black, black_fixed, no_signal, at_zero
 
 
 def fit(stats, model, options=None):
@@ -1052,14 +1069,14 @@ def fit(stats, model, options=None):
                                             max_lag)
     sizes = lengths.T / (model.pixels_per_size * scale[:, None])
     residual = _residual(cov, a_mat, channels, predicted)
-    intensity, black, black_fixed, no_signal = _fit_line(
-        stats, cov, options.fixed_black)
+    intensity, black, black_fixed, no_signal, at_zero = _fit_line(
+        stats, cov, options)
     skew = np.array([_pooled(stats, lambda s, c=c: s.skew[c],
                              lambda s, c=c: s.sigma[c] > 0.)
                      for c in range(3)])
     return Fit(sizes[0], sizes[1], below, blur_sigma, identified, ambiguous,
                evidence, mix, mix_fixed, black_fixed, no_signal, intensity,
-               black, residual, skew)
+               black, at_zero, residual, skew)
 
 
 def correlation_area(level, c, area_lag=AREA_LAG):
