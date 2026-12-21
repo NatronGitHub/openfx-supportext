@@ -558,6 +558,14 @@ sx_test_optimise(functional_grain_fit)
 sx_test_program(functional_grain_analyze grain_analyze.cpp)
 supportext_add_sources(functional_grain_analyze COMPONENTS GRAINFIT)
 sx_test_optimise(functional_grain_analyze)
+# the public target property SUPPORTEXT_POCKETFFT_THREADS (cmake/SupportExt.cmake) tells which targets use
+# pocketfft: GRAINFIT's, OFF (NO_MULTITHREADING); a target without pocketfft doesn't have it
+get_property(_sx_threads TARGET functional_grain_fit PROPERTY SUPPORTEXT_POCKETFFT_THREADS)
+get_property(_sx_other TARGET functional_unconnected_clips PROPERTY SUPPORTEXT_POCKETFFT_THREADS SET)
+if(NOT _sx_threads STREQUAL "OFF" OR _sx_other)
+  message(FATAL_ERROR "SUPPORTEXT_POCKETFFT_THREADS: '${_sx_threads}' on GRAINFIT's target (expected OFF), "
+                      "set ${_sx_other} on a target without pocketfft (expected 0)")
+endif()
 # functional_grain_fit_twin: the numpy twin (parity/grainfit.py) gives the C++ results on the samples that
 # functional_grain_fit --dump writes (parity/test_grainfit.py runs it), with a Python 3 that has numpy (the CI's
 # Linux jobs install it); without one, the test is not defined
