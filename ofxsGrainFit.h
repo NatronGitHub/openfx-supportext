@@ -72,15 +72,22 @@
  *   high, about 0.12, against 0.004 to 0.03 on real grain): when any channel has aboveLimit, a plug-in should warn
  *   and set no parameter from the fit.
  * - The irregularity (the fit uses the model's planes), and the sign of a size.
- * - The intensity and the black of a channel whose levels don't spread: at a single level L > 0, the black is fixed
- *   (FitOptions::fixedBlack, or 0) and blackFixed says so for that channel; at the level 0 (no signal, as the green and
- *   blue of a red plate), the amplitude is the black, and the intensity, which can't be identified, is 0 (noSignal).
+ * - The intensity and the black of a channel whose levels don't spread: at a single level L != 0, the black is fixed
+ *   (FitOptions::fixedBlack, or 0) and blackFixed says so for that channel (except where nonNegativeIntensity sets a
+ *   negative intensity to 0, as at a single L < 0: the black is then fitted); at the level 0 (no signal, as the green
+ *   and blue of a red plate), the amplitude is the black, and the intensity, which can't be identified, is 0
+ *   (noSignal).
  * - The mix with FitOptions::fixedMix or a model without a mix (mixFixed), and the blur with FitOptions::identifyBlur
  *   false (for a generator that can't render one): fixed, not fitted.
  * - The skew: measured and reported, never fitted.
- * - Levels without grain in a channel (a black area with a black of 0, a clipped highlight) give that channel no
- *   correlation: they weigh nothing in the mix, the autocorrelations and the skew, and count as an amplitude of 0 in
- *   the line fit.
+ * - Levels without grain in a channel (a black area with a black of 0, a clipped highlight, or float rounding:
+ *   kMinGrainSigma) give that channel no correlation: they weigh nothing in the mix, the autocorrelations, the
+ *   residual and the skew, and count as an amplitude of 0 in the line fit. A pair of channels without a level where
+ *   both have grain is left out of the mix fit (with grain in one channel only, the mix is 0 and mixFixed). A channel
+ *   without grain at any level (noGrain, intensity 0) measures nothing of its field, which under a mix still enters
+ *   the other channels: their un-mixing assumes its autocorrelation, that of FitOptions::noGrainSize, or else the
+ *   mean of the measured channels' (their sizes are then approximate where the hidden field's size differs from
+ *   theirs).
  * - A negative intensity (grain about as strong at every level, or stronger in the shadows) is a valid line; a
  *   generator whose Intensity can't be negative sets FitOptions::nonNegativeIntensity, and intensityAtZero says
  *   which channels the bound set to 0.
@@ -232,6 +239,20 @@ struct FitOptions
     // With it, a negative intensity is 0 and the black (if fitted) the pixel-weighted mean amplitude, the least-squares
     // line under that bound (Fit::intensityAtZero says which channels)
     bool nonNegativeIntensity = false;
+    // per channel: the size (x, y, at render scale 1, as Fit::sizeX and sizeY, finite and at least 0) of its field if
+    // the channel has no grain at any level of the sample (Fit::noGrain), ignored otherwise. Such a channel's field is
+    // not measured, but under a mix it still enters the other channels' grain, so their un-mixing assumes its
+    // autocorrelation: that of this size, which a generator sets to the Size it will render that channel at (the Size
+    // that it keeps), so that the other channels' sizes match the sample under it. A size of 0 along either axis (or
+    // -0) is no field at all, of variance 0; a caller whose Size can be NaN maps it to 0 (NaN is an invalid argument).
+    // Without it, the fit assumes the mean of the measured channels' autocorrelations (under an identified blur, the
+    // mean of their blurred lengths), exact up to the estimation noise when the hidden field has their size, and
+    // otherwise the other sizes are off by a fraction of the difference. On strips of 256 pixels at a mix of 0.3, with
+    // a hidden size of 2.4 pixels beside sizes of 2.6 to 4, the other sizes come out within 0.6 % with this size and
+    // within 2.5 % without it; under a blur of 1 pixel, on strips of 128 pixels, the blur's own limit dominates: within
+    // 13 % with it or without it (doc/film-grain.md, section 8.3). Without a mix, it changes nothing but the size
+    // reported for that channel.
+    std::array<std::optional<std::array<double, 2>>, 3> noGrainSize;
 };
 
 // The largest mix that fit() looks up or accepts: at 1, every channel is the luminance and the un-mixing is singular.
@@ -239,7 +260,8 @@ constexpr double kMixMax = 0.999;
 
 struct Fit
 {
-    // |size|, at render scale 1 (the sign isn't identifiable):
+    // |size|, at render scale 1 (the sign isn't identifiable); for a channel without grain, not measured: its
+    // FitOptions::noGrainSize, else the size of the field assumed for it, and neither below nor above the limit:
     std::array<double, 3> sizeX{};
     std::array<double, 3> sizeY{};
     std::array<bool, 3> belowLimit{}; // the size along x or y is finer than the limit, and reported as the limit
@@ -256,9 +278,11 @@ struct Fit
     bool blurAmbiguous = false;
     double blurEvidence = 0.;
     double mix = 0.;
-    // Fixed by the options or the model, or the sample can't identify it:
+    // Fixed by the options or the model, or the sample can't identify it (grain in one channel only: the mix is 0):
     bool mixFixed = false;
-    std::array<bool, 3> blackFixed{}; // per channel: by FitOptions::fixedBlack, or a single level L > 0 (black 0)
+    // per channel: by FitOptions::fixedBlack, or a single level L != 0 (black 0; with nonNegativeIntensity, not where
+    // the bound sets a negative intensity to 0, as at a single L < 0: the black is then the mean amplitude)
+    std::array<bool, 3> blackFixed{};
     // per channel: its levels are all 0 (no signal), so its intensity can't be identified: it is 0, and its black the
     // mean amplitude (unless fixedBlack fixes it)
     std::array<bool, 3> noSignal{};
@@ -266,7 +290,11 @@ struct Fit
     std::array<double, 3> black{};
     // per channel: the fitted intensity was negative, and FitOptions::nonNegativeIntensity set it to 0
     std::array<bool, 3> intensityAtZero{};
-    double residual = 0.; // RMS misfit of the channels' autocorrelations at lags 1..maxLag along x and y
+    // per channel: no level has grain (kMinGrainSigma): its intensity is 0 and its black 0 (unless fixedBlack fixes
+    // the black), its size not measured (see sizeX), and a generator keeps its own; a generator reads it rather than
+    // inferring it from intensity == 0 && black == 0
+    std::array<bool, 3> noGrain{};
+    double residual = 0.; // RMS misfit of the autocorrelations of the channels with grain at lags 1..maxLag along x and y
     std::array<double, 3> skew{}; // measured, reported, never fitted
 };
 
@@ -283,12 +311,14 @@ struct SampleError
     using std::invalid_argument::invalid_argument;
 };
 
-// A sample whose sigma is at most this times max(1, |level|) in every level and channel has no grain (a copy of its
-// clean source): fit() refuses it (as the noise of float rounding, about 1e-7 of the level, is not grain).
+// A level's channel whose sigma is at most this times max(1, |level|) has no grain (as the noise of float rounding,
+// about 1e-7 of the level, is not grain): fit() leaves it out (Fit::noGrain for a channel without grain at any level),
+// and refuses a sample without grain in any level and channel (a copy of its clean source).
 constexpr double kMinGrainSigma = 1e-6;
 
 // Fits model's parameters to stats. Throws std::invalid_argument without a level, with a render scale that isn't
-// finite and positive, or a fixed mix outside [-1, kMixMax] (the caller's errors), and SampleError on a sample without
+// finite and positive, a fixed mix outside [-1, kMixMax], or a noGrainSize that isn't finite and at least 0 (the
+// caller's errors), and SampleError on a sample without
 // grain (kMinGrainSigma) or whose channels' grain can't be un-mixed.
 Fit fit(const SampleStats& stats, const Model& model, const FitOptions& options = FitOptions());
 

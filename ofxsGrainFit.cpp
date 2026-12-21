@@ -176,18 +176,23 @@ noiseCov(const Model& model,
     return result;
 }
 
+// The squared misfit of the model's lag-0 correlations between the channels against the measured ones, over the
+// pairs of channels c < d where paired[c][d] holds.
 double
 corrMisfit(const Model& model,
            double mix,
            const std::array<double, 3>& variance,
-           const Matrix3& measured)
+           const Matrix3& measured,
+           const std::array<std::array<bool, 3>, 3>& paired)
 {
     const Matrix3 cov = noiseCov(model, mix, variance).cov;
     double sum = 0.;
     for (int c = 0; c < 3; ++c) {
         for (int d = c + 1; d < 3; ++d) {
-            const double e = cov[c][d] / std::sqrt(cov[c][c] * cov[d][d]) - measured[c][d];
-            sum += e * e;
+            if (paired[c][d]) {
+                const double e = cov[c][d] / std::sqrt(cov[c][c] * cov[d][d]) - measured[c][d];
+                sum += e * e;
+            }
         }
     }
 
@@ -726,29 +731,38 @@ planeStatsOfGrid(std::vector<double> grid,
 namespace {
 // The steps of fit(), in its order (doc/film-grain.md, section 8.3).
 
+// Whether channel c of a level has grain: a sigma above kMinGrainSigma times max(1, |level|), not float rounding.
 bool
 hasGrain(const LevelStats& s,
          int c)
 {
-    return s.sigma[c] > 0.;
+    return s.sigma[c] > kMinGrainSigma * std::max( 1., std::fabs(s.level[c]) );
 }
 
 // 1. The mix: the lookup of the model's lag-0 correlations between the channels on the measured ones, pooled over the
-// levels where both channels have grain, for the fields' variances.
-double
+// levels where both channels have grain, for the fields' variances. A pair of channels without a level where both have
+// grain is left out; without such a pair (grain in one channel only), the mix can't be identified: nullopt.
+std::optional<double>
 fitMix(const SampleStats& stats,
        const Model& model,
        const std::array<double, 3>& variance)
 {
     Matrix3 measured{};
+    std::array<std::array<bool, 3>, 3> paired{};
+    bool anyPair = false;
     for (int c = 0; c < 3; ++c) {
         for (int d = c + 1; d < 3; ++d) {
-            measured[c][d] = pooledWhere(stats, [&](const LevelStats& s) { return hasGrain(s, c) && hasGrain(s, d); },
-                                         [&](const LevelStats& s) { return s.corr[c][d]; });
+            auto both = [&](const LevelStats& s) { return hasGrain(s, c) && hasGrain(s, d); };
+            paired[c][d] = std::any_of(stats.levels.begin(), stats.levels.end(), both);
+            anyPair = anyPair || paired[c][d];
+            measured[c][d] = pooledWhere(stats, both, [&](const LevelStats& s) { return s.corr[c][d]; });
         }
     }
+    if (!anyPair) {
+        return std::nullopt;
+    }
 
-    return lookup(-1., kMixMax, kMixCandidates + 1, [&](double mix) { return corrMisfit(model, mix, variance, measured); });
+    return lookup(-1., kMixMax, kMixCandidates + 1, [&](double mix) { return corrMisfit(model, mix, variance, measured, paired); });
 }
 
 // The channels' normalised autocorrelations along both axes, acov / sigma^2, pooled over the levels where the channel
@@ -779,21 +793,46 @@ channelRho(const SampleStats& stats,
     return result;
 }
 
-// 2 and 3. The amplitudes a_c^2 = sigma^2 / Var(n_c) and the un-mixing: the fields' autocorrelations
-// A^-1 (Var(n_c) rho_c), [axis][field][lag - 1].
-std::array<std::array<std::vector<double>, 3>, 2>
-unmix(const ChannelRho& channels,
-      const NoiseCov& noise)
+// The fields' autocorrelations, [axis][field][lag - 1].
+using Fields = std::array<std::array<std::vector<double>, 3>, 2>;
+
+// The un-mixing matrix: A, with the row of each channel without grain replaced by that of the identity, inverted. Such
+// a channel measures nothing, so its equation is that its field's autocorrelation is the assumed one (see unmix()).
+Matrix3
+unmixing(const NoiseCov& noise,
+         const std::array<bool, 3>& noGrain)
 {
-    const Matrix3 aInv = inverse(noise.a);
-    std::array<std::array<std::vector<double>, 3>, 2> fields;
+    Matrix3 a = noise.a;
+    for (int k = 0; k < 3; ++k) {
+        if (noGrain[k]) {
+            a[k] = {};
+            a[k][k] = 1.;
+        }
+    }
+
+    return inverse(a);
+}
+
+// 2 and 3. The amplitudes a_c^2 = sigma^2 / Var(n_c) and the un-mixing: the fields' autocorrelations
+// A^-1 (Var(n_c) rho_c), where A and the right side have, for each channel without grain, the equation that its
+// field's autocorrelation is assumed[axis][field] (a channel without grain can't tell its own field's, which still
+// enters the others' through the mix).
+Fields
+unmix(const ChannelRho& channels,
+      const NoiseCov& noise,
+      const std::array<bool, 3>& noGrain,
+      const Fields& assumed)
+{
+    const Matrix3 aInv = unmixing(noise, noGrain);
+    Fields fields;
     for (int axis = 0; axis < 2; ++axis) {
         const std::size_t maxLag = channels.rho[axis][0].size();
         for (int k = 0; k < 3; ++k) {
             fields[axis][k].assign(maxLag, 0.);
             for (std::size_t d = 0; d < maxLag; ++d) {
                 for (int c = 0; c < 3; ++c) {
-                    fields[axis][k][d] += aInv[k][c] * noise.cov[c][c] * channels.rho[axis][c][d];
+                    fields[axis][k][d] += noGrain[c] ? aInv[k][c] * assumed[axis][c][d]
+                                          : aInv[k][c] * noise.cov[c][c] * channels.rho[axis][c][d];
                 }
             }
         }
@@ -1192,18 +1231,23 @@ fieldRho(const PlaneStats& plane,
 }
 
 // The RMS misfit of the channels' measured normalised autocorrelations against the model's, from the fields'
-// (predicted[axis][field][lag - 1]).
+// (predicted[axis][field][lag - 1]), over the channels with grain.
 double
 residual(const NoiseCov& noise,
          const ChannelRho& channels,
-         const std::array<std::array<std::vector<double>, 3>, 2>& predicted)
+         const Fields& predicted,
+         const std::array<bool, 3>& noGrain)
 {
     const std::size_t maxLag = channels.rho[0][0].size();
+    const int measured = int( std::count(noGrain.begin(), noGrain.end(), false) );
     double squares = 0.;
     for (int axis = 0; axis < 2; ++axis) {
         for (std::size_t d = 0; d < maxLag; ++d) {
             const auto& field = predicted[axis];
             for (int c = 0; c < 3; ++c) {
+                if (noGrain[c]) {
+                    continue;
+                }
                 const double rho = (noise.a[c][0] * field[0][d] + noise.a[c][1] * field[1][d] + noise.a[c][2] * field[2][d]) / noise.cov[c][c];
                 const double e = rho - channels.rho[axis][c][d];
                 squares += e * e;
@@ -1211,15 +1255,16 @@ residual(const NoiseCov& noise,
         }
     }
 
-    return std::sqrt( squares / double(2 * 3 * std::max<std::size_t>(maxLag, 1)) );
+    return std::sqrt( squares / double(2 * measured * std::max<std::size_t>(maxLag, 1)) );
 }
 
 // 5. The intensity and the black, per channel: a weighted line fit of the amplitude against the level. A channel whose
-// levels don't spread can't tell the two apart: at a level L > 0 (a single level), its black is fixed, at 0, and its
+// levels don't spread can't tell the two apart: at a level L != 0 (a single level), its black is fixed, at 0, and its
 // intensity fitted; at the level 0 (no signal, as the green of a red plate), a = b + I 0 gives its black, the mean
 // amplitude, and its intensity, which any value fits as well, is the smallest, 0. FitOptions::fixedBlack fixes the
 // black of every channel. With FitOptions::nonNegativeIntensity, a negative intensity is the least-squares line under
-// the bound Intensity >= 0: Intensity 0, and the black, if fitted, the pixel-weighted mean amplitude.
+// the bound Intensity >= 0: Intensity 0, and the black, unless FitOptions::fixedBlack fixes it, the pixel-weighted
+// mean amplitude, also at a single level L < 0 (a float plate), where the bound tells the two apart.
 void
 fitLine(const SampleStats& stats,
         const NoiseCov& noise,
@@ -1227,7 +1272,7 @@ fitLine(const SampleStats& stats,
         Fit& result)
 {
     for (int c = 0; c < 3; ++c) {
-        auto amplitude = [&](const LevelStats& s) { return std::sqrt(s.sigma[c] * s.sigma[c] / noise.cov[c][c]); };
+        auto amplitude = [&](const LevelStats& s) { return hasGrain(s, c) ? std::sqrt(s.sigma[c] * s.sigma[c] / noise.cov[c][c]) : 0.; };
         const double meanL = pooled(stats, [&](const LevelStats& s) { return s.level[c]; });
         const double spread = pooled(stats, [&](const LevelStats& s) { return (s.level[c] - meanL) * (s.level[c] - meanL); });
         const double meanA = pooled(stats, amplitude);
@@ -1239,7 +1284,7 @@ fitLine(const SampleStats& stats,
             const double power = pooled(stats, [&](const LevelStats& s) { return s.level[c] * s.level[c]; });
             result.black[c] = b;
             result.intensity[c] = 0.;
-            if (power > 0.) {
+            if (power > 0. && !result.noGrain[c]) { // (a channel without grain has none, whatever its black)
                 result.intensity[c] = pooled(stats, [&](const LevelStats& s) { return s.level[c] * (amplitude(s) - b); })
                                       / power;
             }
@@ -1253,8 +1298,10 @@ fitLine(const SampleStats& stats,
         }
         if (options.nonNegativeIntensity && result.intensity[c] < 0.) {
             result.intensity[c] = 0.;
-            if (!result.blackFixed[c]) {
+            // (a single level fixed the black at 0 only to tell it from the intensity, which the bound now fixes)
+            if (!options.fixedBlack) {
                 result.black[c] = meanA;
+                result.blackFixed[c] = false;
             }
             result.intensityAtZero[c] = true;
         }
@@ -1278,49 +1325,108 @@ fit(const SampleStats& stats,
     if ( options.fixedMix && !(*options.fixedMix >= -1. && *options.fixedMix <= kMixMax) ) {
         throw std::invalid_argument("GrainFit::fit: the fixed mix must be in [-1, kMixMax]");
     }
-    bool grain = false;
-    for (const LevelStats& s : stats.levels) {
-        for (int c = 0; c < 3; ++c) {
-            grain = grain || s.sigma[c] > kMinGrainSigma * std::max(1., std::fabs(s.level[c]));
+    for (const std::optional<std::array<double, 2>>& size : options.noGrainSize) {
+        if ( size && !( std::isfinite( (*size)[0] ) && std::isfinite( (*size)[1] ) && (*size)[0] >= 0. && (*size)[1] >= 0. ) ) {
+            throw std::invalid_argument("GrainFit::fit: a noGrainSize must be finite and at least 0");
         }
     }
-    if (!grain) {
-        // (else the sizes would be those of white noise, the limit, and the intensities 0)
-        throw SampleError("the sample has no grain (it is the same as its clean input, or flat): draw the rectangle over a "
-                          "grainy area of the plate, or connect the degrained plate to the clean input");
-    }
     Fit result;
-    std::array<double, 3> variance{}; // the fields', V_k, times r_k under a blur
-    for (int k = 0; k < 3; ++k) {
-        variance[k] = model.planes[k].variance;
-    }
-    result.mixFixed = !model.hasMix || options.fixedMix;
-    if (result.mixFixed) {
-        result.mix = model.hasMix ? *options.fixedMix : 0.;
-    } else {
-        result.mix = fitMix(stats, model, variance);
-    }
-    NoiseCov noise = noiseCov(model, result.mix, variance);
-    const std::size_t maxLag = stats.levels.front().acovX[0].size();
-    const ChannelRho channels = channelRho(stats, maxLag);
-    std::array<std::array<std::vector<double>, 3>, 2> fields = unmix(channels, noise);
-    // per field, the pixels of the levels where its channel has grain
+    // per field, the pixels of the levels where its channel has grain; a channel without any (noGrain) measures
+    // nothing, but its field still enters the others through the mix, and is assumed
     std::array<double, 3> pixels{};
     for (const LevelStats& s : stats.levels) {
         for (int k = 0; k < 3; ++k) {
             pixels[k] += hasGrain(s, k) ? double(s.pixelCount) : 0.;
         }
     }
+    std::array<bool, 3>& noGrain = result.noGrain;
+    // the lengths of the fields of the channels without grain, in sample pixels per noise unit: those that
+    // FitOptions::noGrainSize gives, and under a blur the mean of the measured fields' for the others (see below);
+    // a noGrainSize of 0 along either axis is no field at all (absent), of variance 0
+    std::array<std::optional<std::array<double, 2>>, 3> hiddenLength;
+    std::array<bool, 3> absent{};
+    for (int k = 0; k < 3; ++k) {
+        noGrain[k] = !(pixels[k] > 0.);
+        if (noGrain[k] && options.noGrainSize[k]) {
+            const std::array<double, 2>& size = *options.noGrainSize[k];
+            absent[k] = (size[0] == 0. || size[1] == 0.); // (-0 too)
+            hiddenLength[k] = { { std::fabs(size[0]) * model.pixelsPerSize * options.renderScale[0],
+                                  std::fabs(size[1]) * model.pixelsPerSize * options.renderScale[1] } };
+        }
+    }
+    const double measuredChannels = double( std::count(noGrain.begin(), noGrain.end(), false) );
+    if ( std::all_of(noGrain.begin(), noGrain.end(), [](bool b) { return b; }) ) {
+        // (else the sizes would be those of white noise, the limit, and the intensities 0)
+        throw SampleError("the sample has no grain (it is the same as its clean input, or flat): draw the rectangle over a "
+                          "grainy area of the plate, or connect the degrained plate to the clean input");
+    }
+    // the fields' variances before a blur: the planes', 0 for an absent field
+    auto fieldVariance = [&](int k) { return absent[k] ? 0. : model.planes[k].variance; };
+    std::array<double, 3> variance{}; // the fields', V_k, times r_k under a blur
+    for (int k = 0; k < 3; ++k) {
+        variance[k] = fieldVariance(k);
+    }
+    result.mixFixed = !model.hasMix || options.fixedMix;
+    if (result.mixFixed) {
+        result.mix = model.hasMix ? *options.fixedMix : 0.;
+    } else {
+        const std::optional<double> mix = fitMix(stats, model, variance);
+        result.mixFixed = !mix; // (grain in one channel only)
+        result.mix = mix.value_or(0.);
+    }
+    NoiseCov noise = noiseCov(model, result.mix, variance);
+    const std::size_t maxLag = stats.levels.front().acovX[0].size();
+    const ChannelRho channels = channelRho(stats, maxLag);
+    // the assumed autocorrelations of the fields of the channels without grain, under the blur sigma: those of their
+    // lengths, else (without a blur) the mean of the measured channels' autocorrelations, the field's when every field
+    // has one size
+    auto assumedFields = [&](double sigma) {
+        Fields assumed;
+        for (int k = 0; k < 3; ++k) {
+            if (!noGrain[k]) {
+                continue;
+            }
+            for (int axis = 0; axis < 2; ++axis) {
+                std::vector<double>& rho = assumed[axis][k];
+                if (absent[k]) { // (no field: it enters nothing, and its 0 length has no autocorrelation)
+                    rho.assign(maxLag, 0.);
+                    continue;
+                }
+                if (hiddenLength[k]) {
+                    rho = fieldRho(model.planes[k], axis, *hiddenLength[k], sigma, maxLag);
+                    continue;
+                }
+                rho.assign(maxLag, 0.);
+                for (int c = 0; c < 3; ++c) {
+                    if (noGrain[c]) {
+                        continue;
+                    }
+                    for (std::size_t d = 0; d < maxLag; ++d) {
+                        rho[d] += channels.rho[axis][c][d] / measuredChannels;
+                    }
+                }
+            }
+        }
+
+        return assumed;
+    };
+    Fields assumed = assumedFields(0.);
+    Fields fields = unmix(channels, noise, noGrain, assumed);
     // Reported, and those of the model's autocorrelation:
     std::array<std::array<double, 2>, 3> length{};
     std::array<std::array<double, 2>, 3> modelled{};
     for (int k = 0; k < 3; ++k) {
         const PlaneStats& plane = model.planes[k];
-        const double zeroBound = kBelowLimitStandardErrors / std::sqrt(pixels[k]); // of a lag-1 correlation
+        if (hiddenLength[k]) {
+            length[k] = *hiddenLength[k];
+            continue;
+        }
+        // of a lag-1 correlation; without grain, the size of the assumed field, never below the limit
+        const double zeroBound = noGrain[k] ? -kInfinity : kBelowLimitStandardErrors / std::sqrt(pixels[k]);
         for (int axis = 0; axis < 2; ++axis) {
             bool below = false;
             length[k][axis] = fitLength(plane, (axis == 0) ? plane.rhoX : plane.rhoY, fields[axis][k], zeroBound, below);
-            result.belowLimit[k] = result.belowLimit[k] || below;
+            result.belowLimit[k] = result.belowLimit[k] || (below && !noGrain[k]);
         }
     }
     modelled = length;
@@ -1328,10 +1434,10 @@ fit(const SampleStats& stats,
     result.blurSigma = (maxLag > 0) ? 0. : kNaN;
     if (maxLag > 0) {
         const int lags = static_cast<int>( std::min<std::size_t>(maxLag, kBlurLags) );
-        // the fields' inputs to the blur fit, un-mixed by noise: the un-mixing scales the estimation noise of field k
-        // by its gain sum_c |A^-1_kc| Var(n_c) at most (1 without a mix)
-        auto blurFields = [&](const NoiseCov& unmixing) {
-            const Matrix3 aInv = inverse(unmixing.a);
+        // the fields' inputs to the blur fit, un-mixed with the noise covariance cov: the un-mixing scales the
+        // estimation noise of field k by its gain sum_c |A^-1_kc| Var(n_c) at most (1 without a mix)
+        auto blurFields = [&](const NoiseCov& cov) {
+            const Matrix3 aInv = unmixing(cov, noGrain);
             std::array<BlurField, 3> in;
             for (std::size_t k = 0; k < 3; ++k) {
                 in[k].plane = &model.planes[k];
@@ -1347,7 +1453,7 @@ fit(const SampleStats& stats,
                 }
                 double gain = 0.;
                 for (int c = 0; c < 3; ++c) {
-                    gain += std::fabs(aInv[k][c]) * unmixing.cov[c][c];
+                    gain += std::fabs(aInv[k][c]) * cov.cov[c][c];
                 }
                 in[k].noise = (pixels[k] > 0.) ? gain * gain * area / pixels[k] : 0.;
             }
@@ -1360,27 +1466,45 @@ fit(const SampleStats& stats,
                                 !blur.atTop;
         result.blurAmbiguous = options.identifyBlur && !result.blurIdentified && blur.evidence >= kBlurAmbiguous;
         if (result.blurIdentified) {
-            // the fields' variances under the blur, then the mix, the un-mixing and the sizes again, at that blur
+            // the fields' variances under the blur, then the mix, the un-mixing and the sizes again, at that blur; a
+            // field without grain and without a given length has the mean of the measured fields' lengths (so that its
+            // variance factor and its autocorrelation are those of a blurred field too)
             sigma = blur.sigma;
             result.blurSigma = sigma / std::sqrt(options.renderScale[0] * options.renderScale[1]);
             for (int k = 0; k < 3; ++k) {
-                if (pixels[k] > 0.) {
-                    variance[k] = model.planes[k].variance * blurVariance(model.planes[k], blur.length[k], sigma);
+                if (!noGrain[k] || hiddenLength[k]) {
+                    continue;
                 }
+                std::array<double, 2> mean{};
+                for (int c = 0; c < 3; ++c) {
+                    if (noGrain[c]) {
+                        continue;
+                    }
+                    for (int axis = 0; axis < 2; ++axis) {
+                        mean[axis] += blur.length[c][axis] / measuredChannels;
+                    }
+                }
+                hiddenLength[k] = mean;
+                length[k] = modelled[k] = mean;
+            }
+            for (int k = 0; k < 3; ++k) {
+                variance[k] = absent[k] ? 0. : model.planes[k].variance *
+                              blurVariance(model.planes[k], hiddenLength[k].value_or(blur.length[k]), sigma);
             }
             if (!result.mixFixed) {
-                result.mix = fitMix(stats, model, variance);
+                result.mix = fitMix(stats, model, variance).value_or(result.mix);
             }
-            const NoiseCov unmixing = noiseCov(model, result.mix, variance);
-            fields = unmix(channels, unmixing);
-            const std::array<BlurField, 3> in = blurFields(unmixing);
+            const NoiseCov blurred = noiseCov(model, result.mix, variance);
+            assumed = assumedFields(sigma);
+            fields = unmix(channels, blurred, noGrain, assumed);
+            const std::array<BlurField, 3> in = blurFields(blurred);
             for (int k = 0; k < 3; ++k) {
                 if ( !(pixels[k] > 0.) ) {
                     continue;
                 }
                 const PlaneStats& plane = model.planes[k];
                 modelled[k] = blurLengths(in[k], sigma, lags);
-                variance[k] = plane.variance * blurVariance(plane, modelled[k], sigma);
+                variance[k] = fieldVariance(k) * blurVariance(plane, modelled[k], sigma);
                 result.belowLimit[k] = false;
                 for (int axis = 0; axis < 2; ++axis) {
                     const double limit = sizeLimits( (axis == 0) ? plane.rhoX : plane.rhoY, plane.step ).limit;
@@ -1391,17 +1515,17 @@ fit(const SampleStats& stats,
             noise = noiseCov(model, result.mix, variance);
         }
     }
-    std::array<std::array<std::vector<double>, 3>, 2> predicted;
+    Fields predicted;
     for (int k = 0; k < 3; ++k) {
         for (int axis = 0; axis < 2; ++axis) {
-            predicted[axis][k] = fieldRho(model.planes[k], axis, modelled[k], (pixels[k] > 0.) ? sigma : 0., maxLag);
+            predicted[axis][k] = noGrain[k] ? assumed[axis][k] : fieldRho(model.planes[k], axis, modelled[k], sigma, maxLag);
         }
         result.sizeX[k] = length[k][0] / (model.pixelsPerSize * options.renderScale[0]);
         result.sizeY[k] = length[k][1] / (model.pixelsPerSize * options.renderScale[1]);
         // (the lookup's last candidate is exp(log(kSizeMax)), within rounding of kSizeMax)
-        result.aboveLimit[k] = std::max(length[k][0], length[k][1]) >= kSizeMax * (1. - 1e-9);
+        result.aboveLimit[k] = !noGrain[k] && std::max(length[k][0], length[k][1]) >= kSizeMax * (1. - 1e-9);
     }
-    result.residual = residual(noise, channels, predicted);
+    result.residual = residual(noise, channels, predicted, noGrain);
     fitLine(stats, noise, options, result);
     for (int c = 0; c < 3; ++c) {
         result.skew[c] = pooledWhere(stats, [&](const LevelStats& s) { return hasGrain(s, c); }, [&](const LevelStats& s) { return s.skew[c]; });

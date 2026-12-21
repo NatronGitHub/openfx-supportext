@@ -33,7 +33,11 @@
 //   too long for the budget (fetching nothing), no image, no clean image, a half-float or an Alpha sample, a rectangle
 //   outside the image or only touching its edge, a rectangle too small, a sample over the budget (fetching only its
 //   first frame), frames or a source with another pixel aspect ratio, a sample where no level has enough pixels, and
-//   a sample without grain (fit()'s SampleError, the same message as a direct fit's); each says what to do. Options
+//   a sample without grain (fit()'s SampleError, the same message as a direct fit's); each says what to do; the errors
+//   of an empty rectangle, an invalid render scale, the frame ranges and a rectangle outside the image (its region of
+//   definition at every frame that has one) come from checkSampleRequest() too, which fetches no image, and
+//   analyzeSample() gives them before fetching one, while the others pass checkSampleRequest(); a frame without an
+//   image, whose region of definition the host fails to give or gives empty (Natron), is skipped by both; Options
 //   that measure() refuses are the caller's bug: their std::invalid_argument propagates.
 //
 // Prints one line per failed check, and exits with 0 if all passed.
@@ -98,11 +102,13 @@ model()
     return m;
 }
 
-// An image of the fake host: its pixels and its properties.
+// An image of the fake host: its pixels, its properties, and its region of definition (its bounds, in canonical
+// coordinates).
 struct HostImage
 {
     std::vector<unsigned char> data;
     SxMock::Props props;
+    OfxRectD rod = { 0., 0., 0., 0. };
 };
 
 // What the fake host's clipGetImage gives: per clip and time, an image (none: kOfxStatFailed), and the times asked.
@@ -125,6 +131,31 @@ clipGetImage(OfxImageClipHandle clip,
         return kOfxStatFailed;
     }
     *imageHandle = i->second->props.handle();
+
+    return kOfxStatOK;
+}
+
+// Where the clip has no image: true gives an empty region of definition (Natron's, for a disconnected clip or a
+// missing upstream region), false kOfxStatFailed (the region could not be determined).
+bool gEmptyRegionWithoutImage = false;
+
+// The clip's region of definition at time: that of its image there (none: see gEmptyRegionWithoutImage).
+OfxStatus
+clipGetRegionOfDefinition(OfxImageClipHandle clip,
+                          OfxTime time,
+                          OfxRectD* bounds)
+{
+    const auto c = gImages.find(clip);
+    if ( c == gImages.end() || c->second.find(time) == c->second.end() ) {
+        if (gEmptyRegionWithoutImage) {
+            *bounds = OfxRectD{ 0., 0., 0., 0. };
+
+            return kOfxStatOK;
+        }
+
+        return kOfxStatFailed;
+    }
+    *bounds = c->second.find(time)->second->rod;
 
     return kOfxStatOK;
 }
@@ -210,6 +241,7 @@ makeImage(const Look& look,
     SxMock::setImageProps(img->props, img->data.data(), bounds, bounds, look.components, look.depth, kOfxImageUnPreMultiplied,
                           grain ? "sample" : "source", look.par);
     img->props.d[kOfxImageEffectPropRenderScale] = { rs, rs };
+    img->rod = { bounds.x1 * look.par / rs, bounds.y1 / rs, bounds.x2 * look.par / rs, bounds.y2 / rs };
 
     return img;
 }
@@ -639,8 +671,23 @@ checkErrors()
         req.renderScale = c.renderScale;
         GF::MeasureOptions options;
         options.minimum = { 1., 1., 1. }; // (only the "no level" case reaches the measure)
+        // checkSampleRequest(), which analyzeSample() calls first, fetches no image and gives the same messages
+        std::string early;
+        try {
+            GF::checkSampleRequest(*fx.effect->sample, req);
+        } catch (const GF::SampleError& e) {
+            early = e.what();
+        }
+        const std::string id = c.id;
+        const bool checked = (id == "empty rectangle" || id == "render scale" || id == "frame range" || id == "frame range too long" ||
+                              id == "outside" || id == "touching the edge");
+        check(early == (checked ? c.message : ""), c.id, ("checkSampleRequest's message: \"" + early + "\"").c_str());
+        check(gFetched[fx.sampleHandle].empty(), c.id, "checkSampleRequest fetches no image");
         const GF::SampleResult r = fx.analyze(req, true, std::string(c.id) == "no level" ? options : GF::MeasureOptions());
         check(!r.ok && r.error == c.message, c.id, ("the message: \"" + r.error + "\"").c_str());
+        if (checked) {
+            check(gFetched[fx.sampleHandle].empty(), c.id, "analyzeSample fails before fetching");
+        }
         if (std::string(c.id) == "too large") {
             check(gFetched[fx.sampleHandle].size() == 1, c.id, "only the first frame is fetched");
         }
@@ -648,6 +695,54 @@ checkErrors()
             check(gFetched[fx.sampleHandle].empty(), c.id, "nothing is fetched");
         }
     }
+    // the region of definition of a frame without an image, kOfxStatFailed or empty (Natron's): checkSampleRequest()
+    // checks the next frames, and refuses the rectangle only if it is outside the region of every frame that has one
+    for (bool empty : { false, true }) {
+        gEmptyRegionWithoutImage = empty;
+        const std::string host = empty ? "an empty region without an image" : "kOfxStatFailed without an image";
+        auto checked = [](Fixture& fx, const GF::SampleRequest& req) {
+            try {
+                GF::checkSampleRequest(*fx.effect->sample, req);
+            } catch (const GF::SampleError& e) {
+                return std::string( e.what() );
+            }
+
+            return std::string();
+        };
+        {
+            // no image at the first frame: the range is analyzed from the second
+            Fixture fx;
+            fx.add(Look(), 2.);
+            const GF::SampleRequest req = request(1., 2.);
+            check(checked(fx, req).empty(), "first frame without an image", (host + ": checkSampleRequest accepts it").c_str());
+            const GF::SampleResult r = fx.analyze(req);
+            check(r.ok, "first frame without an image", (host + ": " + r.error).c_str());
+        }
+        {
+            // no image at all: fetchPlanes()'s message
+            Fixture fx;
+            const GF::SampleRequest req = request(1., 1.);
+            check(checked(fx, req).empty(), "no image", (host + ": checkSampleRequest accepts it").c_str());
+            const GF::SampleResult r = fx.analyze(req);
+            check(!r.ok && r.error == "the Sample input gave no image in the frame range: choose frames within its range",
+                  "no image", (host + ": the message: \"" + r.error + "\"").c_str());
+        }
+        {
+            // outside the image of the second frame, the first without one: refused before any fetch with an empty
+            // region, while kOfxStatFailed leaves it to the images
+            Fixture fx;
+            fx.add(Look(), 2.);
+            GF::SampleRequest req = request(1., 2.);
+            req.rect = OfxRectD{ 5000., 5000., 5100., 5100. };
+            check(checked(fx, req) == (empty ? GF::kOutsideImage : ""), "outside, first frame without an image",
+                  (host + ": checkSampleRequest's message").c_str());
+            const GF::SampleResult r = fx.analyze(req);
+            check(!r.ok && r.error == GF::kOutsideImage, "outside, first frame without an image", (host + ": the message").c_str());
+            check(gFetched[fx.sampleHandle].empty() == empty, "outside, first frame without an image",
+                  (host + ": fetched only without a region").c_str());
+        }
+    }
+    gEmptyRegionWithoutImage = false;
     {
         // a source of another pixel aspect ratio
         Fixture fx;
@@ -700,6 +795,7 @@ main()
     SxMock::currentHost() = &host;
     static OfxImageEffectSuiteV1 es = *OFX::Private::gEffectSuite;
     es.clipGetImage = clipGetImage;
+    es.clipGetRegionOfDefinition = clipGetRegionOfDefinition;
     OFX::Private::gEffectSuite = &es;
     OFX::getImageEffectHostDescription()->temporalClipAccess = true;
 
