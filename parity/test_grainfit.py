@@ -29,7 +29,8 @@ SeGrain's model on the 2-octave fBm of ofxsNoise.h, ported to numpy here
   3 pixels;
 - a channel without grain beside two with grain under a mix gives the
   others' sizes and the mix with its size given (FitOptions.no_grain_size),
-  and grain in one channel only a mix of 0, not fitted;
+  as does a channel whose grain is only float rounding (Fit.no_grain), and
+  grain in one channel only a mix of 0, not fitted;
 - a black strip without grain leaves the fit unchanged, a plate whose
   green and blue are 0 gives them an intensity of 0 and their mean
   amplitude as the black, the bound of
@@ -315,6 +316,22 @@ class FitTest(unittest.TestCase):
         np.testing.assert_allclose(fit.size_x, sizes_x, rtol=.03)
         np.testing.assert_allclose(fit.size_y, sizes_y, rtol=.03)
         self.assertEqual((fit.intensity[1], fit.black[1]), (0., 0.))
+        self.assertEqual(fit.no_grain, [False, True, False])
+        # a fixed black is not green's: its intensity stays 0
+        black = gf.fit(stats, self.model, gf.FitOptions(fixed_black=.06))
+        self.assertEqual((black.intensity[1], black.black[1]), (0., .06))
+        # green's grain only float rounding: no grain, the same fit
+        rounded, _ = render(sizes_x, sizes_y, .3, .6, 128,
+                            intensity=(.5, 0., 1.), black=(.02, 2e-7, 0.))
+        stats = gf.measure(rounded, source)
+        self.assertTrue(0. < max(s.sigma[1] for s in stats.levels)
+                        < gf.MIN_GRAIN_SIGMA)
+        same = gf.fit(stats, self.model, gf.FitOptions(
+            no_grain_size=(None, (2.4, 2.4), None)))
+        self.assertEqual(same.no_grain, [False, True, False])
+        np.testing.assert_array_equal(same.size_x, fit.size_x)
+        self.assertEqual((same.mix, same.intensity[1], same.black[1]),
+                         (fit.mix, 0., 0.))
         # under a blur of 1 pixel, without green's size: the hidden field
         # has the mean of the measured fields' lengths, blurred
         blurred, blurred_source = render(sizes_x, sizes_y, .3, .6, 128,
@@ -656,7 +673,7 @@ class CppTwinTest(unittest.TestCase):
             with open(os.path.join(directory, "cases.txt"),
                       encoding="utf-8") as f:
                 names = f.read().split()
-            self.assertEqual(len(names), 16)
+            self.assertEqual(len(names), 18)
             first = None
             for name in names:
                 with self.subTest(case=name):
@@ -712,6 +729,8 @@ class CppTwinTest(unittest.TestCase):
                          case["black_fixed"])
         self.assertEqual([float(b) for b in fit.no_signal],
                          case["no_signal"])
+        self.assertEqual([float(b) for b in fit.no_grain],
+                         case["no_grain"])
         for key, options in (
                 ("non_negative", gf.FitOptions(non_negative_intensity=True)),
                 ("fixed_black_non_negative", gf.FitOptions(

@@ -78,13 +78,14 @@
  * - The mix with FitOptions::fixedMix or a model without a mix (mixFixed), and the blur with FitOptions::identifyBlur
  *   false (for a generator that can't render one): fixed, not fitted.
  * - The skew: measured and reported, never fitted.
- * - Levels without grain in a channel (a black area with a black of 0, a clipped highlight) give that channel no
- *   correlation: they weigh nothing in the mix, the autocorrelations, the residual and the skew, and count as an
- *   amplitude of 0 in the line fit. A pair of channels without a level where both have grain is left out of the mix
- *   fit (with grain in one channel only, the mix is 0 and mixFixed). A channel without grain at any level measures
- *   nothing of its field, which under a mix still enters the other channels: their un-mixing assumes its
- *   autocorrelation, that of FitOptions::noGrainSize, or else the mean of the measured channels' (their sizes are
- *   then approximate where the hidden field's size differs from theirs).
+ * - Levels without grain in a channel (a black area with a black of 0, a clipped highlight, or float rounding:
+ *   kMinGrainSigma) give that channel no correlation: they weigh nothing in the mix, the autocorrelations, the
+ *   residual and the skew, and count as an amplitude of 0 in the line fit. A pair of channels without a level where
+ *   both have grain is left out of the mix fit (with grain in one channel only, the mix is 0 and mixFixed). A channel
+ *   without grain at any level (noGrain, intensity 0) measures nothing of its field, which under a mix still enters
+ *   the other channels: their un-mixing assumes its autocorrelation, that of FitOptions::noGrainSize, or else the
+ *   mean of the measured channels' (their sizes are then approximate where the hidden field's size differs from
+ *   theirs).
  * - A negative intensity (grain about as strong at every level, or stronger in the shadows) is a valid line; a
  *   generator whose Intensity can't be negative sets FitOptions::nonNegativeIntensity, and intensityAtZero says
  *   which channels the bound set to 0.
@@ -237,18 +238,18 @@ struct FitOptions
     // line under that bound (Fit::intensityAtZero says which channels)
     bool nonNegativeIntensity = false;
     // per channel: the size (x, y, at render scale 1, as Fit::sizeX and sizeY, finite and at least 0) of its field if
-    // the channel has no grain at any level of the sample, ignored otherwise. Such a channel's field is not measured,
-    // but under a mix it still enters the other channels' grain, so their un-mixing assumes its autocorrelation: that
-    // of this size, which a generator sets to the Size it will render that channel at (the Size that it keeps), so that
-    // the other channels' sizes match the sample under it. A size of 0 along either axis (or -0) is no field at all, of
-    // variance 0; a caller whose Size can be NaN maps it to 0 (NaN is an invalid argument). Without it, the fit assumes
-    // the mean of the measured channels' autocorrelations (under an identified blur, the mean of their blurred
-    // lengths), exact up to the estimation noise when the hidden field has their size, and otherwise the other sizes
-    // are off by a fraction of the difference. On strips of 256 pixels at a mix of 0.3, with a hidden size of 2.4
-    // pixels beside sizes of 2.6 to 4, the other sizes come out within 0.6 % with this size and within 2.5 % without
-    // it; under a blur of 1 pixel, on strips of 128 pixels, the blur's own limit dominates: within 13 % with it or
-    // without it (doc/film-grain.md, section 8.3). Without a mix, it changes nothing but the size reported for that
-    // channel.
+    // the channel has no grain at any level of the sample (Fit::noGrain), ignored otherwise. Such a channel's field is
+    // not measured, but under a mix it still enters the other channels' grain, so their un-mixing assumes its
+    // autocorrelation: that of this size, which a generator sets to the Size it will render that channel at (the Size
+    // that it keeps), so that the other channels' sizes match the sample under it. A size of 0 along either axis (or
+    // -0) is no field at all, of variance 0; a caller whose Size can be NaN maps it to 0 (NaN is an invalid argument).
+    // Without it, the fit assumes the mean of the measured channels' autocorrelations (under an identified blur, the
+    // mean of their blurred lengths), exact up to the estimation noise when the hidden field has their size, and
+    // otherwise the other sizes are off by a fraction of the difference. On strips of 256 pixels at a mix of 0.3, with
+    // a hidden size of 2.4 pixels beside sizes of 2.6 to 4, the other sizes come out within 0.6 % with this size and
+    // within 2.5 % without it; under a blur of 1 pixel, on strips of 128 pixels, the blur's own limit dominates: within
+    // 13 % with it or without it (doc/film-grain.md, section 8.3). Without a mix, it changes nothing but the size
+    // reported for that channel.
     std::array<std::optional<std::array<double, 2>>, 3> noGrainSize;
 };
 
@@ -285,6 +286,10 @@ struct Fit
     std::array<double, 3> black{};
     // per channel: the fitted intensity was negative, and FitOptions::nonNegativeIntensity set it to 0
     std::array<bool, 3> intensityAtZero{};
+    // per channel: no level has grain (kMinGrainSigma): its intensity is 0 and its black 0 (unless fixedBlack fixes
+    // the black), its size not measured (see sizeX), and a generator keeps its own. It is not intensity == 0 &&
+    // black == 0: a single negative level with nonNegativeIntensity gives those too, with grain
+    std::array<bool, 3> noGrain{};
     double residual = 0.; // RMS misfit of the autocorrelations of the channels with grain at lags 1..maxLag along x and y
     std::array<double, 3> skew{}; // measured, reported, never fitted
 };
@@ -302,8 +307,9 @@ struct SampleError
     using std::invalid_argument::invalid_argument;
 };
 
-// A sample whose sigma is at most this times max(1, |level|) in every level and channel has no grain (a copy of its
-// clean source): fit() refuses it (as the noise of float rounding, about 1e-7 of the level, is not grain).
+// A level's channel whose sigma is at most this times max(1, |level|) has no grain (as the noise of float rounding,
+// about 1e-7 of the level, is not grain): fit() leaves it out (Fit::noGrain for a channel without grain at any level),
+// and refuses a sample without grain in any level and channel (a copy of its clean source).
 constexpr double kMinGrainSigma = 1e-6;
 
 // Fits model's parameters to stats. Throws std::invalid_argument without a level, with a render scale that isn't

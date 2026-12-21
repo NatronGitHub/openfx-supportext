@@ -731,11 +731,12 @@ planeStatsOfGrid(std::vector<double> grid,
 namespace {
 // The steps of fit(), in its order (doc/film-grain.md, section 8.3).
 
+// Whether channel c of a level has grain: a sigma above kMinGrainSigma times max(1, |level|), not float rounding.
 bool
 hasGrain(const LevelStats& s,
          int c)
 {
-    return s.sigma[c] > 0.;
+    return s.sigma[c] > kMinGrainSigma * std::max( 1., std::fabs(s.level[c]) );
 }
 
 // 1. The mix: the lookup of the model's lag-0 correlations between the channels on the measured ones, pooled over the
@@ -1270,10 +1271,7 @@ fitLine(const SampleStats& stats,
         Fit& result)
 {
     for (int c = 0; c < 3; ++c) {
-        // (an absent field's channel has a variance of 0 without a mix, and no amplitude)
-        auto amplitude = [&](const LevelStats& s) {
-            return (noise.cov[c][c] > 0.) ? std::sqrt(s.sigma[c] * s.sigma[c] / noise.cov[c][c]) : 0.;
-        };
+        auto amplitude = [&](const LevelStats& s) { return hasGrain(s, c) ? std::sqrt(s.sigma[c] * s.sigma[c] / noise.cov[c][c]) : 0.; };
         const double meanL = pooled(stats, [&](const LevelStats& s) { return s.level[c]; });
         const double spread = pooled(stats, [&](const LevelStats& s) { return (s.level[c] - meanL) * (s.level[c] - meanL); });
         const double meanA = pooled(stats, amplitude);
@@ -1285,7 +1283,7 @@ fitLine(const SampleStats& stats,
             const double power = pooled(stats, [&](const LevelStats& s) { return s.level[c] * s.level[c]; });
             result.black[c] = b;
             result.intensity[c] = 0.;
-            if (power > 0.) {
+            if (power > 0. && !result.noGrain[c]) { // (a channel without grain has none, whatever its black)
                 result.intensity[c] = pooled(stats, [&](const LevelStats& s) { return s.level[c] * (amplitude(s) - b); })
                                       / power;
             }
@@ -1329,17 +1327,6 @@ fit(const SampleStats& stats,
             throw std::invalid_argument("GrainFit::fit: a noGrainSize must be finite and at least 0");
         }
     }
-    bool grain = false;
-    for (const LevelStats& s : stats.levels) {
-        for (int c = 0; c < 3; ++c) {
-            grain = grain || s.sigma[c] > kMinGrainSigma * std::max(1., std::fabs(s.level[c]));
-        }
-    }
-    if (!grain) {
-        // (else the sizes would be those of white noise, the limit, and the intensities 0)
-        throw SampleError("the sample has no grain (it is the same as its clean input, or flat): draw the rectangle over a "
-                          "grainy area of the plate, or connect the degrained plate to the clean input");
-    }
     Fit result;
     // per field, the pixels of the levels where its channel has grain; a channel without any (noGrain) measures
     // nothing, but its field still enters the others through the mix, and is assumed
@@ -1349,7 +1336,7 @@ fit(const SampleStats& stats,
             pixels[k] += hasGrain(s, k) ? double(s.pixelCount) : 0.;
         }
     }
-    std::array<bool, 3> noGrain{};
+    std::array<bool, 3>& noGrain = result.noGrain;
     // the lengths of the fields of the channels without grain, in sample pixels per noise unit: those that
     // FitOptions::noGrainSize gives, and under a blur the mean of the measured fields' for the others (see below);
     // a noGrainSize of 0 along either axis is no field at all (absent), of variance 0
@@ -1365,6 +1352,11 @@ fit(const SampleStats& stats,
         }
     }
     const double measuredChannels = double( std::count(noGrain.begin(), noGrain.end(), false) );
+    if ( std::all_of(noGrain.begin(), noGrain.end(), [](bool b) { return b; }) ) {
+        // (else the sizes would be those of white noise, the limit, and the intensities 0)
+        throw SampleError("the sample has no grain (it is the same as its clean input, or flat): draw the rectangle over a "
+                          "grainy area of the plate, or connect the degrained plate to the clean input");
+    }
     // the fields' variances before a blur: the planes', 0 for an absent field
     auto fieldVariance = [&](int k) { return absent[k] ? 0. : model.planes[k].variance; };
     std::array<double, 3> variance{}; // the fields', V_k, times r_k under a blur

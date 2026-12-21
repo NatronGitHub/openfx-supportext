@@ -85,9 +85,9 @@ _SIZE_MIN, _SIZE_MAX, _SIZE_CANDIDATES = 0.1, 100., 2000
 # the largest mix that fit() looks up or accepts: at 1, every channel is the
 # luminance and the un-mixing is singular
 MIX_MAX = .999
-# a sample whose sigma is at most this times max(1, |level|) in every level
-# and channel has no grain, and fit() refuses it (ofxsGrainFit.h's
-# kMinGrainSigma)
+# a level's channel whose sigma is at most this times max(1, |level|) has
+# no grain (float rounding): fit() leaves it out, and refuses a sample
+# without grain in any level and channel (ofxsGrainFit.h's kMinGrainSigma)
 MIN_GRAIN_SIGMA = 1e-6
 # the mix lookup: _MIX_CANDIDATES + 1 candidates from -1 to MIX_MAX
 _MIX_CANDIDATES = 2000
@@ -233,12 +233,13 @@ class FitOptions:
             amplitude (the least-squares line under that bound).
         no_grain_size: per channel, None or the size (x, y), at render
             scale 1 as Fit.size_x and size_y, finite and at least 0, of its
-            field if the channel has no grain at any level of the sample,
-            ignored otherwise: the other channels' un-mixing assumes that
-            field's autocorrelation (without it, the mean of the measured
-            channels'), and it is the size reported for that channel. A size
-            of 0 along either axis means no field (a variance of 0); a
-            caller maps a NaN size to 0.
+            field if the channel has no grain at any level of the sample
+            (Fit.no_grain), ignored otherwise: the other channels'
+            un-mixing assumes that field's autocorrelation (without it,
+            the mean of the measured channels'), and it is the size
+            reported for that channel. A size of 0 along either axis
+            means no field (a variance of 0); a caller maps a NaN size
+            to 0.
     """
     render_scale: typing.Sequence[float] = (1., 1.)
     fixed_black: typing.Optional[float] = None
@@ -294,6 +295,9 @@ class Fit:
         black: (3,) the black of each channel.
         intensity_at_zero: per channel, whether the fitted intensity was
             negative and FitOptions.non_negative_intensity set it to 0.
+        no_grain: per channel, whether no level has grain
+            (MIN_GRAIN_SIGMA): its intensity is 0 and its black 0 (unless
+            the options fix the black), its size not measured (see size_x).
         residual: the RMS misfit of the autocorrelations of the channels
             with grain at the lags 1..max_lag along x and y.
         skew: (3,) the measured skew, never fitted.
@@ -313,6 +317,7 @@ class Fit:
     intensity: np.ndarray
     black: np.ndarray
     intensity_at_zero: typing.List[bool]
+    no_grain: typing.List[bool]
     residual: float
     skew: np.ndarray
 
@@ -649,7 +654,9 @@ def _pooled(stats, value, use=None):
 
 
 def _has_grain(s, c):
-    return s.sigma[c] > 0.
+    """Whether channel c of a level has grain: a sigma above
+    MIN_GRAIN_SIGMA times max(1, |level|), not float rounding."""
+    return bool(s.sigma[c] > MIN_GRAIN_SIGMA * max(1., abs(s.level[c])))
 
 
 def _fit_mix(stats, model, variance):
@@ -977,24 +984,22 @@ def _residual(cov, a_mat, channels, predicted, no_grain):
     return math.sqrt(squares / (2 * int(grain.sum()) * max(max_lag, 1)))
 
 
-def _fit_line(stats, cov, options):
+def _fit_line(stats, cov, options, no_grain):
     """5. The intensity and the black, per channel: a weighted line fit of
     the amplitude against the level. A channel whose levels don't spread
     can't tell the two apart: at a level L > 0, its black is fixed at 0;
     at the level 0 (no signal), its black is the mean amplitude and its
     intensity 0. options.fixed_black, if not None, fixes every channel's
     black. With options.non_negative_intensity, a negative intensity is
-    0, and the black, if fitted, the mean amplitude. Returns (intensity,
+    0, and the black, if fitted, the mean amplitude. A channel without
+    grain (no_grain) has intensity 0. Returns (intensity,
     black, black fixed, no signal, intensity at zero)."""
     fixed_black = options.fixed_black
     weights = np.array([s.pixel_count for s in stats.levels], np.float64)
     level = np.array([s.level for s in stats.levels])
-    # (an absent field's channel has a variance of 0 without a mix, and no
-    # amplitude)
-    variance = np.diag(cov)
-    amplitude = np.array([np.sqrt(np.divide(
-        np.asarray(s.sigma) ** 2, variance, out=np.zeros(3),
-        where=variance > 0.)) for s in stats.levels])
+    amplitude = np.array([[math.sqrt(s.sigma[c] ** 2 / cov[c, c])
+                           if _has_grain(s, c) else 0. for c in range(3)]
+                          for s in stats.levels])
     intensity = np.zeros(3)
     black = np.zeros(3)
     black_fixed = [False] * 3
@@ -1014,8 +1019,9 @@ def _fit_line(stats, cov, options):
             b = 0. if fixed_black is None else fixed_black
             black[c] = b
             power = (weights * lv * lv).sum()
+            # (a channel without grain has none, whatever its black)
             intensity[c] = ((weights * lv * (a - b)).sum() / power
-                            if power > 0. else 0.)
+                            if power > 0. and not no_grain[c] else 0.)
         elif no_signal[c]:
             black[c] = mean_a
         else:
@@ -1064,18 +1070,17 @@ def fit(stats, model, options=None):
                                      and np.all(np.asarray(size) >= 0.)):
             raise ValueError("a no_grain_size must be 2 sizes, finite and"
                              " at least 0")
-    if not any(np.any(np.asarray(s.sigma) > MIN_GRAIN_SIGMA * np.maximum(
-            1., np.abs(np.asarray(s.level)))) for s in stats.levels):
-        raise SampleError("the sample has no grain (it is the same as its"
-                          " clean input, or flat): draw the rectangle over a"
-                          " grainy area of the plate, or connect the degrained"
-                          " plate to the clean input")
     # per field, the pixels of the levels where its channel has grain; a
     # channel without any measures nothing, but its field still enters the
     # others through the mix, and is assumed
     pixels = [sum(s.pixel_count for s in stats.levels if _has_grain(s, k))
               for k in range(3)]
     no_grain = np.array([not p for p in pixels])
+    if no_grain.all():
+        raise SampleError("the sample has no grain (it is the same as its"
+                          " clean input, or flat): draw the rectangle over a"
+                          " grainy area of the plate, or connect the degrained"
+                          " plate to the clean input")
     # the lengths of the fields of the channels without grain, in sample
     # pixels per noise unit: those that options.no_grain_size gives, and
     # under a blur the mean of the measured fields' for the others; a size
@@ -1203,13 +1208,14 @@ def fit(stats, model, options=None):
              for k in range(3)]
     residual = _residual(cov, a_mat, channels, predicted, no_grain)
     intensity, black, black_fixed, no_signal, at_zero = _fit_line(
-        stats, cov, options)
+        stats, cov, options, no_grain)
     skew = np.array([_pooled(stats, lambda s, c=c: s.skew[c],
                              lambda s, c=c: _has_grain(s, c))
                      for c in range(3)])
     return Fit(sizes[0], sizes[1], below, above, blur_sigma, identified,
                ambiguous, evidence, mix, mix_fixed, black_fixed, no_signal,
-               intensity, black, at_zero, residual, skew)
+               intensity, black, at_zero, [bool(b) for b in no_grain],
+               residual, skew)
 
 
 def correlation_area(level, c, area_lag=AREA_LAG):
