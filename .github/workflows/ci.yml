@@ -25,11 +25,13 @@ on:
       - '**.md'
       - '**/.gitignore'
       - gpl-header-c.txt
-      - 'tests/cmake/tools/**'
+      - 'tests/cmake/tools/**/*.py'
+      - 'tests/cmake/tools/**/*.sh'
       - 'tools/glad/**'
   # Changes that no job builds, runs or reads run no CI: the docs (doc/, the Markdown files,
-  # LICENSE), the .gitignore files, the license header template, and tests/cmake/tools/ (maintainer
-  # scripts that no job runs: they regenerate a test header that is itself built), and tools/glad/
+  # LICENSE), the .gitignore files, the license header template, the scripts of tests/cmake/tools/
+  # (maintainer scripts that no job runs: they regenerate test data and doc tables; the C++ tools
+  # there are built by the Linux job), and tools/glad/
   # (the glad regeneration, which glad.yml checks; a glad/ change still runs this CI). Tests-only
   # changes still run CI; parity/ and tools/ have their own jobs.
   pull_request:
@@ -40,7 +42,8 @@ on:
       - '**.md'
       - '**/.gitignore'
       - gpl-header-c.txt
-      - 'tests/cmake/tools/**'
+      - 'tests/cmake/tools/**/*.py'
+      - 'tests/cmake/tools/**/*.sh'
       - 'tools/glad/**'
   # on demand, for any branch: every job but macOS
   workflow_dispatch:
@@ -73,10 +76,11 @@ jobs:
       os: ${{ matrix.os }}
       shell: ${{ matrix.shell }}
 
-  # The unit tests of the parity tools (parity/): the .nk writer and the reference-host side of the
-  # comparison, without the reference host, the grain statistics, and the transforms and render
-  # step of rows_compat.py, run isolated (-I) on the system Python, with numpy for the diff_row()
-  # check, the grain statistics and rows_compat.py's transforms.
+  # The unit tests of the parity tools (every parity/test_*.py: the .nk writer and the reference-host
+  # side of the comparison, without the reference host, the grain statistics, the grain fit's numpy
+  # twin, and the transforms and render step of rows_compat.py), run isolated (-I) on the system
+  # Python, with numpy. test_grainfit.py's comparison with the C++ program runs in ctest
+  # (functional_grain_fit_twin); here it skips.
   parity:
     name: Parity tools (Python unit tests)
     # not on drafts, nor on pull requests labelled ci:skip (only Windows runs then)
@@ -88,14 +92,12 @@ jobs:
         uses: actions/checkout@v7
       - name: Install numpy
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends python3-numpy
-      - name: test_nk.py
-        run: python3 -I parity/test_nk.py -v
-      - name: test_refhost_diff.py
-        run: python3 -I parity/test_refhost_diff.py -v
-      - name: test_grainstats.py
-        run: python3 -I parity/test_grainstats.py -v
-      - name: test_rows_compat.py
-        run: python3 -I parity/test_rows_compat.py -v
+      - name: parity/test_*.py
+        run: |
+          # every file runs, even after a failure; the step fails at the end if one failed
+          rc=0
+          for t in parity/test_*.py; do python3 -I "$t" -v || rc=1; done
+          exit $rc
 
   # The unit tests of the maintainer tools (tools/, such as released_versions.py, which the
   # plug-in repositories run from their SupportExt submodule): Python standard library only,
@@ -111,8 +113,10 @@ jobs:
         uses: actions/checkout@v7
       - name: tools/test_*.py
         run: |
-          set -eo pipefail
-          for t in tools/test_*.py; do python3 -I "$t" -v; done
+          # every file runs, even after a failure; the step fails at the end if one failed
+          rc=0
+          for t in tools/test_*.py; do python3 -I "$t" -v || rc=1; done
+          exit $rc
 
   # GCC 14 on arm64 (aarch64), the compiler of Natron's Linux aarch64 packages, where ofxsFilter.h enables the
   # float RGBA vector kernel: the CMake helper tests only (tests/cmake, whose functional_vector_identity compares that
@@ -233,28 +237,11 @@ jobs:
           ref: master
           path: openfx
       - name: MSVC developer environment
-        shell: pwsh
-        # x64 (host and target), as ilammy/msvc-dev-cmd did, without its Node.js 20 action (#322):
-        # Visual Studio's own Launch-VsDevShell.ps1 (found with vswhere), then the variables it set or
-        # changed (Path, INCLUDE, LIB, VCToolsInstallDir...) are passed to the next steps (GITHUB_ENV; a value
-        # with a line break in GITHUB_ENV's multiline form, name<<delimiter, so that it can't corrupt the file)
-        run: |
-          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
-          $vs = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
-          if (-not $vs) { echo "::error::no Visual Studio with the x64 C++ tools"; exit 1 }
-          $before = @{}
-          Get-ChildItem env: | ForEach-Object { $before[$_.Name] = $_.Value }
-          & "$vs\Common7\Tools\Launch-VsDevShell.ps1" -Arch amd64 -HostArch amd64 -SkipAutomaticLocation
-          if (-not (Get-Command cl -ErrorAction SilentlyContinue)) { echo "::error::cl is not on the Path"; exit 1 }
-          Get-ChildItem env: | Where-Object { $before[$_.Name] -cne $_.Value } |
-            ForEach-Object {
-              if ($_.Value -match "[`r`n]") {
-                $eof = "SX_EOF_" + [guid]::NewGuid().ToString("N")
-                "$($_.Name)<<$eof`n$($_.Value)`n$eof"
-              } else {
-                "$($_.Name)=$($_.Value)"
-              }
-            } | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+        # x64 (host and target), with Visual Studio's own Launch-VsDevShell.ps1 (the composite action, which the
+        # plug-in repositories share)
+        uses: ./.github/actions/msvc-dev
+        with:
+          arch: x64
       - name: Compile
         shell: pwsh
         # the top-level CMakeLists.txt compile check (Ninja, cl from the developer
@@ -265,6 +252,16 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cmake --build "$env:RUNNER_TEMP/supportext-check" --parallel $env:NUMBER_OF_PROCESSORS
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: CMake 3.31 for regression_oldpolicy
+        # from PyPI, as build-one.yml's functional step on Linux and macOS (CMake 4 rejects its 3.1 policies);
+        # not fatal here: regression_oldpolicy, which runs with it (SX_CMAKE3) even though the runner's CMake is 3.x,
+        # then fails (SX_REQUIRE_CMAKE3)
+        shell: pwsh
+        run: |
+          python -m venv "$env:RUNNER_TEMP/cmake3"
+          if ($LASTEXITCODE -eq 0) { & "$env:RUNNER_TEMP/cmake3/Scripts/pip.exe" install -q 'cmake==3.31.*' }
+          if ($LASTEXITCODE -ne 0) { echo "::error::installing CMake 3.31 for regression_oldpolicy failed" }
+          exit 0
       - name: CMake helper, functional tests
         id: functional
         shell: pwsh
@@ -274,14 +271,15 @@ jobs:
         # (/O2, NDEBUG), so that the tests check the optimised code of the released plug-ins
         # (#322; without a build type, MSVC builds Debug: /Od /RTC1). Without the unload tests
         # (openfx has no plugin-unload-test on Windows) and the _contract builds (not defined
-        # with MSVC). regression_oldpolicy is disabled if the runner's CMake is 4 (no CMake 3
-        # is installed here; the Linux and macOS jobs run it). With OFX_X86_64_V2 (openfx's
+        # with MSVC). regression_oldpolicy runs with the CMake 3.31 of the step above
+        # (SX_CMAKE3), and fails without it (SX_REQUIRE_CMAKE3). With OFX_X86_64_V2 (openfx's
         # cmake/OpenFX.cmake), /arch:SSE4.2, as the Windows x86-64 plug-ins (x86-64-v2,
         # NatronGitHub/Natron#2949): every C and C++ compile of the tree (ninja -t commands: the test
         # targets, the SupportExt sources in them, openfx's) must have it; none is left out.
         run: |
           cmake -S tests/cmake -B "$env:RUNNER_TEMP/supportext-cmake-tests" -G Ninja -DOPENFX_DIR="$PWD/openfx" `
-            -DCMAKE_CXX_COMPILER=cl -DCMAKE_BUILD_TYPE=Release -DOFX_X86_64_V2=ON
+            -DCMAKE_CXX_COMPILER=cl -DCMAKE_BUILD_TYPE=Release -DOFX_X86_64_V2=ON `
+            -DSX_REQUIRE_CMAKE3=ON "-DSX_CMAKE3=$env:RUNNER_TEMP/cmake3/Scripts/cmake.exe"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $cmds = @(ninja -C "$env:RUNNER_TEMP/supportext-cmake-tests" -t commands | Where-Object { $_ -match '\.(c|cpp)( |$)' })
           $v2 = @($cmds | Where-Object { $_.Contains('/arch:SSE4.2') })

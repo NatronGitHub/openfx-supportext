@@ -1,4 +1,5 @@
-// functional_merge_infinite: the Merge operators of ofxsMerging.h on infinite float inputs.
+// functional_merging: the Merge operators of ofxsMerging.h: infinite and huge inputs, the fast path, rows and
+// integer depths, the output check, and the MergeLimit helpers.
 //
 // What it checks:
 // - an infinite input is kept, not clamped to +-FLT_MAX: Plus, Copy, Min, Max and Hypot of an infinity are
@@ -34,6 +35,14 @@
 // responsibility of the operator that would make it.
 //
 // Prints one line per failed check, and exits with 0 if all passed.
+//
+// The checks pass constants beyond the float range (1e39) to the conversions, and MSVC, once it has inlined
+// roundFromDouble(), folds its first T(v) although its range test excludes such a value, and warns of an
+// overflow in constant arithmetic (C4756). Plug-ins convert pixel values, never such constants.
+#ifdef _MSC_VER
+#pragma warning(disable : 4756)
+#endif
+
 #include <algorithm>
 #include <cfloat>
 #include <cmath>
@@ -43,13 +52,12 @@
 #include <limits>
 #include <vector>
 
+#include "SxCheck.h"
+
 #include "ofxsLut.h" // OFX::luminance
 #include "ofxsMerging.h"
 
 namespace {
-
-int gChecks = 0;
-int gFailures = 0;
 
 // v is the value, expected the result: equal, or both NaN (never expected here)
 void
@@ -57,9 +65,7 @@ check(float v,
       float expected,
       const char* what)
 {
-    ++gChecks;
-    if ( !(v == expected) ) {
-        ++gFailures;
+    if ( !SxCheck::count(v == expected) ) {
         std::printf("FAIL: %s (%.9g, expected %.9g)\n", what, v, expected);
     }
 }
@@ -233,6 +239,10 @@ checkInteger()
     const unsigned char Bzero[4] = { 0, 0, 0, 0 };
     mergePixel<eMergePinLight, unsigned char, 4, 255>(false, Amax, Amax[3], Bzero, Bzero[3], d8);
     check(d8[0], 255, "8-bit Pin Light: 2 (255 - 127) = 256 gives 255, not a wrapped value");
+    const unsigned char greyA[4] = { 100, 100, 100, 255 };
+    const unsigned char greyB[4] = { 50, 50, 50, 255 };
+    mergePixel<eMergeHue, unsigned char, 4, 255>(false, greyA, greyA[3], greyB, greyB[3], d8);
+    check(d8[0], 50, "8-bit Hue (an HSL mode, whose inputs mergeFiniteInput leaves unchanged): a grey's hue on a grey gives B");
     const unsigned short A16[3] = { 10000, 60000, 32768 };
     const unsigned short B16[3] = { 50000, 20000, 0 };
     unsigned short d16[3];
@@ -350,9 +360,7 @@ checkLimitHelpers()
         const double written = ( MergeLimit(r[0][0]) * r[1][0] + MergeLimit(r[0][1]) * r[1][1] + MergeLimit(r[0][2]) * r[1][2] +
                                  MergeLimit(r[0][3]) * r[1][3] ).value();
         const double dot = mergeLimitDot(r[0], r[1]);
-        ++gChecks;
-        if ( !( (dot == written) && ( std::signbit(dot) == std::signbit(written) ) ) ) {
-            ++gFailures;
+        if ( !SxCheck::count( (dot == written) && ( std::signbit(dot) == std::signbit(written) ) ) ) {
             std::printf("FAIL: mergeLimitDot (%.17g, expected %.17g)\n", dot, written);
         }
     }
@@ -367,9 +375,7 @@ checkSame(float v,
           float expected,
           const char* what)
 {
-    ++gChecks;
-    if ( !( (std::memcmp(&v, &expected, sizeof v) == 0) || ( std::isnan(v) && std::isnan(expected) ) ) ) {
-        ++gFailures;
+    if ( !SxCheck::count( (std::memcmp(&v, &expected, sizeof v) == 0) || ( std::isnan(v) && std::isnan(expected) ) ) ) {
         std::printf("FAIL: %s (%.9g, expected %.9g)\n", what, v, expected);
     }
 }
@@ -435,10 +441,8 @@ checkDeviation(const char* what,
                double exact,
                double largest)
 {
-    ++gChecks;
     const double tolerance = 4. * ulpOf( (std::max)( largest, std::fabs(exact) ) );
-    if ( !(std::fabs( (double)v - exact ) <= tolerance) ) {
-        ++gFailures;
+    if ( !SxCheck::count(std::fabs( (double)v - exact ) <= tolerance) ) {
         std::printf("FAIL: %s: float %.9g, double %.17g, tolerance %.3g\n", what, v, exact, tolerance);
     }
 }
@@ -711,7 +715,5 @@ main()
     checkFastPath();
     checkFloatDeviation();
     checkOutputCheck();
-    std::printf("merge infinite: %d checks, %d failed\n", gChecks, gFailures);
-
-    return gFailures ? 1 : 0;
+    return SxCheck::summary("merging");
 }

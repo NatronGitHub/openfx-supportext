@@ -44,7 +44,14 @@ a weighted line fit of the amplitude against the level.
   its noise function, through a Fourier transform (numpy.fft); a Model
   holds three of them and the generator's conventions.
 - fit() fits the generator's parameters to the statistics.
-- compare() compares the statistics of two grain samples.
+- compare() compares the statistics of two grain samples. With
+  correlation_area() and CompareTolerances, it is the twin of the C++
+  side of SeGrain's planned sample analysis. The consumers' parity tests
+  use grainstats.py's compare() instead, whose correlation area sums the
+  squared 2-D autocorrelation over every (dx, dy) lag, from the Fourier
+  transform of the grain, each lag corrected for its estimation bias;
+  correlation_area() here takes the autocorrelation as separable, from
+  the lags along x and along y that measure() gives.
 
 The C++ library is ofxsGrainFit.h; both give the same results within the
 rounding (test_grainfit.py checks it on the C++ test program's samples).

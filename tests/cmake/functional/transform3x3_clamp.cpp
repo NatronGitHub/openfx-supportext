@@ -455,8 +455,6 @@ main()
     SxMock::Host host;
     SxMock::currentHost() = &host;
 
-    int& checks = SxCheck::gChecks;
-    int& failures = SxCheck::gFailures;
     double worstRows[2] = { 0., 0. }; // Clamp off, on
     double worstOther[3] = { 0., 0., 0. }; // Supersampling, Exact, Feline with Clamp on, from the reference
     for (const ClampParityScene& sc : kClampParityScenes) {
@@ -465,9 +463,7 @@ main()
         const std::vector<float> out = render(sc, src, eRows, sc.clamp);
         const double d = fromReference(sc, out);
         worstRows[sc.clamp] = (std::max)(worstRows[sc.clamp], d);
-        ++checks;
-        if ( !(d <= kRowsTolerance) ) {
-            ++failures;
+        if ( SxCheck::fails(!(d <= kRowsTolerance)) ) {
             std::printf("FAIL %s, Rows: %.3g from the reference\n", sc.id, d);
         }
         if ( !sc.clamp || (sc.mix != 1.) ) {
@@ -478,9 +474,7 @@ main()
         for (float v : out) {
             lowest = (std::min)(lowest, v);
         }
-        ++checks;
-        if ( !(lowest >= 0.f) ) {
-            ++failures;
+        if ( SxCheck::fails(!(lowest >= 0.f)) ) {
             std::printf("FAIL %s, Rows: %g in the output\n", sc.id, lowest);
         }
         if ( (sc.source == eClampSourceNeg) || (sc.source == eClampSourceNegY) ) {
@@ -489,9 +483,7 @@ main()
             for (size_t i = 2; i < out.size(); i += 4) {
                 dB = (std::max)( dB, static_cast<double>( std::abs(out[i] - off[i]) ) );
             }
-            ++checks;
-            if ( !(dB <= 1e-6) ) {
-                ++failures;
+            if ( SxCheck::fails(!(dB <= 1e-6)) ) {
                 std::printf("FAIL %s, Rows: B (2 -> 3) %.3g from the render without Clamp\n", sc.id, dB);
             }
         }
@@ -500,9 +492,7 @@ main()
             const std::vector<float> on = render(sc, src, m, true);
             std::vector<float> clipped = render(sc, src, m, false);
             OFX::ofxsFilterClipNegative( clipped.data(), static_cast<int>( clipped.size() ) );
-            ++checks;
-            if ( std::memcmp( on.data(), clipped.data(), on.size() * sizeof(float) ) != 0 ) {
-                ++failures;
+            if ( SxCheck::fails(std::memcmp( on.data(), clipped.data(), on.size() * sizeof(float) ) != 0) ) {
                 std::printf("FAIL %s, %s: not the render without Clamp set to 0 where negative\n", sc.id, kDownscaleNames[m]);
             }
             worstOther[m] = (std::max)( worstOther[m], fromReference(sc, on) );
@@ -513,15 +503,11 @@ main()
             const std::vector<float> released = render(sc, src, m, true, false, OFX::FilterClampEnum::eFilterClampSourceRange);
             const bool same = std::memcmp( dering.data(), released.data(), dering.size() * sizeof(float) ) == 0;
             OFX::ofxsFilterClipNegative( dering.data(), static_cast<int>( dering.size() ) );
-            ++checks;
-            if ( std::memcmp( both.data(), dering.data(), both.size() * sizeof(float) ) != 0 ) {
-                ++failures;
+            if ( SxCheck::fails(std::memcmp( both.data(), dering.data(), both.size() * sizeof(float) ) != 0) ) {
                 std::printf("FAIL %s, %s: Clamp and Deringing are not Deringing set to 0 where negative\n", sc.id, kDownscaleNames[m]);
             }
             if ( (m != eExact) || (sc.transform != eClampScale) ) {
-                ++checks;
-                if (!same) {
-                    ++failures;
+                if ( SxCheck::fails(!same) ) {
                     std::printf("FAIL %s, %s: Deringing is not the released Clamp\n", sc.id, kDownscaleNames[m]);
                 }
             }
@@ -568,23 +554,17 @@ main()
                 }
                 worst = (std::max)(worst, farthest);
                 const char* name = rowsScene ? "Rows" : "Exact";
-                checks += 3;
-                if ( !(farthest <= 1e-6) ) {
-                    ++failures;
+                if ( SxCheck::fails( !(farthest <= 1e-6) ) ) {
                     std::printf("FAIL Deringing, %s, Clamp %d: %.3g from the per-pass reference\n", name, (int)clamp, farthest);
                 }
-                if (outside) {
-                    ++failures;
+                if ( SxCheck::fails(outside) ) {
                     std::printf("FAIL Deringing, %s, Clamp %d: %d values outside the last pass's range\n", name, (int)clamp, outside);
                 }
-                if ( !(changed > 1e-3) ) {
-                    ++failures;
+                if ( SxCheck::fails( !(changed > 1e-3) ) ) {
                     std::printf("FAIL Deringing, %s, Clamp %d: the scene doesn't ring (%.3g)\n", name, (int)clamp, changed);
                 }
                 if (!clamp) {
-                    ++checks;
-                    if (wider == 0) {
-                        ++failures;
+                    if ( SxCheck::fails(wider == 0) ) {
                         std::printf("FAIL Deringing, %s: the 2D range clamps every value as the 1D one\n", name);
                     }
                 }
@@ -624,9 +604,7 @@ main()
                 }
             }
         }
-        ++checks;
-        if (differ) {
-            ++failures;
+        if ( SxCheck::fails(differ) ) {
             std::printf("FAIL Deringing, Exact: the axis-aligned two-pass render differs from the per-pixel one in %d of %d renders\n",
                         differ, renders);
         }
@@ -649,9 +627,7 @@ main()
                     caseMismatched += ( std::isnan(on[i]) != std::isnan(off[i]) );
                     infinite += std::isinf(on[i]);
                 }
-                ++checks;
-                if ( (caseNaNs == 0) || caseMismatched ) {
-                    ++failures;
+                if ( SxCheck::fails((caseNaNs == 0) || caseMismatched) ) {
                     std::printf("FAIL Deringing, NaN block, %s, Clamp %d: %ld values NaN without Deringing, %ld NaN with it in one only\n",
                                 kDownscaleNames[nc.d], (int)clamp, caseNaNs, caseMismatched);
                 }
@@ -672,16 +648,12 @@ main()
             for (size_t i = 0; i < lazy.size(); ++i) {
                 lazyMismatched += ( std::isnan(lazy[i]) != std::isnan(perPixelFeline[i]) );
             }
-            ++checks;
-            if (lazyMismatched) {
-                ++failures;
+            if ( SxCheck::fails(lazyMismatched) ) {
                 std::printf("FAIL Deringing, NaN block, Feline's lazy render: %s %ld values NaN in one only\n",
                             rendered ? "" : "not rendered;", lazyMismatched);
             }
         }
-        ++checks;
-        if (infinite) {
-            ++failures;
+        if ( SxCheck::fails(infinite) ) {
             std::printf("FAIL Deringing, NaN block: %ld infinite values\n", infinite);
         }
         std::printf("transform3x3 clamp: Deringing, Exact's two-pass render: %d renders; NaN block (Supersampling, Exact, Feline, Rows, per pixel): "

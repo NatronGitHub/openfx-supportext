@@ -93,24 +93,26 @@ set_tests_properties(functional_pocketfft_thread_local PROPERTIES
 # later CMake prints "SKIPPED: <why>", only right before its return(): ctest reports a test that
 # prints it as skipped, even if it fails afterwards.
 # oldpolicy declares cmake_minimum_required(VERSION 3.1), which CMake 4 rejects (policy versions
-# below 3.5 were removed): it runs with this CMake if it is 3.x, else with SX_CMAKE3. The Linux and
-# macOS CI jobs install CMake 3.31 for it and set SX_REQUIRE_CMAKE3, so that it runs, or fails,
-# whatever the runner's CMake (#275); elsewhere, without a CMake 3, it is disabled.
-set(SX_CMAKE3 "" CACHE FILEPATH "a CMake 3.x executable for regression_oldpolicy, if this CMake is 4 or later")
+# below 3.5 were removed): it runs with SX_CMAKE3 if it is set (and fails if SX_CMAKE3 is not a
+# CMake 3.x), else with this CMake if it is 3.x. Every CI job (Linux, macOS, MSVC and the weekly
+# MSYS2) installs CMake 3.31 from PyPI for it, passes it as SX_CMAKE3 and sets SX_REQUIRE_CMAKE3,
+# so that it runs with that CMake, or fails, whatever the runner's CMake (#275); elsewhere,
+# without a CMake 3, it is disabled.
+set(SX_CMAKE3 "" CACHE FILEPATH "a CMake 3.x executable for regression_oldpolicy (else this CMake, if it is 3.x)")
 option(SX_REQUIRE_CMAKE3 "make regression_oldpolicy fail, instead of disabling it, without a CMake 3.x" OFF)
 # SX_REQUIRE_VECTOR_KERNEL (CI's GCC and clang jobs): functional_vector_identity fails if its vector build has
 # the float RGBA vector type off (OFXS_FILTER_HAS_D4, ofxsFilter.h), so that the job really compares it
 option(SX_REQUIRE_VECTOR_KERNEL "make functional_vector_identity fail if the vector type is off in its vector build" OFF)
 set(_sx_cmake3 "")
-if(CMAKE_VERSION VERSION_LESS 4)
-  set(_sx_cmake3 "${CMAKE_COMMAND}")
-elseif(SX_CMAKE3)
+if(SX_CMAKE3)
+  # used even if it is not a CMake 3.x (a failed install in CI): the test then fails
+  set(_sx_cmake3 "${SX_CMAKE3}")
   execute_process(COMMAND "${SX_CMAKE3}" --version OUTPUT_VARIABLE _sx_cmake3_version RESULT_VARIABLE _sx_cmake3_result)
-  if(_sx_cmake3_result EQUAL 0 AND _sx_cmake3_version MATCHES "^cmake version 3[.]")
-    set(_sx_cmake3 "${SX_CMAKE3}")
-  else()
-    message(WARNING "SX_CMAKE3 (${SX_CMAKE3}) is not a CMake 3.x")
+  if(NOT (_sx_cmake3_result EQUAL 0 AND _sx_cmake3_version MATCHES "^cmake version 3[.]"))
+    message(WARNING "SX_CMAKE3 (${SX_CMAKE3}) is not a CMake 3.x: regression_oldpolicy will fail")
   endif()
+elseif(CMAKE_VERSION VERSION_LESS 4)
+  set(_sx_cmake3 "${CMAKE_COMMAND}")
 endif()
 foreach(_name visibility visibility_late visibility_twice oldpolicy)
   set(_cmake "${CMAKE_COMMAND}")

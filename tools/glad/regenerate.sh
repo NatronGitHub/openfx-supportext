@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Regenerate the OpenGL loader in glad/ (glad.h, glad.cpp, KHR/khrplatform.h) with glad 0.1.34,
-# then apply tools/glad/patches/*.patch in order. See tools/glad/README.md.
+# Regenerate the OpenGL loader in glad/ (glad.h, glad.cpp, KHR/khrplatform.h) with glad 0.1.34.
+# See tools/glad/README.md.
 #
 #   tools/glad/regenerate.sh [OUTDIR]   write into OUTDIR (default: glad/ of this checkout)
 #   tools/glad/regenerate.sh --check    regenerate and compare with glad/ (exit 1 on any difference)
@@ -56,16 +56,12 @@ echo "glad==$GLAD_VERSION --hash=sha256:$GLAD_SHA256" > "$tmp/requirements.txt"
 mkdir "$tmp/gen"
 (cd "$tmp/gen" && "$tmp/venv/bin/python" -I -W 'ignore:pkg_resources is deprecated:UserWarning' -m glad --quiet "${GLAD_ARGS[@]}" --out-path "$tmp/gen/out")
 
-# generate and patch in $tmp/glad; glad/ (or OUTDIR) changes only once every patch applied.
-# The plug-ins' build files compile no .c files, hence glad.cpp.
+# generate in $tmp/glad, which --check compares with glad/ and the other modes copy to glad/ (or
+# OUTDIR). The plug-ins' build files compile no .c files, hence glad.cpp.
 mkdir -p "$tmp/glad/KHR"
 cp "$tmp/gen/out/include/glad/glad.h" "$tmp/glad/glad.h"
 cp "$tmp/gen/out/src/glad.c" "$tmp/glad/glad.cpp"
 cp "$tmp/gen/out/include/KHR/khrplatform.h" "$tmp/glad/KHR/khrplatform.h"
-for p in "$here"/patches/*.patch; do
-  [[ -e $p ]] || continue
-  patch --quiet --forward -p2 -d "$tmp/glad" < "$p"
-done
 
 if [[ $check == 1 ]]; then
   for f in "${FILES[@]}"; do

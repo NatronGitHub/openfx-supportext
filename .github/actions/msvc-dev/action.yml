@@ -1,0 +1,55 @@
+name: MSVC developer environment
+description: >-
+  The environment of Visual Studio's developer shell for the next steps of the job, as
+  ilammy/msvc-dev-cmd set it, without its Node.js 20 action: Visual Studio's own
+  Launch-VsDevShell.ps1 (the latest Visual Studio with the C++ tools for the architecture, found
+  with vswhere; never a preview), then every variable that it set or changed (Path, INCLUDE, LIB,
+  VCToolsInstallDir...) in GITHUB_ENV, a value with a line break in GITHUB_ENV's multiline form
+  (name<<delimiter), so that it can't corrupt the file. It fails if cl is then not on the Path.
+  The host tools are always the x64 ones: Microsoft documents x64 and x86 hosts only, and arm64 as
+  a target only (the vcvarsall.bat table of
+  https://learn.microsoft.com/en-us/cpp/build/building-on-the-command-line#vcvarsall-syntax, and
+  the -HostArch table of
+  https://learn.microsoft.com/en-us/visualstudio/ide/reference/command-prompt-powershell#target-architecture-and-host-architecture).
+  SupportExt's CI runs only x64 on an x64 runner; it exercises neither arm64 (the x64-hosted cross
+  compiler, amd64_arm64) nor an ARM64 runner (where the x64 tools run under the x64 emulation of
+  Windows on Arm). SupportExt's CI calls it as ./.github/actions/msvc-dev; a repository with the
+  SupportExt submodule, after checking itself out with its submodules, as
+  ./SupportExt/.github/actions/msvc-dev; another repository as
+  NatronGitHub/openfx-supportext/.github/actions/msvc-dev@<commit sha>.
+inputs:
+  arch:
+    description: >-
+      the target architecture: x64 (native) or arm64 (cross, from the x64 tools)
+    required: false
+    default: x64
+runs:
+  using: composite
+  steps:
+    - name: Launch-VsDevShell.ps1
+      shell: pwsh
+      env:
+        MSVC_ARCH: ${{ inputs.arch }}
+      run: |
+        $arch = @{ x64 = 'amd64'; arm64 = 'arm64' }[$env:MSVC_ARCH]
+        if (-not $arch) { echo "::error::arch: x64 or arm64, not '$env:MSVC_ARCH'"; exit 1 }
+        # x64 host tools on every runner: Microsoft documents no arm64 host (see the description)
+        $hostArch = 'amd64'
+        $component = if ($arch -eq 'arm64') { 'Microsoft.VisualStudio.Component.VC.Tools.ARM64' } else { 'Microsoft.VisualStudio.Component.VC.Tools.x86.x64' }
+        $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+        $vs = & $vswhere -latest -products * -requires $component -property installationPath
+        if (-not $vs) { echo "::error::no Visual Studio with the $env:MSVC_ARCH C++ tools"; exit 1 }
+        echo "Visual Studio: $vs, target $arch, host $hostArch"
+        $before = @{}
+        Get-ChildItem env: | ForEach-Object { $before[$_.Name] = $_.Value }
+        & "$vs\Common7\Tools\Launch-VsDevShell.ps1" -Arch $arch -HostArch $hostArch -SkipAutomaticLocation
+        if (-not (Get-Command cl -ErrorAction SilentlyContinue)) { echo "::error::cl is not on the Path"; exit 1 }
+        Get-ChildItem env: | Where-Object { $before[$_.Name] -cne $_.Value } |
+          ForEach-Object {
+            if ($_.Value -match "[`r`n]") {
+              $eof = "SX_EOF_" + [guid]::NewGuid().ToString("N")
+              "$($_.Name)<<$eof`n$($_.Value)`n$eof"
+            } else {
+              "$($_.Name)=$($_.Value)"
+            }
+          } | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8

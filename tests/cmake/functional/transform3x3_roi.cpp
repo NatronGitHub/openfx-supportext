@@ -84,15 +84,13 @@
 #include <vector>
 
 #include "MockHost.h"
+#include "SxCheck.h"
 
 #include "ofxsFilter.h"
 #include "ofxsMaskMix.h"
 #include "ofxsTransform3x3.h"
 
 namespace {
-
-int gChecks = 0;
-int gFailures = 0;
 
 // a pixel coordinate already rounded (std::floor, std::ceil) as an int, clamped to the int range: the RoIs and RoDs
 // of the checks may be infinite or beyond it (functional_transform3x3_roi_sanitize stops on an overflowing cast). A NaN
@@ -101,8 +99,7 @@ int
 pixInt(double v)
 {
     if ( std::isnan(v) ) {
-        ++gChecks;
-        ++gFailures;
+        SxCheck::fails(true); // (a check of its own, counted only when it fails)
         std::printf("FAIL a NaN pixel coordinate\n");
     }
 
@@ -306,9 +303,7 @@ actionRoI(Instance& in,
     args.isThumbnailRender = false;
     RoISetter setter;
     in.plugin->getRegionsOfInterest(args, setter);
-    ++gChecks;
-    if (!setter.set) {
-        ++gFailures;
+    if ( SxCheck::fails(!setter.set) ) {
         std::printf("FAIL %s: no source RoI\n", c.id.c_str());
     }
 
@@ -421,6 +416,14 @@ isNear(double a,
     return std::abs(a - b) <= 1e-9 * (1. + std::abs(b));
 }
 
+// the rects are equal (==: -0 equals 0, unlike SxCheck::sameRect, which compares bits)
+bool
+equalRect(const OfxRectD& a,
+          const OfxRectD& b)
+{
+    return (a.x1 == b.x1) && (a.y1 == b.y1) && (a.x2 == b.x2) && (a.y2 == b.y2);
+}
+
 // run the case: the margin of Downscale Filtering on each side, against expected (if given, else
 // expectedMargin); the RoI with Downscale Filtering Supersampling doesn't depend on canTransform or Feline
 void
@@ -435,15 +438,11 @@ runCase(Instance& in,
     plain.fast = false;
     plain.rows = false;
     const OfxRectD offPlain = actionRoI(in, plain, false);
-    ++gChecks;
-    if ( (off.x1 != offPlain.x1) || (off.y1 != offPlain.y1) || (off.x2 != offPlain.x2) || (off.y2 != offPlain.y2) ) {
-        ++gFailures;
+    if ( SxCheck::fails(!equalRect(off, offPlain)) ) {
         std::printf("FAIL %s: with Downscale Filtering Supersampling, the RoI depends on canTransform or Feline\n", c.id.c_str());
     }
     const OfxRectD none = actionRoI(in, c, false, true);
-    ++gChecks;
-    if ( (none.x1 != off.x1) || (none.y1 != off.y1) || (none.x2 != off.x2) || (none.y2 != off.y2) ) {
-        ++gFailures;
+    if ( SxCheck::fails(!equalRect(none, off)) ) {
         std::printf("FAIL %s: the RoI with Downscale Filtering None is not Supersampling's\n", c.id.c_str());
     }
     const OfxPointD e = expected ? *expected : expectedMargin(c);
@@ -453,10 +452,8 @@ runCase(Instance& in,
     for (int k = 0; k < 4; ++k) {
         ok = ok && isNear(got[k], want[k]);
     }
-    ++gChecks;
-    if (!ok) {
-        ++gFailures;
-        if (gFailures < 20) {
+    if ( SxCheck::fails(!ok) ) {
+        if (SxCheck::gFailures < 20) {
             std::printf("FAIL %s: margins (x1 %.17g, y1 %.17g, x2 %.17g, y2 %.17g), expected (%.17g, %.17g)\n",
                         c.id.c_str(), got[0], got[1], got[2], got[3], e.x, e.y);
         }
@@ -595,9 +592,7 @@ testCases()
     }
     // not vacuous: the fielded render decides some margins in x and in y, the unfielded one some in y
     // (in x, the fielded widths are never smaller: the field halves y, which doubles d(x_src)/d(y_dst))
-    ++gChecks;
-    if ( !(gFieldDecides[1][0] > 0 && gFieldDecides[1][1] > 0 && gFieldDecides[0][1] > 0) ) {
-        ++gFailures;
+    if ( SxCheck::fails(!(gFieldDecides[1][0] > 0 && gFieldDecides[1][1] > 0 && gFieldDecides[0][1] > 0)) ) {
         std::printf("FAIL cases: the fielded render never decides a margin, or the unfielded one never in y\n");
     }
     std::printf("roi action: %d cases; the fielded render decides x in %d, y in %d; the unfielded x in %d, y in %d\n",
@@ -704,13 +699,6 @@ regionsOf(Instance& in,
     return (setter.set ? 1 : 0) + (hasRoD ? 2 : 0);
 }
 
-bool
-sameRect(const OfxRectD& a,
-         const OfxRectD& b)
-{
-    return (a.x1 == b.x1) && (a.y1 == b.y1) && (a.x2 == b.x2) && (a.y2 == b.y2);
-}
-
 // an RGBA image of the fake host (float or byte PIX), its bounds and RoD b, with the values v(x, y) in all components
 template <class PIX>
 struct RenderImageOf
@@ -728,17 +716,8 @@ struct RenderImageOf
                 std::fill_n( &data[( (size_t)(y - b.y1) * (b.x2 - b.x1) + (x - b.x1) ) * 4], 4, (PIX)v(x, y) );
             }
         }
-        props.p[kOfxImagePropData] = { (void*)&data[0] };
-        props.i[kOfxImagePropRowBytes] = { (int)( (b.x2 - b.x1) * 4 * sizeof(PIX) ) };
-        props.d[kOfxImagePropPixelAspectRatio] = { 1. };
-        props.s[kOfxImageEffectPropComponents] = { kOfxImageComponentRGBA };
-        props.s[kOfxImageEffectPropPixelDepth] = { std::is_same<PIX, float>::value ? kOfxBitDepthFloat : kOfxBitDepthByte };
-        props.s[kOfxImageEffectPropPreMultiplication] = { kOfxImagePreMultiplied };
-        props.i[kOfxImagePropRegionOfDefinition] = { b.x1, b.y1, b.x2, b.y2 };
-        props.i[kOfxImagePropBounds] = { b.x1, b.y1, b.x2, b.y2 };
-        props.s[kOfxImagePropField] = { kOfxImageFieldNone };
-        props.s[kOfxImagePropUniqueIdentifier] = { "image" };
-        props.d[kOfxImageEffectPropRenderScale] = { 1., 1. };
+        SxMock::setImageProps(props, &data[0], b, b, kOfxImageComponentRGBA,
+                              std::is_same<PIX, float>::value ? kOfxBitDepthFloat : kOfxBitDepthByte, kOfxImagePreMultiplied, "image");
     }
 
     PIX at(const OfxRectI& b,
@@ -826,9 +805,7 @@ testRenderUnknownFilter()
         OfxRectD roi, rod, otherRoI, otherRoD;
         regionsWith(f, f.fallback, &roi, &rod);
         regionsWith(f, f.other, &otherRoI, &otherRoD);
-        ++gChecks;
-        if ( sameRect(roi, otherRoI) && sameRect(rod, otherRoD) ) {
-            ++gFailures;
+        if ( SxCheck::fails(equalRect(roi, otherRoI) && equalRect(rod, otherRoD)) ) {
             std::printf("FAIL render unknown %s: options %d and %d have the same RoI and RoD\n", f.param, f.fallback, f.other);
         }
     }
@@ -851,26 +828,18 @@ testRenderUnknownFilter()
         } catch (const OFX::Exception::Suite& e) {
             status = e.status();
         }
-        ++gChecks;
-        if (status != kOfxStatFailed) {
-            ++gFailures;
+        if ( SxCheck::fails(status != kOfxStatFailed) ) {
             std::printf("FAIL render unknown %s %d: the render returns %s, not kOfxStatFailed\n", u.param, value, OFX::mapStatusToString(status));
         }
-        ++gChecks;
-        if (gPersistentMessage != std::string(kOfxMessageError) + ": " + u.message) {
-            ++gFailures;
+        if ( SxCheck::fails(gPersistentMessage != std::string(kOfxMessageError) + ": " + u.message) ) {
             std::printf("FAIL render unknown %s %d: the persistent message is \"%s\"\n", u.param, value, gPersistentMessage.c_str());
         }
         OfxRectD roi, rod;
         const int regions = regionsOf(in, &roi, &rod);
-        ++gChecks;
-        if ( !(regions & 1) ) {
-            ++gFailures;
+        if ( SxCheck::fails(!(regions & 1)) ) {
             std::printf("FAIL render unknown %s %d: no source RoI\n", u.param, value);
         }
-        ++gChecks;
-        if ( !(regions & 2) || !(rod.x1 < rod.x2) || !(rod.y1 < rod.y2) ) {
-            ++gFailures;
+        if ( SxCheck::fails(!(regions & 2) || !(rod.x1 < rod.x2) || !(rod.y1 < rod.y2)) ) {
             std::printf("FAIL render unknown %s %d: no RoD\n", u.param, value);
         }
         for (const auto& f : fallbacks) {
@@ -880,9 +849,7 @@ testRenderUnknownFilter()
             OfxRectD fallbackRoI, fallbackRoD;
             regionsWith(f, f.fallback, &fallbackRoI, &fallbackRoD);
             regionsWith(f, value, &roi, &rod);
-            ++gChecks;
-            if ( !sameRect(roi, fallbackRoI) || !sameRect(rod, fallbackRoD) ) {
-                ++gFailures;
+            if ( SxCheck::fails(!equalRect(roi, fallbackRoI) || !equalRect(rod, fallbackRoD)) ) {
                 std::printf("FAIL render unknown %s %d: the RoI or RoD is not that of option %d\n", u.param, value, f.fallback);
             }
         }
@@ -917,10 +884,8 @@ testRenderUnknownFilter()
             } catch (const OFX::Exception::Suite& e) {
                 status = e.status();
             }
-            ++gChecks;
-            if ( (status != kOfxStatOK) || !gPersistentMessage.empty() ||
-                 (*std::min_element( dst.data.begin(), dst.data.end() ) < 0.f) ) {
-                ++gFailures;
+            if ( SxCheck::fails((status != kOfxStatOK) || !gPersistentMessage.empty() ||
+                                 (*std::min_element( dst.data.begin(), dst.data.end() ) < 0.f)) ) {
                 std::printf("FAIL render unused unknown shutter offset %d (%s): %s, message \"%s\"\n", value,
                             directional ? "directional blur" : "Motion Blur 0", OFX::mapStatusToString(status), gPersistentMessage.c_str());
             }
@@ -944,9 +909,7 @@ rodOf(Instance& in,
 #endif
     dargs.isThumbnailRender = false;
     OfxRectD rod = { 0., 0., 0., 0. };
-    ++gChecks;
-    if ( !in.plugin->getRegionOfDefinition(dargs, rod) ) {
-        ++gFailures;
+    if ( SxCheck::fails(!in.plugin->getRegionOfDefinition(dargs, rod)) ) {
         std::printf("FAIL extend edges: no RoD\n");
     }
 
@@ -1155,9 +1118,7 @@ rowsRender(const RowsCfg& c,
     } catch (const OFX::Exception::Suite& e) {
         status = e.status();
     }
-    ++gChecks;
-    if (status != kOfxStatOK) {
-        ++gFailures;
+    if ( SxCheck::fails(status != kOfxStatOK) ) {
         std::printf("FAIL render, %s: %s\n", c.id, OFX::mapStatusToString(status));
     }
     gImages.clear();
@@ -1242,9 +1203,8 @@ rowsTile(const RowsCfg& c,
         (std::max)( sp.x1, pixInt(std::floor(r.x1 / fx)) ), (std::max)( sp.y1, pixInt(std::floor(r.y1 / fy)) ),
         (std::min)( sp.x2, pixInt(std::ceil(r.x2 / fx)) ), (std::min)( sp.y2, pixInt(std::ceil(r.y2 / fy)) )
     };
-    ++gChecks;
     if ( (crop.x1 >= crop.x2) || (crop.y1 >= crop.y2) ) {
-        ++gFailures;
+        SxCheck::fails(true); // the tile's one check (the comparison below), failed
         std::printf("FAIL tile %s (%d %d %d %d): the source RoI (%g %g %g %g) misses the source\n", c.id, tile.x1, tile.y1,
                     tile.x2, tile.y2, r.x1, r.y1, r.x2, r.y2);
 
@@ -1254,8 +1214,7 @@ rowsTile(const RowsCfg& c,
     const auto v = [k](int x, int y, int ch) { return rowsRamp(x, y, ch) * k; };
     const std::vector<PIX> whole = rowsRender<PIX>(c, tile, v, sp);
     const std::vector<PIX> part = rowsRender<PIX>(c, tile, v, crop);
-    if ( std::memcmp( whole.data(), part.data(), whole.size() * sizeof(PIX) ) != 0 ) {
-        ++gFailures;
+    if ( SxCheck::fails(std::memcmp( whole.data(), part.data(), whole.size() * sizeof(PIX) ) != 0) ) {
         std::printf("FAIL tile %s %s (%d %d %d %d): rendered from the source RoI (%d %d %d %d), it differs\n", c.id,
                     rowsDepth<PIX>(), tile.x1, tile.y1, tile.x2, tile.y2, crop.x1, crop.y1, crop.x2, crop.y2);
     }
@@ -1282,9 +1241,7 @@ rowsTiled(const RowsCfg& c)
             }
         }
     }
-    ++gChecks;
-    if (diff) {
-        ++gFailures;
+    if ( SxCheck::fails(diff) ) {
         std::printf("FAIL tiled %s: %d values differ from the whole render\n", c.id, diff);
     }
 }
@@ -1389,9 +1346,7 @@ extendRender(const RowsCfg& c,
             }
         }
     }
-    ++gChecks;
-    if ( wrong || (outside == 0) ) {
-        ++gFailures;
+    if ( SxCheck::fails(wrong || (outside == 0)) ) {
         std::printf("FAIL extend edges, %s %s: %d values differ from the padded source's, %d pixels outside the source\n", c.id,
                     rowsDepth<PIX>(), wrong, outside);
     }
@@ -1448,9 +1403,7 @@ extendClamped(const RowsCfg& c,
             }
         }
     }
-    ++gChecks;
-    if ( wrong || (outside == 0) ) {
-        ++gFailures;
+    if ( SxCheck::fails(wrong || (outside == 0)) ) {
         std::printf("FAIL extend edges, %s: %d values differ from the filter at the clamped point, %d pixels outside the source\n",
                     c.id, wrong, outside);
     }
@@ -1479,9 +1432,7 @@ extendTiles(const RowsCfg& c,
             if (hostClamp) {
                 hostClampRoI(gSrcRoD, 2. * c.par / c.rs.x, 2. / c.rs.y, &r);
             }
-            ++gChecks;
-            if ( !(r.x1 <= r.x2) || !(r.y1 <= r.y2) || OFX::Coords::rectIsInfinite(r) ) {
-                ++gFailures;
+            if ( SxCheck::fails(!(r.x1 <= r.x2) || !(r.y1 <= r.y2) || OFX::Coords::rectIsInfinite(r)) ) {
                 if (++bad <= 3) {
                     std::printf("FAIL extend edges, %s: tile (%d %d %d %d), the source RoI (%g %g %g %g) is not valid\n", c.id, t.x1, t.y1,
                                 t.x2, t.y2, r.x1, r.y1, r.x2, r.y2);
@@ -1492,9 +1443,7 @@ extendTiles(const RowsCfg& c,
             const OfxRectI sp = rowsSrcPix(c);
             if ( (r.x2 / fx <= sp.x1) || (r.x1 / fx >= sp.x2) || (r.y2 / fy <= sp.y1) || (r.y1 / fy >= sp.y2) ) {
                 const std::vector<float> d = rowsRender<float>(c, t);
-                ++gChecks;
-                if ( std::any_of(d.begin(), d.end(), [](float v) { return v != 0.f; }) ) {
-                    ++gFailures;
+                if ( SxCheck::fails(std::any_of(d.begin(), d.end(), [](float v) { return v != 0.f; })) ) {
                     std::printf("FAIL extend edges, %s: tile (%d %d %d %d) is not transparent, its source RoI (%g %g %g %g) "
                                 "misses the source\n", c.id, t.x1, t.y1, t.x2, t.y2, r.x1, r.y1, r.x2, r.y2);
                 }
@@ -1534,9 +1483,7 @@ testExtendEdgesTiles()
         c.filter = OFX::eFilterCubic;
         c.extend = e;
         const OfxRectD r = rowsRoI(c, OfxRectD{ -120., 0., -60., 20. });
-        ++gChecks;
-        if ( !(r.x1 <= r.x2) || !(r.y1 <= r.y2) ) {
-            ++gFailures;
+        if ( SxCheck::fails(!(r.x1 <= r.x2) || !(r.y1 <= r.y2)) ) {
             std::printf("FAIL extend edges, behind the camera, Extend Edges %d: the source RoI (%g %g %g %g)\n", e, r.x1, r.y1, r.x2, r.y2);
         }
     }
@@ -1584,9 +1531,7 @@ testExtendEdgesTiles()
             {
                 const double fx = c.par / c.rs.x, fy = 1. / (c.rs.y * rowsFs(c) );
                 const OfxRectD r = rowsRoI(c, OfxRectD{ 99. * fx, 0., 100. * fx, 100. * fy });
-                ++gChecks;
-                if ( (r.x2 - r.x1) * 2. > (gSrcRoD.x2 - gSrcRoD.x1) ) {
-                    ++gFailures;
+                if ( SxCheck::fails((r.x2 - r.x1) * 2. > (gSrcRoD.x2 - gSrcRoD.x1)) ) {
                     std::printf("FAIL extend edges, %s: the source RoI (%g %g %g %g) of the tile across the horizon is not an edge "
                                 "strip\n", c.id, r.x1, r.y1, r.x2, r.y2);
                 }
@@ -1665,9 +1610,7 @@ testExtendEdgesTiles()
         const OfxRectI win = extendWindow(c);
         (void)rowsRender<float>(c, OfxRectI{ 0, 0, 64, 4 });
         const OfxRectD r = rowsRoI(c, OfxRectD{ 0., 0., 64., 4. });
-        ++gChecks;
-        if ( !(win.x1 <= win.x2) || !(win.y1 <= win.y2) || !(r.x1 <= r.x2) || !(r.y1 <= r.y2) ) {
-            ++gFailures;
+        if ( SxCheck::fails(!(win.x1 <= win.x2) || !(win.y1 <= win.y2) || !(r.x1 <= r.x2) || !(r.y1 <= r.y2)) ) {
             std::printf("FAIL extend edges, no inverse: the RoD (%d %d %d %d), the source RoI (%g %g %g %g)\n", win.x1, win.y1,
                         win.x2, win.y2, r.x1, r.y1, r.x2, r.y2);
         }
@@ -1759,10 +1702,8 @@ testRowsCompatTiles()
                 const OfxRectD finite = rowsRoI(c, t);
                 gSrcRoD = { (double)kOfxFlagInfiniteMin, (double)kOfxFlagInfiniteMin, (double)kOfxFlagInfiniteMax, (double)kOfxFlagInfiniteMax };
                 const OfxRectD r = rowsRoI(c, t);
-                ++gChecks;
-                if ( !(r.x1 <= r.x2) || !(r.y1 <= r.y2) || !(r.x1 <= finite.x1) || !(r.x2 >= finite.x2) || !(r.y1 <= finite.y1) ||
-                     !(r.y2 >= finite.y2) ) {
-                    ++gFailures;
+                if ( SxCheck::fails(!(r.x1 <= r.x2) || !(r.y1 <= r.y2) || !(r.x1 <= finite.x1) || !(r.x2 >= finite.x2) || !(r.y1 <= finite.y1) ||
+                                     !(r.y2 >= finite.y2)) ) {
                     if (++bad <= 3) {
                         std::printf("FAIL %s: tile (%d %d), the source RoI (%g %g %g %g) does not hold the finite RoD's (%g %g %g %g)\n",
                                     c.id, x, y, r.x1, r.y1, r.x2, r.y2, finite.x1, finite.y1, finite.x2, finite.y2);
@@ -1791,10 +1732,8 @@ testRowsCompatTiles()
                 const OfxRectD finite = rowsRoI(c, t);
                 gSrcRoD = { -2e9, -2e9, 2e9, 2e9 };
                 const OfxRectD r = rowsRoI(c, t);
-                ++gChecks;
-                if ( !(r.x1 <= r.x2) || !(r.y1 <= r.y2) || !(r.x1 <= finite.x1) || !(r.x2 >= finite.x2) || !(r.y1 <= finite.y1) ||
-                     !(r.y2 >= finite.y2) ) {
-                    ++gFailures;
+                if ( SxCheck::fails(!(r.x1 <= r.x2) || !(r.y1 <= r.y2) || !(r.x1 <= finite.x1) || !(r.x2 >= finite.x2) || !(r.y1 <= finite.y1) ||
+                                    !(r.y2 >= finite.y2)) ) {
                     if (++bad <= 3) {
                         std::printf("FAIL %s: tile (%d %d), the source RoI (%g %g %g %g) does not hold the finite RoD's (%g %g %g %g)\n",
                                     c.id, x, y, r.x1, r.y1, r.x2, r.y2, finite.x1, finite.y1, finite.x2, finite.y2);
@@ -1828,9 +1767,7 @@ testRowsCompatTiles()
         for (size_t i = 0; i < still.size(); ++i) {
             differ += (blurred[i] != still[i]);
         }
-        ++gChecks;
-        if ( still.empty() || (blurred.size() != still.size()) || (differ != 0) ) {
-            ++gFailures;
+        if ( SxCheck::fails(still.empty() || (blurred.size() != still.size()) || (differ != 0)) ) {
             std::printf("FAIL %s: %zu of %zu values differ from the render without motion blur\n", c.id, differ, still.size());
         }
     }
@@ -1849,9 +1786,7 @@ testRowsCompatTiles()
         const std::vector<float> none = rowsRender<float>(c, c.win);
         c.project = true;
         c.projectOffset = { 1e10, 1e10 };
-        ++gChecks;
-        if (rowsRender<float>(c, c.win) != none) {
-            ++gFailures;
+        if ( SxCheck::fails(rowsRender<float>(c, c.win) != none) ) {
             std::printf("FAIL %s: the render differs from the one without a project\n", c.id);
         }
     }
@@ -2134,12 +2069,10 @@ testTransformEdges()
             for (int flag = 0; flag < 2; ++flag) {
                 SxMock::setSupportsTransformEdges(flag != 0);
                 const OfxRectD r = actionRoI(in, c, false);
-                ++gChecks;
                 const bool atEdge = (r.x1 < gSrcRoD.x2) && (r.y1 < gSrcRoD.y2);
                 std::printf("%s, host %s the flag: source RoI %g %g %g %g\n", c.id.c_str(), flag ? "with" : "without", r.x1, r.y1, r.x2, r.y2);
                 const bool expected = !(flag && e.hostClamps);
-                if (atEdge != expected) {
-                    ++gFailures;
+                if ( SxCheck::fails(atEdge != expected) ) {
                     std::printf("FAIL %s, host %s the flag: the source RoI (%g %g %g %g) %s the source's corner\n", c.id.c_str(),
                                 flag ? "with" : "without", r.x1, r.y1, r.x2, r.y2, atEdge ? "reaches" : "doesn't reach");
                 }
@@ -2164,9 +2097,7 @@ testTransformEdges()
                 SxMock::setSupportsTransformEdges(flag != 0);
                 const OfxRectD r = actionRoI(in, c, false);
                 const bool atEdge = (r.x1 < gSrcRoD.x2) && (r.y1 < gSrcRoD.y2);
-                ++gChecks;
-                if ( atEdge != (flag != 0) ) {
-                    ++gFailures;
+                if ( SxCheck::fails(atEdge != (flag != 0)) ) {
                     std::printf("FAIL %s, host %s the flag: the source RoI (%g %g %g %g) %s the source's corner\n", c.id.c_str(),
                                 flag ? "with" : "without", r.x1, r.y1, r.x2, r.y2, atEdge ? "reaches" : "doesn't reach");
                 }
@@ -2225,23 +2156,19 @@ testTransformEdges()
                     const OfxRectD left = actionRoI(in, c, prefilter);
                     OfxRectD host = left;
                     hostClampRoI(gSrcRoD, 2. * c.srcPar / c.rs.x, 2. / c.rs.y, &host);
-                    ++gChecks;
                     ++checked;
-                    moved += sameRect(left, host) ? 0 : 1;
+                    moved += equalRect(left, host) ? 0 : 1;
                     if (t.misses) {
                         const bool leftMisses = (left.x1 >= gSrcRoD.x2) || (left.x2 <= gSrcRoD.x1) || (left.y1 >= gSrcRoD.y2) ||
                                                 (left.y2 <= gSrcRoD.y1);
-                        ++gChecks;
-                        if ( !leftMisses || sameRect(left, own) ) {
-                            ++gFailures;
+                        if ( SxCheck::fails(!leftMisses || equalRect(left, own)) ) {
                             std::printf("FAIL %s, render scale %g, source PAR %g, prefilter %d: the action leaves %g %g %g %g, which "
                                         "%s the source, its own clamp gives %g %g %g %g\n", c.id.c_str(), c.rs.x, c.srcPar,
                                         prefilter ? 1 : 0, left.x1, left.y1, left.x2, left.y2, leftMisses ? "misses" : "reaches",
                                         own.x1, own.y1, own.x2, own.y2);
                         }
                     }
-                    if ( !sameRect(host, own) ) {
-                        ++gFailures;
+                    if ( SxCheck::fails(!equalRect(host, own)) ) {
                         std::printf("FAIL %s, render scale %g, source PAR %g, prefilter %d: the host's clamp gives %g %g %g %g, the "
                                     "action's own %g %g %g %g\n", c.id.c_str(), c.rs.x, c.srcPar, prefilter ? 1 : 0, host.x1, host.y1,
                                     host.x2, host.y2, own.x1, own.y1, own.x2, own.y2);
@@ -2250,9 +2177,7 @@ testTransformEdges()
             }
         }
         // the check bites: the host's clamp moves some RoIs that the action left
-        ++gChecks;
-        if (moved == 0) {
-            ++gFailures;
+        if ( SxCheck::fails(moved == 0) ) {
             std::printf("FAIL transform edges, host clamp agrees: the host's clamp moves none of the %d RoIs\n", checked);
         }
         std::printf("transform edges, host clamp agrees: %d RoIs, %d moved by the host's clamp\n", checked, moved);
@@ -2325,9 +2250,7 @@ testTransformEdges()
                     const std::vector<float> noFlag = rowsRender<float>(g, g.win, ramp, srcB);
                     const int d = rowsDiff(own, folded, r.win, all), bite = rowsDiff(own, plain, r.win, all);
                     const int n = rowsDiff(plain, noFlag, r.win, all);
-                    ++gChecks;
-                    if ( (d != 0) || ( (t.folded != 0) && (bite == 0) ) || (n != 0) ) {
-                        ++gFailures;
+                    if ( SxCheck::fails((d != 0) || ( (t.folded != 0) && (bite == 0) ) || (n != 0)) ) {
                         std::printf("FAIL %s: %d values differ from the render with the folded setting, %d from the render of the "
                                     "receiver's settings (0: the check doesn't bite), %d differ from it without the host's flag\n", id,
                                     d, bite, n);
@@ -2360,9 +2283,7 @@ testTransformEdges()
         g.folded = -1;
         const std::vector<float> plain = rowsRender<float>(g, g.win, ramp, srcB);
         const int d = rowsDiff(own, folded, r.win, all), bite = rowsDiff(own, plain, r.win, all);
-        ++gChecks;
-        if ( (d != 0) || (bite == 0) ) {
-            ++gFailures;
+        if ( SxCheck::fails((d != 0) || (bite == 0)) ) {
             std::printf("FAIL %s: %d values differ from the receiver's own Extend Edges, %d between that and its Black Outside "
                         "(0: the check doesn't bite)\n", r.id, d, bite);
         }
@@ -2396,9 +2317,7 @@ testTransformEdges()
             g.folded = -1;
             const std::vector<float> plain = rowsRender<float>(g, g.win, ramp, srcB);
             const int d = rowsDiff(own, got, r.win, all), bite = rowsDiff(own, plain, r.win, all);
-            ++gChecks;
-            if ( (d != 0) || (bite == 0) ) {
-                ++gFailures;
+            if ( SxCheck::fails((d != 0) || (bite == 0)) ) {
                 std::printf("FAIL %s: %d values differ from the receiver's own setting with motion blur, %d without the folded value "
                             "(0: the check doesn't bite)\n", id, d, bite);
             }
@@ -2504,9 +2423,7 @@ testTransformEdges()
                         }
                     }
                 }
-                ++gChecks;
-                if ( (diff != 0) || (empty != 0) ) {
-                    ++gFailures;
+                if ( SxCheck::fails((diff != 0) || (empty != 0)) ) {
                     std::printf("FAIL %s: of %d tiles, %d get no source pixels and are not transparent, and %d values differ from "
                                 "the whole render\n", id, tiles, empty, diff);
                 }
@@ -2535,9 +2452,7 @@ testTransformEdges()
             SxMock::setSupportsTransformEdges(i == 2);
             r[i] = rowsRoI(c, tile);
         }
-        ++gChecks;
-        if ( !sameRect(r[0], r[1]) || !sameRect(r[1], r[2]) ) {
-            ++gFailures;
+        if ( SxCheck::fails(!equalRect(r[0], r[1]) || !equalRect(r[1], r[2])) ) {
             std::printf("FAIL transform edges, RoI with Black Outside: (%g %g %g %g) on a host that can transform, (%g %g %g %g) on one "
                         "that can't, (%g %g %g %g) with the flag\n", r[1].x1, r[1].y1, r[1].x2, r[1].y2, r[0].x1, r[0].y1, r[0].x2,
                         r[0].y2, r[2].x1, r[2].y1, r[2].x2, r[2].y2);
@@ -2605,9 +2520,7 @@ testTransformEdges()
             }
             const int d = rowsDiff(nodes, folded, win, keep);
             const int bite = rowsDiff(nodes, plain, win, keep);
-            ++gChecks;
-            if ( (d != 0) || (t.bites && (bite == 0) ) || (kept == 0) ) {
-                ++gFailures;
+            if ( SxCheck::fails((d != 0) || (t.bites && (bite == 0) ) || (kept == 0)) ) {
                 std::printf("FAIL transform edges, node by node, %s: %d values differ from the folded render (window %d %d %d %d, %d "
                             "pixels compared), %d from the render without the folded value\n", t.id, d,
                             win.x1, win.y1, win.x2, win.y2, kept, bite);
@@ -2794,18 +2707,14 @@ testBoxFoldedPerspective()
                     }
                     upTiles += tiles;
                     upDiffer += differ;
-                    ++gChecks;
-                    if ( (differ != 0) || (tiles == 0) ) {
-                        ++gFailures;
+                    if ( SxCheck::fails((differ != 0) || (tiles == 0)) ) {
                         std::printf("FAIL %s: window %d %d %d %d, of %d tiles, %d differ from the whole render by more than %g (at most %g)\n",
                                     id, win.x1, win.y1, win.x2, win.y2, tiles, differ, kBoxTile, worst);
                     }
                 }
             }
         }
-        ++gChecks;
-        if (bite == 0) {
-            ++gFailures;
+        if ( SxCheck::fails(bite == 0) ) {
             std::printf("FAIL Box, folded perspective, upstream %s: no linearized footprint leaves its tile's fetched image (the "
                         "check doesn't bite)\n", u.id);
         }
@@ -2863,9 +2772,7 @@ testBoxFoldedPerspective()
                         }
                     }
                 }
-                ++gChecks;
-                if (differ != 0) {
-                    ++gFailures;
+                if ( SxCheck::fails(differ != 0) ) {
                     std::printf("FAIL Box, folded affine, receiver %s, %s: %d values differ from ofxsFilterInterpolate2DSuper's\n", r.id,
                                 d == OFX::eFilterDownscaleSupersampling ? "Supersampling" : d == OFX::eFilterDownscaleExact ? "Exact" :
                                 d == OFX::eFilterDownscaleFeline ? "Feline" : "Rows", differ);
@@ -2944,9 +2851,7 @@ testGetTransformDirBlur()
         for (int centered = 0; centered < 2; ++centered) {
             Instance in(false);
             setDirBlur(in, kDirBlurH, amount, centered != 0, 1.);
-            ++gChecks;
-            if ( givesTransform(in, kDirBlurH, false) ) {
-                ++gFailures;
+            if ( SxCheck::fails(givesTransform(in, kDirBlurH, false)) ) {
                 std::printf("FAIL getTransform, directional blur, Amount %g, centered %d: a transform in a non-draft render\n",
                             amount, centered);
             }
@@ -2998,9 +2903,7 @@ testGetTransformDirBlur()
 #else
             const int expectedEdges = 0;
 #endif
-            ++gChecks;
-            if ( (renderIdentity != (amount == 0.)) || !expectedValid || !gives || (err > 1e-12) || (edges != expectedEdges) ) {
-                ++gFailures;
+            if ( SxCheck::fails((renderIdentity != (amount == 0.)) || !expectedValid || !gives || (err > 1e-12) || (edges != expectedEdges)) ) {
                 std::printf("FAIL getTransform, directional blur, draft, Amount %g, centered %d: %s a transform, render "
                             "identity %d, max difference %g from the render's or the closed form, edges %d (expected %d)\n", amount, centered,
                             gives ? "gives" : "doesn't give", (int)renderIdentity, err, edges, expectedEdges);
@@ -3051,9 +2954,7 @@ renderDirBlur(double amount,
     } catch (const OFX::Exception::Suite& e) {
         status = e.status();
     }
-    ++gChecks;
-    if (status != kOfxStatOK) {
-        ++gFailures;
+    if ( SxCheck::fails(status != kOfxStatOK) ) {
         std::printf("FAIL directional blur render, Amount %g: %s\n", amount, OFX::mapStatusToString(status) );
     }
     gImages.clear();
@@ -3117,9 +3018,7 @@ testFoldDirBlur()
                 return (10 <= p.x) && (p.x < 90) && (10 <= p.y) && (p.y < 90);
             };
             const int d = gives ? rowsDiff(nodes, folded, win, insideA) : -1;
-            ++gChecks;
-            if (d != 0) {
-                ++gFailures;
+            if ( SxCheck::fails(d != 0) ) {
                 std::printf("FAIL %s: %s, %d values differ from the chain node by node\n", id,
                             gives ? "gives a transform" : "no transform", d);
             }
@@ -3162,9 +3061,7 @@ testDirBlurClampIdentity()
 #else
             const bool identity = static_cast<OFX::ImageEffect&>(*in.plugin).isIdentity(iargs, identityClip, identityTime);
 #endif
-            ++gChecks;
-            if ( identity != !(newVersion && clamp) ) {
-                ++gFailures;
+            if ( SxCheck::fails(identity != !(newVersion && clamp)) ) {
                 std::printf("FAIL directional blur, Amount 0, %s versions, Clamp %d: isIdentity says %d\n",
                             newVersion ? "new" : "released", (int)clamp, (int)identity);
             }
@@ -3192,9 +3089,7 @@ testDirBlurClampIdentity()
             }
         }
     }
-    ++gChecks;
-    if (differ) {
-        ++gFailures;
+    if ( SxCheck::fails(differ) ) {
         std::printf("FAIL directional blur, Amount 0, new versions, Clamp: %d values differ from the source clipped at 0\n",
                     differ);
     }
@@ -3257,9 +3152,7 @@ testShutterOffTimeIdentity()
 #else
         const bool identity = static_cast<OFX::ImageEffect&>(*in.plugin).isIdentity(iargs, identityClip, identityTime);
 #endif
-        ++gChecks;
-        if (moved && identity) {
-            ++gFailures;
+        if ( SxCheck::fails(moved && identity) ) {
             std::printf("FAIL shutter off time, %s: the isIdentity action says identity\n", id);
         }
 
@@ -3275,9 +3168,7 @@ testShutterOffTimeIdentity()
         RoISetter setter;
         in.plugin->getRegionsOfInterest(rargs, setter);
         const double dx = moved ? shift : 0.;
-        ++gChecks;
-        if ( !setter.set || (setter.roi.x1 > dx) || (setter.roi.x2 < 30. + dx) ) {
-            ++gFailures;
+        if ( SxCheck::fails(!setter.set || (setter.roi.x1 > dx) || (setter.roi.x2 < 30. + dx)) ) {
             std::printf("FAIL shutter off time, %s: source RoI (%g, %g)-(%g, %g) misses x in [%g, %g]\n", id, setter.roi.x1,
                         setter.roi.y1, setter.roi.x2, setter.roi.y2, dx, 30. + dx);
         }
@@ -3293,9 +3184,7 @@ testShutterOffTimeIdentity()
         OfxRectD rod = { 0., 0., 0., 0. };
         const bool hasRoD = in.plugin->getRegionOfDefinition(dargs, rod);
         const OfxRectD expectedRoD = { -dx, 0., 40., 30. };
-        ++gChecks;
-        if ( !hasRoD || !sameRect(rod, expectedRoD) ) {
-            ++gFailures;
+        if ( SxCheck::fails(!hasRoD || !equalRect(rod, expectedRoD)) ) {
             std::printf("FAIL shutter off time, %s, Extend Edges: RoD (%g, %g)-(%g, %g), expected (%g, %g)-(%g, %g)\n", id,
                         rod.x1, rod.y1, rod.x2, rod.y2, expectedRoD.x1, expectedRoD.y1, expectedRoD.x2, expectedRoD.y2);
         }
@@ -3327,9 +3216,7 @@ testShutterOffTimeIdentity()
                 }
             }
         }
-        ++gChecks;
-        if ( (status != kOfxStatOK) || differ ) {
-            ++gFailures;
+        if ( SxCheck::fails((status != kOfxStatOK) || differ) ) {
             std::printf("FAIL shutter off time, %s: render %s, %d values differ from the source at (x + %g, y)\n", id,
                         OFX::mapStatusToString(status), differ, dx);
         }
@@ -3385,9 +3272,7 @@ testGetTransformEdges(const OFX::Matrix3x3& H)
             const bool expected = (!t.motionBlur || draft) && (t.edges != 2);
             const int expectedEdges = 0;
 #endif
-            ++gChecks;
-            if ( (gives != expected) || (gives && (edges != expectedEdges) ) ) {
-                ++gFailures;
+            if ( SxCheck::fails((gives != expected) || (gives && (edges != expectedEdges) )) ) {
                 std::printf("FAIL getTransform %s, draft %d: %s a transform, edges %d (expected %d)\n", t.id, draft,
                             gives ? "gives" : "doesn't give", edges, expectedEdges);
             }
@@ -3438,9 +3323,7 @@ testGetTransformEdges(const OFX::Matrix3x3& H)
         const bool expected = (t.extendEdges == 0); // Extend Edges declines, isIdentity(time) being false
         const int expectedEdges = 0;
 #endif
-        ++gChecks;
-        if ( (gives != expected) || (gives && ( (isId != t.identityMatrix) || (edges != expectedEdges) ) ) ) {
-            ++gFailures;
+        if ( SxCheck::fails((gives != expected) || (gives && ( (isId != t.identityMatrix) || (edges != expectedEdges) ) )) ) {
             std::printf("FAIL getTransform %s: %s a transform, %san identity, edges %d (expected %d)\n", t.id,
                         gives ? "gives" : "doesn't give", isId ? "" : "not ", edges, expectedEdges);
         }
@@ -3496,9 +3379,7 @@ testExtendEdges()
                     rods[e + 1] = rodOf(in);
                 }
                 const char* const mode = masked ? "masked" : "unmasked";
-                ++gChecks;
-                if ( !sameRect(rods[0], rods[1]) ) {
-                    ++gFailures;
+                if ( SxCheck::fails(!equalRect(rods[0], rods[1])) ) {
                     std::printf("FAIL extend edges, %s, %s, Black Outside %d: the RoD without the param (%g %g %g %g) is not the "
                                 "one with it unchecked (%g %g %g %g)\n", t.id, mode, blackOutside, rods[0].x1, rods[0].y1, rods[0].x2,
                                 rods[0].y2, rods[1].x1, rods[1].y1, rods[1].x2, rods[1].y2);
@@ -3510,15 +3391,11 @@ testExtendEdges()
                     expected.x2 = (std::max)(rods[1].x2, srcRoD.x2);
                     expected.y2 = (std::max)(rods[1].y2, srcRoD.y2);
                     // the cases bite: the union is neither RoD
-                    ++gChecks;
-                    if ( sameRect(expected, rods[1]) || sameRect(expected, srcRoD) ) {
-                        ++gFailures;
+                    if ( SxCheck::fails(equalRect(expected, rods[1]) || equalRect(expected, srcRoD)) ) {
                         std::printf("FAIL extend edges, %s, %s: the transformed RoD contains or is inside the source's\n", t.id, mode);
                     }
                 }
-                ++gChecks;
-                if ( !sameRect(rods[2], expected) ) {
-                    ++gFailures;
+                if ( SxCheck::fails(!equalRect(rods[2], expected)) ) {
                     std::printf("FAIL extend edges, %s, %s, Black Outside %d: the RoD (%g %g %g %g) is not (%g %g %g %g)\n", t.id, mode,
                                 blackOutside, rods[2].x1, rods[2].y1, rods[2].x2, rods[2].y2, expected.x1, expected.y1, expected.x2,
                                 expected.y2);
@@ -3533,9 +3410,7 @@ testExtendEdges()
         in.plugin->inverse = OFX::Matrix3x3(1., 0., 0., 0., 1., 0., 0., 0., 1.);
         in.plugin->identity = true;
         const OfxRectD rod = rodOf(in);
-        ++gChecks;
-        if ( !sameRect(rod, srcRoD) ) {
-            ++gFailures;
+        if ( SxCheck::fails(!equalRect(rod, srcRoD)) ) {
             std::printf("FAIL extend edges, identity, param %d: the RoD (%g %g %g %g) is not the source's\n", e, rod.x1, rod.y1, rod.x2, rod.y2);
         }
     }
@@ -3555,9 +3430,7 @@ testExtendEdges()
             in.mock.params.params[kParamTransform3x3ExtendEdges]->rate = V{e ? -1. : 1.};
             in.plugin->inverse = transforms[0].H;
             const OfxRectD rod = rodOf(in, 1.);
-            ++gChecks;
-            if ( !sameRect(rod, rods[1 - e]) ) {
-                ++gFailures;
+            if ( SxCheck::fails(!equalRect(rod, rods[1 - e])) ) {
                 std::printf("FAIL extend edges, animated: %s at time 1, the RoD (%g %g %g %g) is not (%g %g %g %g)\n",
                             e ? "unchecked" : "checked", rod.x1, rod.y1, rod.x2, rod.y2, rods[1 - e].x1, rods[1 - e].y1,
                             rods[1 - e].x2, rods[1 - e].y2);
@@ -3585,9 +3458,7 @@ testExtendEdges()
         in.setBool(kParamFilterBlackOutside, false);
         in.construct(false);
         const bool constructedOff = enabled();
-        ++gChecks;
-        if (constructedOn || !changedOff || changedOn || !constructedOff) {
-            ++gFailures;
+        if ( SxCheck::fails(constructedOn || !changedOff || changedOn || !constructedOff) ) {
             std::printf("FAIL extend edges, enabled: constructed with Black Outside on %d, then off %d, on %d; constructed with it "
                         "off %d\n", (int)constructedOn, (int)changedOff, (int)changedOn, (int)constructedOff);
         }
@@ -3599,9 +3470,7 @@ testExtendEdges()
         in.setBool(kParamFilterBlackOutside, true);
         in.mock.params.params[kParamFilterBlackOutside]->rate = V{-1.};
         in.construct(false);
-        ++gChecks;
-        if ( !enabled() ) {
-            ++gFailures;
+        if ( SxCheck::fails(!enabled()) ) {
             std::printf("FAIL extend edges, enabled: constructed at time 1, with Black Outside off at time 1 and on at time 0, it is "
                         "disabled\n");
         }
@@ -3628,9 +3497,7 @@ testExtendEdges()
                  (props.i[kOfxParamPropAnimates] == std::vector<int>{1}) &&
                  (props.s[kOfxPropLabel] == std::vector<std::string>{kParamTransform3x3ExtendEdgesLabel});
         }
-        ++gChecks;
-        if (!ok) {
-            ++gFailures;
+        if ( SxCheck::fails(!ok) ) {
             std::printf("FAIL extend edges, describe %s: the param is %s\n", optIn ? "opted in" : "by default",
                         ( it == mock.params.params.end() ) ? "not defined" : "defined, or not a Boolean off by default");
         }
@@ -3706,10 +3573,9 @@ testDescribe()
         } else {
             OFX::ofxsFilterDescribeParamDownscale(desc, NULL, c.def, c.set);
         }
-        ++gChecks;
         const auto it = mock.params.params.find(kParamFilterDownscale);
-        if ( (it == mock.params.params.end()) || (it->second->type != kOfxParamTypeChoice) || (mock.params.params.size() != 1) ) {
-            ++gFailures;
+        if ( SxCheck::fails( (it == mock.params.params.end()) || (it->second->type != kOfxParamTypeChoice) ||
+                             (mock.params.params.size() != 1) ) ) {
             std::printf("FAIL %s: not exactly one Choice param %s\n", c.id, kParamFilterDownscale);
             continue;
         }
@@ -3729,9 +3595,7 @@ testDescribe()
         (void)enums;
         ok = ok && (props.i[kOfxParamPropDefault].size() == 1) && (props.i[kOfxParamPropDefault][0] == c.expectedDefault);
         ok = ok && (props.i[kOfxParamPropAnimates].size() == 1) && (props.i[kOfxParamPropAnimates][0] == 1);
-        ++gChecks;
-        if (!ok) {
-            ++gFailures;
+        if ( SxCheck::fails(!ok) ) {
             std::printf("FAIL %s: %d options (second %s), default %d (expected %d)\n", c.id, (int)options.size(),
                         options.size() > 1 ? options[1].c_str() : "-", props.i[kOfxParamPropDefault].empty() ? -1 : props.i[kOfxParamPropDefault][0],
                         c.expectedDefault);
@@ -3761,9 +3625,7 @@ testDescribe()
         const auto it = mock.params.params.find(kParamFilterDownscale);
         const bool ok = (it != mock.params.params.end()) && (it->second->props.i[kOfxParamPropDefault].size() == 1) &&
                         (it->second->props.i[kOfxParamPropDefault][0] == e.expectedDefault);
-        ++gChecks;
-        if (!ok) {
-            ++gFailures;
+        if ( SxCheck::fails(!ok) ) {
             std::printf("FAIL %s: Downscale Filtering's default is not %d\n", e.id, e.expectedDefault);
         }
     }
@@ -3813,9 +3675,7 @@ testDownscaleIndex()
         in.construct(false); // the plug-in reads the number of options when it is constructed
         bool known = false;
         const OFX::FilterDownscaleEnum got = in.plugin->getDownscale(0., &known);
-        ++gChecks;
-        if ( (got != c.expected) || (known != c.known) ) {
-            ++gFailures;
+        if ( SxCheck::fails((got != c.expected) || (known != c.known)) ) {
             std::printf("FAIL downscale index: %d options, value %d: %d (known %d), expected %d (known %d)\n", c.nOptions, c.value,
                         (int)got, (int)known, (int)c.expected, (int)c.known);
         }
@@ -3882,9 +3742,7 @@ testBoxRoICoversCorners()
             }
         }
     }
-    ++gChecks;
-    if ( (outside != 0) || (pixels == 0) ) {
-        ++gFailures;
+    if ( SxCheck::fails((outside != 0) || (pixels == 0)) ) {
         std::printf("FAIL Box RoI: %ld of %ld pixel boxes are not within the source RoI\n", outside, pixels);
     }
     std::printf("Box RoI: the projected corners of %ld covering pixels within the source RoI, %ld beyond it\n", pixels, outside);
@@ -4000,9 +3858,7 @@ testFieldedSupportRoI()
                 }
             }
         }
-        ++gChecks;
-        if (shrinks) {
-            ++gFailures;
+        if ( SxCheck::fails(shrinks) ) {
             std::printf("FAIL source RoI: %d of %d RoIs give fewer source pixels than with a smaller support\n", shrinks, n);
         }
         std::printf("source RoI: %d RoIs, %d give fewer source pixels than with a smaller support\n", n, shrinks);
@@ -4030,15 +3886,11 @@ testFoldedBlackOutside()
             for (int own = 0; own < 2; ++own) {
                 const bool expected = (flag && (edges == 1)) ? true : (flag && (edges == 2)) ? false : (own != 0);
                 const bool got = OFX::ofxsFoldedBlackOutside(&image, own != 0);
-                ++gChecks;
-                if (got != expected) {
-                    ++gFailures;
+                if ( SxCheck::fails(got != expected) ) {
                     std::printf("FAIL ofxsFoldedBlackOutside: edges %d, host %s the flag, own %d: %d, expected %d\n", edges,
                                 flag ? "with" : "without", own, (int)got, (int)expected);
                 }
-                ++gChecks;
-                if (OFX::ofxsFoldedBlackOutside(nullptr, own != 0) != (own != 0)) {
-                    ++gFailures;
+                if ( SxCheck::fails(OFX::ofxsFoldedBlackOutside(nullptr, own != 0) != (own != 0)) ) {
                     std::printf("FAIL ofxsFoldedBlackOutside: no image, own %d\n", own);
                 }
             }
@@ -4080,7 +3932,5 @@ main()
 #endif
     testFieldedSupportRoI();
     testBoxRoICoversCorners();
-    std::printf("transform3x3 roi: %d checks, %d failed\n", gChecks, gFailures);
-
-    return gFailures ? 1 : 0;
+    return SxCheck::summary("transform3x3 roi");
 }

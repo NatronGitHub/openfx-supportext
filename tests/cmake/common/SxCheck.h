@@ -10,8 +10,6 @@
 #include <string>
 #include <type_traits>
 
-#include "ofxCore.h"
-
 namespace SxCheck {
 
 inline int gChecks = 0;
@@ -27,6 +25,14 @@ count(bool ok)
     }
 
     return ok;
+}
+
+// counts one check that fails if failed is true, and returns failed: for the tests written as "if (the check
+// fails) { print why }"
+inline bool
+fails(bool failed)
+{
+    return !count(!failed);
 }
 
 // counts one check, and prints "FAIL: what" on failure
@@ -78,10 +84,12 @@ sameBits(T a,
     return std::memcmp( &a, &b, sizeof(T) ) == 0;
 }
 
-// whether the four coordinates of a and b have the same bits
-inline bool
-sameRect(const OfxRectD& a,
-         const OfxRectD& b)
+// whether the four coordinates of a and b (OfxRectD) have the same bits; a template, so that the programs without
+// OFX headers can include this header
+template <class Rect>
+bool
+sameRect(const Rect& a,
+         const Rect& b)
 {
     return sameBits(a.x1, b.x1) && sameBits(a.y1, b.y1) && sameBits(a.x2, b.x2) && sameBits(a.y2, b.y2);
 }

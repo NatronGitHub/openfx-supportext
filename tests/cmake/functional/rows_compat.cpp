@@ -37,6 +37,7 @@
 #include <vector>
 
 #include "MockHost.h"
+#include "SxCheck.h"
 
 #include "ofxsFilter.h"
 #include "ofxsTransform3x3Processor.h"
@@ -94,17 +95,12 @@ struct Residual
 
 constexpr double kTolerance = 1e-5;
 
-int gChecks = 0;
-int gFailures = 0;
-
 void
 check(bool ok,
       const char* what,
       double value)
 {
-    ++gChecks;
-    if (!ok) {
-        ++gFailures;
+    if ( !SxCheck::count(ok) ) {
         std::printf("FAIL %s (%g)\n", what, value);
     }
 }
@@ -428,8 +424,8 @@ main()
     testTie();
     testCut();
     testRepeat();
-    std::printf("rows compat: %zu scenes, %zu samples, %d checks, %d failed\n", sizeof(kRowsCompatScenes) / sizeof(kRowsCompatScenes[0]),
-                sizeof(kRowsCompatSamples) / sizeof(kRowsCompatSamples[0]), gChecks, gFailures);
+    std::printf("rows compat: %zu scenes, %zu samples\n", sizeof(kRowsCompatScenes) / sizeof(kRowsCompatScenes[0]),
+                sizeof(kRowsCompatSamples) / sizeof(kRowsCompatSamples[0]));
 
-    return gFailures ? 1 : 0;
+    return SxCheck::summary("rows compat");
 }

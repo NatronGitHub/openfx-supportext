@@ -52,11 +52,10 @@
 
 #include "ofxsNoise.h"
 
+#include "SxCheck.h"
+
 namespace {
 using OFX::Noise::NoisePeriod;
-
-int gChecks = 0;
-int gFailures = 0;
 
 void
 check(bool ok,
@@ -64,10 +63,8 @@ check(bool ok,
       double got = 0.,
       double expected = 0.)
 {
-    ++gChecks;
-    if (!ok) {
-        ++gFailures;
-        if (gFailures <= 20) {
+    if ( !SxCheck::count(ok) ) {
+        if (SxCheck::gFailures <= 20) {
             std::printf("FAILED: %s (got %.17g, expected %.17g)\n", what, got, expected);
         }
     }
@@ -821,7 +818,5 @@ main()
     checkFractalOverflow();
     checkPeriods();
     checkNyquist();
-    std::printf("functional_noise: %d checks, %d failed\n", gChecks, gFailures);
-
-    return gFailures ? 1 : 0;
+    return SxCheck::summary("noise");
 }

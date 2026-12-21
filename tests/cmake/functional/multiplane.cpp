@@ -89,23 +89,22 @@
 // its label and byLabel true where it doesn't, and an empty option for a value that is not an option (-1, past the
 // last).
 //
-// Prints one line per failed check and one summary line per section, and exits with 0 if all passed.
+// Prints one line per failed check, one summary line per section and one in total, and exits with 0 if all passed.
 #include <algorithm>
 #include <cstdio>
 #include <cstring>
 #include <map>
 #include <memory>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "MockHost.h"
+#include "SxCheck.h"
 
 #include "ofxsMultiPlane.h"
 
 namespace {
-
-int gChecks = 0;
-int gFailures = 0;
 
 typedef std::vector<double> V;
 
@@ -175,27 +174,20 @@ runCase(const Case& c)
 
     const std::string outputProp = names[kOfxImageEffectOutputClipName];
     const std::string sourceProp = names[kOfxImageEffectSimpleSourceClipName];
-    ++gChecks;
     if (c.output) {
-        if ( !out.s.count(outputProp) || (out.s[outputProp][0] != c.output) ) {
-            ++gFailures;
+        if ( !SxCheck::count( out.s.count(outputProp) && (out.s[outputProp][0] == c.output) ) ) {
             std::printf( "FAIL %s: Output components %s, expected %s\n", c.id,
                          out.s.count(outputProp) ? out.s[outputProp][0].c_str() : "not set", c.output );
         }
-    } else if ( out.s.count(outputProp) ) {
-        ++gFailures;
+    } else if ( !SxCheck::count( !out.s.count(outputProp) ) ) {
         std::printf("FAIL %s: Output components set to %s, expected none set\n", c.id, out.s[outputProp][0].c_str());
     }
-    ++gChecks;
-    if ( out.s.count(sourceProp) ) {
-        ++gFailures;
+    if ( !SxCheck::count( !out.s.count(sourceProp) ) ) {
         std::printf("FAIL %s: Source remapped to %s\n", c.id, out.s[sourceProp][0].c_str());
     }
     // nothing else: the setter writes every clip preference into out, as a property of one of these types
-    ++gChecks;
     const size_t set = out.i.size() + out.d.size() + out.s.size() + out.p.size();
-    if ( set != (c.output ? 1u : 0u) ) {
-        ++gFailures;
+    if ( !SxCheck::count( set == (c.output ? 1u : 0u) ) ) {
         std::printf("FAIL %s: %zu clip preferences set, expected %d\n", c.id, set, c.output ? 1 : 0);
     }
 }
@@ -237,9 +229,7 @@ run()
         const MPE::GetPlaneNeededRetCodeEnum got = effect.getPlaneNeeded(time, kSelector, &clip, &plane, &channel);
         const MPE::GetPlaneNeededRetCodeEnum expected = (time == 0.) ? MPE::eGetPlaneNeededRetCodeReturnedPlane
                                                                      : MPE::eGetPlaneNeededRetCodeReturnedAllPlanes;
-        ++gChecks;
-        if (got != expected) {
-            ++gFailures;
+        if ( !SxCheck::count(got == expected) ) {
             std::printf("FAIL All planes at time %g: getPlaneNeeded returned %d, expected %d\n", time, (int)got,
                         (int)expected);
         }
@@ -315,15 +305,15 @@ runCase(const Case& c)
     OFX::MultiPlane::ImagePlaneDesc plane;
     int channel = -1;
     const MPE::GetPlaneNeededRetCodeEnum got = effect.getPlaneNeeded(0., kSelector, &clip, &plane, &channel);
-    ++gChecks;
-    if (got != c.expected) {
-        ++gFailures;
-        std::printf("FAIL %s: getPlaneNeeded returned %d, expected %d\n", c.id, (int)got, (int)c.expected);
-    } else if ( (got == MPE::eGetPlaneNeededRetCodeReturnedChannelInPlane) &&
-                ( (channel != c.channel) || !plane.isColorPlane() || !clip || (clip->name() != "B") ) ) {
-        ++gFailures;
-        std::printf("FAIL %s: channel %d of %s on %s, expected channel %d of the Color plane on B\n", c.id, channel,
-                    plane.getPlaneID().c_str(), clip ? clip->name().c_str() : "no clip", c.channel);
+    const bool wrongChannel = (got == MPE::eGetPlaneNeededRetCodeReturnedChannelInPlane) &&
+                              ( (channel != c.channel) || !plane.isColorPlane() || !clip || (clip->name() != "B") );
+    if ( !SxCheck::count( (got == c.expected) && !wrongChannel ) ) {
+        if (got != c.expected) {
+            std::printf("FAIL %s: getPlaneNeeded returned %d, expected %d\n", c.id, (int)got, (int)c.expected);
+        } else {
+            std::printf("FAIL %s: channel %d of %s on %s, expected channel %d of the Color plane on B\n", c.id, channel,
+                        plane.getPlaneID().c_str(), clip ? clip->name().c_str() : "no clip", c.channel);
+        }
     }
 }
 
@@ -386,9 +376,7 @@ run()
         int channel = -1;
         const MPE::GetPlaneNeededRetCodeEnum got = effect.getPlaneNeeded(time, kSelector, &clip, &plane, &channel);
         const int expected = (time == 0.) ? 0 : 3;
-        ++gChecks;
-        if ( (got != kChannel) || (channel != expected) ) {
-            ++gFailures;
+        if ( !SxCheck::count( (got == kChannel) && (channel == expected) ) ) {
             std::printf("FAIL selector at time %g: getPlaneNeeded returned %d, channel %d, expected channel %d\n",
                         time, (int)got, channel, expected);
         }
@@ -404,9 +392,7 @@ run()
         int channel = -1;
         const MPE::GetPlaneNeededRetCodeEnum got = effect.getPlaneNeeded(kSelector, &clip, &plane, &channel);
         OFX::Private::gTimeLineSuite = savedTimeLine;
-        ++gChecks;
-        if ( (got != kChannel) || (channel != 3) ) {
-            ++gFailures;
+        if ( !SxCheck::count( (got == kChannel) && (channel == 3) ) ) {
             std::printf("FAIL selector without a time: getPlaneNeeded returned %d, channel %d, expected channel 3\n",
                         (int)got, channel);
         }
@@ -506,16 +492,7 @@ private:
     void render(const OFX::RenderArguments& /*args*/) OVERRIDE {}
 };
 
-void
-check(bool ok,
-      const std::string& what)
-{
-    ++gChecks;
-    if (!ok) {
-        ++gFailures;
-        std::printf("FAIL %s\n", what.c_str());
-    }
-}
+using SxCheck::check;
 
 bool
 has(const std::vector<std::string>& v,
@@ -709,7 +686,7 @@ run()
 
 namespace choice_option {
 typedef std::vector<double> V;
-using created::check;
+using SxCheck::check;
 
 class TestEffect
     : public OFX::ImageEffect
@@ -758,17 +735,18 @@ main()
     SxMock::install();
     SxMock::Host host;
     SxMock::currentHost() = &host;
-    clip_prefs::run();
-    std::printf("multiplane clip preferences: %d checks, %d failed\n", gChecks, gFailures);
-    const int checks = gChecks, failures = gFailures;
-    disconnected::run();
-    std::printf("multiplane disconnected clip: %d checks, %d failed\n", gChecks - checks, gFailures - failures);
-    const int checks2 = gChecks, failures2 = gFailures;
-    created::run();
-    std::printf("multiplane created planes and None: %d checks, %d failed\n", gChecks - checks2, gFailures - failures2);
-    const int checks3 = gChecks, failures3 = gFailures;
-    choice_option::run();
-    std::printf("multiplane getChoiceOption: %d checks, %d failed\n", gChecks - checks3, gFailures - failures3);
+    // one summary line per section, then the total
+    const std::pair<const char*, void (*)()> sections[] = {
+        { "multiplane clip preferences", clip_prefs::run },
+        { "multiplane disconnected clip", disconnected::run },
+        { "multiplane created planes and None", created::run },
+        { "multiplane getChoiceOption", choice_option::run },
+    };
+    for (const auto& section : sections) {
+        const int checks = SxCheck::gChecks, failures = SxCheck::gFailures;
+        section.second();
+        std::printf("%s: %d checks, %d failed\n", section.first, SxCheck::gChecks - checks, SxCheck::gFailures - failures);
+    }
 
-    return gFailures ? 1 : 0;
+    return SxCheck::summary("multiplane");
 }

@@ -71,7 +71,6 @@
 
 namespace {
 
-using SxCheck::gChecks;
 using SxCheck::gFailures;
 
 const double kPi = 3.14159265358979323846;
@@ -189,17 +188,13 @@ testBound()
         // differ by an ulp at affine transforms, where the bound is exact (#290). A width an ulp above
         // the bound moves the prefilter's footprint by about 1e-15 source pixel.
         const double ulps = 1. + 4. * DBL_EPSILON;
-        ++gChecks;
-        if ( !(mx <= w.x * ulps) || !(my <= w.y * ulps) ) {
-            ++gFailures;
+        if ( SxCheck::fails(!(mx <= w.x * ulps) || !(my <= w.y * ulps)) ) {
             std::printf("FAIL bound/%s/%d: rect (%g, %g, %g, %g): widths (%.17g, %.17g) above the bound (%.17g, %.17g)\n",
                         projective ? "projective" : "affine", n, r.x1, r.y1, r.x2, r.y2, mx, my, w.x, w.y);
         }
     }
     // not vacuous: most rectangles must have a bound below the cap (every width is within the cap)
-    ++gChecks;
-    if ( !(capped < 400 / 2) ) {
-        ++gFailures;
+    if ( SxCheck::fails(!(capped < 400 / 2)) ) {
         std::printf("FAIL bound: %d of 400 rectangles at the cap\n", capped);
     }
     std::printf("bound: 400 rectangles (half projective), %d at the cap\n", capped);
@@ -292,9 +287,7 @@ testClamp()
                 prefilterAny<false>(filter, f, J, cropNoRod.img.get(), blackOutside, o);
             }
             ++tested;
-            ++gChecks;
-            if (std::memcmp( a, c, sizeof(a) ) != 0) {
-                ++gFailures;
+            if ( SxCheck::fails(std::memcmp( a, c, sizeof(a) ) != 0) ) {
                 if (gFailures < 10) {
                     std::printf("FAIL clamp/%d/%d: filter %d, clamp %d, Black Outside %d, at (%g, %g), crop (%d, %d, %d, %d): %g, edge-extended %g\n",
                                 n, k, (int)filter, (int)clamp, (int)blackOutside, f[0], f[1], b.x1, b.y1, b.x2, b.y2, a[0], c[0]);
@@ -303,9 +296,7 @@ testClamp()
             touched += (std::memcmp( a, o, sizeof(a) ) != 0);
         }
     }
-    ++gChecks;
-    if (touched == 0) {
-        ++gFailures;
+    if ( SxCheck::fails(touched == 0) ) {
         std::printf("FAIL clamp: no sample has a tap between the bounds and the RoD\n");
     }
     std::printf("clamp: %ld samples, %ld with taps between the bounds and the RoD\n", tested, touched);
@@ -551,9 +542,7 @@ testSeparable(bool feline,
                 outside += corner && !inside && down && ( (ref[0] != 0.f) || (ref[1] != 0.f) || (ref[2] != 0.f) || (ref[3] != 0.f) );
             }
         }
-        ++gChecks;
-        if (!same) {
-            ++gFailures;
+        if ( SxCheck::fails(!same) ) {
             ++failed;
         }
     }
@@ -587,9 +576,7 @@ testSeparable(bool feline,
                     worst = (d < 0 || worst < 0) ? -1 : (std::max)(worst, d);
                 }
             }
-            ++gChecks;
-            if ( (worst < 0) || (worst > kSeparableUlps) ) {
-                ++gFailures;
+            if ( SxCheck::fails((worst < 0) || (worst > kSeparableUlps)) ) {
                 std::printf("FAIL separable: Parzen, 90 degrees, 1/2, Black Outside %d: %lld ulps from per pixel\n",
                             blackOutside, worst);
             }
@@ -598,9 +585,7 @@ testSeparable(bool feline,
     }
     // not vacuous: most pixels go through the two passes (with corner, about a quarter are inside the source); with
     // corner, the widened kernel reaches many pixels outside the source
-    ++gChecks;
-    if ( !(separable > 200L * 25 * 20 / (corner ? 16 : 4) ) || ( corner && !(outside > 200L * 10) ) ) {
-        ++gFailures;
+    if ( SxCheck::fails(!(separable > 200L * 25 * 20 / (corner ? 16 : 4) ) || ( corner && !(outside > 200L * 10) )) ) {
         std::printf("FAIL separable%s: only %ld pixels rendered in two passes, %ld outside the source\n", name, separable, outside);
     }
     const std::string outsideCount = corner ? ", " + std::to_string(outside) + " outside it" : std::string();
@@ -665,18 +650,14 @@ testFelineReach()
             }
         }
         halfCut += (std::memcmp( &a0[0], &h0[0], np * sizeof(float) ) != 0);
-        ++gChecks;
-        if (std::memcmp( &a0[0], &c0[0], np * sizeof(float) ) != 0) {
-            ++gFailures;
+        if ( SxCheck::fails(std::memcmp( &a0[0], &c0[0], np * sizeof(float) ) != 0) ) {
             if (++failed < 10) {
                 std::printf("FAIL Feline reach/%d: filter %d, Black Outside %d: the output changes when the source is cropped to the reach\n",
                             n, (int)filter, (int)blackOutside);
             }
         }
     }
-    ++gChecks;
-    if (halfCut == 0) {
-        ++gFailures;
+    if ( SxCheck::fails(halfCut == 0) ) {
         std::printf("FAIL Feline reach: no window reads beyond half the reach\n");
     }
     std::printf("Feline reach: 120 windows (a third projective), %d read beyond half the reach\n", halfCut);
@@ -697,18 +678,14 @@ wideFootprint(const TestImage& src,
     const OFX::Matrix3x3 H(s.x, 0, 0, 0, s.y, 0, 0, 0, 1);
     const OfxRectD r = { -4., -4., 4., 4. };
     const OfxPointD wb = OFX::ofxsFilterPrefilterWidthsBound(H, r);
-    ++gChecks;
-    if ( (wb.x != s.x) || (wb.y != s.y) ) {
-        ++gFailures;
+    if ( SxCheck::fails((wb.x != s.x) || (wb.y != s.y)) ) {
         std::printf("FAIL wide footprint: the bound is (%g, %g), not (%g, %g)\n", wb.x, wb.y, s.x, s.y);
     }
     // every tap within R w of the sample, off the pixel grid: 2 R w of them
     OFX::OfxsFilterPrefilterTaps t;
     const bool ok = OFX::ofxsFilterPrefilterTaps(filter, f[0], s.x, false, rod.x1, rod.x2, rod.x1, rod.x2, &t);
     const int expected = 2 * OFX::ofxsFilterRadius(filter) * (int)s.x;
-    ++gChecks;
-    if ( !ok || (t.n != expected) ) {
-        ++gFailures;
+    if ( SxCheck::fails(!ok || (t.n != expected)) ) {
         std::printf("FAIL wide footprint (%g, %g), filter %d: %d taps, not %d\n", s.x, s.y, (int)filter, ok ? t.n : -1, expected);
     }
     const double J[4] = { s.x, 0., 0., s.y };
@@ -750,9 +727,7 @@ wideFootprint(const TestImage& src,
         d = (std::max)( d, std::abs(out[c] - full[c]) );
         dCapped = (std::max)( dCapped, std::abs(out[c] - capped[c]) );
     }
-    ++gChecks;
-    if ( !(d <= 1e-5) || !(dCapped > 1e-4) ) {
-        ++gFailures;
+    if ( SxCheck::fails(!(d <= 1e-5) || !(dCapped > 1e-4)) ) {
         std::printf("FAIL wide footprint (%g, %g), filter %d: %.3g from the full width, %.3g from the width 16\n", s.x, s.y,
                     (int)filter, d, dCapped);
     }
@@ -787,9 +762,7 @@ testTapsInsideBounds()
             black |= (index < 0);
             same = same && (taps.index[i] == index);
         }
-        ++gChecks;
-        if ( !same || (taps.black != black) ) {
-            ++gFailures;
+        if ( SxCheck::fails(!same || (taps.black != black)) ) {
             if (++failed < 10) {
                 std::printf("FAIL taps inside bounds/%d: bounds [%d, %d), RoD [%d, %d), Black Outside %d, taps %d + %d\n",
                             n, b1, b2, r1, r2, (int)blackOutside, i1, count);
@@ -869,9 +842,7 @@ testSnap()
         OFX::Matrix3x3 H = S * R;
         const OFX::Matrix3x3 He = S * Re;
         OFX::ofxsMatSnapNegligible(&H);
-        ++gChecks;
-        if ( !snapsToExact(g, H, He, w, src.img.get()) ) {
-            ++gFailures;
+        if ( SxCheck::fails(!snapsToExact(g, H, He, w, src.img.get())) ) {
             if (++failed < 10) {
                 std::printf("FAIL snap/%d: rotation by %d degrees: not the matrix with exact zeros, not separable, or not its render\n",
                             n, quarter * 90);

@@ -37,6 +37,7 @@
 #include <vector>
 
 #include "MockHost.h"
+#include "SxCheck.h"
 
 #include "ofxsInjectProcessor.h"
 #include "ofxsMaskFromInput.h"
@@ -49,19 +50,7 @@ using OFX::MultiPlane::InputChannel;
 using OFX::MultiPlane::InputChannelMenu;
 namespace MP = OFX::MultiPlane;
 
-int gChecks = 0;
-int gFailures = 0;
-
-void
-check(bool ok,
-      const std::string& what)
-{
-    ++gChecks;
-    if (!ok) {
-        ++gFailures;
-        std::printf( "FAIL: %s\n", what.c_str() );
-    }
-}
+using SxCheck::check;
 
 bool
 isChannel(const InputChannel& c,
@@ -449,17 +438,8 @@ struct Row
         : data(values)
     {
         data.resize(w * n);
-        props.p[kOfxImagePropData] = { (void*)&data[0] };
-        props.i[kOfxImagePropRowBytes] = { (int)(w * n * sizeof(float)) };
-        props.d[kOfxImagePropPixelAspectRatio] = { 1. };
-        props.s[kOfxImageEffectPropComponents] = { components };
-        props.s[kOfxImageEffectPropPixelDepth] = { kOfxBitDepthFloat };
-        props.s[kOfxImageEffectPropPreMultiplication] = { kOfxImageOpaque };
-        props.i[kOfxImagePropRegionOfDefinition] = { x0, 0, x0 + w, 1 };
-        props.i[kOfxImagePropBounds] = { x0, 0, x0 + w, 1 };
-        props.s[kOfxImagePropField] = { kOfxImageFieldNone };
-        props.s[kOfxImagePropUniqueIdentifier] = { "row" };
-        props.d[kOfxImageEffectPropRenderScale] = { 1., 1. };
+        const OfxRectI rect = { x0, 0, x0 + w, 1 };
+        SxMock::setImageProps(props, &data[0], rect, rect, components, kOfxBitDepthFloat, kOfxImageOpaque, "row");
         image.reset( new OFX::Image( props.handle() ) );
     }
 };
@@ -515,7 +495,5 @@ main()
     testHostFlags();
     testMenuAndLookup();
     testInjectProcessor();
-    std::printf("mask from input: %d checks, %d failed\n", gChecks, gFailures);
-
-    return gFailures ? 1 : 0;
+    return SxCheck::summary("mask from input");
 }

@@ -109,7 +109,6 @@
 
 namespace {
 
-using SxCheck::gChecks;
 using SxCheck::gFailures;
 
 int gNaNSignsOnly = 0; // the float renders whose bytes differ from the reference in NaN signs or payloads only
@@ -488,7 +487,6 @@ check(Instance& in,
             }
         }
     }
-    ++gChecks;
     bool same = std::memcmp( &ref[0], &dst.data[0], ref.size() * sizeof(PIX) ) == 0;
     if constexpr (std::is_same<PIX, float>::value) {
         // every NaN as one value (SxNaN.h): the per-pixel render's float RGBA vector kernel may give a NaN the other
@@ -535,8 +533,7 @@ check(Instance& in,
             }
         }
     }
-    if (!same) {
-        ++gFailures;
+    if ( SxCheck::fails(!same) ) {
         std::printf("FAIL %s, %s source, depth %d: filter %d, Clamp %d (mode %d, Deringing %d), Black Outside %d, Prefilter %d, Feline %d, "
                     "Rows %d, None %d, masked %d, blur %d: the render differs from the per-pixel reference\n", t.name, sourceName,
                     (int)sizeof(PIX), (int)r.filter, (int)r.clamp, static_cast<int>(r.clampMode), (int)r.deringing, (int)r.blackOutside,
@@ -692,9 +689,7 @@ testPixelCopy(Instance* inst[2])
     testTransforms(inst, transforms, sizeof(transforms) / sizeof(transforms[0]), &copyDiffers);
     // the copied filters interpolate to the source pixels (the sinc-based ones too, since #317)
     for (int filter = OFX::eFilterImpulse; filter <= OFX::eFilterSinc4; ++filter) {
-        ++gChecks;
-        if ( OFX::transform3x3FilterCopiesPixels( (OFX::FilterEnum)filter ) && (copyDiffers[filter] != 0) ) {
-            ++gFailures;
+        if ( SxCheck::fails(OFX::transform3x3FilterCopiesPixels( (OFX::FilterEnum)filter ) && (copyDiffers[filter] != 0)) ) {
             std::printf("FAIL pixel copy: filter %d: %d renders of a pixel map differ from the source pixels\n", filter,
                         copyDiffers[filter]);
         }
@@ -799,9 +794,7 @@ testFlippedRowsOf(Instance* inst[2])
                 renderPlugin<PIX>(*inst[0], t.H, r, src, mask, a);
                 renderPlugin<PIX>(*inst[0], t.H, r, flipped, mask, b);
                 gImages.clear();
-                ++gChecks;
-                if ( std::memcmp( a.data.data(), b.data.data(), a.data.size() * sizeof(PIX) ) != 0 ) {
-                    ++gFailures;
+                if ( SxCheck::fails(std::memcmp( a.data.data(), b.data.data(), a.data.size() * sizeof(PIX) ) != 0) ) {
                     std::printf("FAIL %s, depth %d: filter %d, Black Outside %d, Prefilter %d, Feline %d, Rows %d, None %d: the source "
                                 "with negative row bytes renders differently\n", t.name, (int)sizeof(PIX), filter, (int)r.blackOutside,
                                 (int)r.prefilter, (int)r.feline, (int)r.rows, (int)r.none);
@@ -911,9 +904,7 @@ testThreadsOf(Instance& in)
                 first = dst.data;
                 continue;
             }
-            ++gChecks;
-            if ( std::memcmp( &first[0], &dst.data[0], first.size() * sizeof(PIX) ) != 0 ) {
-                ++gFailures;
+            if ( SxCheck::fails(std::memcmp( &first[0], &dst.data[0], first.size() * sizeof(PIX) ) != 0) ) {
                 std::printf("FAIL threads, %s, depth %d, %d threads: the render differs from the one without the thread suite\n", k.name,
                             (int)sizeof(PIX), threads);
             }
@@ -962,9 +953,7 @@ testVanDerCorput()
         const double a = perDigit(seed), b = OFX::ofxsTransform3x3VanDerCorput2(seed);
         differ += std::memcmp( &a, &b, sizeof(a) ) != 0;
     }
-    ++gChecks;
-    if (differ) {
-        ++gFailures;
+    if ( SxCheck::fails(differ) ) {
         std::printf("FAIL van der Corput: %d seeds differ from the per-digit loop\n", differ);
     }
     std::printf("van der Corput: the bit reversal is the per-digit loop for %u seeds\n", (1u << 20) + (1u << 16) + 1u);
@@ -1015,9 +1004,7 @@ testMaskClamp(Instance& in)
         below += m < 0.f;
         above += 0.6f * m > 1.f;
     }
-    ++gChecks;
-    if ( (below == 0) || (above == 0) ) {
-        ++gFailures;
+    if ( SxCheck::fails((below == 0) || (above == 0)) ) {
         std::printf("FAIL mask clamp: the mask doesn't reach both clamps (%d below, %d above)\n", below, above);
     }
     in.plugin->setMaskClamp(OFX::MaskClampEnum::eMaskClampWeight);
@@ -1095,9 +1082,7 @@ testMaskClamp(Instance& in)
             { "ImageBlenderMasked", blenderSame }, { "PixelCopierMaskMix", copierSame }, { "PixelCopierPremultMaskMix", premultSame },
         };
         for (const auto& r : results) {
-            ++gChecks;
-            if (!r.same) {
-                ++gFailures;
+            if ( SxCheck::fails(!r.same) ) {
                 std::printf("FAIL %s, mask clamp %s: not the blend of ofxsMaskMixPix with the same flag\n", r.name,
                             clamp ? "eMaskClampWeight" : "by default (eMaskClampNone)");
             }
@@ -1191,14 +1176,11 @@ testChannels(Instance& in)
         rargs.isThumbnailRender = false;
         RoISetter setter;
         in.plugin->getRegionsOfInterest(rargs, setter);
-        gChecks += 2;
-        if (contains(rod, srcRoD) == g) {
-            ++gFailures;
+        if ( SxCheck::fails(contains(rod, srcRoD) == g) ) {
             std::printf("FAIL channels, G %d, Black Outside %d: the RoD (%g %g %g %g) %s the source\n", (int)g, (int)blackOutside,
                         rod.x1, rod.y1, rod.x2, rod.y2, g ? "contains" : "does not contain");
         }
-        if (contains(setter.roi, outRoI) == g) {
-            ++gFailures;
+        if ( SxCheck::fails(contains(setter.roi, outRoI) == g) ) {
             std::printf("FAIL channels, G %d, Black Outside %d: the source RoI (%g %g %g %g) %s the output RoI\n", (int)g,
                         (int)blackOutside, setter.roi.x1, setter.roi.y1, setter.roi.x2, setter.roi.y2, g ? "contains" : "does not contain");
         }
@@ -1309,9 +1291,7 @@ testMixClamp(Instance& in)
                 { "the RoI contains the output only for a clamped Mix other than 1", contains(setter.roi, outRoI) == (clamped != 1.f) },
             };
             for (const auto& res : results) {
-                ++gChecks;
-                if (!res.ok) {
-                    ++gFailures;
+                if ( SxCheck::fails(!res.ok) ) {
                     std::printf("FAIL Mix clamp %s, Mix %g: %s (isIdentity %d, RoD %g %g %g %g, RoI %g %g %g %g)\n", k.name, (double)mix,
                                 res.what, (int)identity, rod.x1, rod.y1, rod.x2, rod.y2, setter.roi.x1, setter.roi.y1, setter.roi.x2,
                                 setter.roi.y2);
@@ -1381,17 +1361,14 @@ testNonFiniteRegions(Instance& in)
         RoISetter setter;
         in.plugin->getRegionsOfInterest(rargs, setter);
         const OfxRectD& roi = setter.roi;
-        gChecks += 2;
-        if ( !( (rod.x1 == kOfxFlagInfiniteMin) && (rod.y1 == kOfxFlagInfiniteMin) && (rod.x2 == kOfxFlagInfiniteMax) &&
-                (rod.y2 == kOfxFlagInfiniteMax) ) ) {
-            ++gFailures;
+        if ( SxCheck::fails(!( (rod.x1 == kOfxFlagInfiniteMin) && (rod.y1 == kOfxFlagInfiniteMin) && (rod.x2 == kOfxFlagInfiniteMax) &&
+                               (rod.y2 == kOfxFlagInfiniteMax) )) ) {
             std::printf("FAIL non-finite corners, %s: the RoD (%g %g %g %g) is not the infinite region\n", tr.name, rod.x1, rod.y1,
                         rod.x2, rod.y2);
         }
-        if ( !(std::isfinite(roi.x1) && std::isfinite(roi.y1) && std::isfinite(roi.x2) && std::isfinite(roi.y2) && (roi.x1 <= roi.x2) &&
-               (roi.y1 <= roi.y2) && (roi.x1 > kOfxFlagInfiniteMin) && (roi.y1 > kOfxFlagInfiniteMin) && (roi.x2 < kOfxFlagInfiniteMax) &&
-               (roi.y2 < kOfxFlagInfiniteMax) ) ) {
-            ++gFailures;
+        if ( SxCheck::fails(!(std::isfinite(roi.x1) && std::isfinite(roi.y1) && std::isfinite(roi.x2) && std::isfinite(roi.y2) && (roi.x1 <= roi.x2) &&
+                              (roi.y1 <= roi.y2) && (roi.x1 > kOfxFlagInfiniteMin) && (roi.y1 > kOfxFlagInfiniteMin) && (roi.x2 < kOfxFlagInfiniteMax) &&
+                              (roi.y2 < kOfxFlagInfiniteMax) )) ) {
             std::printf("FAIL non-finite corners, %s: the source RoI (%g %g %g %g) is not finite and bounded\n", tr.name, roi.x1,
                         roi.y1, roi.x2, roi.y2);
         }
@@ -1467,7 +1444,7 @@ withoutEdge(const Render& r,
                                                                                                out);
         });
         if (!known) {
-            ++gFailures;
+            SxCheck::fails(true); // (a failure that no check counts: counted as one)
             std::printf("FAIL filter %d: not dispatched\n", (int)r.filter);
         }
     } else if (r.feline) {
@@ -1564,9 +1541,7 @@ testRowsRoD(Instance& in,
                                          (y + 1 <= std::ceil(rod.y2)) );
             }
         }
-        ++gChecks;
-        if (outside) {
-            ++gFailures;
+        if ( SxCheck::fails(outside) ) {
             std::printf("FAIL %s RoD, %s, filter %d, exact margins %d: %d pixels that are not 0 are outside the RoD (%g %g %g %g)\n",
                         name, t.name, (int)filter, (int)exact, outside, rod.x1, rod.y1, rod.x2, rod.y2);
         }
@@ -1599,9 +1574,7 @@ testRowsRoD(Instance& in,
                 found = true;
             }
         }
-        ++gChecks;
-        if (!found) {
-            ++gFailures;
+        if ( SxCheck::fails(!found) ) {
             std::printf("FAIL %s RoD: no rotation at scale 1 whose width rounds above 1\n", name);
         }
         const Transform flat[] = {
@@ -1615,9 +1588,7 @@ testRowsRoD(Instance& in,
                     in.plugin->setExactRoDMargins(exact != 0);
                     const OfxRectD a = pluginRoD(in, t.H, filter, d);
                     const OfxRectD b = pluginRoD(in, t.H, filter, OFX::eFilterDownscaleNone);
-                    ++gChecks;
-                    if ( (a.x1 != b.x1) || (a.y1 != b.y1) || (a.x2 != b.x2) || (a.y2 != b.y2) ) {
-                        ++gFailures;
+                    if ( SxCheck::fails((a.x1 != b.x1) || (a.y1 != b.y1) || (a.x2 != b.x2) || (a.y2 != b.y2)) ) {
                         std::printf("FAIL %s RoD, %s, filter %d, exact margins %d: (%g %g %g %g), not None's (%g %g %g %g)\n", name, t.name,
                                     (int)filter, exact, a.x1, a.y1, a.x2, a.y2, b.x1, b.y1, b.x2, b.y2);
                     }
@@ -1738,9 +1709,7 @@ testEdgeFields(Instance& in,
                 }
             }
             beyond += outside;
-            ++gChecks;
-            if (outside) {
-                ++gFailures;
+            if ( SxCheck::fails(outside) ) {
                 std::printf("FAIL %s fields, %s, filter %d: %ld pixels that are not 0 are outside the RoD (%g %g %g %g)\n", name,
                             k.name, (int)filter, outside, rod.x1, rod.y1, rod.x2, rod.y2);
             }
@@ -1749,17 +1718,13 @@ testEdgeFields(Instance& in,
             }
         }
     }
-    ++gChecks;
-    if ( (d != OFX::eFilterDownscaleRows) && (plainDiffer || !plainNonzero) ) {
-        ++gFailures;
+    if ( SxCheck::fails((d != OFX::eFilterDownscaleRows) && (plainDiffer || !plainNonzero)) ) {
         std::printf("FAIL %s fields: beyond the edge that doesn't grow, %ld of %ld pixels (%ld not 0) are not the plain filter's\n",
                     name, plainDiffer, plainCompared, plainNonzero);
     }
     // the grown edge, over the three filters (Supersampling's reach is short: with Cubic and Lanczos6 it stays within
     // None's RoD)
-    ++gChecks;
-    if (!grown) {
-        ++gFailures;
+    if ( SxCheck::fails(!grown) ) {
         std::printf("FAIL %s fields, 1/2: the edge doesn't grow (no pixel that is not 0 beyond None's RoD)\n", name);
     }
     in.plugin->setExactRoDMargins(false);
@@ -1866,7 +1831,6 @@ testRowsTiles(Instance& in,
                         std::vector<float> whole, part;
                         reference<float>(src.image.get(), NULL, t.H, tile, r, &whole);
                         reference<float>(crop.image.get(), NULL, t.H, tile, r, &part);
-                        ++gChecks;
                         ++tiles;
                         double diff = 0.;
                         for (size_t i = 0; i < whole.size(); ++i) {
@@ -1875,8 +1839,7 @@ testRowsTiles(Instance& in,
                         const bool same = (filter == OFX::eFilterBox) ?
                                           (diff <= kBoxTile) :
                                           ( std::memcmp( &whole[0], &part[0], whole.size() * sizeof(float) ) == 0 );
-                        if (!same) {
-                            ++gFailures;
+                        if ( SxCheck::fails(!same) ) {
                             std::printf("FAIL %s tiles, %s, filter %d, Black Outside %d, tile (%d, %d): the tile differs from its render "
                                         "from the whole source (by %g)\n", name, t.name, (int)filter, blackOutside, tx, ty, diff);
                         }
@@ -2080,9 +2043,7 @@ testEdge(Instance& in,
                     }
                     // Impulse (the filter of draft renders, with Supersampling) reads one pixel at every scale: no edge
                     const bool all = !blackOutside || (filter == OFX::eFilterImpulse) || (!k.down && (filter != OFX::eFilterBox) );
-                    ++gChecks;
-                    if ( all ? (differ != 0) : (differ != differOutside) ) {
-                        ++gFailures;
+                    if ( SxCheck::fails(all ? (differ != 0) : (differ != differOutside)) ) {
                         std::printf("FAIL %s edge, %s, filter %d, Black Outside %d, %s source: %ld pixels %s differ from before\n", name, k.name,
                                     (int)filter, blackOutside, img == &one ? "constant" : "random", all ? differ : differ - differOutside,
                                     all ? "" : "inside the source");
@@ -2115,9 +2076,7 @@ testEdge(Instance& in,
                                 }
                             }
                         }
-                        ++gChecks;
-                        if (wrong) {
-                            ++gFailures;
+                        if ( SxCheck::fails(wrong) ) {
                             std::printf("FAIL %s edge, %s, filter %d, %s source: %ld pixels differ from the padded source's render\n", name, k.name,
                                         (int)filter, img == &one ? "constant" : "random", wrong);
                         }
@@ -2144,9 +2103,7 @@ testEdge(Instance& in,
                         const double e = std::abs(sumNew / sumRows - 1.);
                         worstRows = (std::max)(worstRows, e);
                         worstRowsMean = (std::max)( worstRowsMean, dNew / (std::max)(n, 1L) );
-                        ++gChecks;
-                        if ( !(e <= kEdgeArea) || !(n > 0) || !(dNew / n <= kEdgeRows) ) {
-                            ++gFailures;
+                        if ( SxCheck::fails(!(e <= kEdgeArea) || !(n > 0) || !(dNew / n <= kEdgeRows)) ) {
                             std::printf("FAIL %s edge, %s, filter %d: the sum is %g from Rows's (relative), the mean difference from Rows outside "
                                         "the source %g (%g without the edge rule)\n", name, k.name, (int)filter, e, dNew / (std::max)(n, 1L),
                                         dBefore / (std::max)(n, 1L));
@@ -2164,9 +2121,7 @@ testEdge(Instance& in,
                         close = close && ( close2 ? (std::abs(a - b) <= kLazyUlps * 0x1p-23 * (std::max)( 1., std::abs(a) ) ) :
                                            (std::memcmp( &ref[i], &out[i], sizeof(float) ) == 0) );
                     }
-                    ++gChecks;
-                    if (!close) {
-                        ++gFailures;
+                    if ( SxCheck::fails(!close) ) {
                         std::printf("FAIL %s edge, %s, filter %d, Black Outside %d: the render differs from the per-pixel kernel\n", name, k.name,
                                     (int)filter, blackOutside);
                     }
@@ -2204,9 +2159,7 @@ testEdge(Instance& in,
                     }
                     worstArea = (std::max)(worstArea, coverage[0]);
                     worstAreaBefore = (std::max)(worstAreaBefore, coverage[1]);
-                    ++gChecks;
-                    if ( !(coverage[0] <= kEdgeArea) ) {
-                        ++gFailures;
+                    if ( SxCheck::fails(!(coverage[0] <= kEdgeArea)) ) {
                         std::printf("FAIL %s edge, %s, filter %d: the coverage is %g from the image's (relative), %g without the edge rule\n", name,
                                     k.name, (int)filter, coverage[0], coverage[1]);
                     }
@@ -2230,15 +2183,11 @@ testEdge(Instance& in,
                 differ += std::memcmp( at(ref, x, y), at(before, x, y), 4 * sizeof(float) ) != 0;
             }
         }
-        ++gChecks;
-        if (differ != 0) {
-            ++gFailures;
+        if ( SxCheck::fails(differ != 0) ) {
             std::printf("FAIL %s edge, horizon, filter %d: %ld pixels differ from before\n", name, (int)filter, differ);
         }
     }
-    ++gChecks;
-    if ( !(changedOutside > 0) ) {
-        ++gFailures;
+    if ( SxCheck::fails(!(changedOutside > 0)) ) {
         std::printf("FAIL %s edge: no pixel outside the source changed\n", name);
     }
     in.set(kParamFilterType, OFX::eFilterCubic);
@@ -2349,9 +2298,7 @@ testRowsEdge(Instance& released,
                     beyond += pastCut && (out[0][i + 3] != 0.f);
                 }
             }
-            ++gChecks;
-            if ( wrong || (compared == 0) || (beyond == 0) ) {
-                ++gFailures;
+            if ( SxCheck::fails(wrong || (compared == 0) || (beyond == 0)) ) {
                 std::printf("FAIL Rows edge, %s, %s: %d of %d pixels differ from the padded source's render, %d pixels beyond the "
                             "source grown by one pixel are not 0\n", mode, caseName, wrong, compared, beyond);
             }
@@ -2400,9 +2347,7 @@ testBlenderChannels(Instance& in)
             const float expected = (i % 4 < 2) ? blend.data[i] : withImage ? other.data[i] : 0.f;
             same = same && (std::memcmp( &dst.data[i], &expected, sizeof(float) ) == 0);
         }
-        ++gChecks;
-        if (!same) {
-            ++gFailures;
+        if ( SxCheck::fails(!same) ) {
             std::printf("FAIL ImageBlenderMasked, B and A not blended, %s: they are not copied back\n", withImage ? "an image" : "no image");
         }
     }
@@ -2480,9 +2425,7 @@ testIdentityPassThrough(Instance* inst[2])
         copy.filter = OFX::eFilterImpulse;
         std::vector<float> source;
         reference<float>(src.image.get(), mask.image.get(), t.H, kWin, copy, &source);
-        ++gChecks;
-        if ( (filter == OFX::eFilterParzen) && (filtered == source) ) {
-            ++gFailures;
+        if ( SxCheck::fails((filter == OFX::eFilterParzen) && (filtered == source)) ) {
             std::printf("FAIL identity, filter %d: the released Clamp's render is the source\n", (int)filter);
         }
     }
@@ -2516,14 +2459,11 @@ testIdentityPassThrough(Instance* inst[2])
         rargs.isThumbnailRender = false;
         RoISetter setter;
         in.plugin->getRegionsOfInterest(rargs, setter);
-        gChecks += 2;
-        if ( !contains(rod, srcRoD) || !contains(srcRoD, rod) ) {
-            ++gFailures;
+        if ( SxCheck::fails(!contains(rod, srcRoD) || !contains(srcRoD, rod)) ) {
             std::printf("FAIL identity, Clamp, Black Outside %d: the RoD (%g %g %g %g) is not the source's\n", (int)blackOutside,
                         rod.x1, rod.y1, rod.x2, rod.y2);
         }
-        if ( !contains(setter.roi, outRoI) ) {
-            ++gFailures;
+        if ( SxCheck::fails(!contains(setter.roi, outRoI)) ) {
             std::printf("FAIL identity, Clamp, Black Outside %d: the source RoI (%g %g %g %g) does not contain the output RoI\n",
                         (int)blackOutside, setter.roi.x1, setter.roi.y1, setter.roi.x2, setter.roi.y2);
         }
@@ -2611,14 +2551,11 @@ testPassThroughTerms()
         const std::vector<float> identity = renderNegative(src, srcPar, 1., filter, blur);
         in.plugin->identity = false;
         const std::vector<float> rendered = renderNegative(src, srcPar, 1., filter, blur);
-        gChecks += 2;
-        if (identity != rendered) {
-            ++gFailures;
+        if ( SxCheck::fails(identity != rendered) ) {
             std::printf("FAIL pass-through, %s: isIdentity(time) changes the render (the source clipped at 0: %d)\n", name,
                         (int)clipped(identity));
         }
-        if ( clipped(rendered) ) {
-            ++gFailures;
+        if ( SxCheck::fails(clipped(rendered)) ) {
             std::printf("FAIL pass-through, %s: the render is the source clipped at 0 (the check is empty)\n", name);
         }
     };
@@ -2675,9 +2612,7 @@ testIdentityDeringing(Instance& in,
         in.set(kParamFilterClamp, clamp);
         in.set(kParamFilterDeringing, deringing);
         const bool identity = isIdentity();
-        ++gChecks;
-        if (identity == clamp) {
-            ++gFailures;
+        if ( SxCheck::fails(identity == clamp) ) {
             std::printf("FAIL identity, Clamp %d, Deringing %d: isIdentity is %d\n", (int)clamp, (int)deringing, (int)identity);
         }
     }
@@ -2688,9 +2623,7 @@ testIdentityDeringing(Instance& in,
             for (const double mix : { 0., 0.6 }) {
                 in.set(kParamMix, mix);
                 const bool identity = isIdentity();
-                ++gChecks;
-                if ( identity != (mix == 0.) ) {
-                    ++gFailures;
+                if ( SxCheck::fails(identity != (mix == 0.)) ) {
                     std::printf("FAIL identity, Clamp, transform identity %d, Mix %g: isIdentity is %d\n", (int)transformIdentity,
                                 mix, (int)identity);
                 }
@@ -2726,9 +2659,7 @@ testDescribeOptIn()
             OFX::Transform3x3DescribeInContextEnd(desc, OFX::eContextFilter, NULL, true, params, OFX::eTransform3x3FilteringCubic,
                                                   OFX::eFilterDownscaleSupersampling, /*maskFringe=*/ true);
         }
-        ++gChecks;
-        if ( (mock.params.params.count(kParamMaskFringe) != 0) != (k == 2) ) {
-            ++gFailures;
+        if ( SxCheck::fails((mock.params.params.count(kParamMaskFringe) != 0) != (k == 2)) ) {
             std::printf("FAIL describe %d: Fringe is %s\n", k, k == 2 ? "missing" : "defined without being asked for");
         }
     }
@@ -2758,10 +2689,8 @@ testDescribeOptIn()
         };
         const auto& r = ranges[k % 3];
         const auto& d = mock.params.params[kParamMix]->props.d;
-        ++gChecks;
-        if ( (d.at(kOfxParamPropMin) != V{ r.min }) || (d.at(kOfxParamPropMax) != V{ r.max }) ||
-             (d.at(kOfxParamPropDisplayMin) != V{ 0. }) || (d.at(kOfxParamPropDisplayMax) != V{ 1. }) ) {
-            ++gFailures;
+        if ( SxCheck::fails((d.at(kOfxParamPropMin) != V{ r.min }) || (d.at(kOfxParamPropMax) != V{ r.max }) ||
+                            (d.at(kOfxParamPropDisplayMin) != V{ 0. }) || (d.at(kOfxParamPropDisplayMax) != V{ 1. })) ) {
             std::printf("FAIL describe %d: Mix's range is not %s with the display range [0, 1]\n", k, r.name);
         }
     }
@@ -2778,9 +2707,7 @@ testDescribeOptIn()
                                                   OFX::Transform3x3Plugin::eTransform3x3ParamsTypeMotionBlur);
         }
         const auto& d = mock.params.params[kParamMix]->props.d;
-        ++gChecks;
-        if ( (d.at(kOfxParamPropMin) != V{ 0. }) || (d.at(kOfxParamPropMax) != V{ 1. }) ) {
-            ++gFailures;
+        if ( SxCheck::fails((d.at(kOfxParamPropMin) != V{ 0. }) || (d.at(kOfxParamPropMax) != V{ 1. })) ) {
             std::printf("FAIL describe default %d: Mix's hard range is not [0, 1]\n", k);
         }
     }
@@ -2802,10 +2729,8 @@ testDescribeOptIn()
         } else {
             OFX::ofxsFilterDescribeParamsInterpolate2D(desc, NULL, true, OFX::eFilterSetCubic, mode);
         }
-        ++gChecks;
         const auto& params = mock.params.params;
-        if ( (params.count(kParamFilterClamp) == 0) || ( (params.count(kParamFilterDeringing) != 0) != negative ) ) {
-            ++gFailures;
+        if ( SxCheck::fails( (params.count(kParamFilterClamp) == 0) || ( (params.count(kParamFilterDeringing) != 0) != negative ) ) ) {
             std::printf("FAIL describe %d: Clamp is missing, or Deringing is %s\n", k,
                         negative ? "missing" : "defined in the released mode");
             continue;
@@ -2814,15 +2739,13 @@ testDescribeOptIn()
         const char* expected = negative ? (downscale ? kParamFilterClampHint : kParamFilterClampHintBase)
                                         : (downscale ? kParamFilterClampSourceRangeHint : kParamFilterClampSourceRangeHintBase);
         if ( hint.empty() || (hint[0] != expected) ) {
-            ++gFailures;
+            SxCheck::fails(true); // the hint's own check, counted only when it fails
             std::printf("FAIL describe %d: Clamp's hint is not the one of its mode %s Downscale Filtering\n", k,
                         downscale ? "with" : "without");
         }
         if (negative) {
-            ++gChecks;
             const std::vector<std::string>& dHint = params.at(kParamFilterDeringing)->props.s[kOfxParamPropHint];
-            if ( dHint.empty() || ( dHint[0] != (downscale ? kParamFilterDeringingHint : kParamFilterDeringingHintBase) ) ) {
-                ++gFailures;
+            if ( SxCheck::fails( dHint.empty() || ( dHint[0] != (downscale ? kParamFilterDeringingHint : kParamFilterDeringingHintBase) ) ) ) {
                 std::printf("FAIL describe %d: Deringing's hint is not the one %s Downscale Filtering\n", k,
                             downscale ? "with" : "without");
             }
@@ -2837,9 +2760,7 @@ testDescribeOptIn()
         } else {
             OFX::ofxsPremultDescribeParams(desc, NULL);
         }
-        ++gChecks;
-        if ( (mock.params.params.count(kParamPremultInvert) != 0) != premultInvert ) {
-            ++gFailures;
+        if ( SxCheck::fails((mock.params.params.count(kParamPremultInvert) != 0) != premultInvert) ) {
             std::printf("FAIL describe: (Un)premult Invert is %s\n", premultInvert ? "missing" : "defined without being asked for");
         }
     }
@@ -2967,9 +2888,7 @@ testNone(Instance& in)
                         }
                     }
                 });
-                ++gChecks;
-                if (!dispatched) {
-                    ++gFailures;
+                if ( SxCheck::fails(!dispatched) ) {
                     std::printf("FAIL none, %s: filter %d: no reference (the filter was not dispatched)\n", t.name, f);
                 }
                 const std::vector<float> gotNone = renderDownscale(in, t.H, filter, clamp, blackOutside, OFX::eFilterDownscaleNone, src);
@@ -2978,9 +2897,7 @@ testNone(Instance& in)
                 const auto same = [](const std::vector<float>& a, const std::vector<float>& b) {
                     return std::memcmp( a.data(), b.data(), a.size() * sizeof(float) ) == 0;
                 };
-                ++gChecks;
-                if ( !same(gotNone, none) ) {
-                    ++gFailures;
+                if ( SxCheck::fails(!same(gotNone, none)) ) {
                     std::printf("FAIL none, %s: filter %d, Clamp %d, Black Outside %d: None is not ofxsFilterInterpolate2D\n",
                                 t.name, f, (int)clamp, (int)blackOutside);
                 }
@@ -2994,16 +2911,12 @@ testNone(Instance& in)
 
                     return true;
                 };
-                ++gChecks;
-                if ( !sameInside(gotSuper, super) ) {
-                    ++gFailures;
+                if ( SxCheck::fails(!sameInside(gotSuper, super)) ) {
                     std::printf("FAIL none, %s: filter %d, Clamp %d, Black Outside %d: Supersampling is not "
                                 "ofxsFilterInterpolate2DSuper\n", t.name, f, (int)clamp, (int)blackOutside);
                 }
                 if ( t.oneSample && (filter != OFX::eFilterBox) ) {
-                    ++gChecks;
-                    if ( !same(gotSuper, gotNone) ) {
-                        ++gFailures;
+                    if ( SxCheck::fails(!same(gotSuper, gotNone)) ) {
                         std::printf("FAIL none, %s: filter %d, Clamp %d, Black Outside %d: with one sample per axis, "
                                     "Supersampling is not None\n", t.name, f, (int)clamp, (int)blackOutside);
                     }
@@ -3014,9 +2927,7 @@ testNone(Instance& in)
             }
         }
     }
-    ++gChecks;
-    if (differ != 4) {
-        ++gFailures;
+    if ( SxCheck::fails(differ != 4) ) {
         std::printf("FAIL none: scaled down by 1/2 with Cubic, None and Supersampling differ in %d renders of 4\n", differ);
     }
     std::printf("none: None is ofxsFilterInterpolate2D and Supersampling ofxsFilterInterpolate2DSuper at every scale, "
@@ -3066,9 +2977,7 @@ testBoxNonFinite()
             for (float v : super) {
                 finite = finite && std::isfinite(v);
             }
-            ++gChecks;
-            if ( (std::memcmp( super, plain, sizeof(super) ) != 0) || ( std::isfinite(c.fx) && std::isfinite(c.fy) && !finite ) ) {
-                ++gFailures;
+            if ( SxCheck::fails((std::memcmp( super, plain, sizeof(super) ) != 0) || ( std::isfinite(c.fx) && std::isfinite(c.fy) && !finite )) ) {
                 std::printf("FAIL box, not finite: %s, Clamp %d, Black Outside %d: (%g, %g, %g, %g), the plain filter's (%g, %g, %g, %g)\n",
                             c.name, (int)clamp, (int)blackOutside, super[0], super[1], super[2], super[3], plain[0], plain[1], plain[2],
                             plain[3]);
@@ -3084,9 +2993,7 @@ testBoxNonFinite()
         } else {
             OFX::ofxsFilterInterpolate2DSuper<float, 4, OFX::eFilterBox, false>(10.3, 8.7, 1e19, 0., 0., 1e19, src.image.get(), blackOutside, huge);
         }
-        ++gChecks;
-        if ( !std::isfinite(huge[0]) || !std::isfinite(huge[1]) || !std::isfinite(huge[2]) || !std::isfinite(huge[3]) ) {
-            ++gFailures;
+        if ( SxCheck::fails(!std::isfinite(huge[0]) || !std::isfinite(huge[1]) || !std::isfinite(huge[2]) || !std::isfinite(huge[3])) ) {
             std::printf("FAIL box, huge footprint (1e19), Clamp %d, Black Outside %d: (%g, %g, %g, %g), not finite\n", (int)clamp,
                         (int)blackOutside, huge[0], huge[1], huge[2], huge[3]);
         }
@@ -3100,9 +3007,7 @@ testBoxNonFinite()
         std::vector<float> b(8 * 8 * 4, -3.f);
         OFX::ofxsFilterResize2d( &src.data[0], aw, ah, 4, (std::ptrdiff_t)aw * 4, 4, from, false,
                                  &b[0], 8, 8, 4, 8 * 4, OfxRectI{0, 0, 8, 8} );
-        ++gChecks;
-        if ( std::any_of(b.begin(), b.end(), [](float v) { return v != -3.f; }) ) {
-            ++gFailures;
+        if ( SxCheck::fails(std::any_of(b.begin(), b.end(), [](float v) { return v != -3.f; })) ) {
             std::printf("FAIL resize2d, not finite: from (%g, %g, %g, %g) drew\n", from.x1, from.y1, from.x2, from.y2);
         }
     }

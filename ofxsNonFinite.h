@@ -58,6 +58,7 @@ template<typename T>
 inline T
 clampBeyondFloatRange(double v)
 {
+    static_assert(std::is_floating_point<T>::value, "clampBeyondFloatRange: T is float or double");
     if (v > FLT_MAX) {
         return T(FLT_MAX);
     }
