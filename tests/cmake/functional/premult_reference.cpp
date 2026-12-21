@@ -979,5 +979,5 @@ main()
     }
     checkHint();
 
-    return SxCheck::summary("functional_premult_reference");
+    return SxCheck::summary("premult reference");
 }

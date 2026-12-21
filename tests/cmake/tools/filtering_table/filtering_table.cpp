@@ -11,6 +11,7 @@
 //   filtering_table quality [figdir]
 //       the measures of the sinusoidal sector star through each option (see "the sinusoidal sector star" below);
 //       with figdir, the outputs of the Cubic renders as PGM
+// With FILTERING_TABLE_CASE set, both run only the cases whose name contains it.
 //
 // The measures, per transform, filter (Cubic, Lanczos4) and option, on the output pixels whose source point is
 // between the star's flat disc and its radius (kChart):
@@ -167,19 +168,35 @@ struct Case
 const double kC30 = 0.86602540378443865, kS30 = 0.5;
 
 std::vector<Case>
-cases()
+allCases()
 {
     auto uni = [](const char* id, double s) { return Case{ id, { s, 0., 0., 0., s, 0., 0., 0., 1. } }; };
 
     return {
-        uni("scale 1/1.5", 1.5), uni("scale 1/2", 2.), uni("scale 1/4", 4.), uni("scale 1/8", 8.), uni("scale 1/16", 16.),
-        uni("scale 1/32", 32.),
+        uni("scale 1/1.5", 1.5), uni("scale 1/2", 2.), uni("scale 1/2.5", 2.5), uni("scale 1/4", 4.), uni("scale 1/8", 8.),
+        uni("scale 1/16", 16.), uni("scale 1/32", 32.),
+        { "rotated 30 at 1", { kC30, -kS30, 0., kS30, kC30, 0., 0., 0., 1. } },
         { "rotated 30 at 1/2", { 2. * kC30, -2. * kS30, 0., 2. * kS30, 2. * kC30, 0., 0., 0., 1. } },
         { "rotated 30 at 1/8", { 8. * kC30, -8. * kS30, 0., 8. * kS30, 8. * kC30, 0., 0., 0., 1. } },
         { "anisotropic 1/4 x 1", { 4., 0., 0., 0., 1., 0., 0., 0., 1. } },
         { "perspective about 1/3", { 3., 0., 0., 0., 3., 0., 0.15 / 256., 0., 1. } },
         uni("upscale x2", 0.5),
     };
+}
+
+// the cases, or with FILTERING_TABLE_CASE set, those whose id contains it (to measure a few cases quickly)
+std::vector<Case>
+cases()
+{
+    const char* only = std::getenv("FILTERING_TABLE_CASE");
+    std::vector<Case> r;
+    for (const Case& k : allCases()) {
+        if ( !only || std::strstr(k.id, only) ) {
+            r.push_back(k);
+        }
+    }
+
+    return r;
 }
 
 // the inverse transform of the render, in pixel coordinates, the window's centre at (0, 0)

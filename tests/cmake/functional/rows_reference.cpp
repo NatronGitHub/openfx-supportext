@@ -26,8 +26,9 @@
 // OfxsFilterRowsCompatTraits), renders every scene within 1e-5, Mitchell's and the edges' included: no expected
 // failure.
 //
-// Why: Rows exists to render as the reference does, and Rows (compat) to render as it does with its defects; the other
-// tests check that they compute their definitions, not that the definitions are the reference's.
+// Why: Rows follows the reference's design and renders as it does where the reference has no defect (its width across a
+// row included, |Jyy|), and Rows (compat) renders as it does with its defects; the other tests check that they compute
+// their definitions, not that the definitions are the reference's.
 //
 // Prints one line per failed check and the largest difference, and exits with 0 if all passed.
 #include <algorithm>

@@ -395,8 +395,7 @@ transform3x3InterpolateRowOf(const Transform3x3Sampling& s,
     // outside the source, which the RoD contains, except with Rows, which keeps the derivatives (also Rows' Impulse, whose
     // nearest pixel on the row's line reads black beyond the source).
     const bool keepJacobian = s.rows || edgeCut;
-    static constexpr OfxRectI anywhere = {INT_MIN, INT_MIN, INT_MAX, INT_MAX};
-    const OfxRectI& jacobianBounds = keepJacobian ? anywhere : s.srcBounds;
+    const OfxRectI& jacobianBounds = keepJacobian ? kOfxsFilterAnywhere : s.srcBounds;
     const bool jacobianBlackOutside = !keepJacobian && s.blackOutside;
     // Box under a perspective, in every mode but None (Exact, Feline and Rows delegate Box to the supersampling): the
     // bounding box of the output pixel's projected corners (ofxsFilterInterpolate2DBoxCorners), not of its footprint
@@ -661,6 +660,9 @@ struct Transform3x3TwoPassRows
     // pixels[x * nComponents + c], x < n: the interpolation along y at a[x] of the rows v of the source rows
     // [jlo, jhi], and outside them of outside
     void (*gather[2])(const double* v, int jlo, int jhi, double outside, const Transform3x3Axis* a, int n, float* pixels);
+    // Rows for an affine axis-aligned inverse transform H, the rows of window into out (transform3x3RenderRowsAligned):
+    // false, and nothing rendered, where it doesn't apply
+    bool (*rowsAligned)(const Transform3x3Sampling& s, const OFX::Matrix3x3& H, const OfxRectI& window, OfxsFilterPrefilterOutput& out);
 };
 
 template <class PIX, int nComponents, FilterEnum filter, bool clamp>
@@ -749,13 +751,84 @@ struct Transform3x3TwoPassSteps
     }
 };
 
+// Rows (not Rows (compat)) for an inverse transform H that is affine and axis-aligned (ofxsFilterIsAffine,
+// ofxsFilterIsAxisAligned), without motion blur: the rows of window, the pixels of transform3x3InterpolateRow bit for
+// bit (the same sums in the same order, but for the compiler's fusing of multiply-adds), into out. There the source
+// position along the rows depends on x only, so each output column's taps along the row are computed once per window
+// (OfxsFilterRowsRow::alongOf), not at each pixel, and each row's columns once per run of pixels
+// (OfxsFilterRowsRow::interpolateAligned): where the image is not scaled down, the cost per pixel was 4 to 5 times that
+// of the two-pass render of the other options. With Black Outside, the pixels beyond the edge are black where
+// transform3x3InterpolateRow makes them black (ofxsFilterEdgeBlack). False, and nothing rendered, where it doesn't
+// apply.
+template <class PIX, int nComponents, FilterEnum filter>
+bool
+transform3x3RenderRowsAligned(const Transform3x3Sampling& s,
+                              const OFX::Matrix3x3& H,
+                              const OfxRectI& window,
+                              OfxsFilterPrefilterOutput& out)
+{
+    if constexpr (ofxsFilterRadius(filter) == 0) {
+        unused(s);
+        unused(H);
+        unused(window);
+        unused(out);
+
+        return false;
+    } else {
+        if ( !s.rows || s.rowsCompat || !s.srcImg || !s.srcImg->getPixelData() || !ofxsFilterIsAffine(H) || !ofxsFilterIsAxisAligned(H) ||
+             (window.x1 >= window.x2) || (window.y1 >= window.y2) ) {
+            return false;
+        }
+        const Transform3x3EdgeCut edge = s.edgeCut ? *s.edgeCut : transform3x3EdgeCutOf(s, H, filter);
+        const bool clamp = s.clamp && ofxsFilterUsesClamp(filter);
+        OfxsFilterRowsScratch scratch;
+        typedef OfxsFilterRowsRow<PIX, nComponents, filter> Row;
+        typename Row::Along along;
+        {
+            Row first(H, window.y1, s.srcImg, s.blackOutside, clamp, s.clampMode, s.clipNegative, &scratch);
+            if ( !first.alongOf(H, window.x1, window.x2, window.y1, &along) ) {
+                return false;
+            }
+        }
+        const int w = window.x2 - window.x1;
+        std::vector<float> pixels( (size_t)w * nComponents );
+        std::vector<unsigned char> black( edge.cut ? w : 0 );
+        for (int y = window.y1; y < window.y2; ++y) {
+            if ( out.abort() ) {
+                break;
+            }
+            double fx, fy, J[4];
+            ofxsFilterTransformPixel(H, window.x1, y, kOfxsFilterAnywhere, false, &fx, &fy, J);
+            // beyond the edge where it is scaled down: black (transform3x3InterpolateRowOf), and its columns are not
+            // computed; a row that is all black is not filtered at all
+            bool any = !edge.cut;
+            if (edge.cut) {
+                const bool blackJ = ofxsFilterEdgeBlack(edge.rule, J);
+                for (int i = 0; i < w; ++i) {
+                    black[i] = blackJ && !ofxsFilterEdgeCovers(edge.rule, window.x1 + i, y, along.fx[i], fy, J);
+                    any = any || !black[i];
+                }
+            }
+            if (any) {
+                Row row(H, y, s.srcImg, s.blackOutside, clamp, s.clampMode, s.clipNegative, &scratch);
+                row.interpolateAligned(along, window.x1, window.x2, fy, J, edge.cut ? black.data() : nullptr, pixels.data());
+            } else {
+                std::fill(pixels.begin(), pixels.end(), 0.f);
+            }
+            out.row(y, window.x1, window.x2, pixels.data());
+        }
+
+        return true;
+    }
+}
+
 // The steps of a filter (taps 0 for Impulse and Box, which are not interpolations)
 template <class PIX, int nComponents, FilterEnum filter>
 Transform3x3TwoPassRows<PIX, nComponents>
 transform3x3TwoPassRowsOf()
 {
     if constexpr ( !ofxsFilterIsKernel(filter) ) {
-        return Transform3x3TwoPassRows<PIX, nComponents>{ 0, false, NULL, { NULL, NULL }, { NULL, NULL }, { NULL, NULL }, { NULL, NULL } };
+        return Transform3x3TwoPassRows<PIX, nComponents>{ 0, false, NULL, { NULL, NULL }, { NULL, NULL }, { NULL, NULL }, { NULL, NULL }, NULL };
     } else {
         typedef Transform3x3TwoPassSteps<PIX, nComponents, filter, false> S;
         // [1], clamped: the clamped steps for the filters that use Clamp; for the others, the same steps as [0],
@@ -764,7 +837,8 @@ transform3x3TwoPassRowsOf()
 
         return Transform3x3TwoPassRows<PIX, nComponents>{ Transform3x3AxisOf<filter>::n, ofxsFilterUsesClamp(filter), &S::axes,
                                                           { &S::across, &Sc::across }, { &S::acrossRows, &Sc::acrossRows },
-                                                          { &S::down, &Sc::down }, { &S::gather, &Sc::gather } };
+                                                          { &S::down, &Sc::down }, { &S::gather, &Sc::gather },
+                                                          &transform3x3RenderRowsAligned<PIX, nComponents, filter> };
     }
 }
 
@@ -787,13 +861,12 @@ transform3x3RenderTwoPass(const Transform3x3Sampling& s,
     const OfxRectI& b = s.srcImg->getBounds();
     const bool clamp = s.clamp && k.clamps;
     const bool swapped = !ofxsFilterIsAxisAligned(H);
-    const OfxRectI anywhere = { INT_MIN, INT_MIN, INT_MAX, INT_MAX }; // fx and fy do not depend on the bounds
     const int W = window.x2 - window.x1;
     double fx, fy, J[4];
     // the source axis of the output columns: x (axis-aligned) or y (swapped)
     std::vector<double> f(W);
     for (int x = window.x1; x < window.x2; ++x) {
-        ofxsFilterTransformPixel(H, x, window.y1, anywhere, false, &fx, &fy, J);
+        ofxsFilterTransformPixel(H, x, window.y1, kOfxsFilterAnywhere, false, &fx, &fy, J);
         f[x - window.x1] = swapped ? fy : fx;
     }
     std::vector<Transform3x3Axis> cols(W);
@@ -816,7 +889,7 @@ transform3x3RenderTwoPass(const Transform3x3Sampling& s,
             if ( out.abort() ) {
                 break;
             }
-            ofxsFilterTransformPixel(H, window.x1, y, anywhere, false, &fx, &fy, J);
+            ofxsFilterTransformPixel(H, window.x1, y, kOfxsFilterAnywhere, false, &fx, &fy, J);
             Transform3x3Axis ay;
             k.axes(&fy, 1, b.y1, b.y2, s.blackOutside, &ay);
             const double* h[6];
@@ -849,7 +922,7 @@ transform3x3RenderTwoPass(const Transform3x3Sampling& s,
             if ( out.abort() ) {
                 break;
             }
-            ofxsFilterTransformPixel(H, window.x1, y, anywhere, false, &fx, &fy, J);
+            ofxsFilterTransformPixel(H, window.x1, y, kOfxsFilterAnywhere, false, &fx, &fy, J);
             Transform3x3Axis ax;
             k.axes(&fx, 1, b.x1, b.x2, s.blackOutside, &ax);
             // the interpolation along x of every source row at fx, and of a row outside the bounds (zeros)
@@ -962,7 +1035,8 @@ private:
     {
         const OFX::Matrix3x3& H = _invtransform[0];
 
-        // Rows renders per pixel (or copies), whatever H, and so does the pass-through: blocks
+        // Rows renders row by row (its row buffer, the aligned path or a copy), whatever H, and so does the
+        // pass-through: blocks
         return (_motionblur == 0.) && !ofxsFilterDownscaleIsRows(_downscale) && !passesThrough() &&
                ( ofxsFilterPrefilterIsSeparable(H) || ( _prefilter && (_downscale == eFilterDownscaleFeline) && ofxsFilterIsAffine(H) ) );
     }
@@ -978,7 +1052,7 @@ private:
         if (_motionblur == 0.) { // no motion blur
             if ( ofxsFilterDownscaleIsRows(_downscale) ) {
                 // every pixel is ofxsFilterInterpolate2DRows(), which copies the pixels of a pixel map too
-                if ( !renderPixelCopy(procWindow) ) {
+                if ( !renderPixelCopy(procWindow) && !renderRowsAligned(procWindow) ) {
                     renderRows(procWindow);
                 }
             } else if ( !renderPixelCopy(procWindow) && !renderTwoPass(procWindow) && !renderPrefiltered(procWindow) ) {
@@ -1112,7 +1186,7 @@ private:
         // the derivatives of every pixel inside the source (0 outside), and the tests of
         // ofxsFilterInterpolate2DPrefilter() and ofxsFilterInterpolate2DSuper() for scaling down (keep in step)
         double fx, fy, J[4];
-        ofxsFilterTransformPixel(H, procWindow.x1, procWindow.y1, OfxRectI{INT_MIN, INT_MIN, INT_MAX, INT_MAX}, false, &fx, &fy, J);
+        ofxsFilterTransformPixel(H, procWindow.x1, procWindow.y1, kOfxsFilterAnywhere, false, &fx, &fy, J);
         // None is one sample per pixel at every scale: in two passes when axis-aligned, which read T source rows per
         // output row (T taps). With the axes swapped, the second pass reads every source row of the window's
         // columns: about d W rows per output row, for W the window's width and d = |Jx| the source pixels per
@@ -1135,6 +1209,21 @@ private:
         transform3x3RenderTwoPass<PIX, nComponents>(sH, H, procWindow, _twoPassRows, *this);
 
         return true;
+    }
+
+    // Rows for an affine axis-aligned transform (transform3x3RenderRowsAligned): renderRows' pixels, with each output
+    // column's taps along the rows computed once. False if not rendered.
+    bool renderRowsAligned(const OfxRectI& procWindow)
+    {
+        if (!_twoPassRows.rowsAligned) {
+            return false;
+        }
+        const OFX::Matrix3x3& H = _invtransform[0];
+        Transform3x3Sampling s = sampling(&H);
+        const Transform3x3EdgeCut edgeCut = transform3x3EdgeCutOf(s, H, _filter);
+        s.edgeCut = &edgeCut;
+
+        return _twoPassRows.rowsAligned(s, H, procWindow, *this);
     }
 
     // A pixel map (Transform3x3PixelMap) with a filter that interpolates the pixels
@@ -1249,8 +1338,7 @@ private:
             return false;
         }
         double fx, fy, J[4];
-        const OfxRectI anywhere = { INT_MIN, INT_MIN, INT_MAX, INT_MAX };
-        if ( !ofxsFilterTransformPixel(H, 0, 0, anywhere, false, &fx, &fy, J) ) {
+        if ( !ofxsFilterTransformPixel(H, 0, 0, kOfxsFilterAnywhere, false, &fx, &fy, J) ) {
             return false;
         }
 
