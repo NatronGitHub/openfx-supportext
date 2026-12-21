@@ -1,6 +1,7 @@
 // functional_premult_changed: ofxsPremultDescribeParamChanged() (ofxsRGBAProcessing.h, #348) describes the hidden
 // param that records that the user changed (Un)premult, on the fake host of common/MockHost.h, and
-// ofxsPremultUpdateFromSourceClip() follows it.
+// ofxsPremultUpdateFromSourceClip() follows it; ofxsProcessDescribeParams() describes R, G, B and A; and the A
+// helpers of ofxsMaskMix.h (#414) grey out A and leave the alpha out while (Un)premult is on.
 //
 // What it checks:
 // - kParamPremultChanged is "premultChanged", the name of openfx-misc's params;
@@ -10,7 +11,13 @@
 //   (Un)premult is left as it is.
 // - ofxsProcessDescribeParams() checks R, G, B and A by default, and leaves A unchecked with
 //   ProcessAlphaEnum::eProcessAlphaUnchecked; without alpha (false, or eProcessAlphaNone), it describes no A.
-// Why: openfx-misc's colour plug-ins (Grade, Gamma, Invert...) describe that param the same way in 27 files.
+// - ofxsPremultUpdateProcessAEnabled() (ofxsMaskMix.h) disables A while (Un)premult is on with ePremultRuleReference,
+//   enables it again when (Un)premult is off, and does nothing with ePremultRuleLegacy or without an A or an
+//   (Un)premult param; ofxsPremultAlphaLeftOut() is true in that case only (with (Un)premult on and
+//   ePremultRuleReference); with (Un)premult animated, the first reads its current value and the second its value at
+//   the time given.
+// Why: openfx-misc's colour plug-ins (Grade, Gamma, Invert...) describe that param the same way in 27 files, and
+// 17 of them grey out A, and leave the alpha out of their render and isIdentity, the same way.
 //
 // Prints one line per failed check, and exits with 0 if all passed.
 #include <cstdio>
@@ -153,6 +160,45 @@ main()
                                              effect.fetchBooleanParam(kParamPremultChanged));
         check(mock.params.params[kParamPremult]->value[0] == (changed ? 0. : 1.),
               changed ? "changed by the user: (Un)premult is left" : "not changed: (Un)premult follows the source");
+        SxMock::currentHost() = NULL;
+    }
+
+    // ofxsPremultUpdateProcessAEnabled: A is greyed out while (Un)premult is on with ePremultRuleReference, enabled
+    // again when it is off, and left alone with ePremultRuleLegacy or without an A; ofxsPremultAlphaLeftOut is true
+    // in the same case only
+    for (int reference = 0; reference < 2; ++reference) {
+        const OFX::PremultRuleEnum rule = reference ? OFX::PremultRuleEnum::ePremultRuleReference
+                                                    : OFX::PremultRuleEnum::ePremultRuleLegacy;
+        SxMock::Host host;
+        SxMock::currentHost() = &host;
+        SxMock::Effect mock(&host);
+        mock.addClip(kOfxImageEffectOutputClipName);
+        mock.addParam(kParamPremult, kOfxParamTypeBoolean, std::vector<double>{ 1. });
+        mock.addParam(kOfxsParamProcessA, kOfxParamTypeBoolean, std::vector<double>{ 1. });
+        TestEffect effect( mock.handle() );
+        OFX::BooleanParam* const premult = effect.fetchBooleanParam(kParamPremult);
+        OFX::BooleanParam* const processA = effect.fetchBooleanParam(kOfxsParamProcessA);
+        const std::vector<int>& enabled = mock.params.params[kOfxsParamProcessA]->props.i[kOfxParamPropEnabled];
+        OFX::ofxsPremultUpdateProcessAEnabled(NULL, premult, rule); // no A: nothing to do
+        OFX::ofxsPremultUpdateProcessAEnabled(processA, NULL, rule); // no (Un)premult: nothing to do
+        check(enabled == std::vector<int>{ 1 }, "no (Un)premult: A left enabled");
+        OFX::ofxsPremultUpdateProcessAEnabled(processA, premult, rule);
+        check(enabled == std::vector<int>{ reference ? 0 : 1 },
+              reference ? "reference rule, (Un)premult on: A disabled" : "legacy rule, (Un)premult on: A left enabled");
+        check(OFX::ofxsPremultAlphaLeftOut(premult, rule, 0.) == (reference != 0),
+              reference ? "reference rule, (Un)premult on: alpha left out" : "legacy rule, (Un)premult on: alpha processed");
+        check(!OFX::ofxsPremultAlphaLeftOut(NULL, rule, 0.), "no (Un)premult: alpha processed");
+        mock.params.params[kParamPremult]->value[0] = 0.;
+        OFX::ofxsPremultUpdateProcessAEnabled(processA, premult, rule);
+        check(enabled == std::vector<int>{ 1 }, "(Un)premult off: A enabled");
+        check(!OFX::ofxsPremultAlphaLeftOut(premult, rule, 0.), "(Un)premult off: alpha processed");
+        check(mock.params.params[kOfxsParamProcessA]->value[0] == 1., "A's value is left unchanged");
+        mock.params.params[kParamPremult]->rate = { 1. }; // off now (time 0), on at time 1
+        check(OFX::ofxsPremultAlphaLeftOut(premult, rule, 1.) == (reference != 0),
+              reference ? "reference rule, (Un)premult on at time 1: alpha left out there"
+                        : "legacy rule, (Un)premult on at time 1: alpha processed there");
+        OFX::ofxsPremultUpdateProcessAEnabled(processA, premult, rule);
+        check(enabled == std::vector<int>{ 1 }, "(Un)premult off now, on at time 1: A enabled");
         SxMock::currentHost() = NULL;
     }
     return SxCheck::summary("premult changed");

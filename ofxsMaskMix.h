@@ -186,6 +186,35 @@ ofxsPremultDescribeParams(OFX::ImageEffectDescriptor &desc,
     }
 }
 
+/// True if the alpha is left unchanged at time: (Un)premult is checked, with ePremultRuleReference, which writes the
+/// input alpha (out.a = a, see PremultRuleEnum), whatever the A (process alpha) checkbox says. False with
+/// ePremultRuleLegacy, or without an (Un)premult param. The render and isIdentity() then process the alpha as if A
+/// were unchecked (ofxsPremultUpdateProcessAEnabled greys A out in the UI).
+inline
+bool
+ofxsPremultAlphaLeftOut(OFX::BooleanParam* premult,
+                        PremultRuleEnum premultRule,
+                        double time)
+{
+    return premult && (premultRule == PremultRuleEnum::ePremultRuleReference) && premult->getValueAtTime(time);
+}
+
+/// Greys out the A (process alpha) checkbox processA while (Un)premult is checked, with ePremultRuleReference: that
+/// rule leaves the alpha unchanged (out.a = a, see PremultRuleEnum), so A has no effect then. Does nothing with
+/// ePremultRuleLegacy, whose (un)premult processes the alpha as A says, or without an A or (Un)premult param.
+/// To be called from the instance's constructor, and from changedParam() on kParamPremult. It reads the current value
+/// of (Un)premult (getValue()), since the enabled state of a param is not animated.
+inline
+void
+ofxsPremultUpdateProcessAEnabled(OFX::BooleanParam* processA,
+                                 OFX::BooleanParam* premult,
+                                 PremultRuleEnum premultRule)
+{
+    if ( processA && premult && (premultRule == PremultRuleEnum::ePremultRuleReference) ) {
+        processA->setEnabled( !premult->getValue() );
+    }
+}
+
 inline
 bool
 ofxsMaskIsAlwaysConnected(OFX::ImageEffectHostDescription *desc)

@@ -231,7 +231,8 @@ add_subdirectory(otherdir)
 #      and 16-bit), in ofxsUnPremult, ofxsPremult, the pixel functions and the premult copiers, and that the
 #      default, ePremultRuleLegacy, gives the former results (#414);
 #    - premult_changed: ofxsPremultDescribeParamChanged() describes the hidden param that records a user change of
-#      (Un)premult, which ofxsPremultUpdateFromSourceClip() follows (#348);
+#      (Un)premult, which ofxsPremultUpdateFromSourceClip() follows (#348), and ofxsPremultUpdateProcessAEnabled()
+#      greys out A while (Un)premult is on with ePremultRuleReference, where ofxsPremultAlphaLeftOut() is true (#414);
 #    - shared_helpers: the helpers that moved from openfx-misc (#475): Color::rec709Luminance (ofxsLut.h) is its
 #      formula in double, bit for bit; mul0 (ofxsNonFinite.h) is 0 when a factor is 0, whatever the other; and
 #      the components helpers of ofxsMerging.h convert a pixel to the Output's components, ask for a connected
