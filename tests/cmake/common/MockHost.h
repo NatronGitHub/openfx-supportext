@@ -1,5 +1,5 @@
-// Other repositories' tests include this header by path: a rename or an API change needs those updated at the next
-// SupportExt bump.
+// Other repositories' tests may include this header by path: a rename or an API change needs those updated at the
+// next SupportExt bump.
 // A minimal fake OFX host for the test programs that run SupportExt code (sx_test_program() in
 // SxTest.cmake): property sets, params that record their writes, image effects with
 // clips, interacts, and the transforms a host attaches to images. It installs its suites in the Support library's globals
