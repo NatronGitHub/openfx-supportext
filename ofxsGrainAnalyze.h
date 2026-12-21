@@ -68,9 +68,12 @@
  *   both generators divide x times the pixel aspect ratio by the size, so FitOptions::renderScale is
  *   (renderScale.x / par, renderScale.y). A render scale below 1 is the host's downscale of the plate, which filters
  *   the grain: a fit at render scale 1 is the accurate one;
- * - errors: every case above, and a sample that measure() and fit() can't use, gives a message for the user in
- *   SampleResult::error, for the plug-in to show (sendMessage); the Support library's exceptions of clipGetImage
- *   (kOfxStatErrMemory...) propagate.
+ * - errors: every case above, and a sample that fit() can't fit (its SampleError: no grain, or channels that can't be
+ *   un-mixed), gives a message for the user in SampleResult::error, which says what is wrong with the sample and what
+ *   to do, for the plug-in to show as it is (sendMessage, after a prefix of its own such as "Analyze Sample: "); a
+ *   direct call of fit() on the same sample gives the same message. Wrong options of the caller (MeasureOptions::
+ *   levelBins 0, a fixed mix out of range...) are the caller's bug: measure()'s and fit()'s std::invalid_argument
+ *   propagates, as do the Support library's exceptions of clipGetImage (kOfxStatErrMemory...).
  */
 
 #ifndef openfx_supportext_ofxsGrainAnalyze_h
@@ -159,7 +162,7 @@ copyRGB(const Image& img,
     }
 }
 
-// img's pixels over window, as copyRGB(); throws std::invalid_argument, with a message naming input, for a depth or
+// img's pixels over window, as copyRGB(); throws SampleError, with a message naming input, for a depth or
 // components that it doesn't read.
 inline void
 toFloatRGB(const Image& img,
@@ -170,7 +173,7 @@ toFloatRGB(const Image& img,
 {
     const PixelComponentEnum comps = img.getPixelComponents();
     if ( (comps != ePixelComponentRGB) && (comps != ePixelComponentRGBA) ) {
-        throw std::invalid_argument(std::string("the ") + input + " must be RGB or RGBA");
+        throw SampleError(std::string("the ") + input + " is neither RGB nor RGBA: convert it to RGBA");
     }
     switch ( img.getPixelDepth() ) {
     case eBitDepthUByte:
@@ -183,12 +186,12 @@ toFloatRGB(const Image& img,
         copyRGB<float, 1>(img, window, sample, out);
         break;
     default:
-        throw std::invalid_argument(std::string("the ") + input + " must be 8-bit, 16-bit or float");
+        throw SampleError(std::string("the ") + input + " is not 8-bit, 16-bit or float: convert it to float");
     }
 }
 
 // The window of the first image, checked: at least kMinSampleSide pixels each way, and within the budget for the
-// frames left. Throws std::invalid_argument with a message for the user.
+// frames left. Throws SampleError with a message for the user.
 inline OfxRectI
 sampleWindow(const Image& img,
              const SampleRequest& request,
@@ -199,21 +202,21 @@ sampleWindow(const Image& img,
     Coords::toPixelEnclosing(request.rect, request.renderScale, par, &window);
     if ( !Coords::rectIntersection(window, img.getBounds(), &window) || (window.x2 <= window.x1) ||
          (window.y2 <= window.y1) ) {
-        throw std::invalid_argument("the sample rectangle is outside the Sample input's image");
+        throw SampleError("the sample rectangle is outside the Sample input's image: move it over the image");
     }
     const long long w = window.x2 - window.x1;
     const long long h = window.y2 - window.y1;
     if ( (w < kMinSampleSide) || (h < kMinSampleSide) ) {
-        throw std::invalid_argument("the sample rectangle is too small: " + std::to_string(w) + " x " + std::to_string(h) +
-                                    " pixels at the current render scale, and at least " + std::to_string(kMinSampleSide) + " x " +
-                                    std::to_string(kMinSampleSide) + " are needed");
+        throw SampleError("the sample rectangle is too small (" + std::to_string(w) + " x " + std::to_string(h) +
+                          " pixels at the current render scale, and at least " + std::to_string(kMinSampleSide) + " x " +
+                          std::to_string(kMinSampleSide) + " are needed): draw a larger rectangle");
     }
     const double pixelFrames = double(w) * double(h) * double(frames);
     if (pixelFrames > kMaxSamplePixelFrames) {
-        throw std::invalid_argument("the sample is too large: " + std::to_string(w) + " x " + std::to_string(h) + " pixels over " +
-                                    std::to_string(frames) + " frames need " + std::to_string( (long long)pixelFrames ) +
-                                    " pixel-frames, and at most " + std::to_string( (long long)kMaxSamplePixelFrames ) +
-                                    " are allowed: draw a smaller rectangle or analyze fewer frames");
+        throw SampleError("the sample is too large (" + std::to_string(w) + " x " + std::to_string(h) + " pixels over " +
+                          std::to_string(frames) + " frames need " + std::to_string( (long long)pixelFrames ) +
+                          " pixel-frames, and at most " + std::to_string( (long long)kMaxSamplePixelFrames ) +
+                          " are allowed): draw a smaller rectangle or analyze fewer frames");
     }
 
     return window;
@@ -227,7 +230,7 @@ struct Planes
 };
 
 // Fetches the frames of times into planes (see above) and sets result's frames, window and pixel aspect ratio.
-// Returns false if request.progress stopped it. Throws std::invalid_argument with a message for the user.
+// Returns false if request.progress stopped it. Throws SampleError with a message for the user.
 inline bool
 fetchPlanes(Clip& sample,
             Clip* source,
@@ -255,10 +258,12 @@ fetchPlanes(Clip& sample,
         }
         if ( !planes->frames.empty() || complete ) { // (the frames before the first one are skipped)
             if ( img.get() && (Coords::parOrOne( img->getPixelAspectRatio() ) != result->pixelAspectRatio) ) {
-                throw std::invalid_argument("the frames of the Sample input have different pixel aspect ratios");
+                throw SampleError("the frames of the Sample input have different pixel aspect ratios: analyze frames of "
+                                  "one pixel aspect ratio");
             }
             if ( clean.get() && (Coords::parOrOne( clean->getPixelAspectRatio() ) != result->pixelAspectRatio) ) {
-                throw std::invalid_argument("the clean input and the Sample input have different pixel aspect ratios");
+                throw SampleError("the clean input and the Sample input have different pixel aspect ratios: give them "
+                                  "the same one");
             }
             planes->frames.emplace_back( missing.size() );
             if (source) {
@@ -290,9 +295,10 @@ fetchPlanes(Clip& sample,
     }
     if ( planes->frames.empty() ) {
         if ( !std::isnan(noClean) ) {
-            throw std::invalid_argument("the clean input gave no image at frame " + std::to_string( (long long)noClean ));
+            throw SampleError("the clean input gave no image at frame " + std::to_string( (long long)noClean ) +
+                              ": connect a clean input that covers the frame range, or disconnect it");
         }
-        throw std::invalid_argument("the Sample input gave no image in the frame range");
+        throw SampleError("the Sample input gave no image in the frame range: choose frames within its range");
     }
 
     return true;
@@ -313,11 +319,11 @@ analyzeSample(Clip& sample,
     SampleResult result;
     try {
         if ( Coords::rectIsEmpty(request.rect) ) {
-            throw std::invalid_argument("the sample rectangle is empty");
+            throw SampleError("the sample rectangle is empty: draw it over a flat area of the Sample input");
         }
         if ( !(request.renderScale.x > 0. && request.renderScale.y > 0. && std::isfinite(request.renderScale.x) &&
                std::isfinite(request.renderScale.y)) ) {
-            throw std::invalid_argument("the render scale is not finite and positive");
+            throw SampleError("the render scale is not finite and positive: analyze at full resolution");
         }
         // the frames: the range within the clip's (as ImageStatistics' Analyze Sequence), or the current frame alone
         std::vector<double> times;
@@ -327,7 +333,7 @@ analyzeSample(Clip& sample,
             const double last = (std::min)( double( (std::max)(request.firstFrame, request.lastFrame) ), std::floor(range.max) );
             // (each frame has kMinSampleSide x kMinSampleSide pixels at least)
             if (last - first + 1. > kMaxSamplePixelFrames / double(kMinSampleSide * kMinSampleSide) ) {
-                throw std::invalid_argument("the frame range is too long: analyze fewer frames");
+                throw SampleError("the frame range is too long: analyze fewer frames");
             }
             for (double t = first; t <= last; t += 1.) {
                 times.push_back(t);
@@ -337,7 +343,8 @@ analyzeSample(Clip& sample,
             result.onlyCurrentFrame = true;
         }
         if ( times.empty() ) {
-            throw std::invalid_argument("no frame of the frame range is in the Sample input's frame range");
+            throw SampleError("no frame of the frame range is in the Sample input's frame range: choose frames within "
+                              "the Sample input's range");
         }
 
         Detail::Planes planes;
@@ -368,14 +375,15 @@ analyzeSample(Clip& sample,
             result.pixelCount += l.pixelCount;
         }
         if ( result.stats.levels.empty() ) {
-            throw std::invalid_argument("no part of the sample could be measured: each brightness level needs at least " +
-                                        std::to_string(kMinBinPixels) + " pixels that are opaque, not clipped and above Minimum");
+            throw SampleError("no part of the sample could be measured (each brightness level needs at least " +
+                              std::to_string(kMinBinPixels) + " pixels that are opaque, not clipped and above Minimum): "
+                              "draw the rectangle over a larger flat area");
         }
         // both generators divide x par by the size: the sizes are in canonical units along x
         fitOptions.renderScale = { { request.renderScale.x / result.pixelAspectRatio, request.renderScale.y } };
         result.fit = fit(result.stats, model, fitOptions);
         result.ok = true;
-    } catch (const std::invalid_argument& e) {
+    } catch (const SampleError& e) {
         result.error = e.what();
     }
 

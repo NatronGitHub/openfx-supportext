@@ -85,6 +85,9 @@ _SIZE_MIN, _SIZE_MAX, _SIZE_CANDIDATES = 0.1, 100., 2000
 # the largest mix that fit() looks up or accepts: at 1, every channel is the
 # luminance and the un-mixing is singular
 MIX_MAX = .999
+# a sample whose sigma is at most this in every level and channel has no
+# grain, and fit() refuses it (ofxsGrainFit.h's kMinGrainSigma)
+MIN_GRAIN_SIGMA = 1e-6
 # the mix lookup: _MIX_CANDIDATES + 1 candidates from -1 to MIX_MAX
 _MIX_CANDIDATES = 2000
 # the blur fit (ofxsGrainFit.h's kBlur*): a blur is the Gaussian kernel of
@@ -654,11 +657,25 @@ def _channel_rho(stats):
     return result
 
 
+class SampleError(ValueError):
+    """The error of a sample that fit() can't fit, whatever its options
+    (ofxsGrainFit.h's SampleError): its message is for the user."""
+
+
+def _inverse(a_mat):
+    """The inverse of the un-mixing matrix; SampleError if it is singular."""
+    try:
+        return np.linalg.inv(a_mat)
+    except np.linalg.LinAlgError:
+        raise SampleError("the grain of the three channels could not be told"
+                          " apart: analyze another sample") from None
+
+
 def _unmix(channels, cov, a_mat):
     """2 and 3. The amplitudes a_c^2 = sigma^2 / Var(n_c) and the
     un-mixing: the fields' autocorrelations A^-1 (Var(n_c) rho_c),
     (2, 3, max_lag)."""
-    a_inv = np.linalg.inv(a_mat)
+    a_inv = _inverse(a_mat)
     return np.array([a_inv @ (np.diag(cov)[:, None] * rho)
                      for rho in channels])
 
@@ -973,7 +990,10 @@ def fit(stats, model, options=None):
 
     Raises:
         ValueError: stats has no level, a render scale isn't finite and
-            positive, or the fixed mix is outside [-1, MIX_MAX].
+            positive, or the fixed mix is outside [-1, MIX_MAX] (the
+            caller's errors).
+        SampleError: the sample has no grain (MIN_GRAIN_SIGMA), or its
+            channels' grain can't be un-mixed.
     """
     options = options or FitOptions()
     if not stats.levels:
@@ -984,6 +1004,10 @@ def fit(stats, model, options=None):
     if (options.fixed_mix is not None
             and not -1. <= options.fixed_mix <= MIX_MAX):
         raise ValueError("the fixed mix must be in [-1, MIX_MAX]")
+    if not any(np.any(np.asarray(s.sigma) > MIN_GRAIN_SIGMA)
+               for s in stats.levels):
+        raise SampleError("the sample has no grain: draw the rectangle over"
+                          " a grainy area of the plate")
     variance = np.array([p.variance for p in model.planes])
     mix_fixed = not model.has_mix or options.fixed_mix is not None
     if mix_fixed:
@@ -1017,7 +1041,7 @@ def fit(stats, model, options=None):
         def blur_fields(fields, cov, a_mat):
             # the un-mixing scales the estimation noise of field k by its
             # gain sum_c |A^-1_kc| Var(n_c) at most (1 without a mix)
-            gain = np.abs(np.linalg.inv(a_mat)) @ np.diag(cov)
+            gain = np.abs(_inverse(a_mat)) @ np.diag(cov)
             result = []
             for k, plane in enumerate(model.planes):
                 measured = (fields[0, k], fields[1, k])

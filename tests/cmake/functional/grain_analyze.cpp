@@ -31,7 +31,9 @@
 // - the errors, by their messages: an empty rectangle, an invalid render scale, a frame range outside the clip's or
 //   too long for the budget (fetching nothing), no image, no clean image, a half-float or an Alpha sample, a rectangle
 //   outside the image or only touching its edge, a rectangle too small, a sample over the budget (fetching only its
-//   first frame), frames or a source with another pixel aspect ratio, and a sample where no level has enough pixels.
+//   first frame), frames or a source with another pixel aspect ratio, a sample where no level has enough pixels, and
+//   a sample without grain (fit()'s SampleError, the same message as a direct fit's); each says what to do. Options
+//   that measure() refuses are the caller's bug: their std::invalid_argument propagates.
 //
 // Prints one line per failed check, and exits with 0 if all passed.
 #include <algorithm>
@@ -575,28 +577,34 @@ checkErrors()
     const double edge = kSide + kMargin; // the image's right edge
     const OfxPointD one = { 1., 1. };
     const Case cases[] = {
-        { "empty rectangle", { Look() }, true, OfxRectD{ 10., 10., 10., 20. }, 1, 1, 2, one, "the sample rectangle is empty" },
-        { "render scale", { Look() }, true, rect, 1, 1, 2, OfxPointD{ 0., 1. }, "the render scale is not finite and positive" },
-        { "frame range", { Look() }, true, rect, 5, 6, 2, one, "no frame of the frame range is in the Sample input's frame range" },
+        { "empty rectangle", { Look() }, true, OfxRectD{ 10., 10., 10., 20. }, 1, 1, 2, one,
+          "the sample rectangle is empty: draw it over a flat area of the Sample input" },
+        { "render scale", { Look() }, true, rect, 1, 1, 2, OfxPointD{ 0., 1. },
+          "the render scale is not finite and positive: analyze at full resolution" },
+        { "frame range", { Look() }, true, rect, 5, 6, 2, one,
+          "no frame of the frame range is in the Sample input's frame range: choose frames within the Sample input's "
+          "range" },
         { "frame range too long", { Look() }, true, rect, 1, 65537, 65537, one, "the frame range is too long: analyze fewer frames" },
-        { "no image", {}, true, rect, 1, 1, 2, one, "the Sample input gave no image in the frame range" },
-        { "no clean image", { Look() }, false, rect, 1, 1, 2, one, "the clean input gave no image at frame 1" },
-        { "half float", { half }, true, rect, 1, 1, 2, one, "the Sample input must be 8-bit, 16-bit or float" },
-        { "alpha", { alpha }, true, rect, 1, 1, 2, one, "the Sample input must be RGB or RGBA" },
+        { "no image", {}, true, rect, 1, 1, 2, one, "the Sample input gave no image in the frame range: choose frames within its range" },
+        { "no clean image", { Look() }, false, rect, 1, 1, 2, one,
+          "the clean input gave no image at frame 1: connect a clean input that covers the frame range, or disconnect it" },
+        { "half float", { half }, true, rect, 1, 1, 2, one, "the Sample input is not 8-bit, 16-bit or float: convert it to float" },
+        { "alpha", { alpha }, true, rect, 1, 1, 2, one, "the Sample input is neither RGB nor RGBA: convert it to RGBA" },
         { "outside", { Look() }, true, OfxRectD{ 5000., 5000., 5100., 5100. }, 1, 1, 2, one,
-          "the sample rectangle is outside the Sample input's image" },
+          "the sample rectangle is outside the Sample input's image: move it over the image" },
         { "touching the edge", { Look() }, true, OfxRectD{ edge, 0., edge + 100., 100. }, 1, 1, 2, one,
-          "the sample rectangle is outside the Sample input's image" },
+          "the sample rectangle is outside the Sample input's image: move it over the image" },
         { "too small", { Look() }, true, OfxRectD{ 0., 0., 10., 100. }, 1, 1, 2, one,
-          "the sample rectangle is too small: 10 x 100 pixels at the current render scale, and at least 16 x 16 are needed" },
+          "the sample rectangle is too small (10 x 100 pixels at the current render scale, and at least 16 x 16 are needed): "
+          "draw a larger rectangle" },
         { "too large", { Look() }, true, rect, 1, 300, 300, one,
-          "the sample is too large: 256 x 1024 pixels over 300 frames need 78643200 pixel-frames, and at most 16777216 are "
-          "allowed: draw a smaller rectangle or analyze fewer frames" },
+          "the sample is too large (256 x 1024 pixels over 300 frames need 78643200 pixel-frames, and at most 16777216 are "
+          "allowed): draw a smaller rectangle or analyze fewer frames" },
         { "frames of another par", { Look(), wide }, true, rect, 1, 2, 2, one,
-          "the frames of the Sample input have different pixel aspect ratios" },
+          "the frames of the Sample input have different pixel aspect ratios: analyze frames of one pixel aspect ratio" },
         { "no level", { Look() }, true, OfxRectD{ 0., 0., 16., 16. }, 1, 1, 2, one,
-          "no part of the sample could be measured: each brightness level needs at least 64 pixels that are opaque, not "
-          "clipped and above Minimum" },
+          "no part of the sample could be measured (each brightness level needs at least 64 pixels that are opaque, not "
+          "clipped and above Minimum): draw the rectangle over a larger flat area" },
     };
     for (const Case& c : cases) {
         Fixture fx(c.lastClipFrame);
@@ -625,8 +633,38 @@ checkErrors()
         w.par = 2.;
         gImages[fx.sourceHandle][1.] = makeImage(w, 1., false);
         const GF::SampleResult r = fx.analyze( request(1., 1.) );
-        check(!r.ok && r.error == "the clean input and the Sample input have different pixel aspect ratios", "source of another par",
-              ("the message: \"" + r.error + "\"").c_str());
+        check(!r.ok && r.error == "the clean input and the Sample input have different pixel aspect ratios: give them the same one",
+              "source of another par", ("the message: \"" + r.error + "\"").c_str());
+    }
+    {
+        // a sample without grain (the clean plate as the sample): fit()'s SampleError, whose message a direct fit gives too
+        Fixture fx;
+        fx.add(Look(), 1., true);
+        gImages[fx.sampleHandle][1.] = makeImage(Look(), 1., false);
+        const GF::SampleResult r = fx.analyze( request(1., 1.) );
+        std::string direct;
+        try {
+            GF::fit( r.stats, model() );
+        } catch (const GF::SampleError& e) {
+            direct = e.what();
+        }
+        check(!r.ok && r.error == "the sample has no grain: draw the rectangle over a grainy area of the plate" && direct == r.error,
+              "no grain", ("the message: \"" + r.error + "\", a direct fit's: \"" + direct + "\"").c_str());
+    }
+    {
+        // options that measure() refuses are the caller's bug: its std::invalid_argument propagates, not a SampleError
+        Fixture fx;
+        fx.add(Look(), 1., true);
+        GF::MeasureOptions options;
+        options.levelBins = 0;
+        bool propagated = false;
+        try {
+            fx.analyze(request(1., 1.), true, options);
+        } catch (const GF::SampleError&) {
+        } catch (const std::invalid_argument&) {
+            propagated = true;
+        }
+        check(propagated, "measure() refuses the options", "its std::invalid_argument propagates");
     }
 }
 } // namespace

@@ -99,6 +99,7 @@
 #include <cstdint>
 #include <limits>
 #include <optional>
+#include <stdexcept>
 #include <string>
 #include <utility> // std::move
 #include <vector>
@@ -267,8 +268,22 @@ struct Fit
 // (1 / sqrt(pixel count)).
 constexpr double kBelowLimitStandardErrors = 3.;
 
+// The error of a sample that fit() can't fit, whatever its options: its message is for the user, and says what to do
+// (a plug-in shows it as it is). The other std::invalid_argument errors of measure(), planeStatsOfGrid() and fit()
+// are wrong inputs or options of the caller, and their messages, which name the function, are for its developer.
+struct SampleError
+    : std::invalid_argument
+{
+    using std::invalid_argument::invalid_argument;
+};
+
+// A sample whose sigma is at most this in every level and channel has no grain (an exact copy of its clean source):
+// fit() refuses it (as the noise of float rounding, 1e-7 at a level of 1, is not grain).
+constexpr double kMinGrainSigma = 1e-6;
+
 // Fits model's parameters to stats. Throws std::invalid_argument without a level, with a render scale that isn't
-// finite and positive, or a fixed mix outside [-1, kMixMax].
+// finite and positive, or a fixed mix outside [-1, kMixMax] (the caller's errors), and SampleError on a sample without
+// grain (kMinGrainSigma) or whose channels' grain can't be un-mixed.
 Fit fit(const SampleStats& stats, const Model& model, const FitOptions& options = FitOptions());
 
 // The blur fit: a blur of the sample's grain is the Gaussian kernel of standard deviation sigma sampled at the

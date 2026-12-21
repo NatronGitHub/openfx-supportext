@@ -475,6 +475,13 @@ class ErrorTest(unittest.TestCase):
         for mix in (1., -1.5):
             with self.assertRaises(ValueError):
                 gf.fit(stats, m, gf.FitOptions(fixed_mix=mix))
+        # a sample without grain (its clean source): a SampleError, with
+        # ofxsGrainFit.cpp's message
+        source = render(sizes, sizes, 0., .6, 64, levels=(.5,))[1]
+        with self.assertRaises(gf.SampleError) as caught:
+            gf.fit(gf.measure(source, source), m)
+        self.assertEqual(str(caught.exception), "the sample has no grain: draw"
+                         " the rectangle over a grainy area of the plate")
 
 
 def _load_case(directory, name):

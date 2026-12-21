@@ -45,7 +45,8 @@
 // - pixels that aren't finite are left out, with a source and with a local mean, and a negative row stride gives
 //   the same statistics;
 // - planeStatsOfGrid(): its 2-D autocorrelation is the direct one within 1e-12, and rhoX and rhoY are its rows;
-// - the errors of measure(), planeStatsOfGrid() and fit() on wrong inputs.
+// - the errors of measure(), planeStatsOfGrid() and fit() on wrong inputs, and fit()'s SampleError on a sample without
+//   grain.
 // With --dump <directory>, it also writes the samples of the C++/numpy agreement test (parity/test_grainfit.py)
 // and its own results on them, and checks nothing else.
 //
@@ -1065,6 +1066,18 @@ checkErrors()
         options.fixedMix = mix;
         check(throws([&] { GF::fit(stats, m, options); }), "fit with a fixed mix of " + std::to_string(mix) + " throws");
     }
+    // a sample without grain (its clean source as the sample): a SampleError, for the user
+    const Sample s = render(p, 64, { 0.5 });
+    const float* clean[1] = { s.source.data() };
+    const GF::SampleStats none = GF::measure(clean, 1, clean, s.width, s.height, std::ptrdiff_t(s.width) * 4, 4);
+    std::string message;
+    try {
+        GF::fit(none, m);
+    } catch (const GF::SampleError& e) {
+        message = e.what();
+    }
+    check(message == "the sample has no grain: draw the rectangle over a grainy area of the plate", "fit of a sample without grain: "
+          "SampleError, \"" + message + "\"");
 }
 
 // --dump: the samples of parity/test_grainfit.py, and the C++ results on them.

@@ -194,7 +194,9 @@ corrMisfit(const Model& model,
     return sum;
 }
 
-// The inverse of a 3x3 matrix, by its adjugate. Throws std::invalid_argument if it is singular.
+// The inverse of a 3x3 matrix, by its adjugate. Throws SampleError if it is singular: only the un-mixing inverts, and
+// its matrix is singular only where a field's variance is 0, or for mix weights other than Rec. 709's (with which it
+// is regular over the mixes [-1, kMixMax]).
 Matrix3
 inverse(const Matrix3& a)
 {
@@ -210,7 +212,7 @@ inverse(const Matrix3& a)
     }
     const double det = a[0][0] * adj[0][0] + a[0][1] * adj[1][0] + a[0][2] * adj[2][0];
     if ( !(std::fabs(det) > 0.) ) {
-        throw std::invalid_argument("GrainFit: singular mix matrix");
+        throw SampleError("the grain of the three channels could not be told apart: analyze another sample");
     }
     for (auto& row : adj) {
         for (double& v : row) {
@@ -1275,6 +1277,16 @@ fit(const SampleStats& stats,
     }
     if ( options.fixedMix && !(*options.fixedMix >= -1. && *options.fixedMix <= kMixMax) ) {
         throw std::invalid_argument("GrainFit::fit: the fixed mix must be in [-1, kMixMax]");
+    }
+    bool grain = false;
+    for (const LevelStats& s : stats.levels) {
+        for (double sigma : s.sigma) {
+            grain = grain || sigma > kMinGrainSigma;
+        }
+    }
+    if (!grain) {
+        // (else the sizes would be those of white noise, the limit, and the intensities 0)
+        throw SampleError("the sample has no grain: draw the rectangle over a grainy area of the plate");
     }
     Fit result;
     std::array<double, 3> variance{}; // the fields', V_k, times r_k under a blur
