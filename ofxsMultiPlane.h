@@ -402,8 +402,24 @@ public:
         // An input-channel or plane menu also lists the planes that the user created on the effect
         // (getExtraneousPlanesCreated(), Natron's kNatronOfxExtraCreatedPlanes), as the output plane selector does:
         // a menu whose planes are written, such as the "To" menu of a copy, can then name a plane that its clips
-        // lack. getPlaneNeeded() returns such a plane on the menu's clip, which may not have it. Off by default.
+        // lack. getPlaneNeeded() returns such a plane on the menu's clip, which may not have it. The color plane, which
+        // Natron lists there with the project's layers, is not a created plane. Off by default.
         bool addCreatedPlanes = false;
+        // When the clips no longer have the selected option (a channel or plane of a layer that a clip lost), the
+        // rebuilt menu keeps it, with the same name and label, after the other options, so that the plug-in still
+        // reads it and can tell that it is missing: getPlaneNeeded() then fails, with the menu's clip (the output clip
+        // for the output plane selector), except in a channel menu of a disconnected clip, where it gives the constant
+        // 0, as for any of its channels. Without it, the value moves to another option: a host gives a Choice param a
+        // value "from 0 to N-1" (ofxParameter.rst), and Natron 2.6 gives the menu's default. Only on hosts with dynamic
+        // choices, where buildChannelMenus() rebuilds the menus; off by default. Conditions:
+        // - the kept option is selected again only if the host selects the same option name after the options are
+        //   reset, as Natron 2.5.0 and 2.6 do; the dynamic choices extension doesn't promise it;
+        // - only an option that the menu had when it was last built is kept, not one already missing the first time
+        //   it is built (a project loaded while its input lacks the layer: the host has already replaced it);
+        // - while a kept option is selected, MultiPlaneEffect::getClipComponents() returns kOfxStatFailed at the first
+        //   such menu, and doesn't request the planes of the menus after it: a plug-in that turns this on overrides
+        //   getClipComponents() and requests its planes itself (as openfx-misc's Copy does), or accepts the failure.
+        bool keepMissingOption = false;
         std::vector<OFX::Clip*> dependsClips;
 
         static FetchChoiceParamOptions createFetchChoiceParamOptionsForInputChannel()
@@ -442,6 +458,9 @@ public:
      * (getExtraneousPlanesCreated). getPlaneNeeded() returns such a plane on the menu's clip, and getClipComponents()
      * doesn't ask that clip for it unless the clip has it: the effect writes it. Nor does it declare it on the output
      * clip: a plug-in that writes it declares it there itself, in its own getClipComponents.
+     * @param args.keepMissingOption If true, a rebuilt menu keeps its selected option, appended after the others, when
+     * the clips no longer have it, and getPlaneNeeded() fails for it (the constant 0 in a channel menu of a
+     * disconnected clip); see FetchChoiceParamOptions::keepMissingOption for its conditions.
      **/
     void fetchDynamicMultiplaneChoiceParameter(const std::string& paramName,
                                                const FetchChoiceParamOptions& args);

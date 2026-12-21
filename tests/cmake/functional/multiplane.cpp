@@ -1,4 +1,4 @@
-// functional_multiplane: MultiPlaneEffect (ofxsMultiPlane.h) on the fake host of common/MockHost.h, in three
+// functional_multiplane: MultiPlaneEffect (ofxsMultiPlane.h) on the fake host of common/MockHost.h, in five
 // sections, each with its own minimal subclass (one program, so that ofxsMultiPlane.cpp is compiled once).
 //
 // 1. The clip components that MultiPlaneEffect's getClipPreferences sets from the output plane selector
@@ -67,7 +67,9 @@
 //
 // What it checks:
 // - a channel menu of B with addCreatedPlanes lists B's planes and the created ones, and getPlaneNeeded returns a
-//   created plane's channel on B;
+//   created plane's channel on B; the color plane, which Natron lists among the created planes (with the project's
+//   layers), is skipped there: no second Color entry, and no assert in mapOFXPlaneStringToPlane (asserts stay on in
+//   this test, NDEBUG or not);
 // - another channel menu of B, built after it, lists only B's planes, and a created plane selected in it is not
 //   found: the created planes are not added to the planes kept for B, which every menu of B shares;
 // - a channel menu described and fetched with the None option has None first (the described menu too), and
@@ -83,12 +85,37 @@
 // Why: a menu whose channels are written, as the To menus of a copy, must be able to name a plane that the input
 // lacks, as the output plane selector can; the None option lets a channel menu read nothing.
 //
-// 4. getChoiceOption (ofxsMultiPlane.h), the option at a value of a Choice param, which getPlaneNeeded and
+// 4. FetchChoiceParamOptions::keepMissingOption, on the host of 3, with and without option names (where the host
+// gives none, the options are compared by label): the menus are rebuilt by getClipPreferences after B loses its uv
+// plane. The fake host keeps a Choice param's index when its options change; Natron (2.5.0 and 2.6) selects the same
+// option name again, which the test does by hand.
+//
+// What it checks:
+// - a channel menu of B, a channel menu of A and B, and a plane menu of B that keep their missing option keep the
+//   selected uv.U, B.uv.V and uv, last, with the same name and label; uv.V, not selected, is gone; a menu without
+//   keepMissingOption loses uv.U;
+// - getPlaneNeeded fails for a kept option, with the menu's clip (B) and a plane without components: the plug-in
+//   takes its missing-channel path; while B is disconnected, the kept channel is the constant 0, as every channel of
+//   a disconnected clip (#326) (a plane menu still fails, not checked);
+// - another rebuild keeps it once; when B gets uv back, uv.U is B's channel again, once, and uv.V is back;
+// - nothing is added when the selected option is one that the clips have (the constant 1, a built-in channel).
+// Not checked: an output plane selector, whose kept option fails with the output clip (the fake host's
+// ClipPreferencesSetter has no "Output" clip, so getClipPreferences can't run with one).
+//
+// Why: a host gives a Choice param a value "from 0 to N-1" (ofxParameter.rst), so a menu rebuilt without the selected
+// option moves the value to another option (Natron 2.6 gives the menu's default), and a plug-in such as Copy, which
+// must fail or pass B through when a layer that it reads or writes is missing, would read the default channel instead.
+//
+// 5. getChoiceOption (ofxsMultiPlane.h), the option at a value of a Choice param, which getPlaneNeeded and
 // getSelectedOption read: its name and byLabel false where the host gives option names (kOfxParamPropChoiceEnum),
 // its label and byLabel true where it doesn't, and an empty option for a value that is not an option (-1, past the
 // last).
 //
 // Prints one line per failed check, one summary line per section and one in total, and exits with 0 if all passed.
+#ifdef NDEBUG
+#error "functional_multiplane needs assert() (the color plane check): build it without NDEBUG"
+#endif
+
 #include <algorithm>
 #include <cstdio>
 #include <cstring>
@@ -519,7 +546,8 @@ run()
     mock.props.s[kOfxImageEffectPropContext] = { kOfxImageEffectContextGeneral };
     const std::string uv = Plane::mapPlaneToOFXPlaneString( Plane("uv", "uv", "", std::vector<std::string>{"U", "V"}) );
     const std::string depth = Plane::mapPlaneToOFXPlaneString( Plane("depth", "depth", "", std::vector<std::string>{"Z"}) );
-    mock.props.s[kNatronOfxExtraCreatedPlanes] = { depth };
+    // Natron lists the color plane with the project's layers, among the created planes
+    mock.props.s[kNatronOfxExtraCreatedPlanes] = { kFnOfxImagePlaneColour, depth };
     mock.addClip(kOfxImageEffectOutputClipName);
     mock.addClip("A").s[kFnOfxImageEffectPropComponentsPresent] = { kOfxMultiplaneColorPlaneID };
     SxMock::Props& b = mock.addClip("B");
@@ -544,6 +572,8 @@ run()
     const std::vector<std::string> et = pt.props.s[kOfxParamPropChoiceEnum];
     check(has(ec, colorA) && has(ec, "uv.U") && has(ec, "depth.Z") && has(ec, kMultiPlaneChannelParamOption1),
           "with addCreatedPlanes: B's channels, the created plane's and the constants");
+    check(std::count(ec.begin(), ec.end(), colorA) == 1 && std::count(et.begin(), et.end(), "B." + colorA) == 1,
+          "with addCreatedPlanes: the color plane among the created planes adds nothing");
     check(has(eo, colorA) && has(eo, "uv.U") && !has(eo, "depth.Z"), "without addCreatedPlanes: only B's channels");
     check(!en.empty() && en[0] == kMultiPlanePlaneParamOptionNone && has(en, "uv.V") && !has(en, kMultiPlaneChannelParamOption0),
           "with None and without constants: None first, then B's channels");
@@ -655,6 +685,209 @@ run()
     OFX::Private::gHost = savedHost;
     *hd = saved;
 }
+
+// 4. FetchChoiceParamOptions::keepMissingOption, on the same host as 3
+
+const char* const kKeep = "f_keep";
+const char* const kKeepTwo = "g_keep_two";
+const char* const kKeepPlane = "h_keep_plane";
+const char* const kNoKeep = "i_no_keep";
+
+// a channel menu of B, one of A and B and a plane menu of B that keep their missing option, and a channel menu of B
+// that doesn't
+class KeepEffect
+    : public MPE
+{
+public:
+    explicit KeepEffect(OfxImageEffectHandle handle)
+        : MPE(handle)
+    {
+        OFX::Clip* b = fetchClip("B");
+        FetchChoiceParamOptions keep = FetchChoiceParamOptions::createFetchChoiceParamOptionsForInputChannel();
+        keep.dependsClips.push_back(b);
+        keep.keepMissingOption = true;
+        fetchDynamicMultiplaneChoiceParameter(kKeep, keep);
+        FetchChoiceParamOptions two = keep;
+        two.dependsClips.insert(two.dependsClips.begin(), fetchClip("A"));
+        fetchDynamicMultiplaneChoiceParameter(kKeepTwo, two);
+        FetchChoiceParamOptions plane = FetchChoiceParamOptions::createFetchChoiceParamOptionsForOutputPlane();
+        plane.isOutputPlaneChoice = false;
+        plane.dependsClips.push_back(b);
+        plane.keepMissingOption = true;
+        fetchDynamicMultiplaneChoiceParameter(kKeepPlane, plane);
+        FetchChoiceParamOptions noKeep = FetchChoiceParamOptions::createFetchChoiceParamOptionsForInputChannel();
+        noKeep.dependsClips.push_back(b);
+        fetchDynamicMultiplaneChoiceParameter(kNoKeep, noKeep);
+        onAllParametersFetched();
+    }
+
+    void rebuild()
+    {
+        SxMock::Props out;
+        OFX::ClipPreferencesSetter setter(OFX::PropertySet( out.handle() ), {}, {}, {});
+        getClipPreferences(setter); // builds the menus (a host other than Natron 3)
+    }
+
+private:
+    void render(const OFX::RenderArguments& /*args*/) OVERRIDE {}
+};
+
+// the option names of a menu where the host gives them, else its labels
+const std::vector<std::string>&
+optionsOf(SxMock::Param& p,
+          bool names)
+{
+    return p.props.s[names ? kOfxParamPropChoiceEnum : kOfxParamPropChoiceOption];
+}
+
+// selects the option s, as a host that keeps the selected option by name when the menu changes (Natron, also 2.5.0)
+void
+select(SxMock::Param& p,
+       bool names,
+       const std::string& s)
+{
+    p.value = V{ (double)indexOf(optionsOf(p, names), s) };
+}
+
+void
+runKeepMissing()
+{
+    OFX::ImageEffectHostDescription* hd = OFX::getImageEffectHostDescription();
+    const OFX::ImageEffectHostDescription saved = *hd;
+    hd->isMultiPlanar = true;
+    hd->supportsDynamicChoices = true;
+    OfxHost* const savedHost = OFX::Private::gHost;
+    OFX::Private::gHost = &gHost;
+    // a describe reads the host's flags (dynamic choices, multi-plane suite v2), as in 3
+    {
+        static OfxParameterSuiteV1 prs = *OFX::Private::gParamSuite;
+        prs.paramDefine = paramDefine;
+        OfxParameterSuiteV1* const savedParamSuite = OFX::Private::gParamSuite;
+        OFX::Private::gParamSuite = &prs;
+        SxMock::Effect dmock(NULL);
+        OFX::ImageEffectDescriptor desc( dmock.handle() );
+        OFX::MultiPlane::Factory::describeInContextAddPlaneChoice(desc, NULL, kKeepPlane, "Plane", "");
+        OFX::Private::gParamSuite = savedParamSuite;
+    }
+
+    // with and without option names (kOfxParamPropChoiceEnum): the options are compared by name, or by label
+    for (const bool names : { true, false }) {
+#ifndef OFX_EXTENSIONS_NATRON
+        if (names) {
+            continue; // getEnum needs the Natron extensions
+        }
+#endif
+        const std::string host = names ? " (option names)" : " (labels)";
+        SxMock::Effect mock(NULL);
+        mock.props.s[kOfxImageEffectPropContext] = { kOfxImageEffectContextGeneral };
+        const Plane uvPlane( "uv", "uv", "", std::vector<std::string>{"U", "V"} );
+        const std::string uv = Plane::mapPlaneToOFXPlaneString(uvPlane);
+        mock.addClip(kOfxImageEffectOutputClipName);
+        mock.addClip("A").s[kFnOfxImageEffectPropComponentsPresent] = { kOfxMultiplaneColorPlaneID };
+        SxMock::Props& b = mock.addClip("B");
+        b.s[kFnOfxImageEffectPropComponentsPresent] = { kOfxMultiplaneColorPlaneID, uv };
+        for (const char* name : { kKeep, kKeepTwo, kKeepPlane, kNoKeep }) {
+            SxMock::Param& p = mock.addParam(name, kOfxParamTypeChoice, V{0.});
+            p.props.s[kOfxParamPropChoiceOption];
+            if (names) {
+                p.props.s[kOfxParamPropChoiceEnum];
+            }
+        }
+        KeepEffect effect( mock.handle() );
+        effect.rebuild();
+        SxMock::Param& pk = *mock.params.params[kKeep];
+        SxMock::Param& pt = *mock.params.params[kKeepTwo];
+        SxMock::Param& pp = *mock.params.params[kKeepPlane];
+        SxMock::Param& pn = *mock.params.params[kNoKeep];
+        std::string uvU, uvULabel, uvV, uvVLabel, uvName, uvLabel;
+        uvPlane.getChannelOption(0, &uvU, &uvULabel);
+        uvPlane.getChannelOption(1, &uvV, &uvVLabel);
+        uvPlane.getPlaneOption(&uvName, &uvLabel);
+        const std::string u = names ? uvU : uvULabel;
+        const std::string v = std::string("B.") + (names ? uvV : uvVLabel);
+        const std::string plane = names ? uvName : uvLabel;
+        select(pk, names, u);
+        select(pt, names, v);
+        select(pp, names, plane);
+        select(pn, names, u);
+        const std::size_t nk = optionsOf(pk, names).size(), nt = optionsOf(pt, names).size(), np = optionsOf(pp, names).size();
+        check(pk.value[0] >= 0 && pt.value[0] >= 0 && pp.value[0] >= 0 && pn.value[0] >= 0, "uv is in the menus" + host);
+
+        // B loses uv: the menus that keep their missing option have it last, with its name and label
+        b.s[kFnOfxImageEffectPropComponentsPresent] = { kOfxMultiplaneColorPlaneID };
+        effect.rebuild();
+        const std::vector<std::string> ek = optionsOf(pk, names);
+        const std::vector<std::string> et = optionsOf(pt, names);
+        const std::vector<std::string> ep = optionsOf(pp, names);
+        check(ek.size() == nk - 1 && ek.back() == u && std::count(ek.begin(), ek.end(), u) == 1 && !has(ek, uvV) &&
+              !has(ek, uvVLabel), "channel menu: the selected uv.U is kept last, uv.V is gone" + host);
+        check(pk.props.s[kOfxParamPropChoiceOption].back() == uvULabel &&
+              (!names || pk.props.s[kOfxParamPropChoiceEnum].back() == uvU), "channel menu: the kept option's name and label" + host);
+        check(et.size() == nt - 1 && et.back() == v, "channel menu of A and B: the selected B.uv.V is kept last" + host);
+        check(ep.size() == np && ep.back() == plane, "plane menu: the selected uv plane is kept last" + host);
+        check(!has(optionsOf(pn, names), u), "without keepMissingOption: uv.U is gone" + host);
+
+        // getPlaneNeeded fails for the kept option, with the menu's clip and no plane; the effect reads it by name
+        select(pk, names, u);
+        select(pt, names, v);
+        select(pp, names, plane);
+        OFX::Clip* clip = NULL;
+        Plane got;
+        int channel = -1;
+        MPE::GetPlaneNeededRetCodeEnum ret = effect.getPlaneNeeded(0., kKeep, &clip, &got, &channel);
+        check(ret == MPE::eGetPlaneNeededRetCodeFailed && clip && clip->name() == "B" && got.getNumComponents() == 0,
+              "channel menu: getPlaneNeeded fails for the kept uv.U, on B" + host);
+        clip = NULL;
+        ret = effect.getPlaneNeeded(0., kKeepTwo, &clip, &got, &channel);
+        check(ret == MPE::eGetPlaneNeededRetCodeFailed && clip && clip->name() == "B",
+              "channel menu of A and B: getPlaneNeeded fails for the kept B.uv.V, on B" + host);
+        clip = NULL;
+        ret = effect.getPlaneNeeded(0., kKeepPlane, &clip, &got, &channel);
+        check(ret == MPE::eGetPlaneNeededRetCodeFailed && clip && clip->name() == "B",
+              "plane menu: getPlaneNeeded fails for the kept uv, on B" + host);
+        // ... and gives the constant 0 while B is disconnected, as for any channel of a disconnected clip (#326)
+        b.i[kOfxImageClipPropConnected] = { 0 };
+        ret = effect.getPlaneNeeded(0., kKeep, &clip, &got, &channel);
+        check(ret == MPE::eGetPlaneNeededRetCodeReturnedConstant0, "channel menu: the kept uv.U of a disconnected B is 0" + host);
+        b.i[kOfxImageClipPropConnected] = { 1 };
+
+        // another rebuild keeps it once
+        effect.rebuild();
+        check(optionsOf(pk, names).size() == nk - 1 && optionsOf(pk, names).back() == u,
+              "channel menu: a second rebuild keeps uv.U once" + host);
+
+        // B gets uv back: uv.U is found again, at its place, once
+        b.s[kFnOfxImageEffectPropComponentsPresent] = { kOfxMultiplaneColorPlaneID, uv };
+        select(pk, names, u);
+        effect.rebuild();
+        const std::vector<std::string> back = optionsOf(pk, names);
+        check(back.size() == nk && std::count(back.begin(), back.end(), u) == 1 && has(back, names ? uvV : uvVLabel),
+              "channel menu: uv back in B, uv.U once and uv.V again" + host);
+        select(pk, names, u);
+        ret = effect.getPlaneNeeded(0., kKeep, &clip, &got, &channel);
+        check(ret == MPE::eGetPlaneNeededRetCodeReturnedChannelInPlane && got.getPlaneID() == "uv" && channel == 0,
+              "channel menu: uv back in B, uv.U is its channel 0" + host);
+
+        // an option that the clips have is never added: a constant, a built-in channel
+        select(pk, names, kMultiPlaneChannelParamOption1);
+        b.s[kFnOfxImageEffectPropComponentsPresent] = { kOfxMultiplaneColorPlaneID };
+        effect.rebuild();
+        check(optionsOf(pk, names).size() == nk - 2 && optionsOf(pk, names).back() != u,
+              "channel menu: with 1 selected, nothing is kept" + host);
+        std::string colorR, colorRLabel;
+        Plane::getRGBAComponents().getChannelOption(0, &colorR, &colorRLabel);
+        const std::string r = names ? colorR : colorRLabel;
+        select(pk, names, r);
+        check(pk.value[0] >= 0, "channel menu: Color.R is an option" + host);
+        effect.rebuild();
+        const std::vector<std::string> withR = optionsOf(pk, names);
+        check(withR.size() == nk - 2 && std::count(withR.begin(), withR.end(), r) == 1,
+              "channel menu: with Color.R selected, nothing is kept" + host);
+    }
+
+    OFX::Private::gHost = savedHost;
+    *hd = saved;
+}
 } // namespace created
 
 namespace choice_option {
@@ -713,6 +946,7 @@ main()
         { "multiplane clip preferences", clip_prefs::run },
         { "multiplane disconnected clip", disconnected::run },
         { "multiplane created planes and None", created::run },
+        { "multiplane keepMissingOption", created::runKeepMissing },
         { "multiplane getChoiceOption", choice_option::run },
     };
     for (const auto& section : sections) {

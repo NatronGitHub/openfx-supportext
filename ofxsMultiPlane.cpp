@@ -504,6 +504,35 @@ struct ChoiceOption_Compare
     }
 };
 
+// Appends to the new options of param the option selected in it, with its name and label, if they lack it
+// (FetchChoiceParamOptions::keepMissingOption). Called before the options are reset, on the main thread
+// (getClipPreferences, instanceChanged), where reading the param is allowed.
+void
+appendMissingSelectedOption(const ChoiceParam& param,
+                            double time,
+                            vector<ChoiceOption>* options)
+{
+    int value = 0;
+    param.getValueAtTime(time, value);
+    const MultiPlane::SelectedOption selected = MultiPlane::getChoiceOption(param, value);
+    if ( selected.option.empty() ) {
+        return; // the value is not an option
+    }
+    for (const ChoiceOption& o : *options) {
+        if ( (selected.byLabel ? o.label : o.name) == selected.option ) {
+            return;
+        }
+    }
+    ChoiceOption opt;
+    if (selected.byLabel) {
+        opt.label = opt.name = selected.option;
+    } else {
+        opt.name = selected.option;
+        param.getOption(value, opt.label);
+    }
+    options->push_back(opt);
+}
+
 void
 getHardCodedPlaneOptions(const vector<string>& clips,
                          bool addConstants,
@@ -646,6 +675,9 @@ struct ChoiceParamClips
     // True if the menu also lists the planes created by the user on the effect
     bool addCreatedPlanes;
 
+    // True if the rebuilt menu keeps its selected option when the clips no longer have it
+    bool keepMissingOption;
+
     vector<Clip*> clips;
     vector<string> clipNames;
 
@@ -657,6 +689,7 @@ struct ChoiceParamClips
     , isOutput(false)
     , hideIfClipDisconnected(false)
     , addCreatedPlanes(false)
+    , keepMissingOption(false)
     , clips()
     , clipNames()
 
@@ -783,6 +816,7 @@ MultiPlaneEffect::fetchDynamicMultiplaneChoiceParameter(const string& paramName,
     paramData.isOutput = args.isOutputPlaneChoice;
     paramData.hideIfClipDisconnected = args.hideIfClipDisconnected;
     paramData.addCreatedPlanes = args.addCreatedPlanes;
+    paramData.keepMissingOption = args.keepMissingOption;
 
     if (args.isOutputPlaneChoice && !_imp->allPlanesCheckbox && paramExists(kMultiPlaneProcessAllPlanesParam)) {
         _imp->allPlanesCheckbox = fetchBooleanParam(kMultiPlaneProcessAllPlanesParam);
@@ -840,6 +874,9 @@ MultiPlaneEffectPrivate::buildChannelMenus()
             vector<string> extraPlanes;
             _publicInterface->getExtraneousPlanesCreated(&extraPlanes);
             for (std::size_t i = 0; i < extraPlanes.size(); ++i) {
+                if ( ImagePlaneDesc::isColorPlane(extraPlanes[i]) ) {
+                    continue; // the clips' color plane, not a created one: Natron lists it with the project's layers
+                }
                 const ImagePlaneDesc plane = ImagePlaneDesc::mapOFXPlaneStringToPlane(extraPlanes[i]);
                 if (plane.getNumComponents() > 0) {
                     createdPlanes.push_back(plane);
@@ -974,6 +1011,11 @@ MultiPlaneEffectPrivate::buildChannelMenus()
             } // for each plane
 
         } // for each clip planes available
+
+        if (it->second.keepMissingOption) {
+            // read at the current time: this runs in actions without a time
+            appendMissingSelectedOption(*it->second.param, _publicInterface->timeLineGetTime(), &options);
+        }
 
         // Set the new choice menu
         perParamOptions.push_back(std::make_pair(it->second.param,options));
