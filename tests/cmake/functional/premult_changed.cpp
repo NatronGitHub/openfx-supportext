@@ -3,7 +3,7 @@
 // ofxsPremultUpdateFromSourceClip() follows it.
 //
 // What it checks:
-// - kParamPremultChanged is "premultChanged", the name of openfx-misc's params, which may define it again;
+// - kParamPremultChanged is "premultChanged", the name of openfx-misc's params;
 // - the param is a Boolean, false by default, hidden and disabled, not animated, its changes don't render again,
 //   and it is on the page given;
 // - with that param false, connecting a premultiplied RGBA source by hand checks (Un)premult; once it is true,
@@ -23,9 +23,6 @@
 
 #include "ofxsMacros.h" // OVERRIDE
 #include "ofxsRGBAProcessing.h"
-
-// openfx-misc's plug-ins define it too, after the include: an identical redefinition, no warning (-Werror)
-#define kParamPremultChanged "premultChanged"
 
 namespace {
 
