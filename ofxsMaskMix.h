@@ -424,9 +424,9 @@ ofxsMixClamped(T mix,
 /// ofxsMaskMixPix, as without a mask). With Fringe, a NaN mask is a mask of 0, as in ofxsMaskFringe (so the weight is
 /// Mix with Invert Mask); without Fringe, eMaskClampWeight and eMaskClampMask give 0 for a NaN mask, with or without
 /// Invert Mask, and eMaskClampNone gives NaN. ofxsMaskMixPix reads a NaN mask sample as 0 before it calls this. For
-/// Mix in [0, 1], eMaskClampWeight is the
-/// weight of eMaskClampNone clamped to [0, 1], bit for bit, so for m in [0, 1] it is that weight unchanged, and so is
-/// eMaskClampMask. maskClamp has no default (the other functions default to eMaskClampNone): each caller names it.
+/// Mix in [0, 1], eMaskClampWeight is the weight of eMaskClampNone clamped to [0, 1], bit for bit, so for m in [0, 1]
+/// it is that weight unchanged, and so is eMaskClampMask. maskClamp has no default (the other functions default to
+/// eMaskClampNone): each caller names it.
 inline
 float
 ofxsMaskClampedWeight(float m,
