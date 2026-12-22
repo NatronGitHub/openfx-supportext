@@ -465,31 +465,15 @@ transform3x3InterpolateRow(const Transform3x3Sampling& s,
 }
 
 // The filters whose interpolation at a source pixel centre (dx = dy = 0 in ofxsFilterInterpolate2D) gives
-// that pixel, bit for bit, if the samples it reads are finite and none is -0: I = Ic + 0 * (...), the
-// neighbours' weights are exactly 0 (#313; for the sinc-based filters since #317, see ofxsFilterSincWeights). Not the
-// smoothing filters (Mitchell, Parzen, Notch average the centre with its neighbours), nor Box (an area).
+// that pixel where the samples it reads are finite: the neighbours' weights are exactly 0 (#313; ofxsFilterBCWeights;
+// for the sinc-based filters since #317, see ofxsFilterSincWeights). Not the smoothing filters (Mitchell, Parzen,
+// Notch average the centre with its neighbours), nor Box (an area).
 constexpr bool
 transform3x3FilterCopiesPixels(FilterEnum filter)
 {
     return filter == eFilterImpulse || filter == eFilterBilinear || filter == eFilterCubic || filter == eFilterKeys ||
            filter == eFilterSimon || filter == eFilterRifman || filter == eFilterLanczos4 || filter == eFilterLanczos6 ||
            filter == eFilterSinc4;
-}
-
-// The taps of ofxsFilterInterpolate2D around the tap c of a source position, c - before ... c + after
-// (Impulse: c only)
-constexpr int
-transform3x3TapsBefore(FilterEnum filter)
-{
-    return (filter == eFilterImpulse) ? 0 :
-           ( (filter == eFilterLanczos4) || (filter == eFilterLanczos6) || (filter == eFilterSinc4) ) ? ofxsFilterSincRadius(filter) - 1 : 1;
-}
-
-constexpr int
-transform3x3TapsAfter(FilterEnum filter)
-{
-    return (filter == eFilterImpulse) ? 0 :
-           ( (filter == eFilterLanczos4) || (filter == eFilterLanczos6) || (filter == eFilterSinc4) ) ? ofxsFilterSincRadius(filter) : 2;
 }
 
 // An inverse transform that maps every output pixel centre to a source pixel centre: an integer translation,
@@ -522,41 +506,6 @@ transform3x3PixelMapOf(const OFX::Matrix3x3& H,
     *m = Transform3x3PixelMap{ (int)H(0,0), (int)H(0,1), (int)H(1,0), (int)H(1,1), (long long)x0, (long long)y0 };
 
     return true;
-}
-
-// True if a sample of img in rect, clamped to its bounds, is -0, NaN or +-inf, where the interpolation of
-// transform3x3FilterCopiesPixels differs from the source pixel (-0 + 0 is +0, 0 * inf is NaN). Only floats
-// have them.
-template <class PIX, int nComponents>
-bool
-transform3x3HasSpecialSamples(const OFX::Image* img,
-                              const OfxRectI& rect)
-{
-    if constexpr (!std::is_floating_point<PIX>::value) {
-        unused(img);
-        unused(rect);
-
-        return false;
-    } else {
-        const OfxRectI& b = img->getBounds();
-        if ( (b.x1 >= b.x2) || (b.y1 >= b.y2) ) {
-            return false;
-        }
-        const int x1 = (std::max)( b.x1, (std::min)(rect.x1, b.x2 - 1) );
-        const int x2 = (std::max)( b.x1, (std::min)(rect.x2 - 1, b.x2 - 1) ) + 1;
-        const int y1 = (std::max)( b.y1, (std::min)(rect.y1, b.y2 - 1) );
-        const int y2 = (std::max)( b.y1, (std::min)(rect.y2 - 1, b.y2 - 1) ) + 1;
-        for (int y = y1; y < y2; ++y) {
-            const PIX* p = (const PIX*)img->getPixelAddress(x1, y);
-            for (int i = 0; i < (x2 - x1) * nComponents; ++i) {
-                if ( !std::isfinite(p[i]) || ( (p[i] == 0) && std::signbit(p[i]) ) ) {
-                    return true;
-                }
-            }
-        }
-
-        return false;
-    }
 }
 
 // One axis of ofxsFilterInterpolate2D (see its comment) at a source position (fx or fy): its taps (clamped to the
@@ -1250,11 +1199,11 @@ private:
     }
 
     // A pixel map (Transform3x3PixelMap) with a filter that interpolates the pixels
-    // (transform3x3FilterCopiesPixels): the render copies the source pixels, the same output as
-    // renderPrefiltered() and renderRows() bit for bit, at scale 1 (#313). Not where a float sample that the
-    // interpolation reads is -0, NaN or +-inf (transform3x3HasSpecialSamples). False if not rendered.
-    // anyFilter (passesThrough): the identity map, whatever the filter, and its special samples (the inverse
-    // transform may then differ from the identity by rounding, e.g. once the PAR is applied).
+    // (transform3x3FilterCopiesPixels): the render copies the source pixels, at scale 1 (#313), the output of
+    // renderPrefiltered() and renderRows() where the samples are finite. NaN and infinite samples are copied as they
+    // are, where the interpolation would spread a NaN (0 x inf) over its neighbours' taps: a copy copies. False if
+    // not rendered. anyFilter (passesThrough): the identity map, whatever the filter (the inverse transform may then
+    // differ from the identity by rounding, e.g. once the PAR is applied).
     bool renderPixelCopy(const OfxRectI& procWindow,
                          bool anyFilter = false)
     {
@@ -1263,27 +1212,6 @@ private:
              (procWindow.x1 >= procWindow.x2) || (procWindow.y1 >= procWindow.y2) ||
              ( !anyFilter && !transform3x3PixelMapOf(_invtransform[0], &m) ) ) {
             return false;
-        }
-        if ( !anyFilter && (_filter != eFilterImpulse) ) {
-            // the source pixels of the corners of procWindow, and the taps of the interpolation around them
-            long long sx1 = LLONG_MAX, sx2 = LLONG_MIN, sy1 = LLONG_MAX, sy2 = LLONG_MIN;
-            for (int y : { procWindow.y1, procWindow.y2 - 1 }) {
-                for (int x : { procWindow.x1, procWindow.x2 - 1 }) {
-                    const long long sx = m.xx * (long long)x + m.xy * (long long)y + m.x0;
-                    const long long sy = m.yx * (long long)x + m.yy * (long long)y + m.y0;
-                    sx1 = (std::min)(sx1, sx); sx2 = (std::max)(sx2, sx);
-                    sy1 = (std::min)(sy1, sy); sy2 = (std::max)(sy2, sy);
-                }
-            }
-            const long long before = transform3x3TapsBefore(_filter);
-            const long long after = transform3x3TapsAfter(_filter) + 1;
-            const OfxRectI taps = {
-                (int)(std::max)(sx1 - before, (long long)INT_MIN), (int)(std::max)(sy1 - before, (long long)INT_MIN),
-                (int)(std::min)(sx2 + after, (long long)INT_MAX), (int)(std::min)(sy2 + after, (long long)INT_MAX)
-            };
-            if ( transform3x3HasSpecialSamples<PIX, nComponents>(_srcImg, taps) ) {
-                return false;
-            }
         }
         const OfxRectI& b = _srcImg->getBounds();
         std::vector<float> pixels = rowBuffer(procWindow);

@@ -13,9 +13,10 @@
 //   motion blur (a shutter over a transform that doesn't move: every sample is the pixel of the transform, so the mean
 //   is too);
 // - the pixel copy (#313): integer translations, quarter turns and flips at scale 1, where the interpolating
-//   filters are copied, also on float sources with -0, NaN and +-inf samples (where the render must
-//   interpolate), one of them only in the column of the -1 taps (the sinc-based filters too, since their weights are exact,
-//   #317);
+//   filters are copied: on the finite sources, the interpolation is the source pixel exactly (the sinc-based
+//   filters too, since their weights are exact, #317); on float sources with -0, NaN and +-inf samples, one of them
+//   only in the column of the -1 taps, the copy keeps them as they are (the reference is then the source pixel, not
+//   the interpolation, which spreads them);
 // - the two passes (#314): the axis-aligned and axis-swapping transforms that scale no pixel down (fractional
 //   translations, upscales, flips, a homogeneous coordinate other than 1), and the downscales by 3.5 of one
 //   axis, along the rows or across them (Rows' aligned path either way), without Downscale Filtering
@@ -342,7 +343,30 @@ struct Render
     bool nonFinite = false; // the source has non-finite samples (eSamplesSpecial, eSamplesNaNColumn)
 };
 
-// The reference of the window: the kernel's interpolation of each output pixel, then ofxsMaskMix
+// The source pixel of the output pixel (x, y) through the pixel map m: clamped to the bounds without Black Outside,
+// NULL outside them with it
+template <class PIX>
+const PIX*
+sourcePixel(const OFX::Image* src,
+            const OFX::Transform3x3PixelMap& m,
+            int x,
+            int y,
+            bool blackOutside)
+{
+    const OfxRectI& b = src->getBounds();
+    long long sx = m.xx * (long long)x + m.xy * (long long)y + m.x0;
+    long long sy = m.yx * (long long)x + m.yy * (long long)y + m.y0;
+    if (!blackOutside) {
+        sx = (std::max)( (long long)b.x1, (std::min)(sx, (long long)b.x2 - 1) );
+        sy = (std::max)( (long long)b.y1, (std::min)(sy, (long long)b.y2 - 1) );
+    }
+    const bool in = (b.x1 <= sx) && (sx < b.x2) && (b.y1 <= sy) && (sy < b.y2);
+
+    return in ? (const PIX*)src->getPixelAddress( (int)sx, (int)sy ) : NULL;
+}
+
+// The reference of the window: the kernel's interpolation of each output pixel (on a source with non-finite
+// samples, the pixel copy where the render copies), then ofxsMaskMix
 template <class PIX>
 void
 reference(const OFX::Image* src,
@@ -376,8 +400,23 @@ reference(const OFX::Image* src,
     const int w = win.x2 - win.x1;
     std::vector<float> pixels( (size_t)w * 4 );
     ref->assign( (size_t)w * (win.y2 - win.y1) * 4, PIX() );
+    // a pixel map with a filter that interpolates the pixels (not with motion blur, rendered per pixel), on a source
+    // with non-finite samples: the source pixels, NaN and infinities included (the render's pixel copy), where the
+    // interpolation would spread them. On the finite sources the reference interpolates, and testDepth checks that
+    // it gives the source pixels (copyDiffers), the property the copy relies on.
+    OFX::Transform3x3PixelMap m;
+    const bool copies = r.nonFinite && !r.blur && OFX::transform3x3FilterCopiesPixels(r.filter) && OFX::transform3x3PixelMapOf(H, &m);
     for (int y = win.y1; y < win.y2; ++y) {
-        interpolateRow(s, H, y, win.x1, win.x2, &pixels[0]);
+        if (copies) {
+            for (int x = win.x1; x < win.x2; ++x) {
+                const PIX* p = sourcePixel<PIX>(src, m, x, y, r.blackOutside);
+                for (int c = 0; c < 4; ++c) {
+                    pixels[(size_t)(x - win.x1) * 4 + c] = p ? (float)p[c] : 0.f;
+                }
+            }
+        } else {
+            interpolateRow(s, H, y, win.x1, win.x2, &pixels[0]);
+        }
         if (clip) {
             // eFilterClampNegative: the output clipped before the mask and Mix
             OFX::ofxsFilterClipNegative( pixels.data(), static_cast<int>( pixels.size() ) );
@@ -644,13 +683,7 @@ testDepth(Instance* inst[2],
                         bool differs = false;
                         for (int y = kWin.y1; y < kWin.y2; ++y) {
                             for (int x = kWin.x1; x < kWin.x2; ++x) {
-                                long long sx = m.xx * (long long)x + m.xy * (long long)y + m.x0;
-                                long long sy = m.yx * (long long)x + m.yy * (long long)y + m.y0;
-                                if (!r.blackOutside) {
-                                    sx = (std::max)( (long long)kSrcB.x1, (std::min)(sx, (long long)kSrcB.x2 - 1) );
-                                    sy = (std::max)( (long long)kSrcB.y1, (std::min)(sy, (long long)kSrcB.y2 - 1) );
-                                }
-                                const PIX* p = (const PIX*)src.image->getPixelAddress( (int)sx, (int)sy );
+                                const PIX* p = sourcePixel<PIX>(src.image.get(), m, x, y, r.blackOutside);
                                 const PIX zero[4] = { PIX(), PIX(), PIX(), PIX() };
                                 differs = differs || std::memcmp(p ? p : zero, &ref[( (size_t)(y - kWin.y1) * (kWin.x2 - kWin.x1) + (x - kWin.x1) ) * 4], 4 * sizeof(PIX) ) != 0;
                             }

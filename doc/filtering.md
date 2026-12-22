@@ -115,11 +115,15 @@ The render paths
 ----------------
 
 Transform3x3's processor takes, in this order, the first path that applies.
-Each gives the per-pixel interpolation's result.
+Each gives the per-pixel interpolation's result within a few units in the
+last place, except where the copy says otherwise.
 
 1. **Copy**: an integer translation, quarter turn or flip at scale 1,
-   with an interpolating filter, and no -0, NaN or ±inf among the samples read.
-   The output is a pixel copy, bit for bit the interpolation.
+   with an interpolating filter. The output is a pixel copy, which is the
+   interpolation's result where every sample is finite, except that -0
+   stays -0 (the interpolation gives +0). NaN and ±inf samples are copied
+   as they are, where the interpolation would spread them to the
+   neighbouring pixels.
 2. **Two passes**: an axis-aligned or axis-swapping transform. The
    vertical pass sums the source rows into one line, and the horizontal pass
    samples that line.
