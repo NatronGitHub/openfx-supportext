@@ -1254,10 +1254,12 @@ static bool findBuiltInSelectedChannel(const std::string& selectedOptionID,
     }
 
 
-    // Find a hard-coded option
+    // Find a hard-coded option: with dynamic choices, only the color plane, as buildChannelMenus() lists them; the other
+    // hard-coded planes (Forward, Backward, Disparity) are then found among the clip's planes, and an option of one that
+    // the clip lacks (a layer that it lost) fails, as for any other plane
 
     std::vector<const MultiPlane::ImagePlaneDesc*> planesToAdd;
-    getHardCodedPlanes(false /*onlyColorPlane*/, &planesToAdd);
+    getHardCodedPlanes(gHostSupportsDynamicChoices /*onlyColorPlane*/, &planesToAdd);
     for (std::size_t p = 0; p < planesToAdd.size(); ++p) {
 
         const vector<string>& planeChannels = planesToAdd[p]->getChannels();

@@ -80,7 +80,7 @@
 //   effect writes that one; it reads the menus at the action's time (#474);
 // - on a host without option IDs on Choice params and without dynamic choices (an OFX 1.4 host with the multi-plane
 //   suite v1, as the reference host), where getPlaneNeeded compares labels, "None" is the None plane in a channel menu
-//   and in a plane menu.
+//   and in a plane menu, and Forward.U is the hard-coded channel of B, though B lists no planes.
 //
 // Why: a menu whose channels are written, as the To menus of a copy, must be able to name a plane that the input
 // lacks, as the output plane selector can; the None option lets a channel menu read nothing.
@@ -98,7 +98,10 @@
 //   takes its missing-channel path; while B is disconnected, the kept channel is the constant 0, as every channel of
 //   a disconnected clip (#326) (a plane menu still fails, not checked);
 // - another rebuild keeps it once; when B gets uv back, uv.U is B's channel again, once, and uv.V is back;
-// - nothing is added when the selected option is one that the clips have (the constant 1, a built-in channel).
+// - nothing is added when the selected option is one that the clips have (the constant 1, a built-in channel);
+// - a hard-coded layer (Forward) that B loses: the kept Forward.U fails too, on B, and is 0 while B is disconnected;
+//   with dynamic choices, only the color plane is hard-coded, so such an option fails in a menu without
+//   keepMissingOption as well (without dynamic choices, 3 checks that it is still the hard-coded channel).
 // Not checked: an output plane selector, whose kept option fails with the output clip (the fake host's
 // ClipPreferencesSetter has no "Output" clip, so getClipPreferences can't run with one).
 //
@@ -678,6 +681,18 @@ run()
         got = leffect.getPlaneNeeded(0., kNonePlane, &clip, &plane, &channel);
         check(got == MPE::eGetPlaneNeededRetCodeReturnedPlane && plane.getNumComponents() == 0 && !clip,
               "no option IDs: None in a plane menu is the None plane, no clip");
+        // without dynamic choices, a hard-coded layer's channel is found whether or not B lists the layer (B lists
+        // no planes here)
+        std::string fwdU, fwdULabel;
+        Plane::getForwardMotionComponents().getChannelOption(0, &fwdU, &fwdULabel);
+        const auto f = std::find(labels.begin(), labels.end(), fwdULabel);
+        check(f != labels.end(), "no dynamic choices: Forward.U is described");
+        lmock.params.params[kNone]->value = V{ (double)(f - labels.begin()) };
+        clip = NULL;
+        got = leffect.getPlaneNeeded(0., kNone, &clip, &plane, &channel);
+        check(got == MPE::eGetPlaneNeededRetCodeReturnedChannelInPlane && plane == Plane::getForwardMotionComponents() &&
+              channel == 0 && clip && clip->name() == "B",
+              "no dynamic choices: Forward.U is the hard-coded channel, though B lists no planes");
         gChoiceEnums = true;
     }
 
@@ -883,6 +898,41 @@ runKeepMissing()
         const std::vector<std::string> withR = optionsOf(pk, names);
         check(withR.size() == nk - 2 && std::count(withR.begin(), withR.end(), r) == 1,
               "channel menu: with Color.R selected, nothing is kept" + host);
+
+        // a hard-coded layer (Forward) that B loses: the kept Forward.U fails too, not only a custom layer's channel
+        const Plane& forwardPlane = Plane::getForwardMotionComponents();
+        std::string fwdU, fwdULabel;
+        forwardPlane.getChannelOption(0, &fwdU, &fwdULabel);
+        const std::string f = names ? fwdU : fwdULabel;
+        b.s[kFnOfxImageEffectPropComponentsPresent] = { kOfxMultiplaneColorPlaneID, kFnOfxImagePlaneForwardMotionVector };
+        effect.rebuild();
+        select(pk, names, f);
+        ret = effect.getPlaneNeeded(0., kKeep, &clip, &got, &channel);
+        check(ret == MPE::eGetPlaneNeededRetCodeReturnedChannelInPlane && got == forwardPlane && channel == 0,
+              "channel menu: Forward.U of B is its channel 0" + host);
+        b.s[kFnOfxImageEffectPropComponentsPresent] = { kOfxMultiplaneColorPlaneID };
+        effect.rebuild();
+        select(pk, names, f);
+        check(!optionsOf(pk, names).empty() && optionsOf(pk, names).back() == f,
+              "channel menu: the selected Forward.U that B lost is kept last" + host);
+        clip = NULL;
+        ret = effect.getPlaneNeeded(0., kKeep, &clip, &got, &channel);
+        check(ret == MPE::eGetPlaneNeededRetCodeFailed && clip && clip->name() == "B" && got.getNumComponents() == 0,
+              "channel menu: getPlaneNeeded fails for the kept Forward.U, on B" + host);
+        b.i[kOfxImageClipPropConnected] = { 0 };
+        ret = effect.getPlaneNeeded(0., kKeep, &clip, &got, &channel);
+        check(ret == MPE::eGetPlaneNeededRetCodeReturnedConstant0, "channel menu: the kept Forward.U of a disconnected B is 0" + host);
+        b.i[kOfxImageClipPropConnected] = { 1 };
+        // a menu without keepMissingOption fails too, for Forward.U that B lacks (a stale option, as a host may give
+        // before the menu is rebuilt): with dynamic choices, only the color plane is hard-coded
+        pn.props.s[kOfxParamPropChoiceOption].push_back(fwdULabel);
+        if (names) {
+            pn.props.s[kOfxParamPropChoiceEnum].push_back(fwdU);
+        }
+        select(pn, names, f);
+        ret = effect.getPlaneNeeded(0., kNoKeep, &clip, &got, &channel);
+        check(ret == MPE::eGetPlaneNeededRetCodeFailed,
+              "without keepMissingOption: getPlaneNeeded fails for Forward.U, which B lacks" + host);
     }
 
     OFX::Private::gHost = savedHost;
