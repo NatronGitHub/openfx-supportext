@@ -182,7 +182,8 @@ add_subdirectory(otherdir)
 #      one sincos call is what could change the output;
 #    - filter_dispatch: ofxsFilterDispatch() selects the filter and Clamp of the plug-ins' former
 #      switches, for both filter sets (#303), ofxsFilterSincAxis() gives the closed-form sinc
-#      weights and the clamped taps, and the weights computed faster than from their formula (#427) are
+#      weights and the clamped taps, ofxsFilterBCWeights() the (B, C) cubic filters' kernel with its exact
+#      zeros, and the weights computed faster than from their formula (#427) are
 #      within 1e-15 of it, with its exact zeros; Feline's discrete Gaussian is a sampled Gaussian of the
 #      requested variance, which attenuates the frequencies of a downscale as the continuous one (#458).
 #      Header-only, as prefilter_roi;

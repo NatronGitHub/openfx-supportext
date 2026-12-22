@@ -40,6 +40,7 @@
 #include "ofxsParamHelpers.h"
 #include "ofxsMacros.h" // OFXS_PI
 #include "ofxsMatrix2D.h" // Matrix3x3
+#include "ofxsMerging.h" // mergeLimitDot
 
 namespace OFX {
 // GENERIC
@@ -749,9 +750,201 @@ ofxsFilterCubic(T Ic,
     return I;
 }
 
-template <class T>
+// The cubic filters of Mitchell and Netravali, of 4 taps: Keys, Simon, Rifman, Mitchell, Parzen and Notch
+constexpr bool
+ofxsFilterIsBC(FilterEnum filter)
+{
+    return filter == eFilterKeys || filter == eFilterSimon || filter == eFilterRifman || filter == eFilterMitchell ||
+           filter == eFilterParzen || filter == eFilterNotch;
+}
+
+// Their (B, C) parameters (the Maple code above): Keys (0, 1/2),
+// Simon (0, 3/4), Rifman (0, 1), Mitchell (1/3, 1/3), Parzen (1, 0) and Notch (3/2, -1/4).
+constexpr double
+ofxsFilterBCParamB(FilterEnum filter)
+{
+    return (filter == eFilterMitchell) ? 1. / 3. : (filter == eFilterParzen) ? 1. : (filter == eFilterNotch) ? 1.5 : 0.;
+}
+
+constexpr double
+ofxsFilterBCParamC(FilterEnum filter)
+{
+    return (filter == eFilterKeys) ? 0.5 : (filter == eFilterSimon) ? 0.75 : (filter == eFilterRifman) ? 1. :
+           (filter == eFilterMitchell) ? 1. / 3. : (filter == eFilterNotch) ? -0.25 : 0.;
+}
+
+// The kernel of Mitchell and Netravali, its coefficients times 6: P(x) = (p3 x^3 + p2 x^2 + p0) / 6 for |x| < 1 and
+// Q(x) = (q3 x^3 + q2 x^2 + q1 x + q0) / 6 for 1 <= |x| < 2 (ofxsFilterBCKernel).
+struct OfxsFilterBCKernelCoefficients
+{
+    double p3, p2, p0, q3, q2, q1, q0;
+};
+
+constexpr OfxsFilterBCKernelCoefficients
+ofxsFilterBCKernelCoefficientsOf(double B,
+                                 double C)
+{
+    return { 12. - 9. * B - 6. * C, -18. + 12. * B + 6. * C, 6. - 2. * B,
+             -B - 6. * C, 6. * B + 30. * C, -12. * B - 48. * C, 8. * B + 24. * C };
+}
+
+// The weights of the 4 taps of a (B, C) cubic filter as polynomials in the position d (t = 0 ... 3: the taps c - 1,
+// c, c + 1 and c + 2, d the position from the tap c), the kernel at the distances 1 + d, d, 1 - d and 2 - d:
+// - the taps c and c + 1, P(d) and P(1 - d): c[t][0] + c[t][1] d + c[t][2] d^2 + c[t][3] d^3;
+// - the taps c - 1 and c + 2, Q(1 + d) and Q(2 - d), with Q(x) = (2 - x) (a x^2 + b x + e) since Q(2) = 0:
+//   (1 - d) (c[0][0] + c[0][1] d + c[0][2] d^2) and d (c[3][0] + c[3][1] d + c[3][2] d^2), exactly 0 at d = 1 and
+//   d = 0, as the kernel at the distance 2.
+// With B = 0 (Keys, Simon, Rifman) every coefficient is exact, so that the weights are exactly 0, 1, 0, 0 at d = 0
+// and 0, 0, 1, 0 at d = 1.
+struct OfxsFilterBCPolynomials
+{
+    double c[4][4];
+};
+
+constexpr OfxsFilterBCPolynomials
+ofxsFilterBCPolynomialsOf(double B,
+                          double C)
+{
+    const OfxsFilterBCKernelCoefficients k = ofxsFilterBCKernelCoefficientsOf(B, C);
+    const double p3 = k.p3 / 6., p2 = k.p2 / 6., p0 = k.p0 / 6.;
+    const double a = -k.q3 / 6., b = 2. * a - k.q2 / 6., e = k.q0 / 12.;
+
+    return { { { a + b + e, 2. * a + b, a, 0. }, // Q(1 + d) / (1 - d)
+               { p0, 0., p2, p3 }, // P(d)
+               { p3 + p2 + p0, -3. * p3 - 2. * p2, 3. * p3 + p2, -p3 }, // P(1 - d)
+               { 4. * a + 2. * b + e, -4. * a - b, a, 0. } } }; // Q(2 - d) / d
+}
+
+// The weights w[0 ... 3] of the 4 taps c - 1, c, c + 1, c + 2 of a (B, C) cubic filter (Keys ... Notch) at the
+// position d in [0, 1] from the tap c (w may have room for more taps: Transform3x3Axis). Every interpolation with
+// these filters weighs its samples with them: the 1D filters below, the per-pixel interpolation
+// (ofxsFilterInterpolate2D) and the two-pass render (Transform3x3AxisOf, in ofxsTransform3x3Processor.h), so that
+// the paths agree within a few units in the last place.
+template <FilterEnum filter, int N>
+inline void
+ofxsFilterBCWeights(double d,
+                    double (&w)[N])
+{
+    static_assert(ofxsFilterIsBC(filter), "a (B, C) cubic filter, Keys ... Notch");
+    static_assert(N >= 4, "room for the 4 taps");
+    constexpr OfxsFilterBCPolynomials k =
+        ofxsFilterBCPolynomialsOf( ofxsFilterBCParamB(filter), ofxsFilterBCParamC(filter) );
+    w[0] = (1. - d) * ( k.c[0][0] + d * ( k.c[0][1] + d * k.c[0][2] ) );
+    for (int t = 1; t < 3; ++t) {
+        w[t] = k.c[t][0] + d * ( k.c[t][1] + d * ( k.c[t][2] + d * k.c[t][3] ) );
+    }
+    w[3] = d * ( k.c[3][0] + d * ( k.c[3][1] + d * k.c[3][2] ) );
+}
+
+// The weighted sum I of the N samples v with the weights w where it is NaN: if a sample is NaN, I; else its limit
+// (mergeLimitDot, every infinite sample being the same huge value: a zero weight ignores its sample, opposite
+// infinities of the same weight cancel, otherwise the larger weight wins), so that 0 x inf and inf - inf don't
+// make a NaN: an infinite sample gives +-inf or a finite value, and only a NaN sample gives NaN. Never inlined: only
+// non-finite data call it, and the interpolation's sums stay small.
+template <int N>
+NEVER_INLINE
+double
+ofxsFilterWeightedSumLimit(const double* w,
+                           const double (&v)[N],
+                           double I)
+{
+    double m[N];
+    for (int i = 0; i < N; ++i) {
+        if ( std::isnan(v[i]) ) {
+            return I;
+        }
+        m[i] = w[i];
+    }
+
+    return MergeImages2D::mergeLimitDot(m, v);
+}
+
+#ifdef OFXS_FILTER_HAS_D4
+// ofxsFilterWeightedSumLimit per lane of the vector kernel's sum I
+template <int N>
+NEVER_INLINE
+OfxsFilterD4
+ofxsFilterWeightedSumLimitD4(const double* w,
+                             const OfxsFilterD4 (&v)[N],
+                             OfxsFilterD4 I)
+{
+    for (int c = 0; c < 4; ++c) {
+        if ( std::isnan(I[c]) ) {
+            double vc[N];
+            for (int i = 0; i < N; ++i) {
+                vc[i] = v[i][c];
+            }
+            I[c] = ofxsFilterWeightedSumLimit<N>(w, vc, I[c]);
+        }
+    }
+
+    return I;
+}
+#endif
+
+// The weighted sum of the N samples v with the weights w (at least N of them), and with clamp, clamped to the range
+// of the two nearest samples (v[N / 2 - 1] and v[N / 2]): each 1D interpolation of the (B, C) cubic and the
+// sinc-based filters. With limit, where the sum is NaN, its limit (ofxsFilterWeightedSumLimit). The renders sum
+// without limit, test their result once, and sum again with limit where it is NaN (ofxsFilterSeparable2D,
+// Transform3x3TwoPassSteps), so that the test stays out of their inner loops.
+template <int N, bool clamp, bool limit, class T>
+ALWAYS_INLINE
+T
+ofxsFilterWeightedSum(const double* w,
+                      const T (&v)[N])
+{
+    T I = w[0] * v[0];
+    for (int i = 1; i < N; ++i) {
+        I += w[i] * v[i];
+    }
+    if constexpr (limit) {
+        if constexpr ( std::is_same<T, double>::value ) {
+            if ( UNLIKELY( std::isnan(I) ) ) {
+                I = ofxsFilterWeightedSumLimit<N>(w, v, I);
+            }
+        }
+#ifdef OFXS_FILTER_HAS_D4
+        else {
+            // OfxsFilterD4: the sum of the lanes is NaN if one of them is (or if they hold opposite infinities)
+            const double lanes = (I[0] + I[1]) + (I[2] + I[3]);
+            if ( UNLIKELY( std::isnan(lanes) ) ) {
+                I = ofxsFilterWeightedSumLimitD4<N>(w, v, I);
+            }
+        }
+#endif
+    }
+    if constexpr (clamp) {
+        I = ofxsFilterClampVal(I, v[N / 2 - 1], v[N / 2]);
+    }
+
+    return I;
+}
+
+// The (B, C) cubic filter on the samples Ip, Ic, In, Ia (the taps c - 1 ... c + 2) at the position d from Ic. With
+// clamp, the filters that have negative weights (ofxsFilterUsesClamp: not Parzen and Notch) are clamped to the
+// range of Ic and In.
+template <FilterEnum filter, class T>
 inline
 T
+ofxsFilterBC(T Ip,
+             T Ic,
+             T In,
+             T Ia,
+             double d,
+             bool clamp)
+{
+    static_assert(OfxsFilterSample<T>::value, "the samples are double or OfxsFilterD4");
+    double w[4];
+    ofxsFilterBCWeights<filter>(d, w);
+    const T v[4] = { Ip, Ic, In, Ia };
+
+    return ( ofxsFilterUsesClamp(filter) && clamp ) ? ofxsFilterWeightedSum<4, true, true>(w, v) :
+           ofxsFilterWeightedSum<4, false, true>(w, v);
+}
+
+// The (B, C) cubic filters by name (public since Natron 2.5.0)
+template <class T>
+inline T
 ofxsFilterKeys(T Ip,
                T Ic,
                T In,
@@ -759,19 +952,11 @@ ofxsFilterKeys(T Ip,
                double d,
                bool clamp)
 {
-    static_assert(OfxsFilterSample<T>::value, "the samples are double or OfxsFilterD4");
-    T I = Ic  + d * ( (-Ip + In ) + d * ( (2 * Ip - 5 * Ic + 4 * In - Ia ) + d * (-Ip + 3 * Ic - 3 * In + Ia ) ) ) / 2;
-
-    if (clamp) {
-        I = ofxsFilterClampVal(I, Ic, In);
-    }
-
-    return I;
+    return ofxsFilterBC<eFilterKeys>(Ip, Ic, In, Ia, d, clamp);
 }
 
 template <class T>
-inline
-T
+inline T
 ofxsFilterSimon(T Ip,
                 T Ic,
                 T In,
@@ -779,19 +964,11 @@ ofxsFilterSimon(T Ip,
                 double d,
                 bool clamp)
 {
-    static_assert(OfxsFilterSample<T>::value, "the samples are double or OfxsFilterD4");
-    T I = Ic  + d * ( (-3 * Ip + 3 * In ) + d * ( (6 * Ip - 9 * Ic + 6 * In - 3 * Ia ) + d * (-3 * Ip + 5 * Ic - 5 * In + 3 * Ia ) ) ) / 4;
-
-    if (clamp) {
-        I = ofxsFilterClampVal(I, Ic, In);
-    }
-
-    return I;
+    return ofxsFilterBC<eFilterSimon>(Ip, Ic, In, Ia, d, clamp);
 }
 
 template <class T>
-inline
-T
+inline T
 ofxsFilterRifman(T Ip,
                  T Ic,
                  T In,
@@ -799,19 +976,11 @@ ofxsFilterRifman(T Ip,
                  double d,
                  bool clamp)
 {
-    static_assert(OfxsFilterSample<T>::value, "the samples are double or OfxsFilterD4");
-    T I = Ic  + d * ( (-Ip + In ) + d * ( (2 * Ip - 2 * Ic + In - Ia ) + d * (-Ip + Ic - In + Ia ) ) );
-
-    if (clamp) {
-        I = ofxsFilterClampVal(I, Ic, In);
-    }
-
-    return I;
+    return ofxsFilterBC<eFilterRifman>(Ip, Ic, In, Ia, d, clamp);
 }
 
 template <class T>
-inline
-T
+inline T
 ofxsFilterMitchell(T Ip,
                    T Ic,
                    T In,
@@ -819,48 +988,31 @@ ofxsFilterMitchell(T Ip,
                    double d,
                    bool clamp)
 {
-    static_assert(OfxsFilterSample<T>::value, "the samples are double or OfxsFilterD4");
-    T I = ( Ip + 16 * Ic + In + d * ( (-9 * Ip + 9 * In ) + d * ( (15 * Ip - 36 * Ic + 27 * In - 6 * Ia ) + d * (-7 * Ip + 21 * Ic - 21 * In + 7 * Ia ) ) ) ) / 18;
-
-    if (clamp) {
-        I = ofxsFilterClampVal(I, Ic, In);
-    }
-
-    return I;
+    return ofxsFilterBC<eFilterMitchell>(Ip, Ic, In, Ia, d, clamp);
 }
 
 template <class T>
-inline
-T
+inline T
 ofxsFilterParzen(T Ip,
                  T Ic,
                  T In,
                  T Ia,
                  double d,
-                 bool /*clamp*/)
+                 bool clamp)
 {
-    static_assert(OfxsFilterSample<T>::value, "the samples are double or OfxsFilterD4");
-    T I = ( Ip + 4 * Ic + In + d * ( (-3 * Ip + 3 * In ) + d * ( (3 * Ip - 6 * Ic + 3 * In ) + d * (-Ip + 3 * Ic - 3 * In + Ia ) ) ) ) / 6;
-
-    // clamp is not necessary for Parzen
-    return I;
+    return ofxsFilterBC<eFilterParzen>(Ip, Ic, In, Ia, d, clamp);
 }
 
 template <class T>
-inline
-T
+inline T
 ofxsFilterNotch(T Ip,
                 T Ic,
                 T In,
                 T Ia,
                 double d,
-                bool /*clamp*/)
+                bool clamp)
 {
-    static_assert(OfxsFilterSample<T>::value, "the samples are double or OfxsFilterD4");
-    T I = ( Ip + 2 * Ic + In + d * ( (-2 * Ip + 2 * In ) + d * ( (Ip - Ic - In + Ia ) ) ) ) / 4;
-
-    // clamp is not necessary for Notch
-    return I;
+    return ofxsFilterBC<eFilterNotch>(Ip, Ic, In, Ia, d, clamp);
 }
 
 /////////////////////////////////////////////////
@@ -937,13 +1089,14 @@ ofxsFilterBCKernel(double B,
                    double C,
                    double x)
 {
+    const OfxsFilterBCKernelCoefficients k = ofxsFilterBCKernelCoefficientsOf(B, C);
     const double ax = std::abs(x);
 
     if (ax < 1.) {
-        return ( (12. - 9. * B - 6. * C) * ax * ax * ax + (-18. + 12. * B + 6. * C) * ax * ax + (6. - 2. * B) ) / 6.;
+        return (k.p3 * ax * ax * ax + k.p2 * ax * ax + k.p0) / 6.;
     }
     if (ax < 2.) {
-        return ( (-B - 6. * C) * ax * ax * ax + (6. * B + 30. * C) * ax * ax + (-12. * B - 48. * C) * ax + (8. * B + 24. * C) ) / 6.;
+        return (k.q3 * ax * ax * ax + k.q2 * ax * ax + k.q1 * ax + k.q0) / 6.;
     }
 
     return 0.;
@@ -967,17 +1120,12 @@ ofxsFilterKernel(FilterEnum filter,
     case eFilterCubic:
         return (ax < 1.) ? 1. + ax * ax * (-3. + 2. * ax) : 0.;
     case eFilterKeys:
-        return ofxsFilterBCKernel(0., 0.5, ax);
     case eFilterSimon:
-        return ofxsFilterBCKernel(0., 0.75, ax);
     case eFilterRifman:
-        return ofxsFilterBCKernel(0., 1., ax);
     case eFilterMitchell:
-        return ofxsFilterBCKernel(1. / 3., 1. / 3., ax);
     case eFilterParzen:
-        return ofxsFilterBCKernel(1., 0., ax);
     case eFilterNotch:
-        return ofxsFilterBCKernel(1.5, -0.25, ax);
+        return ofxsFilterBCKernel(ofxsFilterBCParamB(filter), ofxsFilterBCParamC(filter), ax);
     case eFilterLanczos4:
         return (ax < 2.) ? ofxsFilterSinc(ax) * ofxsFilterSinc(ax / 2.) : 0.;
     case eFilterLanczos6:
@@ -1483,18 +1631,12 @@ ofxsNearestPixel(double v)
     m ## x = (std::max)( srcImg->getBounds().x1, (std::min)(m ## x, srcImg->getBounds().x2 - 1) ); \
     m ## y = (std::max)( srcImg->getBounds().y1, (std::min)(m ## y, srcImg->getBounds().y2 - 1) )
 
-// The 16 taps of ofxsFilterBC2D() and ofxsFilterKeys2D() ... ofxsFilterNotch2D(), the first index along x
-#define OFXS_I44         Ipp, Icp, Inp, Iap, \
-    Ipc, Icc, Inc, Iac, \
-    Ipn, Icn, Inn, Ian, \
-    Ipa, Ica, Ina, Iaa
-
-// The addresses P[j][i] of the N x N taps (tx[i], ty[j]) of srcImg, whose pixels are nComponents PIX; tx and ty each
-// go up by 1 from tap to tap, or stay where they are clamped to the bounds. False if no tap is inside the image. A tap
+// The addresses P[j][i] of the N x N taps (tx[i], ty[j]) of srcImg, whose pixels are nComponents PIX; tx and ty each go
+// up by 1 from tap to tap, or stay where they are clamped to the bounds. False if no tap is inside the image. A tap
 // outside the image (or in an image without pixels) points to a black pixel, so that none is NULL; taps all inside
 // follow from the first, without a bounds check per tap. Inlined (as are ofxsFilterLinearCubic2D() and
-// ofxsFilterBC2D(), so that the taps stay in registers), getPixelAddress() first and the taps compared as int: each
-// was measured faster with clang.
+// ofxsFilterSeparable2D(), so that the taps stay in registers), getPixelAddress() first and the taps compared as int:
+// each was measured faster with clang.
 template <class PIX, int nComponents, int N>
 ALWAYS_INLINE
 bool
@@ -1580,46 +1722,6 @@ ofxsFilterLinearCubic2D(const PIX* const (&P)[2][2],
     }
 }
 
-// The (B, C) cubic filter (Keys ... Notch) on the 4 x 4 taps P of ofxsFilterTapAddresses(), at (dx, dy) from the
-// second: component c, or with T = OfxsFilterD4 the 4 components at once. Parzen and Notch, whose weights are not
-// negative, are never clamped.
-template <FilterEnum filter, class T, class PIX>
-ALWAYS_INLINE
-T
-ofxsFilterBC2D(const PIX* const (&P)[4][4],
-               int c,
-               double dx,
-               double dy,
-               bool clamp)
-{
-    const T Ipp = ofxsFilterTap<T>(P[0][0], c), Icp = ofxsFilterTap<T>(P[0][1], c);
-    const T Inp = ofxsFilterTap<T>(P[0][2], c), Iap = ofxsFilterTap<T>(P[0][3], c);
-    const T Ipc = ofxsFilterTap<T>(P[1][0], c), Icc = ofxsFilterTap<T>(P[1][1], c);
-    const T Inc = ofxsFilterTap<T>(P[1][2], c), Iac = ofxsFilterTap<T>(P[1][3], c);
-    const T Ipn = ofxsFilterTap<T>(P[2][0], c), Icn = ofxsFilterTap<T>(P[2][1], c);
-    const T Inn = ofxsFilterTap<T>(P[2][2], c), Ian = ofxsFilterTap<T>(P[2][3], c);
-    const T Ipa = ofxsFilterTap<T>(P[3][0], c), Ica = ofxsFilterTap<T>(P[3][1], c);
-    const T Ina = ofxsFilterTap<T>(P[3][2], c), Iaa = ofxsFilterTap<T>(P[3][3], c);
-
-    if constexpr (filter == eFilterKeys) {
-        return ofxsFilterKeys2D(OFXS_I44, dx, dy, clamp);
-    } else if constexpr (filter == eFilterSimon) {
-        return ofxsFilterSimon2D(OFXS_I44, dx, dy, clamp);
-    } else if constexpr (filter == eFilterRifman) {
-        return ofxsFilterRifman2D(OFXS_I44, dx, dy, clamp);
-    } else if constexpr (filter == eFilterMitchell) {
-        return ofxsFilterMitchell2D(OFXS_I44, dx, dy, clamp);
-    } else if constexpr (filter == eFilterParzen) {
-        return ofxsFilterParzen2D(OFXS_I44, dx, dy, false);
-    } else if constexpr (filter == eFilterNotch) {
-        return ofxsFilterNotch2D(OFXS_I44, dx, dy, false);
-    } else {
-        assert(false); // ofxsFilterInterpolate2D() instantiates it for every filter, but calls it for these only
-
-        return T();
-    }
-}
-
 // One axis of ofxsFilterInterpolate2DSinc() at the source coordinate f, on an axis of the bounds [lo, hi): the
 // 2R taps (c - R + 1 ... c + R, c the pixel whose centre is at or before f), clamped to the bounds without Black
 // Outside, and the weights w; returns the position d of f between the taps c and c + 1. tap and w have room for
@@ -1650,6 +1752,82 @@ ofxsFilterSincAxis(double f,
     }
 
     return d;
+}
+
+// The separable interpolation of the N x N taps P of ofxsFilterTapAddresses() with the weights wx along x and wy along
+// y, into tmpPix: each row of taps along x, then the rows along y. With clamp, each 1D interpolation is clamped to
+// its two nearest values (the taps N / 2 - 1 and N / 2). The (B, C) cubic filters (N = 4, ofxsFilterBCWeights) and the
+// sinc-based filters (N = 2R, ofxsFilterSincWeights) share it.
+template <class PIX, int nComponents, int N, bool clamp, bool limit>
+ALWAYS_INLINE
+void
+ofxsFilterSeparable2DSums(const PIX* const (&P)[N][N],
+                      const double (&wx)[N],
+                      const double (&wy)[N],
+                      float* tmpPix)
+{
+#ifdef OFXS_FILTER_HAS_D4
+    if constexpr ( std::is_same<PIX, float>::value && (nComponents == 4) ) {
+        // float RGBA: the 4 channels at once (OfxsFilterD4), the same arithmetic per channel
+        OfxsFilterD4 row[N];
+        for (int j = 0; j < N; ++j) {
+            OfxsFilterD4 v[N];
+            for (int i = 0; i < N; ++i) {
+                v[i] = ofxsFilterLoadD4(P[j][i]);
+            }
+            row[j] = ofxsFilterWeightedSum<N, clamp, limit>(wx, v);
+        }
+        const OfxsFilterD4 I = ofxsFilterWeightedSum<N, clamp, limit>(wy, row);
+        for (int c = 0; c < 4; ++c) {
+            tmpPix[c] = (float)I[c];
+        }
+
+        return;
+    }
+#endif
+    for (int c = 0; c < nComponents; ++c) {
+        double row[N];
+        for (int j = 0; j < N; ++j) {
+            double v[N];
+            for (int i = 0; i < N; ++i) {
+                v[i] = P[j][i][c];
+            }
+            row[j] = ofxsFilterWeightedSum<N, clamp, limit>(wx, v);
+        }
+        tmpPix[c] = (float)ofxsFilterWeightedSum<N, clamp, limit>(wy, row);
+    }
+}
+
+// ofxsFilterSeparable2DSums with the limits of the sums (ofxsFilterWeightedSumLimit), where the plain sums made a NaN
+template <class PIX, int nComponents, int N, bool clamp>
+NEVER_INLINE
+void
+ofxsFilterSeparable2DLimit(const PIX* const (&P)[N][N],
+                           const double (&wx)[N],
+                           const double (&wy)[N],
+                           float* tmpPix)
+{
+    ofxsFilterSeparable2DSums<PIX, nComponents, N, clamp, true>(P, wx, wy, tmpPix);
+}
+
+// The separable interpolation (ofxsFilterSeparable2DSums), whose sums never make a NaN from infinite samples: summed
+// plainly, then, where the result is NaN, again with their limits
+template <class PIX, int nComponents, int N, bool clamp>
+ALWAYS_INLINE
+void
+ofxsFilterSeparable2D(const PIX* const (&P)[N][N],
+                      const double (&wx)[N],
+                      const double (&wy)[N],
+                      float* tmpPix)
+{
+    ofxsFilterSeparable2DSums<PIX, nComponents, N, clamp, false>(P, wx, wy, tmpPix);
+    bool nan = false;
+    for (int c = 0; c < nComponents; ++c) {
+        nan |= std::isnan(tmpPix[c]);
+    }
+    if ( UNLIKELY(nan) ) {
+        ofxsFilterSeparable2DLimit<PIX, nComponents, N, clamp>(P, wx, wy, tmpPix);
+    }
 }
 
 // The sinc-based filters (Lanczos4, Lanczos6, Sinc4), separable, on 2R x 2R pixels
@@ -1684,65 +1862,16 @@ ofxsFilterInterpolate2DSinc(double fx,
 
         return false;
     }
-#ifdef OFXS_FILTER_HAS_D4
-    if constexpr ( std::is_same<PIX, float>::value && (nComponents == 4) ) {
-        // float RGBA: the 4 channels at once (OfxsFilterD4), the same arithmetic per channel
-        OfxsFilterD4 row[N];
-        for (int j = 0; j < N; ++j) {
-            OfxsFilterD4 I = { 0., 0., 0., 0. };
-            for (int i = 0; i < N; ++i) {
-                I += wx[i] * ofxsFilterLoadD4(P[j][i]);
-            }
-            if (clamp) {
-                I = ofxsFilterClampVal( I, ofxsFilterLoadD4(P[j][R - 1]), ofxsFilterLoadD4(P[j][R]) );
-            }
-            row[j] = I;
-        }
-        OfxsFilterD4 I = { 0., 0., 0., 0. };
-        for (int j = 0; j < N; ++j) {
-            I += wy[j] * row[j];
-        }
-        if (clamp) {
-            I = ofxsFilterClampVal(I, row[R - 1], row[R]);
-        }
-        for (int c = 0; c < 4; ++c) {
-            tmpPix[c] = (float)I[c];
-        }
-
-        return true;
-    }
-#endif
-    for (int c = 0; c < nComponents; ++c) {
-        double row[N];
-        for (int j = 0; j < N; ++j) {
-            double I = 0.;
-            for (int i = 0; i < N; ++i) {
-                I += wx[i] * P[j][i][c];
-            }
-            if (clamp) {
-                I = ofxsFilterClampVal(I, P[j][R - 1][c], P[j][R][c]);
-            }
-            row[j] = I;
-        }
-        double I = 0.;
-        for (int j = 0; j < N; ++j) {
-            I += wy[j] * row[j];
-        }
-        if (clamp) {
-            I = ofxsFilterClampVal(I, row[R - 1], row[R]);
-        }
-        tmpPix[c] = (float)I;
-    }
+    ofxsFilterSeparable2D<PIX, nComponents, N, clamp>(P, wx, wy, tmpPix);
 
     return true;
 } // ofxsFilterInterpolate2DSinc
 
 // note that the center of pixel (0,0) has pixel coordinates (0.5,0.5)
-// Transform3x3AxisOf (ofxsTransform3x3Processor.h) repeats its taps, positions and 1D formulas, along x then y, for
-// the two-pass render of the axis-aligned transforms (#314), which must give the same output within a few units in
-// the last place (the compiler may contract the two differently): keep them in step (functional_transform3x3_paths
-// checks it). The sinc-based filters' taps and weights are shared
-// (ofxsFilterSincAxis).
+// Transform3x3AxisOf (ofxsTransform3x3Processor.h) computes the same taps and positions, along x then y, for the
+// two-pass render of the axis-aligned transforms (#314), and shares the weights (ofxsFilterBCWeights,
+// ofxsFilterSincAxis) and the 1D formulas of Bilinear and Cubic: the two renders agree within a few units in the last
+// place, as the compiler may contract their multiply-adds differently (functional_transform3x3_paths checks it).
 template <class PIX, int nComponents, FilterEnum filter, bool clamp>
 bool
 ofxsFilterInterpolate2D(double fx,
@@ -1859,18 +1988,13 @@ ofxsFilterInterpolate2D(double fx,
             inside = false;
             break;
         }
-#ifdef OFXS_FILTER_HAS_D4
-        if constexpr ( std::is_same<PIX, float>::value && (nComponents == 4) ) {
-            // float RGBA: the 4 channels at once (OfxsFilterD4), the same arithmetic per channel
-            const OfxsFilterD4 I = ofxsFilterBC2D<filter, OfxsFilterD4>(P, 0, dx, dy, clamp);
-            for (int c = 0; c < 4; ++c) {
-                tmpPix[c] = (float)I[c];
-            }
-            break;
-        }
-#endif
-        for (int c = 0; c < nComponents; ++c) {
-            tmpPix[c] = (float)ofxsFilterBC2D<filter, double>(P, c, dx, dy, clamp);
+        if constexpr ( ofxsFilterIsBC(filter) ) {
+            double wx[4], wy[4];
+            ofxsFilterBCWeights<filter>(dx, wx);
+            ofxsFilterBCWeights<filter>(dy, wy);
+            // Parzen and Notch, whose weights are not negative, are never clamped, even where a caller asks for
+            // Clamp (openfx-io's SeExpr instantiates every filter with Clamp)
+            ofxsFilterSeparable2D<PIX, nComponents, 4, clamp && ofxsFilterUsesClamp(filter)>(P, wx, wy, tmpPix);
         }
         break;
     }
@@ -6784,7 +6908,6 @@ private:
 };
 
 #undef OFXS_CLAMPXY
-#undef OFXS_I44
 
 
 inline void

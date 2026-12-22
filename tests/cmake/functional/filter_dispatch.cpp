@@ -20,8 +20,15 @@
 //   sin(pi x / a) / (pi x / a) for Lanczos a), divided by their sum, and their sum, 1;
 // - the returned d, and the taps c - R + 1 ... c + R, clamped to [lo, hi) without Black Outside;
 // - near the int range limits, with Black Outside, the taps clamped to INT_MIN and INT_MAX.
-// Why: since both renders call it, transform3x3_paths, which compares them bit for bit, no longer checks its
+// Why: since both renders call it, transform3x3_paths, which compares them within a few ulp, no longer checks its
 // weights; a wrong weight that is exact at d = 0 and 1 passes every render test but prefilter_feline's.
+//
+// And the weights of the (B, C) cubic filters (Keys ... Notch, ofxsFilterBCWeights), which every render with them
+// shares, against their kernel within 1e-14, exactly 0 at the distance 2, and exactly 0 and 1 at d = 0 and 1 for
+// Keys, Simon and Rifman; and the public 1D and 2D filters (ofxsFilterKeys ... ofxsFilterNotch, ofxsFilterKeys2D
+// ... ofxsFilterNotch2D) against the kernel's weighted sums, with and without Clamp; and that infinite samples never
+// make a NaN in them, in the per-pixel separable sum and in the two-pass axis (the limit of the sum, every infinite
+// sample a huge value), while a NaN sample still gives NaN.
 //
 // And the weights that are computed faster than from their formula (#427), against that formula:
 // - ofxsFilterSincWeights (the plain interpolation), from one sine and cosine per axis:
@@ -45,6 +52,7 @@
 #include "SxCheck.h"
 
 #include "ofxsFilter.h"
+#include "ofxsTransform3x3Processor.h" // Transform3x3AxisOf
 
 namespace {
 
@@ -239,6 +247,288 @@ testSincWeights()
     check(exact, "sinc weights: exactly 1 and 0 at d = 0 and 1", filter, false);
 }
 
+// The 1D and 2D (B, C) cubic filters by name (ofxsFilterKeys ... ofxsFilterNotch, public since Natron 2.5.0)
+typedef double (*BC1D)(double, double, double, double, double, bool);
+typedef double (*BC2D)(double, double, double, double, double, double, double, double, double, double, double, double,
+                       double, double, double, double, double, double, bool);
+
+// x clamped to the range of a and b
+double
+clampTo(double x,
+        double a,
+        double b)
+{
+    return (std::max)( (std::min)(a, b), (std::min)( x, (std::max)(a, b) ) );
+}
+
+// ofxsFilterBCWeights, the weights of the (B, C) cubic filters' 4 taps that every path interpolates with, against
+// the kernel (ofxsFilterKernel at the distances 1 + d, d, 1 - d, 2 - d); exactly 0 for the taps at the distance 2
+// (c + 2 at d = 0, c - 1 at d = 1); exactly 0, 1, 0, 0 at d = 0 and 0, 0, 1, 0 at d = 1 for the interpolating ones
+// (B = 0: Keys, Simon, Rifman), whose pixel centres are the pixels. And the public 1D and 2D filters f1 and f2
+// against the kernel's weighted sums, with and without Clamp (which only the filters of ofxsFilterUsesClamp apply),
+// on distinct samples, so that a swapped tap fails.
+template <OFX::FilterEnum filter>
+void
+testBCWeights(double B,
+              double C,
+              BC1D f1,
+              BC2D f2)
+{
+    // the (B, C) of the literature (Mitchell and Netravali), not the header's table
+    check(OFX::ofxsFilterBCParamB(filter) == B && OFX::ofxsFilterBCParamC(filter) == C, "(B, C) parameters", filter, false);
+    double worst = 0.;
+    for (int i = 0; i <= 1000; ++i) {
+        const double d = i / 1000.;
+        double w[4];
+        OFX::ofxsFilterBCWeights<filter>(d, w);
+        const double x[4] = { 1. + d, d, 1. - d, 2. - d };
+        for (int k = 0; k < 4; ++k) {
+            worst = (std::max)( worst, std::abs( w[k] - OFX::ofxsFilterKernel(filter, x[k]) ) );
+        }
+    }
+    // (the kernel's cubics in the distance x, evaluated near |x| = 1 and 2, lose a few bits to cancellation: up to
+    // 4.1e-15 measured, with Rifman)
+    check(worst <= 1e-14, "(B, C) weights: within 1e-14 of the kernel", filter, false);
+    double w0[4], w1[4];
+    OFX::ofxsFilterBCWeights<filter>(0., w0);
+    OFX::ofxsFilterBCWeights<filter>(1., w1);
+    check(w0[3] == 0. && w1[0] == 0., "(B, C) weights: exactly 0 at the distance 2", filter, false);
+    if (B == 0.) {
+        bool exact = true;
+        for (int k = 0; k < 4; ++k) {
+            exact = exact && ( w0[k] == ( (k == 1) ? 1. : 0. ) ) && ( w1[k] == ( (k == 2) ? 1. : 0. ) );
+        }
+        check(exact, "(B, C) weights: exactly 1 and 0 at d = 0 and 1", filter, false);
+    }
+
+    // the public filters; the second sample set overshoots, so that Clamp changes the result
+    const double samples[2][4] = { { 0.3, -1.7, 2.9, 0.45 }, { 5., 0., 1., 5. } };
+    // (the weights within 1e-14 of the kernel's, times samples up to 25 in magnitude, over 4 or 16 taps)
+    const double tol1 = 1e-13, tol2 = 1e-12;
+    bool ok1 = true, ok2 = true;
+    for (const double (&I)[4] : samples) {
+        for (double d : { 0., 0.137, 0.5, 0.81, 1. }) {
+            const double x[4] = { 1. + d, d, 1. - d, 2. - d };
+            for (bool clamp : { false, true }) {
+                const bool clamps = clamp && OFX::ofxsFilterUsesClamp(filter);
+                // 1D
+                double e = 0.;
+                for (int k = 0; k < 4; ++k) {
+                    e += OFX::ofxsFilterKernel(filter, x[k]) * I[k];
+                }
+                if (clamps) {
+                    e = clampTo(e, I[1], I[2]);
+                }
+                ok1 = ok1 && std::abs(f1(I[0], I[1], I[2], I[3], d, clamp) - e) <= tol1;
+                // 2D at (d, 1 - d), on distinct rows (row j, tap i: I[i] * (j + 1) - I[j])
+                const double dy = 1. - d;
+                const double y[4] = { 1. + dy, dy, 1. - dy, 2. - dy };
+                double P[4][4], row[4];
+                for (int j = 0; j < 4; ++j) {
+                    row[j] = 0.;
+                    for (int i = 0; i < 4; ++i) {
+                        P[j][i] = I[i] * (j + 1) - I[j];
+                        row[j] += OFX::ofxsFilterKernel(filter, x[i]) * P[j][i];
+                    }
+                    if (clamps) {
+                        row[j] = clampTo(row[j], P[j][1], P[j][2]);
+                    }
+                }
+                double e2 = 0.;
+                for (int j = 0; j < 4; ++j) {
+                    e2 += OFX::ofxsFilterKernel(filter, y[j]) * row[j];
+                }
+                if (clamps) {
+                    e2 = clampTo(e2, row[1], row[2]);
+                }
+                const double g2 = f2(P[0][0], P[0][1], P[0][2], P[0][3], P[1][0], P[1][1], P[1][2], P[1][3],
+                                     P[2][0], P[2][1], P[2][2], P[2][3], P[3][0], P[3][1], P[3][2], P[3][3], d, dy, clamp);
+                ok2 = ok2 && std::abs(g2 - e2) <= tol2;
+            }
+        }
+    }
+    check(ok1, "(B, C) 1D filter: the kernel's weighted sum", filter, false);
+    check(ok2, "(B, C) 2D filter: the kernel's weighted sums, along x then y", filter, false);
+}
+
+// The limit of the weighted sum of v with the weights w, every infinite sample being the same huge value (the
+// convention of ofxsMerging.h's MergeLimit): the net weight of +inf minus -inf decides the sign, and where it is 0
+// the finite samples' sum is the result; NaN if a sample is NaN
+double
+limitSum(const double* w,
+         const double* v,
+         int n)
+{
+    double inf = 0., fin = 0.;
+    for (int i = 0; i < n; ++i) {
+        if ( std::isnan(v[i]) ) {
+            return v[i];
+        }
+        if ( std::isinf(v[i]) ) {
+            inf += (v[i] > 0.) ? w[i] : -w[i];
+        } else {
+            fin += w[i] * v[i];
+        }
+    }
+
+    return (inf > 0.) ? HUGE_VAL : (inf < 0.) ? -HUGE_VAL : fin;
+}
+
+// The two-pass steps (Transform3x3TwoPassSteps: across, down and gather) on two RGBA pixels, with the weights w at
+// d: pixel 0 on finite taps, pixel 1 on the samples I in its blue channel (finite elsewhere). True where every value
+// is the limit of its taps' sum (limitSum, then with clamps the range of the two nearest taps): the plain sums'
+// NaN is found and summed again with the limit, at its pixel and channel.
+template <OFX::FilterEnum filter, bool clamp>
+bool
+twoPassStepsGiveLimits(const double (&w)[4],
+                       double d,
+                       const double (&I)[4])
+{
+    typedef OFX::Transform3x3TwoPassSteps<float, 4, filter, clamp> Steps;
+    // the source taps 0 ... 7: pixel 1 reads the taps 0 ... 3, pixel 0 the taps 4 ... 7
+    double src[8][4];
+    float srcf[8][4];
+    for (int j = 0; j < 8; ++j) {
+        for (int c = 0; c < 4; ++c) {
+            src[j][c] = ( (j < 4) && (c == 2) ) ? I[j] : 0.1 * (j + c);
+            srcf[j][c] = (float)src[j][c];
+        }
+    }
+    OFX::Transform3x3Axis a[2];
+    for (int x = 0; x < 2; ++x) {
+        a[x].d = d;
+        for (int k = 0; k < 4; ++k) {
+            a[x].tap[k] = (x == 0) ? 4 + k : k;
+            a[x].w[k] = w[k];
+        }
+    }
+    // down's rows h[k]: the tap k of each pixel
+    double hk[4][8];
+    const double* h[4];
+    for (int k = 0; k < 4; ++k) {
+        for (int x = 0; x < 2; ++x) {
+            for (int c = 0; c < 4; ++c) {
+                hk[k][x * 4 + c] = src[a[x].tap[k]][c];
+            }
+        }
+        h[k] = hk[k];
+    }
+    double across[8];
+    float down[8], gather[8];
+    Steps::across(&srcf[0][0], 0, 8, a, 2, across);
+    Steps::down(h, a[0], 2, down);
+    Steps::gather(&src[0][0], 0, 7, 0., a, 2, gather);
+    bool ok = true;
+    for (int x = 0; x < 2; ++x) {
+        for (int c = 0; c < 4; ++c) {
+            double v[4];
+            for (int k = 0; k < 4; ++k) {
+                v[k] = src[a[x].tap[k]][c];
+            }
+            double e = limitSum(w, v, 4);
+            if ( clamp && !std::isnan(e) ) {
+                e = clampTo(e, v[1], v[2]);
+            }
+            for (double g : { across[x * 4 + c], (double)down[x * 4 + c], (double)gather[x * 4 + c] }) {
+                ok = ok && ( std::isnan(e) ? std::isnan(g) : std::isinf(e) ? (g == e) :
+                             ( std::isfinite(g) && (std::abs(g - e) <= 1e-6 * (1. + std::abs(e))) ) );
+            }
+        }
+    }
+
+    return ok;
+}
+
+// Infinite samples never make a NaN (0 x inf where a weight is exactly 0, inf - inf where infinities of both signs
+// meet): the 1D filter (ofxsFilterBC, ofxsFilterWeightedSum), the 2D public filter, the per-pixel separable sum in
+// both its branches (ofxsFilterSeparable2D: float RGBA, the vector kernel where it exists, and one component, the
+// per-channel doubles) and the two-pass steps (twoPassStepsGiveLimits) give the limit (limitSum, then Clamp); a NaN
+// sample still gives NaN.
+template <OFX::FilterEnum filter>
+void
+testInfinities(BC1D f1,
+               BC2D f2)
+{
+    const double inf = HUGE_VAL;
+    // one +-inf at each tap, both signs at once (of different and of equal weights), and a NaN
+    const double sets[][4] = {
+        { 0., 1., inf, 0. }, { inf, 1., 0., 0. }, { 0., 1., 0., -inf }, { 0., inf, 0., 0. }, { 0., 1., -inf, 0. },
+        { inf, 1., 0., -inf }, { 0., inf, -inf, 0. }, { -inf, 0.5, 0.25, inf }, { inf, inf, -inf, -inf },
+    };
+    bool ok1 = true, okNaN = true, ok2 = true, okSep = true, okAxis = true;
+    for (bool clamp : { false, true }) {
+        const bool clamps = clamp && OFX::ofxsFilterUsesClamp(filter);
+        for (double d : { 0., 0.3, 0.5, 1. }) {
+            double w[4];
+            OFX::ofxsFilterBCWeights<filter>(d, w);
+            for (const double (&I)[4] : sets) {
+                double e = limitSum(w, I, 4);
+                if (clamps) {
+                    e = clampTo(e, I[1], I[2]);
+                }
+                const double g = f1(I[0], I[1], I[2], I[3], d, clamp);
+                const bool same = std::isinf(e) ? (g == e) : ( std::isfinite(g) && (std::abs(g - e) <= 1e-12) );
+                ok1 = ok1 && same;
+                okAxis = okAxis && ( clamps ? twoPassStepsGiveLimits<filter, true>(w, d, I) :
+                                     twoPassStepsGiveLimits<filter, false>(w, d, I) );
+            }
+            const double withNaN[4] = { 0., 1., NAN, inf };
+            okNaN = okNaN && std::isnan( f1(withNaN[0], withNaN[1], withNaN[2], withNaN[3], d, clamp) );
+            okNaN = okNaN && ( clamps ? twoPassStepsGiveLimits<filter, true>(w, d, withNaN) :
+                               twoPassStepsGiveLimits<filter, false>(w, d, withNaN) );
+            // 2D: one infinite tap (of each sign) at every one of the 16 positions, and two of opposite signs
+            for (double dy : { 0., 0.3, 1. }) {
+                for (int t = 0; t < 16; ++t) {
+                    for (double sign : { 1., -1. }) {
+                        double P[16];
+                        for (int k = 0; k < 16; ++k) {
+                            P[k] = 0.1 * k;
+                        }
+                        P[t] = sign * inf;
+                        P[15 - t] = (t % 3 == 0) ? -sign * inf : P[15 - t];
+                        const double g2 = f2(P[0], P[1], P[2], P[3], P[4], P[5], P[6], P[7], P[8], P[9], P[10], P[11],
+                                             P[12], P[13], P[14], P[15], d, dy, clamp);
+                        ok2 = ok2 && !std::isnan(g2);
+                        // the per-pixel separable sum, float RGBA (every channel these taps) and one component
+                        float rgba[16][4], one[16];
+                        const float* PR[4][4];
+                        const float* P1[4][4];
+                        for (int k = 0; k < 16; ++k) {
+                            for (int c = 0; c < 4; ++c) {
+                                rgba[k][c] = (float)P[k];
+                            }
+                            one[k] = (float)P[k];
+                            PR[k / 4][k % 4] = rgba[k];
+                            P1[k / 4][k % 4] = &one[k];
+                        }
+                        double wx[4], wy[4];
+                        OFX::ofxsFilterBCWeights<filter>(d, wx);
+                        OFX::ofxsFilterBCWeights<filter>(dy, wy);
+                        float outRGBA[4], out1[1];
+                        if (clamps) {
+                            OFX::ofxsFilterSeparable2D<float, 4, 4, true>(PR, wx, wy, outRGBA);
+                            OFX::ofxsFilterSeparable2D<float, 1, 4, true>(P1, wx, wy, out1);
+                        } else {
+                            OFX::ofxsFilterSeparable2D<float, 4, 4, false>(PR, wx, wy, outRGBA);
+                            OFX::ofxsFilterSeparable2D<float, 1, 4, false>(P1, wx, wy, out1);
+                        }
+                        for (int c = 0; c < 4; ++c) {
+                            okSep = okSep && !std::isnan(outRGBA[c]) && (outRGBA[c] == outRGBA[0]);
+                        }
+                        const double g1 = out1[0];
+                        okSep = okSep && !std::isnan(g1) && ( (g1 == g2) || (std::abs(g1 - g2) <= 1e-5 * (1. + std::abs(g2))) );
+                    }
+                }
+            }
+        }
+    }
+    check(ok1, "infinite samples, 1D: the limit, never NaN", filter, false);
+    check(okNaN, "a NaN sample, 1D and two-pass steps: NaN", filter, false);
+    check(ok2, "infinite samples, 2D: never NaN", filter, false);
+    check(okSep, "infinite samples, per-pixel separable sum (RGBA and one component): the 2D filter's value", filter, false);
+    check(okAxis, "infinite samples, two-pass steps (across, down, gather): the limit, never NaN", filter, false);
+}
+
 // Exact's widened sinc taps against the normalised kernel, and exact zeros at the integer distances
 template <OFX::FilterEnum filter>
 void
@@ -372,6 +662,18 @@ main()
     testSincWeights<OFX::eFilterLanczos4>();
     testSincWeights<OFX::eFilterLanczos6>();
     testSincWeights<OFX::eFilterSinc4>();
+    testBCWeights<OFX::eFilterKeys>(0., 0.5, &OFX::ofxsFilterKeys<double>, &OFX::ofxsFilterKeys2D<double>);
+    testBCWeights<OFX::eFilterSimon>(0., 0.75, &OFX::ofxsFilterSimon<double>, &OFX::ofxsFilterSimon2D<double>);
+    testBCWeights<OFX::eFilterRifman>(0., 1., &OFX::ofxsFilterRifman<double>, &OFX::ofxsFilterRifman2D<double>);
+    testBCWeights<OFX::eFilterMitchell>(1. / 3., 1. / 3., &OFX::ofxsFilterMitchell<double>, &OFX::ofxsFilterMitchell2D<double>);
+    testBCWeights<OFX::eFilterParzen>(1., 0., &OFX::ofxsFilterParzen<double>, &OFX::ofxsFilterParzen2D<double>);
+    testBCWeights<OFX::eFilterNotch>(1.5, -0.25, &OFX::ofxsFilterNotch<double>, &OFX::ofxsFilterNotch2D<double>);
+    testInfinities<OFX::eFilterKeys>(&OFX::ofxsFilterKeys<double>, &OFX::ofxsFilterKeys2D<double>);
+    testInfinities<OFX::eFilterSimon>(&OFX::ofxsFilterSimon<double>, &OFX::ofxsFilterSimon2D<double>);
+    testInfinities<OFX::eFilterRifman>(&OFX::ofxsFilterRifman<double>, &OFX::ofxsFilterRifman2D<double>);
+    testInfinities<OFX::eFilterMitchell>(&OFX::ofxsFilterMitchell<double>, &OFX::ofxsFilterMitchell2D<double>);
+    testInfinities<OFX::eFilterParzen>(&OFX::ofxsFilterParzen<double>, &OFX::ofxsFilterParzen2D<double>);
+    testInfinities<OFX::eFilterNotch>(&OFX::ofxsFilterNotch<double>, &OFX::ofxsFilterNotch2D<double>);
     testPrefilterSincTaps<OFX::eFilterLanczos4>();
     testPrefilterSincTaps<OFX::eFilterLanczos6>();
     testPrefilterSincTaps<OFX::eFilterSinc4>();

@@ -559,11 +559,10 @@ transform3x3HasSpecialSamples(const OFX::Image* img,
     }
 }
 
-// One axis of ofxsFilterInterpolate2D (keep in step with it, within a few units in the last place, see its comment;
-// the sinc-based filters share
-// ofxsFilterSincAxis with it) at a source position (fx or fy):
-// its taps (clamped to the bounds without Black Outside), the position d between them, and the weights of the
-// sinc-based filters. At most 6 taps (Lanczos6).
+// One axis of ofxsFilterInterpolate2D (see its comment) at a source position (fx or fy): its taps (clamped to the
+// bounds without Black Outside), the position d between them, and the weights of the (B, C) cubic and sinc-based
+// filters, which ofxsFilterInterpolate2D computes with the same functions (ofxsFilterBCWeights, ofxsFilterSincAxis).
+// At most 6 taps (Lanczos6).
 struct Transform3x3Axis
 {
     int tap[6];
@@ -578,6 +577,8 @@ struct Transform3x3AxisOf
 {
     static constexpr bool sinc = (filter == eFilterLanczos4) || (filter == eFilterLanczos6) || (filter == eFilterSinc4);
     static constexpr int n = sinc ? 2 * ofxsFilterSincRadius(filter) : ( (filter == eFilterBilinear) || (filter == eFilterCubic) ) ? 2 : 4;
+    // the weighted sums (ofxsFilterWeightedSum), whose NaN from infinite samples is replaced by its limit
+    static constexpr bool weighted = (filter != eFilterBilinear) && (filter != eFilterCubic);
 
     // the axis at the source position f, on an axis of the bounds [lo, hi)
     static void make(double f,
@@ -598,43 +599,26 @@ struct Transform3x3AxisOf
                 }
             }
             a->d = (std::max)( 0., (std::min)(f - 0.5 - a->tap[n == 4 ? 1 : 0], 1.) );
+            if constexpr ( ofxsFilterIsBC(filter) ) {
+                ofxsFilterBCWeights<filter>(a->d, a->w);
+            }
         }
     }
 
-    // the interpolation of the samples v at the taps of a (clamp: the plug-in's Clamp, for the filters that use
-    // it)
+    // the interpolation of the samples v at the taps of a (clamp: the plug-in's Clamp, true only for the filters
+    // that use it, see transform3x3TwoPassRowsOf; limit: the limit of the sum where it is NaN, see
+    // ofxsFilterWeightedSum)
+    template <bool clamp, bool limit = true>
     static double interpolate(const Transform3x3Axis& a,
-                              const double* v,
-                              bool clamp)
+                              const double (&v)[n])
     {
-        const double d = a.d;
         if constexpr (filter == eFilterBilinear) {
-            return ofxsFilterLinear(v[0], v[1], d);
+            return ofxsFilterLinear(v[0], v[1], a.d);
         } else if constexpr (filter == eFilterCubic) {
-            return ofxsFilterCubic(v[0], v[1], d, clamp);
-        } else if constexpr (filter == eFilterKeys) {
-            return ofxsFilterKeys(v[0], v[1], v[2], v[3], d, clamp);
-        } else if constexpr (filter == eFilterSimon) {
-            return ofxsFilterSimon(v[0], v[1], v[2], v[3], d, clamp);
-        } else if constexpr (filter == eFilterRifman) {
-            return ofxsFilterRifman(v[0], v[1], v[2], v[3], d, clamp);
-        } else if constexpr (filter == eFilterMitchell) {
-            return ofxsFilterMitchell(v[0], v[1], v[2], v[3], d, clamp);
-        } else if constexpr (filter == eFilterParzen) {
-            return ofxsFilterParzen(v[0], v[1], v[2], v[3], d, false);
-        } else if constexpr (filter == eFilterNotch) {
-            return ofxsFilterNotch(v[0], v[1], v[2], v[3], d, false);
+            return ofxsFilterCubic(v[0], v[1], a.d, clamp);
         } else {
-            constexpr int R = ofxsFilterSincRadius(filter);
-            double I = 0.;
-            for (int k = 0; k < n; ++k) {
-                I += a.w[k] * v[k];
-            }
-            if (clamp) {
-                I = ofxsFilterClampVal(I, v[R - 1], v[R]);
-            }
-
-            return I;
+            // the weighted sum of the taps, clamped to the two nearest (as ofxsFilterSeparable2D)
+            return ofxsFilterWeightedSum<n, clamp, limit>(a.w, v);
         }
     }
 };
@@ -671,6 +655,28 @@ struct Transform3x3TwoPassSteps
 {
     typedef Transform3x3AxisOf<filter> Of;
 
+    // The values out[i * nComponents + c], i < n, that the plain sums made NaN, computed again by value(i, c) with the
+    // limits of the sums (ofxsFilterWeightedSum): one vectorized test of the results, out of the sums' loops
+    template <class T, class Value>
+    static void repairNaN(T* out,
+                          int n,
+                          const Value& value)
+    {
+        if constexpr (Of::weighted) {
+            bool nan = false;
+            for (int i = 0; i < n * nComponents; ++i) {
+                nan |= std::isnan(out[i]);
+            }
+            if ( UNLIKELY(nan) ) {
+                for (int i = 0; i < n * nComponents; ++i) {
+                    if ( std::isnan(out[i]) ) {
+                        out[i] = value(i / nComponents, i % nComponents);
+                    }
+                }
+            }
+        }
+    }
+
     static void axes(const double* f,
                      int n,
                      int lo,
@@ -690,16 +696,21 @@ struct Transform3x3TwoPassSteps
                        int n,
                        double* out)
     {
-        double v[Of::n];
+        const auto value = [&](int k, int c, auto limit) {
+            double v[Of::n];
+            for (int i = 0; i < Of::n; ++i) {
+                const int t = a[k].tap[i];
+                v[i] = ( row && (x1 <= t) && (t < x2) ) ? (double)row[(size_t)(t - x1) * nComponents + c] : 0.;
+            }
+
+            return Of::template interpolate<clamp, decltype(limit)::value>(a[k], v);
+        };
         for (int k = 0; k < n; ++k) {
             for (int c = 0; c < nComponents; ++c) {
-                for (int i = 0; i < Of::n; ++i) {
-                    const int t = a[k].tap[i];
-                    v[i] = ( row && (x1 <= t) && (t < x2) ) ? (double)row[(size_t)(t - x1) * nComponents + c] : 0.;
-                }
-                out[(size_t)k * nComponents + c] = Of::interpolate(a[k], v, clamp);
+                out[(size_t)k * nComponents + c] = value(k, c, std::false_type());
             }
         }
+        repairNaN(out, n, [&](int k, int c) { return value(k, c, std::true_type()); });
     }
 
     static void acrossRows(const PIX* row,
@@ -720,15 +731,20 @@ struct Transform3x3TwoPassSteps
                      int n,
                      float* pixels)
     {
-        double v[Of::n];
+        const auto value = [&](int x, int c, auto limit) {
+            double v[Of::n];
+            for (int k = 0; k < Of::n; ++k) {
+                v[k] = h[k][(size_t)x * nComponents + c];
+            }
+
+            return (float)Of::template interpolate<clamp, decltype(limit)::value>(a, v);
+        };
         for (int x = 0; x < n; ++x) {
             for (int c = 0; c < nComponents; ++c) {
-                for (int k = 0; k < Of::n; ++k) {
-                    v[k] = h[k][(size_t)x * nComponents + c];
-                }
-                pixels[(size_t)x * nComponents + c] = (float)Of::interpolate(a, v, clamp);
+                pixels[(size_t)x * nComponents + c] = value(x, c, std::false_type());
             }
         }
+        repairNaN(pixels, n, [&](int x, int c) { return value(x, c, std::true_type()); });
     }
 
     static void gather(const double* rows,
@@ -739,16 +755,21 @@ struct Transform3x3TwoPassSteps
                        int n,
                        float* pixels)
     {
-        double v[Of::n];
+        const auto value = [&](int x, int c, auto limit) {
+            double v[Of::n];
+            for (int k = 0; k < Of::n; ++k) {
+                const int j = a[x].tap[k];
+                v[k] = ( (jlo <= j) && (j <= jhi) ) ? rows[(size_t)(j - jlo) * nComponents + c] : outside;
+            }
+
+            return (float)Of::template interpolate<clamp, decltype(limit)::value>(a[x], v);
+        };
         for (int x = 0; x < n; ++x) {
             for (int c = 0; c < nComponents; ++c) {
-                for (int k = 0; k < Of::n; ++k) {
-                    const int j = a[x].tap[k];
-                    v[k] = ( (jlo <= j) && (j <= jhi) ) ? rows[(size_t)(j - jlo) * nComponents + c] : outside;
-                }
-                pixels[(size_t)x * nComponents + c] = (float)Of::interpolate(a[x], v, clamp);
+                pixels[(size_t)x * nComponents + c] = value(x, c, std::false_type());
             }
         }
+        repairNaN(pixels, n, [&](int x, int c) { return value(x, c, std::true_type()); });
     }
 };
 

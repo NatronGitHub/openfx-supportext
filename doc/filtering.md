@@ -84,7 +84,13 @@ Transform3x3 list the last three only with `eFilterSetSinc`.
     results at a corner or a diagonal edge; the clamp test measures the
     difference. Deringing alone renders as the released Clamp, except in Exact
     where the transform scales down, in Rows, and where the released Feline
-    turns a NaN into a number.
+    turns a NaN into a number. With Keys, Simon, Rifman, Mitchell, Parzen,
+    Notch and the sinc-based filters, the interpolation (per pixel and in two
+    passes) never makes a NaN from infinite samples: an infinite sample
+    weighs as a huge value, so it gives ±inf at the pixels that read it
+    (nothing where its weight is 0, and a finite value where infinities of
+    both signs and of the same weight cancel), and Clamp then gives the
+    range of the two nearest taps. Only a NaN sample gives NaN.
   - **Both:** each pass is clamped to its range, then (Rows' first pass)
     clipped, and the output is clipped last.
   - **At the identity** (where the plug-in sees one: no transform, or a
