@@ -3,8 +3,9 @@ name: Continuous Integration
 # On pushes to master, RB-* and tags, on ready (non-draft) pull requests, and on demand
 # (`gh workflow run ci.yml --ref <branch>`, e.g. a draft's rebased branch before it is marked
 # ready): one build per platform in C++17: Linux (see build-one.yml) and Windows (an MSVC x64
-# compile check and the CMake helper tests), the CMake helper tests with GCC 14 on arm64 (informative), then macOS
-# (informative), which doesn't run on demand. The Python unit tests of parity/ and tools/ run in
+# compile check and the CMake helper tests), the CMake helper tests with GCC 14 on arm64
+# (informative), the msvc-dev action on Windows on Arm (informative), then macOS (informative),
+# which doesn't run on demand. The Python unit tests of parity/ and tools/ run in
 # their own Linux jobs. The Windows MSYS2 UCRT64 build is weekly (extended.yml),
 # following the maintainer's Windows policy (one fast C++17 Windows build per change).
 # Extra variants (C++20, C++23, other openfx versions) are in extended.yml.
@@ -307,3 +308,46 @@ jobs:
           }
           ctest --test-dir "$env:RUNNER_TEMP/supportext-cmake-tests" -R regression_ -j $env:NUMBER_OF_PROCESSORS --output-on-failure --no-tests=error
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+  # The msvc-dev action on Windows on Arm (the plug-in repositories' ARM64 builds, such as
+  # openfx-gmic's): arm64 on an ARM64 runner must get the native Arm64-hosted tools
+  # (bin\HostARM64\ARM64), not the x64-hosted cross tools under emulation. Only the action and a
+  # minimal program for arm64 and Arm64EC, no SupportExt build. Informative, as the Linux arm64
+  # job: merging only requires Linux and Windows (MSVC), but this job must be green before a
+  # change to the action merges.
+  msvc-arm64:
+    name: Windows on Arm (MSVC arm64 host, action check, informative)
+    # not on drafts, nor on pull requests labelled ci:skip (only Windows runs then)
+    if: github.event_name != 'pull_request' || (!github.event.pull_request.draft && !contains(github.event.pull_request.labels.*.name, 'ci:skip'))
+    runs-on: windows-11-arm
+    timeout-minutes: 15
+    steps:
+      - name: Checkout openfx-supportext
+        uses: actions/checkout@v7
+      - name: MSVC developer environment
+        uses: ./.github/actions/msvc-dev
+        with:
+          arch: arm64
+      - name: Native Arm64-hosted cl
+        shell: pwsh
+        # cl from HostARM64\ARM64 (Path from GITHUB_ENV), then a minimal program, compiled and
+        # run for arm64, then for Arm64EC (/arm64EC, /machine:arm64ec, as openfx-misc's Windows on
+        # Arm job)
+        run: |
+          $cl = (Get-Command cl).Source
+          echo "cl: $cl"
+          if ($cl -notmatch '\\HostARM64\\ARM64\\cl\.exe$') { echo "::error::cl is not the native Arm64-hosted one: $cl"; exit 1 }
+          Set-Location $env:RUNNER_TEMP
+          '#ifndef _M_ARM64', '#error not an arm64 target', '#endif', 'int main() { return 0; }' |
+            Set-Content -Path hello.cpp -Encoding ascii
+          '#ifndef _M_ARM64EC', '#error not an Arm64EC target', '#endif', 'int main() { return 0; }' |
+            Set-Content -Path hello_ec.cpp -Encoding ascii
+          cl /nologo /EHsc hello.cpp
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cl /nologo /EHsc /arm64EC hello_ec.cpp /link /machine:arm64ec
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          foreach ($exe in 'hello.exe', 'hello_ec.exe') {
+            & ".\$exe"
+            if ($LASTEXITCODE -ne 0) { echo "::error::$exe returned $LASTEXITCODE"; exit 1 }
+            echo "$exe ran"
+          }
