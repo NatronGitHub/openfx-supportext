@@ -320,12 +320,64 @@ rowMatchesPixels(const char* name)
     }
 }
 
+// the last pixel of a row (the last, partial, block of convertRow, or the last floats of its NaN test) is repaired:
+// finite pixels, then one whose plain formula gives NaN, for rows of every length up to two blocks and one pixel
+template <class Conversion, int nComponents>
+void
+rowTailIsRepaired(const char* name)
+{
+    constexpr int outStride = (Conversion::nOutputs == 1) ? 1 : nComponents;
+    constexpr int maxN = 2 * (64 * nComponents / outStride) + 1; // two blocks of convertRow and one pixel
+    const float lasts[][3] = { { inf, -inf, inf }, { inf, inf, inf }, { -inf, inf, inf }, { inf, inf, -inf } };
+    float in[maxN * nComponents], out[maxN * outStride];
+    for (const auto& last : lasts) {
+        // only a pixel whose plain formula gives NaN tests the repair
+        float plain[3] = { 0.f, 0.f, 0.f };
+        if constexpr (Conversion::nOutputs == 1) {
+            plain[0] = Conversion{}(last[0], last[1], last[2]);
+        } else {
+            Conversion{}(&plain[0], &plain[1], &plain[2], last[0], last[1], last[2]);
+        }
+        if ( !std::isnan(plain[0]) && !std::isnan(plain[1]) && !std::isnan(plain[2]) ) {
+            continue;
+        }
+        float want[3];
+        if constexpr (Conversion::nOutputs == 1) {
+            want[0] = Conversion::pixel(last[0], last[1], last[2]);
+        } else {
+            Conversion::pixel(last[0], last[1], last[2], &want[0], &want[1], &want[2]);
+        }
+        for (int n = 1; n <= maxN; ++n) {
+            for (int i = 0; i < n * nComponents; ++i) {
+                in[i] = 0.01f * (i % 17);
+            }
+            for (int k = 0; k < 3; ++k) {
+                in[(n - 1) * nComponents + k] = last[k];
+            }
+            OFX::Color::convertRow<Conversion, nComponents>(in, out, n);
+            const float* q = out + (n - 1) * outStride;
+            for (int k = 0; k < Conversion::nOutputs; ++k) {
+                if ( SxCheck::fails( !sameOutput(q[k], want[k]) ) ) {
+                    std::printf("FAIL: convertRow<%s, %d> of %d pixels, the last (%g, %g, %g): output %d is %.9g, not %.9g\n",
+                                name, nComponents, n, last[0], last[1], last[2], k, q[k], want[k]);
+                }
+            }
+        }
+        return;
+    }
+    if ( SxCheck::fails(true) ) {
+        std::printf("FAIL: rowTailIsRepaired<%s>: no last pixel gives NaN in the plain formula\n", name);
+    }
+}
+
 template <class Conversion>
 void
 rowMatchesPixels(const char* name)
 {
     rowMatchesPixels<Conversion, 3>(name);
     rowMatchesPixels<Conversion, 4>(name);
+    rowTailIsRepaired<Conversion, 3>(name);
+    rowTailIsRepaired<Conversion, 4>(name);
 }
 } // namespace
 

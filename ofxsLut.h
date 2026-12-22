@@ -1408,13 +1408,14 @@ void lab_to_rgb709( float l, float a, float b, float *r, float *g, float *b_ );
 
 // Row conversions, for the linear conversions above (their conversion types: Rgb709ToXyz, XyzToRgb709, the Rec. 2020
 // and ACES matrices, RgbToYCbCr601 and the other Y'CbCr, Y'PbPr and Y'UV conversions, RgbToYPbPr709Exact and
-// YPbPrToRgb709Exact, Rgb709ToY and the other lumas, Rec709Luminance): convertRow<Conversion, nComponents>(in, out,
-// n) converts the n pixels of in, nComponents floats each (3 or 4, the first three are converted), into out, which
-// has nComponents floats per pixel for a conversion with three outputs (the fourth component, alpha, is copied), and
-// one for a luma. As the transform filters do, it computes the plain formula over the row, in a loop that the compiler can
-// vectorize, tests the outputs for NaN once, and computes again, with Conversion::pixel (the per-pixel function, with
-// the limits of its infinite channels), only the pixels with a NaN output and no NaN input; so its output is that of
-// the per-pixel function. in and out must not overlap (the repair reads the inputs again).
+// YPbPrToRgb709Exact, Rgb709ToY and the other lumas, Rec709Luminance): convertRow<Conversion, nComponents>(in, out, n)
+// converts the n pixels of in, nComponents floats each (3 or 4, the first three are converted), into out, which has
+// nComponents floats per pixel for a conversion with three outputs (the fourth component, alpha, is copied), and one
+// for a luma. As the transform filters do, it computes the plain formula over the row, in a loop that the compiler can
+// vectorize, in blocks of 64 pixels (more for a luma), tests each block's outputs for NaN, and computes again, with Conversion::pixel
+// (the per-pixel function, with the limits of its infinite channels), only the pixels with a NaN output and no NaN
+// input; so its output is that of the per-pixel function. in and out must not overlap (the repair reads the inputs
+// again).
 namespace detail {
 // the pixels of convertRow whose outputs have a NaN and whose inputs have none, converted with Conversion::pixel
 // (out of line, off the fast path)
@@ -1444,18 +1445,44 @@ repairRow(const float* in,
 }
 } // namespace detail
 
-template <class Conversion, int nComponents>
-inline void
-convertRow(const float* in,
-           float* out,
-           int n)
+namespace detail {
+// whether one of the len floats of o is NaN: a NaN makes their sum NaN (so does inf - inf, which only costs a repair
+// that changes nothing); eight independent sums vectorize, where a test per float vectorizes badly with GCC
+ALWAYS_INLINE bool
+hasNaN(const float* o,
+       int len) // at most a block: int indices vectorize better than std::ptrdiff_t ones with clang
 {
-    static_assert(nComponents == 3 || nComponents == 4, "convertRow: 3 or 4 components per pixel");
+    float acc[8] = {0.f, 0.f, 0.f, 0.f, 0.f, 0.f, 0.f, 0.f};
+    const int len8 = len - len % 8;
+    for (int k = 0; k < len8; k += 8) {
+        for (int j = 0; j < 8; ++j) {
+            acc[j] += o[k + j];
+        }
+    }
+    for (int k = len8; k < len; ++k) {
+        acc[0] += o[k];
+    }
+    float sum = 0.f;
+    for (int j = 0; j < 8; ++j) {
+        sum += acc[j];
+    }
+
+    return std::isnan(sum);
+}
+
+// convertRow on one block of n pixels (inlined, so that the full blocks are converted with a constant n; int indices,
+// as in hasNaN)
+template <class Conversion, int nComponents>
+ALWAYS_INLINE void
+convertBlock(const float* in,
+             float* out,
+             int n)
+{
     constexpr int outStride = (Conversion::nOutputs == 1) ? 1 : nComponents;
     const Conversion f{};
     for (int i = 0; i < n; ++i) {
-        const float* p = in + static_cast<std::ptrdiff_t>(i) * nComponents;
-        float* q = out + static_cast<std::ptrdiff_t>(i) * outStride;
+        const float* p = in + i * nComponents;
+        float* q = out + i * outStride;
         if constexpr (Conversion::nOutputs == 1) {
             q[0] = f(p[0], p[1], p[2]);
         } else {
@@ -1465,14 +1492,33 @@ convertRow(const float* in,
             }
         }
     }
-    // every float of the row, the copied alpha included (a NaN alpha only costs a repair that changes nothing): a
-    // contiguous test vectorizes best
-    bool nan = false;
-    for (std::ptrdiff_t i = 0; i < static_cast<std::ptrdiff_t>(n) * outStride; ++i) {
-        nan |= std::isnan(out[i]);
+    // every float of the block, the copied alpha included (a NaN alpha only costs a repair that changes nothing)
+    if ( UNLIKELY( hasNaN(out, n * outStride) ) ) {
+        repairRow<Conversion, nComponents>(in, out, n);
     }
-    if ( UNLIKELY(nan) ) {
-        detail::repairRow<Conversion, nComponents>(in, out, n);
+}
+} // namespace detail
+
+template <class Conversion, int nComponents>
+inline void
+convertRow(const float* in,
+           float* out,
+           int n)
+{
+    static_assert(nComponents == 3 || nComponents == 4, "convertRow: 3 or 4 components per pixel");
+    constexpr int outStride = (Conversion::nOutputs == 1) ? 1 : nComponents;
+    // blocks of 64 pixels (of 64 * nComponents pixels for a luma, whose test would cost more on shorter blocks), whose
+    // outputs are tested while they are still in the L1 cache; a constant block size lets the compiler unroll and
+    // vectorize both loops
+    constexpr int blockSize = 64 * nComponents / outStride;
+    int start = 0;
+    for (; start + blockSize <= n; start += blockSize) {
+        detail::convertBlock<Conversion, nComponents>(in + static_cast<std::ptrdiff_t>(start) * nComponents,
+                                                      out + static_cast<std::ptrdiff_t>(start) * outStride, blockSize);
+    }
+    if (start < n) {
+        detail::convertBlock<Conversion, nComponents>(in + static_cast<std::ptrdiff_t>(start) * nComponents,
+                                                      out + static_cast<std::ptrdiff_t>(start) * outStride, n - start);
     }
 }
 
