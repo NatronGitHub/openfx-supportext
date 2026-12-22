@@ -37,7 +37,7 @@ protected:
     const OFX::Image *_maskImg;
     bool _maskInvert;
     bool _maskFringe; // apply the effect only at the edge of the mask (ofxsMaskFringe)
-    MaskClampEnum _maskClamp; // clamp the weight of the mask (ofxsMaskClampedWeight)
+    MaskClampEnum _maskClamp; // the mask clamp (MaskClampEnum)
     OfxsProcessChannels _process; // the channels to blend
     const OFX::Image *_unprocessedImg; // the image of the channels that are not blended
 
