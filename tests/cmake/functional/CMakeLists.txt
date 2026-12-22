@@ -219,6 +219,11 @@ add_subdirectory(otherdir)
 #      functional_sector_star_twin checks tools/sectorstar.py against it;
 #    - lut_exact: ofxsLut.h's unclamped sRGB functions, hueOf and the exact BT.709 Y'PbPr matrix give the
 #      standards' values, and the clamped sRGB functions are unchanged;
+#    - lut_nonfinite: the colour conversions of ofxsLut.h (HSV, HSL, HSI, Y'CbCr, Y'PbPr, Y'UV, XYZ, Lab, the
+#      luminances) and their inverses make no NaN from infinite channels, give the documented limits (the hue of the
+#      infinite channels' direction, opposite infinities that cancel, inf * 0 = 0, an infinite grey without colour
+#      differences) and the right HSI of finite colours whose sums overflow, don't assert on NaN inputs, and their
+#      finite round trips are within 4 ulp (8 for HSV and HSL);
 #    - file_open: read_file_utf8() (FILEOPEN) reads a file with a UTF-8 name byte for byte, an empty file as empty,
 #      and a missing one as false, a read error as false, and closes its file (#348);
 #    - format_resolution: getFormatResolution() gives each format's label's size and PAR, and only for a Format
@@ -503,6 +508,8 @@ else()
 endif()
 sx_test_program(functional_lut_exact lut_exact.cpp)
 supportext_add_sources(functional_lut_exact COMPONENTS LUT)
+sx_test_program(functional_lut_nonfinite lut_nonfinite.cpp)
+supportext_add_sources(functional_lut_nonfinite COMPONENTS LUT)
 sx_test_program(functional_file_open file_open.cpp)
 supportext_add_sources(functional_file_open COMPONENTS FILEOPEN)
 sx_test_program(functional_format_resolution format_resolution.cpp)

@@ -32,12 +32,14 @@
 #include <cfloat> // FLT_MIN
 #include <cassert>
 #include <cstring> // for memcpy
+#include <type_traits> // std::is_floating_point, std::remove_pointer_t
 
 #include "ofxCore.h"
 #include "ofxsImageEffect.h"
 #include "ofxsMacros.h"
 #include "ofxsPixelProcessor.h"
 #include "ofxsMultiThread.h"
+#include "ofxsNonFinite.h" // MergeImages2D::MergeLimit, roundFromDouble
 #include "ofxsThreadSuite.h"
 
 #define OFXS_HUE_CIRCLE 1.f // if hue should be between 0 and 1
@@ -556,6 +558,193 @@ to_func_VLog(float v)
     return v < cut1 ? (5.6f * v + 0.125f) : (c * std::log10(v + b) + d);
 }
 
+// Infinite colours (the NaN rule of ofxsNonFinite.h): an infinite channel is a valid input, and the conversions below
+// never make a NaN from inputs that are not NaN (inf - inf, 0 * inf, inf / inf); a NaN input may give NaN. Every
+// infinite input is the same huge value +-M (MergeLimit's convention), and an output is the limit of its formula as M
+// grows: two infinities of the same weight cancel (leaving the rest of the formula), otherwise the larger weight wins,
+// and 0 * inf is 0. Each conversion's comment gives the limits that need more than that, and the one convention that
+// is not a limit (L*a*b*, see xyz_to_lab).
+//
+// The helpers of namespace detail compute a formula on T, then, for a floating-point T and only where an output is a
+// NaN made from inputs that are not NaN, its limit, the same formula computed on MergeLimit; every other output, finite
+// or infinite, is unchanged. A formula is a generic lambda of its inputs (+, -, * and division by a constant), so that
+// it is written once for both. The fast path keeps the outputs in registers and tests them once (a NaN in their sum),
+// and the limit is one out-of-line call in tail position.
+namespace detail {
+// the limit of f(in...) computed on MergeLimit, or v (a NaN) if an input is NaN (out of line, off the fast path)
+template <typename T, class Formula, typename... In>
+NEVER_INLINE T
+formulaLimit(T v,
+             Formula f,
+             In... in)
+{
+    if ( !MergeImages2D::mergeMadeNaN(static_cast<double>(v), in...) ) {
+        return v;
+    }
+
+    return roundFromDouble<T>( f( MergeImages2D::MergeLimit(in)... ).value() );
+}
+
+// f(in...), or its limit where it is a NaN made from inputs that are not NaN
+template <class Formula, typename... In>
+inline auto
+formulaOrLimit(Formula f,
+               In... in)
+{
+    using T = decltype( f(in...) );
+    const T v = f(in...);
+    if constexpr (std::is_floating_point<T>::value) {
+        if ( UNLIKELY( std::isnan(v) ) ) {
+            return formulaLimit<T>(v, f, in...);
+        }
+    }
+
+    return v;
+}
+
+// writes vx, vy and vz, where each one that is a NaN is replaced by its limit, f computed on MergeLimit, unless an
+// input is NaN (out of line, off the fast path)
+template <typename T, class Formula, typename... In>
+NEVER_INLINE void
+conversionLimit(T* x,
+                T* y,
+                T* z,
+                T vx,
+                T vy,
+                T vz,
+                Formula f,
+                In... in)
+{
+    if ( !( std::isnan( static_cast<double>(in) ) || ... ) ) {
+        MergeImages2D::MergeLimit lx(0.), ly(0.), lz(0.);
+        f(&lx, &ly, &lz, MergeImages2D::MergeLimit(in)...);
+        if ( std::isnan(vx) ) {
+            vx = roundFromDouble<T>( lx.value() );
+        }
+        if ( std::isnan(vy) ) {
+            vy = roundFromDouble<T>( ly.value() );
+        }
+        if ( std::isnan(vz) ) {
+            vz = roundFromDouble<T>( lz.value() );
+        }
+    }
+    *x = vx;
+    *y = vy;
+    *z = vz;
+}
+
+// f(x, y, z, in...), a formula with three outputs; each output that is a NaN made from inputs that are not NaN is its
+// limit
+template <typename T, class Formula, typename... In>
+inline void
+conversionOrLimit(T* x,
+                  T* y,
+                  T* z,
+                  Formula f,
+                  In... in)
+{
+    T vx, vy, vz;
+    f(&vx, &vy, &vz, in...);
+    if constexpr (std::is_floating_point<T>::value) {
+        // a NaN output, or opposite infinities, which conversionLimit keeps
+        if ( UNLIKELY( std::isnan(vx + vy + vz) ) ) {
+            conversionLimit(x, y, z, vx, vy, vz, f, in...);
+
+            return;
+        }
+    }
+    *x = vx;
+    *y = vy;
+    *z = vz;
+}
+
+// conversionLimit for R'G'B' to a luma and two colour differences: an infinite grey (r = g = b = +-inf, whose colour
+// differences are NaN, every colour-difference row mixing signs) has the colour differences of a grey, those of black
+// (the offsets: Cb = Cr = 128/255, Pb = Pr = U = V = 0), which its rounded coefficients would not give (a multiple of
+// M: rgb_to_ycbcr709's Cb coefficients, rounded to 3 decimals, sum to -0.001)
+template <class Formula>
+NEVER_INLINE void
+lumaAndDifferencesLimit(float r,
+                        float g,
+                        float b,
+                        float* y,
+                        float* c1,
+                        float* c2,
+                        float vy,
+                        float v1,
+                        float v2,
+                        Formula f)
+{
+    conversionLimit(y, c1, c2, vy, v1, v2, f, r, g, b);
+    if ( std::isinf(r) && (r == g) && (g == b) ) {
+        float y0;
+        f(&y0, c1, c2, 0.f, 0.f, 0.f);
+    }
+}
+
+// conversionOrLimit for R'G'B' to a luma and two colour differences (Y'CbCr, Y'PbPr, Y'UV), with the rule of an
+// infinite grey of lumaAndDifferencesLimit. Every other infinite colour gives the limits of the formulas: (inf, 0.5,
+// 0.25) has an infinite luma, and the limits of its colour differences along the ray (Pb = -inf, Pr = +inf).
+template <class Formula>
+inline void
+lumaAndDifferences(float r,
+                   float g,
+                   float b,
+                   float* y,
+                   float* c1,
+                   float* c2,
+                   Formula f)
+{
+    float vy, v1, v2;
+    f(&vy, &v1, &v2, r, g, b);
+    if ( UNLIKELY( std::isnan(vy + v1 + v2) ) ) {
+        lumaAndDifferencesLimit(r, g, b, y, c1, c2, vy, v1, v2, f);
+
+        return;
+    }
+    *y = vy;
+    *c1 = v1;
+    *c2 = v2;
+}
+
+// the luma formulas of rgb709_to_y and its siblings, also used by the XYZ conversions
+template <typename U>
+inline U
+rgb709Y(U r,
+        U g,
+        U b)
+{
+    return U(0.2126729f * r + 0.7151522f * g + 0.0721750f * b);
+}
+
+template <typename U>
+inline U
+rgb2020Y(U r,
+         U g,
+         U b)
+{
+    return U(0.2627002119 * r + 0.6779980711 * g + 0.0593017165 * b);
+}
+
+template <typename U>
+inline U
+rgbACESAP0Y(U r,
+            U g,
+            U b)
+{
+    return U(0.3439664498 * r + 0.7281660966 * g + -0.0721325464 * b);
+}
+
+template <typename U>
+inline U
+rgbACESAP1Y(U r,
+            U g,
+            U b)
+{
+    return U(0.2722287168 * r +  0.6740817658 * g +  0.0536895174 * b);
+}
+} // namespace detail
+
 /// convert RGB to HSV
 /// In Nuke's viewer, sRGB values are used (apply to_func_srgb to linear
 /// RGB values before calling this function)
@@ -569,9 +758,9 @@ void hsv_to_rgb( float h, float s, float v, float *r, float *g, float *b, bool w
 
 /// fixedOutOfRange: compute the hue from the unclamped channels (new plug-in versions should set it;
 /// false keeps the old output, with a wrong hue and saturation when a channel is outside [0,1], see
-/// the implementation). With it, the saturation is that of the colour clamped to [0,1], and a
-/// non-finite grey (e.g. all channels inf) gives h = s = 0; other non-finite colours may give a
-/// non-finite hue, as without it.
+/// the implementation). With it, the saturation is that of the colour clamped to [0,1], an infinite
+/// grey (all channels the same infinity) gives h = s = 0, and another infinite colour the hue of
+/// its direction (see the implementation).
 void rgb_to_hsl( float r, float g, float b, float *h, float *s, float *l, bool fixedOutOfRange = false );
 /// wrapHue: as for hsv_to_rgb
 void hsl_to_rgb( float h, float s, float l, float *r, float *g, float *b, bool wrapHue = false );
@@ -639,9 +828,11 @@ rgbToYPbPr709Exact(float r,
                    float *pb,
                    float *pr)
 {
-    *y = 0.2126f * r + 0.7152f * g + 0.0722f * b;
-    *pb = (b - *y) * (1.f / 1.8556f);
-    *pr = (r - *y) * (1.f / 1.5748f);
+    detail::lumaAndDifferences(r, g, b, y, pb, pr, [](auto* y, auto* pb, auto* pr, auto r, auto g, auto b) {
+        *y = 0.2126f * r + 0.7152f * g + 0.0722f * b;
+        *pb = (b - *y) * (1.f / 1.8556f);
+        *pr = (r - *y) * (1.f / 1.5748f);
+    });
 }
 
 inline void
@@ -652,9 +843,11 @@ yPbPrToRGB709Exact(float y,
                    float *g,
                    float *b)
 {
-    *r = y + 1.5748f * pr;
-    *b = y + 1.8556f * pb;
-    *g = (y - 0.2126f * *r - 0.0722f * *b) * (1.f / 0.7152f);
+    detail::conversionOrLimit(r, g, b, [](auto* r, auto* g, auto* b, auto y, auto pb, auto pr) {
+        *r = y + 1.5748f * pr;
+        *b = y + 1.8556f * pb;
+        *g = (y - 0.2126f * *r - 0.0722f * *b) * (1.f / 0.7152f);
+    }, y, pb, pr);
 }
 
 // r,g,b values are from 0 to 1
@@ -665,20 +858,21 @@ T rgb709_to_y( T r, T g, T b )
 {
     // coefficients are those of http://www.brucelindbloom.com/index.html?Eqn_RGB_XYZ_Matrix.html
     // from 07 Apr 2017
-    return (T)(0.2126729f * r + 0.7151522f * g + 0.0721750f * b);
+    return detail::formulaOrLimit([](auto r, auto g, auto b) { return detail::rgb709Y(r, g, b); }, r, g, b);
 }
 
 // The luminance of linear RGB with the Rec. 709 weights 0.2125, 0.7154 and 0.0721, which some plug-in versions use.
 // They round the ITU-R BT.709 weights (0.2126, 0.7152, 0.0722) differently from rgb709_to_y() (0.2126729, 0.7151522,
 // 0.0721750), which luminance() uses. Computed in double for the arithmetic types; T may also be a type with the
-// double products and the sum, such as MergeImages2D::MergeLimit.
+// double products and the sum, such as MergeImages2D::MergeLimit. Infinite channels give the limit (see "Infinite
+// colours").
 template<typename T>
 inline T
 rec709Luminance(const T& r,
                 const T& g,
                 const T& b)
 {
-    return static_cast<T>(0.2125 * r + 0.7154 * g + 0.0721 * b);
+    return detail::formulaOrLimit([](auto r, auto g, auto b) { return static_cast<decltype(r)>(0.2125 * r + 0.7154 * g + 0.0721 * b); }, r, g, b);
 }
 
 template<typename T>
@@ -700,9 +894,12 @@ rgb709_to_xyz(T r,
 
     // coefficients are those of http://www.brucelindbloom.com/index.html?Eqn_RGB_XYZ_Matrix.html
     // from 07 Apr 2017
-    *x = (T)(0.4124564f * r + 0.3575761f * g + 0.1804375f * b);
-    *y = (T)(rgb709_to_y(r, g, b));
-    *z = (T)(0.0193339f * r + 0.1191920f * g + 0.9503041f * b);
+    detail::conversionOrLimit(x, y, z, [](auto* x, auto* y, auto* z, auto r, auto g, auto b) {
+        using U = std::remove_pointer_t<decltype(x)>;
+        *x = U(0.4124564f * r + 0.3575761f * g + 0.1804375f * b);
+        *y = detail::rgb709Y(r, g, b);
+        *z = U(0.0193339f * r + 0.1191920f * g + 0.9503041f * b);
+    }, r, g, b);
 }
 
 // Convert pixel values from XYZ to linear RGB_709 or sRGB color spaces.
@@ -726,9 +923,12 @@ xyz_to_rgb709(T x,
 
     // coefficients are those of http://www.brucelindbloom.com/index.html?Eqn_RGB_XYZ_Matrix.html
     // from 07 Apr 2017
-    *r = (T)( 3.2404542f * x + -1.5371385f * y + -0.4985314f * z);
-    *g = (T)(-0.9692660f * x +  1.8760108f * y +  0.0415560f * z);
-    *b = (T)( 0.0556434f * x + -0.2040259f * y +  1.0572252f * z);
+    detail::conversionOrLimit(r, g, b, [](auto* r, auto* g, auto* b, auto x, auto y, auto z) {
+        using U = std::remove_pointer_t<decltype(r)>;
+        *r = U( 3.2404542f * x + -1.5371385f * y + -0.4985314f * z);
+        *g = U(-0.9692660f * x +  1.8760108f * y +  0.0415560f * z);
+        *b = U( 0.0556434f * x + -0.2040259f * y +  1.0572252f * z);
+    }, x, y, z);
 }
 
 // r,g,b values are from 0 to 1
@@ -737,7 +937,7 @@ xyz_to_rgb709(T x,
 template<typename T>
 T rgb2020_to_y( T r, T g, T b )
 {
-    return (T)(0.2627002119 * r + 0.6779980711 * g + 0.0593017165 * b);
+    return detail::formulaOrLimit([](auto r, auto g, auto b) { return detail::rgb2020Y(r, g, b); }, r, g, b);
 }
 
 template<typename T>
@@ -753,9 +953,12 @@ rgb2020_to_xyz(T r,
     //> P:=matrix([[1.7166511880,-0.3556707838,-0.2533662814],[-0.6666843518,1.6164812366,0.0157685458],[0.0176398574,-0.0427706133,0.9421031212]]);
     //> inverse(P);
 
-    *x = (T)(0.6369580481 * r + 0.1446169036 * g + 0.1688809752 * b);
-    *y = (T)(rgb2020_to_y(r, g, b));
-    *z = (T)(0.0000000000 * r + 0.0280726931 * g + 1.060985058  * b);
+    detail::conversionOrLimit(x, y, z, [](auto* x, auto* y, auto* z, auto r, auto g, auto b) {
+        using U = std::remove_pointer_t<decltype(x)>;
+        *x = U(0.6369580481 * r + 0.1446169036 * g + 0.1688809752 * b);
+        *y = detail::rgb2020Y(r, g, b);
+        *z = U(0.0000000000 * r + 0.0280726931 * g + 1.060985058  * b);
+    }, r, g, b);
 }
 
 // Convert pixel values from XYZ to RGB_2020 color spaces.
@@ -770,9 +973,12 @@ xyz_to_rgb2020(T x,
                T *b)
 {
     // https://github.com/ampas/aces-dev/blob/master/transforms/ctl/README-MATRIX.md
-    *r = (T)( 1.7166511880 * x + -0.3556707838 * y + -0.2533662814 * z);
-    *g = (T)(-0.6666843518 * x +  1.6164812366 * y +  0.0157685458 * z);
-    *b = (T)( 0.0176398574 * x + -0.0427706133 * y +  0.9421031212 * z);
+    detail::conversionOrLimit(r, g, b, [](auto* r, auto* g, auto* b, auto x, auto y, auto z) {
+        using U = std::remove_pointer_t<decltype(r)>;
+        *r = U( 1.7166511880 * x + -0.3556707838 * y + -0.2533662814 * z);
+        *g = U(-0.6666843518 * x +  1.6164812366 * y +  0.0157685458 * z);
+        *b = U( 0.0176398574 * x + -0.0427706133 * y +  0.9421031212 * z);
+    }, x, y, z);
 }
 
 // r,g,b values are from 0 to 1
@@ -781,7 +987,7 @@ xyz_to_rgb2020(T x,
 template<typename T>
 T rgbACESAP0_to_y( T r, T g, T b )
 {
-    return (T)(0.3439664498 * r + 0.7281660966 * g + -0.0721325464 * b);
+    return detail::formulaOrLimit([](auto r, auto g, auto b) { return detail::rgbACESAP0Y(r, g, b); }, r, g, b);
 }
 
 template<typename T>
@@ -796,9 +1002,12 @@ rgbACESAP0_to_xyz(T r,
     // https://en.wikipedia.org/wiki/Academy_Color_Encoding_System#Converting_ACES_RGB_values_to_CIE_XYZ_values
     // and
     // https://github.com/ampas/aces-dev/blob/master/transforms/ctl/README-MATRIX.md
-    *x = (T)(0.9525523959 * r + 0.0000000000 * g +  0.0000936786 * b);
-    *y = (T)(rgbACESAP0_to_y(r, g, b));
-    *z = (T)(0.0000000000 * r + 0.0000000000 * g +  1.0088251844 * b);
+    detail::conversionOrLimit(x, y, z, [](auto* x, auto* y, auto* z, auto r, auto g, auto b) {
+        using U = std::remove_pointer_t<decltype(x)>;
+        *x = U(0.9525523959 * r + 0.0000000000 * g +  0.0000936786 * b);
+        *y = detail::rgbACESAP0Y(r, g, b);
+        *z = U(0.0000000000 * r + 0.0000000000 * g +  1.0088251844 * b);
+    }, r, g, b);
 }
 
 // Convert pixel values from XYZ to RGB_ACES_AP0 (with the ACES illuminant) color spaces.
@@ -815,9 +1024,12 @@ xyz_to_rgbACESAP0(T x,
     // https://en.wikipedia.org/wiki/Academy_Color_Encoding_System#Converting_ACES_RGB_values_to_CIE_XYZ_values
     // and
     // https://github.com/ampas/aces-dev/blob/master/transforms/ctl/README-MATRIX.md
-    *r = (T)( 1.0498110175 * x +  0.0000000000 * y + -0.0000974845 * z);
-    *g = (T)(-0.4959030231 * x +  1.3733130458 * y +  0.0982400361 * z);
-    *b = (T)( 0.0000000000 * x +  0.0000000000 * y +  0.9912520182 * z);
+    detail::conversionOrLimit(r, g, b, [](auto* r, auto* g, auto* b, auto x, auto y, auto z) {
+        using U = std::remove_pointer_t<decltype(r)>;
+        *r = U( 1.0498110175 * x +  0.0000000000 * y + -0.0000974845 * z);
+        *g = U(-0.4959030231 * x +  1.3733130458 * y +  0.0982400361 * z);
+        *b = U( 0.0000000000 * x +  0.0000000000 * y +  0.9912520182 * z);
+    }, x, y, z);
 }
 
 // r,g,b values are from 0 to 1
@@ -826,7 +1038,7 @@ xyz_to_rgbACESAP0(T x,
 template<typename T>
 T rgbACESAP1_to_y( T r, T g, T b )
 {
-    return (T)(0.2722287168 * r +  0.6740817658 * g +  0.0536895174 * b);
+    return detail::formulaOrLimit([](auto r, auto g, auto b) { return detail::rgbACESAP1Y(r, g, b); }, r, g, b);
 }
 
 template<typename T>
@@ -841,9 +1053,12 @@ rgbACESAP1_to_xyz(T r,
     // https://en.wikipedia.org/wiki/Academy_Color_Encoding_System#Converting_ACES_RGB_values_to_CIE_XYZ_values
     // and
     // https://github.com/ampas/aces-dev/blob/master/transforms/ctl/README-MATRIX.md
-    *x = (T)( 0.6624541811 * r +  0.1340042065 * g +  0.1561876870 * b);
-    *y = (T)( rgbACESAP1_to_y(r, g, b));
-    *z = (T)(-0.0055746495 * r +  0.0040607335 * g +  1.0103391003 * b);
+    detail::conversionOrLimit(x, y, z, [](auto* x, auto* y, auto* z, auto r, auto g, auto b) {
+        using U = std::remove_pointer_t<decltype(x)>;
+        *x = U( 0.6624541811 * r +  0.1340042065 * g +  0.1561876870 * b);
+        *y = detail::rgbACESAP1Y(r, g, b);
+        *z = U(-0.0055746495 * r +  0.0040607335 * g +  1.0103391003 * b);
+    }, r, g, b);
 }
 
 // Convert pixel values from XYZ to RGB_ACES_AP1 color spaces.
@@ -860,9 +1075,12 @@ xyz_to_rgbACESAP1(T x,
     // https://en.wikipedia.org/wiki/Academy_Color_Encoding_System#Converting_ACES_RGB_values_to_CIE_XYZ_values
     // and
     // https://github.com/ampas/aces-dev/blob/master/transforms/ctl/README-MATRIX.md
-    *r = (T)( 1.6410233797 * x + -0.3248032942 * y + -0.2364246952 * z);
-    *g = (T)(-0.6636628587 * x +  1.6153315917 * y +  0.0167563477 * z);
-    *b = (T)( 0.0117218943 * x + -0.0082844420 * y +  0.9883948585 * z);
+    detail::conversionOrLimit(r, g, b, [](auto* r, auto* g, auto* b, auto x, auto y, auto z) {
+        using U = std::remove_pointer_t<decltype(r)>;
+        *r = U( 1.6410233797 * x + -0.3248032942 * y + -0.2364246952 * z);
+        *g = U(-0.6636628587 * x +  1.6153315917 * y +  0.0167563477 * z);
+        *b = U( 0.0117218943 * x + -0.0082844420 * y +  0.9883948585 * z);
+    }, x, y, z);
 }
 
 void xyz_to_lab( float x, float y, float z, float *l, float *a, float *b );
@@ -1057,10 +1275,10 @@ luminance(T r,
         return Color::rgbACESAP1_to_y(r, g, b);
     case eLuminanceMathCcir601:
 
-        return (T)(0.2989f * r + 0.5866f * g + 0.1145f * b);
+        return Color::detail::formulaOrLimit([](auto r, auto g, auto b) { return decltype(r)(0.2989f * r + 0.5866f * g + 0.1145f * b); }, r, g, b);
     case eLuminanceMathAverage:
 
-        return (r + g + b) / 3;
+        return Color::detail::formulaOrLimit([](auto r, auto g, auto b) { return (r + g + b) / 3; }, r, g, b);
     case eLuminanceMathMaximum:
 
         return (std::max)((std::max)(r, g), b);
