@@ -4,11 +4,16 @@
 // default, ePremultRuleLegacy, gives the former results (openfx-supportext#414).
 //
 // What it checks, for an RGBA pixel whose input alpha is a, and b = a, or 1 - a with Invert:
-// - the values measured black-box on the reference host's Add 0.1 and Multiply 2 with "(un)premult by", bit for bit,
-//   at its 11 alphas (-0.5, 0, 1e-8, 1e-6, 0.5, 1, 1.5, 2, +-inf, NaN), with and without Invert (kMeasured);
+// - the values measured black-box on the reference host's Add 0.1 and Multiply 2 with "(un)premult by" at its 11
+//   alphas (-0.5, 0, 1e-8, 1e-6, 0.5, 1, 1.5, 2, +-inf, NaN), with and without Invert (kMeasured), and on its Add 0.25
+//   and Multiply 2 at subnormal alphas (0, 1.4e-45, 1e-40, 1e-39, 1e-38, FLT_MIN, 1e-30) and colours (0, 1e-41, 0.5,
+//   1, and their negatives), with and without Invert (kMeasuredSubnormal): a subnormal b divides, a subnormal result
+//   is kept, and a quotient beyond the float range gives +-inf, which the premult keeps. The colours within 4 ulp
+//   (subnormals included), infinities and NaN exactly, the output alpha bit for bit;
 // - every row of the edge table, against independent formulas: where b <= 0 (-0 and -inf included) the colour is
-//   black; where 0 < b < 1 (1e-8 and 1e-30 included: no FLT_EPSILON threshold) it is divided by b, and the processed
-//   colour is multiplied by b (an overflowing quotient gives +inf, which the premult keeps); where b >= 1 (+inf and
+//   black (+0, bit for bit, as measured); where 0 < b < 1 (1e-8 and 1e-30 included: no FLT_EPSILON threshold) it is
+//   divided by b, and the processed colour is multiplied by b (an overflowing quotient gives +inf, which the premult
+//   keeps); where b >= 1 (+inf and
 //   NaN included) it is neither divided nor multiplied; and the output alpha is the input alpha, bit for bit (not the
 //   processed one), in every row, also at Mix 0.5 and with a mask (NaN and 1.5 included); with and without Invert;
 // - the same on 8-bit and 16-bit images (a = 0, in between and the maximum, with and without Invert), within the
@@ -35,12 +40,14 @@
 #include <cstdio>
 #include <cstring>
 #include <exception>
+#include <iterator> // std::size
 #include <memory>
 #include <string>
 #include <vector>
 
 #include "MockHost.h"
 #include "SxCheck.h"
+#include "SxNaN.h"
 
 #include "ofxsCopier.h"
 #include "ofxsMacros.h" // OVERRIDE
@@ -131,7 +138,7 @@ const float kColours[][3] = {
 };
 
 // the alphas of kMeasured, in its order
-const float kMeasuredAlphas[11] = { -0.5f, 0.f, 1e-8f, 1e-6f, 0.5f, 1.f, 1.5f, 2.f, kInf, -kInf, kNaN };
+const float kMeasuredAlphas[] = { -0.5f, 0.f, 1e-8f, 1e-6f, 0.5f, 1.f, 1.5f, 2.f, kInf, -kInf, kNaN };
 
 // results.md tables N_Add_unpremult(_invert) and N_Multiply2_unpremult(_invert): r, g, b, out a as float32 bits,
 // [op: Add 0.1, Multiply 2][invert][alpha of kMeasuredAlphas]
@@ -190,6 +197,63 @@ const std::uint32_t kMeasured[2][2][11][4] = {
             { 0x00000000, 0x00000000, 0x00000000, 0x7f800000 },
             { 0x3f19999a, 0x3f800000, 0x3fb33333, 0xff800000 },
             { 0x3f19999a, 0x3f800000, 0x3fb33333, 0x7fc00000 },
+        },
+    },
+};
+
+// the alphas of kMeasuredSubnormal, as the float32 bits of the measured input: 0, the smallest subnormal (1.4e-45),
+// 1e-40, 1e-39 and 1e-38 (subnormals), FLT_MIN and 1e-30
+const float kSubnormalAlphas[] = {
+    fromBits(0x00000000u), fromBits(0x00000001u), fromBits(0x000116c2u), fromBits(0x000ae398u), fromBits(0x006ce3eeu),
+    fromBits(0x00800000u), fromBits(0x0da24260u),
+};
+// the colours of kMeasuredSubnormal (the pixel is (c, c, -c, alpha)): 0, 1e-41 (subnormal), 0.5 and 1
+const float kSubnormalColours[] = {
+    fromBits(0x00000000u), fromBits(0x00001be0u), fromBits(0x3f000000u), fromBits(0x3f800000u),
+};
+
+// measured black-box on the reference host, its Add 0.25 and Multiply 2 with "(un)premult by" rgba.alpha, without
+// and with its invert, on a float EXR: r, g, b, out a as float32 bits,
+// [op: Add 0.25, Multiply 2][invert][alpha of kSubnormalAlphas][colour of kSubnormalColours]
+const std::uint32_t kMeasuredSubnormal[2][2][7][4][4] = {
+    {
+        {
+            { { 0x00000000, 0x00000000, 0x00000000, 0x00000000 }, { 0x00000000, 0x00000000, 0x00000000, 0x00000000 }, { 0x00000000, 0x00000000, 0x00000000, 0x00000000 }, { 0x00000000, 0x00000000, 0x00000000, 0x00000000 } },
+            { { 0x00000000, 0x00000000, 0x00000000, 0x00000001 }, { 0x00001be0, 0x00001be0, 0x80001be0, 0x00000001 }, { 0x7f800000, 0x7f800000, 0xff800000, 0x00000001 }, { 0x7f800000, 0x7f800000, 0xff800000, 0x00000001 } },
+            { { 0x000045b0, 0x000045b0, 0x000045b0, 0x000116c2 }, { 0x00006190, 0x00006190, 0x000029d1, 0x000116c2 }, { 0x7f800000, 0x7f800000, 0xff800000, 0x000116c2 }, { 0x7f800000, 0x7f800000, 0xff800000, 0x000116c2 } },
+            { { 0x0002b8e6, 0x0002b8e6, 0x0002b8e6, 0x000ae398 }, { 0x0002d4c6, 0x0002d4c6, 0x00029d06, 0x000ae398 }, { 0x7f800000, 0x7f800000, 0xff800000, 0x000ae398 }, { 0x7f800000, 0x7f800000, 0xff800000, 0x000ae398 } },
+            { { 0x001b38fc, 0x001b38fc, 0x001b38fc, 0x006ce3ee }, { 0x001b54db, 0x001b54db, 0x001b1d1b, 0x006ce3ee }, { 0x3f000000, 0x3f000000, 0xbf000000, 0x006ce3ee }, { 0x3f800000, 0x3f800000, 0xbf800000, 0x006ce3ee } },
+            { { 0x00200000, 0x00200000, 0x00200000, 0x00800000 }, { 0x00201be0, 0x00201be0, 0x001fe420, 0x00800000 }, { 0x3f000000, 0x3f000000, 0xbf000000, 0x00800000 }, { 0x3f800000, 0x3f800000, 0xbf800000, 0x00800000 } },
+            { { 0x0ca24260, 0x0ca24260, 0x0ca24260, 0x0da24260 }, { 0x0ca24260, 0x0ca24260, 0x0ca24260, 0x0da24260 }, { 0x3f000000, 0x3f000000, 0xbf000000, 0x0da24260 }, { 0x3f800000, 0x3f800000, 0xbf800000, 0x0da24260 } },
+        },
+        {
+            { { 0x3e800000, 0x3e800000, 0x3e800000, 0x00000000 }, { 0x3e800000, 0x3e800000, 0x3e800000, 0x00000000 }, { 0x3f400000, 0x3f400000, 0xbe800000, 0x00000000 }, { 0x3fa00000, 0x3fa00000, 0xbf400000, 0x00000000 } },
+            { { 0x3e800000, 0x3e800000, 0x3e800000, 0x00000001 }, { 0x3e800000, 0x3e800000, 0x3e800000, 0x00000001 }, { 0x3f400000, 0x3f400000, 0xbe800000, 0x00000001 }, { 0x3fa00000, 0x3fa00000, 0xbf400000, 0x00000001 } },
+            { { 0x3e800000, 0x3e800000, 0x3e800000, 0x000116c2 }, { 0x3e800000, 0x3e800000, 0x3e800000, 0x000116c2 }, { 0x3f400000, 0x3f400000, 0xbe800000, 0x000116c2 }, { 0x3fa00000, 0x3fa00000, 0xbf400000, 0x000116c2 } },
+            { { 0x3e800000, 0x3e800000, 0x3e800000, 0x000ae398 }, { 0x3e800000, 0x3e800000, 0x3e800000, 0x000ae398 }, { 0x3f400000, 0x3f400000, 0xbe800000, 0x000ae398 }, { 0x3fa00000, 0x3fa00000, 0xbf400000, 0x000ae398 } },
+            { { 0x3e800000, 0x3e800000, 0x3e800000, 0x006ce3ee }, { 0x3e800000, 0x3e800000, 0x3e800000, 0x006ce3ee }, { 0x3f400000, 0x3f400000, 0xbe800000, 0x006ce3ee }, { 0x3fa00000, 0x3fa00000, 0xbf400000, 0x006ce3ee } },
+            { { 0x3e800000, 0x3e800000, 0x3e800000, 0x00800000 }, { 0x3e800000, 0x3e800000, 0x3e800000, 0x00800000 }, { 0x3f400000, 0x3f400000, 0xbe800000, 0x00800000 }, { 0x3fa00000, 0x3fa00000, 0xbf400000, 0x00800000 } },
+            { { 0x3e800000, 0x3e800000, 0x3e800000, 0x0da24260 }, { 0x3e800000, 0x3e800000, 0x3e800000, 0x0da24260 }, { 0x3f400000, 0x3f400000, 0xbe800000, 0x0da24260 }, { 0x3fa00000, 0x3fa00000, 0xbf400000, 0x0da24260 } },
+        },
+    },
+    {
+        {
+            { { 0x00000000, 0x00000000, 0x00000000, 0x00000000 }, { 0x00000000, 0x00000000, 0x00000000, 0x00000000 }, { 0x00000000, 0x00000000, 0x00000000, 0x00000000 }, { 0x00000000, 0x00000000, 0x00000000, 0x00000000 } },
+            { { 0x00000000, 0x00000000, 0x80000000, 0x00000001 }, { 0x000037c0, 0x000037c0, 0x800037c0, 0x00000001 }, { 0x7f800000, 0x7f800000, 0xff800000, 0x00000001 }, { 0x7f800000, 0x7f800000, 0xff800000, 0x00000001 } },
+            { { 0x00000000, 0x00000000, 0x80000000, 0x000116c2 }, { 0x000037c0, 0x000037c0, 0x800037c0, 0x000116c2 }, { 0x7f800000, 0x7f800000, 0xff800000, 0x000116c2 }, { 0x7f800000, 0x7f800000, 0xff800000, 0x000116c2 } },
+            { { 0x00000000, 0x00000000, 0x80000000, 0x000ae398 }, { 0x000037c0, 0x000037c0, 0x800037c0, 0x000ae398 }, { 0x7f800000, 0x7f800000, 0xff800000, 0x000ae398 }, { 0x7f800000, 0x7f800000, 0xff800000, 0x000ae398 } },
+            { { 0x00000000, 0x00000000, 0x80000000, 0x006ce3ee }, { 0x000037c0, 0x000037c0, 0x800037c0, 0x006ce3ee }, { 0x3f800000, 0x3f800000, 0xbf800000, 0x006ce3ee }, { 0x40000000, 0x40000000, 0xc0000000, 0x006ce3ee } },
+            { { 0x00000000, 0x00000000, 0x80000000, 0x00800000 }, { 0x000037c0, 0x000037c0, 0x800037c0, 0x00800000 }, { 0x3f800000, 0x3f800000, 0xbf800000, 0x00800000 }, { 0x40000000, 0x40000000, 0xc0000000, 0x00800000 } },
+            { { 0x00000000, 0x00000000, 0x80000000, 0x0da24260 }, { 0x000037c0, 0x000037c0, 0x800037c0, 0x0da24260 }, { 0x3f800000, 0x3f800000, 0xbf800000, 0x0da24260 }, { 0x40000000, 0x40000000, 0xc0000000, 0x0da24260 } },
+        },
+        {
+            { { 0x00000000, 0x00000000, 0x80000000, 0x00000000 }, { 0x000037c0, 0x000037c0, 0x800037c0, 0x00000000 }, { 0x3f800000, 0x3f800000, 0xbf800000, 0x00000000 }, { 0x40000000, 0x40000000, 0xc0000000, 0x00000000 } },
+            { { 0x00000000, 0x00000000, 0x80000000, 0x00000001 }, { 0x000037c0, 0x000037c0, 0x800037c0, 0x00000001 }, { 0x3f800000, 0x3f800000, 0xbf800000, 0x00000001 }, { 0x40000000, 0x40000000, 0xc0000000, 0x00000001 } },
+            { { 0x00000000, 0x00000000, 0x80000000, 0x000116c2 }, { 0x000037c0, 0x000037c0, 0x800037c0, 0x000116c2 }, { 0x3f800000, 0x3f800000, 0xbf800000, 0x000116c2 }, { 0x40000000, 0x40000000, 0xc0000000, 0x000116c2 } },
+            { { 0x00000000, 0x00000000, 0x80000000, 0x000ae398 }, { 0x000037c0, 0x000037c0, 0x800037c0, 0x000ae398 }, { 0x3f800000, 0x3f800000, 0xbf800000, 0x000ae398 }, { 0x40000000, 0x40000000, 0xc0000000, 0x000ae398 } },
+            { { 0x00000000, 0x00000000, 0x80000000, 0x006ce3ee }, { 0x000037c0, 0x000037c0, 0x800037c0, 0x006ce3ee }, { 0x3f800000, 0x3f800000, 0xbf800000, 0x006ce3ee }, { 0x40000000, 0x40000000, 0xc0000000, 0x006ce3ee } },
+            { { 0x00000000, 0x00000000, 0x80000000, 0x00800000 }, { 0x000037c0, 0x000037c0, 0x800037c0, 0x00800000 }, { 0x3f800000, 0x3f800000, 0xbf800000, 0x00800000 }, { 0x40000000, 0x40000000, 0xc0000000, 0x00800000 } },
+            { { 0x00000000, 0x00000000, 0x80000000, 0x0da24260 }, { 0x000037c0, 0x000037c0, 0x800037c0, 0x0da24260 }, { 0x3f800000, 0x3f800000, 0xbf800000, 0x0da24260 }, { 0x40000000, 0x40000000, 0xc0000000, 0x0da24260 } },
         },
     },
 };
@@ -276,7 +340,7 @@ expectedPremult(float a,
 {
     const float b = tableFactor(a, invert);
     if (b == 0.f) {
-        return std::copysign(0.f, p);
+        return 0.f; // +0, the reference host's black
     }
 
     return (b < 1.f) ? p * b : p;
@@ -301,33 +365,103 @@ struct TestMask
     }
 };
 
-// the measured values: ofxsUnPremult, the operation, then the premult functions, bit for bit
+// the operations of the measurements, in the order of kMeasured and kMeasuredSubnormal
+enum class MeasuredOpEnum
+{
+    eAdd,
+    eMultiply,
+};
+
+struct MeasuredOp
+{
+    MeasuredOpEnum op;
+    float value;
+    const char* name;
+};
+
+const MeasuredOp kMeasuredOps[] = { { MeasuredOpEnum::eAdd, 0.1f, "Add 0.1" }, { MeasuredOpEnum::eMultiply, 2.f, "Multiply 2" } };
+const MeasuredOp kSubnormalOps[] = { { MeasuredOpEnum::eAdd, 0.25f, "Add 0.25" }, { MeasuredOpEnum::eMultiply, 2.f, "Multiply 2" } };
+static_assert(std::size(kMeasured) == std::size(kMeasuredOps) && std::size(kMeasured[0][0]) == std::size(kMeasuredAlphas),
+              "kMeasured: one table per operation and one row per alpha");
+static_assert(std::size(kMeasuredSubnormal) == std::size(kSubnormalOps) &&
+              std::size(kMeasuredSubnormal[0][0]) == std::size(kSubnormalAlphas) &&
+              std::size(kMeasuredSubnormal[0][0][0]) == std::size(kSubnormalColours),
+              "kMeasuredSubnormal: one table per operation, one row per alpha and one column per colour");
+
+// the tolerance of the measured colours, in units in the last place (SxNaN::ulpDistance, so below 1 and for
+// subnormals too): a few ulp, as for every comparison of float paths (G50); infinities must match exactly, sign
+// included, a NaN only a NaN, and -0 matches +0
+constexpr long long kMeasuredUlps = 4;
+
+// ofxsUnPremult with ePremultRuleReference on src, the operation op on its colour, then ofxsPremultPix,
+// ofxsPremultMaskMixPix and ofxsPremultMixPix (Mix 1, no mask), and whether each of the three pixels matches the
+// measured one: the colour within kMeasuredUlps, the alpha bit for bit
+bool
+matchesMeasured(const float src[4],
+                bool invert,
+                const MeasuredOp& op,
+                const std::uint32_t measured[4])
+{
+    float unp[4];
+    OFX::ofxsUnPremult<float, 4, 1>(src, unp, true, 3, invert, kReference);
+    for (int c = 0; c < 3; ++c) {
+        unp[c] = (op.op == MeasuredOpEnum::eAdd) ? unp[c] + op.value : unp[c] * op.value;
+    }
+    float out[3][4];
+    OFX::ofxsPremultPix<float, 4, 1>(unp, true, 3, invert, kReference, src, out[0]);
+    OFX::ofxsPremultMaskMixPix<float, 4, 1, true>(unp, true, 3, invert, 0, 0, src, false, nullptr, 1.f, false, out[1], false,
+                                                  OFX::MaskClampEnum::eMaskClampNone, OFX::MixClampEnum::eMixClamp, kReference);
+    OFX::ofxsPremultMixPix<float, 4, 1>(unp, true, 3, src, 1.f, out[2], invert, OFX::MixClampEnum::eMixClamp, kReference);
+    float expected[4];
+    for (int c = 0; c < 4; ++c) {
+        expected[c] = fromBits(measured[c]);
+    }
+    bool ok = true;
+    for (const float* pix : out) {
+        for (int c = 0; c < 3; ++c) {
+            const long long d = SxNaN::ulpDistance(pix[c], expected[c]);
+            ok = ok && (d >= 0) && (d <= kMeasuredUlps);
+        }
+        ok = ok && sameBits(pix[3], expected[3]);
+    }
+
+    return ok;
+}
+
+// the values measured on the reference host's Add 0.1 and Multiply 2 at its 11 alphas, colour (0.3, 0.5, 0.7)
 void
 checkMeasured()
 {
-    for (int op = 0; op < 2; ++op) {
-        for (int inv = 0; inv < 2; ++inv) {
-            for (int i = 0; i < 11; ++i) {
+    for (std::size_t op = 0; op < std::size(kMeasuredOps); ++op) {
+        for (const bool invert : { false, true }) {
+            for (std::size_t i = 0; i < std::size(kMeasuredAlphas); ++i) {
                 const float src[4] = { 0.3f, 0.5f, 0.7f, kMeasuredAlphas[i] };
-                float unp[4];
-                OFX::ofxsUnPremult<float, 4, 1>(src, unp, true, 3, inv == 1, kReference);
-                for (int c = 0; c < 3; ++c) {
-                    unp[c] = (op == 0) ? unp[c] + 0.1f : unp[c] * 2.f;
-                }
-                float viaPix[4], viaMaskMix[4], viaMix[4];
-                OFX::ofxsPremultPix<float, 4, 1>(unp, true, 3, inv == 1, kReference, src, viaPix);
-                OFX::ofxsPremultMaskMixPix<float, 4, 1, true>(unp, true, 3, inv == 1, 0, 0, src, false, NULL, 1.f, false, viaMaskMix, false,
-                                                              OFX::MaskClampEnum::eMaskClampNone, OFX::MixClampEnum::eMixClamp, kReference);
-                OFX::ofxsPremultMixPix<float, 4, 1>(unp, true, 3, src, 1.f, viaMix, inv == 1, OFX::MixClampEnum::eMixClamp, kReference);
-                bool ok = true;
-                for (int c = 0; c < 4; ++c) {
-                    const std::uint32_t expected = kMeasured[op][inv][i][c];
-                    ok = ok && (toBits(viaPix[c]) == expected) && (toBits(viaMaskMix[c]) == expected) && (toBits(viaMix[c]) == expected);
-                }
                 char id[160];
                 std::snprintf(id, sizeof(id), "the reference host's %s with (un)premult%s at alpha %g: the measured values",
-                              (op == 0) ? "Add 0.1" : "Multiply 2", inv ? " (Invert)" : "", kMeasuredAlphas[i]);
-                check(ok, id);
+                              kMeasuredOps[op].name, invert ? " (Invert)" : "", kMeasuredAlphas[i]);
+                check(matchesMeasured(src, invert, kMeasuredOps[op], kMeasured[op][invert][i]), id);
+            }
+        }
+    }
+}
+
+// the values measured on its Add 0.25 and Multiply 2 at subnormal alphas (openfx-supportext#414): every 0 < b < 1
+// divides, subnormals included, so a quotient beyond the float range is +-inf, which the premult keeps (inf * b); a
+// quotient that doesn't overflow (c = 1e-41) and c = 0 give finite results; with Invert, b = 1 - a is 1
+void
+checkMeasuredSubnormal()
+{
+    for (std::size_t op = 0; op < std::size(kSubnormalOps); ++op) {
+        for (const bool invert : { false, true }) {
+            for (std::size_t i = 0; i < std::size(kSubnormalAlphas); ++i) {
+                for (std::size_t k = 0; k < std::size(kSubnormalColours); ++k) {
+                    const float c = kSubnormalColours[k];
+                    const float src[4] = { c, c, -c, kSubnormalAlphas[i] };
+                    char id[200];
+                    std::snprintf(id, sizeof(id), "the reference host's %s with (un)premult%s at alpha %g, colour %g: the measured values",
+                                  kSubnormalOps[op].name, invert ? " (Invert)" : "", kSubnormalAlphas[i], c);
+                    check(matchesMeasured(src, invert, kSubnormalOps[op], kMeasuredSubnormal[op][invert][i][k]), id);
+                }
             }
         }
     }
@@ -964,6 +1098,7 @@ main()
     OFX::Private::gEffectSuite = &es;
 
     checkMeasured();
+    checkMeasuredSubnormal();
     checkFloatRows();
     checkIntegerRows<unsigned char, 255>("8-bit");
     checkIntegerRows<unsigned short, 65535>("16-bit");

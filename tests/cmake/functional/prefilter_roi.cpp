@@ -65,6 +65,7 @@
 
 #include "MockHost.h"
 #include "SxCheck.h"
+#include "SxNaN.h"
 
 #include "ofxsFilter.h"
 #include "ofxsMatrix2D.h"
@@ -436,27 +437,6 @@ renderWindowAny(OFX::FilterEnum filter,
 // difference measured over these cases is 1 ulp (see the summary line); 2 leaves room for other compilers.
 constexpr long long kSeparableUlps = 2;
 
-// The distance between two floats in units in the last place (0 if both are the same NaN), -1 for a NaN
-// against a number
-long long
-ulpDistance(float a,
-            float b)
-{
-    if (std::memcmp( &a, &b, sizeof(float) ) == 0) {
-        return 0;
-    }
-    if ( std::isnan(a) || std::isnan(b) ) {
-        return -1;
-    }
-    int32_t ia, ib;
-    std::memcpy( &ia, &a, sizeof(float) );
-    std::memcpy( &ib, &b, sizeof(float) );
-    const long long oa = (ia < 0) ? (long long)INT32_MIN - ia : ia; // ordered: -0 and +0 are both 0
-    const long long ob = (ib < 0) ? (long long)INT32_MIN - ib : ib;
-
-    return (oa > ob) ? oa - ob : ob - oa;
-}
-
 // the two-pass render against the per-pixel one: the filter's prefilter (with its edge, with Black Outside), or Feline
 // (feline); corner: the RoD's corner in every window, with Black Outside
 void
@@ -521,7 +501,7 @@ testSeparable(bool feline,
                 const float* p = &out[( (size_t)(y - w.y1) * (w.x2 - w.x1) + (x - w.x1) ) * 4];
                 long long d = 0;
                 for (int c = 0; c < 4 && d >= 0; ++c) {
-                    const long long dc = ulpDistance(p[c], ref[c]);
+                    const long long dc = SxNaN::ulpDistance(p[c], ref[c]);
                     d = (dc < 0) ? -1 : (std::max)(d, dc);
                 }
                 notExact += (d != 0);
@@ -569,7 +549,7 @@ testSeparable(bool feline,
                     const float* p = &out[( (size_t)(y - w.y1) * (w.x2 - w.x1) + (x - w.x1) ) * 4];
                     long long d = 0;
                     for (int c = 0; c < 4 && d >= 0; ++c) {
-                        const long long dc = ulpDistance(p[c], ref[c]);
+                        const long long dc = SxNaN::ulpDistance(p[c], ref[c]);
                         d = (dc < 0) ? -1 : (std::max)(d, dc);
                     }
                     notExact += (d != 0);
