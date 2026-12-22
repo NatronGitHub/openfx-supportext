@@ -243,8 +243,10 @@ struct Write
     std::vector<double> value; // the components (a Boolean or a Choice as 0, 1...)
 };
 
-/// A param instance: its type (kOfxParamTypeDouble2D...), its value (no animation: getValueAtTime
-/// gives the value at any time) and its properties. Every write is appended to the host's log.
+/// A param instance: its type (kOfxParamTypeDouble2D...), its value and its properties. Its value at time t is
+/// value + rate * t, per dimension (rate empty: constant), so a param animates linearly: paramGetValue reads time 0,
+/// paramGetValueAtTime reads time t, and paramSetValue and paramSetValueAtTime both write value, whatever the time.
+/// keys are only the times that paramGetNumKeys and paramGetKeyTime report. Every write is appended to the host's log.
 struct Param
 {
     std::string name;
