@@ -94,10 +94,12 @@ namespace OFX {
 /// - ePremultRuleReference, the reference host's rule (measured on its Add and Multiply with "(un)premult by"): out =
 ///   op(c / b) * b and out.a = a, bit for bit, where a is the alpha of the input (the premult functions and copiers
 ///   write it after the mask and the mix, so at every Mix and mask weight, NaN included); where b <= 0 (-inf
-///   included), the colour is black; where b >= 1, +inf and NaN included, the colour is op(c), neither divided nor
-///   multiplied. No FLT_EPSILON threshold: every 0 < b < 1 divides (measured down to 1e-8), and a quotient beyond the
-///   float range gives +-inf (ofxsNonFinite.h); a subnormal b may give +-inf too, as the IEEE division does without
-///   denormals-are-zero. Integer images follow the same rule.
+///   included), the colour is black (+0, as measured); where b >= 1, +inf and NaN included, the colour is op(c),
+///   neither divided nor multiplied. No FLT_EPSILON threshold: every 0 < b < 1 divides, subnormals included (measured
+///   down to the smallest, 1.4e-45). The quotient overflows to +-inf (ofxsNonFinite.h) only where b < |c| / FLT_MAX:
+///   for |c| <= 1, only for a subnormal b below about 2.9e-39; the premult keeps it, as on the reference host. This
+///   holds in the default floating-point environment, as Natron and the reference host run: with denormals-are-zero
+///   a subnormal b reads as 0, and with flush-to-zero a subnormal result is 0. Integer images follow the same rule.
 /// A plug-in passes ePremultRuleReference from its first major version with the rule on (ofxsPremultRuleFromMajor).
 /// A class enum for the same reason as MaskClampEnum.
 enum class PremultRuleEnum
@@ -754,7 +756,7 @@ ofxsPremult(const float unpPix[4],
 // that was unpremultiplied (the srcPix of ofxsUnPremult, normalised: ofxsPremultInputAlpha), not to the processed
 // alpha unpPix[3]; it is null where the input has no alpha (an RGB, XY or Alpha input). The colour (its first
 // min(nComponents, 3) samples) is multiplied by ofxsPremultReferenceFactor(*inputAlpha, premultInvert), the factor
-// that ofxsUnPremult divided it by: black where it is 0 (a signed 0, also for an infinite colour), unchanged where it
+// that ofxsUnPremult divided it by: black where it is 0 (+0, also for an infinite colour), unchanged where it
 // is 1; an RGBA output gets *inputAlpha as its alpha, bit for bit for a float image. So an RGBA input copied to an
 // RGB output (the copiers) is premultiplied by its alpha, as ePremultRuleLegacy does. Without an input alpha, and for
 // an Alpha output (which writes unpPix[3], as ePremultRuleLegacy does), the pixel is that of ePremultRuleLegacy
@@ -781,8 +783,9 @@ ofxsPremult(const float unpPix[4],
     }
     const float b = ofxsPremultReferenceFactor(*inputAlpha, premultInvert);
     for (int c = 0; c < (std::min)(nComponents, 3); ++c) {
-        // b is in [0, 1]: the product doesn't overflow, and only an infinite colour times 0 would be a NaN
-        tmpPix[c] = (b > 0.f) ? ( (b < 1.f) ? unpPix[c] * b * maxValue : unpPix[c] * maxValue ) : std::copysign(0.f, unpPix[c]);
+        // b is in [0, 1]: the product doesn't overflow, and only an infinite colour times 0 would be a NaN, so b = 0
+        // writes +0, the reference host's black
+        tmpPix[c] = (b > 0.f) ? ( (b < 1.f) ? unpPix[c] * b * maxValue : unpPix[c] * maxValue ) : 0.f;
     }
     if (nComponents == 4) {
         tmpPix[3] = (maxValue == 1) ? *inputAlpha : *inputAlpha * maxValue;

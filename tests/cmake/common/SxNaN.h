@@ -5,6 +5,7 @@
 // (exponent all ones, mantissa not zero), which -ffast-math can't drop as it can std::isnan.
 // firstBeyondUlps and largestUlps compare within a few ulp instead (-0 and +0 match there): where two code paths
 // may contract their multiply-adds differently, the output is required within a few ulp, not bit for bit (G50).
+// ulpDistance counts true ulp (subnormals included), where a tolerance must hold below 1 too.
 #ifndef SX_TEST_SXNAN_H
 #define SX_TEST_SXNAN_H
 
@@ -93,6 +94,26 @@ bits(float f)
     std::memcpy( &u, &f, sizeof(u) );
 
     return u;
+}
+
+// the distance between a and b in units in the last place, over the ordered integers (so a subnormal is as many
+// ulp from 0 as its mantissa, and -0 and +0 are 0 apart); 0 for two NaNs, -1 for a NaN against a number and for an
+// infinity against any other value (FLT_MAX would be 1 ulp from +inf)
+inline long long
+ulpDistance(float a,
+            float b)
+{
+    const std::uint32_t ua = folded(a), ub = folded(b);
+    if (ua == ub) {
+        return 0;
+    }
+    if ( ( (ua & 0x7f800000u) == 0x7f800000u ) || ( (ub & 0x7f800000u) == 0x7f800000u ) ) {
+        return -1;
+    }
+    const long long oa = (ua & 0x80000000u) ? -(long long)(ua & 0x7fffffffu) : (long long)ua;
+    const long long ob = (ub & 0x80000000u) ? -(long long)(ub & 0x7fffffffu) : (long long)ub;
+
+    return (oa > ob) ? oa - ob : ob - oa;
 }
 } // namespace SxNaN
 

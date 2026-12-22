@@ -228,8 +228,8 @@ add_subdirectory(otherdir)
 #      or not, and view params or not (#348);
 #    - premult_reference: the (un)premult rule ePremultRuleReference (ofxsMaskMix.h), the reference host's, at
 #      every row of its edge table (alpha <= 0, in (0, 1), >= 1, +-inf, NaN, with and without Invert, float, 8-bit
-#      and 16-bit), in ofxsUnPremult, ofxsPremult, the pixel functions and the premult copiers, and that the
-#      default, ePremultRuleLegacy, gives the former results (#414);
+#      and 16-bit), in ofxsUnPremult, ofxsPremult, the pixel functions and the premult copiers, and its measured
+#      values, at subnormal alphas too; and that the default, ePremultRuleLegacy, gives the former results (#414);
 #    - premult_changed: ofxsPremultDescribeParamChanged() describes the hidden param that records a user change of
 #      (Un)premult, which ofxsPremultUpdateFromSourceClip() follows (#348), and ofxsPremultUpdateProcessAEnabled()
 #      greys out A while (Un)premult is on with ePremultRuleReference, where ofxsPremultAlphaLeftOut() is true (#414);
