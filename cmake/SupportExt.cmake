@@ -106,6 +106,16 @@
 # The licence notice, which binary distributions must reproduce, is written to
 # ${CMAKE_BINARY_DIR}/pocketfft/LICENSE_pocketfft.txt, also in the global property
 # SUPPORTEXT_POCKETFFT_LICENCE.
+# The corresponding source, for the archives that come with binary distributions: the global
+# property SUPPORTEXT_POCKETFFT_SOURCE is the line
+#   pocketfft/<commit>/pocketfft_hdronly.h<TAB><sha256><TAB><url>
+# of Natron's tools/license/source-archive.sh collect -f: a name (the path on Natron's source
+# mirror, the same in every repository), the SHA-256 and the URL of the unpatched header at the
+# pinned commit. The patches of cmake/pocketfft-patches/ are in SupportExt's own source. It is set
+# when this file is included (empty before), whether or not a target uses pocketfft: list it only
+# for the bundles that ship pocketfft (the targets that have SUPPORTEXT_POCKETFFT_THREADS, below).
+# A cmake -P script that includes cmake/pocketfft.cmake can read it too. The pin's variables,
+# SUPPORTEXT_POCKETFFT_COMMIT and SUPPORTEXT_POCKETFFT_SHA256, are internal: read the property.
 # Which targets use pocketfft: every target that supportext_pocketfft() gave it, directly or through
 # a component (GRAINFIT), has the target property SUPPORTEXT_POCKETFFT_THREADS (ON with
 # MULTITHREADING, OFF without), set when the function returns; other targets don't have it. It is a

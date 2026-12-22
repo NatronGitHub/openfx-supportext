@@ -1,8 +1,9 @@
 # pocketfft, the header-only C++ FFT pocketfft_hdronly.h of https://github.com/mreineck/pocketfft
 # (BSD-3-Clause), at one pinned commit for every openfx* repository. This file holds the pin, the
-# commit and the SHA-256 of its pocketfft_hdronly.h (on the two lines below, which scripts read too),
-# and the fetch that SupportExt.cmake's supportext_pocketfft() runs. It is also a script, for builds
-# without CMake:
+# commit and the SHA-256 of its pocketfft_hdronly.h (on the two lines below), the header's source
+# line (the global property SUPPORTEXT_POCKETFFT_SOURCE, see SupportExt.cmake; also readable in a
+# cmake -P script that includes this file), and the fetch that SupportExt.cmake's
+# supportext_pocketfft() runs. It is also a script, for builds without CMake:
 #     cmake -DPOCKETFFT_DIR=<dir> [-DSUPPORTEXT_POCKETFFT=<path>] -P cmake/pocketfft.cmake
 # writes <dir>/include/pocketfft_hdronly.h and <dir>/LICENSE_pocketfft.txt, and keeps the checked,
 # unpatched header as <dir>/original/pocketfft_hdronly.h (a valid SUPPORTEXT_POCKETFFT).
@@ -17,8 +18,17 @@
 
 set(SUPPORTEXT_POCKETFFT_COMMIT 2b80f5e8f323e5c5f5aa8f4f579265d9c364728d)
 set(SUPPORTEXT_POCKETFFT_SHA256 c24d4e4ad1bc3a4b58fe658b90f3675588d5cb73787fb728e439fa1135c1fe5d)
+# the header's URL at the pin, which the fetch downloads
+set(_supportext_pocketfft_url "https://raw.githubusercontent.com/mreineck/pocketfft/${SUPPORTEXT_POCKETFFT_COMMIT}/pocketfft_hdronly.h")
 # as a global property too: the fetch runs from any directory
-set_property(GLOBAL PROPERTY _SUPPORTEXT_POCKETFFT_PIN "${SUPPORTEXT_POCKETFFT_COMMIT};${SUPPORTEXT_POCKETFFT_SHA256}")
+set_property(GLOBAL PROPERTY _SUPPORTEXT_POCKETFFT_PIN
+  "${SUPPORTEXT_POCKETFFT_COMMIT};${SUPPORTEXT_POCKETFFT_SHA256};${_supportext_pocketfft_url}")
+# the unpatched header as an upstream source of the bundles that include it, documented in
+# SupportExt.cmake: a "<name><TAB><sha256><TAB><url>" line of Natron's
+# tools/license/source-archive.sh collect -f
+set_property(GLOBAL PROPERTY SUPPORTEXT_POCKETFFT_SOURCE
+  "pocketfft/${SUPPORTEXT_POCKETFFT_COMMIT}/pocketfft_hdronly.h\t${SUPPORTEXT_POCKETFFT_SHA256}\t${_supportext_pocketfft_url}")
+unset(_supportext_pocketfft_url)
 
 # Stops, after removing the directory <work> (if not empty), if the header text <text> (<what>: the
 # pin and the patches) has a thread_local, in either threading mode: macOS never unloads a binary
@@ -43,6 +53,7 @@ function(_supportext_pocketfft_fetch DIR SOURCE PATCHES)
   get_property(_pin GLOBAL PROPERTY _SUPPORTEXT_POCKETFFT_PIN)
   list(GET _pin 0 _commit)
   list(GET _pin 1 _sha256)
+  list(GET _pin 2 _url)
   set(_header "${DIR}/include/pocketfft_hdronly.h")
   set(_licence "${DIR}/LICENSE_pocketfft.txt")
   set(_stamp "${DIR}/stamp.txt")
@@ -80,7 +91,7 @@ function(_supportext_pocketfft_fetch DIR SOURCE PATCHES)
     configure_file("${SOURCE}" "${_copy}" COPYONLY)
     set(_from "${SOURCE}")
   else()
-    set(_from "https://raw.githubusercontent.com/mreineck/pocketfft/${_commit}/pocketfft_hdronly.h")
+    set(_from "${_url}")
     message(STATUS "Fetching ${_from}")
     file(DOWNLOAD "${_from}" "${_copy}" STATUS _status TLS_VERIFY ON INACTIVITY_TIMEOUT 60)
     list(GET _status 0 _code)
