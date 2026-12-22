@@ -35,7 +35,8 @@ at a time:
   lags, which gives the effective number of independent samples, the
   pixel count divided by that area.
 pair_correlation() correlates two grains: two channels of one render
-(channel_correlation() gives the matrix), two frames, or two seeds.
+(channel_correlation() gives the matrix), two frames, or two seeds,
+optionally with the second shifted by a pixel lag.
 
 The input is numpy arrays: the grain of one channel, (h, w), or of several
 frames, (frames, h, w), and optionally a mask of the pixels to measure (the
@@ -270,13 +271,19 @@ def grain_statistics(values, lags=(), mask=None, area_lag=AREA_LAG):
         All 0 but the mean and the count for a flat grain.
 
     Raises:
-        ValueError: no pixel is measured, or a lag has no pair of measured
-            pixels.
+        ValueError: no pixel is measured, a measured value is a NaN or an
+            infinity (every statistic would be NaN, and a NaN difference is
+            never larger than a bound, so it would slip past a search for
+            the worst one), or a lag has no pair of measured pixels.
     """
     values, mask = _frames(values, mask)
     selected = values if mask is None else values[mask]
     if not selected.size:
         raise ValueError("no measured pixel")
+    not_finite = selected.size - int(np.count_nonzero(np.isfinite(selected)))
+    if not_finite:
+        raise ValueError("%d measured %s NaN or infinite" % (
+            not_finite, "value is" if not_finite == 1 else "values are"))
     for dx, dy in lags:
         if abs(dx) >= values.shape[2] or abs(dy) >= values.shape[1]:
             raise ValueError("no pair of measured pixels at the lag (%d, %d)"
@@ -360,20 +367,39 @@ def grain_statistics(values, lags=(), mask=None, area_lag=AREA_LAG):
     return result
 
 
-def pair_correlation(first, second, mask=None):
+def pair_correlation(first, second, mask=None, lag=(0, 0)):
     """The correlation of two grains (0 if either is flat).
 
     Args:
-        first, second: the two grains, arrays of the same shape: two
-            channels, two frames or two seeds.
-        mask: the measured pixels, a boolean array that indexes both, or
-            None for all.
+        first, second: the two grains, arrays of the same shape (with a
+            lag, (h, w) or (frames, h, w)): two channels, two frames or
+            two seeds.
+        mask: the measured pixels, a boolean array of the shape of the
+            grains, or None for all.
+        lag: (dx, dy) in pixels: first(x, y) is paired with
+            second(x + dx, y + dy), where both exist (and, with a mask,
+            both are measured), such as a grain and its shifted repeat.
 
     Returns:
         The correlation of the two grains minus their means.
+
+    Raises:
+        ValueError: the lag or the mask leaves no pair of measured pixels.
     """
+    first, second = np.asarray(first), np.asarray(second)
+    dx, dy = lag
+    no_pair = "no pair of measured pixels at the lag (%d, %d)" % (dx, dy)
+    if dx or dy:
+        if abs(dx) >= first.shape[-1] or abs(dy) >= first.shape[-2]:
+            raise ValueError(no_pair)
+        first = _shifted(first, dx, dy)[0]
+        second = _shifted(second, dx, dy)[1]
+        if mask is not None:
+            mask = np.logical_and(*_shifted(np.asarray(mask, bool), dx, dy))
     if mask is not None:
         first, second = first[mask], second[mask]
+    if not first.size:
+        raise ValueError(no_pair)
     a, b = first - first.mean(), second - second.mean()
     norm = math.sqrt(float((a * a).sum()) * float((b * b).sum()))
     return float((a * b).sum()) / norm if norm else 0.

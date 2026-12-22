@@ -291,6 +291,53 @@ class StatisticsTest(unittest.TestCase):
                         4. / math.sqrt(gs.effective_count(stats)))
         self.assertEqual(gs.pair_correlation(first, np.zeros_like(first)),
                          0.)
+        # (any shape without a lag, 1-D included)
+        self.assertAlmostEqual(gs.pair_correlation(
+            np.arange(10.), np.arange(10.)[::-1]), -1., 12)
+
+    def test_pair_correlation_lag(self):
+        first = noise(1, 2.)
+        for dx, dy in ((13, -9), (-17, 0), (0, 15)):
+            # second(x + dx, y + dy) = first(x, y), unrelated without the lag
+            second = np.roll(first, (dy, dx), axis=(0, 1))
+            self.assertAlmostEqual(
+                gs.pair_correlation(first, second, lag=(dx, dy)), 1., 12)
+            mask = np.ones(first.shape, bool)
+            mask[:40, 100:] = False
+            self.assertAlmostEqual(gs.pair_correlation(
+                first, second, mask, lag=(dx, dy)), 1., 12)
+            self.assertLess(abs(gs.pair_correlation(first, second)), .1)
+        # no pair: a lag past the grain, or a mask with none at the lag
+        h, w = first.shape
+        for lag in ((w, 0), (0, -h), (-w - 3, 1)):
+            with self.assertRaisesRegex(ValueError, "no pair"):
+                gs.pair_correlation(first, first, lag=lag)
+        mask = np.zeros(first.shape, bool)
+        mask[:, 0] = True  # (no pair along x)
+        with self.assertRaisesRegex(ValueError, "no pair"):
+            gs.pair_correlation(first, first, mask, lag=(1, 0))
+        with self.assertRaisesRegex(ValueError, "no pair"):
+            gs.pair_correlation(first, first, np.zeros(first.shape, bool))
+
+    def test_not_finite(self):
+        grain = noise(1, 2.)
+        grain[10, 20] = math.nan
+        grain[30, 40] = math.inf
+        with self.assertRaisesRegex(ValueError,
+                                    "^2 measured values are NaN or infinite$"):
+            gs.grain_statistics(grain)
+        grain[30, 40] = 0.
+        with self.assertRaisesRegex(ValueError,
+                                    "^1 measured value is NaN or infinite$"):
+            gs.grain_statistics(grain)
+        grain[30, 40] = math.inf
+        mask = np.ones(grain.shape, bool)
+        mask[10, 20] = mask[30, 40] = False
+        # (outside the mask: the statistics stay finite)
+        stats = gs.grain_statistics(grain, ((1, 0), (0, 2)), mask)
+        values = ([stats["mean"], stats["sigma"], stats["area"]]
+                  + stats["quantiles"] + stats["lags"])
+        self.assertTrue(all(math.isfinite(v) for v in values), values)
 
     def test_channel_correlation(self):
         # two independent fields and their normalised sum

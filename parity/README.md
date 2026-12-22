@@ -235,11 +235,16 @@ source level. `grain_statistics(values, lags, mask)` gives, for that channel:
 - the standard error of each compared value.
 
 A grain whose σ is below `FLAT` has no grain: all its statistics are 0 but the
-mean. `pair_correlation(first, second)` is the correlation of two grains, two
-frames or two seeds, both minus their means (0 if either is flat), and
-`compare_repeat(correlation)` checks that a pair that must repeat correlates
-at least `REPEAT`. `channel_correlation(grain)` gives the matrix of the
-correlations between the channels of an `(h, w, channels)` grain.
+mean. A NaN or an infinity among the measured values raises a `ValueError`: it
+would make every statistic NaN, which a search for the largest difference
+skips. `pair_correlation(first, second)` is the correlation of two grains, two
+frames or two seeds, both minus their means (0 if either is flat), and with
+`lag=(dx, dy)` that of `first(x, y)` and `second(x + dx, y + dy)` where both
+exist, such as a grain and its shifted repeat; a lag or a mask that leaves no
+pair of pixels raises a `ValueError`. `compare_repeat(correlation)` checks that
+a pair that must repeat correlates at least `REPEAT`.
+`channel_correlation(grain)` gives the matrix of the correlations between the
+channels of an `(h, w, channels)` grain.
 
 The standard errors come from the effective number of independent samples,
 the pixel count divided by the correlation area: neighbouring pixels of a
@@ -383,10 +388,12 @@ images and masks, and a 10 % size change fails with both sets of tolerances
 and paired, the sampling spread of a side is the largest difference between
 its seeds, a grain repeats and independent grain doesn't, a cosine has its
 known centroid, anisotropic grain has other correlations along x and y, a
-grain correlates with itself at 1 and with independent grain near 0, the
-correlation area of Gaussian grain is its 2π s², gradient noise keeps a
-mean's error, and wrong inputs are refused; it needs numpy and is skipped
-without it. `test_grainfit.py` tests `grainfit.py` on
+grain correlates with itself at 1 and with independent grain near 0, a shifted
+copy correlates at 1 at its lag, also with a mask, the correlation area of
+Gaussian grain is its 2π s², gradient noise keeps a mean's error, and wrong
+inputs are refused, lags without a pair and NaN and infinite values included
+(those outside the mask leave the statistics finite); it needs numpy and is
+skipped without it. `test_grainfit.py` tests `grainfit.py` on
 samples of SeGrain's model on the fBm of `ofxsNoise.h` (ported to numpy there,
 its recorded values checked): the fit recovers the parameters, reports the
 sizes below the limit and fixes the black of a single level, gives a channel
