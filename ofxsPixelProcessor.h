@@ -357,7 +357,7 @@ protected:
     double _mix;
     bool _maskInvert;
     bool _maskFringe; // apply the effect only at the edge of the mask (ofxsMaskFringe)
-    MaskClampEnum _maskClamp; // clamp the weight of the mask (ofxsMaskClampedWeight)
+    MaskClampEnum _maskClamp; // the mask clamp (MaskClampEnum)
 
 public:
     /** @brief no arg ctor */

@@ -1,6 +1,8 @@
-// functional_transform3x3_paths: Transform3x3Plugin::render gives, bit for bit, the per-pixel interpolation of
-// its kernel (transform3x3InterpolateRow) followed by ofxsMaskMix, whatever path it takes, run through the real
-// render of a minimal subclass with a fixed inverse transform, on the fake host of common/MockHost.h.
+// functional_transform3x3_paths: Transform3x3Plugin::render gives the per-pixel interpolation of its kernel
+// (transform3x3InterpolateRow) followed by ofxsMaskMix, whatever path it takes, run through the real render of a
+// minimal subclass with a fixed inverse transform, on the fake host of common/MockHost.h: bit for bit on integer
+// depths, and in float within a few ulp (kContractUlps), since a compiler may contract the multiply-adds of the two
+// code paths differently.
 //
 // What it checks: the output of the render equals the reference at every pixel, inside the source, at its edges
 // and outside it. The reference interpolates each output pixel with the kernel, then mixes and masks it with
@@ -41,8 +43,8 @@
 //   Exact with a step) is checked by functional_transform3x3_clamp;
 // - the mask clamp (#358): with setMaskClamp(eMaskClampWeight), the render is the reference masked with the clamp
 //   (with Mix 0.6 and a mask in [-1, 3), the weight is clamped at 0 and at 1), and the setMaskImg of
-//   ImageBlenderMasked, PixelCopierMaskMix and PixelCopierPremultMaskMix pass it on, and default to eMaskClampNone
-//   (their blend is that of ofxsMaskMixPix, or ofxsPremultMaskMixPix, with the same flag);
+//   ImageBlenderMasked, PixelCopierMaskMix and PixelCopierPremultMaskMix pass it on (eMaskClampMask too), and default
+//   to eMaskClampNone (their blend is that of ofxsMaskMixPix, or ofxsPremultMaskMixPix, with the same flag);
 // - the Mix clamp (setMixClamp): Mix 2 and -1 render as Mix 1 and 0 with eMixClamp (the default) and with
 //   eMixClampWeight without a mask (with one, Mix 2 times the mask is clamped to [0, 1]), and unclamped with
 //   eMixClampNone; and isIdentity, the RoD and the RoI decide on the clamped Mix; Mix's hard range is [0, 1] with
@@ -112,6 +114,13 @@ namespace {
 using SxCheck::gFailures;
 
 int gNaNSignsOnly = 0; // the float renders whose bytes differ from the reference in NaN signs or payloads only
+int gWithinUlps = 0; // the float renders that differ from the reference in a number, by at most kContractUlps
+double gWithinUlpsMax = 0.; // their largest difference, in units of SxNaN::firstBeyondUlps
+// The float render and its per-pixel reference (and the blenders and ofxsMaskMixPix) are different code paths, which
+// a compiler that contracts across statements (the _contract build, -ffp-contract=fast) may fuse differently: they
+// must agree within kContractUlps units in the last place of 1, relative beyond 1 (SxNaN::firstBeyondUlps), not bit
+// for bit (G50). Integer depths stay exact.
+constexpr double kContractUlps = 4.;
 struct
 {
     std::uint32_t reference;
@@ -501,7 +510,21 @@ check(Instance& in,
             }
         }
     }
-    if ( !same && r.prefilter && r.feline && OFX::ofxsFilterIsAffine(t.H) && !OFX::ofxsFilterPrefilterIsSeparable(t.H) ) {
+    const bool lazy = r.prefilter && r.feline && OFX::ofxsFilterIsAffine(t.H) && !OFX::ofxsFilterPrefilterIsSeparable(t.H);
+    if constexpr (std::is_same<PIX, float>::value) {
+        // the other float renders: within kContractUlps
+        if (!same && !lazy) {
+            const size_t j = SxNaN::firstBeyondUlps( &ref[0], &dst.data[0], ref.size(), kContractUlps );
+            if ( j == ref.size() ) {
+                ++gWithinUlps;
+                gWithinUlpsMax = (std::max)( gWithinUlpsMax, SxNaN::largestUlps( &ref[0], &dst.data[0], ref.size() ) );
+                same = true;
+            } else {
+                gFirstDifference = { SxNaN::bits(ref[j]), SxNaN::bits(dst.data[j]), j };
+            }
+        }
+    }
+    if (!same && lazy) {
         // Feline's lazy render (OfxsFilterFelineLazy) stores the filtered source in float: within kLazyUlps of
         // the reference (units in the last place of 1, relative beyond 1), non-finite where it is; with integer
         // depths, within one level. Motion blur over a transform that doesn't move renders the same way:
@@ -723,7 +746,7 @@ testTwoPass(Instance* inst[2])
 }
 
 // #315: rotations by 34 degrees with a uniform scale down, 1/2 to 1/16, and a scale by 1/3 then a rotation:
-// isotropic footprints, which Exact renders per pixel, bit for bit
+// isotropic footprints, which Exact renders per pixel
 void
 testIsotropic(Instance* inst[2])
 {
@@ -1013,12 +1036,14 @@ testMaskClamp(Instance& in)
     in.plugin->setMaskClamp(OFX::MaskClampEnum::eMaskClampNone);
 
     // ImageBlenderMasked, PixelCopierMaskMix and PixelCopierPremultMaskMix (the CImg plug-ins' copiers), with Mix 0.8:
-    // with eMaskClampWeight, a mask above 1.25 applies the effect fully and a negative one not at all; their default
-    // (setMaskImg without the flag) is eMaskClampNone. Each is the blend of ofxsMaskMixPix (ofxsPremultMaskMixPix for
-    // the premult copier, without premult) with the same flag.
+    // with eMaskClampWeight, a mask above 1.25 applies the effect fully and a negative one not at all; with
+    // eMaskClampMask (openfx-misc's Dissolve), a mask above 1 applies it at 0.8; their default (setMaskImg without the
+    // flag) is eMaskClampNone. Each is the blend of ofxsMaskMixPix (ofxsPremultMaskMixPix for the premult copier,
+    // without premult) with the same flag.
     TestImage<float> from(kSrcB, 4, eSamplesRandom, 1), to(kSrcB, 4, eSamplesRandom, 2);
-    for (const bool clamp : { false, true }) {
-        const OFX::MaskClampEnum flag = clamp ? OFX::MaskClampEnum::eMaskClampWeight : OFX::MaskClampEnum::eMaskClampNone;
+    for (const OFX::MaskClampEnum flag : { OFX::MaskClampEnum::eMaskClampNone, OFX::MaskClampEnum::eMaskClampWeight,
+                                           OFX::MaskClampEnum::eMaskClampMask }) {
+        const bool clamp = (flag != OFX::MaskClampEnum::eMaskClampNone);
         TestImage<float> blended(kSrcB, 4, eSamplesZero), copied(kSrcB, 4, eSamplesZero), premultCopied(kSrcB, 4, eSamplesZero);
         {
             OFX::ImageBlenderMasked<float, 4, 1, true> blender(*in.plugin);
@@ -1074,9 +1099,9 @@ testMaskClamp(Instance& in)
                                                        flag);
                 OFX::ofxsPremultMaskMixPix<float, 4, 1, true>(&to.data[i], false, 3, false, x, y, &from.data[i], true, mask.image.get(), 0.8f,
                                                               false, expectedPremult, false, flag);
-                blenderSame = blenderSame && (std::memcmp( &blended.data[i], expected, sizeof(expected) ) == 0);
-                copierSame = copierSame && (std::memcmp( &copied.data[i], expected, sizeof(expected) ) == 0);
-                premultSame = premultSame && (std::memcmp( &premultCopied.data[i], expectedPremult, sizeof(expectedPremult) ) == 0);
+                blenderSame = blenderSame && (SxNaN::firstBeyondUlps(&blended.data[i], expected, 4, kContractUlps) == 4);
+                copierSame = copierSame && (SxNaN::firstBeyondUlps(&copied.data[i], expected, 4, kContractUlps) == 4);
+                premultSame = premultSame && (SxNaN::firstBeyondUlps(&premultCopied.data[i], expectedPremult, 4, kContractUlps) == 4);
             }
         }
         const struct { const char* name; bool same; } results[] = {
@@ -1085,7 +1110,8 @@ testMaskClamp(Instance& in)
         for (const auto& r : results) {
             if ( SxCheck::fails(!r.same) ) {
                 std::printf("FAIL %s, mask clamp %s: not the blend of ofxsMaskMixPix with the same flag\n", r.name,
-                            clamp ? "eMaskClampWeight" : "by default (eMaskClampNone)");
+                            !clamp ? "by default (eMaskClampNone)"
+                            : (flag == OFX::MaskClampEnum::eMaskClampWeight) ? "eMaskClampWeight" : "eMaskClampMask");
             }
         }
     }
@@ -3070,6 +3096,7 @@ main()
     testVanDerCorput();
     testNone(unmasked);
     testBoxNonFinite();
-    std::printf("transform3x3 paths: %d renders differ from the reference in NaN signs only (every number the same)\n", gNaNSignsOnly);
+    std::printf("transform3x3 paths: %d renders differ from the reference in NaN signs only (every number the same), "
+                "%d within %g ulp (at most %g)\n", gNaNSignsOnly, gWithinUlps, kContractUlps, gWithinUlpsMax);
     return SxCheck::summary("transform3x3 paths");
 }

@@ -64,7 +64,7 @@ protected:
     double _mix;
     bool _maskInvert;
     bool _maskFringe; // apply the effect only at the edge of the mask (ofxsMaskFringe)
-    MaskClampEnum _maskClamp; // clamp the weight of the mask (ofxsMaskClampedWeight)
+    MaskClampEnum _maskClamp; // the mask clamp (MaskClampEnum)
     MixClampEnum _mixClamp; // what a Mix outside [0, 1] does (ofxsMixClamped)
     OfxsProcessChannels _process; // the channels to transform; the others are the source's (masked plug-ins)
     FilterDownscaleEnum _downscale; // Downscale Filtering

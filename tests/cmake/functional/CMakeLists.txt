@@ -259,7 +259,8 @@ add_subdirectory(otherdir)
 #      infinite or overflowing unpremultiplied colour, which stays +-inf, with and without Invert; the mask
 #      clamp (eMaskClampWeight) gives the weights measured on the reference host (but Fringe with Invert Mask,
 #      the complement of Fringe for every mask, continuous at 1), and its default the former ones (#358), and
-#      ofxsMaskClampFromMajor picks it from a first major version on; the mix keeps infinities and gives
+#      ofxsMaskClampFromMajor picks it from a first major version on; the mask clamped before Mix
+#      (eMaskClampMask) gives clamp(mask) x Mix, as openfx-misc's Dissolve needs; the mix keeps infinities and gives
 #      opposite infinities the one with the larger weight (0 for equal weights); ofxsMaskMixWeight is the weight
 #      that ofxsMaskMixPix applies, bit for bit, for every mask, Mix and clamp (#405). Header-only, as prefilter_roi;
 #    - merging: the Merge operators of ofxsMerging.h keep an infinite input (Plus of inf is inf), and
@@ -272,7 +273,8 @@ add_subdirectory(otherdir)
 #      mask_fringe_premult_invert, and built with -O2 (see sx_test_optimise below), so that mergePixels()
 #      runs vectorized loops, as in the plug-ins;
 #    - transform3x3_paths: Transform3x3Plugin's render gives the per-pixel interpolation of its kernel,
-#      mixed and masked by ofxsMaskMix, bit for bit, on every depth, masked, with Mix and motion blur (the
+#      mixed and masked by ofxsMaskMix (bit for bit on integer depths, within 4 ulp in float, where the two
+#      paths may contract differently), on every depth, masked, with Mix and motion blur (the
 #      row driver, #303), and for the transforms that take the pixel copy (#313) or the two passes (#314);
 #      the rotations with a uniform scale down (#315); Feline's lazy render of the affine transforms within
 #      1e-6 (#292); Fringe on a mask, and its opt-in, and a channel selector in the render, the RoD and the RoI

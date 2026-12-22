@@ -3,9 +3,13 @@
 // constant, which only flips the sign of a NaN (accepted, as for the two-pass render's Clamp, with no version
 // switch). Every number, -0 and the infinities included, is compared bit for bit. A NaN is told from its bits
 // (exponent all ones, mantissa not zero), which -ffast-math can't drop as it can std::isnan.
+// firstBeyondUlps and largestUlps compare within a few ulp instead (-0 and +0 match there): where two code paths
+// may contract their multiply-adds differently, the output is required within a few ulp, not bit for bit (G50).
 #ifndef SX_TEST_SXNAN_H
 #define SX_TEST_SXNAN_H
 
+#include <algorithm>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -38,6 +42,47 @@ firstDifference(const float* a,
     }
 
     return n;
+}
+
+// the index of the first of the n values of a and b that differ by more than ulps x 2^-23 x max(1, |a|, |b|): ulps
+// units in the last place of 1 below 1, relative beyond 1 (as kLazyUlps in transform3x3_paths), n if none does.
+// Every NaN is one value, an infinity matches only itself, and -0 and +0 match.
+inline std::size_t
+firstBeyondUlps(const float* a,
+                const float* b,
+                std::size_t n,
+                double ulps)
+{
+    for (std::size_t i = 0; i < n; ++i) {
+        const std::uint32_t ua = folded(a[i]), ub = folded(b[i]);
+        if (ua == ub) {
+            continue;
+        }
+        const bool finite = ( (ua & 0x7f800000u) != 0x7f800000u ) && ( (ub & 0x7f800000u) != 0x7f800000u );
+        const double x = a[i], y = b[i];
+        if ( !finite || ( std::abs(x - y) > ulps * 0x1p-23 * (std::max)( { 1., std::abs(x), std::abs(y) } ) ) ) {
+            return i;
+        }
+    }
+
+    return n;
+}
+
+// the largest difference of the finite values of a and b, in units of 2^-23 x max(1, |a|, |b|) (firstBeyondUlps)
+inline double
+largestUlps(const float* a,
+            const float* b,
+            std::size_t n)
+{
+    double largest = 0.;
+    for (std::size_t i = 0; i < n; ++i) {
+        const double x = a[i], y = b[i];
+        if ( ( (folded(a[i]) & 0x7f800000u) != 0x7f800000u ) && ( (folded(b[i]) & 0x7f800000u) != 0x7f800000u ) ) {
+            largest = (std::max)( largest, std::abs(x - y) / ( 0x1p-23 * (std::max)( { 1., std::abs(x), std::abs(y) } ) ) );
+        }
+    }
+
+    return largest;
 }
 
 // the bits of f, as they are
