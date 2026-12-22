@@ -413,7 +413,10 @@ public:
         // value "from 0 to N-1" (ofxParameter.rst), and Natron 2.6 gives the menu's default. Only on hosts with dynamic
         // choices, where buildChannelMenus() rebuilds the menus; off by default. Conditions:
         // - the kept option is selected again only if the host selects the same option name after the options are
-        //   reset, as Natron 2.5.0 and 2.6 do; the dynamic choices extension doesn't promise it;
+        //   reset, as Natron 2.5.0 and 2.6 do; the dynamic choices extension doesn't promise it. A host that matched
+        //   the options by their label alone would lose the color plane: its option keeps its name, the plane ID
+        //   kFnOfxImagePlaneColour (ImagePlaneDesc::getPlaneOption), while its label changes with the clip's
+        //   components (Color.RGBA, Color.RGB, Color.Alpha, Color.XY);
         // - only an option that the menu had when it was last built is kept, not one already missing the first time
         //   it is built (a project loaded while its input lacks the layer: the host has already replaced it);
         // - while a kept option is selected, MultiPlaneEffect::getClipComponents() returns kOfxStatFailed at the first
