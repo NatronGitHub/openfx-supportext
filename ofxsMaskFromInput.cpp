@@ -30,24 +30,26 @@ namespace OFX {
 namespace MultiPlane {
 namespace {
 
-// An option of a None + channels menu: its label, hint and name (enum).
-struct InputChannelOption
+// The hint of the channel option label of inputName.
+std::string
+getInputChannelHint(const std::string& label,
+                    const std::string& inputName)
 {
-    std::string label, hint, name;
-};
+    return label + " of " + inputName + ".";
+}
 
 // The options of a None + channels menu of inputName: None, then each channel of planes, named by
-// ImagePlaneDesc::getChannelOption(), with the hint "<label> of <inputName>.".
-std::vector<InputChannelOption>
+// ImagePlaneDesc::getChannelOption(), with the hint getInputChannelHint().
+std::vector<ChoiceOption>
 getInputChannelOptions(const std::vector<ImagePlaneDesc>& planes,
                        const std::string& inputName)
 {
-    std::vector<InputChannelOption> options = { {kMultiPlanePlaneParamOptionNoneLabel, "No channel.", kMultiPlanePlaneParamOptionNone} };
+    std::vector<ChoiceOption> options = { {kMultiPlanePlaneParamOptionNone, kMultiPlanePlaneParamOptionNoneLabel, "No channel."} };
     for (const ImagePlaneDesc& plane : planes) {
         for (int k = 0; k < plane.getNumComponents(); ++k) {
-            InputChannelOption o;
+            ChoiceOption o;
             plane.getChannelOption(k, &o.name, &o.label);
-            o.hint = o.label + " of " + inputName + ".";
+            o.hint = getInputChannelHint(o.label, inputName);
             options.push_back(o);
         }
     }
@@ -73,6 +75,19 @@ getClipOtherPlanes(const Clip* clip)
                 planes.push_back(plane);
             }
         }
+    }
+
+    return planes;
+}
+
+// The layers of an InputChannelMenu::eInputLayers menu: the color layer, then the other layers of input (none when it
+// is null or disconnected)
+std::vector<ImagePlaneDesc>
+getInputLayers(const Clip* input)
+{
+    std::vector<ImagePlaneDesc> planes = {ImagePlaneDesc::getRGBAComponents()};
+    for ( const ImagePlaneDesc& plane : getClipOtherPlanes(input) ) {
+        planes.push_back(plane);
     }
 
     return planes;
@@ -210,7 +225,17 @@ getInputChannel(const ChoiceParam& param,
         if ( isNoneOption(s.option, s.byLabel) ) {
             return r;
         }
-        r = findChannelOption(getInputChannelPlanes({input}), s.option, s.byLabel);
+        if ( !input || !input->isConnected() ) {
+            // every channel of a disconnected input is 0, a kept option of a layer that it lost included
+            r = findChannelOption(getInputChannelPlanes({}), s.option, s.byLabel);
+            r.kind = InputChannel::eKindChannel;
+
+            return r;
+        }
+        // with the input's layers, only those that the menu lists: a kept option of a layer that the input lost
+        // (updateInputChannelMenu()), even a hard-coded one, is missing
+        r = findChannelOption( (menu == InputChannelMenu::eInputLayers) ? getInputLayers(input) : getInputChannelPlanes({input}),
+                               s.option, s.byLabel );
     }
     // a color channel that the input lacks (a disconnected input gives a mask of 0)
     if ( (r.kind == InputChannel::eKindChannel) && (r.plane == getColorPlaneString()) && input && input->isConnected() &&
@@ -231,12 +256,18 @@ updateInputChannelMenu(ChoiceParam& param,
         return;
     }
     // the color channels, and the layers that the input has
-    std::vector<ImagePlaneDesc> planes = {ImagePlaneDesc::getRGBAComponents()};
-    for ( const ImagePlaneDesc& plane : getClipOtherPlanes(input) ) {
-        planes.push_back(plane);
+    std::vector<ChoiceOption> options = getInputChannelOptions(getInputLayers(input), inputName);
+    // the selected option of a layer that the input lost stays, last, with the hint of the others: the render then fails
+    // for it, instead of reading the option that the host would select (Natron 2.6 selects the default, None). The menu
+    // is not animated, so its value is the same at any time: getValueAtTime(), since paramGetValue() is only for
+    // instanceChanged and interacts (ofxParam.h), and this runs in getClipPreferences().
+    const std::size_t nListed = options.size();
+    appendMissingSelectedOption( param, param.getValueAtTime(0.), &options );
+    if (options.size() > nListed) {
+        options.back().hint = getInputChannelHint(options.back().label, inputName);
     }
     std::vector<std::string> labels, hints, names;
-    for ( const InputChannelOption& o : getInputChannelOptions(planes, inputName) ) {
+    for (const ChoiceOption& o : options) {
         labels.push_back(o.label);
         hints.push_back(o.hint);
         names.push_back(o.name);
@@ -303,7 +334,7 @@ describeInContextAddInputChannelChoice(ImageEffectDescriptor& desc,
                 planes.push_back(*plane);
             }
         }
-        for ( const InputChannelOption& o : getInputChannelOptions(planes, inputName) ) {
+        for ( const ChoiceOption& o : getInputChannelOptions(planes, inputName) ) {
             param->appendOption(o.label, o.hint, o.name);
         }
     }

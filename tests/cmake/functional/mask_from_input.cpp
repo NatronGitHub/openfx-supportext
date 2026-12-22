@@ -19,14 +19,25 @@
 // - updateInputChannelMenu() lists the input's own layers (a custom one and a hard-coded one), leaves an unchanged
 //   menu alone, and does nothing for the other menus or without dynamic choices;
 // - getInputChannel(): None; on the fixed list R, G, B, A of the color layer; a layer that only the input has, by its
-//   name and by its label; a layer that the input lost; the alpha of an RGB input is missing, of a disconnected one
+//   name and by its label; a layer that the input lost; a hard-coded layer that the input doesn't list, found in the
+//   hard-coded layers menu only; the alpha of an RGB input is missing, of a disconnected one
 //   is not; the green of an XY input is its Y, its blue missing; a negative value or an index past the options is
 //   missing on both kinds of menus;
+// - updateInputChannelMenu() keeps the selected option of a layer that the input lost (as
+//   FetchChoiceParamOptions::keepMissingOption does), with and without option names: last, once, with its name and
+//   label, a custom layer (depth.Z) and a hard-coded one (Forward.U); getInputChannel() gives missing for it; the menu
+//   is left alone on the next update; when the layer comes back, it is back in its place, and the input's channel
+//   again; while the input is disconnected, the kept option stays and is a channel (a mask of 0); the kept option has
+//   the hint of the others; a value that is not an option adds nothing. The fake host keeps
+//   the index when the options change; Natron (2.5.0 and 2.6) selects the same option name again, which the test
+//   does by hand;
 // - InjectProcessor writes the mask component into every component of the output, 0 outside the mask image and
 //   without one, and 0 for a component index past the mask's pixel (in release builds; debug builds assert).
 // Why: these helpers replace the copies in openfx-misc's Copy and HueShift, whose saved projects store the option
 // names and the Inject param; a renamed option, a lookup that resolves to another channel, or a read past a mask
-// pixel would change their output.
+// pixel would change their output. A menu rebuilt without the selected option moves its value to another option
+// (Natron 2.6 gives the default, None: the Mask input), so the plug-in would mask with another channel instead of
+// failing (Natron#3161).
 //
 // Prints one line per failed check, and exits with 0 if all passed.
 #include <algorithm>
@@ -318,6 +329,7 @@ struct Instance
 {
     SxMock::Effect mock;
     SxMock::Param* param;
+    SxMock::Props* source;
     std::unique_ptr<TestEffect> effect;
 
     Instance(const std::vector<std::string>& labels,
@@ -332,16 +344,39 @@ struct Instance
         if ( !names.empty() ) {
             param->props.s[kOfxParamPropChoiceEnum] = names;
         }
-        SxMock::Props& source = mock.addClip(kOfxImageEffectSimpleSourceClipName);
-        source.s[kOfxImageEffectPropComponents] = { components };
-        source.i[kOfxImageClipPropConnected] = { disconnected ? 0 : 1 };
-        source.s[kFnOfxImageEffectPropComponentsPresent] = { kFnOfxImagePlaneColour, depthPlane(), kFnOfxImagePlaneForwardMotionVector };
+#ifdef OFX_EXTENSIONS_TUTTLE
+        param->props.s[kOfxParamPropChoiceLabelOption] = std::vector<std::string>( labels.size() ); // the hints
+#endif
+        source = &mock.addClip(kOfxImageEffectSimpleSourceClipName);
+        source->s[kOfxImageEffectPropComponents] = { components };
+        source->i[kOfxImageClipPropConnected] = { disconnected ? 0 : 1 };
+        source->s[kFnOfxImageEffectPropComponentsPresent] = { kFnOfxImagePlaneColour, depthPlane(), kFnOfxImagePlaneForwardMotionVector };
         effect.reset( new TestEffect( mock.handle() ) );
     }
 
     InputChannel get(InputChannelMenu menu) const
     {
         return MP::getInputChannel(*effect->menu, 0., menu, effect->source);
+    }
+
+    // the option names of the menu where the host gives them, else its labels
+    const std::vector<std::string>& options(bool names)
+    {
+        return param->props.s[names ? kOfxParamPropChoiceEnum : kOfxParamPropChoiceOption];
+    }
+
+    // selects the option o, as a host that keeps the selected option by name when the menu changes (Natron)
+    void select(bool names,
+                const std::string& o)
+    {
+        const std::vector<std::string>& opts = options(names);
+        const auto it = std::find(opts.begin(), opts.end(), o);
+        param->value = std::vector<double>{ (it == opts.end()) ? -1. : (double)(it - opts.begin()) };
+    }
+
+    void update()
+    {
+        MP::updateInputChannelMenu(*effect->menu, InputChannelMenu::eInputLayers, effect->source, "the input");
     }
 };
 
@@ -409,6 +444,14 @@ testMenuAndLookup()
               "lookup: the green of an XY input" + by);
         check(Instance(labels, n, 3, kNatronOfxImageComponentXY).get(InputChannelMenu::eInputLayers).kind == InputChannel::eKindMissing,
               "lookup: the blue of an XY input is missing" + by);
+        // the hard-coded layers menu (no dynamic choices) finds Forward.U although the input doesn't list Forward; the
+        // input layers menu doesn't
+        Instance h(labels, n, 6);
+        h.source->s[kFnOfxImageEffectPropComponentsPresent] = { kFnOfxImagePlaneColour };
+        check(isChannel(h.get(InputChannelMenu::eHardCodedLayers), kFnOfxImagePlaneForwardMotionVector, 0),
+              "lookup: a hard-coded layer that the input doesn't list, in the hard-coded layers menu" + by);
+        check(h.get(InputChannelMenu::eInputLayers).kind == InputChannel::eKindMissing,
+              "lookup: a hard-coded layer that the input doesn't list, in the input layers menu" + by);
     }
 
     // the fixed list
@@ -421,6 +464,109 @@ testMenuAndLookup()
     check(Instance(fixed, {}, -1).get(InputChannelMenu::eFixed).kind == InputChannel::eKindMissing, "fixed list: -1 is missing");
     check(Instance(fixed, {}, 4, kOfxImageComponentRGB).get(InputChannelMenu::eFixed).kind == InputChannel::eKindMissing,
           "fixed list: the alpha of an RGB input is missing");
+}
+
+void
+testKeepMissing()
+{
+    OFX::ImageEffectHostDescription* hd = OFX::getImageEffectHostDescription();
+    hd->supportsDynamicChoices = true;
+    const ImagePlaneDesc depth = ImagePlaneDesc::mapOFXPlaneStringToPlane( depthPlane() );
+    const ImagePlaneDesc& forward = ImagePlaneDesc::getForwardMotionComponents();
+    const auto count = [](const std::vector<std::string>& v, const std::string& o) {
+        return std::count(v.begin(), v.end(), o);
+    };
+
+    for (bool names : {true, false}) {
+#ifndef OFX_EXTENSIONS_NATRON
+        if (names) {
+            continue; // getEnum needs the Natron extensions
+        }
+#endif
+        const std::string by = names ? " (by name)" : " (by label)";
+        const std::string z = channelName(depth, 0, !names), u = channelName(forward, 0, !names);
+        // None, RGBA, depth.Z, Forward.U, Forward.V
+        Instance m( {"None"}, names ? std::vector<std::string>{"none"} : std::vector<std::string>(), 0 );
+        m.update();
+        const std::size_t n = m.options(names).size();
+        check(n == 8, "keep: the full menu" + by);
+        const std::vector<std::string> full = m.options(names);
+
+        // Source loses depth: depth.Z stays, last, with its name and label, and is missing
+        m.select(names, z);
+        m.source->s[kFnOfxImageEffectPropComponentsPresent] = { kFnOfxImagePlaneColour, kFnOfxImagePlaneForwardMotionVector };
+        m.update();
+        m.select(names, z);
+        const std::vector<std::string> lost = m.options(names);
+        check(lost.size() == n && !lost.empty() && lost.back() == z && count(lost, z) == 1,
+              "keep: the selected depth.Z that the input lost is kept, last" + by);
+        check(m.param->props.s[kOfxParamPropChoiceOption].back() == channelName(depth, 0, true) &&
+              (!names || m.param->props.s[kOfxParamPropChoiceEnum].back() == channelName(depth, 0, false)),
+              "keep: the kept option's name and label" + by);
+#ifdef OFX_EXTENSIONS_TUTTLE
+        check(m.param->props.s[kOfxParamPropChoiceLabelOption].size() == n &&
+              m.param->props.s[kOfxParamPropChoiceLabelOption].back() == channelName(depth, 0, true) + " of the input.",
+              "keep: the kept option has the hint of the others" + by);
+#endif
+        check(m.get(InputChannelMenu::eInputLayers).kind == InputChannel::eKindMissing, "keep: the kept depth.Z is missing" + by);
+        // the next update leaves the menu alone (resetOptions() would clear the UI order)
+        m.param->props.i[kOfxParamPropChoiceOrder] = {7, 6, 5, 4, 3, 2, 1, 0};
+        m.update();
+        check(m.options(names) == lost && m.param->props.i[kOfxParamPropChoiceOrder].size() == 8,
+              "keep: the next update leaves the menu with the kept option alone" + by);
+
+        // a value that is not an option (-1, or past the options) adds nothing: depth.Z, no longer selected, goes
+        const std::vector<std::string> listed( lost.begin(), lost.end() - 1 );
+        for (double v : {-1., (double)n}) {
+            m.param->value = std::vector<double>{v};
+            bool threw = false;
+            try {
+                m.update();
+            } catch (...) {
+                threw = true;
+            }
+            check(!threw && m.options(names) == listed, "keep: a value that is not an option adds nothing" + by);
+        }
+
+        // depth comes back: depth.Z is in its place again, once, and the input's channel
+        m.source->s[kFnOfxImageEffectPropComponentsPresent] = { kFnOfxImagePlaneColour, depthPlane(), kFnOfxImagePlaneForwardMotionVector };
+        m.update();
+        m.select(names, z);
+        check(m.options(names) == full, "keep: when the layer is back, the menu is the full one again" + by);
+        check(isChannel(m.get(InputChannelMenu::eInputLayers), depthPlane(), 0), "keep: depth.Z is the input's again" + by);
+
+        // a hard-coded layer that the input lost is kept, and missing (not looked up among the hard-coded layers)
+        m.select(names, u);
+        m.source->s[kFnOfxImageEffectPropComponentsPresent] = { kFnOfxImagePlaneColour, depthPlane() };
+        m.update();
+        m.select(names, u);
+        check(!m.options(names).empty() && m.options(names).back() == u && count(m.options(names), u) == 1,
+              "keep: the selected Forward.U that the input lost is kept, last" + by);
+        // Forward's label is not its name (unlike depth's)
+        check(m.param->props.s[kOfxParamPropChoiceOption].back() == channelName(forward, 0, true) &&
+              (!names || m.param->props.s[kOfxParamPropChoiceEnum].back() == channelName(forward, 0, false)),
+              "keep: the kept Forward.U's name and label" + by);
+        check(m.get(InputChannelMenu::eInputLayers).kind == InputChannel::eKindMissing, "keep: the kept Forward.U is missing" + by);
+
+        // while the input is disconnected, the kept option stays, a channel of 0 (getClipOtherPlanes() is empty):
+        // Forward.U, kept above, and depth.Z, selected while connected
+        m.source->i[kOfxImageClipPropConnected] = { 0 };
+        m.update();
+        m.select(names, u);
+        check(isChannel(m.get(InputChannelMenu::eInputLayers), kFnOfxImagePlaneForwardMotionVector, 0),
+              "keep: the kept Forward.U of a disconnected input is its channel (a mask of 0)" + by);
+        m.source->s[kFnOfxImageEffectPropComponentsPresent] = { kFnOfxImagePlaneColour, depthPlane(), kFnOfxImagePlaneForwardMotionVector };
+        m.source->i[kOfxImageClipPropConnected] = { 1 };
+        m.update();
+        m.select(names, z);
+        m.source->i[kOfxImageClipPropConnected] = { 0 };
+        m.update();
+        m.select(names, z);
+        check(m.options(names).size() == 6 && m.options(names).back() == z,
+              "keep: a disconnected input keeps the selected depth.Z, after the color channels" + by);
+        check(m.get(InputChannelMenu::eInputLayers).kind == InputChannel::eKindChannel && m.get(InputChannelMenu::eInputLayers).plane.empty(),
+              "keep: the kept depth.Z of a disconnected input is a channel (a mask of 0)" + by);
+    }
 }
 
 // a float image of the fake host: one row of w pixels of n components, from x0
@@ -494,6 +640,7 @@ main()
     testDescribe();
     testHostFlags();
     testMenuAndLookup();
+    testKeepMissing();
     testInjectProcessor();
     return SxCheck::summary("mask from input");
 }

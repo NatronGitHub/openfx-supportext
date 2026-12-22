@@ -378,6 +378,18 @@ struct SelectedOption
 // The option at value of a Choice param. The option is empty if value is not an option.
 SelectedOption getChoiceOption(const ChoiceParam& param, int value);
 
+// An option of a Choice param, as ChoiceParam::resetOptions() sets it: its name (enum), label and hint.
+struct ChoiceOption
+{
+    std::string name, label, hint;
+};
+
+// Appends to options, the new options of param, the option at value of param (getChoiceOption()), with its name and
+// label and no hint, if options lack it (by name, or by label on a host without option names): a rebuilt menu then
+// keeps the selected option of a layer that its clip lost (FetchChoiceParamOptions::keepMissingOption,
+// updateInputChannelMenu()). Nothing is appended if value is not an option. Call it before the options are reset.
+void appendMissingSelectedOption(const ChoiceParam& param, int value, std::vector<ChoiceOption>* options);
+
 
 struct MultiPlaneEffectPrivate;
 class MultiPlaneEffect

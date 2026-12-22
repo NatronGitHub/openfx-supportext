@@ -89,7 +89,8 @@ struct InputChannel
                       // is not an option
     };
     KindEnum kind = eKindNone;
-    std::string plane; // its OFX plane string (getColorPlaneString() for the color layer)
+    std::string plane; // its OFX plane string (getColorPlaneString() for the color layer); empty for an option of a
+                       // disconnected input that names no color or hard-coded layer (its images are black)
     int index = 0; // the RGBA index in the color layer (getColorChannelComponentIndex() gives its component index),
                    // else the index in the layer
 };
@@ -98,13 +99,22 @@ struct InputChannel
 InputChannel findChannelOption(const std::vector<ImagePlaneDesc>& planes, const std::string& option, bool byLabel);
 
 // The channel of input that a None + channels menu, described as menu, selects at time. The options of the
-// multiplane menus are looked up among getInputChannelPlanes({input}). A color channel that a connected input
-// lacks (the alpha of an RGB input) is eKindMissing; a disconnected input has every channel (its images are black).
+// multiplane menus are looked up among the layers that the menu lists: the color layer and input's layers for
+// InputChannelMenu::eInputLayers, getInputChannelPlanes({input}) for eHardCodedLayers. A color channel that a connected
+// input lacks (the alpha of an RGB input), or a layer that it lost (the option that updateInputChannelMenu() keeps), is
+// eKindMissing: the render fails for it. A disconnected input has every channel (its images are black, a mask of 0).
 InputChannel getInputChannel(const ChoiceParam& param, double time, InputChannelMenu menu, const Clip* input);
 
 // Refresh a None + channels menu described as InputChannelMenu::eInputLayers with the color channels and input's
-// layers (call it from getClipPreferences()); it does nothing for the other menus. The options are reset only when
-// they change: the host keeps the selected option by its name.
+// layers (call it from getClipPreferences()); it does nothing for the other menus, and on hosts without dynamic
+// choices (OFX 1.4). The options are reset only when they change: the host keeps the selected option by its name.
+// When input no longer has the selected option (it lost the layer, or it is disconnected), the menu keeps that option,
+// with the same name and label, after the others (appendMissingSelectedOption()), as
+// FetchChoiceParamOptions::keepMissingOption does and under its conditions: getInputChannel() then gives eKindMissing
+// for it (a mask of 0 while input is disconnected), instead of the option that the host would select once it is gone
+// (Natron 2.6 selects the default, None). When input gets the layer back, the option moves back to its place. A project
+// loaded while its input already lacks the layer is not kept: the host has replaced the option before the menu is
+// first rebuilt (Natron 2.6 gives the default, with a warning).
 void updateInputChannelMenu(ChoiceParam& param, InputChannelMenu menu, const Clip* input, const std::string& inputName);
 
 // The OFX plane string of the mask layer that Inject writes (kMultiPlaneInjectPlaneID, one channel
