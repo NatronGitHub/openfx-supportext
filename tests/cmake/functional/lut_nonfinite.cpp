@@ -149,6 +149,15 @@ rec709LuminanceOf(float r,
     *x = *y = *z = OFX::Color::rec709Luminance(r, g, b);
 }
 
+// rec709Luminance on float, as a function (it takes references)
+float
+rec709LuminanceOfFloat(float r,
+                       float g,
+                       float b)
+{
+    return OFX::Color::rec709Luminance(r, g, b);
+}
+
 // the luminances of OFX::luminance, as a conversion with three equal outputs
 template <OFX::LuminanceMathEnum math>
 void
@@ -244,7 +253,8 @@ roundTrip(const char* name,
     for (int i = 0; i < n; ++i) {
         for (int j = 0; j < n; ++j) {
             for (int k = 0; k < n; ++k) {
-                const float c[3] = { lo + (hi - lo) * i / (n - 1), lo + (hi - lo) * j / (n - 1), lo + (hi - lo) * k / (n - 1) };
+                const float c[3] = { lo + (hi - lo) * i / (n - 1), lo + (hi - lo) * j / (n - 1),
+                                     lo + (hi - lo) * k / (n - 1) };
                 float t[3], back[3];
                 f(c[0], c[1], c[2], &t[0], &t[1], &t[2]);
                 g(t[0], t[1], t[2], &back[0], &back[1], &back[2]);
@@ -255,8 +265,8 @@ roundTrip(const char* name,
                 }
                 largest = (std::max)(largest, d);
                 if ( SxCheck::fails( !(d <= ulps) ) ) {
-                    std::printf("FAIL: round trip %s of (%.9g, %.9g, %.9g) gives (%.9g, %.9g, %.9g)\n", name, c[0], c[1],
-                                c[2], back[0], back[1], back[2]);
+                    std::printf("FAIL: round trip %s of (%.9g, %.9g, %.9g) gives (%.9g, %.9g, %.9g)\n", name, c[0],
+                                c[1], c[2], back[0], back[1], back[2]);
                 }
             }
         }
@@ -264,24 +274,54 @@ roundTrip(const char* name,
     std::printf("round trip %s: largest difference %.3g ulp\n", name, largest);
 }
 
-// the same output within 2 ulp (bit for bit where the compiler fuses the same products), NaN where the other is NaN
+// the scale of a pixel: its largest finite channel, of the input colour or of the expected outputs. An output that
+// nearly cancels (a colour difference, a matrix row near 0) has the rounding error of the colour, not its own: the
+// vectorized row and the scalar function may fuse different products (-ffp-contract=fast, GCC's default), and differ
+// by many ulp of such an output but by less than one ulp of the colour.
+float
+pixelScale(const float* in,
+           const float* want,
+           int nOutputs)
+{
+    float scale = 0.f;
+    for (int k = 0; k < 3; ++k) {
+        if ( std::isfinite(in[k]) ) {
+            scale = (std::max)( scale, std::abs(in[k]) );
+        }
+    }
+    for (int k = 0; k < nOutputs; ++k) {
+        if ( std::isfinite(want[k]) ) {
+            scale = (std::max)( scale, std::abs(want[k]) );
+        }
+    }
+
+    return scale;
+}
+
+// the same output within 4 ulp of the pixel's scale (pixelScale) where both are finite; the same infinity, or NaN
+// where the other is NaN, otherwise
 bool
 sameOutput(float a,
-           float b)
+           float b,
+           float scale)
 {
     if ( std::isnan(a) || std::isnan(b) ) {
         return std::isnan(a) && std::isnan(b);
     }
-    const long long d = SxNaN::ulpDistance(a, b);
+    if ( !std::isfinite(a) || !std::isfinite(b) ) {
+        return a == b;
+    }
+    const float ulp = std::nextafter(scale, INFINITY) - scale;
 
-    return (d >= 0) && (d <= 2);
+    return std::abs(static_cast<double>(a) - b) <= 4. * ulp;
 }
 
-// Color::convertRow<Conversion, nComponents> gives the output of Conversion::pixel on a row that mixes finite colours
+// Color::convertRow<Conversion, nComponents> gives the output of the per-pixel function on a row that mixes finite colours
 // with infinite and NaN channels (so that its NaN repair runs inside the row), and copies the alpha of RGBA pixels
-template <class Conversion, int nComponents>
+template <class Conversion, int nComponents, class Pixel>
 void
-rowMatchesPixels(const char* name)
+rowMatchesPixels(const char* name,
+                 Pixel pixel)
 {
     const float values[] = { 0.25f, inf, -0.5f, -inf, 2.f, 0.f, NAN, 0.75f, -0.f, 1e30f };
     const int nValues = sizeof(values) / sizeof(values[0]);
@@ -294,7 +334,7 @@ rowMatchesPixels(const char* name)
         in[i * nComponents] = special ? values[i % nValues] : 0.1f * (i % 7);
         in[i * nComponents + 1] = special ? values[(i / nValues) % nValues] : 0.05f * (i % 11);
         in[i * nComponents + 2] = 0.03f * (i % 13) - 0.1f;
-        if (nComponents == 4) {
+        if constexpr (nComponents == 4) {
             in[i * nComponents + 3] = 0.5f + i;
         }
     }
@@ -304,14 +344,15 @@ rowMatchesPixels(const char* name)
         const float* q = out + i * outStride;
         float want[3];
         if constexpr (Conversion::nOutputs == 1) {
-            want[0] = Conversion::pixel(p[0], p[1], p[2]);
+            want[0] = pixel(p[0], p[1], p[2]);
         } else {
-            Conversion::pixel(p[0], p[1], p[2], &want[0], &want[1], &want[2]);
+            pixel(p[0], p[1], p[2], &want[0], &want[1], &want[2]);
         }
+        const float scale = pixelScale(p, want, Conversion::nOutputs);
         for (int k = 0; k < Conversion::nOutputs; ++k) {
-            if ( SxCheck::fails( !sameOutput(q[k], want[k]) ) ) {
-                std::printf("FAIL: convertRow<%s, %d> of (%g, %g, %g): output %d is %.9g, not %.9g\n", name, nComponents,
-                            p[0], p[1], p[2], k, q[k], want[k]);
+            if ( SxCheck::fails( !sameOutput(q[k], want[k], scale) ) ) {
+                std::printf("FAIL: convertRow<%s, %d> of (%g, %g, %g): output %d is %.9g, not %.9g\n", name,
+                            nComponents, p[0], p[1], p[2], k, q[k], want[k]);
             }
         }
         if ( (Conversion::nOutputs == 3) && (nComponents == 4) && SxCheck::fails(q[3] != p[3]) ) {
@@ -321,15 +362,19 @@ rowMatchesPixels(const char* name)
 }
 
 // the last pixel of a row (the last, partial, block of convertRow, or the last floats of its NaN test) is repaired:
-// finite pixels, then one whose plain formula gives NaN, for rows of every length up to two blocks and one pixel
-template <class Conversion, int nComponents>
+// finite pixels, then one whose plain formula gives NaN (an infinite grey included, for the grey rule), for rows of
+// every length up to two blocks and one pixel
+template <class Conversion, int nComponents, class Pixel>
 void
-rowTailIsRepaired(const char* name)
+rowTailIsRepaired(const char* name,
+                  Pixel pixel)
 {
     constexpr int outStride = (Conversion::nOutputs == 1) ? 1 : nComponents;
     constexpr int maxN = 2 * (64 * nComponents / outStride) + 1; // two blocks of convertRow and one pixel
-    const float lasts[][3] = { { inf, -inf, inf }, { inf, inf, inf }, { -inf, inf, inf }, { inf, inf, -inf } };
+    const float lasts[][3] = { { inf, -inf, inf }, { inf, inf, inf }, { -inf, -inf, -inf }, { -inf, inf, inf },
+                               { inf, inf, -inf } };
     float in[maxN * nComponents], out[maxN * outStride];
+    bool tested = false;
     for (const auto& last : lasts) {
         // only a pixel whose plain formula gives NaN tests the repair
         float plain[3] = { 0.f, 0.f, 0.f };
@@ -343,10 +388,11 @@ rowTailIsRepaired(const char* name)
         }
         float want[3];
         if constexpr (Conversion::nOutputs == 1) {
-            want[0] = Conversion::pixel(last[0], last[1], last[2]);
+            want[0] = pixel(last[0], last[1], last[2]);
         } else {
-            Conversion::pixel(last[0], last[1], last[2], &want[0], &want[1], &want[2]);
+            pixel(last[0], last[1], last[2], &want[0], &want[1], &want[2]);
         }
+        const float scale = pixelScale(last, want, Conversion::nOutputs);
         for (int n = 1; n <= maxN; ++n) {
             for (int i = 0; i < n * nComponents; ++i) {
                 in[i] = 0.01f * (i % 17);
@@ -357,27 +403,31 @@ rowTailIsRepaired(const char* name)
             OFX::Color::convertRow<Conversion, nComponents>(in, out, n);
             const float* q = out + (n - 1) * outStride;
             for (int k = 0; k < Conversion::nOutputs; ++k) {
-                if ( SxCheck::fails( !sameOutput(q[k], want[k]) ) ) {
-                    std::printf("FAIL: convertRow<%s, %d> of %d pixels, the last (%g, %g, %g): output %d is %.9g, not %.9g\n",
+                if ( SxCheck::fails( !sameOutput(q[k], want[k], scale) ) ) {
+                    std::printf("FAIL: convertRow<%s, %d> of %d pixels, the last (%g, %g, %g): output %d is %.9g, "
+                                "not %.9g\n",
                                 name, nComponents, n, last[0], last[1], last[2], k, q[k], want[k]);
                 }
             }
         }
-        return;
+        tested = true;
     }
-    if ( SxCheck::fails(true) ) {
+    if ( SxCheck::fails(!tested) ) {
         std::printf("FAIL: rowTailIsRepaired<%s>: no last pixel gives NaN in the plain formula\n", name);
     }
 }
 
-template <class Conversion>
+// pixel is the public per-pixel function of Conversion (rgb709_to_y, rgb_to_ycbcr601, ...), which the repair of
+// convertRow must reproduce
+template <class Conversion, class Pixel>
 void
-rowMatchesPixels(const char* name)
+rowMatchesPixels(const char* name,
+                 Pixel pixel)
 {
-    rowMatchesPixels<Conversion, 3>(name);
-    rowMatchesPixels<Conversion, 4>(name);
-    rowTailIsRepaired<Conversion, 3>(name);
-    rowTailIsRepaired<Conversion, 4>(name);
+    rowMatchesPixels<Conversion, 3>(name, pixel);
+    rowMatchesPixels<Conversion, 4>(name, pixel);
+    rowTailIsRepaired<Conversion, 3>(name, pixel);
+    rowTailIsRepaired<Conversion, 4>(name, pixel);
 }
 } // namespace
 
@@ -398,7 +448,8 @@ main()
                     float out[3];
                     c.f(a, b, d, &out[0], &out[1], &out[2]);
                     if ( SxCheck::fails( std::isnan(out[0]) || std::isnan(out[1]) || std::isnan(out[2]) ) ) {
-                        std::printf( "FAIL: %s is (%g, %g, %g)\n", describe(c.name, a, b, d).c_str(), out[0], out[1], out[2] );
+                        std::printf( "FAIL: %s is (%g, %g, %g)\n", describe(c.name, a, b, d).c_str(), out[0], out[1],
+                                     out[2] );
                     }
                 }
             }
@@ -423,7 +474,8 @@ main()
         float out[3];
         c.f(big, big, -big, &out[0], &out[1], &out[2]);
         if ( SxCheck::fails( std::isnan(out[0]) || std::isnan(out[1]) || std::isnan(out[2]) ) ) {
-            std::printf( "FAIL: %s is (%g, %g, %g)\n", describe(c.name, big, big, -big).c_str(), out[0], out[1], out[2] );
+            std::printf( "FAIL: %s is (%g, %g, %g)\n", describe(c.name, big, big, -big).c_str(), out[0], out[1],
+                         out[2] );
         }
     }
 
@@ -453,7 +505,8 @@ main()
     // l = inf and s = 1: v = l + s - l s = 1, p = 2 l - v = inf
     expect("hsl_to_rgb", hslNoWrap, 0.f, 1.f, inf, 1.f, inf, inf);
     expect("hsl_to_rgb", hslNoWrap, 0.f, 0.5f, inf, inf, inf, inf);
-    // v sv f is (v - p) f (sector 1, f = 1/2): s = 2 gives v = 2 - M, p = 3 M, q = v - (v - p) f = M; and 0 where v is 0
+    // v sv f is (v - p) f (sector 1, f = 1/2): s = 2 gives v = 2 - M, p = 3 M, q = v - (v - p) f = M; and 0 where v
+    // is 0
     // (s = -1 and l = -inf: v = l (1 + s) = 0, so that q = v = 0)
     expect("hsl_to_rgb", hslNoWrap, 0.25f, 2.f, inf, inf, -inf, inf);
     expect("hsl_to_rgb", hslNoWrap, 0.25f, -1.f, -inf, 0.f, 0.f, -inf);
@@ -516,11 +569,13 @@ main()
         xyz_to_rgbACESAP0(0.5f, 0.25f, inf, &x, &y, &z);
         SxCheck::check( (x == -inf) && (y == inf) && (z == inf), "xyz_to_rgbACESAP0(0.5, 0.25, inf)" );
         xyz_to_rgbACESAP0(inf, 0.25f, 0.5f, &x, &y, &z);
-        SxCheck::check(z == (float)(0.9912520182 * 0.5f), "xyz_to_rgbACESAP0(inf, 0.25, 0.5): B ignores X (coefficient 0)");
+        SxCheck::check(z == (float)(0.9912520182 * 0.5f),
+                       "xyz_to_rgbACESAP0(inf, 0.25, 0.5): B ignores X (coefficient 0)");
         // the double instantiation, used by openfx-misc's PIK
         double dx, dy, dz;
         rgb709_to_xyz<double>(INFINITY, -INFINITY, 0., &dx, &dy, &dz);
-        SxCheck::check( (dx == INFINITY) && (dy == -INFINITY) && (dz == -INFINITY), "rgb709_to_xyz<double>(inf, -inf, 0)" );
+        SxCheck::check( (dx == INFINITY) && (dy == -INFINITY) && (dz == -INFINITY),
+                        "rgb709_to_xyz<double>(inf, -inf, 0)" );
     }
 
     // Lab: L = +-inf, and a, b are 0 where the f values are the same infinity (the convention of xyz_to_lab)
@@ -553,35 +608,35 @@ main()
     roundTrip("lab", xyz_to_lab, lab_to_xyz, 0.f, 1.f, 4.);
 
     // the row conversions give the per-pixel functions' output
-    rowMatchesPixels<Rgb709ToY>("Rgb709ToY");
-    rowMatchesPixels<Rgb2020ToY>("Rgb2020ToY");
-    rowMatchesPixels<RgbACESAP0ToY>("RgbACESAP0ToY");
-    rowMatchesPixels<RgbACESAP1ToY>("RgbACESAP1ToY");
-    rowMatchesPixels<Rec709Luminance>("Rec709Luminance");
-    rowMatchesPixels<RgbToYCbCr601>("RgbToYCbCr601");
-    rowMatchesPixels<YCbCrToRgb601>("YCbCrToRgb601");
-    rowMatchesPixels<RgbToYCbCr709>("RgbToYCbCr709");
-    rowMatchesPixels<YCbCrToRgb709>("YCbCrToRgb709");
-    rowMatchesPixels<RgbToYPbPr601>("RgbToYPbPr601");
-    rowMatchesPixels<YPbPrToRgb601>("YPbPrToRgb601");
-    rowMatchesPixels<RgbToYPbPr709>("RgbToYPbPr709");
-    rowMatchesPixels<YPbPrToRgb709>("YPbPrToRgb709");
-    rowMatchesPixels<RgbToYPbPr2020>("RgbToYPbPr2020");
-    rowMatchesPixels<YPbPrToRgb2020>("YPbPrToRgb2020");
-    rowMatchesPixels<RgbToYuv601>("RgbToYuv601");
-    rowMatchesPixels<YuvToRgb601>("YuvToRgb601");
-    rowMatchesPixels<RgbToYuv709>("RgbToYuv709");
-    rowMatchesPixels<YuvToRgb709>("YuvToRgb709");
-    rowMatchesPixels<RgbToYPbPr709Exact>("RgbToYPbPr709Exact");
-    rowMatchesPixels<YPbPrToRgb709Exact>("YPbPrToRgb709Exact");
-    rowMatchesPixels<Rgb709ToXyz>("Rgb709ToXyz");
-    rowMatchesPixels<XyzToRgb709>("XyzToRgb709");
-    rowMatchesPixels<Rgb2020ToXyz>("Rgb2020ToXyz");
-    rowMatchesPixels<XyzToRgb2020>("XyzToRgb2020");
-    rowMatchesPixels<RgbACESAP0ToXyz>("RgbACESAP0ToXyz");
-    rowMatchesPixels<XyzToRgbACESAP0>("XyzToRgbACESAP0");
-    rowMatchesPixels<RgbACESAP1ToXyz>("RgbACESAP1ToXyz");
-    rowMatchesPixels<XyzToRgbACESAP1>("XyzToRgbACESAP1");
+    rowMatchesPixels<Rgb709ToY>("Rgb709ToY", rgb709_to_y<float>);
+    rowMatchesPixels<Rgb2020ToY>("Rgb2020ToY", rgb2020_to_y<float>);
+    rowMatchesPixels<RgbACESAP0ToY>("RgbACESAP0ToY", rgbACESAP0_to_y<float>);
+    rowMatchesPixels<RgbACESAP1ToY>("RgbACESAP1ToY", rgbACESAP1_to_y<float>);
+    rowMatchesPixels<Rec709Luminance>("Rec709Luminance", rec709LuminanceOfFloat);
+    rowMatchesPixels<RgbToYCbCr601>("RgbToYCbCr601", rgb_to_ycbcr601);
+    rowMatchesPixels<YCbCrToRgb601>("YCbCrToRgb601", ycbcr_to_rgb601);
+    rowMatchesPixels<RgbToYCbCr709>("RgbToYCbCr709", rgb_to_ycbcr709);
+    rowMatchesPixels<YCbCrToRgb709>("YCbCrToRgb709", ycbcr_to_rgb709);
+    rowMatchesPixels<RgbToYPbPr601>("RgbToYPbPr601", rgb_to_ypbpr601);
+    rowMatchesPixels<YPbPrToRgb601>("YPbPrToRgb601", ypbpr_to_rgb601);
+    rowMatchesPixels<RgbToYPbPr709>("RgbToYPbPr709", rgb_to_ypbpr709);
+    rowMatchesPixels<YPbPrToRgb709>("YPbPrToRgb709", ypbpr_to_rgb709);
+    rowMatchesPixels<RgbToYPbPr2020>("RgbToYPbPr2020", rgb_to_ypbpr2020);
+    rowMatchesPixels<YPbPrToRgb2020>("YPbPrToRgb2020", ypbpr_to_rgb2020);
+    rowMatchesPixels<RgbToYuv601>("RgbToYuv601", rgb_to_yuv601);
+    rowMatchesPixels<YuvToRgb601>("YuvToRgb601", yuv_to_rgb601);
+    rowMatchesPixels<RgbToYuv709>("RgbToYuv709", rgb_to_yuv709);
+    rowMatchesPixels<YuvToRgb709>("YuvToRgb709", yuv_to_rgb709);
+    rowMatchesPixels<RgbToYPbPr709Exact>("RgbToYPbPr709Exact", rgbToYPbPr709Exact);
+    rowMatchesPixels<YPbPrToRgb709Exact>("YPbPrToRgb709Exact", yPbPrToRGB709Exact);
+    rowMatchesPixels<Rgb709ToXyz>("Rgb709ToXyz", rgb709_to_xyz<float>);
+    rowMatchesPixels<XyzToRgb709>("XyzToRgb709", xyz_to_rgb709<float>);
+    rowMatchesPixels<Rgb2020ToXyz>("Rgb2020ToXyz", rgb2020_to_xyz<float>);
+    rowMatchesPixels<XyzToRgb2020>("XyzToRgb2020", xyz_to_rgb2020<float>);
+    rowMatchesPixels<RgbACESAP0ToXyz>("RgbACESAP0ToXyz", rgbACESAP0_to_xyz<float>);
+    rowMatchesPixels<XyzToRgbACESAP0>("XyzToRgbACESAP0", xyz_to_rgbACESAP0<float>);
+    rowMatchesPixels<RgbACESAP1ToXyz>("RgbACESAP1ToXyz", rgbACESAP1_to_xyz<float>);
+    rowMatchesPixels<XyzToRgbACESAP1>("XyzToRgbACESAP1", xyz_to_rgbACESAP1<float>);
 
     return SxCheck::summary("lut nonfinite");
 }

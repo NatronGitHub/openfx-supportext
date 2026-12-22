@@ -760,8 +760,8 @@ mergeFiniteInput(PIX v)
     }
 }
 
-// MergeLimit, mergeLimitValue(), mergeLimitDot() and mergeMadeNaN(), the limits of the formulas on infinite inputs, are in
-// ofxsNonFinite.h (also used by the colour conversions of ofxsLut.h).
+// MergeLimit, mergeLimitValue(), mergeLimitDot() and mergeMadeNaN(), the limits of the formulas on infinite inputs,
+// are in ofxsNonFinite.h (also used by the colour conversions of ofxsLut.h).
 
 /**
  * @brief Convert a double result to PIX. For a floating-point PIX, a value beyond the float
