@@ -159,7 +159,9 @@ ignores it, and CMake only warns that the variable is unused.
 - Search the consumers (openfx-misc, openfx-io, openfx-arena and openfx-gmic,
   at a fresh `origin/master`) for every symbol you change.
 - CI (`ci.yml`) runs Linux, MSVC, an arm64 Linux job (GCC 14, the CMake
-  helper tests only, informative) and the unit tests of `parity/` and `tools/`
+  helper tests only, informative), a Windows on Arm job (the `msvc-dev` action
+  with the native Arm64 tools and a minimal arm64 and Arm64EC program,
+  informative) and the unit tests of `parity/` and `tools/`
   on ready pull requests, then macOS once Linux and MSVC pass; drafts run
   none, and neither do pull requests that change only `doc/`, Markdown files,
   `LICENSE`, the `.gitignore` files, the license header template, the Python
@@ -171,9 +173,11 @@ ignores it, and CMake only warns that the variable is unused.
   (`gh workflow run ci.yml --ref <branch>`), which runs every job but macOS.
   MSVC compile-checks and runs the functional and regression tests, in the
   developer environment of the composite action `.github/actions/msvc-dev`
-  (input `arch`: `x64`, or `arm64` from the x64 tools; CI runs only `x64` on an
-  x64 runner), which also serves the other repositories: after checking the
-  repository out with its submodules, a workflow step calls it with
+  (input `arch`: `x64`, or `arm64`: the native Arm64-hosted tools on an ARM64
+  runner, the x64-hosted cross tools on an x64 runner; CI runs `x64` on an x64
+  runner and `arm64` on `windows-11-arm`), which also serves the other
+  repositories: after checking the repository out with its submodules, a
+  workflow step calls it with
   `uses: ./SupportExt/.github/actions/msvc-dev`; a repository without the
   SupportExt submodule calls it as
   `uses: NatronGitHub/openfx-supportext/.github/actions/msvc-dev@<commit sha>`,

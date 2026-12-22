@@ -2,39 +2,54 @@ name: MSVC developer environment
 description: >-
   The environment of Visual Studio's developer shell for the next steps of the job, as
   ilammy/msvc-dev-cmd set it, without its Node.js 20 action: Visual Studio's own
-  Launch-VsDevShell.ps1 (the latest Visual Studio with the C++ tools for the architecture, found
-  with vswhere; never a preview), then every variable that it set or changed (Path, INCLUDE, LIB,
-  VCToolsInstallDir...) in GITHUB_ENV, a value with a line break in GITHUB_ENV's multiline form
-  (name<<delimiter), so that it can't corrupt the file. It fails if cl is then not on the Path.
-  The host tools are always the x64 ones: Microsoft documents x64 and x86 hosts only, and arm64 as
-  a target only (the vcvarsall.bat table of
-  https://learn.microsoft.com/en-us/cpp/build/building-on-the-command-line#vcvarsall-syntax, and
-  the -HostArch table of
-  https://learn.microsoft.com/en-us/visualstudio/ide/reference/command-prompt-powershell#target-architecture-and-host-architecture).
-  SupportExt's CI runs only x64 on an x64 runner; it exercises neither arm64 (the x64-hosted cross
-  compiler, amd64_arm64) nor an ARM64 runner (where the x64 tools run under the x64 emulation of
-  Windows on Arm). SupportExt's CI calls it as ./.github/actions/msvc-dev; a repository with the
+  Launch-VsDevShell.ps1, or Visual Studio's vcvarsall.bat for the native Arm64 tools (the latest
+  Visual Studio with the C++ tools for the architecture, found with vswhere; never a preview),
+  then every variable that it set or changed (Path, INCLUDE, LIB, VCToolsInstallDir...; not the
+  PROMPT of vcvarsall.bat's cmd.exe) in GITHUB_ENV, a value with a line break in GITHUB_ENV's
+  multiline form (name<<delimiter), so that it can't corrupt the file. It fails unless
+  VSCMD_ARG_TGT_ARCH and
+  VSCMD_ARG_HOST_ARCH (the developer shell's target and host) are then the ones asked for and cl
+  is on the Path. The host tools: Microsoft documents native Arm64-hosted tools
+  (bin\HostARM64\ARM64), which Visual Studio 2022 17.4 and later install on Arm64 Windows
+  (https://learn.microsoft.com/en-us/visualstudio/install/visual-studio-on-arm-devices#native-development),
+  but no Launch-VsDevShell.ps1 host argument for them: the -HostArch table of
+  https://learn.microsoft.com/en-us/visualstudio/ide/reference/command-prompt-powershell#target-architecture-and-host-architecture
+  lists arm64 as a target only. So an arm64 target on an ARM64 runner (RUNNER_ARCH, documented as
+  X86, X64, ARM or ARM64: https://docs.github.com/en/actions/reference/variables-reference) takes
+  the environment of vcvarsall.bat arm64 instead, which selected them in an ARM64 runner's run
+  (host arm64, target arm64, bin\HostARM64\ARM64 first on the Path:
+  https://github.com/NatronGitHub/openfx-gmic/actions/runs/50469385970); the host check verifies
+  it every time. Every other case runs Launch-VsDevShell.ps1 with the x64-hosted tools (-HostArch
+  amd64): x64 on an x64 runner, arm64 on an x64 runner (the amd64_arm64 cross tools), and x64 on
+  an ARM64 runner (the x64 tools under Windows on Arm's x64 emulation). SupportExt's CI runs x64
+  on an x64 runner and arm64 (and an Arm64EC compile) on an ARM64 runner; it exercises neither
+  arm64 on an x64 runner nor x64 on an ARM64 runner.
+  SupportExt's CI calls it as ./.github/actions/msvc-dev; a repository with the
   SupportExt submodule, after checking itself out with its submodules, as
   ./SupportExt/.github/actions/msvc-dev; another repository as
   NatronGitHub/openfx-supportext/.github/actions/msvc-dev@<commit sha>.
 inputs:
   arch:
     description: >-
-      the target architecture: x64 (native) or arm64 (cross, from the x64 tools)
+      the target architecture: x64 or arm64 (native on an ARM64 runner, cross from the x64 tools on
+      an x64 runner)
     required: false
     default: x64
 runs:
   using: composite
   steps:
-    - name: Launch-VsDevShell.ps1
+    - name: Developer shell
       shell: pwsh
       env:
         MSVC_ARCH: ${{ inputs.arch }}
       run: |
         $arch = @{ x64 = 'amd64'; arm64 = 'arm64' }[$env:MSVC_ARCH]
         if (-not $arch) { echo "::error::arch: x64 or arm64, not '$env:MSVC_ARCH'"; exit 1 }
-        # x64 host tools on every runner: Microsoft documents no arm64 host (see the description)
-        $hostArch = 'amd64'
+        # the native Arm64-hosted tools for arm64 on an ARM64 runner, through vcvarsall.bat arm64 (no
+        # Launch-VsDevShell argument selects them), else the x64-hosted ones (see the description)
+        $native = $arch -eq 'arm64' -and $env:RUNNER_ARCH -eq 'ARM64'
+        $hostArch = if ($native) { 'arm64' } else { 'amd64' }
+        $expect = @{ amd64 = 'x64'; arm64 = 'arm64' }
         $component = if ($arch -eq 'arm64') { 'Microsoft.VisualStudio.Component.VC.Tools.ARM64' } else { 'Microsoft.VisualStudio.Component.VC.Tools.x86.x64' }
         $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
         $vs = & $vswhere -latest -products * -requires $component -property installationPath
@@ -42,7 +57,33 @@ runs:
         echo "Visual Studio: $vs, target $arch, host $hostArch"
         $before = @{}
         Get-ChildItem env: | ForEach-Object { $before[$_.Name] = $_.Value }
-        & "$vs\Common7\Tools\Launch-VsDevShell.ps1" -Arch $arch -HostArch $hostArch -SkipAutomaticLocation
+        if ($native) {
+          # vcvarsall.bat's environment (cmd's set), copied into this process, without the PROMPT
+          # that cmd.exe adds; its messages are the lines without '=' (it may print an [ERROR...]
+          # line and exit 0)
+          $cmd = Join-Path $env:RUNNER_TEMP 'msvc-dev.cmd'
+          @("@call `"$vs\VC\Auxiliary\Build\vcvarsall.bat`" arm64 || exit /b 1", '@set') |
+            Set-Content -Path $cmd -Encoding ascii
+          $out = @(& cmd.exe /d /c $cmd)
+          if ($LASTEXITCODE -ne 0 -or ($out -match '^\[ERROR')) {
+            $out | Where-Object { $_ -notmatch '=' }
+            echo "::error::vcvarsall.bat arm64 failed (exit code $LASTEXITCODE)"; exit 1
+          }
+          foreach ($line in $out) {
+            $k = $line.IndexOf('=')
+            if ($k -gt 0 -and $line.Substring(0, $k) -ne 'PROMPT') {
+              Set-Item -LiteralPath "env:$($line.Substring(0, $k))" -Value $line.Substring($k + 1)
+            }
+          }
+        } else {
+          & "$vs\Common7\Tools\Launch-VsDevShell.ps1" -Arch $arch -HostArch amd64 -SkipAutomaticLocation
+        }
+        echo "Developer shell: target $env:VSCMD_ARG_TGT_ARCH, host $env:VSCMD_ARG_HOST_ARCH"
+        if ($env:VSCMD_ARG_TGT_ARCH -ne $expect[$arch] -or $env:VSCMD_ARG_HOST_ARCH -ne $expect[$hostArch]) {
+          if ($native) { $out | Where-Object { $_ -notmatch '=' } }
+          echo "::error::the developer shell is for target $env:VSCMD_ARG_TGT_ARCH, host $env:VSCMD_ARG_HOST_ARCH, not target $($expect[$arch]), host $($expect[$hostArch])"
+          exit 1
+        }
         if (-not (Get-Command cl -ErrorAction SilentlyContinue)) { echo "::error::cl is not on the Path"; exit 1 }
         Get-ChildItem env: | Where-Object { $before[$_.Name] -cne $_.Value } |
           ForEach-Object {
