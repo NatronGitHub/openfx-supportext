@@ -475,46 +475,12 @@ getChoiceOption(const ChoiceParam& param,
     return r;
 }
 
-} // namespace MultiPlane
-} // namespace OFX
-
-namespace  {
-
-void
-getHardCodedPlanes(bool onlyColorPlane, std::vector<const MultiPlane::ImagePlaneDesc*>* planesToAdd)
-{
-    planesToAdd->push_back( &MultiPlane::ImagePlaneDesc::getRGBAComponents() );
-    if (!onlyColorPlane) {
-        const std::vector<const MultiPlane::ImagePlaneDesc*>& others = MultiPlane::ImagePlaneDesc::getHardCodedNonColorPlanes();
-        planesToAdd->insert( planesToAdd->end(), others.begin(), others.end() );
-    }
-}
-
-struct ChoiceOption
-{
-    string name, label, hint;
-
-};
-
-struct ChoiceOption_Compare
-{
-    bool operator() (const ChoiceOption& lhs, const ChoiceOption& rhs) const
-    {
-        return lhs.name < rhs.name;
-    }
-};
-
-// Appends to the new options of param the option selected in it, with its name and label, if they lack it
-// (FetchChoiceParamOptions::keepMissingOption). Called before the options are reset, on the main thread
-// (getClipPreferences, instanceChanged), where reading the param is allowed.
 void
 appendMissingSelectedOption(const ChoiceParam& param,
-                            double time,
-                            vector<ChoiceOption>* options)
+                            int value,
+                            std::vector<ChoiceOption>* options)
 {
-    int value = 0;
-    param.getValueAtTime(time, value);
-    const MultiPlane::SelectedOption selected = MultiPlane::getChoiceOption(param, value);
+    const SelectedOption selected = getChoiceOption(param, value);
     if ( selected.option.empty() ) {
         return; // the value is not an option
     }
@@ -532,6 +498,31 @@ appendMissingSelectedOption(const ChoiceParam& param,
     }
     options->push_back(opt);
 }
+
+} // namespace MultiPlane
+} // namespace OFX
+
+namespace  {
+
+void
+getHardCodedPlanes(bool onlyColorPlane, std::vector<const MultiPlane::ImagePlaneDesc*>* planesToAdd)
+{
+    planesToAdd->push_back( &MultiPlane::ImagePlaneDesc::getRGBAComponents() );
+    if (!onlyColorPlane) {
+        const std::vector<const MultiPlane::ImagePlaneDesc*>& others = MultiPlane::ImagePlaneDesc::getHardCodedNonColorPlanes();
+        planesToAdd->insert( planesToAdd->end(), others.begin(), others.end() );
+    }
+}
+
+using MultiPlane::ChoiceOption;
+
+struct ChoiceOption_Compare
+{
+    bool operator() (const ChoiceOption& lhs, const ChoiceOption& rhs) const
+    {
+        return lhs.name < rhs.name;
+    }
+};
 
 void
 getHardCodedPlaneOptions(const vector<string>& clips,
@@ -1013,8 +1004,11 @@ MultiPlaneEffectPrivate::buildChannelMenus()
         } // for each clip planes available
 
         if (it->second.keepMissingOption) {
-            // read at the current time: this runs in actions without a time
-            appendMissingSelectedOption(*it->second.param, _publicInterface->timeLineGetTime(), &options);
+            // read at the current time: this runs in actions without a time (getClipPreferences, instanceChanged),
+            // on the main thread, where reading the param is allowed
+            int value = 0;
+            it->second.param->getValueAtTime(_publicInterface->timeLineGetTime(), value);
+            appendMissingSelectedOption(*it->second.param, value, &options);
         }
 
         // Set the new choice menu
