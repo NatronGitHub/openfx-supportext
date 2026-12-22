@@ -17,6 +17,8 @@
 // - finite colours whose max - min or HSI sums overflow (channels beyond about 1.8e19) get the hue and saturation of
 //   the colour, not garbage;
 // - NaN inputs mixed with infinite ones don't trip MergeLimit's assertion (the outputs may be NaN);
+// - the row conversions (Color::convertRow) give the per-pixel functions' output on rows that mix finite, infinite
+//   and NaN channels, and copy the alpha of RGBA pixels;
 // - finite round trips give the colour back within 4 ulp of its largest channel (Y'PbPr, Rec. 2020 XYZ and Lab), and
 //   8 ulp for HSV and HSL, whose hue loses up to 6 (the finite outputs are those of the formulas as they were).
 // Why: an infinite colour is a valid pixel value (the NaN rule of ofxsNonFinite.h); openfx-misc's RGBToHSV, HueCorrect,
@@ -262,6 +264,69 @@ roundTrip(const char* name,
     std::printf("round trip %s: largest difference %.3g ulp\n", name, largest);
 }
 
+// the same output within 2 ulp (bit for bit where the compiler fuses the same products), NaN where the other is NaN
+bool
+sameOutput(float a,
+           float b)
+{
+    if ( std::isnan(a) || std::isnan(b) ) {
+        return std::isnan(a) && std::isnan(b);
+    }
+    const long long d = SxNaN::ulpDistance(a, b);
+
+    return (d >= 0) && (d <= 2);
+}
+
+// Color::convertRow<Conversion, nComponents> gives the output of Conversion::pixel on a row that mixes finite colours
+// with infinite and NaN channels (so that its NaN repair runs inside the row), and copies the alpha of RGBA pixels
+template <class Conversion, int nComponents>
+void
+rowMatchesPixels(const char* name)
+{
+    const float values[] = { 0.25f, inf, -0.5f, -inf, 2.f, 0.f, NAN, 0.75f, -0.f, 1e30f };
+    const int nValues = sizeof(values) / sizeof(values[0]);
+    const int n = 2 * nValues * nValues;
+    constexpr int outStride = (Conversion::nOutputs == 1) ? 1 : nComponents;
+    float in[n * nComponents], out[n * outStride];
+    for (int i = 0; i < n; ++i) {
+        // mostly finite pixels, an infinite or NaN channel in about one pixel of three
+        const bool special = (i % 3 == 1);
+        in[i * nComponents] = special ? values[i % nValues] : 0.1f * (i % 7);
+        in[i * nComponents + 1] = special ? values[(i / nValues) % nValues] : 0.05f * (i % 11);
+        in[i * nComponents + 2] = 0.03f * (i % 13) - 0.1f;
+        if (nComponents == 4) {
+            in[i * nComponents + 3] = 0.5f + i;
+        }
+    }
+    OFX::Color::convertRow<Conversion, nComponents>(in, out, n);
+    for (int i = 0; i < n; ++i) {
+        const float* p = in + i * nComponents;
+        const float* q = out + i * outStride;
+        float want[3];
+        if constexpr (Conversion::nOutputs == 1) {
+            want[0] = Conversion::pixel(p[0], p[1], p[2]);
+        } else {
+            Conversion::pixel(p[0], p[1], p[2], &want[0], &want[1], &want[2]);
+        }
+        for (int k = 0; k < Conversion::nOutputs; ++k) {
+            if ( SxCheck::fails( !sameOutput(q[k], want[k]) ) ) {
+                std::printf("FAIL: convertRow<%s, %d> of (%g, %g, %g): output %d is %.9g, not %.9g\n", name, nComponents,
+                            p[0], p[1], p[2], k, q[k], want[k]);
+            }
+        }
+        if ( (Conversion::nOutputs == 3) && (nComponents == 4) && SxCheck::fails(q[3] != p[3]) ) {
+            std::printf("FAIL: convertRow<%s, 4> doesn't copy the alpha %g\n", name, p[3]);
+        }
+    }
+}
+
+template <class Conversion>
+void
+rowMatchesPixels(const char* name)
+{
+    rowMatchesPixels<Conversion, 3>(name);
+    rowMatchesPixels<Conversion, 4>(name);
+}
 } // namespace
 
 int
@@ -434,6 +499,37 @@ main()
     roundTrip("ypbpr709 exact", rgbToYPbPr709Exact, yPbPrToRGB709Exact, -0.5f, 2.f, 4.);
     roundTrip("xyz 2020", rgb2020_to_xyz<float>, xyz_to_rgb2020<float>, -0.5f, 2.f, 4.);
     roundTrip("lab", xyz_to_lab, lab_to_xyz, 0.f, 1.f, 4.);
+
+    // the row conversions give the per-pixel functions' output
+    rowMatchesPixels<Rgb709ToY>("Rgb709ToY");
+    rowMatchesPixels<Rgb2020ToY>("Rgb2020ToY");
+    rowMatchesPixels<RgbACESAP0ToY>("RgbACESAP0ToY");
+    rowMatchesPixels<RgbACESAP1ToY>("RgbACESAP1ToY");
+    rowMatchesPixels<Rec709Luminance>("Rec709Luminance");
+    rowMatchesPixels<RgbToYCbCr601>("RgbToYCbCr601");
+    rowMatchesPixels<YCbCrToRgb601>("YCbCrToRgb601");
+    rowMatchesPixels<RgbToYCbCr709>("RgbToYCbCr709");
+    rowMatchesPixels<YCbCrToRgb709>("YCbCrToRgb709");
+    rowMatchesPixels<RgbToYPbPr601>("RgbToYPbPr601");
+    rowMatchesPixels<YPbPrToRgb601>("YPbPrToRgb601");
+    rowMatchesPixels<RgbToYPbPr709>("RgbToYPbPr709");
+    rowMatchesPixels<YPbPrToRgb709>("YPbPrToRgb709");
+    rowMatchesPixels<RgbToYPbPr2020>("RgbToYPbPr2020");
+    rowMatchesPixels<YPbPrToRgb2020>("YPbPrToRgb2020");
+    rowMatchesPixels<RgbToYuv601>("RgbToYuv601");
+    rowMatchesPixels<YuvToRgb601>("YuvToRgb601");
+    rowMatchesPixels<RgbToYuv709>("RgbToYuv709");
+    rowMatchesPixels<YuvToRgb709>("YuvToRgb709");
+    rowMatchesPixels<RgbToYPbPr709Exact>("RgbToYPbPr709Exact");
+    rowMatchesPixels<YPbPrToRgb709Exact>("YPbPrToRgb709Exact");
+    rowMatchesPixels<Rgb709ToXyz>("Rgb709ToXyz");
+    rowMatchesPixels<XyzToRgb709>("XyzToRgb709");
+    rowMatchesPixels<Rgb2020ToXyz>("Rgb2020ToXyz");
+    rowMatchesPixels<XyzToRgb2020>("XyzToRgb2020");
+    rowMatchesPixels<RgbACESAP0ToXyz>("RgbACESAP0ToXyz");
+    rowMatchesPixels<XyzToRgbACESAP0>("XyzToRgbACESAP0");
+    rowMatchesPixels<RgbACESAP1ToXyz>("RgbACESAP1ToXyz");
+    rowMatchesPixels<XyzToRgbACESAP1>("XyzToRgbACESAP1");
 
     return SxCheck::summary("lut nonfinite");
 }

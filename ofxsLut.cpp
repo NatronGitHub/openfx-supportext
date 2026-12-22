@@ -639,11 +639,7 @@ rgb_to_ycbcr601(float r,
 
     /// ref: http://www.equasys.de/colorconversion.html (BT.601)
     /// also http://www.intersil.com/data/an/AN9717.pdf
-    lumaAndDifferences(r, g, b, y, cb, cr, [](auto* y, auto* cb, auto* cr, auto r, auto g, auto b) {
-        *y  =  0.257f * r + 0.504f * g + 0.098f * b + 16 / 255.f;
-        *cb = -0.148f * r - 0.291f * g + 0.439f * b + 128 / 255.f;
-        *cr =  0.439f * r - 0.368f * g - 0.071f * b + 128 / 255.f;
-    });
+    lumaAndDifferences(r, g, b, y, cb, cr, RgbToYCbCr601());
 }
 
 // Y'CbCr in the video range (Y' = 16/255 to 235/255, CbCr = 16/255 to 240/255)
@@ -666,11 +662,7 @@ ycbcr_to_rgb601(float y,
 
     /// ref: http://www.equasys.de/colorconversion.html (BT.601)
     /// also http://www.intersil.com/data/an/AN9717.pdf
-    conversionOrLimit(r, g, b, [](auto* r, auto* g, auto* b, auto y, auto cb, auto cr) {
-        *r = 1.164f * (y - 16 / 255.f) + 1.596f * (cr - 128 / 255.f);
-        *g = 1.164f * (y - 16 / 255.f) - 0.813f * (cr - 128 / 255.f) - 0.392f * (cb - 128 / 255.f);
-        *b = 1.164f * (y - 16 / 255.f) + 2.017f * (cb - 128 / 255.f);
-    }, y, cb, cr);
+    conversionOrLimit(r, g, b, YCbCrToRgb601(), y, cb, cr);
 } // ycbcr_to_rgb601
 
 // R'G'B' in the range 0-1 to Y'CbCr in the video range
@@ -689,11 +681,7 @@ rgb_to_ycbcr709(float r,
     //*cr =  0.5016 * r -0.4556 * g -0.0459 * b + 128./255;
 
     // ref: http://www.equasys.de/colorconversion.html (BT.709)
-    lumaAndDifferences(r, g, b, y, cb, cr, [](auto* y, auto* cb, auto* cr, auto r, auto g, auto b) {
-        *y  =  0.183f * r + 0.614f * g + 0.062f * b + 16 / 255.f;
-        *cb = -0.101f * r - 0.339f * g + 0.439f * b + 128 / 255.f;
-        *cr =  0.439f * r - 0.399f * g - 0.040f * b + 128 / 255.f;
-    });
+    lumaAndDifferences(r, g, b, y, cb, cr, RgbToYCbCr709());
 }
 
 // Y'CbCr in the video range (Y' = 16/255 to 235/255, CbCr = 16/255 to 240/255)
@@ -707,11 +695,7 @@ ycbcr_to_rgb709(float y,
                 float *b)
 {
     // ref: http://www.equasys.de/colorconversion.html (BT.709)
-    conversionOrLimit(r, g, b, [](auto* r, auto* g, auto* b, auto y, auto cb, auto cr) {
-        *r = 1.164f * (y - 16 / 255.f) + 1.793f * (cr - 128 / 255.f);
-        *g = 1.164f * (y - 16 / 255.f) - 0.533f * (cr - 128 / 255.f) - 0.213f * (cb - 128 / 255.f);
-        *b = 1.164f * (y - 16 / 255.f) + 2.112f * (cb - 128 / 255.f);
-    }, y, cb, cr);
+    conversionOrLimit(r, g, b, YCbCrToRgb709(), y, cb, cr);
 } // ycbcr_to_rgb709
 
 // R'G'B' in the range 0-1 to Y'CbCr Analog (Y' in the range 0-1, PbPr in the range -0.5 - 0.5)
@@ -730,13 +714,7 @@ rgb_to_ypbpr601(float r,
     //*pb = -0.168736f * r - 0.331264f * g + 0.500f * b;
     //*pr =  0.500f    * r - 0.418688f * g - 0.081312f * b;
 
-#define Kb 0.114f
-#define Kr 0.299f
-    lumaAndDifferences(r, g, b, y, pb, pr, [](auto* y, auto* pb, auto* pr, auto r, auto g, auto b) {
-        *y  =  Kr * r + (1 - Kr - Kb) * g + Kb * b;
-        *pb =  (b - *y) / ( 2 * (1 - Kb) );
-        *pr =  (r - *y) / ( 2 * (1 - Kr) );
-    });
+    lumaAndDifferences(r, g, b, y, pb, pr, RgbToYPbPr601());
 }
 
 // Y'CbCr Analog (Y' in the range 0-1, PbPr in the range -0.5 - 0.5) to R'G'B' in the range 0-1
@@ -755,13 +733,7 @@ ypbpr_to_rgb601(float y,
     //*g = y - 0.344136 * pb - 0.714136f * pr;
     //*b = y + 1.772f   * pb;
 
-    conversionOrLimit(r, g, b, [](auto* r, auto* g, auto* b, auto y, auto pb, auto pr) {
-        *b = pb * ( 2 * (1 - Kb) ) + y;
-        *r = pr * ( 2 * (1 - Kr) ) + y;
-        *g = (y - Kr * *r - Kb * *b) / (1 - Kr - Kb);
-    }, y, pb, pr);
-#undef Kb
-#undef Kr
+    conversionOrLimit(r, g, b, YPbPrToRgb601(), y, pb, pr);
 } // ypbpr_to_rgb601
 
 // R'G'B' in the range 0-1 to Y'CbCr Analog (Y' in the range 0-1, PbPr in the range -0.5 - 0.5)
@@ -786,13 +758,7 @@ rgb_to_ypbpr709(float r,
     //*y  =  0.2126390058 * r + 0.7151686783 * g + 0.07219231534 * b;
     //*pb =  (b - *y) / 1.8556;
     //*pr =  (r - *y) / 1.5748;
-#define Kb 0.07219231534f
-#define Kr 0.2126390058f
-    lumaAndDifferences(r, g, b, y, pb, pr, [](auto* y, auto* pb, auto* pr, auto r, auto g, auto b) {
-        *y  =  Kr * r + (1 - Kr - Kb) * g + Kb * b;
-        *pb =  (b - *y) / ( 2 * (1 - Kb) );
-        *pr =  (r - *y) / ( 2 * (1 - Kr) );
-    });
+    lumaAndDifferences(r, g, b, y, pb, pr, RgbToYPbPr709());
 }
 
 // Y'CbCr Analog (Y in the range 0-1, PbPr in the range -0.5 - 0.5) to R'G'B' in the range 0-1
@@ -819,13 +785,7 @@ ypbpr_to_rgb709(float y,
     //*r = pr * 1.5748 + y;
     ////*g = (y - 0.2126f * *r - 0.0722f * *b) / 0.7152f;
     //*g = (y - 0.2126390058 * *r - 0.07219231534 * *b) / 0.7151686783;
-    conversionOrLimit(r, g, b, [](auto* r, auto* g, auto* b, auto y, auto pb, auto pr) {
-        *b = pb * ( 2 * (1 - Kb) ) + y;
-        *r = pr * ( 2 * (1 - Kr) ) + y;
-        *g = (y - Kr * *r - Kb * *b) / (1 - Kr - Kb);
-    }, y, pb, pr);
-#undef Kb
-#undef Kr
+    conversionOrLimit(r, g, b, YPbPrToRgb709(), y, pb, pr);
 } // ypbpr_to_rgb709
 
 // R'G'B' in the range 0-1 to Y'CbCr Analog (Y' in the range 0-1, PbPr in the range -0.5 - 0.5)
@@ -848,13 +808,7 @@ rgb_to_ypbpr2020(float r,
     //*y  =  0.2215f * r + 0.7154f * g + 0.0721f * b;
     //*pb = -0.1145f * r - 0.3855f * g + 0.5000f  * b;
     //*pr =  0.5016f * r - 0.4556f * g - 0.0459f  * b;
-#define Kb 0.0593f
-#define Kr 0.2627f
-    lumaAndDifferences(r, g, b, y, pb, pr, [](auto* y, auto* pb, auto* pr, auto r, auto g, auto b) {
-        *y  =  Kr * r + (1 - Kr - Kb) * g + Kb * b;
-        *pb =  (b - *y) / ( 2 * (1 - Kb) );
-        *pr =  (r - *y) / ( 2 * (1 - Kr) );
-    });
+    lumaAndDifferences(r, g, b, y, pb, pr, RgbToYPbPr2020());
 }
 
 // Y'CbCr Analog (Y in the range 0-1, PbPr in the range -0.5 - 0.5) to R'G'B' in the range 0-1
@@ -872,13 +826,7 @@ ypbpr_to_rgb2020(float y,
     //*b = pb * 1.8814 + y;
     //*r = pr * 1.4746 + y;
     //*g = (y - 0.2627f * *r - 0.0593f * *b) / 0.6780f;
-    conversionOrLimit(r, g, b, [](auto* r, auto* g, auto* b, auto y, auto pb, auto pr) {
-        *b = pb * ( 2 * (1 - Kb) ) + y;
-        *r = pr * ( 2 * (1 - Kr) ) + y;
-        *g = (y - Kr * *r - Kb * *b) / (1 - Kr - Kb);
-    }, y, pb, pr);
-#undef Kb
-#undef Kr
+    conversionOrLimit(r, g, b, YPbPrToRgb2020(), y, pb, pr);
 } // ypbpr_to_rgb2020
 
 // R'G'B' in the range 0-1 to Y'UV (Y' in the range 0-1, U in the range -0.436 - 0.436,
@@ -892,11 +840,7 @@ rgb_to_yuv601(float r,
               float *v)
 {
     /// ref: https://en.wikipedia.org/wiki/YUV#SDTV_with_BT.601
-    lumaAndDifferences(r, g, b, y, u, v, [](auto* y, auto* u, auto* v, auto r, auto g, auto b) {
-        *y =  0.299f   * r + 0.587f   * g + 0.114f  * b;
-        *u = -0.14713f * r - 0.28886f * g + 0.436f  * b;
-        *v =  0.615f   * r - 0.51499f * g - 0.10001f * b;
-    });
+    lumaAndDifferences(r, g, b, y, u, v, RgbToYuv601());
 }
 
 // Y'UV (Y' in the range 0-1, U in the range -0.436 - 0.436,
@@ -910,11 +854,7 @@ yuv_to_rgb601(float y,
               float *b)
 {
     /// ref: https://en.wikipedia.org/wiki/YUV#SDTV_with_BT.601
-    conversionOrLimit(r, g, b, [](auto* r, auto* g, auto* b, auto y, auto u, auto v) {
-        *r = y                + 1.13983f * v;
-        *g = y - 0.39465f * u - 0.58060f * v;
-        *b = y + 2.03211f * u;
-    }, y, u, v);
+    conversionOrLimit(r, g, b, YuvToRgb601(), y, u, v);
 } // yuv_to_rgb601
 
 // R'G'B' in the range 0-1 to Y'UV (Y' in the range 0-1, U in the range -0.436 - 0.436,
@@ -928,11 +868,7 @@ rgb_to_yuv709(float r,
               float *v)
 {
     /// ref: https://en.wikipedia.org/wiki/YUV#HDTV_with_BT.709
-    lumaAndDifferences(r, g, b, y, u, v, [](auto* y, auto* u, auto* v, auto r, auto g, auto b) {
-        *y =  0.2126f  * r + 0.7152f  * g + 0.0722f  * b;
-        *u = -0.09991f * r - 0.33609f * g + 0.436f   * b;
-        *v =  0.615f   * r - 0.55861f * g - 0.05639f * b;
-    });
+    lumaAndDifferences(r, g, b, y, u, v, RgbToYuv709());
 }
 
 // Y'UV (Y in the range 0-1, U in the range -0.436 - 0.436,
@@ -946,11 +882,7 @@ yuv_to_rgb709(float y,
               float *b)
 {
     /// ref: https://en.wikipedia.org/wiki/YUV#HDTV_with_BT.709
-    conversionOrLimit(r, g, b, [](auto* r, auto* g, auto* b, auto y, auto u, auto v) {
-        *r = y               + 1.28033f * v;
-        *g = y - 0.21482f * u - 0.38059f * v;
-        *b = y + 2.12798f * u;
-    }, y, u, v);
+    conversionOrLimit(r, g, b, YuvToRgb709(), y, u, v);
 } // yuv_to_rgb709
 
 static inline

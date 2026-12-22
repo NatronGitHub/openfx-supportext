@@ -31,6 +31,7 @@
 #include <cmath>
 #include <cfloat> // FLT_MIN
 #include <cassert>
+#include <cstddef> // std::ptrdiff_t
 #include <cstring> // for memcpy
 #include <type_traits> // std::is_floating_point, std::remove_pointer_t
 
@@ -707,43 +708,407 @@ lumaAndDifferences(float r,
     *c2 = v2;
 }
 
-// the luma formulas of rgb709_to_y and its siblings, also used by the XYZ conversions
-template <typename U>
-inline U
-rgb709Y(U r,
-        U g,
-        U b)
-{
-    return U(0.2126729f * r + 0.7151522f * g + 0.0721750f * b);
-}
-
-template <typename U>
-inline U
-rgb2020Y(U r,
-         U g,
-         U b)
-{
-    return U(0.2627002119 * r + 0.6779980711 * g + 0.0593017165 * b);
-}
-
-template <typename U>
-inline U
-rgbACESAP0Y(U r,
-            U g,
-            U b)
-{
-    return U(0.3439664498 * r + 0.7281660966 * g + -0.0721325464 * b);
-}
-
-template <typename U>
-inline U
-rgbACESAP1Y(U r,
-            U g,
-            U b)
-{
-    return U(0.2722287168 * r +  0.6740817658 * g +  0.0536895174 * b);
-}
 } // namespace detail
+
+// The formulas of the linear conversions (the lumas, Y'CbCr, Y'PbPr, Y'UV and the 3x3 matrices), as conversion types
+// for convertRow (below) and the per-pixel functions: operator() is the plain formula, on float, double or MergeLimit,
+// nOutputs the number of its outputs, and pixel() the per-pixel function, with the limits of its infinite channels
+// (see "Infinite colours").
+struct Rgb709ToY
+{
+    static constexpr int nOutputs = 1;
+    template <typename U>
+    U operator()(U r, U g, U b) const
+    {
+        return U(0.2126729f * r + 0.7151522f * g + 0.0721750f * b);
+    }
+
+    static float pixel(float c0, float c1, float c2);
+};
+
+struct Rgb2020ToY
+{
+    static constexpr int nOutputs = 1;
+    template <typename U>
+    U operator()(U r, U g, U b) const
+    {
+        return U(0.2627002119 * r + 0.6779980711 * g + 0.0593017165 * b);
+    }
+
+    static float pixel(float c0, float c1, float c2);
+};
+
+struct RgbACESAP0ToY
+{
+    static constexpr int nOutputs = 1;
+    template <typename U>
+    U operator()(U r, U g, U b) const
+    {
+        return U(0.3439664498 * r + 0.7281660966 * g + -0.0721325464 * b);
+    }
+
+    static float pixel(float c0, float c1, float c2);
+};
+
+struct RgbACESAP1ToY
+{
+    static constexpr int nOutputs = 1;
+    template <typename U>
+    U operator()(U r, U g, U b) const
+    {
+        return U(0.2722287168 * r +  0.6740817658 * g +  0.0536895174 * b);
+    }
+
+    static float pixel(float c0, float c1, float c2);
+};
+
+// the Rec. 709 luminance of rec709Luminance, computed in double for the arithmetic types
+struct Rec709Luminance
+{
+    static constexpr int nOutputs = 1;
+    template <typename U>
+    U operator()(U r, U g, U b) const
+    {
+        return static_cast<U>(0.2125 * r + 0.7154 * g + 0.0721 * b);
+    }
+
+    static float pixel(float c0, float c1, float c2);
+};
+struct RgbToYCbCr601
+{
+    static constexpr int nOutputs = 3;
+    template <typename U>
+    void operator()(U* y, U* cb, U* cr, U r, U g, U b) const
+    {
+        *y  =  0.257f * r + 0.504f * g + 0.098f * b + 16 / 255.f;
+        *cb = -0.148f * r - 0.291f * g + 0.439f * b + 128 / 255.f;
+        *cr =  0.439f * r - 0.368f * g - 0.071f * b + 128 / 255.f;
+    }
+
+    static void pixel(float c0, float c1, float c2, float* o0, float* o1, float* o2);
+};
+
+struct YCbCrToRgb601
+{
+    static constexpr int nOutputs = 3;
+    template <typename U>
+    void operator()(U* r, U* g, U* b, U y, U cb, U cr) const
+    {
+        *r = 1.164f * (y - 16 / 255.f) + 1.596f * (cr - 128 / 255.f);
+        *g = 1.164f * (y - 16 / 255.f) - 0.813f * (cr - 128 / 255.f) - 0.392f * (cb - 128 / 255.f);
+        *b = 1.164f * (y - 16 / 255.f) + 2.017f * (cb - 128 / 255.f);
+    }
+
+    static void pixel(float c0, float c1, float c2, float* o0, float* o1, float* o2);
+};
+
+struct RgbToYCbCr709
+{
+    static constexpr int nOutputs = 3;
+    template <typename U>
+    void operator()(U* y, U* cb, U* cr, U r, U g, U b) const
+    {
+        *y  =  0.183f * r + 0.614f * g + 0.062f * b + 16 / 255.f;
+        *cb = -0.101f * r - 0.339f * g + 0.439f * b + 128 / 255.f;
+        *cr =  0.439f * r - 0.399f * g - 0.040f * b + 128 / 255.f;
+    }
+
+    static void pixel(float c0, float c1, float c2, float* o0, float* o1, float* o2);
+};
+
+struct YCbCrToRgb709
+{
+    static constexpr int nOutputs = 3;
+    template <typename U>
+    void operator()(U* r, U* g, U* b, U y, U cb, U cr) const
+    {
+        *r = 1.164f * (y - 16 / 255.f) + 1.793f * (cr - 128 / 255.f);
+        *g = 1.164f * (y - 16 / 255.f) - 0.533f * (cr - 128 / 255.f) - 0.213f * (cb - 128 / 255.f);
+        *b = 1.164f * (y - 16 / 255.f) + 2.112f * (cb - 128 / 255.f);
+    }
+
+    static void pixel(float c0, float c1, float c2, float* o0, float* o1, float* o2);
+};
+
+struct RgbToYPbPr601
+{
+    static constexpr int nOutputs = 3;
+    template <typename U>
+    void operator()(U* y, U* pb, U* pr, U r, U g, U b) const
+    {
+        *y  =  0.299f * r + (1 - 0.299f - 0.114f) * g + 0.114f * b;
+        *pb =  (b - *y) / ( 2 * (1 - 0.114f) );
+        *pr =  (r - *y) / ( 2 * (1 - 0.299f) );
+    }
+
+    static void pixel(float c0, float c1, float c2, float* o0, float* o1, float* o2);
+};
+
+struct YPbPrToRgb601
+{
+    static constexpr int nOutputs = 3;
+    template <typename U>
+    void operator()(U* r, U* g, U* b, U y, U pb, U pr) const
+    {
+        *b = pb * ( 2 * (1 - 0.114f) ) + y;
+        *r = pr * ( 2 * (1 - 0.299f) ) + y;
+        *g = (y - 0.299f * *r - 0.114f * *b) / (1 - 0.299f - 0.114f);
+    }
+
+    static void pixel(float c0, float c1, float c2, float* o0, float* o1, float* o2);
+};
+
+struct RgbToYPbPr709
+{
+    static constexpr int nOutputs = 3;
+    template <typename U>
+    void operator()(U* y, U* pb, U* pr, U r, U g, U b) const
+    {
+        *y  =  0.2126390058f * r + (1 - 0.2126390058f - 0.07219231534f) * g + 0.07219231534f * b;
+        *pb =  (b - *y) / ( 2 * (1 - 0.07219231534f) );
+        *pr =  (r - *y) / ( 2 * (1 - 0.2126390058f) );
+    }
+
+    static void pixel(float c0, float c1, float c2, float* o0, float* o1, float* o2);
+};
+
+struct YPbPrToRgb709
+{
+    static constexpr int nOutputs = 3;
+    template <typename U>
+    void operator()(U* r, U* g, U* b, U y, U pb, U pr) const
+    {
+        *b = pb * ( 2 * (1 - 0.07219231534f) ) + y;
+        *r = pr * ( 2 * (1 - 0.2126390058f) ) + y;
+        *g = (y - 0.2126390058f * *r - 0.07219231534f * *b) / (1 - 0.2126390058f - 0.07219231534f);
+    }
+
+    static void pixel(float c0, float c1, float c2, float* o0, float* o1, float* o2);
+};
+
+struct RgbToYPbPr2020
+{
+    static constexpr int nOutputs = 3;
+    template <typename U>
+    void operator()(U* y, U* pb, U* pr, U r, U g, U b) const
+    {
+        *y  =  0.2627f * r + (1 - 0.2627f - 0.0593f) * g + 0.0593f * b;
+        *pb =  (b - *y) / ( 2 * (1 - 0.0593f) );
+        *pr =  (r - *y) / ( 2 * (1 - 0.2627f) );
+    }
+
+    static void pixel(float c0, float c1, float c2, float* o0, float* o1, float* o2);
+};
+
+struct YPbPrToRgb2020
+{
+    static constexpr int nOutputs = 3;
+    template <typename U>
+    void operator()(U* r, U* g, U* b, U y, U pb, U pr) const
+    {
+        *b = pb * ( 2 * (1 - 0.0593f) ) + y;
+        *r = pr * ( 2 * (1 - 0.2627f) ) + y;
+        *g = (y - 0.2627f * *r - 0.0593f * *b) / (1 - 0.2627f - 0.0593f);
+    }
+
+    static void pixel(float c0, float c1, float c2, float* o0, float* o1, float* o2);
+};
+
+struct RgbToYuv601
+{
+    static constexpr int nOutputs = 3;
+    template <typename U>
+    void operator()(U* y, U* u, U* v, U r, U g, U b) const
+    {
+        *y =  0.299f   * r + 0.587f   * g + 0.114f  * b;
+        *u = -0.14713f * r - 0.28886f * g + 0.436f  * b;
+        *v =  0.615f   * r - 0.51499f * g - 0.10001f * b;
+    }
+
+    static void pixel(float c0, float c1, float c2, float* o0, float* o1, float* o2);
+};
+
+struct YuvToRgb601
+{
+    static constexpr int nOutputs = 3;
+    template <typename U>
+    void operator()(U* r, U* g, U* b, U y, U u, U v) const
+    {
+        *r = y                + 1.13983f * v;
+        *g = y - 0.39465f * u - 0.58060f * v;
+        *b = y + 2.03211f * u;
+    }
+
+    static void pixel(float c0, float c1, float c2, float* o0, float* o1, float* o2);
+};
+
+struct RgbToYuv709
+{
+    static constexpr int nOutputs = 3;
+    template <typename U>
+    void operator()(U* y, U* u, U* v, U r, U g, U b) const
+    {
+        *y =  0.2126f  * r + 0.7152f  * g + 0.0722f  * b;
+        *u = -0.09991f * r - 0.33609f * g + 0.436f   * b;
+        *v =  0.615f   * r - 0.55861f * g - 0.05639f * b;
+    }
+
+    static void pixel(float c0, float c1, float c2, float* o0, float* o1, float* o2);
+};
+
+struct YuvToRgb709
+{
+    static constexpr int nOutputs = 3;
+    template <typename U>
+    void operator()(U* r, U* g, U* b, U y, U u, U v) const
+    {
+        *r = y               + 1.28033f * v;
+        *g = y - 0.21482f * u - 0.38059f * v;
+        *b = y + 2.12798f * u;
+    }
+
+    static void pixel(float c0, float c1, float c2, float* o0, float* o1, float* o2);
+};
+
+struct RgbToYPbPr709Exact
+{
+    static constexpr int nOutputs = 3;
+    template <typename U>
+    void operator()(U* y, U* pb, U* pr, U r, U g, U b) const
+    {
+        *y = 0.2126f * r + 0.7152f * g + 0.0722f * b;
+        *pb = (b - *y) * (1.f / 1.8556f);
+        *pr = (r - *y) * (1.f / 1.5748f);
+    }
+
+    static void pixel(float c0, float c1, float c2, float* o0, float* o1, float* o2);
+};
+
+struct YPbPrToRgb709Exact
+{
+    static constexpr int nOutputs = 3;
+    template <typename U>
+    void operator()(U* r, U* g, U* b, U y, U pb, U pr) const
+    {
+        *r = y + 1.5748f * pr;
+        *b = y + 1.8556f * pb;
+        *g = (y - 0.2126f * *r - 0.0722f * *b) * (1.f / 0.7152f);
+    }
+
+    static void pixel(float c0, float c1, float c2, float* o0, float* o1, float* o2);
+};
+
+struct Rgb709ToXyz
+{
+    static constexpr int nOutputs = 3;
+    template <typename U>
+    void operator()(U* x, U* y, U* z, U r, U g, U b) const
+    {
+        *x = U(0.4124564f * r + 0.3575761f * g + 0.1804375f * b);
+        *y = Rgb709ToY()(r, g, b);
+        *z = U(0.0193339f * r + 0.1191920f * g + 0.9503041f * b);
+    }
+
+    static void pixel(float c0, float c1, float c2, float* o0, float* o1, float* o2);
+};
+
+struct XyzToRgb709
+{
+    static constexpr int nOutputs = 3;
+    template <typename U>
+    void operator()(U* r, U* g, U* b, U x, U y, U z) const
+    {
+        *r = U( 3.2404542f * x + -1.5371385f * y + -0.4985314f * z);
+        *g = U(-0.9692660f * x +  1.8760108f * y +  0.0415560f * z);
+        *b = U( 0.0556434f * x + -0.2040259f * y +  1.0572252f * z);
+    }
+
+    static void pixel(float c0, float c1, float c2, float* o0, float* o1, float* o2);
+};
+
+struct Rgb2020ToXyz
+{
+    static constexpr int nOutputs = 3;
+    template <typename U>
+    void operator()(U* x, U* y, U* z, U r, U g, U b) const
+    {
+        *x = U(0.6369580481 * r + 0.1446169036 * g + 0.1688809752 * b);
+        *y = Rgb2020ToY()(r, g, b);
+        *z = U(0.0000000000 * r + 0.0280726931 * g + 1.060985058  * b);
+    }
+
+    static void pixel(float c0, float c1, float c2, float* o0, float* o1, float* o2);
+};
+
+struct XyzToRgb2020
+{
+    static constexpr int nOutputs = 3;
+    template <typename U>
+    void operator()(U* r, U* g, U* b, U x, U y, U z) const
+    {
+        *r = U( 1.7166511880 * x + -0.3556707838 * y + -0.2533662814 * z);
+        *g = U(-0.6666843518 * x +  1.6164812366 * y +  0.0157685458 * z);
+        *b = U( 0.0176398574 * x + -0.0427706133 * y +  0.9421031212 * z);
+    }
+
+    static void pixel(float c0, float c1, float c2, float* o0, float* o1, float* o2);
+};
+
+struct RgbACESAP0ToXyz
+{
+    static constexpr int nOutputs = 3;
+    template <typename U>
+    void operator()(U* x, U* y, U* z, U r, U g, U b) const
+    {
+        *x = U(0.9525523959 * r + 0.0000000000 * g +  0.0000936786 * b);
+        *y = RgbACESAP0ToY()(r, g, b);
+        *z = U(0.0000000000 * r + 0.0000000000 * g +  1.0088251844 * b);
+    }
+
+    static void pixel(float c0, float c1, float c2, float* o0, float* o1, float* o2);
+};
+
+struct XyzToRgbACESAP0
+{
+    static constexpr int nOutputs = 3;
+    template <typename U>
+    void operator()(U* r, U* g, U* b, U x, U y, U z) const
+    {
+        *r = U( 1.0498110175 * x +  0.0000000000 * y + -0.0000974845 * z);
+        *g = U(-0.4959030231 * x +  1.3733130458 * y +  0.0982400361 * z);
+        *b = U( 0.0000000000 * x +  0.0000000000 * y +  0.9912520182 * z);
+    }
+
+    static void pixel(float c0, float c1, float c2, float* o0, float* o1, float* o2);
+};
+
+struct RgbACESAP1ToXyz
+{
+    static constexpr int nOutputs = 3;
+    template <typename U>
+    void operator()(U* x, U* y, U* z, U r, U g, U b) const
+    {
+        *x = U( 0.6624541811 * r +  0.1340042065 * g +  0.1561876870 * b);
+        *y = RgbACESAP1ToY()(r, g, b);
+        *z = U(-0.0055746495 * r +  0.0040607335 * g +  1.0103391003 * b);
+    }
+
+    static void pixel(float c0, float c1, float c2, float* o0, float* o1, float* o2);
+};
+
+struct XyzToRgbACESAP1
+{
+    static constexpr int nOutputs = 3;
+    template <typename U>
+    void operator()(U* r, U* g, U* b, U x, U y, U z) const
+    {
+        *r = U( 1.6410233797 * x + -0.3248032942 * y + -0.2364246952 * z);
+        *g = U(-0.6636628587 * x +  1.6153315917 * y +  0.0167563477 * z);
+        *b = U( 0.0117218943 * x + -0.0082844420 * y +  0.9883948585 * z);
+    }
+
+    static void pixel(float c0, float c1, float c2, float* o0, float* o1, float* o2);
+};
 
 /// convert RGB to HSV
 /// In Nuke's viewer, sRGB values are used (apply to_func_srgb to linear
@@ -828,11 +1193,7 @@ rgbToYPbPr709Exact(float r,
                    float *pb,
                    float *pr)
 {
-    detail::lumaAndDifferences(r, g, b, y, pb, pr, [](auto* y, auto* pb, auto* pr, auto r, auto g, auto b) {
-        *y = 0.2126f * r + 0.7152f * g + 0.0722f * b;
-        *pb = (b - *y) * (1.f / 1.8556f);
-        *pr = (r - *y) * (1.f / 1.5748f);
-    });
+    detail::lumaAndDifferences(r, g, b, y, pb, pr, RgbToYPbPr709Exact());
 }
 
 inline void
@@ -843,11 +1204,7 @@ yPbPrToRGB709Exact(float y,
                    float *g,
                    float *b)
 {
-    detail::conversionOrLimit(r, g, b, [](auto* r, auto* g, auto* b, auto y, auto pb, auto pr) {
-        *r = y + 1.5748f * pr;
-        *b = y + 1.8556f * pb;
-        *g = (y - 0.2126f * *r - 0.0722f * *b) * (1.f / 0.7152f);
-    }, y, pb, pr);
+    detail::conversionOrLimit(r, g, b, YPbPrToRgb709Exact(), y, pb, pr);
 }
 
 // r,g,b values are from 0 to 1
@@ -858,7 +1215,7 @@ T rgb709_to_y( T r, T g, T b )
 {
     // coefficients are those of http://www.brucelindbloom.com/index.html?Eqn_RGB_XYZ_Matrix.html
     // from 07 Apr 2017
-    return detail::formulaOrLimit([](auto r, auto g, auto b) { return detail::rgb709Y(r, g, b); }, r, g, b);
+    return detail::formulaOrLimit(Rgb709ToY(), r, g, b);
 }
 
 // The luminance of linear RGB with the Rec. 709 weights 0.2125, 0.7154 and 0.0721, which some plug-in versions use.
@@ -872,7 +1229,7 @@ rec709Luminance(const T& r,
                 const T& g,
                 const T& b)
 {
-    return detail::formulaOrLimit([](auto r, auto g, auto b) { return static_cast<decltype(r)>(0.2125 * r + 0.7154 * g + 0.0721 * b); }, r, g, b);
+    return detail::formulaOrLimit(Rec709Luminance(), r, g, b);
 }
 
 template<typename T>
@@ -894,12 +1251,7 @@ rgb709_to_xyz(T r,
 
     // coefficients are those of http://www.brucelindbloom.com/index.html?Eqn_RGB_XYZ_Matrix.html
     // from 07 Apr 2017
-    detail::conversionOrLimit(x, y, z, [](auto* x, auto* y, auto* z, auto r, auto g, auto b) {
-        using U = std::remove_pointer_t<decltype(x)>;
-        *x = U(0.4124564f * r + 0.3575761f * g + 0.1804375f * b);
-        *y = detail::rgb709Y(r, g, b);
-        *z = U(0.0193339f * r + 0.1191920f * g + 0.9503041f * b);
-    }, r, g, b);
+    detail::conversionOrLimit(x, y, z, Rgb709ToXyz(), r, g, b);
 }
 
 // Convert pixel values from XYZ to linear RGB_709 or sRGB color spaces.
@@ -923,12 +1275,7 @@ xyz_to_rgb709(T x,
 
     // coefficients are those of http://www.brucelindbloom.com/index.html?Eqn_RGB_XYZ_Matrix.html
     // from 07 Apr 2017
-    detail::conversionOrLimit(r, g, b, [](auto* r, auto* g, auto* b, auto x, auto y, auto z) {
-        using U = std::remove_pointer_t<decltype(r)>;
-        *r = U( 3.2404542f * x + -1.5371385f * y + -0.4985314f * z);
-        *g = U(-0.9692660f * x +  1.8760108f * y +  0.0415560f * z);
-        *b = U( 0.0556434f * x + -0.2040259f * y +  1.0572252f * z);
-    }, x, y, z);
+    detail::conversionOrLimit(r, g, b, XyzToRgb709(), x, y, z);
 }
 
 // r,g,b values are from 0 to 1
@@ -937,7 +1284,7 @@ xyz_to_rgb709(T x,
 template<typename T>
 T rgb2020_to_y( T r, T g, T b )
 {
-    return detail::formulaOrLimit([](auto r, auto g, auto b) { return detail::rgb2020Y(r, g, b); }, r, g, b);
+    return detail::formulaOrLimit(Rgb2020ToY(), r, g, b);
 }
 
 template<typename T>
@@ -953,12 +1300,7 @@ rgb2020_to_xyz(T r,
     //> P:=matrix([[1.7166511880,-0.3556707838,-0.2533662814],[-0.6666843518,1.6164812366,0.0157685458],[0.0176398574,-0.0427706133,0.9421031212]]);
     //> inverse(P);
 
-    detail::conversionOrLimit(x, y, z, [](auto* x, auto* y, auto* z, auto r, auto g, auto b) {
-        using U = std::remove_pointer_t<decltype(x)>;
-        *x = U(0.6369580481 * r + 0.1446169036 * g + 0.1688809752 * b);
-        *y = detail::rgb2020Y(r, g, b);
-        *z = U(0.0000000000 * r + 0.0280726931 * g + 1.060985058  * b);
-    }, r, g, b);
+    detail::conversionOrLimit(x, y, z, Rgb2020ToXyz(), r, g, b);
 }
 
 // Convert pixel values from XYZ to RGB_2020 color spaces.
@@ -973,12 +1315,7 @@ xyz_to_rgb2020(T x,
                T *b)
 {
     // https://github.com/ampas/aces-dev/blob/master/transforms/ctl/README-MATRIX.md
-    detail::conversionOrLimit(r, g, b, [](auto* r, auto* g, auto* b, auto x, auto y, auto z) {
-        using U = std::remove_pointer_t<decltype(r)>;
-        *r = U( 1.7166511880 * x + -0.3556707838 * y + -0.2533662814 * z);
-        *g = U(-0.6666843518 * x +  1.6164812366 * y +  0.0157685458 * z);
-        *b = U( 0.0176398574 * x + -0.0427706133 * y +  0.9421031212 * z);
-    }, x, y, z);
+    detail::conversionOrLimit(r, g, b, XyzToRgb2020(), x, y, z);
 }
 
 // r,g,b values are from 0 to 1
@@ -987,7 +1324,7 @@ xyz_to_rgb2020(T x,
 template<typename T>
 T rgbACESAP0_to_y( T r, T g, T b )
 {
-    return detail::formulaOrLimit([](auto r, auto g, auto b) { return detail::rgbACESAP0Y(r, g, b); }, r, g, b);
+    return detail::formulaOrLimit(RgbACESAP0ToY(), r, g, b);
 }
 
 template<typename T>
@@ -1002,12 +1339,7 @@ rgbACESAP0_to_xyz(T r,
     // https://en.wikipedia.org/wiki/Academy_Color_Encoding_System#Converting_ACES_RGB_values_to_CIE_XYZ_values
     // and
     // https://github.com/ampas/aces-dev/blob/master/transforms/ctl/README-MATRIX.md
-    detail::conversionOrLimit(x, y, z, [](auto* x, auto* y, auto* z, auto r, auto g, auto b) {
-        using U = std::remove_pointer_t<decltype(x)>;
-        *x = U(0.9525523959 * r + 0.0000000000 * g +  0.0000936786 * b);
-        *y = detail::rgbACESAP0Y(r, g, b);
-        *z = U(0.0000000000 * r + 0.0000000000 * g +  1.0088251844 * b);
-    }, r, g, b);
+    detail::conversionOrLimit(x, y, z, RgbACESAP0ToXyz(), r, g, b);
 }
 
 // Convert pixel values from XYZ to RGB_ACES_AP0 (with the ACES illuminant) color spaces.
@@ -1024,12 +1356,7 @@ xyz_to_rgbACESAP0(T x,
     // https://en.wikipedia.org/wiki/Academy_Color_Encoding_System#Converting_ACES_RGB_values_to_CIE_XYZ_values
     // and
     // https://github.com/ampas/aces-dev/blob/master/transforms/ctl/README-MATRIX.md
-    detail::conversionOrLimit(r, g, b, [](auto* r, auto* g, auto* b, auto x, auto y, auto z) {
-        using U = std::remove_pointer_t<decltype(r)>;
-        *r = U( 1.0498110175 * x +  0.0000000000 * y + -0.0000974845 * z);
-        *g = U(-0.4959030231 * x +  1.3733130458 * y +  0.0982400361 * z);
-        *b = U( 0.0000000000 * x +  0.0000000000 * y +  0.9912520182 * z);
-    }, x, y, z);
+    detail::conversionOrLimit(r, g, b, XyzToRgbACESAP0(), x, y, z);
 }
 
 // r,g,b values are from 0 to 1
@@ -1038,7 +1365,7 @@ xyz_to_rgbACESAP0(T x,
 template<typename T>
 T rgbACESAP1_to_y( T r, T g, T b )
 {
-    return detail::formulaOrLimit([](auto r, auto g, auto b) { return detail::rgbACESAP1Y(r, g, b); }, r, g, b);
+    return detail::formulaOrLimit(RgbACESAP1ToY(), r, g, b);
 }
 
 template<typename T>
@@ -1053,12 +1380,7 @@ rgbACESAP1_to_xyz(T r,
     // https://en.wikipedia.org/wiki/Academy_Color_Encoding_System#Converting_ACES_RGB_values_to_CIE_XYZ_values
     // and
     // https://github.com/ampas/aces-dev/blob/master/transforms/ctl/README-MATRIX.md
-    detail::conversionOrLimit(x, y, z, [](auto* x, auto* y, auto* z, auto r, auto g, auto b) {
-        using U = std::remove_pointer_t<decltype(x)>;
-        *x = U( 0.6624541811 * r +  0.1340042065 * g +  0.1561876870 * b);
-        *y = detail::rgbACESAP1Y(r, g, b);
-        *z = U(-0.0055746495 * r +  0.0040607335 * g +  1.0103391003 * b);
-    }, r, g, b);
+    detail::conversionOrLimit(x, y, z, RgbACESAP1ToXyz(), r, g, b);
 }
 
 // Convert pixel values from XYZ to RGB_ACES_AP1 color spaces.
@@ -1075,12 +1397,7 @@ xyz_to_rgbACESAP1(T x,
     // https://en.wikipedia.org/wiki/Academy_Color_Encoding_System#Converting_ACES_RGB_values_to_CIE_XYZ_values
     // and
     // https://github.com/ampas/aces-dev/blob/master/transforms/ctl/README-MATRIX.md
-    detail::conversionOrLimit(r, g, b, [](auto* r, auto* g, auto* b, auto x, auto y, auto z) {
-        using U = std::remove_pointer_t<decltype(r)>;
-        *r = U( 1.6410233797 * x + -0.3248032942 * y + -0.2364246952 * z);
-        *g = U(-0.6636628587 * x +  1.6153315917 * y +  0.0167563477 * z);
-        *b = U( 0.0117218943 * x + -0.0082844420 * y +  0.9883948585 * z);
-    }, x, y, z);
+    detail::conversionOrLimit(r, g, b, XyzToRgbACESAP1(), x, y, z);
 }
 
 void xyz_to_lab( float x, float y, float z, float *l, float *a, float *b );
@@ -1088,6 +1405,381 @@ void lab_to_xyz( float l, float a, float b, float *x, float *y, float *z );
 
 void rgb709_to_lab( float r, float g, float b, float *l, float *a, float *b_ );
 void lab_to_rgb709( float l, float a, float b, float *r, float *g, float *b_ );
+
+// Row conversions, for the linear conversions above (their conversion types: Rgb709ToXyz, XyzToRgb709, the Rec. 2020
+// and ACES matrices, RgbToYCbCr601 and the other Y'CbCr, Y'PbPr and Y'UV conversions, RgbToYPbPr709Exact and
+// YPbPrToRgb709Exact, Rgb709ToY and the other lumas, Rec709Luminance): convertRow<Conversion, nComponents>(in, out,
+// n) converts the n pixels of in, nComponents floats each (3 or 4, the first three are converted), into out, which
+// has nComponents floats per pixel for a conversion with three outputs (the fourth component, alpha, is copied), and
+// one for a luma. As the transform filters do, it computes the plain formula over the row, in a loop that the compiler can
+// vectorize, tests the outputs for NaN once, and computes again, with Conversion::pixel (the per-pixel function, with
+// the limits of its infinite channels), only the pixels with a NaN output and no NaN input; so its output is that of
+// the per-pixel function. in and out must not overlap (the repair reads the inputs again).
+namespace detail {
+// the pixels of convertRow whose outputs have a NaN and whose inputs have none, converted with Conversion::pixel
+// (out of line, off the fast path)
+template <class Conversion, int nComponents>
+NEVER_INLINE void
+repairRow(const float* in,
+          float* out,
+          int n)
+{
+    constexpr int outStride = (Conversion::nOutputs == 1) ? 1 : nComponents;
+    for (int i = 0; i < n; ++i) {
+        const float* p = in + static_cast<std::ptrdiff_t>(i) * nComponents;
+        float* q = out + static_cast<std::ptrdiff_t>(i) * outStride;
+        if ( std::isnan(p[0]) || std::isnan(p[1]) || std::isnan(p[2]) ) {
+            continue; // a NaN input may give NaN
+        }
+        if constexpr (Conversion::nOutputs == 1) {
+            if ( std::isnan(q[0]) ) {
+                q[0] = Conversion::pixel(p[0], p[1], p[2]);
+            }
+        } else {
+            if ( std::isnan(q[0]) || std::isnan(q[1]) || std::isnan(q[2]) ) {
+                Conversion::pixel(p[0], p[1], p[2], &q[0], &q[1], &q[2]);
+            }
+        }
+    }
+}
+} // namespace detail
+
+template <class Conversion, int nComponents>
+inline void
+convertRow(const float* in,
+           float* out,
+           int n)
+{
+    static_assert(nComponents == 3 || nComponents == 4, "convertRow: 3 or 4 components per pixel");
+    constexpr int outStride = (Conversion::nOutputs == 1) ? 1 : nComponents;
+    const Conversion f{};
+    for (int i = 0; i < n; ++i) {
+        const float* p = in + static_cast<std::ptrdiff_t>(i) * nComponents;
+        float* q = out + static_cast<std::ptrdiff_t>(i) * outStride;
+        if constexpr (Conversion::nOutputs == 1) {
+            q[0] = f(p[0], p[1], p[2]);
+        } else {
+            f(&q[0], &q[1], &q[2], p[0], p[1], p[2]);
+            if constexpr (nComponents == 4) {
+                q[3] = p[3]; // a whole pixel is stored, which vectorizes better than three components of four
+            }
+        }
+    }
+    // every float of the row, the copied alpha included (a NaN alpha only costs a repair that changes nothing): a
+    // contiguous test vectorizes best
+    bool nan = false;
+    for (std::ptrdiff_t i = 0; i < static_cast<std::ptrdiff_t>(n) * outStride; ++i) {
+        nan |= std::isnan(out[i]);
+    }
+    if ( UNLIKELY(nan) ) {
+        detail::repairRow<Conversion, nComponents>(in, out, n);
+    }
+}
+
+// the per-pixel functions of the conversion types
+inline void
+RgbToYCbCr601::pixel(float c0,
+                     float c1,
+                     float c2,
+                     float* o0,
+                     float* o1,
+                     float* o2)
+{
+    rgb_to_ycbcr601(c0, c1, c2, o0, o1, o2);
+}
+
+inline void
+YCbCrToRgb601::pixel(float c0,
+                     float c1,
+                     float c2,
+                     float* o0,
+                     float* o1,
+                     float* o2)
+{
+    ycbcr_to_rgb601(c0, c1, c2, o0, o1, o2);
+}
+
+inline void
+RgbToYCbCr709::pixel(float c0,
+                     float c1,
+                     float c2,
+                     float* o0,
+                     float* o1,
+                     float* o2)
+{
+    rgb_to_ycbcr709(c0, c1, c2, o0, o1, o2);
+}
+
+inline void
+YCbCrToRgb709::pixel(float c0,
+                     float c1,
+                     float c2,
+                     float* o0,
+                     float* o1,
+                     float* o2)
+{
+    ycbcr_to_rgb709(c0, c1, c2, o0, o1, o2);
+}
+
+inline void
+RgbToYPbPr601::pixel(float c0,
+                     float c1,
+                     float c2,
+                     float* o0,
+                     float* o1,
+                     float* o2)
+{
+    rgb_to_ypbpr601(c0, c1, c2, o0, o1, o2);
+}
+
+inline void
+YPbPrToRgb601::pixel(float c0,
+                     float c1,
+                     float c2,
+                     float* o0,
+                     float* o1,
+                     float* o2)
+{
+    ypbpr_to_rgb601(c0, c1, c2, o0, o1, o2);
+}
+
+inline void
+RgbToYPbPr709::pixel(float c0,
+                     float c1,
+                     float c2,
+                     float* o0,
+                     float* o1,
+                     float* o2)
+{
+    rgb_to_ypbpr709(c0, c1, c2, o0, o1, o2);
+}
+
+inline void
+YPbPrToRgb709::pixel(float c0,
+                     float c1,
+                     float c2,
+                     float* o0,
+                     float* o1,
+                     float* o2)
+{
+    ypbpr_to_rgb709(c0, c1, c2, o0, o1, o2);
+}
+
+inline void
+RgbToYPbPr2020::pixel(float c0,
+                      float c1,
+                      float c2,
+                      float* o0,
+                      float* o1,
+                      float* o2)
+{
+    rgb_to_ypbpr2020(c0, c1, c2, o0, o1, o2);
+}
+
+inline void
+YPbPrToRgb2020::pixel(float c0,
+                      float c1,
+                      float c2,
+                      float* o0,
+                      float* o1,
+                      float* o2)
+{
+    ypbpr_to_rgb2020(c0, c1, c2, o0, o1, o2);
+}
+
+inline void
+RgbToYuv601::pixel(float c0,
+                   float c1,
+                   float c2,
+                   float* o0,
+                   float* o1,
+                   float* o2)
+{
+    rgb_to_yuv601(c0, c1, c2, o0, o1, o2);
+}
+
+inline void
+YuvToRgb601::pixel(float c0,
+                   float c1,
+                   float c2,
+                   float* o0,
+                   float* o1,
+                   float* o2)
+{
+    yuv_to_rgb601(c0, c1, c2, o0, o1, o2);
+}
+
+inline void
+RgbToYuv709::pixel(float c0,
+                   float c1,
+                   float c2,
+                   float* o0,
+                   float* o1,
+                   float* o2)
+{
+    rgb_to_yuv709(c0, c1, c2, o0, o1, o2);
+}
+
+inline void
+YuvToRgb709::pixel(float c0,
+                   float c1,
+                   float c2,
+                   float* o0,
+                   float* o1,
+                   float* o2)
+{
+    yuv_to_rgb709(c0, c1, c2, o0, o1, o2);
+}
+
+inline void
+RgbToYPbPr709Exact::pixel(float c0,
+                          float c1,
+                          float c2,
+                          float* o0,
+                          float* o1,
+                          float* o2)
+{
+    rgbToYPbPr709Exact(c0, c1, c2, o0, o1, o2);
+}
+
+inline void
+YPbPrToRgb709Exact::pixel(float c0,
+                          float c1,
+                          float c2,
+                          float* o0,
+                          float* o1,
+                          float* o2)
+{
+    yPbPrToRGB709Exact(c0, c1, c2, o0, o1, o2);
+}
+
+inline void
+Rgb709ToXyz::pixel(float c0,
+                   float c1,
+                   float c2,
+                   float* o0,
+                   float* o1,
+                   float* o2)
+{
+    rgb709_to_xyz<float>(c0, c1, c2, o0, o1, o2);
+}
+
+inline void
+XyzToRgb709::pixel(float c0,
+                   float c1,
+                   float c2,
+                   float* o0,
+                   float* o1,
+                   float* o2)
+{
+    xyz_to_rgb709<float>(c0, c1, c2, o0, o1, o2);
+}
+
+inline void
+Rgb2020ToXyz::pixel(float c0,
+                    float c1,
+                    float c2,
+                    float* o0,
+                    float* o1,
+                    float* o2)
+{
+    rgb2020_to_xyz<float>(c0, c1, c2, o0, o1, o2);
+}
+
+inline void
+XyzToRgb2020::pixel(float c0,
+                    float c1,
+                    float c2,
+                    float* o0,
+                    float* o1,
+                    float* o2)
+{
+    xyz_to_rgb2020<float>(c0, c1, c2, o0, o1, o2);
+}
+
+inline void
+RgbACESAP0ToXyz::pixel(float c0,
+                       float c1,
+                       float c2,
+                       float* o0,
+                       float* o1,
+                       float* o2)
+{
+    rgbACESAP0_to_xyz<float>(c0, c1, c2, o0, o1, o2);
+}
+
+inline void
+XyzToRgbACESAP0::pixel(float c0,
+                       float c1,
+                       float c2,
+                       float* o0,
+                       float* o1,
+                       float* o2)
+{
+    xyz_to_rgbACESAP0<float>(c0, c1, c2, o0, o1, o2);
+}
+
+inline void
+RgbACESAP1ToXyz::pixel(float c0,
+                       float c1,
+                       float c2,
+                       float* o0,
+                       float* o1,
+                       float* o2)
+{
+    rgbACESAP1_to_xyz<float>(c0, c1, c2, o0, o1, o2);
+}
+
+inline void
+XyzToRgbACESAP1::pixel(float c0,
+                       float c1,
+                       float c2,
+                       float* o0,
+                       float* o1,
+                       float* o2)
+{
+    xyz_to_rgbACESAP1<float>(c0, c1, c2, o0, o1, o2);
+}
+
+inline float
+Rgb709ToY::pixel(float c0,
+                 float c1,
+                 float c2)
+{
+    return rgb709_to_y(c0, c1, c2);
+}
+
+inline float
+Rgb2020ToY::pixel(float c0,
+                  float c1,
+                  float c2)
+{
+    return rgb2020_to_y(c0, c1, c2);
+}
+
+inline float
+RgbACESAP0ToY::pixel(float c0,
+                     float c1,
+                     float c2)
+{
+    return rgbACESAP0_to_y(c0, c1, c2);
+}
+
+inline float
+RgbACESAP1ToY::pixel(float c0,
+                     float c1,
+                     float c2)
+{
+    return rgbACESAP1_to_y(c0, c1, c2);
+}
+
+inline float
+Rec709Luminance::pixel(float c0,
+                       float c1,
+                       float c2)
+{
+    return rec709Luminance(c0, c1, c2);
+}
 
 
 // an object that holds precomputed LUTs for the whole application.
