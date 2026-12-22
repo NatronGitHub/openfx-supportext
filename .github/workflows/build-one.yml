@@ -188,6 +188,18 @@ jobs:
           tmp=$(cygpath -u "$RUNNER_TEMP" 2>/dev/null || echo "$RUNNER_TEMP")
           "$tmp/supportext-cmake-tests/functional/functional_rows_reference"
           "$tmp/supportext-cmake-tests/functional/functional_rows_compat"
+      - name: Feline lazy differences of class
+        # transform3x3_paths and its contracted build count the values of Feline's lazy render whose class differs
+        # from the per-pixel render's on infinite samples, under a bound set just above the count of each platform:
+        # printed here, since ctest shows a passing test's output only on failure
+        if: ${{ !cancelled() && steps.functional.outcome != 'skipped' }}
+        run: |
+          set -eo pipefail
+          tmp=$(cygpath -u "$RUNNER_TEMP" 2>/dev/null || echo "$RUNNER_TEMP")
+          for t in functional_transform3x3_paths functional_transform3x3_paths_contract; do
+            echo "$t:"
+            "$tmp/supportext-cmake-tests/functional/$t" | grep -E "infinite samples:|checks,"
+          done
       - name: Maintainer tools (build only)
         # rows_bench and rows_compat_measure (tests/cmake, built on demand) and filtering_table (its own project,
         # tests/cmake/tools/filtering_table) are not run here, but they must keep compiling: rows_compat_measure

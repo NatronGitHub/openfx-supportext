@@ -299,8 +299,9 @@ transform3x3EdgeCutOf(const Transform3x3Sampling& s,
 }
 
 // The interpolation of transform3x3InterpolateRow at the source position (fx, fy), with the derivatives J. Traits: the
-// variant of Rows, and with Rows (compat), compat what it knows of the row (ofxsFilterInterpolate2DRows).
-template <class PIX, int nComponents, FilterEnum filter, bool clamp, class Traits = OfxsFilterRowsTraits>
+// variant of Rows, and with Rows (compat), compat what it knows of the row (ofxsFilterInterpolate2DRows). limit: the
+// pixel test of Bilinear and Cubic (ofxsFilterInterpolate2D).
+template <class PIX, int nComponents, FilterEnum filter, bool clamp, class Traits = OfxsFilterRowsTraits, bool limit = true>
 void
 transform3x3Interpolate(const Transform3x3Sampling& s,
                         double fx,
@@ -323,14 +324,14 @@ transform3x3Interpolate(const Transform3x3Sampling& s,
     } else if constexpr (filter == eFilterImpulse) {
         ofxsFilterInterpolate2D<PIX, nComponents, filter, clamp>(fx, fy, s.srcImg, s.blackOutside, pix);
     } else if (s.none) {
-        ofxsFilterInterpolate2D<PIX, nComponents, filter, clamp>(fx, fy, s.srcImg, s.blackOutside, pix);
+        ofxsFilterInterpolate2D<PIX, nComponents, filter, clamp, limit>(fx, fy, s.srcImg, s.blackOutside, pix);
     } else if (s.prefilter && s.feline) {
         ofxsFilterInterpolate2DFeline<PIX, nComponents, filter, clamp>(fx, fy, J[0], J[1], J[2], J[3], s.srcImg, s.blackOutside, pix, s.felineCache,
                                                                        s.clampMode);
     } else if (s.prefilter) {
         ofxsFilterInterpolate2DPrefilter<PIX, nComponents, filter, clamp>(fx, fy, J[0], J[1], J[2], J[3], s.srcImg, s.blackOutside, pix, s.clampMode);
     } else {
-        ofxsFilterInterpolate2DSuper<PIX, nComponents, filter, clamp>(fx, fy, J[0], J[1], J[2], J[3], s.srcImg, s.blackOutside, pix);
+        ofxsFilterInterpolate2DSuper<PIX, nComponents, filter, clamp, limit>(fx, fy, J[0], J[1], J[2], J[3], s.srcImg, s.blackOutside, pix);
     }
 }
 
@@ -340,8 +341,9 @@ transform3x3Interpolate(const Transform3x3Sampling& s,
 // the loops, only which interpolation is called), and the Clamp variant is only instantiated for the filters
 // whose kernel has negative weights. With eFilterClampNegative's Clamp (s.clipNegative), the pixels are not
 // clipped (Rows clips its first pass): the caller clips them (Transform3x3Processor clips the output rows of every
-// path). Traits: the variant of Rows (transform3x3InterpolateRow chooses it).
-template <class PIX, int nComponents, FilterEnum filter, class Traits>
+// path). Traits: the variant of Rows (transform3x3InterpolateRow chooses it). limit: the pixel test of Bilinear and
+// Cubic (ofxsFilterInterpolate2D) in every pixel, for the pixels that the row test finds NaN.
+template <class PIX, int nComponents, FilterEnum filter, class Traits, bool limit = false, bool sample = false>
 void
 transform3x3InterpolateRowOf(const Transform3x3Sampling& s,
                              const OFX::Matrix3x3& H,
@@ -416,6 +418,12 @@ transform3x3InterpolateRowOf(const Transform3x3Sampling& s,
     // None and Impulse, except under Rows, don't use the derivatives: the source position only, without their four
     // divisions
     const bool positionOnly = !s.rows && ( s.none || (filter == eFilterImpulse) );
+    // Bilinear and Cubic: the row without their pixel test (limit), then one vectorized test of the row, and the
+    // pixels that are NaN again with it (a NaN made from infinite samples gives their limit, a NaN sample NaN); Rows
+    // takes its own limits
+    constexpr bool rowTest = !limit && !sample && ( (filter == eFilterBilinear) || (filter == eFilterCubic) );
+    constexpr bool pixelLimit = !rowTest && !( sample && ( (filter == eFilterBilinear) || (filter == eFilterCubic) ) );
+    [[maybe_unused]] float* const row = pixels;
     for (int x = x1; x < x2; ++x, pixels += nComponents) {
         double fx, fy, J[4] = { 0., 0., 0., 0. };
         OFX::Point3D t;
@@ -437,18 +445,35 @@ transform3x3InterpolateRowOf(const Transform3x3Sampling& s,
             }
         } else if constexpr ( ofxsFilterUsesClamp(filter) ) {
             if (s.clamp) {
-                transform3x3Interpolate<PIX, nComponents, filter, true, Traits>(s, fx, fy, J, pixels, rowsRow, compat);
+                transform3x3Interpolate<PIX, nComponents, filter, true, Traits, pixelLimit>(s, fx, fy, J, pixels, rowsRow, compat);
             } else {
-                transform3x3Interpolate<PIX, nComponents, filter, false, Traits>(s, fx, fy, J, pixels, rowsRow, compat);
+                transform3x3Interpolate<PIX, nComponents, filter, false, Traits, pixelLimit>(s, fx, fy, J, pixels, rowsRow, compat);
             }
         } else if ( !boxCorners || !ofxsFilterInterpolate2DBoxCorners<PIX, nComponents>(H, x, y, fx, fy, J, s.srcImg, s.blackOutside, pixels) ) {
-            transform3x3Interpolate<PIX, nComponents, filter, false, Traits>(s, fx, fy, J, pixels, rowsRow, compat);
+            transform3x3Interpolate<PIX, nComponents, filter, false, Traits, pixelLimit>(s, fx, fy, J, pixels, rowsRow, compat);
+        }
+    }
+    if constexpr (rowTest) {
+        if (s.rows) {
+            return;
+        }
+        const int n = (x2 - x1) * nComponents;
+        const bool nan = ofxsFilterAnyNaN( row, (size_t)n );
+        if ( UNLIKELY(nan) ) {
+            for (int x = x1; x < x2; ++x) {
+                float* p = &row[(size_t)(x - x1) * nComponents];
+                const bool pixelNaN = ofxsFilterAnyNaN<nComponents>(p);
+                if (pixelNaN) {
+                    transform3x3InterpolateRowOf<PIX, nComponents, filter, Traits, true>(s, H, y, x, x + 1, p);
+                }
+            }
         }
     }
 }
 
-// The kernel of Transform3x3Processor (transform3x3InterpolateRowOf): Rows (compat) or every other mode
-template <class PIX, int nComponents, FilterEnum filter>
+// The kernel of Transform3x3Processor (transform3x3InterpolateRowOf): Rows (compat) or every other mode. sample: Bilinear
+// and Cubic without their row test, for the motion blur's samples, whose mean the motion blur tests.
+template <class PIX, int nComponents, FilterEnum filter, bool sample = false>
 void
 transform3x3InterpolateRow(const Transform3x3Sampling& s,
                            const OFX::Matrix3x3& H,
@@ -458,9 +483,9 @@ transform3x3InterpolateRow(const Transform3x3Sampling& s,
                            float* pixels)
 {
     if (s.rowsCompat) {
-        transform3x3InterpolateRowOf<PIX, nComponents, filter, OfxsFilterRowsCompatTraits>(s, H, y, x1, x2, pixels);
+        transform3x3InterpolateRowOf<PIX, nComponents, filter, OfxsFilterRowsCompatTraits, false, sample>(s, H, y, x1, x2, pixels);
     } else {
-        transform3x3InterpolateRowOf<PIX, nComponents, filter, OfxsFilterRowsTraits>(s, H, y, x1, x2, pixels);
+        transform3x3InterpolateRowOf<PIX, nComponents, filter, OfxsFilterRowsTraits, false, sample>(s, H, y, x1, x2, pixels);
     }
 }
 
@@ -526,8 +551,6 @@ struct Transform3x3AxisOf
 {
     static constexpr bool sinc = (filter == eFilterLanczos4) || (filter == eFilterLanczos6) || (filter == eFilterSinc4);
     static constexpr int n = sinc ? 2 * ofxsFilterSincRadius(filter) : ( (filter == eFilterBilinear) || (filter == eFilterCubic) ) ? 2 : 4;
-    // the weighted sums (ofxsFilterWeightedSum), whose NaN from infinite samples is replaced by its limit
-    static constexpr bool weighted = (filter != eFilterBilinear) && (filter != eFilterCubic);
 
     // the axis at the source position f, on an axis of the bounds [lo, hi)
     static void make(double f,
@@ -556,15 +579,18 @@ struct Transform3x3AxisOf
 
     // the interpolation of the samples v at the taps of a (clamp: the plug-in's Clamp, true only for the filters
     // that use it, see transform3x3TwoPassRowsOf; limit: the limit of the sum where it is NaN, see
-    // ofxsFilterWeightedSum)
+    // ofxsFilterWeightedSum and OfxsFilterLimit)
     template <bool clamp, bool limit = true>
     static double interpolate(const Transform3x3Axis& a,
                               const double (&v)[n])
     {
-        if constexpr (filter == eFilterBilinear) {
-            return ofxsFilterLinear(v[0], v[1], a.d);
-        } else if constexpr (filter == eFilterCubic) {
-            return ofxsFilterCubic(v[0], v[1], a.d, clamp);
+        if constexpr ( (filter == eFilterBilinear) || (filter == eFilterCubic) ) {
+            // with limit, on the limits of the samples (OfxsFilterLimit)
+            typedef typename std::conditional<limit, OfxsFilterLimit, double>::type T;
+            const T Ic = v[0], In = v[1];
+
+            return ofxsFilterLimitValue( (filter == eFilterBilinear) ? ofxsFilterLinear<T, false>(Ic, In, a.d) :
+                                         ofxsFilterCubic<T, false>(Ic, In, a.d, clamp) );
         } else {
             // the weighted sum of the taps, clamped to the two nearest (as ofxsFilterSeparable2D)
             return ofxsFilterWeightedSum<n, clamp, limit>(a.w, v);
@@ -586,11 +612,15 @@ struct Transform3x3TwoPassRows
     // out[k * nComponents + c], k < n: the interpolation along x at a[k] of the source row (its pixels from x1, or
     // NULL outside the bounds; 0 outside [x1, x2))
     void (*across[2])(const PIX* row, int x1, int x2, const Transform3x3Axis* a, int n, double* out);
+    // across's NaN values, made from infinite samples, replaced by their limits
+    void (*acrossLimit[2])(const PIX* row, int x1, int x2, const Transform3x3Axis* a, int n, double* out);
     // out[r * nComponents + c], r < rows: across at a of the source rows row, row + rowBytes, ... (inside the
     // bounds): one call per output row in the swapped path, instead of one per source row (#323)
     void (*acrossRows[2])(const PIX* row, std::ptrdiff_t rowBytes, int rows, int x1, int x2, const Transform3x3Axis& a, double* out);
     // pixels[x * nComponents + c], x < n: the interpolation along y at a of the rows h[0] ... h[taps - 1]
-    void (*down[2])(const double* const* h, const Transform3x3Axis& a, int n, float* pixels);
+    // (true if a pixel is NaN: the caller replaces the NaN values of the rows h, acrossLimit, then calls downLimit)
+    bool (*down[2])(const double* const* h, const Transform3x3Axis& a, int n, float* pixels);
+    void (*downLimit[2])(const double* const* h, const Transform3x3Axis& a, int n, float* pixels);
     // pixels[x * nComponents + c], x < n: the interpolation along y at a[x] of the rows v of the source rows
     // [jlo, jhi], and outside them of outside
     void (*gather[2])(const double* v, int jlo, int jhi, double outside, const Transform3x3Axis* a, int n, float* pixels);
@@ -611,16 +641,11 @@ struct Transform3x3TwoPassSteps
                           int n,
                           const Value& value)
     {
-        if constexpr (Of::weighted) {
-            bool nan = false;
+        const bool nan = ofxsFilterAnyNaN( out, (size_t)(n * nComponents) );
+        if ( UNLIKELY(nan) ) {
             for (int i = 0; i < n * nComponents; ++i) {
-                nan |= std::isnan(out[i]);
-            }
-            if ( UNLIKELY(nan) ) {
-                for (int i = 0; i < n * nComponents; ++i) {
-                    if ( std::isnan(out[i]) ) {
-                        out[i] = value(i / nComponents, i % nComponents);
-                    }
+                if ( std::isnan(out[i]) ) {
+                    out[i] = value(i / nComponents, i % nComponents);
                 }
             }
         }
@@ -638,12 +663,15 @@ struct Transform3x3TwoPassSteps
         }
     }
 
-    static void across(const PIX* row,
-                       int x1,
-                       int x2,
-                       const Transform3x3Axis* a,
-                       int n,
-                       double* out)
+    // across without its NaN test (transform3x3RenderTwoPass tests the output row, and calls acrossLimit on the rows
+    // that it read where a pixel is NaN), or with it (test, acrossRows), or only the test and the limits (repair)
+    template <bool test, bool repair = false>
+    static void acrossOf(const PIX* row,
+                         int x1,
+                         int x2,
+                         const Transform3x3Axis* a,
+                         int n,
+                         double* out)
     {
         const auto value = [&](int k, int c, auto limit) {
             double v[Of::n];
@@ -654,12 +682,36 @@ struct Transform3x3TwoPassSteps
 
             return Of::template interpolate<clamp, decltype(limit)::value>(a[k], v);
         };
-        for (int k = 0; k < n; ++k) {
-            for (int c = 0; c < nComponents; ++c) {
-                out[(size_t)k * nComponents + c] = value(k, c, std::false_type());
+        if constexpr (!repair) {
+            for (int k = 0; k < n; ++k) {
+                for (int c = 0; c < nComponents; ++c) {
+                    out[(size_t)k * nComponents + c] = value(k, c, std::false_type());
+                }
             }
         }
-        repairNaN(out, n, [&](int k, int c) { return value(k, c, std::true_type()); });
+        if constexpr (test || repair) {
+            repairNaN(out, n, [&](int k, int c) { return value(k, c, std::true_type()); });
+        }
+    }
+
+    static void across(const PIX* row,
+                       int x1,
+                       int x2,
+                       const Transform3x3Axis* a,
+                       int n,
+                       double* out)
+    {
+        acrossOf<false>(row, x1, x2, a, n, out);
+    }
+
+    NEVER_INLINE static void acrossLimit(const PIX* row,
+                                         int x1,
+                                         int x2,
+                                         const Transform3x3Axis* a,
+                                         int n,
+                                         double* out)
+    {
+        acrossOf<false, true>(row, x1, x2, a, n, out);
     }
 
     static void acrossRows(const PIX* row,
@@ -671,14 +723,16 @@ struct Transform3x3TwoPassSteps
                            double* out)
     {
         for (int r = 0; r < rows; ++r) {
-            across( (const PIX*)( (const char*)row + r * rowBytes ), x1, x2, &a, 1, &out[(size_t)r * nComponents] );
+            acrossOf<true>( (const PIX*)( (const char*)row + r * rowBytes ), x1, x2, &a, 1, &out[(size_t)r * nComponents] );
         }
     }
 
-    static void down(const double* const* h,
-                     const Transform3x3Axis& a,
-                     int n,
-                     float* pixels)
+    // down, or with repair the limits of its NaN pixels (downLimit); returns whether a pixel is NaN (without repair)
+    template <bool repair>
+    static bool downOf(const double* const* h,
+                       const Transform3x3Axis& a,
+                       int n,
+                       float* pixels)
     {
         const auto value = [&](int x, int c, auto limit) {
             double v[Of::n];
@@ -688,12 +742,36 @@ struct Transform3x3TwoPassSteps
 
             return (float)Of::template interpolate<clamp, decltype(limit)::value>(a, v);
         };
-        for (int x = 0; x < n; ++x) {
-            for (int c = 0; c < nComponents; ++c) {
-                pixels[(size_t)x * nComponents + c] = value(x, c, std::false_type());
+        if constexpr (repair) {
+            repairNaN(pixels, n, [&](int x, int c) { return value(x, c, std::true_type()); });
+
+            return false;
+        } else {
+            for (int x = 0; x < n; ++x) {
+                for (int c = 0; c < nComponents; ++c) {
+                    pixels[(size_t)x * nComponents + c] = value(x, c, std::false_type());
+                }
             }
+            const bool nan = ofxsFilterAnyNaN( pixels, (size_t)(n * nComponents) );
+
+            return nan;
         }
-        repairNaN(pixels, n, [&](int x, int c) { return value(x, c, std::true_type()); });
+    }
+
+    static bool down(const double* const* h,
+                     const Transform3x3Axis& a,
+                     int n,
+                     float* pixels)
+    {
+        return downOf<false>(h, a, n, pixels);
+    }
+
+    NEVER_INLINE static void downLimit(const double* const* h,
+                                       const Transform3x3Axis& a,
+                                       int n,
+                                       float* pixels)
+    {
+        downOf<true>(h, a, n, pixels);
     }
 
     static void gather(const double* rows,
@@ -799,7 +877,7 @@ Transform3x3TwoPassRows<PIX, nComponents>
 transform3x3TwoPassRowsOf()
 {
     if constexpr ( !ofxsFilterIsKernel(filter) ) {
-        return Transform3x3TwoPassRows<PIX, nComponents>{ 0, false, NULL, { NULL, NULL }, { NULL, NULL }, { NULL, NULL }, { NULL, NULL }, NULL };
+        return Transform3x3TwoPassRows<PIX, nComponents>{ 0, false, nullptr, { nullptr, nullptr }, { nullptr, nullptr }, { nullptr, nullptr }, { nullptr, nullptr }, { nullptr, nullptr }, { nullptr, nullptr }, nullptr };
     } else {
         typedef Transform3x3TwoPassSteps<PIX, nComponents, filter, false> S;
         // [1], clamped: the clamped steps for the filters that use Clamp; for the others, the same steps as [0],
@@ -807,8 +885,9 @@ transform3x3TwoPassRowsOf()
         typedef Transform3x3TwoPassSteps<PIX, nComponents, filter, ofxsFilterUsesClamp(filter)> Sc;
 
         return Transform3x3TwoPassRows<PIX, nComponents>{ Transform3x3AxisOf<filter>::n, ofxsFilterUsesClamp(filter), &S::axes,
-                                                          { &S::across, &Sc::across }, { &S::acrossRows, &Sc::acrossRows },
-                                                          { &S::down, &Sc::down }, { &S::gather, &Sc::gather },
+                                                          { &S::across, &Sc::across }, { &S::acrossLimit, &Sc::acrossLimit },
+                                                          { &S::acrossRows, &Sc::acrossRows }, { &S::down, &Sc::down },
+                                                          { &S::downLimit, &Sc::downLimit }, { &S::gather, &Sc::gather },
                                                           &transform3x3RenderRowsAligned<PIX, nComponents, filter> };
     }
 }
@@ -854,8 +933,10 @@ transform3x3RenderTwoPass(const Transform3x3Sampling& s,
         // an output row are within T consecutive source rows
         std::vector<double> rows( (size_t)T * W * nComponents );
         long long cached[6];
+        bool limits[6]; // the slot's NaN values are replaced by their limits (acrossLimit)
         for (int i = 0; i < T; ++i) {
             cached[i] = LLONG_MIN;
+            limits[i] = false;
         }
         for (int y = window.y1; y < window.y2; ++y) {
             if ( out.abort() ) {
@@ -872,10 +953,22 @@ transform3x3RenderTwoPass(const Transform3x3Sampling& s,
                 if (cached[slot] != j) {
                     k.across[clamp](srcRow(j), b.x1, b.x2, cols.data(), W, hs);
                     cached[slot] = j;
+                    limits[slot] = false;
                 }
                 h[i] = hs;
             }
-            k.down[clamp](h, ay, W, pixels.data());
+            // a NaN pixel: the limits of the NaN values of the rows it read (each row once), then of the pixels
+            if ( UNLIKELY( k.down[clamp](h, ay, W, pixels.data()) ) ) {
+                for (int i = 0; i < T; ++i) {
+                    const int j = ay.tap[i];
+                    const int slot = (int)( ( (long long)j % T + T ) % T );
+                    if (!limits[slot]) {
+                        k.acrossLimit[clamp](srcRow(j), b.x1, b.x2, cols.data(), W, &rows[(size_t)slot * W * nComponents]);
+                        limits[slot] = true;
+                    }
+                }
+                k.downLimit[clamp](h, ay, W, pixels.data());
+            }
             out.row(y, window.x1, window.x2, pixels.data());
         }
     } else {
@@ -930,9 +1023,11 @@ public:
                           InterpolateRow interpolateRow,
                           const TwoPassRows& twoPassRows,
                           bool masked,
-                          bool clamp)
+                          bool clamp,
+                          InterpolateRow sampleRow = nullptr)
         : Transform3x3ProcessorBase(instance, filter, clamp)
         , _interpolateRow(interpolateRow)
+        , _sampleRow(sampleRow ? sampleRow : interpolateRow)
         , _twoPassRows(twoPassRows)
         , _masked(masked)
     {
@@ -941,6 +1036,7 @@ public:
 
 private:
     const InterpolateRow _interpolateRow;
+    const InterpolateRow _sampleRow; // the motion blur's samples (transform3x3InterpolateRow with sample)
     const TwoPassRows _twoPassRows;
     const bool _masked;
     // the first row not yet given to a thread (multiThreadFunction)
@@ -1358,6 +1454,32 @@ private:
             float* pix = pixels.data();
 
             for (int x = procWindow.x1; x < procWindow.x2; ++x, pix += nComponents) {
+                // the sample k of the pixel, whose seed is seedOf, into tmpPix; returns its transform
+                bool replay = false; // the samples again, each with its limits
+                const auto sampleAt = [&](int k,
+                                          unsigned int seedOf,
+                                          int minsamples) {
+                    int t;
+                    if (k < minsamples) {
+                        // distribute the first samples evenly over the interval
+                        t = (int)( ( k  + ofxsTransform3x3VanDerCorput2(seedOf) ) * _invtransformsize / (double)minsamples );
+                    } else {
+                        t = (int)(ofxsTransform3x3VanDerCorput2(seedOf) * _invtransformsize);
+                    }
+                    // NON-GENERIC TRANSFORM
+                    s.edgeCut = edgeCuts.empty() ? nullptr : &edgeCuts[t];
+                    if (crossPerRow) {
+                        if (!rowsCrossed[t]) {
+                            ofxsFilterRowsCrossOfRow(_invtransform[t], y, s.srcImg->getRegionOfDefinition(), s.rowsFormat, s.format,
+                                                     edgeCuts[t].boxed ? &edgeCuts[t].box : nullptr, &rowsCrosses[t]);
+                            rowsCrossed[t] = 1;
+                        }
+                        s.rowsCross = &rowsCrosses[t];
+                    }
+                    (replay ? _interpolateRow : _sampleRow)(s, _invtransform[t], y, x, x + 1, tmpPix);
+
+                    return t;
+                };
                 double acc = 0.;
                 double accPix[nComponents];
                 double accPix2[nComponents];
@@ -1369,30 +1491,14 @@ private:
                     mean[c] = 0.;
                     var[c] = (double)maxValue * maxValue;
                 }
-                unsigned int seed = (unsigned int)( hash(hash( x + (unsigned int)(0x10000 * _motionblur) ) + y) );
+                const unsigned int seed0 = (unsigned int)( hash(hash( x + (unsigned int)(0x10000 * _motionblur) ) + y) );
+                unsigned int seed = seed0;
                 int sample = 0;
                 const int minsamples = kTransform3x3ProcessorMotionBlurMinIterations; // minimum number of samples (at most maxIt/3
                 int maxsamples = minsamples;
                 while (sample < maxsamples) {
                     for (; sample < maxsamples; ++sample, ++seed) {
-                        int t;
-                        if (sample < minsamples) {
-                            // distribute the first samples evenly over the interval
-                            t = (int)( ( sample  + ofxsTransform3x3VanDerCorput2(seed) ) * _invtransformsize / (double)minsamples );
-                        } else {
-                            t = (int)(ofxsTransform3x3VanDerCorput2(seed) * _invtransformsize);
-                        }
-                        // NON-GENERIC TRANSFORM
-                        s.edgeCut = edgeCuts.empty() ? NULL : &edgeCuts[t];
-                        if (crossPerRow) {
-                            if (!rowsCrossed[t]) {
-                                ofxsFilterRowsCrossOfRow(_invtransform[t], y, s.srcImg->getRegionOfDefinition(), s.rowsFormat, s.format,
-                                                         edgeCuts[t].boxed ? &edgeCuts[t].box : nullptr, &rowsCrosses[t]);
-                                rowsCrossed[t] = 1;
-                            }
-                            s.rowsCross = &rowsCrosses[t];
-                        }
-                        _interpolateRow(s, _invtransform[t], y, x, x + 1, tmpPix);
+                        const int t = sampleAt(sample, seed, minsamples);
                         if (!_invtransformalpha) {
                             for (int c = 0; c < nComponents; ++c) {
                                 accPix[c] += tmpPix[c];
@@ -1461,6 +1567,26 @@ private:
                                     }
                                 }
                             }
+                        }
+                    }
+                }
+                // +inf and -inf samples, or an infinite sample of weight 0, made a NaN mean: the same samples again (a NaN
+                // mean doesn't change their number), summed on their limits (OfxsFilterLimit)
+                const bool nan = ofxsFilterAnyNaN<nComponents>(mean);
+                if ( UNLIKELY(nan) && (sample > 0) ) {
+                    OfxsFilterLimit lim[nComponents];
+                    replay = true;
+                    seed = seed0;
+                    for (int k = 0; k < sample; ++k, ++seed) {
+                        const int t = sampleAt(k, seed, minsamples);
+                        const double w = _invtransformalpha ? _invtransformalpha[t] : 1.;
+                        for (int c = 0; c < nComponents; ++c) {
+                            lim[c] += w * OfxsFilterLimit(tmpPix[c]);
+                        }
+                    }
+                    for (int c = 0; c < nComponents; ++c) {
+                        if ( std::isnan(mean[c]) ) {
+                            mean[c] = ( lim[c] / (_invtransformalpha ? acc : (double)sample) ).value();
                         }
                     }
                 }

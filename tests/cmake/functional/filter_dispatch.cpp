@@ -352,7 +352,7 @@ testBCWeights(double B,
 }
 
 // The limit of the weighted sum of v with the weights w, every infinite sample being the same huge value (the
-// convention of ofxsMerging.h's MergeLimit): the net weight of +inf minus -inf decides the sign, and where it is 0
+// convention of ofxsNonFinite.h's MergeLimit): the net weight of +inf minus -inf decides the sign, and where it is 0
 // the finite samples' sum is the result; NaN if a sample is NaN
 double
 limitSum(const double* w,
@@ -415,8 +415,12 @@ twoPassStepsGiveLimits(const double (&w)[4],
     }
     double across[8];
     float down[8], gather[8];
+    // as transform3x3RenderTwoPass calls them: across, then where down finds a NaN, the limits of the rows and pixels
     Steps::across(&srcf[0][0], 0, 8, a, 2, across);
-    Steps::down(h, a[0], 2, down);
+    Steps::acrossLimit(&srcf[0][0], 0, 8, a, 2, across);
+    if ( Steps::down(h, a[0], 2, down) ) {
+        Steps::downLimit(h, a[0], 2, down);
+    }
     Steps::gather(&src[0][0], 0, 7, 0., a, 2, gather);
     bool ok = true;
     for (int x = 0; x < 2; ++x) {
@@ -527,6 +531,39 @@ testInfinities(BC1D f1,
     check(ok2, "infinite samples, 2D: never NaN", filter, false);
     check(okSep, "infinite samples, per-pixel separable sum (RGBA and one component): the 2D filter's value", filter, false);
     check(okAxis, "infinite samples, two-pass steps (across, down, gather): the limit, never NaN", filter, false);
+}
+
+// Bilinear and Cubic, the public 1D filters (ofxsFilterLinear, ofxsFilterCubic), on infinite samples: the limit of
+// their weighted sum, the weights 1 - t and t (t = d for Bilinear, d^2 (3 - 2 d) for Cubic), then Clamp; never NaN,
+// and NaN for a NaN sample
+void
+testLinearCubicInfinities()
+{
+    const double inf = HUGE_VAL;
+    const double sets[][2] = { { 0., inf }, { inf, 0. }, { -inf, 1. }, { inf, -inf }, { -inf, inf }, { inf, inf } };
+    bool okL = true, okC = true, okNaN = true;
+    for (double d : { 0., 0.25, 0.5, 1. }) {
+        for (const double (&v)[2] : sets) {
+            const double wl[2] = { 1. - d, d };
+            const double el = limitSum(wl, v, 2);
+            const double gl = OFX::ofxsFilterLinear(v[0], v[1], d);
+            okL = okL && ( std::isinf(el) ? (gl == el) : ( std::isfinite(gl) && (std::abs(gl - el) <= 1e-12) ) );
+            const double t = d * d * (3. - 2. * d);
+            const double wc[2] = { 1. - t, t };
+            for (bool clamp : { false, true }) {
+                double ec = limitSum(wc, v, 2);
+                if (clamp) {
+                    ec = clampTo(ec, v[0], v[1]);
+                }
+                const double gc = OFX::ofxsFilterCubic(v[0], v[1], d, clamp);
+                okC = okC && ( std::isinf(ec) ? (gc == ec) : ( std::isfinite(gc) && (std::abs(gc - ec) <= 1e-12) ) );
+            }
+        }
+        okNaN = okNaN && std::isnan( OFX::ofxsFilterLinear((double)NAN, inf, d) ) && std::isnan( OFX::ofxsFilterCubic(inf, (double)NAN, d, true) );
+    }
+    check(okL, "infinite samples, Bilinear 1D: the limit, never NaN", OFX::eFilterBilinear, false);
+    check(okC, "infinite samples, Cubic 1D: the limit, never NaN", OFX::eFilterCubic, false);
+    check(okNaN, "a NaN sample, Bilinear and Cubic 1D: NaN", OFX::eFilterBilinear, false);
 }
 
 // Exact's widened sinc taps against the normalised kernel, and exact zeros at the integer distances
@@ -674,6 +711,7 @@ main()
     testInfinities<OFX::eFilterMitchell>(&OFX::ofxsFilterMitchell<double>, &OFX::ofxsFilterMitchell2D<double>);
     testInfinities<OFX::eFilterParzen>(&OFX::ofxsFilterParzen<double>, &OFX::ofxsFilterParzen2D<double>);
     testInfinities<OFX::eFilterNotch>(&OFX::ofxsFilterNotch<double>, &OFX::ofxsFilterNotch2D<double>);
+    testLinearCubicInfinities();
     testPrefilterSincTaps<OFX::eFilterLanczos4>();
     testPrefilterSincTaps<OFX::eFilterLanczos6>();
     testPrefilterSincTaps<OFX::eFilterSinc4>();

@@ -40,7 +40,6 @@
 #include "ofxsParamHelpers.h"
 #include "ofxsMacros.h" // OFXS_PI
 #include "ofxsMatrix2D.h" // Matrix3x3
-#include "ofxsMerging.h" // mergeLimitDot
 
 namespace OFX {
 // GENERIC
@@ -721,18 +720,286 @@ ofxsFilterClampVal(OfxsFilterD4 I,
 }
 #endif
 
+// The limit of a linear formula of the samples (a weighted sum, a filter's interpolation, its clamps), every infinite
+// sample being the same huge value M: f + m M, so that 0 x inf and inf - inf, which make a NaN in double, cancel
+// as their limit does (a zero weight ignores its sample, opposite infinities of exactly equal weights cancel,
+// otherwise the larger weight wins: weights that differ by a rounding leave the sign of that rounding), the
+// convention of ofxsNonFinite.h's MergeLimit, restricted to degree 1 (the filters multiply samples by constants only).
+// Unlike MergeLimit, a NaN sample is a valid input, which stays NaN. The filters compute on double and, only where
+// that gave a NaN, again on OfxsFilterLimit (the cold path of their NaN tests).
+class OfxsFilterLimit
+{
+public:
+    OfxsFilterLimit(double v = 0.) // implicit, so that the formulas read as they do on doubles
+        : _f( std::isinf(v) ? 0. : v )
+        , _m( std::isinf(v) ? ( (v > 0.) ? 1. : -1. ) : 0. )
+    {
+    }
+
+    OfxsFilterLimit& operator+=(const OfxsFilterLimit& y)
+    {
+        _f += y._f;
+        _m += y._m;
+
+        return *this;
+    }
+
+    friend OfxsFilterLimit operator+(OfxsFilterLimit x,
+                                     const OfxsFilterLimit& y)
+    {
+        return x += y;
+    }
+
+    OfxsFilterLimit& operator-=(const OfxsFilterLimit& y)
+    {
+        _f -= y._f;
+        _m -= y._m;
+
+        return *this;
+    }
+
+    friend OfxsFilterLimit operator-(const OfxsFilterLimit& x,
+                                     const OfxsFilterLimit& y)
+    {
+        return OfxsFilterLimit(x._f - y._f, x._m - y._m);
+    }
+
+    friend OfxsFilterLimit operator*(double k,
+                                     const OfxsFilterLimit& x)
+    {
+        return OfxsFilterLimit(k * x._f, k * x._m);
+    }
+
+    friend OfxsFilterLimit operator*(const OfxsFilterLimit& x,
+                                     double k)
+    {
+        return k * x;
+    }
+
+    friend OfxsFilterLimit operator/(const OfxsFilterLimit& x,
+                                     double k)
+    {
+        return OfxsFilterLimit(x._f / k, x._m / k);
+    }
+
+    // the order of the limits (M before the finite part), false with a NaN, as on doubles, for std::min and std::max
+    friend bool operator<(const OfxsFilterLimit& x,
+                          const OfxsFilterLimit& y)
+    {
+        return !x.isNaN() && !y.isNaN() && ( (x._m < y._m) || ( (x._m == y._m) && (x._f < y._f) ) );
+    }
+
+    friend bool operator<=(const OfxsFilterLimit& x,
+                           const OfxsFilterLimit& y)
+    {
+        return !(y < x) && !x.isNaN() && !y.isNaN();
+    }
+
+    bool isNaN() const
+    {
+        return std::isnan(_f) || std::isnan(_m);
+    }
+
+    // the limit: NaN from a NaN sample, +-inf where M remains, else the finite part
+    double value() const
+    {
+        return isNaN() ? (_f + _m) : (_m > 0.) ? HUGE_VAL : (_m < 0.) ? -HUGE_VAL : _f;
+    }
+
+private:
+    OfxsFilterLimit(double f,
+                    double m)
+        : _f(f)
+        , _m(m)
+    {
+    }
+
+    double _f; // the finite part
+    double _m; // the coefficient of M
+};
+
+// The value of a sum computed on double or on OfxsFilterLimit
+inline double
+ofxsFilterLimitValue(double v)
+{
+    return v;
+}
+
+inline double
+ofxsFilterLimitValue(const OfxsFilterLimit& v)
+{
+    return v.value();
+}
+
+inline bool
+ofxsFilterIsNaN(double v)
+{
+    return std::isnan(v);
+}
+
+inline bool
+ofxsFilterIsNaN(const OfxsFilterLimit& v)
+{
+    return v.isNaN();
+}
+
+// Whether one of the n values v (double or float) is NaN, in one test: their sum is NaN if one of them is, or if they
+// hold opposite infinities, a false alarm after which the cold path finds no NaN value to replace. The sum adds the
+// channels c and c + 2, the lanes of the vectors in which the loops keep them, so that the test doesn't make the
+// compiler permute those lanes (testing each value lets it pair them into unordered comparisons, 0 with 3 and 1 with 2,
+// and gather every load of the loop into that order)
+template <int n, class T>
+inline bool
+ofxsFilterAnyNaN(const T* v)
+{
+    static_assert(std::is_floating_point<T>::value, "double or float");
+    if constexpr (n == 4) {
+        return std::isnan( (v[0] + v[2]) + (v[1] + v[3]) );
+    } else {
+        T s = v[0];
+        for (int c = 1; c < n; ++c) {
+            s += v[c];
+        }
+
+        return std::isnan(s);
+    }
+}
+
+// Whether one of the n values v of a row (or of a run of pixels) is NaN: one scan, which vectorizes. Clang vectorizes
+// the plain loop of bools and is fastest with it. GCC (13, -O3, x86-64) doesn't vectorize that loop, only an "or" of
+// integer flags over independent lanes (8 here), which is 3 to 6 times as fast on a row of floats or doubles.
 template <class T>
+inline bool
+ofxsFilterAnyNaN(const T* v,
+                 size_t n)
+{
+#if defined(__clang__)
+    bool nan = false;
+    for (size_t i = 0; i < n; ++i) {
+        nan |= std::isnan(v[i]);
+    }
+
+    return nan;
+#else
+    constexpr int kLanes = 8;
+    int lane[kLanes] = {};
+    size_t i = 0;
+    for (; i + kLanes <= n; i += kLanes) {
+        for (int j = 0; j < kLanes; ++j) {
+            lane[j] |= (int)std::isnan(v[i + j]);
+        }
+    }
+    int nan = 0;
+    for (; i < n; ++i) {
+        nan |= (int)std::isnan(v[i]);
+    }
+    for (int j = 0; j < kLanes; ++j) {
+        nan |= lane[j];
+    }
+
+    return nan != 0;
+#endif
+}
+
+template <int n>
+inline bool
+ofxsFilterAnyNaN(const OfxsFilterLimit* v)
+{
+    bool nan = false;
+    for (int c = 0; c < n; ++c) {
+        nan |= v[c].isNaN();
+    }
+
+    return nan;
+}
+
+// A sample x (a pixel value, a double, or already a limit) as a term of a sum of type A (double or OfxsFilterLimit)
+template <class A, class T>
+inline A
+ofxsFilterAcc(const T& x)
+{
+    if constexpr ( std::is_same<T, OfxsFilterLimit>::value ) {
+        return x;
+    } else {
+        return A( (double)x );
+    }
+}
+
+// The result of a pass, given to the next pass as a sample: on doubles itself, on limits its limit (+-inf or finite), so
+// that each pass of a separable render takes its own limit, whether it stores its results (two passes, the row buffer,
+// Feline's lazy render) or not (per pixel)
+inline double
+ofxsFilterPassLimit(double v)
+{
+    return v;
+}
+
+inline OfxsFilterLimit
+ofxsFilterPassLimit(const OfxsFilterLimit& v)
+{
+    return OfxsFilterLimit( v.value() );
+}
+
+// sums(OfxsFilterLimit(), args...), out of line: the cold path of a sum written once as a generic lambda on its type A
+// (double, or OfxsFilterLimit), so that the hot function inlines only its double form
+template <class F, class... Args>
+NEVER_INLINE void
+ofxsFilterLimitCall(const F& sums,
+                    Args... args)
+{
+    sums(OfxsFilterLimit(), args...);
+}
+
+// ofxsFilterClampVal on the limits: a NaN stays NaN
+inline OfxsFilterLimit
+ofxsFilterClampVal(const OfxsFilterLimit& I,
+                   const OfxsFilterLimit& Ic,
+                   const OfxsFilterLimit& In)
+{
+    const OfxsFilterLimit Imin = (std::min)(Ic, In);
+    if (I < Imin) {
+        return Imin;
+    }
+    const OfxsFilterLimit Imax = (std::max)(Ic, In);
+    if (Imax < I) {
+        return Imax;
+    }
+
+    return I;
+}
+
+template <>
+struct OfxsFilterSample<OfxsFilterLimit> : std::true_type {};
+
+// ofxsFilterClipNegative on a limit
+inline OfxsFilterLimit
+ofxsFilterClipNegative(const OfxsFilterLimit& v)
+{
+    return (v < OfxsFilterLimit(0.)) ? OfxsFilterLimit(0.) : v;
+}
+
+// Bilinear and Cubic between the samples Ic and In at d. With limit (on double), where the formula gives a NaN, its
+// limit on the samples' (OfxsFilterLimit): an infinite sample gives +-inf or a finite value, a NaN sample NaN. The
+// renders compute without it, and test their pixel or row once (ofxsFilterInterpolate2D, Transform3x3TwoPassSteps).
+template <class T, bool limit = true>
 inline
 T
 ofxsFilterLinear(T Ic,
                  T In,
                  double d)
 {
-    static_assert(OfxsFilterSample<T>::value, "the samples are double or OfxsFilterD4");
-    return Ic + d * (In - Ic);
+    static_assert(OfxsFilterSample<T>::value, "the samples are double, OfxsFilterD4 or OfxsFilterLimit");
+    T I = Ic + d * (In - Ic);
+    if constexpr ( limit && std::is_same<T, double>::value ) {
+        if ( UNLIKELY( std::isnan(I) ) ) {
+            I = ofxsFilterLinear<OfxsFilterLimit, false>(Ic, In, d).value();
+        }
+    }
+
+    return I;
 }
 
-template <class T>
+template <class T, bool limit = true>
 inline
 T
 ofxsFilterCubic(T Ic,
@@ -740,8 +1007,13 @@ ofxsFilterCubic(T Ic,
                 double d,
                 bool clamp)
 {
-    static_assert(OfxsFilterSample<T>::value, "the samples are double or OfxsFilterD4");
+    static_assert(OfxsFilterSample<T>::value, "the samples are double, OfxsFilterD4 or OfxsFilterLimit");
     T I = Ic + d * d * ( (-3 * Ic + 3 * In ) + d * (2 * Ic - 2 * In ) );
+    if constexpr ( limit && std::is_same<T, double>::value ) {
+        if ( UNLIKELY( std::isnan(I) ) ) {
+            I = ofxsFilterCubic<OfxsFilterLimit, false>(Ic, In, d, false).value();
+        }
+    }
 
     if (clamp) {
         I = ofxsFilterClampVal(I, Ic, In);
@@ -837,10 +1109,10 @@ ofxsFilterBCWeights(double d,
 }
 
 // The weighted sum I of the N samples v with the weights w where it is NaN: if a sample is NaN, I; else its limit
-// (mergeLimitDot, every infinite sample being the same huge value: a zero weight ignores its sample, opposite
-// infinities of the same weight cancel, otherwise the larger weight wins), so that 0 x inf and inf - inf don't
-// make a NaN: an infinite sample gives +-inf or a finite value, and only a NaN sample gives NaN. Never inlined: only
-// non-finite data call it, and the interpolation's sums stay small.
+// (OfxsFilterLimit: a zero weight ignores its sample, opposite infinities of exactly equal weights cancel, otherwise
+// the larger weight wins), so that 0 x inf and inf - inf don't make a NaN: an infinite sample gives +-inf or a finite
+// value, and only a NaN sample gives NaN. Never inlined: only non-finite data call it, and the interpolation's sums
+// stay small.
 template <int N>
 NEVER_INLINE
 double
@@ -848,15 +1120,15 @@ ofxsFilterWeightedSumLimit(const double* w,
                            const double (&v)[N],
                            double I)
 {
-    double m[N];
+    OfxsFilterLimit s;
     for (int i = 0; i < N; ++i) {
         if ( std::isnan(v[i]) ) {
             return I;
         }
-        m[i] = w[i];
+        s += w[i] * OfxsFilterLimit(v[i]);
     }
 
-    return MergeImages2D::mergeLimitDot(m, v);
+    return s.value();
 }
 
 #ifdef OFXS_FILTER_HAS_D4
@@ -1251,8 +1523,9 @@ ofxsFilterSincWeights(double d,
 
 /// @brief Add to vector v the integral of the signal contained in l, seen as piecewise constant, from x1 to x2.
 /// x = 0 corresponds to the left of the first pixel, x = 1 corresponds to the right of the first pixel / left of the second pixel
+/// V is float, or OfxsFilterLimit on the cold path of a NaN made from infinite samples (ofxsFilterIntegrate2dLimit).
 ///
-template <class PIX>
+template <class PIX, class V = float>
 void
 ofxsFilterIntegrate1d(const PIX* l, // pointer to data start
                       const size_t nsamples,  // number of samples in the line
@@ -1261,7 +1534,7 @@ ofxsFilterIntegrate1d(const PIX* l, // pointer to data start
                       const double x1,
                       const double x2,
                       const bool zeroOutside, // if true, outside of the data is zero. If false, use Neumann boundary conditions (outside is the closest data point)
-                      float *v) // vector of dimension depth containing the result
+                      V *v) // vector of dimension depth containing the result
 {
     assert(x2 >= x1);
     assert(stride >= depth);
@@ -1271,7 +1544,7 @@ ofxsFilterIntegrate1d(const PIX* l, // pointer to data start
         if (!zeroOutside) {
             const PIX* edge = (x2 < 0.) ? l : &l[(nsamples - 1) * stride];
             for (size_t j = 0; j < depth; ++j) {
-                v[j] += edge[j] * static_cast<float>(x2 - x1);
+                v[j] += ofxsFilterAcc<V>(edge[j]) * static_cast<float>(x2 - x1);
             }
         }
 
@@ -1302,31 +1575,31 @@ ofxsFilterIntegrate1d(const PIX* l, // pointer to data start
     // start border condition
     if (x1 < ifirst && !zeroOutside) {
         for (size_t j = 0; j < depth; ++j) {
-            v[j] += l[ifirst * stride + j] * (float)(ifirst-x1);
+            v[j] += ofxsFilterAcc<V>(l[ifirst * stride + j]) * (float)(ifirst-x1);
         }
     }
     // pre-subtract partial first pixel
     if (fracfirst > 0.) {
         for (size_t j = 0; j < depth; ++j) {
-            v[j] -= l[ifirst * stride + j] * (float)fracfirst;
+            v[j] -= ofxsFilterAcc<V>(l[ifirst * stride + j]) * (float)fracfirst;
         }
     }
     // sum all covered pixels
     for (size_t i = ifirst; i <= ilast; ++i) {
         for (size_t j = 0; j < depth; ++j) {
-            v[j] += l[i * stride + j];
+            v[j] += ofxsFilterAcc<V>(l[i * stride + j]);
         }
     }
     // subtract partial last pixel
     if (fraclast > 0.) {
         for (size_t j = 0; j < depth; ++j) {
-            v[j] -= l[ilast * stride + j] * (float)fraclast;
+            v[j] -= ofxsFilterAcc<V>(l[ilast * stride + j]) * (float)fraclast;
         }
     }
     // end border condition
     if (x2 > nsamples && !zeroOutside) {
         for (size_t j = 0; j < depth; ++j) {
-            v[j] += l[ilast * stride + j] * (float)(x2 - nsamples);
+            v[j] += ofxsFilterAcc<V>(l[ilast * stride + j]) * (float)(x2 - nsamples);
         }
     }
 }
@@ -1337,7 +1610,7 @@ ofxsFilterIntegrate1d(const PIX* l, // pointer to data start
 /// Strides are in PIX units. The x stride is positive (OFX pixel bytes are); the y stride is signed, since OFX row
 /// bytes may be negative (kOfxImagePropRowBytes), and must not be 0 unless there is a single line.
 ///
-template <class PIX>
+template <class PIX, class V = float>
 void
 ofxsFilterIntegrate2d(const PIX* a, // pointer to the first sample of line 0 (not the lowest address if aystride < 0)
                       const size_t awidth,  // width of the array
@@ -1347,8 +1620,8 @@ ofxsFilterIntegrate2d(const PIX* a, // pointer to the first sample of line 0 (no
                       const size_t depth, // dimension of each sample, also the dimension of result vector v
                       const OfxRectD& area,
                       const bool zeroOutside, // if true, outside of the data is zero. If false, use Neumann boundary conditions (outside is the closest data point)
-                      float *p, // temporary storage of size depth
-                      float *v) // vector of dimension depth containing the result
+                      V *p, // temporary storage of size depth
+                      V *v) // vector of dimension depth containing the result
 {
     double x1 = area.x1;
     double y1 = area.y1;
@@ -1440,6 +1713,32 @@ ofxsFilterIntegrate2d(const PIX* a, // pointer to the first sample of line 0 (no
     if (y2 > aheight && !zeroOutside) {
         for (size_t j = 0; j < depth; ++j) {
             v[j] += p[j] * (float)(y2 - aheight);
+        }
+    }
+}
+
+// The cold path of a NaN mean over area (ofxsFilterIntegrate2d divided by s), made from infinite samples (whole pixels
+// added, partial ones subtracted: inf - inf): the integral again on the limits (OfxsFilterLimit), and only the NaN
+// values of v replaced by their limit. A NaN sample stays NaN.
+template <class PIX>
+NEVER_INLINE
+void
+ofxsFilterIntegrate2dLimit(const PIX* a,
+                           const size_t awidth,
+                           const size_t aheight,
+                           const size_t axstride,
+                           const std::ptrdiff_t aystride,
+                           const size_t depth,
+                           const OfxRectD& area,
+                           const bool zeroOutside,
+                           const double s, // the normalisation
+                           float *v)
+{
+    std::vector<OfxsFilterLimit> p(depth), w(depth);
+    ofxsFilterIntegrate2d(a, awidth, aheight, axstride, aystride, depth, area, zeroOutside, p.data(), w.data());
+    for (size_t k = 0; k < depth; ++k) {
+        if ( std::isnan(v[k]) ) {
+            v[k] = static_cast<float>( (w[k] / s).value() );
         }
     }
 }
@@ -1537,8 +1836,13 @@ ofxsFilterResize2d(const PIX* a, // pointer to the first sample of line 0 (not t
                                   p,
                                   v);
             // normalize by the surface of the pixel
+            bool nan = false;
             for (size_t k = 0; k < depth; ++k) {
                 v[k] = static_cast<float>( v[k] / (vwidth * vheight) ); // (the division in double)
+                nan |= std::isnan(v[k]);
+            }
+            if ( UNLIKELY(nan) ) {
+                ofxsFilterIntegrate2dLimit(a, awidth, aheight, axstride, aystride, depth, area, zeroOutside, vwidth * vheight, v);
             }
         }
     }
@@ -1711,14 +2015,41 @@ ofxsFilterLinearCubic2D(const PIX* const (&P)[2][2],
     const T Icn = ofxsFilterTap<T>(P[1][0], c);
     const T Inn = ofxsFilterTap<T>(P[1][1], c);
 
+    // on limits (OfxsFilterLimit), each row's result its limit before the column (ofxsFilterPassLimit), as in two passes
+    const auto pass = [](const T& v) -> T {
+        if constexpr ( std::is_same<T, OfxsFilterLimit>::value ) {
+            return ofxsFilterPassLimit(v);
+        } else {
+            return v;
+        }
+    };
     if constexpr (filter == eFilterBilinear) {
-        return ofxsFilterLinear(ofxsFilterLinear(Icc, Inc, dx), ofxsFilterLinear(Icn, Inn, dx), dy);
+        return ofxsFilterLinear<T, false>( pass( ofxsFilterLinear<T, false>(Icc, Inc, dx) ), pass( ofxsFilterLinear<T, false>(Icn, Inn, dx) ), dy );
     } else if constexpr (filter == eFilterCubic) {
-        return ofxsFilterCubic(ofxsFilterCubic(Icc, Inc, dx, clamp), ofxsFilterCubic(Icn, Inn, dx, clamp), dy, clamp);
+        return ofxsFilterCubic<T, false>( pass( ofxsFilterCubic<T, false>(Icc, Inc, dx, clamp) ), pass( ofxsFilterCubic<T, false>(Icn, Inn, dx, clamp) ),
+                                          dy, clamp );
     } else {
         assert(false); // ofxsFilterInterpolate2D() instantiates it for every filter, but calls it for these only
 
         return T();
+    }
+}
+
+// ofxsFilterLinearCubic2D on the limits of the samples (OfxsFilterLimit), into the channels of tmpPix that the
+// double computation made NaN: infinite samples give their limit, a NaN sample NaN
+template <FilterEnum filter, class PIX, int nComponents>
+NEVER_INLINE
+void
+ofxsFilterLinearCubic2DLimit(const PIX* const (&P)[2][2],
+                             double dx,
+                             double dy,
+                             bool clamp,
+                             float* tmpPix)
+{
+    for (int c = 0; c < nComponents; ++c) {
+        if ( std::isnan(tmpPix[c]) ) {
+            tmpPix[c] = (float)ofxsFilterLinearCubic2D<filter, OfxsFilterLimit>(P, c, dx, dy, clamp).value();
+        }
     }
 }
 
@@ -1821,10 +2152,7 @@ ofxsFilterSeparable2D(const PIX* const (&P)[N][N],
                       float* tmpPix)
 {
     ofxsFilterSeparable2DSums<PIX, nComponents, N, clamp, false>(P, wx, wy, tmpPix);
-    bool nan = false;
-    for (int c = 0; c < nComponents; ++c) {
-        nan |= std::isnan(tmpPix[c]);
-    }
+    const bool nan = ofxsFilterAnyNaN<nComponents>(tmpPix);
     if ( UNLIKELY(nan) ) {
         ofxsFilterSeparable2DLimit<PIX, nComponents, N, clamp>(P, wx, wy, tmpPix);
     }
@@ -1872,7 +2200,9 @@ ofxsFilterInterpolate2DSinc(double fx,
 // two-pass render of the axis-aligned transforms (#314), and shares the weights (ofxsFilterBCWeights,
 // ofxsFilterSincAxis) and the 1D formulas of Bilinear and Cubic: the two renders agree within a few units in the last
 // place, as the compiler may contract their multiply-adds differently (functional_transform3x3_paths checks it).
-template <class PIX, int nComponents, FilterEnum filter, bool clamp>
+// Without limit, Bilinear and Cubic don't test their pixel for a NaN made from infinite samples: the caller tests its
+// pixels and calls it again with limit where one is NaN (transform3x3InterpolateRowOf tests a row at a time).
+template <class PIX, int nComponents, FilterEnum filter, bool clamp, bool limit = true>
 bool
 ofxsFilterInterpolate2D(double fx,
                         double fy,            //!< coordinates of the pixel to be interpolated in srcImg in pixel coordinates
@@ -1946,11 +2276,23 @@ ofxsFilterInterpolate2D(double fx,
             for (int c = 0; c < 4; ++c) {
                 tmpPix[c] = (float)I[c];
             }
+            // infinite samples: the limits where the doubles made a NaN, one test of the pixel (the sum of the
+            // lanes is NaN if one of them is, or if they hold opposite infinities)
+            if constexpr (limit) {
+                const double lanes = (I[0] + I[1]) + (I[2] + I[3]);
+                if ( UNLIKELY( std::isnan(lanes) ) ) {
+                    ofxsFilterLinearCubic2DLimit<filter, PIX, nComponents>(P, dx, dy, clamp, tmpPix);
+                }
+            }
             break;
         }
 #endif
         for (int c = 0; c < nComponents; ++c) {
             tmpPix[c] = (float)ofxsFilterLinearCubic2D<filter, double>(P, c, dx, dy, clamp);
+        }
+        // infinite samples: the limits where the doubles made a NaN, one test of the pixel
+        if ( limit && UNLIKELY( ofxsFilterAnyNaN<nComponents>(tmpPix) ) ) {
+            ofxsFilterLinearCubic2DLimit<filter, PIX, nComponents>(P, dx, dy, clamp, tmpPix);
         }
         break;
     }
@@ -2041,6 +2383,69 @@ ofxsFilterInterpolate2D(double fx,
 
  */
 
+// Supersampling's samples (ofxsFilterInterpolate2DSuperInternal): the grid of nisx x nisy samples over the footprint
+// (the derivatives J) but its centre, interpolated with filter (with its pixel test if limit), added to acc (float, or
+// OfxsFilterLimit for their limits)
+template <class PIX, int nComponents, FilterEnum filter, bool limit, class A>
+inline void
+ofxsFilterSuperSamples(double fx,
+                       double fy,
+                       double Jxx,
+                       double Jxy,
+                       double Jyx,
+                       double Jyy,
+                       int nisx,
+                       int nisy,
+                       const OFX::Image *srcImg,
+                       bool blackOutside,
+                       A* acc)
+{
+    for (int y = -nisy / 2; y <= nisy / 2; ++y) {
+        for (int x = -nisx / 2; x <= nisx / 2; ++x) {
+            if ( (x != 0) || (y != 0) ) { // center pixel was already accumulated
+                // subsample position
+                const double sfx = fx + (Jxx * x) / nisx + (Jxy * y) / nisy;
+                const double sfy = fy + (Jyx * x) / nisx + (Jyy * y) / nisy;
+                float tmp[nComponents];
+                ofxsFilterInterpolate2D<PIX, nComponents, filter, false, limit>(sfx, sfy, srcImg, blackOutside, tmp);
+                for (int c = 0; c < nComponents; ++c) {
+                    acc[c] += tmp[c];
+                }
+            }
+        }
+    }
+}
+
+// The cold path of Supersampling's NaN mean in tmpPix (opposite infinite samples, +inf + -inf): the mean of the
+// limits of centre and of the samples, for the NaN values (a NaN sample stays NaN)
+template <class PIX, int nComponents, FilterEnum filter>
+NEVER_INLINE
+void
+ofxsFilterSuperLimit(double fx,
+                     double fy,
+                     double Jxx,
+                     double Jxy,
+                     double Jyx,
+                     double Jyy,
+                     int nisx,
+                     int nisy,
+                     const OFX::Image *srcImg,
+                     bool blackOutside,
+                     const float* centre,
+                     float* tmpPix)
+{
+    // the centre sample as the caller computed it: with Bilinear and Cubic, whose row test (transform3x3InterpolateRowOf)
+    // replaces their pixel test, a NaN there stays NaN, and the row test renders the pixel again on the limits
+    OfxsFilterLimit acc[nComponents];
+    std::copy(centre, centre + nComponents, acc);
+    ofxsFilterSuperSamples<PIX, nComponents, filter, true>(fx, fy, Jxx, Jxy, Jyx, Jyy, nisx, nisy, srcImg, blackOutside, acc);
+    for (int c = 0; c < nComponents; ++c) {
+        if ( std::isnan(tmpPix[c]) ) {
+            tmpPix[c] = static_cast<float>( (acc[c] / (nisx * nisy)).value() );
+        }
+    }
+}
+
 // Internal function for supersampling (should never be called by the user): the mean of a grid of 3^isx x 3^isy
 // samples over the footprint (the derivatives J), interpolated with filter (Bilinear, from ofxsFilterInterpolate2DSuper),
 // and of the centre sample, which the caller passes in tmpPix (interpolated with the user's filter).
@@ -2091,26 +2496,19 @@ ofxsFilterInterpolate2DSuperInternal(double fx,
     }
     assert( nisx == std::pow( (double)3, (double)isx ) && nisy == std::pow( (double)3, (double)isy ) );
 
-    // accumulate, from the value of the center pixel
-    for (int y = -nisy / 2; y <= nisy / 2; ++y) {
-        for (int x = -nisx / 2; x <= nisx / 2; ++x) {
-            if ( (x != 0) || (y != 0) ) { // center pixel was already accumulated
-                // subsample position
-                const double sfx = fx + (Jxx * x) / nisx + (Jxy * y) / nisy;
-                const double sfy = fy + (Jyx * x) / nisx + (Jyy * y) / nisy;
-                float tmp[nComponents];
-                ofxsFilterInterpolate2D<PIX, nComponents, filter, false>(sfx, sfy, srcImg, blackOutside, tmp);
-                for (int c = 0; c < nComponents; ++c) {
-                    tmpPix[c] += tmp[c];
-                }
-            }
-        }
-    }
+    // accumulate, from the value of the center pixel, the samples without their pixel test (the mean tests itself)
+    float centre[nComponents];
+    std::copy(tmpPix, tmpPix + nComponents, centre);
+    ofxsFilterSuperSamples<PIX, nComponents, filter, false>(fx, fy, Jxx, Jxy, Jyx, Jyy, nisx, nisy, srcImg, blackOutside, tmpPix);
 
     // divide by number of values
     const int insamples = nisx * nisy;
     for (int c = 0; c < nComponents; ++c) {
         tmpPix[c] /= insamples;
+    }
+    // a NaN from opposite infinite samples (+inf + -inf): the mean of their limits (a NaN sample stays NaN)
+    if ( UNLIKELY( ofxsFilterAnyNaN<nComponents>(tmpPix) ) ) {
+        ofxsFilterSuperLimit<PIX, nComponents, filter>(fx, fy, Jxx, Jxy, Jyx, Jyy, nisx, nisy, srcImg, blackOutside, centre, tmpPix);
     }
 } // ofxsFilterInterpolate2DSuperInternal
 
@@ -2128,7 +2526,8 @@ ofxsFilterOutside(double x,
 // and infinite derivatives give an infinite box, or NaN corners), which ofxsFilterIntegrate2d can't index, or where
 // its side or area overflows the float integral and its normalisation (sides of about 1.8e19, near a projective
 // horizon): the caller then takes the plain filter, which handles them. The bound assumes samples of order 1: HDR
-// values can still overflow the float integral of a smaller box.
+// values can still overflow the float integral of a smaller box. A NaN mean made from infinite samples is their limit
+// instead (ofxsFilterIntegrate2dLimit).
 template <class PIX, int nComponents>
 bool
 ofxsFilterIntegrateBox(const OfxRectD& box,
@@ -2168,6 +2567,9 @@ ofxsFilterIntegrateBox(const OfxRectD& box,
         for (int c = 0; c < nComponents; ++c) {
             tmpPix[c] /= s;
         }
+    }
+    if ( UNLIKELY( ofxsFilterAnyNaN<nComponents>(tmpPix) ) ) {
+        ofxsFilterIntegrate2dLimit(a, awidth, aheight, axstride, aystride, nComponents, area, blackOutside, (s != 0.f) ? s : 1., tmpPix);
     }
 
     return true;
@@ -2260,7 +2662,9 @@ ofxsFilterSuperLevel(double d2)
 
 // Interpolation using the given filter and supersampling for minification
 // note that the center of pixel (0,0) has pixel coordinates (0.5,0.5)
-template <class PIX, int nComponents, FilterEnum filter, bool clamp>
+// limit: the pixel test of ofxsFilterInterpolate2D's Bilinear and Cubic, for the centre sample (the mean of the
+// samples tests itself)
+template <class PIX, int nComponents, FilterEnum filter, bool clamp, bool limit = true>
 void
 ofxsFilterInterpolate2DSuper(double fx,
                              double fy,            //!< coordinates of the pixel to be interpolated in srcImg in pixel coordinates
@@ -2279,7 +2683,7 @@ ofxsFilterInterpolate2DSuper(double fx,
         return;
     }
     if (Jxx == 0. && Jxy == 0. && Jyx == 0. && Jyy == 0.) {
-        ofxsFilterInterpolate2D<PIX,nComponents,filter,clamp>(fx, fy, srcImg, blackOutside, tmpPix);
+        ofxsFilterInterpolate2D<PIX, nComponents, filter, clamp, limit>(fx, fy, srcImg, blackOutside, tmpPix);
 
         return;
     }
@@ -2311,13 +2715,13 @@ ofxsFilterInterpolate2DSuper(double fx,
         y2 = (std::max)(y2, y);
         const OfxRectD box = { x1, y1, x2, y2 };
         if ( !ofxsFilterIntegrateBox<PIX, nComponents>(box, srcImg, blackOutside, tmpPix) ) {
-            ofxsFilterInterpolate2D<PIX,nComponents,filter,clamp>(fx, fy, srcImg, blackOutside, tmpPix);
+            ofxsFilterInterpolate2D<PIX, nComponents, filter, clamp, limit>(fx, fy, srcImg, blackOutside, tmpPix);
         }
 
         return;
     }
     // first, compute the center value
-    bool inside = ofxsFilterInterpolate2D<PIX, nComponents, filter, clamp>(fx, fy, srcImg, blackOutside, tmpPix);
+    bool inside = ofxsFilterInterpolate2D<PIX, nComponents, filter, clamp, limit>(fx, fy, srcImg, blackOutside, tmpPix);
 
     if (!inside) {
         // Center of the pixel is outside.
@@ -2733,12 +3137,13 @@ ofxsFilterPrefilterTaps(FilterEnum filter,
 
 // Deringing's clamp of v to the range [lo, hi] of the values a pass read: none if the range is empty (no value read,
 // or only NaNs, which the comparisons skip), and a NaN stays NaN, as without Deringing (FilterClampEnum)
-inline double
-ofxsFilterClampToPass(double v,
-                      double lo,
-                      double hi)
+template <class A>
+inline A
+ofxsFilterClampToPass(const A& v,
+                      const A& lo,
+                      const A& hi)
 {
-    return ( (lo <= hi) && !std::isnan(v) ) ? (std::max)( lo, (std::min)(v, hi) ) : v;
+    return ( (lo <= hi) && !ofxsFilterIsNaN(v) ) ? (std::max)( lo, (std::min)(v, hi) ) : v;
 }
 
 // Deringing's first pass of Exact (ofxsFilterPrefilterSum, OfxsFilterPrefilterSeparable): into r, the sum of the
@@ -2747,17 +3152,17 @@ ofxsFilterClampToPass(double v,
 // (ofxsFilterClampToPass). Returns whether a tap is inside the bounds. It depends only on the taps and the row, so
 // that the per-pixel render and Exact's two-pass render give the same row results, within a few units in the last
 // place (the compiler may contract the two differently).
-template <class PIX, int nComponents>
+template <class PIX, int nComponents, class A = double>
 bool
 ofxsFilterPrefilterRowPass(const PIX* row,
                            const double* k,
                            const int* index,
                            int n,
                            bool black,
-                           double* r)
+                           A* r)
 {
-    double lo[nComponents];
-    double hi[nComponents];
+    A lo[nComponents];
+    A hi[nComponents];
     for (int c = 0; c < nComponents; ++c) {
         r[c] = 0.;
         lo[c] = black ? 0. : HUGE_VAL; // a black tap is a zero sample of the range
@@ -2769,15 +3174,15 @@ ofxsFilterPrefilterRowPass(const PIX* row,
         // dependency chain of the additions, as ofxsFilterPrefilterSum
         any = true;
         const PIX* p = row + index[0] * nComponents;
-        double r1[nComponents];
+        A r1[nComponents];
         for (int c = 0; c < nComponents; ++c) {
             r1[c] = 0.;
         }
         int i = 0;
         for (; i + 1 < n; i += 2) {
             for (int c = 0; c < nComponents; ++c) {
-                const double a = p[i * nComponents + c];
-                const double b = p[(i + 1) * nComponents + c];
+                const A a = (double)p[i * nComponents + c];
+                const A b = (double)p[(i + 1) * nComponents + c];
                 r[c] += k[i] * a;
                 r1[c] += k[i + 1] * b;
                 lo[c] = (std::min)( lo[c], (std::min)(a, b) );
@@ -2786,7 +3191,7 @@ ofxsFilterPrefilterRowPass(const PIX* row,
         }
         if (i < n) {
             for (int c = 0; c < nComponents; ++c) {
-                const double a = p[i * nComponents + c];
+                const A a = (double)p[i * nComponents + c];
                 r[c] += k[i] * a;
                 lo[c] = (std::min)(lo[c], a);
                 hi[c] = (std::max)(hi[c], a);
@@ -2803,7 +3208,7 @@ ofxsFilterPrefilterRowPass(const PIX* row,
             any = true;
             const PIX* p = row + index[i] * nComponents;
             for (int c = 0; c < nComponents; ++c) {
-                const double a = p[c];
+                const A a = (double)p[c];
                 r[c] += k[i] * a;
                 lo[c] = (std::min)(lo[c], a);
                 hi[c] = (std::max)(hi[c], a);
@@ -2818,18 +3223,20 @@ ofxsFilterPrefilterRowPass(const PIX* row,
 }
 
 // The sum of the source pixels of srcImg (which has pixel data) under the separable taps tx along x and ty
-// along y (see ofxsFilterPrefilterTaps), into tmpPix: sum_j ty.k[j] (sum_i tx.k[i] p(i, j)), row by row, the
-// black taps (outside the bounds) zero samples. With clamp, the result is clamped to the range of the taps; with
-// clamp and clampMode eFilterClampNegative (Deringing), per pass instead: each row's sum to the range of its taps
-// (ofxsFilterPrefilterRowPass), then the sum of those row results to their range (FilterClampEnum).
-// ofxsFilterInterpolate2DPrefilter() and Feline (ofxsFilterInterpolate2DFeline) share it.
-template <class PIX, int nComponents, bool clamp>
-void
-ofxsFilterPrefilterSum(const OfxsFilterPrefilterTaps& tx,
-                       const OfxsFilterPrefilterTaps& ty,
-                       const OFX::Image *srcImg,
-                       float *tmpPix,
-                       FilterClampEnum clampMode = FilterClampEnum::eFilterClampSourceRange)
+// along y (see ofxsFilterPrefilterTaps), into tmpPix: sum_j ty.k[j] (sum_i tx.k[i] p(i, j)), row by row (on the
+// limits, column by column, as the two-pass render), the black taps (outside the bounds) zero samples. With clamp,
+// the result is clamped to the range of the taps; with clamp and clampMode eFilterClampNegative (Deringing), per
+// pass instead: each row's sum to the range of its taps (ofxsFilterPrefilterRowPass), then the sum of those row
+// results to their range (FilterClampEnum), row by row in both renders. ofxsFilterInterpolate2DPrefilter() and
+// Feline (ofxsFilterInterpolate2DFeline) share it, through ofxsFilterPrefilterSum. A is the type of the sums:
+// double, or OfxsFilterLimit for their limits. Returns whether a sum was NaN before its clamp.
+template <class PIX, int nComponents, bool clamp, class A>
+bool
+ofxsFilterPrefilterSumOf(const OfxsFilterPrefilterTaps& tx,
+                         const OfxsFilterPrefilterTaps& ty,
+                         const OFX::Image *srcImg,
+                         float *tmpPix,
+                         FilterClampEnum clampMode)
 {
     const OfxRectI& bounds = srcImg->getBounds();
     const int nx = tx.n;
@@ -2844,9 +3251,9 @@ ofxsFilterPrefilterSum(const OfxsFilterPrefilterTaps& tx,
     if ( clamp && (clampMode == FilterClampEnum::eFilterClampNegative) ) {
         // Deringing: the rows, each clamped to its taps, then the column of row results, clamped to their range (a
         // black row is a zero result)
-        double acc[nComponents];
-        double vmin[nComponents];
-        double vmax[nComponents];
+        A acc[nComponents];
+        A vmin[nComponents];
+        A vmax[nComponents];
         for (int c = 0; c < nComponents; ++c) {
             acc[c] = 0.;
             vmin[c] = ty.black ? 0. : HUGE_VAL;
@@ -2857,39 +3264,70 @@ ofxsFilterPrefilterSum(const OfxsFilterPrefilterTaps& tx,
             if (ty.index[j] < 0) {
                 continue;
             }
-            double r[nComponents];
-            any = ofxsFilterPrefilterRowPass<PIX, nComponents>( (const PIX*)(data + ty.index[j] * rowBytes), kx, tx.index, nx, tx.black, r ) || any;
+            A r[nComponents];
+            any = ofxsFilterPrefilterRowPass<PIX, nComponents, A>( (const PIX*)(data + ty.index[j] * rowBytes), kx, tx.index, nx, tx.black, r ) || any;
             for (int c = 0; c < nComponents; ++c) {
-                acc[c] += ky[j] * r[c];
+                acc[c] += ky[j] * ofxsFilterPassLimit(r[c]);
                 vmin[c] = (std::min)(vmin[c], r[c]);
                 vmax[c] = (std::max)(vmax[c], r[c]);
             }
         }
+        const bool nan = ofxsFilterAnyNaN<nComponents>(acc);
         for (int c = 0; c < nComponents; ++c) {
-            tmpPix[c] = (float)( any ? ofxsFilterClampToPass(acc[c], vmin[c], vmax[c]) : 0. );
+            tmpPix[c] = (float)( any ? ofxsFilterLimitValue( ofxsFilterClampToPass(acc[c], vmin[c], vmax[c]) ) : 0. );
         }
 
-        return;
+        return nan;
     }
     const bool black = tx.black || ty.black;
-    double acc[nComponents];
-    double vmin[nComponents];
-    double vmax[nComponents];
+    A acc[nComponents];
+    A vmin[nComponents];
+    A vmax[nComponents];
     for (int c = 0; c < nComponents; ++c) {
         acc[c] = 0.;
         vmin[c] = black ? 0. : HUGE_VAL; // a black tap is a zero sample of the clamp range
         vmax[c] = black ? 0. : -HUGE_VAL;
     }
     bool any = false;
-    if ( (bounds.x1 <= tx.first) && (tx.first + nx <= bounds.x2) && (bounds.y1 <= ty.first) && (ty.first + ny <= bounds.y2) ) {
+    if constexpr ( std::is_same<A, OfxsFilterLimit>::value ) {
+        // on the limits, column by column, each column's sum its limit (ofxsFilterPassLimit), as the two-pass render
+        // takes them (OfxsFilterPrefilterSeparable: its vertical pass, then its line), so that both give the same limit
+        // (the two orders can give opposite infinities)
+        for (int i = 0; i < nx; ++i) {
+            if (tx.index[i] < 0) {
+                continue;
+            }
+            A col[nComponents];
+            for (int c = 0; c < nComponents; ++c) {
+                col[c] = 0.;
+            }
+            for (int j = 0; j < ny; ++j) {
+                if (ty.index[j] < 0) {
+                    continue;
+                }
+                any = true;
+                const PIX* p = (const PIX*)(data + ty.index[j] * rowBytes) + tx.index[i] * nComponents;
+                for (int c = 0; c < nComponents; ++c) {
+                    col[c] += ky[j] * A( (double)p[c] );
+                    if (clamp) {
+                        vmin[c] = (std::min)(vmin[c], A( (double)p[c] ));
+                        vmax[c] = (std::max)(vmax[c], A( (double)p[c] ));
+                    }
+                }
+            }
+            for (int c = 0; c < nComponents; ++c) {
+                acc[c] += kx[i] * ofxsFilterPassLimit(col[c]);
+            }
+        }
+    } else if ( (bounds.x1 <= tx.first) && (tx.first + nx <= bounds.x2) && (bounds.y1 <= ty.first) && (ty.first + ny <= bounds.y2) ) {
         // the whole footprint is inside the bounds (the usual case), so no tap is clamped: consecutive
         // pixels in each row
         any = true;
         for (int j = 0; j < ny; ++j) {
             const PIX* p = (const PIX*)(data + ty.index[j] * rowBytes) + tx.index[0] * nComponents;
             // two partial sums (even and odd taps), to break the dependency chain of the additions
-            double r0[nComponents];
-            double r1[nComponents];
+            A r0[nComponents];
+            A r1[nComponents];
             for (int c = 0; c < nComponents; ++c) {
                 r0[c] = 0.;
                 r1[c] = 0.;
@@ -2897,13 +3335,13 @@ ofxsFilterPrefilterSum(const OfxsFilterPrefilterTaps& tx,
             int i = 0;
             for (; i + 1 < nx; i += 2) {
                 for (int c = 0; c < nComponents; ++c) {
-                    r0[c] += kx[i] * p[i * nComponents + c];
-                    r1[c] += kx[i + 1] * p[(i + 1) * nComponents + c];
+                    r0[c] += kx[i] * A( (double)p[i * nComponents + c] );
+                    r1[c] += kx[i + 1] * A( (double)p[(i + 1) * nComponents + c] );
                 }
             }
             if (i < nx) {
                 for (int c = 0; c < nComponents; ++c) {
-                    r0[c] += kx[i] * p[i * nComponents + c];
+                    r0[c] += kx[i] * A( (double)p[i * nComponents + c] );
                 }
             }
             for (int c = 0; c < nComponents; ++c) {
@@ -2912,8 +3350,8 @@ ofxsFilterPrefilterSum(const OfxsFilterPrefilterTaps& tx,
             if (clamp) {
                 for (int i = 0; i < nx; ++i) {
                     for (int c = 0; c < nComponents; ++c) {
-                        vmin[c] = (std::min)(vmin[c], (double)p[i * nComponents + c]);
-                        vmax[c] = (std::max)(vmax[c], (double)p[i * nComponents + c]);
+                        vmin[c] = (std::min)(vmin[c], A( (double)p[i * nComponents + c] ));
+                        vmax[c] = (std::max)(vmax[c], A( (double)p[i * nComponents + c] ));
                     }
                 }
             }
@@ -2932,7 +3370,7 @@ ofxsFilterPrefilterSum(const OfxsFilterPrefilterTaps& tx,
             if (!row) {
                 continue;
             }
-            double r[nComponents];
+            A r[nComponents];
             for (int c = 0; c < nComponents; ++c) {
                 r[c] = 0.;
             }
@@ -2943,10 +3381,10 @@ ofxsFilterPrefilterSum(const OfxsFilterPrefilterTaps& tx,
                 any = true;
                 const PIX* p = row + offsets[i];
                 for (int c = 0; c < nComponents; ++c) {
-                    r[c] += kx[i] * p[c];
+                    r[c] += kx[i] * A( (double)p[c] );
                     if (clamp) {
-                        vmin[c] = (std::min)(vmin[c], (double)p[c]);
-                        vmax[c] = (std::max)(vmax[c], (double)p[c]);
+                        vmin[c] = (std::min)(vmin[c], A( (double)p[c] ));
+                        vmax[c] = (std::max)(vmax[c], A( (double)p[c] ));
                     }
                 }
             }
@@ -2955,14 +3393,48 @@ ofxsFilterPrefilterSum(const OfxsFilterPrefilterTaps& tx,
             }
         }
     }
+    const bool nan = any && ofxsFilterAnyNaN<nComponents>(acc); // before the clamp, which gives a NaN the lower bound
     for (int c = 0; c < nComponents; ++c) {
-        double I = any ? acc[c] : 0.;
+        A I = any ? acc[c] : A(0.);
         if (clamp && any) {
             I = (std::max)( vmin[c], (std::min)(I, vmax[c]) );
         }
-        tmpPix[c] = (float)I;
+        tmpPix[c] = (float)ofxsFilterLimitValue(I);
     }
-} // ofxsFilterPrefilterSum
+
+    return nan;
+} // ofxsFilterPrefilterSumOf
+
+// ofxsFilterPrefilterSumOf on the limits of the samples (OfxsFilterLimit), into tmpPix: the channels whose double sum
+// was finite get the same values
+template <class PIX, int nComponents, bool clamp>
+NEVER_INLINE
+void
+ofxsFilterPrefilterSumLimit(const OfxsFilterPrefilterTaps& tx,
+                            const OfxsFilterPrefilterTaps& ty,
+                            const OFX::Image *srcImg,
+                            float *tmpPix,
+                            FilterClampEnum clampMode)
+{
+    ofxsFilterPrefilterSumOf<PIX, nComponents, clamp, OfxsFilterLimit>(tx, ty, srcImg, tmpPix, clampMode);
+}
+
+// The sum of the source pixels of srcImg under the separable taps tx and ty (ofxsFilterPrefilterSumOf), whose
+// infinite samples give their limit (OfxsFilterLimit) and never a NaN: summed in double, then, where a sum was NaN
+// before its clamp (one test per channel), again on the limits
+template <class PIX, int nComponents, bool clamp>
+void
+ofxsFilterPrefilterSum(const OfxsFilterPrefilterTaps& tx,
+                       const OfxsFilterPrefilterTaps& ty,
+                       const OFX::Image *srcImg,
+                       float *tmpPix,
+                       FilterClampEnum clampMode = FilterClampEnum::eFilterClampSourceRange)
+{
+    const bool nan = ofxsFilterPrefilterSumOf<PIX, nComponents, clamp, double>(tx, ty, srcImg, tmpPix, clampMode);
+    if ( UNLIKELY(nan) ) {
+        ofxsFilterPrefilterSumLimit<PIX, nComponents, clamp>(tx, ty, srcImg, tmpPix, clampMode);
+    }
+}
 
 // Interpolation using the given filter, with its kernel widened by the inverse of the scale where the
 // transform scales the image down (prefiltering), instead of the bilinear supersampling of
@@ -3100,6 +3572,9 @@ struct OfxsFilterRowsTraits
     // with Black Outside, an affine transform with H(0,0) = 1 that is not a copy (a translation, a skew) repeats the
     // edge columns of the source along the row (ofxsFilterRowsRepeatsEdge)
     static constexpr bool repeatEdgeX = false;
+    // the sums are not guarded: where infinite samples make a NaN (0 x inf, inf - inf), it stays, as before the
+    // other filters got their limits (OfxsFilterLimit)
+    static constexpr bool plainSums = false;
 };
 
 // Rows (compat): Rows with the reference host's defects
@@ -3111,6 +3586,7 @@ struct OfxsFilterRowsCompatTraits
     static constexpr bool cutEdge = true;
     static constexpr bool perspectiveLine = true;
     static constexpr bool repeatEdgeX = true;
+    static constexpr bool plainSums = true;
 };
 
 // The B = C of the Mitchell table of Rows (compat): measured, the reference's kernel is 0.89 at 0 and 0.055 at one
@@ -3304,7 +3780,7 @@ ofxsFilterRowsTaps(double f,
 // samples of the range too). Whether a sample was read. The sums run in local copies, for the compilers: with the
 // caller's arrays in the loop, GCC 13 (x86-64) spilled half of each pixel to the stack and read it back whole, a
 // store-forwarding stall at every tap.
-template <class PIX, int nComponents, bool clamp, bool checkBlack, bool zeroInRange = false>
+template <class PIX, int nComponents, bool clamp, bool checkBlack, bool zeroInRange = false, class A = double>
 inline bool
 ofxsFilterRowsColumnSum(const char* base,
                         std::ptrdiff_t step,
@@ -3312,18 +3788,18 @@ ofxsFilterRowsColumnSum(const char* base,
                         const double* k,
                         const int* index,
                         int n,
-                        double* acc,
-                        double* vmin,
-                        double* vmax,
+                        A* acc,
+                        A* vmin,
+                        A* vmax,
                         bool* black)
 {
-    double a[nComponents];
-    double lo[nComponents];
-    double hi[nComponents];
+    A a[nComponents];
+    A lo[nComponents];
+    A hi[nComponents];
     for (int c = 0; c < nComponents; ++c) {
         a[c] = acc[c];
-        lo[c] = clamp ? vmin[c] : 0.;
-        hi[c] = clamp ? vmax[c] : 0.;
+        lo[c] = clamp ? vmin[c] : A(0.);
+        hi[c] = clamp ? vmax[c] : A(0.);
     }
     bool read = false;
     for (int j = 0; j < n; ++j) {
@@ -3335,8 +3811,8 @@ ofxsFilterRowsColumnSum(const char* base,
             *black = true; // outside the bounds: a zero sample
             if constexpr (clamp && zeroInRange) {
                 for (int c = 0; c < nComponents; ++c) {
-                    lo[c] = (std::min)(lo[c], 0.);
-                    hi[c] = (std::max)(hi[c], 0.);
+                    lo[c] = (std::min)( lo[c], A(0.) );
+                    hi[c] = (std::max)( hi[c], A(0.) );
                 }
             }
 
@@ -3345,10 +3821,10 @@ ofxsFilterRowsColumnSum(const char* base,
         read = true;
         const PIX* p = (const PIX*)(base + index[j] * step);
         for (int c = 0; c < nComponents; ++c) {
-            a[c] += w * p[c];
+            a[c] += w * ofxsFilterAcc<A>(p[c]);
             if (clamp) {
-                lo[c] = (std::min)(lo[c], (double)p[c]);
-                hi[c] = (std::max)(hi[c], (double)p[c]);
+                lo[c] = (std::min)( lo[c], ofxsFilterAcc<A>(p[c]) );
+                hi[c] = (std::max)( hi[c], ofxsFilterAcc<A>(p[c]) );
             }
         }
     }
@@ -3369,10 +3845,11 @@ constexpr unsigned char kOfxsFilterRowsBlack = 2; // a tap outside the bounds ha
 
 // The end of a column result of the passes of Rows (ofxsFilterRowsColumn): with perPass (Deringing), clamped to the
 // range [lo, hi] of what it read; with clipNegative (Clamp), then 0 where negative
-inline double
-ofxsFilterRowsColumnEnd(double v,
-                        double lo,
-                        double hi,
+template <class A>
+inline A
+ofxsFilterRowsColumnEnd(A v,
+                        const A& lo,
+                        const A& hi,
                         bool perPass,
                         bool clipNegative)
 {
@@ -3390,7 +3867,7 @@ ofxsFilterRowsColumnEnd(double v,
 // hi get the range of the pixels read with a nonzero weight, and with perPass (Deringing's passes) the zero samples
 // too, and r is clamped to it; with clipNegative, r is then 0 where negative (ofxsFilterRowsColumnEnd). Returns the
 // flags of the result (kOfxsFilterRowsAny, kOfxsFilterRowsBlack).
-template <class PIX, int nComponents, bool range>
+template <class PIX, int nComponents, bool range, class A = double>
 inline unsigned char
 ofxsFilterRowsColumn(const char* base,
                      std::ptrdiff_t step,
@@ -3400,9 +3877,9 @@ ofxsFilterRowsColumn(const char* base,
                      bool black,
                      bool perPass,
                      bool clipNegative,
-                     double* r,
-                     double* lo,
-                     double* hi)
+                     A* r,
+                     typename std::common_type<A>::type* lo, // (not deduced: nullptr without range)
+                     typename std::common_type<A>::type* hi)
 {
     for (int c = 0; c < nComponents; ++c) {
         r[c] = 0.;
@@ -3424,14 +3901,14 @@ ofxsFilterRowsColumn(const char* base,
             }
         }
     } else if (!black) {
-        any = ofxsFilterRowsColumnSum<PIX, nComponents, range, false>(base, step, 1., k, index, n, r, lo, hi, &zero);
+        any = ofxsFilterRowsColumnSum<PIX, nComponents, range, false, false, A>(base, step, 1., k, index, n, r, lo, hi, &zero);
     } else if (perPass) {
-        any = ofxsFilterRowsColumnSum<PIX, nComponents, range, true, true>(base, step, 1., k, index, n, r, lo, hi, &zero);
+        any = ofxsFilterRowsColumnSum<PIX, nComponents, range, true, true, A>(base, step, 1., k, index, n, r, lo, hi, &zero);
     } else {
-        any = ofxsFilterRowsColumnSum<PIX, nComponents, range, true>(base, step, 1., k, index, n, r, lo, hi, &zero);
+        any = ofxsFilterRowsColumnSum<PIX, nComponents, range, true, false, A>(base, step, 1., k, index, n, r, lo, hi, &zero);
     }
     for (int c = 0; c < nComponents; ++c) {
-        r[c] = ofxsFilterRowsColumnEnd(r[c], range ? lo[c] : 0., range ? hi[c] : 0., range && perPass, clipNegative);
+        r[c] = ofxsFilterRowsColumnEnd<A>(r[c], range ? lo[c] : A(0.), range ? hi[c] : A(0.), range && perPass, clipNegative);
     }
 
     return (any ? kOfxsFilterRowsAny : 0) | (zero ? kOfxsFilterRowsBlack : 0);
@@ -3440,17 +3917,19 @@ ofxsFilterRowsColumn(const char* base,
 // A column (or row) result v of Rows (ofxsFilterRowsColumn, with its flags fl and the range [lo, hi] of what it read)
 // added to a pixel with the weight k: to acc, and with clamp, to the range [vmin, vmax] of the pixel's clamp: in the
 // passes (Deringing's), the column results that read a tap; otherwise the ranges of the columns that read a pixel.
-template <int nComponents, bool clamp>
-inline void
+// Always inlined: GCC 13 called it out of line, once per tap, in Rows' rotated row kernel with Clamp.
+template <int nComponents, bool clamp, class A = double>
+ALWAYS_INLINE
+void
 ofxsFilterRowsAdd(double k,
                   unsigned char fl,
-                  const double* v,
-                  const double* lo,
-                  const double* hi,
+                  const A* v,
+                  const A* lo,
+                  const A* hi,
                   bool passes,
-                  double* acc,
-                  double* vmin,
-                  double* vmax)
+                  A* acc,
+                  A* vmin,
+                  A* vmax)
 {
     for (int c = 0; c < nComponents; ++c) {
         acc[c] += k * v[c];
@@ -3474,30 +3953,34 @@ ofxsFilterRowsAdd(double k,
 
 // The end of a pixel of Rows, from its sum acc and with clamp its range [vmin, vmax]: 0 if no pixel was read (any
 // false); else with clamp, clamped to the range: in the passes, as a pass (ofxsFilterClampToPass); otherwise to the
-// range, and to 0 too where a tap outside the bounds had a nonzero weight (black).
-template <int nComponents, bool clamp>
-inline void
-ofxsFilterRowsFinish(const double* acc,
-                     const double* vmin,
-                     const double* vmax,
+// range, and to 0 too where a tap outside the bounds had a nonzero weight (black). A: the type of the sums (double, or
+// OfxsFilterLimit for their limits). Returns whether a sum was NaN before its clamp.
+template <int nComponents, bool clamp, class A = double>
+inline bool
+ofxsFilterRowsFinish(const A* acc,
+                     const A* vmin,
+                     const A* vmax,
                      bool any,
                      bool black,
                      bool passes,
                      float* tmpPix)
 {
+    const bool nan = any && ofxsFilterAnyNaN<nComponents>(acc); // before the clamp, which gives a NaN the lower bound
     for (int c = 0; c < nComponents; ++c) {
-        double I = any ? acc[c] : 0.;
+        A I = any ? acc[c] : A(0.);
         if (clamp && any) {
             if (passes) {
                 I = ofxsFilterClampToPass(I, vmin[c], vmax[c]);
             } else {
-                const double lo = black ? (std::min)(vmin[c], 0.) : vmin[c];
-                const double hi = black ? (std::max)(vmax[c], 0.) : vmax[c];
+                const A lo = black ? (std::min)( vmin[c], A(0.) ) : vmin[c];
+                const A hi = black ? (std::max)( vmax[c], A(0.) ) : vmax[c];
                 I = (std::max)( lo, (std::min)(I, hi) );
             }
         }
-        tmpPix[c] = static_cast<float>(I);
+        tmpPix[c] = static_cast<float>( ofxsFilterLimitValue(I) );
     }
+
+    return nan;
 }
 
 // The width of the filter across the row of Rows (compat) in perspective, for one output row (ofxsFilterRowsCrossOfRow):
@@ -3715,77 +4198,104 @@ ofxsFilterInterpolate2DRows(double fx,
     };
     // Deringing: the range clamp of each pass
     const bool perPass = clamp && (clampMode == FilterClampEnum::eFilterClampNegative);
-    if (perPass || clipNegative) {
-        // the reference host's passes: in each column (or row) i along the row of the output, the filter across it as
-        // a pass of its own (ofxsFilterRowsColumn), then along the row over those column results (ofxsFilterRowsAdd),
-        // clamped to their range (Deringing)
-        double acc[nComponents];
-        double vmin[nComponents];
-        double vmax[nComponents];
+    // the sums on type A (double, or OfxsFilterLimit for their limits), into tmpPix: whether one was NaN
+    const auto sums = [&](auto zero) -> bool {
+        typedef decltype(zero) A;
+        if (perPass || clipNegative) {
+            // the reference host's passes: in each column (or row) i along the row of the output, the filter across it as
+            // a pass of its own (ofxsFilterRowsColumn), then along the row over those column results (ofxsFilterRowsAdd),
+            // clamped to their range (Deringing)
+            A acc[nComponents];
+            A vmin[nComponents];
+            A vmax[nComponents];
+            for (int c = 0; c < nComponents; ++c) {
+                acc[c] = 0.;
+                vmin[c] = HUGE_VAL;
+                vmax[c] = -HUGE_VAL;
+            }
+            bool any = false;
+            for (int i = 0; i < ta.n; ++i) {
+                const OfxsFilterRowsTaps<filter>* const t = columnTaps(i);
+                if (!t) {
+                    continue;
+                }
+                const int ia = ta.index[i];
+                const char* const base = (ia < 0) ? nullptr : rows ? data + (std::ptrdiff_t)ia * pixelBytes : data + ia * rowBytes;
+                A r[nComponents];
+                A lo[nComponents];
+                A hi[nComponents];
+                const unsigned char fl = ofxsFilterRowsColumn<PIX, nComponents, clamp, A>(base, rows ? rowBytes : pixelBytes, t->k, t->index, t->n,
+                                                                                      t->black, perPass, clipNegative, r, lo, hi);
+                any = any || (fl & kOfxsFilterRowsAny);
+                for (int c = 0; c < nComponents; ++c) {
+                    r[c] = ofxsFilterPassLimit(r[c]); // on limits, the column's limit, as the row buffer stores it
+                }
+                ofxsFilterRowsAdd<nComponents, clamp, A>(ta.k[i], fl, r, lo, hi, true, acc, vmin, vmax);
+            }
+            return ofxsFilterRowsFinish<nComponents, clamp, A>(acc, vmin, vmax, any, false, true, tmpPix);
+        }
+        A acc[nComponents];
+        A vmin[nComponents];
+        A vmax[nComponents];
         for (int c = 0; c < nComponents; ++c) {
             acc[c] = 0.;
             vmin[c] = HUGE_VAL;
             vmax[c] = -HUGE_VAL;
         }
         bool any = false;
+        bool black = false;
         for (int i = 0; i < ta.n; ++i) {
             const OfxsFilterRowsTaps<filter>* const t = columnTaps(i);
             if (!t) {
                 continue;
             }
+            const double ka = ta.k[i];
             const int ia = ta.index[i];
-            const char* const base = (ia < 0) ? nullptr : rows ? data + (std::ptrdiff_t)ia * pixelBytes : data + ia * rowBytes;
-            double r[nComponents];
-            double lo[nComponents];
-            double hi[nComponents];
-            const unsigned char fl = ofxsFilterRowsColumn<PIX, nComponents, clamp>(base, rows ? rowBytes : pixelBytes, t->k, t->index, t->n,
-                                                                                  t->black, perPass, clipNegative, r, lo, hi);
-            any = any || (fl & kOfxsFilterRowsAny);
-            ofxsFilterRowsAdd<nComponents, clamp>(ta.k[i], fl, r, lo, hi, true, acc, vmin, vmax);
-        }
-        ofxsFilterRowsFinish<nComponents, clamp>(acc, vmin, vmax, any, false, true, tmpPix);
-
-        return;
-    }
-    double acc[nComponents];
-    double vmin[nComponents];
-    double vmax[nComponents];
-    for (int c = 0; c < nComponents; ++c) {
-        acc[c] = 0.;
-        vmin[c] = HUGE_VAL;
-        vmax[c] = -HUGE_VAL;
-    }
-    bool any = false;
-    bool black = false;
-    for (int i = 0; i < ta.n; ++i) {
-        const OfxsFilterRowsTaps<filter>* const t = columnTaps(i);
-        if (!t) {
-            continue;
-        }
-        const double ka = ta.k[i];
-        const int ia = ta.index[i];
-        if (ia < 0) {
-            // a black column (or row): a zero sample wherever the weight is not 0
-            for (int j = 0; j < t->n; ++j) {
-                if (ka * t->k[j] != 0.) {
-                    black = true;
-                    break;
+            if (ia < 0) {
+                // a black column (or row): a zero sample wherever the weight is not 0
+                for (int j = 0; j < t->n; ++j) {
+                    if (ka * t->k[j] != 0.) {
+                        black = true;
+                        break;
+                    }
+                }
+                continue;
+            }
+            // the tap j of the column (or row) is at base + t->index[j] * step
+            const char* const base = rows ? data + (std::ptrdiff_t)ia * pixelBytes : data + ia * rowBytes;
+            const std::ptrdiff_t step = rows ? rowBytes : pixelBytes;
+            const double* const kc = t->k;
+            const int* const ic = t->index;
+            const int nc = t->n;
+            bool read;
+            if constexpr ( std::is_same<A, double>::value ) {
+                read = t->black ?
+                       ofxsFilterRowsColumnSum<PIX, nComponents, clamp, true, false, A>(base, step, ka, kc, ic, nc, acc, vmin, vmax, &black) :
+                       ofxsFilterRowsColumnSum<PIX, nComponents, clamp, false, false, A>(base, step, ka, kc, ic, nc, acc, vmin, vmax, &black);
+            } else {
+                // on limits, the column's sum its limit before the row's, as the row buffer stores it
+                // (OfxsFilterRowsRow, ofxsFilterPassLimit)
+                A col[nComponents];
+                for (int c = 0; c < nComponents; ++c) {
+                    col[c] = 0.;
+                }
+                read = t->black ?
+                       ofxsFilterRowsColumnSum<PIX, nComponents, clamp, true, false, A>(base, step, 1., kc, ic, nc, col, vmin, vmax, &black) :
+                       ofxsFilterRowsColumnSum<PIX, nComponents, clamp, false, false, A>(base, step, 1., kc, ic, nc, col, vmin, vmax, &black);
+                for (int c = 0; c < nComponents; ++c) {
+                    acc[c] += ka * ofxsFilterPassLimit(col[c]);
                 }
             }
-            continue;
+            any = any || read;
         }
-        // the tap j of the column (or row) is at base + t->index[j] * step
-        const char* const base = rows ? data + (std::ptrdiff_t)ia * pixelBytes : data + ia * rowBytes;
-        const std::ptrdiff_t step = rows ? rowBytes : pixelBytes;
-        const double* const kc = t->k;
-        const int* const ic = t->index;
-        const int nc = t->n;
-        const bool read = t->black ?
-                          ofxsFilterRowsColumnSum<PIX, nComponents, clamp, true>(base, step, ka, kc, ic, nc, acc, vmin, vmax, &black) :
-                          ofxsFilterRowsColumnSum<PIX, nComponents, clamp, false>(base, step, ka, kc, ic, nc, acc, vmin, vmax, &black);
-        any = any || read;
+        return ofxsFilterRowsFinish<nComponents, clamp, A>(acc, vmin, vmax, any, black, false, tmpPix);
+    };
+    [[maybe_unused]] const bool nan = sums(0.);
+    if constexpr (!Traits::plainSums) {
+        if ( UNLIKELY(nan) ) {
+            ofxsFilterLimitCall(sums);
+        }
     }
-    ofxsFilterRowsFinish<nComponents, clamp>(acc, vmin, vmax, any, black, false, tmpPix);
 } // ofxsFilterInterpolate2DRows
 
 // The derivatives J = (dfx/dX, dfx/dY, dfy/dX, dfy/dY) of the source position (fx, fy) = (t.x / t.z, t.y / t.z) of the
@@ -4089,16 +4599,39 @@ private:
         sum<clamp>(run, ta, tmpPix);
     }
 
-    // a pixel: along the row, its taps ta over the column results of run (which holds them)
+    // a pixel: along the row, its taps ta over the column results of run (which holds them). Where a sum is NaN
+    // (before its clamp), on their limits (OfxsFilterLimit), except Rows (compat) (Traits::plainSums)
     template <bool clamp>
     void sum(const Run& run,
              const Taps& ta,
              float* tmpPix) const
     {
+        [[maybe_unused]] const bool nan = sumOf<clamp, double>(run, ta, tmpPix);
+        if constexpr (!Traits::plainSums) {
+            if ( UNLIKELY(nan) ) {
+                sumLimit<clamp>(run, ta, tmpPix);
+            }
+        }
+    }
+
+    template <bool clamp>
+    NEVER_INLINE void sumLimit(const Run& run,
+                               const Taps& ta,
+                               float* tmpPix) const
+    {
+        sumOf<clamp, OfxsFilterLimit>(run, ta, tmpPix);
+    }
+
+    // sum() on sums of type A (double, or OfxsFilterLimit): whether a sum was NaN before its clamp
+    template <bool clamp, class A>
+    bool sumOf(const Run& run,
+               const Taps& ta,
+               float* tmpPix) const
+    {
         const Store& st = *run.store;
-        double acc[nComponents];
-        double vmin[nComponents];
-        double vmax[nComponents];
+        A acc[nComponents];
+        A vmin[nComponents];
+        A vmax[nComponents];
         for (int c = 0; c < nComponents; ++c) {
             acc[c] = 0.;
             vmin[c] = HUGE_VAL;
@@ -4111,10 +4644,20 @@ private:
             const unsigned char fl = st.flags[e];
             any = any || (fl & kOfxsFilterRowsAny);
             black = black || (fl & kOfxsFilterRowsBlack);
-            ofxsFilterRowsAdd<nComponents, clamp>(ta.k[i], fl, &st.v[e * nComponents], clamp ? &st.lo[e * nComponents] : nullptr,
-                                                  clamp ? &st.hi[e * nComponents] : nullptr, _perPass || _clipNegative, acc, vmin, vmax);
+            if constexpr ( std::is_same<A, double>::value ) {
+                ofxsFilterRowsAdd<nComponents, clamp>(ta.k[i], fl, &st.v[e * nComponents], clamp ? &st.lo[e * nComponents] : nullptr,
+                                                      clamp ? &st.hi[e * nComponents] : nullptr, _perPass || _clipNegative, acc, vmin, vmax);
+            } else {
+                A v[nComponents], lo[nComponents], hi[nComponents];
+                for (int c = 0; c < nComponents; ++c) {
+                    v[c] = st.v[e * nComponents + c];
+                    lo[c] = clamp ? st.lo[e * nComponents + c] : 0.;
+                    hi[c] = clamp ? st.hi[e * nComponents + c] : 0.;
+                }
+                ofxsFilterRowsAdd<nComponents, clamp, A>(ta.k[i], fl, v, lo, hi, _perPass || _clipNegative, acc, vmin, vmax);
+            }
         }
-        ofxsFilterRowsFinish<nComponents, clamp>(acc, vmin, vmax, any, black, _perPass || _clipNegative, tmpPix);
+        return ofxsFilterRowsFinish<nComponents, clamp, A>(acc, vmin, vmax, any, black, _perPass || _clipNegative, tmpPix);
     }
 
     // interpolateAligned(), with clamp known at compile time: the pixels in chunks, each chunk's columns covered at once
@@ -4358,6 +4901,33 @@ private:
             st.flags[e] = ofxsFilterRowsColumn<PIX, nComponents, false>(base, step, _col.k, _col.index, _col.n, _col.black, false, _clipNegative,
                                                                         r, nullptr, nullptr);
         }
+        if constexpr (!Traits::plainSums) {
+            const bool nan = ofxsFilterAnyNaN<nComponents>(r);
+            if ( UNLIKELY(nan) ) {
+                columnLimit(base, step, r);
+            }
+        }
+    }
+
+    // the column result r of compute() (the taps _col from base), on the limits of the samples (OfxsFilterLimit), in
+    // its channels that the double sums made NaN
+    NEVER_INLINE void columnLimit(const char* base,
+                                  std::ptrdiff_t step,
+                                  double* r) const
+    {
+        OfxsFilterLimit v[nComponents], lo[nComponents], hi[nComponents];
+        if (_clamp) {
+            ofxsFilterRowsColumn<PIX, nComponents, true, OfxsFilterLimit>(base, step, _col.k, _col.index, _col.n, _col.black, _perPass, _clipNegative,
+                                                                          v, lo, hi);
+        } else {
+            ofxsFilterRowsColumn<PIX, nComponents, false, OfxsFilterLimit>(base, step, _col.k, _col.index, _col.n, _col.black, false, _clipNegative,
+                                                                           v, nullptr, nullptr);
+        }
+        for (int c = 0; c < nComponents; ++c) {
+            if ( std::isnan(r[c]) ) {
+                r[c] = v[c].value();
+            }
+        }
     }
 
     // compute(run, true, col, n, w) for the columns [c1, c2], where the row's line has no slope on the rows axis: the
@@ -4446,6 +5016,35 @@ private:
         if (_perPass || _clipNegative) {
             for (size_t i = 0; i < values; ++i) {
                 V[i] = ofxsFilterRowsColumnEnd(V[i], _clamp ? L[i] : 0., _clamp ? Hi[i] : 0., _perPass, _clipNegative);
+            }
+        }
+        if constexpr (!Traits::plainSums) {
+            const bool nan = ofxsFilterAnyNaN( V, (size_t)values );
+            if ( UNLIKELY(nan) ) {
+                rangeLimit(run, d1, count, n, w);
+            }
+        }
+    }
+
+    // the columns [d1, d1 + count) of computeRange whose result is NaN, again one by one, on the limits (compute(),
+    // columnLimit). Never inlined: with this loop in computeRange, GCC 13 no longer inlined compute() in its callers,
+    // a call per column in a rotation
+    NEVER_INLINE void rangeLimit(Run& run,
+                                 int d1,
+                                 int count,
+                                 int n,
+                                 double w)
+    {
+        const double* const V = &run.store->v[(size_t)(d1 - run.base) * nComponents];
+        for (int i = 0; i < count; ++i) {
+            // each channel's isnan, not ofxsFilterAnyNaN<nComponents> (a test of their sum): opposite infinities in a
+            // pixel would make the sum NaN, and the column would be computed again for nothing
+            bool col = false;
+            for (int c = 0; c < nComponents; ++c) {
+                col |= std::isnan(V[(size_t)i * nComponents + c]);
+            }
+            if (col) {
+                compute(run, true, d1 + i, n, w);
             }
         }
     }
@@ -5511,8 +6110,9 @@ ofxsFilterFelineFootprint(FilterEnum filter,
 // in F, whose tap (i, j) is F[(j * stride + i) * nComponents], into v; with clamp, as ofxsFilterInterpolate2D
 // clamps (each row of its taps to its two nearest values, then the column to its two nearest rows). With keepNaN
 // (eFilterClampNegative's Deringing), a NaN result is not clamped and stays NaN, as ofxsFilterClampVal keeps it;
-// without (eFilterClampSourceRange), the clamp gives a NaN the smaller of the two values.
-template <class T, int nComponents>
+// without (eFilterClampSourceRange), the clamp gives a NaN the smaller of the two values. A is the type of the sums
+// (double, or OfxsFilterLimit for their limits); nan, if given, is set where a sum was NaN before its clamp.
+template <class T, int nComponents, class A = double>
 void
 ofxsFilterFelineInterpolate(int R,
                             const double* wx,
@@ -5520,47 +6120,62 @@ ofxsFilterFelineInterpolate(int R,
                             bool clamp,
                             const T* F,
                             int stride,
-                            double* v,
-                            bool keepNaN = false)
+                            A* v,
+                            bool keepNaN = false,
+                            bool* nan = nullptr)
 {
+    // with clamp, which may turn a NaN into a number, the rows are tested before it (keepNaN included: a branch on it
+    // costs more than the test); without, a NaN reaches v, which the caller tests
+    const bool hides = clamp;
+    bool anyNaN = false; // in a register, not through nan
     for (int ch = 0; ch < nComponents; ++ch) {
-        double rows[2 * 3];
+        A rows[2 * 3];
         for (int j = 0; j < 2 * R; ++j) {
             const T* fr = &F[(size_t)j * stride * nComponents + ch];
-            double I = 0.;
+            A I = 0.;
             for (int i = 0; i < 2 * R; ++i) {
-                I += wx[i] * fr[i * nComponents];
+                I += wx[i] * ofxsFilterAcc<A>(fr[i * nComponents]);
             }
-            if ( clamp && !( keepNaN && std::isnan(I) ) ) {
-                const double f0 = fr[(R - 1) * nComponents], f1 = fr[R * nComponents];
+            if (hides) {
+                anyNaN |= ofxsFilterIsNaN(I);
+            }
+            if ( clamp && !( keepNaN && ofxsFilterIsNaN(I) ) ) {
+                const A f0 = ofxsFilterAcc<A>(fr[(R - 1) * nComponents]), f1 = ofxsFilterAcc<A>(fr[R * nComponents]);
                 I = (std::max)( (std::min)(f0, f1), (std::min)( I, (std::max)(f0, f1) ) );
             }
-            rows[j] = I;
+            rows[j] = ofxsFilterPassLimit(I); // on limits, each row its limit, as ofxsFilterLinearCubic2D takes it
         }
-        double I = 0.;
+        A I = 0.;
         for (int j = 0; j < 2 * R; ++j) {
             I += wy[j] * rows[j];
         }
-        if ( clamp && !( keepNaN && std::isnan(I) ) ) {
+        if (hides) {
+            anyNaN |= ofxsFilterIsNaN(I);
+        }
+        if ( clamp && !( keepNaN && ofxsFilterIsNaN(I) ) ) {
             I = (std::max)( (std::min)(rows[R - 1], rows[R]), (std::min)( I, (std::max)(rows[R - 1], rows[R]) ) );
         }
         v[ch] = I;
+    }
+    if (nan) {
+        *nan |= anyNaN;
     }
 }
 
 // Feline's probe at (px, py) with Clamp: the chosen filter's interpolation, clamped, of the source filtered by
 // the Gaussian g, into v. The filtered source F is computed on the 2R x 2R taps of the interpolation, in two
 // passes (rows, then columns), the source pixels as Feline's taps read them (ofxsFilterPrefilterTapIndex). False if no
-// source row is read. keepNaN: see ofxsFilterFelineInterpolate.
-template <class PIX, int nComponents, FilterEnum filter>
+// source row is read. keepNaN, A and nan: see ofxsFilterFelineInterpolate.
+template <class PIX, int nComponents, FilterEnum filter, class A = double>
 bool
 ofxsFilterFelineProbeClamped(double px,
                              double py,
                              const OfxsFilterFelineGauss& g,
                              const OFX::Image* srcImg,
                              bool blackOutside,
-                             double* v,
-                             bool keepNaN = false)
+                             A* v,
+                             bool keepNaN = false,
+                             bool* nan = nullptr)
 {
     const OfxRectI& b = srcImg->getBounds();
     const OfxRectI& rod = srcImg->getRegionOfDefinition();
@@ -5578,7 +6193,7 @@ ofxsFilterFelineProbeClamped(double px,
         cols[i] = ofxsFilterPrefilterTapIndex(x1 - N + i, blackOutside, b.x1, b.x2, rod.x1, rod.x2);
     }
     // H(i, j) = sum_m g(m) S(x1 + i - N + m, y1 + j - N), then F(i, j) = sum_l g(l) H(i, j + l)
-    double H[(2 * 3 + 2 * OfxsFilterFelineGauss::kMaxN) * 2 * 3 * nComponents];
+    A H[(2 * 3 + 2 * OfxsFilterFelineGauss::kMaxN) * 2 * 3 * nComponents];
     bool rowIn[2 * 3 + 2 * OfxsFilterFelineGauss::kMaxN];
     bool any = false;
     for (int j = 0; j < n + 2 * N; ++j) {
@@ -5590,7 +6205,7 @@ ofxsFilterFelineProbeClamped(double px,
         any = true;
         const PIX* p = (const PIX*)(data + (std::ptrdiff_t)row * rowBytes);
         for (int i = 0; i < n; ++i) {
-            double* h = &H[( (size_t)j * n + i ) * nComponents];
+            A* h = &H[( (size_t)j * n + i ) * nComponents];
             for (int ch = 0; ch < nComponents; ++ch) {
                 h[ch] = 0.;
             }
@@ -5600,27 +6215,35 @@ ofxsFilterFelineProbeClamped(double px,
                     continue;
                 }
                 for (int ch = 0; ch < nComponents; ++ch) {
-                    h[ch] += g.k[m] * p[(size_t)c * nComponents + ch];
+                    h[ch] += g.k[m] * ofxsFilterAcc<A>(p[(size_t)c * nComponents + ch]);
                 }
+            }
+            for (int ch = 0; ch < nComponents; ++ch) {
+                h[ch] = ofxsFilterPassLimit(h[ch]); // each pass its limit, as OfxsFilterFelineLazy stores it
             }
         }
     }
     if (!any) {
         return false;
     }
-    double F[2 * 3 * 2 * 3 * nComponents];
+    A F[2 * 3 * 2 * 3 * nComponents];
+    bool anyNaN = false; // in a register, not through nan
     for (int j = 0; j < n; ++j) {
         for (int i = 0; i < n * nComponents; ++i) {
-            double s = 0.;
+            A s = 0.;
             for (int l = 0; l <= 2 * N; ++l) {
                 if (rowIn[j + l]) {
                     s += g.k[l] * H[(size_t)(j + l) * n * nComponents + i];
                 }
             }
-            F[(size_t)j * n * nComponents + i] = s;
+            F[(size_t)j * n * nComponents + i] = ofxsFilterPassLimit(s);
+            anyNaN |= ofxsFilterIsNaN(s);
         }
     }
-    ofxsFilterFelineInterpolate<double, nComponents>(R, wx, wy, true, F, n, v, keepNaN);
+    if (nan) {
+        *nan |= anyNaN;
+    }
+    ofxsFilterFelineInterpolate<A, nComponents, A>(R, wx, wy, true, F, n, v, keepNaN, nan);
 
     return true;
 }
@@ -5667,14 +6290,14 @@ ofxsFilterFelineProbeTaps(double f,
 // source, into v: each probe sum_j ty[j] sum_i tx[i] S(i, j), the source pixels as Feline's taps read them
 // (ofxsFilterPrefilterTapIndex, a black tap a zero sample), looked up once for all the probes, which read
 // mostly the same pixels.
-template <class PIX, int nComponents>
+template <class PIX, int nComponents, class A = double>
 void
 ofxsFilterFelineProbesSum(const OfxsFilterFelineLine& line,
                           const OfxsFilterFelineProbeTaps& tx,
                           const OfxsFilterFelineProbeTaps& ty,
                           const OFX::Image* srcImg,
                           bool blackOutside,
-                          double* v)
+                          A* v)
 {
     // The probes are within T1 = sqrt(R1^2 + rho^2) of the sample (ofxsFilterFelineLine): R1 <= sqrt(16^2 - 1),
     // the prefilter radius at the cap (ofxsFilterFelineRadius at kOfxsFilterFelineMaxWidth), and rho <= 1.95, the
@@ -5716,7 +6339,7 @@ ofxsFilterFelineProbesSum(const OfxsFilterFelineLine& line,
         const int oy = ty.first[p] - y0;
         const double* kx = tx.k[p];
         const double* ky = ty.k[p];
-        double a[nComponents];
+        A a[nComponents];
         for (int c = 0; c < nComponents; ++c) {
             a[c] = 0.;
         }
@@ -5725,8 +6348,8 @@ ofxsFilterFelineProbesSum(const OfxsFilterFelineLine& line,
             if (!src) {
                 continue;
             }
-            double s0[nComponents];
-            double s1[nComponents];
+            A s0[nComponents];
+            A s1[nComponents];
             for (int c = 0; c < nComponents; ++c) {
                 s0[c] = 0.;
                 s1[c] = 0.;
@@ -5736,31 +6359,93 @@ ofxsFilterFelineProbesSum(const OfxsFilterFelineLine& line,
                 int i = 0;
                 for (; i + 1 < n; i += 2) {
                     for (int c = 0; c < nComponents; ++c) {
-                        s0[c] += kx[i] * q[i * nComponents + c];
-                        s1[c] += kx[i + 1] * q[(i + 1) * nComponents + c];
+                        s0[c] += kx[i] * ofxsFilterAcc<A>(q[i * nComponents + c]);
+                        s1[c] += kx[i + 1] * ofxsFilterAcc<A>(q[(i + 1) * nComponents + c]);
                     }
                 }
                 if (i < n) {
                     for (int c = 0; c < nComponents; ++c) {
-                        s0[c] += kx[i] * q[i * nComponents + c];
+                        s0[c] += kx[i] * ofxsFilterAcc<A>(q[i * nComponents + c]);
                     }
                 }
             } else {
                 for (int i = 0; i < n; ++i) {
                     if (cols[ox + i] >= 0) {
                         for (int c = 0; c < nComponents; ++c) {
-                            s0[c] += kx[i] * src[cols[ox + i] + c];
+                            s0[c] += kx[i] * ofxsFilterAcc<A>(src[cols[ox + i] + c]);
                         }
                     }
                 }
             }
             for (int c = 0; c < nComponents; ++c) {
-                a[c] += ky[j] * (s0[c] + s1[c]);
+                a[c] += ky[j] * ofxsFilterPassLimit(s0[c] + s1[c]);
             }
         }
         for (int c = 0; c < nComponents; ++c) {
             v[c] += line.w[p] * a[c];
         }
+    }
+}
+
+// The probes of Feline's footprint fp at (fx, fy) (ofxsFilterInterpolate2DFeline), summed with their weights into
+// acc, on sums of type A (double, or OfxsFilterLimit for their limits): with clampProbes, each probe's interpolation
+// clamped (ofxsFilterFelineProbeClamped), else all of them at once (ofxsFilterFelineProbesSum). Returns whether a sum
+// was NaN (before its clamp).
+template <class PIX, int nComponents, FilterEnum filter, class A>
+bool
+ofxsFilterFelineProbes(double fx,
+                       double fy,
+                       const OfxsFilterFelineFootprint& fp,
+                       const OfxsFilterFelineGauss& g,
+                       const OFX::Image *srcImg,
+                       bool blackOutside,
+                       bool clampProbes,
+                       FilterClampEnum clampMode,
+                       A* acc)
+{
+    bool nan = false;
+    if (!clampProbes) {
+        OfxsFilterFelineProbeTaps tapsX;
+        OfxsFilterFelineProbeTaps tapsY;
+        ofxsFilterFelineProbeTaps<filter>(fx, fp.ux, fp.line, g, &tapsX);
+        ofxsFilterFelineProbeTaps<filter>(fy, fp.uy, fp.line, g, &tapsY);
+        ofxsFilterFelineProbesSum<PIX, nComponents, A>(fp.line, tapsX, tapsY, srcImg, blackOutside, acc);
+    } else {
+        for (int k = 0; k < nComponents; ++k) {
+            acc[k] = 0.;
+        }
+        for (int p = 0; p < fp.line.n; ++p) {
+            A v[nComponents];
+            if ( ofxsFilterFelineProbeClamped<PIX, nComponents, filter, A>( fx + fp.line.t[p] * fp.ux, fy + fp.line.t[p] * fp.uy, g, srcImg,
+                                                                         blackOutside, v, clampMode == FilterClampEnum::eFilterClampNegative, &nan ) ) {
+                for (int k = 0; k < nComponents; ++k) {
+                    acc[k] += fp.line.w[p] * v[k];
+                }
+            }
+        }
+    }
+
+    return nan || ofxsFilterAnyNaN<nComponents>(acc);
+}
+
+// ofxsFilterFelineProbes on the limits of the samples (OfxsFilterLimit), into acc
+template <class PIX, int nComponents, FilterEnum filter>
+NEVER_INLINE
+void
+ofxsFilterFelineProbesLimit(double fx,
+                            double fy,
+                            const OfxsFilterFelineFootprint& fp,
+                            const OfxsFilterFelineGauss& g,
+                            const OFX::Image *srcImg,
+                            bool blackOutside,
+                            bool clampProbes,
+                            FilterClampEnum clampMode,
+                            double* acc)
+{
+    OfxsFilterLimit lim[nComponents];
+    ofxsFilterFelineProbes<PIX, nComponents, filter, OfxsFilterLimit>(fx, fy, fp, g, srcImg, blackOutside, clampProbes, clampMode, lim);
+    for (int k = 0; k < nComponents; ++k) {
+        acc[k] = lim[k].value();
     }
 }
 
@@ -5818,25 +6503,10 @@ ofxsFilterInterpolate2DFeline(double fx,
     OfxsFilterFelineGauss own;
     const OfxsFilterFelineGauss& g = ofxsFilterFelineGauss(fp.line.variance, cache, &own);
     double acc[nComponents];
-    if (!clampProbes) {
-        OfxsFilterFelineProbeTaps tapsX;
-        OfxsFilterFelineProbeTaps tapsY;
-        ofxsFilterFelineProbeTaps<filter>(fx, fp.ux, fp.line, g, &tapsX);
-        ofxsFilterFelineProbeTaps<filter>(fy, fp.uy, fp.line, g, &tapsY);
-        ofxsFilterFelineProbesSum<PIX, nComponents>(fp.line, tapsX, tapsY, srcImg, blackOutside, acc);
-    } else {
-        for (int k = 0; k < nComponents; ++k) {
-            acc[k] = 0.;
-        }
-        for (int p = 0; p < fp.line.n; ++p) {
-            double v[nComponents];
-            if ( ofxsFilterFelineProbeClamped<PIX, nComponents, filter>( fx + fp.line.t[p] * fp.ux, fy + fp.line.t[p] * fp.uy, g, srcImg,
-                                                                         blackOutside, v, clampMode == FilterClampEnum::eFilterClampNegative ) ) {
-                for (int k = 0; k < nComponents; ++k) {
-                    acc[k] += fp.line.w[p] * v[k];
-                }
-            }
-        }
+    const bool nan = ofxsFilterFelineProbes<PIX, nComponents, filter, double>(fx, fy, fp, g, srcImg, blackOutside, clampProbes,
+                                                                             clampMode, acc);
+    if ( UNLIKELY(nan) ) {
+        ofxsFilterFelineProbesLimit<PIX, nComponents, filter>(fx, fy, fp, g, srcImg, blackOutside, clampProbes, clampMode, acc);
     }
     for (int k = 0; k < nComponents; ++k) {
         tmpPix[k] = (float)acc[k];
@@ -6276,6 +6946,7 @@ private:
             }
         }
         bool line = false; // the vertical pass is done
+        bool lineLimits = false; // its NaN values are replaced by their limits (verticalPassLimit)
         bool anyRow = false; // a tap row is inside the bounds
         for (int p = p1; p < p2; ++p) {
             const int x = _swapped ? l : p;
@@ -6324,23 +6995,12 @@ private:
                 double acc[nComponents];
                 double vmin[nComponents];
                 double vmax[nComponents];
-                for (int c = 0; c < nComponents; ++c) {
-                    acc[c] = 0.;
-                    vmin[c] = ty.black ? 0. : HUGE_VAL; // a black row is a zero result
-                    vmax[c] = ty.black ? 0. : -HUGE_VAL;
-                }
-                for (int j = 0; j < ty.n; ++j) {
-                    if (ty.index[j] < 0) {
-                        continue;
-                    }
-                    const double* r = &_rows[(size_t)(ty.index[j] % _rowSlots) * _taps.size() * nComponents + o];
-                    for (int c = 0; c < nComponents; ++c) {
-                        acc[c] += ty.k[j] * r[c];
-                        vmin[c] = (std::min)(vmin[c], r[c]);
-                        vmax[c] = (std::max)(vmax[c], r[c]);
-                    }
-                }
+                rowResultsSum(ty, o, acc, vmin, vmax);
                 const bool any = anyRow && tp.any;
+                if ( UNLIKELY( ofxsFilterAnyNaN<nComponents>(acc) ) ) {
+                    rowResultsPixelLimit(ty, o, any, tmpPix);
+                    continue;
+                }
                 for (int c = 0; c < nComponents; ++c) {
                     tmpPix[c] = (float)( any ? ofxsFilterClampToPass(acc[c], vmin[c], vmax[c]) : 0. );
                 }
@@ -6356,35 +7016,18 @@ private:
             double acc[nComponents];
             double vmin[nComponents];
             double vmax[nComponents];
-            for (int c = 0; c < nComponents; ++c) {
-                acc[c] = 0.;
-                vmin[c] = black ? 0. : HUGE_VAL; // a black tap is a zero sample of the clamp range
-                vmax[c] = black ? 0. : -HUGE_VAL;
-            }
-            bool anyCol = false;
-            for (int i = 0; i < tp.n; ++i) {
-                if (index[i] < 0) {
-                    continue;
-                }
-                anyCol = true;
-                const size_t o = (size_t)(index[i] - _line1) * nComponents;
-                for (int c = 0; c < nComponents; ++c) {
-                    acc[c] += k[i] * _v[o + c];
-                }
-            }
-            if (_clamp) {
-                for (int i = 0; i < tp.n; ++i) {
-                    if (index[i] < 0) {
-                        continue;
-                    }
-                    const size_t o = (size_t)(index[i] - _line1) * nComponents;
-                    for (int c = 0; c < nComponents; ++c) {
-                        vmin[c] = (std::min)(vmin[c], _vmin[o + c]);
-                        vmax[c] = (std::max)(vmax[c], _vmax[o + c]);
-                    }
-                }
-            }
+            const bool anyCol = lineSum(k, index, tp.n, black, acc, vmin, vmax);
             const bool any = anyRow && anyCol;
+            // one test of the pixel, before the clamp, which gives a NaN the lower bound; the cold path computes the
+            // pixel again from what is in memory, so that acc, vmin and vmax stay in vector registers
+            if ( UNLIKELY( any && ofxsFilterAnyNaN<nComponents>(acc) ) ) {
+                if (!lineLimits) {
+                    verticalPassLimit(ty); // the line's NaN values, once per line
+                    lineLimits = true;
+                }
+                pixelLimit(k, index, tp.n, black, tmpPix);
+                continue;
+            }
             for (int c = 0; c < nComponents; ++c) {
                 double I = any ? acc[c] : 0.;
                 if (_clamp && any) {
@@ -6421,12 +7064,23 @@ private:
     // row is inside the bounds
     bool verticalPass(const OfxsFilterPrefilterTaps& ty)
     {
-        const int n = (_line2 - _line1) * nComponents;
         std::fill(_v.begin(), _v.end(), 0.);
         if (_clamp) {
             std::fill(_vmin.begin(), _vmin.end(), HUGE_VAL);
             std::fill(_vmax.begin(), _vmax.end(), -HUGE_VAL);
         }
+
+        return verticalSums(ty, &_v[0], _clamp);
+    }
+
+    // the sums of verticalPass on type A (double, or OfxsFilterLimit for their limits), into v (zeroed), and with range,
+    // their range into _vmin and _vmax
+    template <class A>
+    bool verticalSums(const OfxsFilterPrefilterTaps& ty,
+                      A* v,
+                      bool range)
+    {
+        const int n = (_line2 - _line1) * nComponents;
         const char* data = (const char*)_srcImg->getPixelData();
         const std::ptrdiff_t rowBytes = _srcImg->getRowBytes();
         bool any = false;
@@ -6441,11 +7095,10 @@ private:
                 any = true;
                 const PIX* row = (const PIX*)(data + ty.index[j] * rowBytes) + (size_t)_line1 * nComponents;
                 const double kj = ty.k[j];
-                double* v = &_v[0];
                 for (int i = i0; i < i1; ++i) {
-                    v[i] += kj * row[i];
+                    v[i] += kj * ofxsFilterAcc<A>(row[i]);
                 }
-                if (_clamp) {
+                if (range) {
                     for (int i = i0; i < i1; ++i) {
                         _vmin[i] = (std::min)(_vmin[i], (double)row[i]);
                         _vmax[i] = (std::max)(_vmax[i], (double)row[i]);
@@ -6455,6 +7108,128 @@ private:
         }
 
         return any;
+    }
+
+    // the values of the line (verticalPass) that the double sums made NaN, on the limits of the samples
+    // (OfxsFilterLimit)
+    NEVER_INLINE void verticalPassLimit(const OfxsFilterPrefilterTaps& ty)
+    {
+        std::vector<OfxsFilterLimit> v( _v.size() );
+        verticalSums(ty, v.data(), false);
+        for (size_t i = 0; i < _v.size(); ++i) {
+            if ( std::isnan(_v[i]) ) {
+                _v[i] = v[i].value();
+            }
+        }
+    }
+
+    // renderLine's sum of a pixel: the line's values _v under the taps (k, index), n of them, into acc, and with
+    // _clamp their range into vmin and vmax (black: a black tap, a zero sample of the range), on type A (double, or
+    // OfxsFilterLimit for their limits); false if no tap is inside the bounds. One function for both, the range
+    // included: split in two, the double render is 12 % slower with Clamp (Apple clang).
+    template <class A>
+    bool lineSum(const double* k,
+                 const int* index,
+                 int n,
+                 bool black,
+                 A* acc,
+                 A* vmin,
+                 A* vmax) const
+    {
+        for (int c = 0; c < nComponents; ++c) {
+            acc[c] = 0.;
+            vmin[c] = black ? 0. : HUGE_VAL;
+            vmax[c] = black ? 0. : -HUGE_VAL;
+        }
+        bool any = false;
+        for (int i = 0; i < n; ++i) {
+            if (index[i] < 0) {
+                continue;
+            }
+            any = true;
+            const size_t o = (size_t)(index[i] - _line1) * nComponents;
+            for (int c = 0; c < nComponents; ++c) {
+                acc[c] += k[i] * ofxsFilterAcc<A>(_v[o + c]);
+            }
+        }
+        if (_clamp) {
+            for (int i = 0; i < n; ++i) {
+                if (index[i] < 0) {
+                    continue;
+                }
+                const size_t o = (size_t)(index[i] - _line1) * nComponents;
+                for (int c = 0; c < nComponents; ++c) {
+                    vmin[c] = (std::min)( vmin[c], A(_vmin[o + c]) );
+                    vmax[c] = (std::max)( vmax[c], A(_vmax[o + c]) );
+                }
+            }
+        }
+
+        return any;
+    }
+
+    // renderLine's pixel (lineSum) on the limits, clamped as renderLine clamps, into tmpPix: where a double
+    // sum was NaN (a channel whose double sum was finite gets the same value, within a few units in the last place)
+    NEVER_INLINE void pixelLimit(const double* k,
+                                 const int* index,
+                                 int n,
+                                 bool black,
+                                 float* tmpPix) const
+    {
+        OfxsFilterLimit acc[nComponents];
+        OfxsFilterLimit vmin[nComponents];
+        OfxsFilterLimit vmax[nComponents];
+        lineSum(k, index, n, black, acc, vmin, vmax);
+        for (int c = 0; c < nComponents; ++c) {
+            OfxsFilterLimit I = acc[c];
+            if (_clamp) {
+                I = (std::max)( vmin[c], (std::min)(I, vmax[c]) );
+            }
+            tmpPix[c] = (float)I.value();
+        }
+    }
+
+    // Deringing's sum of a pixel: the row results (rowsPass) of the position o (its offset in a row of _rows) under the
+    // taps ty, and their range, on type A (double, or OfxsFilterLimit for their limits)
+    template <class A>
+    void rowResultsSum(const OfxsFilterPrefilterTaps& ty,
+                       size_t o,
+                       A* acc,
+                       A* vmin,
+                       A* vmax) const
+    {
+        for (int c = 0; c < nComponents; ++c) {
+            acc[c] = 0.;
+            vmin[c] = ty.black ? 0. : HUGE_VAL; // a black row is a zero result
+            vmax[c] = ty.black ? 0. : -HUGE_VAL;
+        }
+        for (int j = 0; j < ty.n; ++j) {
+            if (ty.index[j] < 0) {
+                continue;
+            }
+            const double* r = &_rows[(size_t)(ty.index[j] % _rowSlots) * _taps.size() * nComponents + o];
+            for (int c = 0; c < nComponents; ++c) {
+                const A rc = r[c];
+                acc[c] += ty.k[j] * rc;
+                vmin[c] = (std::min)(vmin[c], rc);
+                vmax[c] = (std::max)(vmax[c], rc);
+            }
+        }
+    }
+
+    // Deringing's pixel (rowResultsSum) on the limits, clamped to their range, into tmpPix: where a double sum was NaN
+    NEVER_INLINE void rowResultsPixelLimit(const OfxsFilterPrefilterTaps& ty,
+                                           size_t o,
+                                           bool any,
+                                           float* tmpPix) const
+    {
+        OfxsFilterLimit acc[nComponents];
+        OfxsFilterLimit vmin[nComponents];
+        OfxsFilterLimit vmax[nComponents];
+        rowResultsSum(ty, o, acc, vmin, vmax);
+        for (int c = 0; c < nComponents; ++c) {
+            tmpPix[c] = (float)( any ? ofxsFilterClampToPass(acc[c], vmin[c], vmax[c]).value() : 0. );
+        }
     }
 
     // Deringing's first pass: the row results (ofxsFilterPrefilterRowPass) of the source rows under the taps ty of a
@@ -6499,9 +7274,35 @@ private:
                     ofxsFilterPrefilterRowPass<PIX, nComponents>(row, &_k[tp.start], &_index[tp.start], tp.n, tp.black, out + p * nComponents);
                 }
             }
+            const bool nan = ofxsFilterAnyNaN( out, (size_t)(w * nComponents) );
+            if ( UNLIKELY(nan) ) {
+                rowsPassLimit(row, out);
+            }
         }
 
         return true;
+    }
+
+    // the row results out of the source row row (rowsPass) that the double sums made NaN, on the limits of the
+    // samples (ofxsFilterPrefilterRowPass on OfxsFilterLimit)
+    NEVER_INLINE void rowsPassLimit(const PIX* row,
+                                    double* out) const
+    {
+        for (size_t p = 0; p < _taps.size(); ++p) {
+            const Taps& tp = _taps[p];
+            double* r = out + p * nComponents;
+            const bool nan = ofxsFilterAnyNaN<nComponents>(r);
+            if ( (tp.start < 0) || !nan ) {
+                continue;
+            }
+            OfxsFilterLimit lim[nComponents];
+            ofxsFilterPrefilterRowPass<PIX, nComponents, OfxsFilterLimit>(row, &_k[tp.start], &_index[tp.start], tp.n, tp.black, lim);
+            for (int c = 0; c < nComponents; ++c) {
+                if ( std::isnan(r[c]) ) {
+                    r[c] = lim[c].value();
+                }
+            }
+        }
     }
 
     struct Taps
@@ -6773,7 +7574,22 @@ private:
     {
         float* v = &_Hv[k * nComponents];
         _Hs[k] = _stamp;
+        // the sums on doubles, then, where one is NaN, on the limits of the samples (sumH on OfxsFilterLimit)
         double acc[nComponents];
+        sumH(x, y, acc);
+        for (int c = 0; c < nComponents; ++c) {
+            v[c] = (float)acc[c];
+        }
+
+        return v; // a NaN made from infinite samples is replaced when a pixel reads it (repairF)
+    }
+
+    // H(x, y) on sums of type A (double, or OfxsFilterLimit), into acc
+    template <class A>
+    void sumH(int x,
+              int y,
+              A* acc) const
+    {
         for (int c = 0; c < nComponents; ++c) {
             acc[c] = 0.;
         }
@@ -6787,12 +7603,23 @@ private:
                 }
                 const PIX* q = p + (size_t)cols[m] * nComponents;
                 for (int c = 0; c < nComponents; ++c) {
-                    acc[c] += _g.k[m] * q[c];
+                    acc[c] += _g.k[m] * ofxsFilterAcc<A>(q[c]);
                 }
             }
         }
+    }
+
+    // the limits of the NaN values v of H(x, y)
+    NEVER_INLINE const float* limitH(int x,
+                                     int y,
+                                     float* v) const
+    {
+        OfxsFilterLimit acc[nComponents];
+        sumH(x, y, acc);
         for (int c = 0; c < nComponents; ++c) {
-            v[c] = (float)acc[c];
+            if ( std::isnan(v[c]) ) {
+                v[c] = (float)acc[c].value();
+            }
         }
 
         return v;
@@ -6814,18 +7641,61 @@ private:
     {
         float* v = &_F[k * nComponents];
         _Fs[k] = _stamp;
+        // the sums on doubles, then, where one is NaN, on the limits of H (sumF on OfxsFilterLimit)
         double acc[nComponents];
+        sumF(x, y, acc);
+        for (int c = 0; c < nComponents; ++c) {
+            v[c] = (float)acc[c];
+        }
+
+        return v; // a NaN made from infinite samples is replaced when a pixel reads it (repairF)
+    }
+
+    // F(x, y) on sums of type A (double, or OfxsFilterLimit), into acc
+    template <class A>
+    void sumF(int x,
+              int y,
+              A* acc)
+    {
         for (int c = 0; c < nComponents; ++c) {
             acc[c] = 0.;
         }
         for (int l = 0; l <= 2 * _g.N; ++l) {
             const float* h = valueH(x, y - _g.N + l);
             for (int c = 0; c < nComponents; ++c) {
-                acc[c] += _g.k[l] * h[c];
+                acc[c] += _g.k[l] * ofxsFilterAcc<A>(h[c]);
             }
         }
+    }
+
+    // the limits of the NaN values v of F(x, y)
+    // F(x, y), computed, and where it is NaN, its limit, after the limits of the NaN values of H that it reads
+    NEVER_INLINE void repairF(int x,
+                              int y)
+    {
+        float* v = const_cast<float*>( valueF(x, y) );
+        if ( !ofxsFilterAnyNaN<nComponents>(v) ) {
+            return;
+        }
+        for (int l = 0; l <= 2 * _g.N; ++l) {
+            float* h = const_cast<float*>( valueH(x, y - _g.N + l) );
+            if ( ofxsFilterAnyNaN<nComponents>(h) ) {
+                limitH(x, y - _g.N + l, h);
+            }
+        }
+        limitF(x, y, v);
+    }
+
+    NEVER_INLINE const float* limitF(int x,
+                                     int y,
+                                     float* v)
+    {
+        OfxsFilterLimit acc[nComponents];
+        sumF(x, y, acc);
         for (int c = 0; c < nComponents; ++c) {
-            v[c] = (float)acc[c];
+            if ( std::isnan(v[c]) ) {
+                v[c] = (float)acc[c].value();
+            }
         }
 
         return v;
@@ -6838,36 +7708,65 @@ private:
                float* tmpPix)
     {
         const int R = ofxsFilterRadius(filter);
-        double acc[nComponents];
-        for (int c = 0; c < nComponents; ++c) {
-            acc[c] = 0.;
-        }
-        for (int p = 0; p < _fp.line.n; ++p) {
-            double wx[2 * 3];
-            double wy[2 * 3];
-            const int i1 = ofxsFilterFelineInterpTaps(filter, fx + _fp.line.t[p] * _fp.ux, wx);
-            const int j1 = ofxsFilterFelineInterpTaps(filter, fy + _fp.line.t[p] * _fp.uy, wy);
-            if ( (i1 < _x1) || (i1 + 2 * R > _x1 + _w) || (j1 < _y1) || (j1 + 2 * R > _y1 + _h) ) {
-                return false;
+        // the probes on doubles, then, where a sum was NaN, on the limits (OfxsFilterLimit)
+        const auto probes = [&](auto zero, bool* nan) {
+            typedef decltype(zero) A;
+            A acc[nComponents];
+            for (int c = 0; c < nComponents; ++c) {
+                acc[c] = 0.;
             }
-            float taps[2 * 3 * 2 * 3 * nComponents];
-            for (int j = 0; j < 2 * R; ++j) {
-                for (int i = 0; i < 2 * R; ++i) {
-                    const float* f = valueF(i1 + i, j1 + j);
-                    for (int c = 0; c < nComponents; ++c) {
-                        taps[( j * 2 * R + i ) * nComponents + c] = f[c];
+            for (int p = 0; p < _fp.line.n; ++p) {
+                double wx[2 * 3];
+                double wy[2 * 3];
+                const int i1 = ofxsFilterFelineInterpTaps(filter, fx + _fp.line.t[p] * _fp.ux, wx);
+                const int j1 = ofxsFilterFelineInterpTaps(filter, fy + _fp.line.t[p] * _fp.uy, wy);
+                if ( (i1 < _x1) || (i1 + 2 * R > _x1 + _w) || (j1 < _y1) || (j1 + 2 * R > _y1 + _h) ) {
+                    return false;
+                }
+                float taps[2 * 3 * 2 * 3 * nComponents];
+                for (int j = 0; j < 2 * R; ++j) {
+                    for (int i = 0; i < 2 * R; ++i) {
+                        const float* f = valueF(i1 + i, j1 + j);
+                        for (int c = 0; c < nComponents; ++c) {
+                            taps[( j * 2 * R + i ) * nComponents + c] = f[c];
+                        }
+                    }
+                }
+                A v[nComponents];
+                ofxsFilterFelineInterpolate<float, nComponents, A>( R, wx, wy, clamp, taps, 2 * R, v,
+                                                                   _clampMode == FilterClampEnum::eFilterClampNegative, nan );
+                for (int c = 0; c < nComponents; ++c) {
+                    acc[c] += _fp.line.w[p] * v[c];
+                }
+            }
+            if (nan) {
+                *nan |= ofxsFilterAnyNaN<nComponents>(acc); // probes of opposite infinities
+            }
+            for (int c = 0; c < nComponents; ++c) {
+                tmpPix[c] = (float)ofxsFilterLimitValue(acc[c]);
+            }
+
+            return true;
+        };
+        bool nan = false;
+        if ( !probes(0., &nan) ) {
+            return false;
+        }
+        if ( UNLIKELY(nan) ) {
+            // the values of F that the pixel reads, made NaN from infinite samples, and the values of H that they read:
+            // their limits, in the caches, then the pixel on the limits
+            for (int p = 0; p < _fp.line.n; ++p) {
+                double wx[2 * 3];
+                double wy[2 * 3];
+                const int i1 = ofxsFilterFelineInterpTaps(filter, fx + _fp.line.t[p] * _fp.ux, wx);
+                const int j1 = ofxsFilterFelineInterpTaps(filter, fy + _fp.line.t[p] * _fp.uy, wy);
+                for (int j = 0; j < 2 * R; ++j) {
+                    for (int i = 0; i < 2 * R; ++i) {
+                        repairF(i1 + i, j1 + j);
                     }
                 }
             }
-            double v[nComponents];
-            ofxsFilterFelineInterpolate<float, nComponents>( R, wx, wy, clamp, taps, 2 * R, v,
-                                                            _clampMode == FilterClampEnum::eFilterClampNegative );
-            for (int c = 0; c < nComponents; ++c) {
-                acc[c] += _fp.line.w[p] * v[c];
-            }
-        }
-        for (int c = 0; c < nComponents; ++c) {
-            tmpPix[c] = (float)acc[c];
+            ofxsFilterLimitCall( probes, static_cast<bool*>(nullptr) );
         }
 
         return true;

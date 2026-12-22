@@ -180,14 +180,15 @@ jobs:
             ctest --test-dir "$RUNNER_TEMP/supportext-cmake-tests" -R functional_ -j "$n" --output-on-failure --no-tests=error
       - name: Renders that differ in NaN signs only
         # transform3x3_paths compares the two-pass render (scalar) with the per-pixel one (the vector kernel here)
-        # with every NaN as one value, and counts the renders that differ only in NaN signs: printed here, since
-        # ctest shows a passing test's output only on failure
+        # with every NaN as one value, and counts the renders that differ only in NaN signs, and Feline's lazy
+        # render's differences of class on infinite samples, whose bound is set just above the count of each
+        # platform: printed here, since ctest shows a passing test's output only on failure
         if: ${{ !cancelled() }}
         run: |
           set -eo pipefail
           for t in functional_transform3x3_paths functional_transform3x3_paths_contract; do
             echo "$t:"
-            "$RUNNER_TEMP/supportext-cmake-tests/functional/$t" | grep -E "NaN signs only|checks,"
+            "$RUNNER_TEMP/supportext-cmake-tests/functional/$t" | grep -E "NaN signs only|checks,|infinite samples:"
           done
       - name: Rows against the reference host
         # functional_rows_reference's largest difference per scene, from which its twins are set (just above the
@@ -297,6 +298,15 @@ jobs:
         run: |
           & "$env:RUNNER_TEMP/supportext-cmake-tests/functional/functional_rows_reference.exe"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Feline lazy differences of class
+        # as build-one.yml's step of the same name (no _contract build with MSVC)
+        if: ${{ !cancelled() && steps.functional.outcome != 'skipped' }}
+        shell: pwsh
+        run: |
+          $out = & "$env:RUNNER_TEMP/supportext-cmake-tests/functional/functional_transform3x3_paths.exe"
+          $code = $LASTEXITCODE
+          $out | Select-String -Pattern 'infinite samples:|checks,'
+          exit $code
       - name: CMake helper, regression tests
         # as build-one.yml's step of the same name; also runs when the functional tests failed
         if: ${{ !cancelled() && steps.functional.outcome != 'skipped' }}

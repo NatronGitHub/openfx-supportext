@@ -84,13 +84,25 @@ Transform3x3 list the last three only with `eFilterSetSinc`.
     results at a corner or a diagonal edge; the clamp test measures the
     difference. Deringing alone renders as the released Clamp, except in Exact
     where the transform scales down, in Rows, and where the released Feline
-    turns a NaN into a number. With Keys, Simon, Rifman, Mitchell, Parzen,
-    Notch and the sinc-based filters, the interpolation (per pixel and in two
-    passes) never makes a NaN from infinite samples: an infinite sample
-    weighs as a huge value, so it gives ±inf at the pixels that read it
-    (nothing where its weight is 0, and a finite value where infinities of
-    both signs and of the same weight cancel), and Clamp then gives the
-    range of the two nearest taps. Only a NaN sample gives NaN.
+    turns a NaN into a number. No filter, path or Downscale Filtering
+    option except Rows (compat) makes a NaN from infinite samples: per pixel
+    and in two passes, Box's area integral, Supersampling, Exact, Feline,
+    Rows and the motion blur's mean all weigh an infinite sample as a huge
+    value, so it gives ±inf at the pixels that read it (nothing where its
+    weight is 0, and a finite value where infinities of both signs and of
+    exactly equal weights cancel; weights that differ by a rounding leave
+    the sign of that rounding), and Clamp then gives the range of the taps
+    as above. Each pass takes its own limit: a pass result that is ±inf is
+    a sample of the next pass. Exact and Feline take their limits in the
+    same order in their per-pixel and two-pass renders (the columns first,
+    or with Deringing the rows first), so the two give the same limits.
+    Feline's lazy render (where it caches the source filtered by its Gaussian)
+    filters with the Gaussian along x, then along y, then with the filter,
+    where its per-pixel render merges them: where infinities of both signs
+    meet, the two can give opposite infinities, or an infinity against a
+    finite value (with Deringing, +inf against 0), in either direction. Only a
+    NaN sample gives NaN. Rows (compat) keeps its plain sums, unguarded, where
+    infinities of both signs give NaN.
   - **Both:** each pass is clamped to its range, then (Rows' first pass)
     clipped, and the output is clipped last.
   - **At the identity** (where the plug-in sees one: no transform, or a
@@ -1064,6 +1076,11 @@ type (`OfxsFilterRowsTraits` for Rows, `OfxsFilterRowsCompatTraits` for Rows
 (`if constexpr`), and `transform3x3InterpolateRow` picks one of the two for
 each row. Rows' renders do not change, bit for bit (on Apple clang and GCC),
 and neither does its speed (see the cost, below).
+
+**Infinite samples.** Rows (compat) keeps its plain sums: where infinities
+of both signs meet in a sum, or an infinite sample has a weight of 0, it
+gives NaN, as plain float arithmetic does. Rows takes their limit instead
+(see Clamp, above); that difference is not measured on the reference.
 
 **The differences from Rows.** Each one is the reference's, measured on its
 renders (black-box renders of 32-bit float pictures, sampled at pixel
