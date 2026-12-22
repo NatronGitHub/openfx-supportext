@@ -1,10 +1,11 @@
 // functional_vector_identity: the float RGBA vector kernel of ofxsFilterInterpolate2D (OfxsFilterD4, ofxsFilter.h)
-// gives the same bytes as the per-channel doubles, with this compiler and its flags.
+// gives the per-channel doubles' output within SxNaN::kFewUlps units in the last place, with this compiler and its flags.
 //
 // What it checks: this program is built twice with the same flags, once as is and once with OFXS_FILTER_NO_D4
-// (the per-channel doubles), and vector_identity.cmake compares the two outputs line by line. Each line is the
-// FNV-1a hash (every NaN as one value, see fnv) of a 48 x 40 float RGBA window rendered by transform3x3InterpolateRow, the kernel of
-// Transform3x3Processor's per-pixel rows, for one case:
+// (the per-channel doubles); each writes its renders to a file (vector_identity <file>) and prints one line per
+// render, and vector_identity.cmake checks that the lines are the same and runs "vector_identity compare <vector
+// file> <scalar file>", which compares the renders value by value. Each render is a 48 x 40 float RGBA window
+// rendered by transform3x3InterpolateRow, the kernel of Transform3x3Processor's per-pixel rows, for one case:
 // - every filter (Impulse to Sinc4), with and without Clamp and Black Outside;
 // - a rotation, a perspective, an upscale, a rotation scaled down by 2.5 and one scaled down by 24, rendered with
 //   Downscale Filtering Supersampling, Exact (the prefilter, and the plain interpolation where it doesn't scale
@@ -13,9 +14,12 @@
 // The motion blur and the masked renders call the same kernel. The first line says whether the vector type is
 // enabled ("vector 1"), so that a CI job can require it (SX_REQUIRE_VECTOR_KERNEL).
 //
-// Why: each lane of the vector kernel must round and fuse its multiply-adds as the scalar code does, which depends
-// on the compiler (GCC contracts across statements by default) and on the target's FMA instructions: the plug-ins'
-// output must not depend on whether the vector type is enabled.
+// Why: the plug-ins' output must not depend on whether the vector type is enabled beyond rounding. Each lane
+// computes the scalar code's expression, but the compiler may fuse the multiply-adds of the two differently (GCC
+// contracts across statements by default; clang within them), so they agree within a few ulp, not bit for bit. A
+// wrong tap or weight in one of them differs by far more. -0 and +0 are equal, every NaN matches every NaN, and an
+// infinity only itself (SxNaN::firstBeyondUlps).
+#include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -75,26 +79,75 @@ inverse(double a,
     return m;
 }
 
-// The FNV-1a hash of the values' bits, every NaN counted as one value (SxNaN.h): every number, -0 and the
-// infinities included, must be the same bit for bit
-std::uint64_t
-fnv(const std::vector<float>& v)
-{
-    std::uint64_t h = 1469598103934665603ULL;
-    for (float f : v) {
-        const std::uint32_t u = SxNaN::folded(f);
-        for (int k = 0; k < 4; ++k) {
-            h = ( h ^ ( (u >> (8 * k)) & 0xffu ) ) * 1099511628211ULL;
-        }
-    }
+const OfxRectI kWin = { -4, -4, 44, 36 };
+const size_t kValues = static_cast<size_t>(kWin.x2 - kWin.x1) * (kWin.y2 - kWin.y1) * 4; // per render
 
-    return h;
+// The renders of the files a and b (written by this program, vector and scalar), render by render: the renders that
+// differ by more than SxNaN::kFewUlps are printed, with their first value beyond it; returns 1 if one does, or if
+// the files differ in size
+int
+compare(const char* a,
+        const char* b)
+{
+    const auto load = [](const char* name, std::vector<float>* v) {
+        FILE* f = std::fopen(name, "rb");
+        if (!f) {
+            return false;
+        }
+        float buf[1024];
+        size_t n;
+        while ( ( n = std::fread(buf, sizeof(float), 1024, f) ) > 0 ) {
+            v->insert(v->end(), buf, buf + n);
+        }
+        std::fclose(f);
+
+        return true;
+    };
+    std::vector<float> va, vb;
+    if ( !load(a, &va) || !load(b, &vb) || ( va.size() != vb.size() ) || (va.size() % kValues != 0) ) {
+        std::printf("the renders' files are missing or of different sizes\n");
+
+        return 1;
+    }
+    size_t differ = 0, exact = 0;
+    double worst = 0.; // the largest difference (SxNaN::largestUlps)
+    for (size_t r = 0; r < va.size() / kValues; ++r) {
+        const float* x = &va[r * kValues];
+        const float* y = &vb[r * kValues];
+        const size_t i = SxNaN::firstBeyondUlps(x, y, kValues, SxNaN::kFewUlps);
+        if (i != kValues) {
+            if (++differ <= 10) {
+                std::printf("render %zu differs beyond %g ulp at value %zu: vector %.9g, scalar %.9g\n", r, SxNaN::kFewUlps, i, x[i], y[i]);
+            }
+            continue;
+        }
+        const double d = SxNaN::largestUlps(x, y, kValues);
+        worst = (std::max)(worst, d);
+        exact += (d == 0.);
+    }
+    std::printf("vector kernel: %zu of %zu renders beyond %g ulp of the per-channel doubles, %zu without a difference, "
+                "the largest difference %.3g ulp\n", differ, va.size() / kValues, SxNaN::kFewUlps, exact, worst);
+
+    return differ ? 1 : 0;
 }
 } // namespace
 
 int
-main()
+main(int argc,
+     char** argv)
 {
+    if ( (argc == 4) && (std::strcmp(argv[1], "compare") == 0) ) {
+        return compare(argv[2], argv[3]);
+    }
+    if (argc != 2) {
+        std::fprintf(stderr, "usage: vector_identity <renders file> | vector_identity compare <vector file> <scalar file>\n");
+
+        return 2;
+    }
+    FILE* file = std::fopen(argv[1], "wb");
+    if (!file) {
+        return 1;
+    }
     SxMock::install();
 #ifdef OFXS_FILTER_HAS_D4
     std::printf("vector 1\n");
@@ -102,7 +155,7 @@ main()
     std::printf("vector 0\n");
 #endif
     const OfxRectI srcB = { 0, 0, 40, 32 };
-    const OfxRectI win = { -4, -4, 44, 36 };
+    const OfxRectI win = kWin;
     const double c = std::cos(0.3), s = std::sin(0.3);
     const OFX::Matrix3x3 transforms[] = {
         inverse(c, -s, 6., s, c, -5.),
@@ -131,13 +184,15 @@ main()
                     for (int y = win.y1; y < win.y2; ++y) {
                         row(smp, transforms[t], y, win.x1, win.x2, &out[static_cast<size_t>(y - win.y1) * (win.x2 - win.x1) * 4]);
                     }
-                    std::printf("source %d transform %d filter %d Clamp %d Black Outside %d Downscale %d %016llx\n", static_cast<int>(special),
-                                static_cast<int>(t), filter, static_cast<int>(clamp), static_cast<int>(blackOutside), downscale,
-                                static_cast<unsigned long long>( fnv(out) ) );
+                    std::printf("source %d transform %d filter %d Clamp %d Black Outside %d Downscale %d\n", static_cast<int>(special),
+                                static_cast<int>(t), filter, static_cast<int>(clamp), static_cast<int>(blackOutside), downscale);
+                    if (std::fwrite(out.data(), sizeof(float), out.size(), file) != out.size()) {
+                        return 1;
+                    }
                 }
             }
         }
     }
 
-    return 0;
+    return (std::fclose(file) == 0) ? 0 : 1;
 }

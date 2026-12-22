@@ -559,7 +559,8 @@ transform3x3HasSpecialSamples(const OFX::Image* img,
     }
 }
 
-// One axis of ofxsFilterInterpolate2D (keep in step with it, see its comment; the sinc-based filters share
+// One axis of ofxsFilterInterpolate2D (keep in step with it, within a few units in the last place, see its comment;
+// the sinc-based filters share
 // ofxsFilterSincAxis with it) at a source position (fx or fy):
 // its taps (clamped to the bounds without Black Outside), the position d between them, and the weights of the
 // sinc-based filters. At most 6 taps (Lanczos6).
@@ -752,10 +753,10 @@ struct Transform3x3TwoPassSteps
 };
 
 // Rows (not Rows (compat)) for an inverse transform H that is affine and axis-aligned (ofxsFilterIsAffine,
-// ofxsFilterIsAxisAligned), without motion blur: the rows of window, the pixels of transform3x3InterpolateRow bit for
-// bit (the same sums in the same order, but for the compiler's fusing of multiply-adds), into out. There the source
-// position along the rows depends on x only, so each output column's taps along the row are computed once per window
-// (OfxsFilterRowsRow::alongOf), not at each pixel, and each row's columns once per run of pixels
+// ofxsFilterIsAxisAligned), without motion blur: the rows of window, the pixels of transform3x3InterpolateRow within a
+// few units in the last place (the same sums in the same order, which the compiler may fuse differently), into out.
+// There the source position along the rows depends on x only, so each output column's taps along the row are computed
+// once per window (OfxsFilterRowsRow::alongOf), not at each pixel, and each row's columns once per run of pixels
 // (OfxsFilterRowsRow::interpolateAligned): where the image is not scaled down, the cost per pixel was 4 to 5 times that
 // of the two-pass render of the other options. With Black Outside, the pixels beyond the edge are black where
 // transform3x3InterpolateRow makes them black (ofxsFilterEdgeBlack). False, and nothing rendered, where it doesn't
@@ -843,12 +844,13 @@ transform3x3TwoPassRowsOf()
 }
 
 // The render of window for an inverse transform H that is axis-aligned or swaps the axes
-// (ofxsFilterPrefilterIsSeparable) and that scales no pixel down (or, with None, see renderTwoPass), in two
-// passes (#314): each output pixel is ofxsFilterInterpolate2D at its source position, which interpolates the
-// source rows along x, then the results along y. Here fx depends on one output coordinate and fy on the other,
-// so the interpolations along x are shared: per source row, by the output rows that read it (axis-aligned), or
-// per output row, by its pixels (axes swapped). The same operations on the same values, so the same result bit
-// for bit. One render per depth and component count: the filter's steps (k) are called once per line.
+// (ofxsFilterPrefilterIsSeparable) and that scales no pixel down (or, with None, see renderTwoPass), in two passes
+// (#314): each output pixel is ofxsFilterInterpolate2D at its source position, which interpolates the source rows along
+// x, then the results along y. Here fx depends on one output coordinate and fy on the other, so the interpolations
+// along x are shared: per source row, by the output rows that read it (axis-aligned), or per output row, by its pixels
+// (axes swapped). The same operations on the same values, so the same result within a few units in the last place (the
+// compiler may fuse the multiply-adds of the two renders differently). One render per depth and component count: the
+// filter's steps (k) are called once per line.
 template <class PIX, int nComponents>
 void
 transform3x3RenderTwoPass(const Transform3x3Sampling& s,
@@ -1327,7 +1329,8 @@ private:
     // whose grid is its centre sample alone at every pixel (#459): an affine inverse transform H, whose
     // derivatives are the same everywhere, that scales no output axis below 1/sqrt(3) (ofxsFilterSuperLevel 0 on both),
     // with a filter other than Box (which Supersampling integrates over the footprint). ofxsFilterInterpolate2DSuper is
-    // then the chosen filter's interpolation at the pixel's centre, None's render, bit for bit, with Black Outside too
+    // then the chosen filter's interpolation at the pixel's centre, None's render (within a few units in the last place
+    // where None renders in two passes), with Black Outside too
     // (functional_transform3x3_paths, testNone): the render takes None's paths, which don't compute the derivatives.
     bool rendersAsNone(const OFX::Matrix3x3& H) const
     {

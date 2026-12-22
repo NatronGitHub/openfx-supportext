@@ -1,7 +1,7 @@
 // functional_transform3x3_paths: Transform3x3Plugin::render gives the per-pixel interpolation of its kernel
 // (transform3x3InterpolateRow) followed by ofxsMaskMix, whatever path it takes, run through the real render of a
 // minimal subclass with a fixed inverse transform, on the fake host of common/MockHost.h: bit for bit on integer
-// depths, and in float within a few ulp (kContractUlps), since a compiler may contract the multiply-adds of the two
+// depths, and in float within a few ulp (SxNaN::kFewUlps), since a compiler may contract the multiply-adds of the two
 // code paths differently.
 //
 // What it checks: the output of the render equals the reference at every pixel, inside the source, at its edges
@@ -114,13 +114,12 @@ namespace {
 using SxCheck::gFailures;
 
 int gNaNSignsOnly = 0; // the float renders whose bytes differ from the reference in NaN signs or payloads only
-int gWithinUlps = 0; // the float renders that differ from the reference in a number, by at most kContractUlps
+int gWithinUlps = 0; // the float renders that differ from the reference in a number, by at most SxNaN::kFewUlps
 double gWithinUlpsMax = 0.; // their largest difference, in units of SxNaN::firstBeyondUlps
 // The float render and its per-pixel reference (and the blenders and ofxsMaskMixPix) are different code paths, which
 // a compiler that contracts across statements (the _contract build, -ffp-contract=fast) may fuse differently: they
-// must agree within kContractUlps units in the last place of 1, relative beyond 1 (SxNaN::firstBeyondUlps), not bit
-// for bit (G50). Integer depths stay exact.
-constexpr double kContractUlps = 4.;
+// must agree within SxNaN::kFewUlps units in the last place of 1, relative beyond 1 (SxNaN::firstBeyondUlps), not
+// bit for bit. Integer depths stay exact.
 struct
 {
     std::uint32_t reference;
@@ -512,9 +511,9 @@ check(Instance& in,
     }
     const bool lazy = r.prefilter && r.feline && OFX::ofxsFilterIsAffine(t.H) && !OFX::ofxsFilterPrefilterIsSeparable(t.H);
     if constexpr (std::is_same<PIX, float>::value) {
-        // the other float renders: within kContractUlps
+        // the other float renders: within SxNaN::kFewUlps
         if (!same && !lazy) {
-            const size_t j = SxNaN::firstBeyondUlps( &ref[0], &dst.data[0], ref.size(), kContractUlps );
+            const size_t j = SxNaN::firstBeyondUlps( &ref[0], &dst.data[0], ref.size(), SxNaN::kFewUlps );
             if ( j == ref.size() ) {
                 ++gWithinUlps;
                 gWithinUlpsMax = (std::max)( gWithinUlpsMax, SxNaN::largestUlps( &ref[0], &dst.data[0], ref.size() ) );
@@ -1099,9 +1098,9 @@ testMaskClamp(Instance& in)
                                                        flag);
                 OFX::ofxsPremultMaskMixPix<float, 4, 1, true>(&to.data[i], false, 3, false, x, y, &from.data[i], true, mask.image.get(), 0.8f,
                                                               false, expectedPremult, false, flag);
-                blenderSame = blenderSame && (SxNaN::firstBeyondUlps(&blended.data[i], expected, 4, kContractUlps) == 4);
-                copierSame = copierSame && (SxNaN::firstBeyondUlps(&copied.data[i], expected, 4, kContractUlps) == 4);
-                premultSame = premultSame && (SxNaN::firstBeyondUlps(&premultCopied.data[i], expectedPremult, 4, kContractUlps) == 4);
+                blenderSame = blenderSame && (SxNaN::firstBeyondUlps(&blended.data[i], expected, 4, SxNaN::kFewUlps) == 4);
+                copierSame = copierSame && (SxNaN::firstBeyondUlps(&copied.data[i], expected, 4, SxNaN::kFewUlps) == 4);
+                premultSame = premultSame && (SxNaN::firstBeyondUlps(&premultCopied.data[i], expectedPremult, 4, SxNaN::kFewUlps) == 4);
             }
         }
         const struct { const char* name; bool same; } results[] = {
@@ -1904,8 +1903,8 @@ testRowsTiles(Instance& in,
 //   and with Impulse (the filter of draft renders), which has no edge. Not Box where nothing is scaled down: its supersampling
 //   (ofxsFilterInterpolate2DSuper) integrates the pixel's footprint at every scale, so its edge is antialiased there
 //   too.
-// - The plug-in's render is the per-pixel kernel's, within kLazyUlps (two passes, Feline's lazy render) or bit for
-//   bit (per pixel).
+// - The plug-in's render is the per-pixel kernel's, within kLazyUlps (two passes, Feline's lazy render) or
+//   SxNaN::kFewUlps (the other paths).
 // Not vacuous: pixels outside the source change.
 constexpr double kEdgeArea = 0.01; // relative, of the image's area or of a row's length
 constexpr double kEdgeRows = 0.01; // the mean difference from Rows outside the source, on the rotated edges
@@ -2146,7 +2145,7 @@ testEdge(Instance& in,
                     for (size_t i = 0; i < ref.size(); ++i) {
                         const double a = ref[i], b = out[i];
                         close = close && ( close2 ? (std::abs(a - b) <= kLazyUlps * 0x1p-23 * (std::max)( 1., std::abs(a) ) ) :
-                                           (std::memcmp( &ref[i], &out[i], sizeof(float) ) == 0) );
+                                           (SxNaN::firstBeyondUlps(&ref[i], &out[i], 1, SxNaN::kFewUlps) == 1) );
                     }
                     if ( SxCheck::fails(!close) ) {
                         std::printf("FAIL %s edge, %s, filter %d, Black Outside %d: the render differs from the per-pixel kernel\n", name, k.name,
@@ -2836,9 +2835,10 @@ renderDownscale(Instance& in,
 // scales of 1, an upscale, scales down by 0.6, 1/1.5 and 1/1.73 by 1/1.2 (one sample per axis), 1/1.74 on one axis,
 // 1/2, 1/3.5 on one axis, 1/10 by 1/6, 1/8 and 1/32, a flip, swapped axes (1/1.5, 1/2.5, 1/8, 1/32), rotations (1/1.5,
 // 1/2.3) and a perspective (per pixel, and in two passes for the axis-aligned ones):
-// - None is ofxsFilterInterpolate2D at the centre of each output pixel, at every scale, bit for bit;
+// - None is ofxsFilterInterpolate2D at the centre of each output pixel, at every scale, within SxNaN::kFewUlps (the
+//   render may take two passes);
 // - Supersampling is ofxsFilterInterpolate2DSuper (Impulse: ofxsFilterInterpolate2D; Box under the perspective, the
-//   bounding box of the pixel's projected corners, boxCorners), as before None, bit for bit (with Black Outside, at the
+//   bounding box of the pixel's projected corners, boxCorners), as before None, within SxNaN::kFewUlps (with Black Outside, at the
 //   pixels whose centre maps inside the source: beyond, its antialiased edge, testEdge);
 // - where no axis is scaled below 1/sqrt(3) (one sample per axis), Supersampling is None's render, except with Box,
 //   which it integrates over the footprint: at scale 0.6, 1/1.5 (also with swapped axes and rotated) and 1/1.73 by
@@ -2921,8 +2921,9 @@ testNone(Instance& in)
                 const std::vector<float> gotNone = renderDownscale(in, t.H, filter, clamp, blackOutside, OFX::eFilterDownscaleNone, src);
                 const std::vector<float> gotSuper = renderDownscale(in, t.H, filter, clamp, blackOutside,
                                                                     OFX::eFilterDownscaleSupersampling, src);
+                // (within SxNaN::kFewUlps: None and Supersampling may render in two passes, the references per pixel)
                 const auto same = [](const std::vector<float>& a, const std::vector<float>& b) {
-                    return std::memcmp( a.data(), b.data(), a.size() * sizeof(float) ) == 0;
+                    return SxNaN::firstBeyondUlps( a.data(), b.data(), a.size(), SxNaN::kFewUlps ) == a.size();
                 };
                 if ( SxCheck::fails(!same(gotNone, none)) ) {
                     std::printf("FAIL none, %s: filter %d, Clamp %d, Black Outside %d: None is not ofxsFilterInterpolate2D\n",
@@ -2931,7 +2932,7 @@ testNone(Instance& in)
                 // with Black Outside, inside the source only
                 const auto sameInside = [&](const std::vector<float>& a, const std::vector<float>& b) {
                     for (size_t p = 0; p < inside.size(); ++p) {
-                        if ( (!blackOutside || inside[p]) && (std::memcmp( &a[p * 4], &b[p * 4], 4 * sizeof(float) ) != 0) ) {
+                        if ( (!blackOutside || inside[p]) && (SxNaN::firstBeyondUlps(&a[p * 4], &b[p * 4], 4, SxNaN::kFewUlps) != 4) ) {
                             return false;
                         }
                     }
@@ -3097,6 +3098,6 @@ main()
     testNone(unmasked);
     testBoxNonFinite();
     std::printf("transform3x3 paths: %d renders differ from the reference in NaN signs only (every number the same), "
-                "%d within %g ulp (at most %g)\n", gNaNSignsOnly, gWithinUlps, kContractUlps, gWithinUlpsMax);
+                "%d within %g ulp (at most %g)\n", gNaNSignsOnly, gWithinUlps, SxNaN::kFewUlps, gWithinUlpsMax);
     return SxCheck::summary("transform3x3 paths");
 }

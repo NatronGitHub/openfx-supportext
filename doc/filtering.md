@@ -70,9 +70,9 @@ Transform3x3 list the last three only with `eFilterSetSinc`.
     sample, then along the columns (y), to the two row results that bracket
     it. Exact, where the transform scales down, clamps each row's sum to the
     range of its taps in that row, then the sum of those row results to their
-    range; Exact's axis-aligned two-pass render does the same, rows first, bit
-    for bit (each source row's results are computed once and kept for the next
-    output lines). Rows, at every scale, clamps each column's sum (across the
+    range; Exact's axis-aligned two-pass render does the same, rows first
+    (each source row's results are computed once and kept for the next output
+    lines). Rows, at every scale, clamps each column's sum (across the
     line) to the range of the pixels it read, then the sum along the line to
     the range of those column results, where Clamp clips its first pass. A
     black tap counts as 0 in its pass's range, and a row (Rows: a column) with
@@ -118,7 +118,8 @@ Each gives the per-pixel interpolation's result.
    vertical pass sums the source rows into one line, and the horizontal pass
    samples that line.
    - Where nothing is scaled down, the output is the per-pixel
-     interpolation bit for bit, as the tests check.
+     interpolation within a few units in the last place (the compiler may
+     fuse the multiply-adds of the two paths differently), as the tests check.
    - With Downscale Filtering None, the same holds at every scale, scaled
      down or not, for the axis-aligned transforms. With the axes swapped, the
      second pass reads every source row that the window's columns cover,
@@ -159,10 +160,10 @@ and the same transform without it may differ by float rounding: a few
 values by a unit in the last place, and near a horizon, where the rounding
 of the line moves a tap to the next table entry, a few by up to 6.4e-3
 (measured). Affine transforms in the passes of eFilterClampNegative (Clamp,
-and Deringing with the filters that it clamps) render the same, bit for bit;
-with the filters that Deringing doesn't clamp, such as Bilinear and Cubic, Deringing
-alone renders as the plain filter, within float rounding. Rows doesn't take the two passes
-or the lazy Feline.
+and Deringing with the filters that it clamps) render the same within a few
+units in the last place; with the filters that Deringing doesn't clamp, such
+as Bilinear and Cubic, Deringing alone renders as the plain filter, within
+float rounding. Rows doesn't take the two passes or the lazy Feline.
 
 Downscale Filtering
 -------------------
@@ -768,10 +769,11 @@ every scale, where the other options integrate it over the footprint.
 
 **Cost.** One interpolation per output pixel at every scale, the fastest
 option. Scales and flips are rendered in two passes at every scale (path 2
-above), and quarter turns while the output rows are scaled by 1/T or more
-(T the filter's taps per axis), the same output bit for bit; the other
-transforms, and Box and Impulse (which have no two-pass steps), are rendered
-per pixel, or copied where path 1 applies. The source RoI is not widened: it is Supersampling's.
+above), and quarter turns while the output rows are scaled by 1/T or more (T
+the filter's taps per axis), the same output within a few units in the last
+place; the other transforms, and Box and Impulse (which have no two-pass
+steps), are rendered per pixel, or copied where path 1 applies. The source
+RoI is not widened: it is Supersampling's.
 
 **What to expect.** Scaled down by 1/d, neighbouring samples are d source
 pixels apart, and the details smaller than an output pixel are skipped

@@ -7,13 +7,14 @@
 //   included.
 // - unchanged: at every other angle, ofxsMatRotation(r), ofxsMatRotation(-r) (as Transform.cpp,
 //   GodRays, SeNoise and ReadSVG call it), ofxsMatRotationAroundPoint and the canonical builders, from
-//   radians and from degrees, are bit for bit the matrices that std::sin and std::cos give, built as
-//   before #296 (the ref* copies below). A released plug-in renders these angles, and its output must
-//   not change. The risk is the compiler, not the formula: compilers merge sin(x) and cos(x) into one
-//   sincos call, which differs from them by one ulp at a few angles in some libms (macOS arm64), and
-//   a change of the code around the calls can stop or allow that merge. Each matrix is built in its
-//   own non-inlined function, as a plug-in's call is. The test is also built at -O2 with
-//   -ffp-contract=fast (and -mfma on x86-64 where the CPU has it): functional_matrix_rotation_contract.
+//   radians and from degrees, are the matrices that std::sin and std::cos give, built as before #296
+//   (the ref* copies below), within kUlps units in the last place of the matrix's largest entry (and
+//   1). A released plug-in renders these angles, and its output must not change beyond rounding:
+//   compilers merge sin(x) and cos(x) into one sincos call, which differs from them by one ulp at a
+//   few angles in some libms (macOS arm64), and contract the multiply-adds of the translations, which
+//   is fine. Each matrix is built in its own non-inlined function, as a plug-in's call is. The test is
+//   also built at -O2 with -ffp-contract=fast (and -mfma on x86-64 where the CPU has it):
+//   functional_matrix_rotation_contract.
 // The angles: every hundredth of a degree in [-720, 720], random radians and degrees, the doubles
 // next to the quarter turns, 0, -0 and tiny angles.
 //
@@ -165,7 +166,9 @@ isQuarterTurn(double rads)
     return k != 0. && k < 1e15 && ( OFX::ofxsToRadians(90. * k) == a || k * (OFX::ofxsPi() / 2) == a );
 }
 
-// unchanged: the 7 matrices at the angle a (radians for m < 5, degrees for m >= 5), against the reference
+// unchanged: the 7 matrices at the angle a (radians for m < 5, degrees for m >= 5), against the reference, within
+// kUlps units in the last place of the largest entry of the reference (and of 1)
+constexpr double kUlps = 4.;
 long gAngles = 0;
 long gMatrices = 0;
 void
@@ -181,10 +184,18 @@ checkUnchanged(double rads,
         const OFX::Matrix3x3 n = build(m, false, a);
         const OFX::Matrix3x3 r = build(m, true, a);
         ++gMatrices;
-        if ( SxCheck::fails(std::memcmp(n.m, r.m, sizeof(n.m)) != 0) ) {
+        double scale = 1.;
+        for (int i = 0; i < 9; ++i) {
+            scale = std::fmax( scale, std::fabs(r.m[i]) );
+        }
+        bool close = true;
+        for (int i = 0; i < 9; ++i) {
+            close = close && ( std::fabs(n.m[i] - r.m[i]) <= kUlps * 0x1p-52 * scale );
+        }
+        if ( SxCheck::fails(!close) ) {
             char buf[256];
-            std::snprintf(buf, sizeof buf, "unchanged: %s at %.17g %s: not bit for bit the matrix of std::sin and std::cos",
-                          kNames[m], a, (m < 5) ? "radians" : "degrees");
+            std::snprintf(buf, sizeof buf, "unchanged: %s at %.17g %s: not the matrix of std::sin and std::cos within %g ulp",
+                          kNames[m], a, (m < 5) ? "radians" : "degrees", kUlps);
             report(buf);
         }
     }

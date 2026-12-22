@@ -15,10 +15,11 @@
 //   Atop, Matte, Disjoint Over), and a NaN input stays NaN;
 // - 8-bit and 16-bit merges compile and give the rounded results of the formulas, clamped to the range (no int
 //   overflow, no wrapping): 0, mid and maximum values, through mergePixel; and mergePixels() gives mergePixel()'s
-//   result on 8-bit and 16-bit rows, in place too;
+//   result on 8-bit and 16-bit rows, in place too, exactly;
 // - the fast path (issue #441): on ordinary inputs (below kMergeOrdinaryLimit), mergePixel() and the operators give
 //   the plain formula, in float, also with ordinaryInputs (no test), and a huge input keeps the double computation;
-//   mergePixels() gives mergePixel()'s result on every pixel of rows without a non-finite value, with one at the
+//   mergePixels() gives mergePixel()'s result (in float within SxNaN::kFewUlps, where the compiler may fuse the vectorized and
+//   the scalar loops differently; every NaN as one value) on every pixel of rows without a non-finite value, with one at the
 //   start, the middle or the end of a block, and in place (dst = B or A): an infinity keeps its limit, a NaN input
 //   stays NaN, a huge input keeps its double computation, and the operators computed in float (Over, Under, Atop,
 //   Matte, Out, Stencil, XOR, Color Dodge, Color Burn, Freeze, Geometric) are within 4 ulp of the largest product of
@@ -53,6 +54,7 @@
 #include <vector>
 
 #include "SxCheck.h"
+#include "SxNaN.h"
 
 #include "ofxsLut.h" // OFX::luminance
 #include "ofxsMerging.h"
@@ -381,7 +383,9 @@ checkSame(float v,
 }
 
 // mergePixels() on a row of n RGBA pixels against mergePixel() on each pixel, out of place and in place (dst = B,
-// dst = A)
+// dst = A): on float rows within SxNaN::kFewUlps (the same formula, which the compiler may contract differently in
+// the vectorized loop)
+
 template <OFX::MergeImages2D::MergingFunctionEnum f>
 void
 checkRow(bool alphaMasking,
@@ -402,11 +406,12 @@ checkRow(bool alphaMasking,
     mergePixels<f, float, 4, 1>(alphaMasking, A.data(), a.data(), inPlace.data(), b.data(), inPlace.data(), n);
     std::vector<float> inPlaceA = A;
     mergePixels<f, float, 4, 1>(alphaMasking, inPlaceA.data(), a.data(), B.data(), b.data(), inPlaceA.data(), n);
+    const auto differs = [](const float& v, const float& e) { return SxNaN::firstBeyondUlps(&v, &e, 1, SxNaN::kFewUlps) != 1; };
     int differ = 0, differInPlace = 0, differInPlaceA = 0;
     for (std::size_t k = 0; k < 4 * n; ++k) {
-        differ += (std::memcmp(&row[k], &expected[k], sizeof(float)) != 0);
-        differInPlace += (std::memcmp(&inPlace[k], &expected[k], sizeof(float)) != 0);
-        differInPlaceA += (std::memcmp(&inPlaceA[k], &expected[k], sizeof(float)) != 0);
+        differ += differs(row[k], expected[k]);
+        differInPlace += differs(inPlace[k], expected[k]);
+        differInPlaceA += differs(inPlaceA[k], expected[k]);
     }
     check( (float)differ, 0.f, what );
     check( (float)differInPlace, 0.f, what );

@@ -33,21 +33,23 @@
 //   ofxsFilterPrefilterTapIndex, the indices that ofxsFilterPrefilterSum's fast path assumes);
 // - snap: a rotation by a multiple of 90 degrees built from cos and sin (cos(pi/2) is 6.1e-17, not 0),
 //   once ofxsMatSnapNegligible sets its negligible entries to 0 as Transform3x3 does, is the matrix
-//   with exact zeros, takes the two-pass render, and renders bit for bit as that matrix per pixel.
+//   with exact zeros (bit for bit), takes the two-pass render, and renders as that matrix per pixel, within
+//   SxNaN::kFewUlps units in the last place.
 //   That the rotations about a centre that Transform builds are exact, translation included, is
 //   checked by functional_matrix_rotation (exact about a centre); their two-pass render, that of
 //   exact quarter turns with a translation, is this first snap loop's.
 // The step of getPrefilterRoIExpansion from the RoI action's canonical rectangle to the output pixel
 // rectangle (render scale, PAR, fields) is checked by functional_transform3x3_roi (#288).
-// Bit for bit on every compiler (#290): separable and snap compare two code paths, which a compiler
-// that contracts a * b + c into a fused multiply-add in one and not in the other makes differ. ctest
-// runs this program on every CI job, built without optimisation; it was only checked with Apple clang
-// on arm64 (contraction within expressions). On the Linux job's x86-64 GCC that build contracts nothing
-// (no FMA instruction in the default target, no optimisation), so CMakeLists.txt also builds it as
-// functional_prefilter_roi_contract: -O2 and -ffp-contract=fast (GCC's default in GNU mode, across
-// statements), with FMA instructions on an x86-64 CPU that has them. On arm64, clang's unoptimised
-// build already fuses within expressions (-ffp-contract=on); this one fuses across statements and
-// after inlining too. The bound check allows 4 ulps (see testBound); separable and snap stay exact.
+// Within a few units in the last place on every compiler (#290): separable and snap compare two code
+// paths, which a compiler that contracts a * b + c into a fused multiply-add in one and not in the other
+// makes differ in the last bits, and the compiler is free to. ctest runs this program on every CI
+// job, built without optimisation; on the Linux job's x86-64 GCC that build contracts nothing (no FMA
+// instruction in the default target, no optimisation), so CMakeLists.txt also builds it as
+// functional_prefilter_roi_contract: -O2 and -ffp-contract=fast (across statements; GCC's default for
+// C++), with FMA instructions on an x86-64 CPU that has them. On arm64, clang's unoptimised build already
+// fuses within expressions (-ffp-contract=on); this one fuses across statements and after inlining too.
+// The bound check allows 4 ulps (see testBound), separable kSeparableUlps and snap SxNaN::kFewUlps; the
+// matrices of snap stay exact (their zeros select the two-pass render).
 // The cases are pseudo-random with fixed seeds; a failure prints the case.
 //
 // Prints one line per failed check, and exits with 0 if all passed.
@@ -764,7 +766,7 @@ testWideFootprint()
 }
 
 // Whether H, the inverse transform as Transform3x3 renders it, is He (exact), takes the two-pass
-// render (ofxsFilterPrefilterIsSeparable), and renders bit for bit as He does per pixel, in a
+// render (ofxsFilterPrefilterIsSeparable), and renders as He does per pixel (within SxNaN::kFewUlps), in a
 // window w of output pixels, with a random filter and Black Outside.
 bool
 snapsToExact(std::mt19937& g,
@@ -789,7 +791,7 @@ snapsToExact(std::mt19937& g,
             for (int x = w.x1; x < w.x2 && same; ++x) {
                 float ref[4];
                 perPixel<false>(filter, He, x, y, src, blackOutside, ref, blackOutside);
-                same = (std::memcmp( &out[( (size_t)(y - w.y1) * (w.x2 - w.x1) + (x - w.x1) ) * 4], ref, sizeof(ref) ) == 0);
+                same = SxNaN::firstBeyondUlps(&out[( (size_t)(y - w.y1) * (w.x2 - w.x1) + (x - w.x1) ) * 4], ref, 4, SxNaN::kFewUlps) == 4;
             }
         }
     }

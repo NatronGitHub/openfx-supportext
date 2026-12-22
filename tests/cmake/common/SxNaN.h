@@ -4,7 +4,7 @@
 // switch). Every number, -0 and the infinities included, is compared bit for bit. A NaN is told from its bits
 // (exponent all ones, mantissa not zero), which -ffast-math can't drop as it can std::isnan.
 // firstBeyondUlps and largestUlps compare within a few ulp instead (-0 and +0 match there): where two code paths
-// may contract their multiply-adds differently, the output is required within a few ulp, not bit for bit (G50).
+// may contract their multiply-adds differently, the output is required within a few ulp (kFewUlps), not bit for bit.
 // ulpDistance counts true ulp (subnormals included), where a tolerance must hold below 1 too.
 #ifndef SX_TEST_SXNAN_H
 #define SX_TEST_SXNAN_H
@@ -16,6 +16,10 @@
 #include <cstring>
 
 namespace SxNaN {
+
+// The few ulp (ulpsApart) within which the float outputs of two code paths that compute the same expression must
+// agree: the project's rule, output within a few ulp, not bit for bit
+constexpr double kFewUlps = 4.;
 
 // the bits of f, 0x7fc00000 for every NaN
 inline std::uint32_t

@@ -660,9 +660,10 @@ ofxsFilterDescribeParamDownscale(OFX::ImageEffectDescriptor &desc,
    collect(subs({B=3/2,C=-1/4},R0(d)),d);
  */
 // Four doubles in one vector, for the 4 channels of a float RGBA pixel in ofxsFilterInterpolate2D: the 1D filters
-// below take it as their sample type, and compute each lane with the same expression as a double, so with the same
-// roundings and the same fused multiply-adds (#303 stage 3). functional_vector_identity compares it with the
-// per-channel doubles, with the compiler's default contraction and with -ffp-contract=fast. Enabled with clang, and
+// below take it as their sample type, and compute each lane with the same expression as a double (#303 stage 3).
+// The compiler may fuse the multiply-adds of the vector and of the per-channel doubles differently, so the two agree
+// within a few units in the last place, not bit for bit: functional_vector_identity compares them, with the
+// compiler's default contraction and with -ffp-contract=fast. Enabled with clang, and
 // with GCC on aarch64 and on x86 with AVX (without AVX, GCC passes these 32-byte vectors differently and notes it,
 // -Wpsabi), but not on Windows (MinGW, Cygwin), whose GCC doesn't align the stack for 32-byte vectors (GCC bug
 // 54412). MSVC, which has no vector extensions, GCC on Windows and GCC on x86 without AVX keep the per-channel
@@ -1738,8 +1739,9 @@ ofxsFilterInterpolate2DSinc(double fx,
 
 // note that the center of pixel (0,0) has pixel coordinates (0.5,0.5)
 // Transform3x3AxisOf (ofxsTransform3x3Processor.h) repeats its taps, positions and 1D formulas, along x then y, for
-// the two-pass render of the axis-aligned transforms (#314), which must give the same output bit for bit: keep
-// them in step (functional_transform3x3_paths checks it). The sinc-based filters' taps and weights are shared
+// the two-pass render of the axis-aligned transforms (#314), which must give the same output within a few units in
+// the last place (the compiler may contract the two differently): keep them in step (functional_transform3x3_paths
+// checks it). The sinc-based filters' taps and weights are shared
 // (ofxsFilterSincAxis).
 template <class PIX, int nComponents, FilterEnum filter, bool clamp>
 bool
@@ -2619,7 +2621,8 @@ ofxsFilterClampToPass(double v,
 // source row row (the pixels of the bounds' row, from its start) under the n taps k, index (see
 // OfxsFilterPrefilterTaps; black, some tap is black: a zero sample), clamped to the range of the taps it read
 // (ofxsFilterClampToPass). Returns whether a tap is inside the bounds. It depends only on the taps and the row, so
-// that the per-pixel render and Exact's two-pass render give the same row results, bit for bit.
+// that the per-pixel render and Exact's two-pass render give the same row results, within a few units in the last
+// place (the compiler may contract the two differently).
 template <class PIX, int nComponents>
 bool
 ofxsFilterPrefilterRowPass(const PIX* row,
@@ -3568,7 +3571,7 @@ ofxsFilterInterpolate2DRows(double fx,
     // The taps across the column (or row) ta.first + i along the row, or nullptr where there are none (a zero weight
     // along the row, or no tap across it). They depend only on where the line crosses the column (and, Rows (compat) in
     // perspective, on its width): without a slope (a scale), every column has the same taps, computed once. The same
-    // values in the same order, so the same result.
+    // values in the same order, so the same result within a few units in the last place.
     double fPrev = 0.;
     [[maybe_unused]] double wPrev = 0.; // (Rows (compat) in perspective: the width of that column)
     int have = 0; // 0: none yet; 1: tc holds the taps at fPrev (and wPrev); -1: there are none at fPrev
@@ -3857,10 +3860,10 @@ public:
 
     // interpolate() at the pixels [x1, x2) of the row, of an affine axis-aligned H whose taps along the row are along
     // (alongOf, with this row's scratch), into pixels: fy and J are those of every pixel of the row
-    // (ofxsFilterTransformPixel). The same values as interpolate(), computed in the same order: the columns that a run
-    // of pixels reads are computed together, and each pixel's taps along the row are along's. black, if not nullptr:
-    // the pixels x with black[x - x1] nonzero are 0, and their columns are not computed (the pixels beyond the edge
-    // with Black Outside, ofxsFilterEdgeBlack).
+    // (ofxsFilterTransformPixel). The same values as interpolate() within a few units in the last place, computed in
+    // the same order: the columns that a run of pixels reads are computed together, and each pixel's taps along the row
+    // are along's. black, if not nullptr: the pixels x with black[x - x1] nonzero are 0, and their columns are not
+    // computed (the pixels beyond the edge with Black Outside, ofxsFilterEdgeBlack).
     void interpolateAligned(const Along& along,
                             int x1,
                             int x2,
@@ -4234,10 +4237,10 @@ private:
     }
 
     // compute(run, true, col, n, w) for the columns [c1, c2], where the row's line has no slope on the rows axis: the
-    // same taps for every column, applied row by row of the source to all the columns at once. Each column adds its taps
-    // in the same order as ofxsFilterRowsColumn, so the same values. Measured with kAhead: without it, an axis-aligned
-    // downscale by 3 takes 1.2 to 1.9 times as long (Cubic, Lanczos4; GCC 13, Apple clang), and without kAhead alone,
-    // 1.2 to 2 times.
+    // same taps for every column, applied row by row of the source to all the columns at once. Each column adds its
+    // taps in the same order as ofxsFilterRowsColumn, so the same values within a few units in the last place. Measured
+    // with kAhead: without it, an axis-aligned downscale by 3 takes 1.2 to 1.9 times as long (Cubic, Lanczos4; GCC 13,
+    // Apple clang), and without kAhead alone, 1.2 to 2 times.
     void computeRange(Run& run,
                       int c1,
                       int c2,
@@ -5998,7 +6001,8 @@ public:
 // Deringing (clampMode eFilterClampNegative) and a kernel with negative weights, which clamps the rows before the
 // columns, the passes are the other way round: the source rows under each line are summed at every position, each
 // clamped to its taps, once per source row (rowsPass, a ring of about 2 R wy + 17 rows of the window's positions),
-// then each position sums them with the line's taps, as ofxsFilterPrefilterSum does per pixel, bit for bit.
+// then each position sums them with the line's taps, as ofxsFilterPrefilterSum does per pixel (within a few units in
+// the last place).
 // Exact and Feline with Black Outside render the antialiased edge, as Transform3x3Processor does
 // (transform3x3InterpolateRow, see ofxsFilterEdgeCovers).
 // Its memory, about (2 R w + 1) doubles per position on a line plus one line of the source in doubles
@@ -6187,7 +6191,7 @@ private:
             }
             if (_perPass) {
                 // Deringing: the row results of the line's tap rows (rowsPass), each clamped to its taps, summed
-                // and clamped to their range, as ofxsFilterPrefilterSum, bit for bit
+                // and clamped to their range, as ofxsFilterPrefilterSum (within a few units in the last place)
                 if (!line) {
                     anyRow = rowsPass(ty);
                     line = true;

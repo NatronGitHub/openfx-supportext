@@ -1,12 +1,14 @@
 # functional_vector_identity*: runs the vector build (VECTOR) and the scalar build (SCALAR, OFXS_FILTER_NO_D4) of
-# vector_identity.cpp and fails unless their outputs are the same, line by line. With REQUIRE_VECTOR (CI's GCC
-# and clang jobs, SX_REQUIRE_VECTOR_KERNEL), the vector build must have the vector type (its first line,
-# "vector 1"), so that a target where it is off can't pass by comparing the scalar path with itself.
-# The policies of CMake 3.16, the version that tests/cmake requires: without CMP0007 NEW (list() keeps empty
-# elements), each of the about 2500 list() calls below prints a warning with the whole list, hundreds of MB.
+# vector_identity.cpp, each writing its renders into WORK, and fails unless they render the same cases (their
+# output lines) and the vector build's "compare" finds every render within a few ulp of the scalar one; it then
+# deletes the renders. With REQUIRE_VECTOR (CI's GCC and clang jobs, SX_REQUIRE_VECTOR_KERNEL), the vector build
+# must have the vector type (its first line, "vector 1"), so that a target where it is off can't pass by comparing
+# the scalar path with itself.
+# (a script run by cmake -P: the policies of the project's minimum CMake version)
 cmake_policy(VERSION 3.16)
-execute_process(COMMAND "${VECTOR}" OUTPUT_VARIABLE _v RESULT_VARIABLE _rv)
-execute_process(COMMAND "${SCALAR}" OUTPUT_VARIABLE _s RESULT_VARIABLE _rs)
+file(MAKE_DIRECTORY "${WORK}")
+execute_process(COMMAND "${VECTOR}" "${WORK}/vector.bin" OUTPUT_VARIABLE _v RESULT_VARIABLE _rv)
+execute_process(COMMAND "${SCALAR}" "${WORK}/scalar.bin" OUTPUT_VARIABLE _s RESULT_VARIABLE _rs)
 if(NOT _rv EQUAL 0 OR NOT _rs EQUAL 0)
   message(FATAL_ERROR "a program failed: vector ${_rv}, scalar ${_rs}")
 endif()
@@ -20,26 +22,13 @@ if(REQUIRE_VECTOR AND NOT _vk STREQUAL "vector 1")
 endif()
 string(REGEX REPLACE "^vector [01]\n" "" _v "${_v}")
 string(REGEX REPLACE "^vector [01]\n" "" _s "${_s}")
-# (without the last newline, which would be an empty last element)
-string(REGEX REPLACE "\n$" "" _v "${_v}")
-string(REGEX REPLACE "\n$" "" _s "${_s}")
-string(REPLACE "\n" ";" _vl "${_v}")
-string(REPLACE "\n" ";" _sl "${_s}")
-list(LENGTH _vl _n)
-set(_differ 0)
-foreach(_i RANGE 0 ${_n})
-  if(_i LESS _n)
-    list(GET _vl ${_i} _a)
-    list(GET _sl ${_i} _b)
-    if(NOT _a STREQUAL _b)
-      math(EXPR _differ "${_differ} + 1")
-      if(_differ LESS 10)
-        message("differs: vector '${_a}', scalar '${_b}'")
-      endif()
-    endif()
-  endif()
-endforeach()
-if(NOT _v STREQUAL _s OR _differ GREATER 0)
-  message(FATAL_ERROR "the vector kernel differs from the per-channel doubles in ${_differ} of ${_n} renders")
+if(NOT _v STREQUAL _s)
+  message(FATAL_ERROR "the vector and the scalar builds render different cases")
 endif()
-message("vector kernel (${_vk}): the same as the per-channel doubles in ${_n} renders")
+execute_process(COMMAND "${VECTOR}" compare "${WORK}/vector.bin" "${WORK}/scalar.bin" OUTPUT_VARIABLE _c RESULT_VARIABLE _rc)
+if(NOT _rc EQUAL 0)
+  message(FATAL_ERROR "${_c}the vector kernel differs from the per-channel doubles beyond the tolerance")
+endif()
+# (the renders are kept for a failure only: about 60 MB each)
+file(REMOVE "${WORK}/vector.bin" "${WORK}/scalar.bin")
+message("${_vk}: ${_c}")
