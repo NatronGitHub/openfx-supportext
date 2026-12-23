@@ -256,8 +256,7 @@ updateInputChannelMenu(ChoiceParam& param,
         return;
     }
     // the color channels, and the layers that the input has
-    const std::vector<ImagePlaneDesc> layers = getInputLayers(input);
-    std::vector<ChoiceOption> options = getInputChannelOptions(layers, inputName);
+    std::vector<ChoiceOption> options = getInputChannelOptions(getInputLayers(input), inputName);
     // the selected option of a layer that the input lost stays, last, with the hint of the others: the render then fails
     // for it, instead of reading the option that the host would select (Natron 2.6 selects the default, None). The menu
     // is not animated, so its value is the same at any time: getValueAtTime(), since paramGetValue() is only for
@@ -273,18 +272,11 @@ updateInputChannelMenu(ChoiceParam& param,
         hints.push_back(o.hint);
         names.push_back(o.name);
     }
-    std::vector<std::string> oldLabels, oldNames;
-    param.getOptions(&oldLabels, nullptr, &oldNames);
-    // A kept option with no other layer: the options are the described ones and that option, which is also what a
-    // host gives at load when it appends a saved option that the described ones lack
-    // (Factory::setChoiceKeepsMissingOption(), which describeInContextAddInputChannelChoice() calls); Natron then keeps
-    // them fixed and removes that option at the end of the load, unless the plug-in sets the options: they are reset
-    // though they don't change.
-    const bool keptOnDescribed = (options.size() > nListed) && (layers.size() == 1);
-    if ( keptOnDescribed || (labels != oldLabels) || ( !oldNames.empty() && (names != oldNames) ) ) {
-        // the host keeps the selected option by its name
-        param.resetOptions(labels, hints, names);
-    }
+    // the options are set at every update, even when they don't change, as buildChannelMenus() does: a host that
+    // appended a saved option at load (Factory::setChoiceKeepsMissingOption(), which
+    // describeInContextAddInputChannelChoice() calls) may remove it unless the plug-in sets that menu's options before
+    // the host checks. The host keeps the selected option by its name.
+    param.resetOptions(labels, hints, names);
 }
 
 const std::string&

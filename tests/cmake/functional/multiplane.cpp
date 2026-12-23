@@ -104,9 +104,10 @@
 //   keepMissingOption as well (without dynamic choices, 3 checks that it is still the hard-coded channel).
 // - Factory::setChoiceKeepsMissingOption() sets kNatronOfxParamPropChoiceKeepsMissingOption to 1 on the descriptor
 //   (the describe helpers don't), and throws nothing on a host that refuses it;
-// - a load whose saved option B lacks (uv.U, B.uv.V, the uv plane), given by the host after the described options with
-//   its name as its label and selected (with option names, as Natron, the host with the property): the menus with keepMissingOption keep it last, once, with that label (the plane
-//   menu's uv, not uv's label), after two rebuilds, and getPlaneNeeded fails for it on B; the menu without it drops it.
+// - a load whose saved option B lacks (uv.U, B.uv.U, the uv plane), given by the host after the described options with
+//   its name as its label and selected (with option names, as Natron, the host with the property): the menus with
+//   keepMissingOption keep it last, once, with that label (the plane menu's uv, not uv's label), after two rebuilds,
+//   and getPlaneNeeded fails for it on B; the menu without it drops it.
 // Not checked: an output plane selector, whose kept option fails with the output clip (the fake host's
 // ClipPreferencesSetter has no "Output" clip, so getClipPreferences can't run with one).
 //
@@ -809,7 +810,9 @@ runKeepMissing()
         };
         OfxPropertySuiteV1* const savedPropSuite = OFX::Private::gPropSuite;
         OFX::Private::gPropSuite = &lacking;
-        OFX::ChoiceParamDescriptor* l = OFX::MultiPlane::Factory::describeInContextAddPlaneChannelChoice(desc, NULL, std::vector<std::string>{"B"}, kKeep, "Keep", "");
+        OFX::ChoiceParamDescriptor* l =
+            OFX::MultiPlane::Factory::describeInContextAddPlaneChannelChoice(desc, NULL, std::vector<std::string>{"B"},
+                                                                             kKeep, "Keep", "");
         bool threw = false;
         try {
             OFX::MultiPlane::Factory::setChoiceKeepsMissingOption(l);
