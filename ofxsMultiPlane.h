@@ -418,19 +418,24 @@ public:
         // Natron lists there with the project's layers, is not a created plane. Off by default.
         bool addCreatedPlanes = false;
         // When the clips no longer have the selected option (a channel or plane of a layer that a clip lost), the
-        // rebuilt menu keeps it, with the same name and label, after the other options, so that the plug-in still
-        // reads it and can tell that it is missing: getPlaneNeeded() then fails, with the menu's clip (the output clip
-        // for the output plane selector), except in a channel menu of a disconnected clip, where it gives the constant
-        // 0, as for any of its channels. Without it, the value moves to another option: a host gives a Choice param a
-        // value "from 0 to N-1" (ofxParameter.rst), and Natron 2.6 gives the menu's default. Only on hosts with dynamic
-        // choices, where buildChannelMenus() rebuilds the menus; off by default. Conditions:
+        // rebuilt menu keeps it, with the same name and label (a load's option has the host's label, below), after the
+        // other options, so that the plug-in still reads it and can tell that it is missing: getPlaneNeeded() then
+        // fails, with the menu's clip (the output clip for the output plane selector), except in a channel menu of a
+        // disconnected clip, where it gives the constant 0, as for any of its channels. Without it, the value moves to
+        // another option: a host gives a Choice param a value "from 0 to N-1" (ofxParameter.rst), and Natron 2.6 gives
+        // the menu's default. Only on hosts with dynamic choices, where buildChannelMenus() rebuilds the menus; off by
+        // default. Conditions:
         // - the kept option is selected again only if the host selects the same option name after the options are
         //   reset, as Natron 2.5.0 and 2.6 do; the dynamic choices extension doesn't promise it. A host that matched
         //   the options by their label alone would lose the color plane: its option keeps its name, the plane ID
         //   kFnOfxImagePlaneColour (ImagePlaneDesc::getPlaneOption), while its label changes with the clip's
         //   components (Color.RGBA, Color.RGB, Color.Alpha, Color.XY);
         // - only an option that the menu had when it was last built is kept, not one already missing the first time
-        //   it is built (a project loaded while its input lacks the layer: the host has already replaced it);
+        //   it is built (a project loaded while its input lacks the layer), unless the menu was described with
+        //   Factory::setChoiceKeepsMissingOption() and the host gives it the saved option then (Natron's
+        //   kNatronOfxParamPropChoiceKeepsMissingOption), with the host's label (Natron's is the option's name, so that
+        //   a plane menu shows the plane ID rather than <label>.<channels>); without it the host has already replaced
+        //   the option;
         // - while a kept option is selected, MultiPlaneEffect::getClipComponents() returns kOfxStatFailed at the first
         //   such menu, and doesn't request the planes of the menus after it: a plug-in that turns this on overrides
         //   getClipComponents() and requests its planes itself (as openfx-misc's Copy does), or accepts the failure.
@@ -602,6 +607,19 @@ OFX::ChoiceParamDescriptor* describeInContextAddPlaneChannelChoice(OFX::ImageEff
                                                                    const std::string& hint,
                                                                    bool addConstants = true,
                                                                    bool addNoneOption = false);
+
+/**
+ * @brief Tell the host that the plug-in keeps the menu's missing option: call it in describe on each menu, described
+ * by describeInContextAddPlaneChoice() or describeInContextAddPlaneChannelChoice(), that the effect fetches with
+ * FetchChoiceParamOptions::keepMissingOption (Mask From Input's menus of the input's layers set it themselves,
+ * describeInContextAddInputChannelChoice()). It sets Natron's kNatronOfxParamPropChoiceKeepsMissingOption, with which
+ * a host that loads a project or a preset whose selected option is not among the menu's options gives the plug-in that
+ * option, appended after them, with the label that the host gives it (Natron's is the option's name), so that
+ * buildChannelMenus() keeps it as when the clips lose it; it keeps that label until the clips have the option again.
+ * Other hosts ignore it. On a menu fetched without keepMissingOption, the first build drops that option, and the host
+ * gives the value as without the property. param is not null.
+ **/
+void setChoiceKeepsMissingOption(OFX::ChoiceParamDescriptor* param);
 
 /**
  * @brief Add the standard R,G,B,A choices for the given clips.

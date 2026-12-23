@@ -31,6 +31,12 @@
 //   the hint of the others; a value that is not an option adds nothing. The fake host keeps
 //   the index when the options change; Natron (2.5.0 and 2.6) selects the same option name again, which the test
 //   does by hand;
+// - the menu of the input's layers is described with kNatronOfxParamPropChoiceKeepsMissingOption, the others without;
+//   at a load whose saved option (depth.Z, Forward.U) the input lacks, given by the host after the described options
+//   with its name as its label (with option names, as Natron, the host with the property), updateInputChannelMenu() keeps it last, selected, with that label, and missing: with no
+//   other layer, it resets the options though they don't change (Natron fixes the options it appended until the
+//   plug-in sets them, and then drops the option), with another layer as well; when the input gets the layer back, the
+//   option is in its place with its own label, and the input's channel;
 // - InjectProcessor writes the mask component into every component of the output, 0 outside the mask image and
 //   without one, and 0 for a component index past the mask's pixel (in release builds; debug builds assert).
 // Why: these helpers replace the copies in openfx-misc's Copy and HueShift, whose saved projects store the option
@@ -53,6 +59,11 @@
 #include "ofxsInjectProcessor.h"
 #include "ofxsMaskFromInput.h"
 #include "ofxsMacros.h" // OVERRIDE
+
+#if defined(OFX_EXTENSIONS_NATRON) && !defined(kNatronOfxParamPropChoiceKeepsMissingOption)
+// as ofxsMultiPlane.cpp, for an openfx without the property
+#define kNatronOfxParamPropChoiceKeepsMissingOption "NatronOfxParamPropChoiceKeepsMissingOption"
+#endif
 
 namespace {
 
@@ -268,6 +279,13 @@ testDescribe()
         check(ints(p.props, kOfxParamPropDefault) == std::vector<int>{0}, "described " + what + ": default None");
         check(ints(p.props, kOfxParamPropAnimates) == std::vector<int>{0}, "described " + what + ": not animated");
         check(isSlave(mock, kMenu), "described " + what + ": a clip preferences slave param");
+#ifdef OFX_EXTENSIONS_NATRON
+        // the menu of the input's layers keeps its missing option (updateInputChannelMenu()), so that a host may give
+        // it at load
+        check(ints(p.props, kNatronOfxParamPropChoiceKeepsMissingOption) ==
+              ( (menu == InputChannelMenu::eInputLayers) ? std::vector<int>{1} : std::vector<int>() ),
+              "described " + what + ": kNatronOfxParamPropChoiceKeepsMissingOption only for the input layers");
+#endif
     }
 
     for (bool fringe : {true, false}) {
@@ -569,6 +587,73 @@ testKeepMissing()
     }
 }
 
+// A load whose saved option the input lacks, on a host that appends it (kNatronOfxParamPropChoiceKeepsMissingOption):
+// the described options (None and the color channels), then the saved option, with its name as its label, selected.
+// Natron, the host with the property, gives option names: the options are compared by name.
+void
+testKeepMissingAtLoad()
+{
+#ifdef OFX_EXTENSIONS_NATRON
+    OFX::ImageEffectHostDescription* hd = OFX::getImageEffectHostDescription();
+    hd->supportsDynamicChoices = true;
+    const ImagePlaneDesc depth = ImagePlaneDesc::mapOFXPlaneStringToPlane( depthPlane() );
+    const ImagePlaneDesc& rgba = ImagePlaneDesc::getRGBAComponents();
+    const ImagePlaneDesc& forward = ImagePlaneDesc::getForwardMotionComponents();
+    const std::pair<std::string, std::string> layers[] = {
+        { channelName(depth, 0, false), depthPlane() },
+        { channelName(forward, 0, false), kFnOfxImagePlaneForwardMotionVector },
+    };
+    for (const auto& layer : layers) {
+        const std::string& saved = layer.first;
+        std::vector<std::string> labels = {"None"}, optNames = {"none"};
+        for (int k = 0; k < 4; ++k) {
+            labels.push_back( channelName(rgba, k, true) );
+            optNames.push_back( channelName(rgba, k, false) );
+        }
+        labels.push_back(saved);
+        optNames.push_back(saved);
+        const std::string what = " (" + saved + ")";
+        Instance m(labels, optNames, 5);
+        const std::vector<std::string> loaded = m.options(true);
+
+        // no other layer: the options don't change, and are reset all the same, since Natron fixes the options it
+        // appended until the plug-in sets them (a reset clears the UI order)
+        m.source->s[kFnOfxImageEffectPropComponentsPresent] = { kFnOfxImagePlaneColour };
+        m.param->props.i[kOfxParamPropChoiceOrder] = {5, 4, 3, 2, 1, 0};
+        m.update();
+        m.select(true, saved);
+        check(m.options(true) == loaded && m.param->props.s[kOfxParamPropChoiceOption].back() == saved &&
+              m.param->value == std::vector<double>{5.},
+              "load, no other layer: the saved option is kept last, selected, with the host's label" + what);
+        check(m.param->props.i[kOfxParamPropChoiceOrder].empty(),
+              "load, no other layer: the options are reset, though they don't change" + what);
+        check(m.get(InputChannelMenu::eInputLayers).kind == InputChannel::eKindMissing,
+              "load, no other layer: the saved option is missing" + what);
+
+        // with another layer, the options change: the saved option stays last, with the host's label
+        m.source->s[kFnOfxImageEffectPropComponentsPresent] = { kFnOfxImagePlaneColour, kFnOfxImagePlaneBackwardMotionVector };
+        m.update();
+        m.select(true, saved);
+        check(m.options(true).size() == 8 && m.options(true).back() == saved &&
+              m.param->props.s[kOfxParamPropChoiceOption].back() == saved && m.param->value == std::vector<double>{7.},
+              "load, other layer: the saved option is kept last, selected, with the host's label" + what);
+        check(m.get(InputChannelMenu::eInputLayers).kind == InputChannel::eKindMissing,
+              "load, other layer: the saved option is missing" + what);
+
+        // the input gets the layer back: the option is in its place, with its own label, and the input's channel
+        m.source->s[kFnOfxImageEffectPropComponentsPresent] = { kFnOfxImagePlaneColour, layer.second };
+        m.update();
+        const ImagePlaneDesc back = ImagePlaneDesc::mapOFXPlaneStringToPlane(layer.second);
+        m.select(true, saved);
+        check(m.options(true).size() == 5 + (std::size_t)back.getNumComponents() && m.param->value == std::vector<double>{5.} &&
+              m.param->props.s[kOfxParamPropChoiceOption][5] == channelName(back, 0, true),
+              "load, layer back: the option in its place, with its own label" + what);
+        check(isChannel(m.get(InputChannelMenu::eInputLayers), layer.second, 0),
+              "load, layer back: the input's channel" + what);
+    }
+#endif
+}
+
 // a float image of the fake host: one row of w pixels of n components, from x0
 struct Row
 {
@@ -641,6 +726,7 @@ main()
     testHostFlags();
     testMenuAndLookup();
     testKeepMissing();
+    testKeepMissingAtLoad();
     testInjectProcessor();
     return SxCheck::summary("mask from input");
 }

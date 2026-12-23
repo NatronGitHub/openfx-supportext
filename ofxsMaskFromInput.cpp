@@ -256,7 +256,8 @@ updateInputChannelMenu(ChoiceParam& param,
         return;
     }
     // the color channels, and the layers that the input has
-    std::vector<ChoiceOption> options = getInputChannelOptions(getInputLayers(input), inputName);
+    const std::vector<ImagePlaneDesc> layers = getInputLayers(input);
+    std::vector<ChoiceOption> options = getInputChannelOptions(layers, inputName);
     // the selected option of a layer that the input lost stays, last, with the hint of the others: the render then fails
     // for it, instead of reading the option that the host would select (Natron 2.6 selects the default, None). The menu
     // is not animated, so its value is the same at any time: getValueAtTime(), since paramGetValue() is only for
@@ -274,7 +275,13 @@ updateInputChannelMenu(ChoiceParam& param,
     }
     std::vector<std::string> oldLabels, oldNames;
     param.getOptions(&oldLabels, nullptr, &oldNames);
-    if ( (labels != oldLabels) || ( !oldNames.empty() && (names != oldNames) ) ) {
+    // A kept option with no other layer: the options are the described ones and that option, which is also what a
+    // host gives at load when it appends a saved option that the described ones lack
+    // (Factory::setChoiceKeepsMissingOption(), which describeInContextAddInputChannelChoice() calls); Natron then keeps
+    // them fixed and removes that option at the end of the load, unless the plug-in sets the options: they are reset
+    // though they don't change.
+    const bool keptOnDescribed = (options.size() > nListed) && (layers.size() == 1);
+    if ( keptOnDescribed || (labels != oldLabels) || ( !oldNames.empty() && (names != oldNames) ) ) {
         // the host keeps the selected option by its name
         param.resetOptions(labels, hints, names);
     }
@@ -337,6 +344,10 @@ describeInContextAddInputChannelChoice(ImageEffectDescriptor& desc,
         for ( const ChoiceOption& o : getInputChannelOptions(planes, inputName) ) {
             param->appendOption(o.label, o.hint, o.name);
         }
+    }
+    if (menu == InputChannelMenu::eInputLayers) {
+        // updateInputChannelMenu() keeps the missing option: a host may give it at load
+        setChoiceKeepsMissingOption(param);
     }
     param->setDefault(0);
     param->setAnimates(false); // the options change with the input's layers
