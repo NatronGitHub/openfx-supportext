@@ -937,10 +937,21 @@ MultiPlaneEffectPrivate::buildChannelMenus()
                     clipPlaneStrings.insert(clipPlaneStrings.end(), extraPlanes.begin(), extraPlanes.end());
                 }
 
+                // The color plane has the clip's components. A disconnected clip may have none (kOfxImageEffectPropComponents:
+                // "kOfxImageComponentNone (implying a clip is unconnected, not valid for an image)", ofxImageEffect.h), and an
+                // input menu then lists the None plane. The output's color plane always exists: an output menu then takes the
+                // output clip's components (during getClipPreferences, the host default, as Natron 2.5 gave the source), or RGBA.
+                ImagePlaneDesc colorPlane = ImagePlaneDesc::mapNCompsToColorPlane( clip->getPixelComponentCount() );
+                if ( it->second.isOutput && (colorPlane.getNumComponents() == 0) ) {
+                    colorPlane = ImagePlaneDesc::mapNCompsToColorPlane( dstClip->getPixelComponentCount() );
+                    if (colorPlane.getNumComponents() == 0) {
+                        colorPlane = ImagePlaneDesc::getRGBAComponents();
+                    }
+                }
                 for (std::size_t i = 0; i < clipPlaneStrings.size(); ++i) {
                     ImagePlaneDesc plane;
                     if (clipPlaneStrings[i] == kOfxMultiplaneColorPlaneID) {
-                        plane = ImagePlaneDesc::mapNCompsToColorPlane(clip->getPixelComponentCount());
+                        plane = colorPlane;
                     } else {
                         plane = ImagePlaneDesc::mapOFXPlaneStringToPlane(clipPlaneStrings[i]);
                     }

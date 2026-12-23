@@ -1,4 +1,4 @@
-// functional_multiplane: MultiPlaneEffect (ofxsMultiPlane.h) on the fake host of common/MockHost.h, in five
+// functional_multiplane: MultiPlaneEffect (ofxsMultiPlane.h) on the fake host of common/MockHost.h, in six
 // sections, each with its own minimal subclass (one program, so that ofxsMultiPlane.cpp is compiled once).
 //
 // 1. The clip components that MultiPlaneEffect's getClipPreferences sets from the output plane selector
@@ -119,6 +119,24 @@
 // getSelectedOption read: its name and byLabel false where the host gives option names (kOfxParamPropChoiceEnum),
 // its label and byLabel true where it doesn't, and an empty option for a value that is not an option (-1, past the
 // last).
+//
+// 6. The color plane of an output plane selector (Shuffle's Output Layer, Premult's and WriteOIIO's) whose source
+// clip is disconnected, on the host of 3, with the color plane among the created planes (as Natron lists it), through
+// the real menu builder (refreshPlaneChoiceMenus) and getPlaneNeeded.
+//
+// What it checks:
+// - with a disconnected source clip that reports None components, as Natron 2.6 does (kOfxImageEffectPropComponents:
+//   "kOfxImageComponentNone (implying a clip is unconnected, not valid for an image)", ofxImageEffect.h), the selector
+//   lists the color plane once under its ID (not "none"), and getPlaneNeeded returns it, on Output, with Output's
+//   components, or RGBA where Output reports none either;
+// - a source clip with components, connected or not (Natron 2.5.0 gave a disconnected clip the components of the
+//   clip preferences), still gives its components to the selector's color plane;
+// - the input menus of the same clip are unchanged: an input plane menu of a disconnected B lists the None plane in
+//   place of its color plane, and an input channel menu's Color.R is 0 for it (#326), channel 0 when B is connected.
+//
+// Why: the selector mapped its color plane with the source clip's components, so a disconnected source gave the
+// None plane, whose option ID is "none": a project saved with Shuffle's default Output Layer (the color plane) and
+// only A connected loaded in Natron 2.6, and then failed to render ("The output layer has no channels").
 //
 // Prints one line per failed check, one summary line per section and one in total, and exits with 0 if all passed.
 #ifdef NDEBUG
@@ -1034,6 +1052,161 @@ runKeepMissing()
     OFX::Private::gHost = savedHost;
     *hd = saved;
 }
+
+// 6. The color plane of an output plane selector whose source clip is disconnected (Shuffle's Output Layer), on the
+// host of 3
+
+const char* const kOutInChannel = "j_in_channel";
+const char* const kOutInPlane = "k_in_plane";
+const char* const kOutLayer = "l_out_layer";
+
+// an output plane selector on B that keeps its missing option, as Shuffle's Output Layer, and an input channel menu
+// and an input plane menu of B
+class OutputEffect
+    : public MPE
+{
+public:
+    explicit OutputEffect(OfxImageEffectHandle handle)
+        : MPE(handle)
+    {
+        OFX::Clip* b = fetchClip("B");
+        FetchChoiceParamOptions channel = FetchChoiceParamOptions::createFetchChoiceParamOptionsForInputChannel();
+        channel.dependsClips.push_back(b);
+        fetchDynamicMultiplaneChoiceParameter(kOutInChannel, channel);
+        FetchChoiceParamOptions plane = FetchChoiceParamOptions::createFetchChoiceParamOptionsForOutputPlane();
+        plane.isOutputPlaneChoice = false;
+        plane.dependsClips.push_back(b);
+        fetchDynamicMultiplaneChoiceParameter(kOutInPlane, plane);
+        FetchChoiceParamOptions out = FetchChoiceParamOptions::createFetchChoiceParamOptionsForOutputPlane();
+        out.keepMissingOption = true;
+        out.dependsClips.push_back(b);
+        fetchDynamicMultiplaneChoiceParameter(kOutLayer, out);
+        onAllParametersFetched();
+    }
+
+private:
+    void render(const OFX::RenderArguments& /*args*/) OVERRIDE {}
+};
+
+struct OutputCase
+{
+    const char* id;
+    bool connected; // B is connected
+    const char* components; // the components the host reports for B
+    bool listsColor; // B lists the color plane among its planes present
+    const char* output; // the components the host reports for Output
+    int colorComponents; // the components expected for the output selector's color plane
+};
+
+void
+runOutputCase(const OutputCase& c)
+{
+    const std::string id = std::string(c.id) + ": ";
+    SxMock::Effect mock(NULL);
+    mock.props.s[kOfxImageEffectPropContext] = { kOfxImageEffectContextGeneral };
+    const std::string depth = Plane::mapPlaneToOFXPlaneString( Plane("depth", "depth", "", std::vector<std::string>{"Z"}) );
+    // Natron lists the color plane with the project's layers, among the created planes
+    mock.props.s[kNatronOfxExtraCreatedPlanes] = { kFnOfxImagePlaneColour, depth };
+    mock.addClip(kOfxImageEffectOutputClipName).s[kOfxImageEffectPropComponents] = { c.output };
+    SxMock::Props& b = mock.addClip("B");
+    b.i[kOfxImageClipPropConnected] = { c.connected ? 1 : 0 };
+    b.s[kOfxImageEffectPropComponents] = { c.components };
+    b.s[kFnOfxImageEffectPropComponentsPresent]; // no planes (dimension 0)
+    if (c.listsColor) {
+        b.s[kFnOfxImageEffectPropComponentsPresent] = { kOfxMultiplaneColorPlaneID };
+    }
+    for (const char* name : { kOutInChannel, kOutInPlane }) {
+        mock.addParam(name, kOfxParamTypeChoice, V{0.}).props.s[kOfxParamPropChoiceEnum];
+    }
+    // the output selector of a loaded project, at its default: the color plane
+    std::string colorID, colorLabel;
+    Plane::getRGBAComponents().getPlaneOption(&colorID, &colorLabel);
+    SxMock::Param& po = mock.addParam(kOutLayer, kOfxParamTypeChoice, V{0.});
+    po.props.s[kOfxParamPropChoiceOption] = { colorLabel };
+    po.props.s[kOfxParamPropChoiceEnum] = { colorID };
+    OutputEffect effect( mock.handle() );
+    effect.refreshPlaneChoiceMenus(); // the menus that getClipPreferences or changedClip build
+
+    // the output selector lists the color plane once, under its ID, the created depth, and not the None plane
+    const std::vector<std::string> eo = po.props.s[kOfxParamPropChoiceEnum];
+    const std::string none = Plane::getNoneComponents().getPlaneID();
+    check(std::count(eo.begin(), eo.end(), colorID) == 1 && !has(eo, none) && has(eo, "depth"),
+          id + "the output selector lists the color plane once, the created depth, and not none");
+    // the color plane selected by name, as Natron does: Output's color plane, with the expected components
+    po.value = V{ (double)indexOf(eo, colorID) };
+    OFX::Clip* clip = NULL;
+    Plane plane;
+    int channel = -1;
+    MPE::GetPlaneNeededRetCodeEnum got = effect.getPlaneNeeded(0., kOutLayer, &clip, &plane, &channel);
+    const bool colorOK = got == MPE::eGetPlaneNeededRetCodeReturnedPlane && plane.isColorPlane() &&
+                         plane.getNumComponents() == c.colorComponents && clip &&
+                         clip->name() == kOfxImageEffectOutputClipName;
+    check(colorOK, id + "the output selector's color option is the color plane of Output");
+    if (!colorOK) {
+        std::printf("  getPlaneNeeded returned %d, plane %s with %d components, expected %d\n", (int)got,
+                    plane.getPlaneID().c_str(), plane.getNumComponents(), c.colorComponents);
+    }
+
+    // the input menus of B are as before: a disconnected B lists the None plane in place of its color plane, and its
+    // channels are 0
+    const std::vector<std::string> ep = mock.params.params[kOutInPlane]->props.s[kOfxParamPropChoiceEnum];
+    if (c.connected) {
+        check(has(ep, colorID) == c.listsColor && !has(ep, none), id + "the input plane menu lists B's color plane");
+    } else {
+        check( !has(ep, colorID) && has(ep, none) == c.listsColor,
+               id + "the input plane menu lists none in place of a disconnected B's color plane" );
+    }
+    SxMock::Param& pc = *mock.params.params[kOutInChannel];
+    std::string colorR, colorRLabel;
+    Plane::getRGBAComponents().getChannelOption(0, &colorR, &colorRLabel);
+    pc.value = V{ (double)indexOf(pc.props.s[kOfxParamPropChoiceEnum], colorR) };
+    clip = NULL;
+    got = effect.getPlaneNeeded(0., kOutInChannel, &clip, &plane, &channel);
+    check( c.connected ? (got == MPE::eGetPlaneNeededRetCodeReturnedChannelInPlane && channel == 0)
+                       : (got == MPE::eGetPlaneNeededRetCodeReturnedConstant0),
+           id + (c.connected ? "the input channel menu's Color.R is channel 0 of B"
+                             : "the input channel menu's Color.R is 0 for a disconnected B") );
+}
+
+void
+runOutputColor()
+{
+    OFX::ImageEffectHostDescription* hd = OFX::getImageEffectHostDescription();
+    const OFX::ImageEffectHostDescription saved = *hd;
+    hd->isMultiPlanar = true;
+    hd->supportsDynamicChoices = true;
+    OfxHost* const savedHost = OFX::Private::gHost;
+    OFX::Private::gHost = &gHost;
+    // a describe reads the host's flags (dynamic choices, multi-plane suite v2), as in 3
+    {
+        static OfxParameterSuiteV1 prs = *OFX::Private::gParamSuite;
+        prs.paramDefine = paramDefine;
+        OfxParameterSuiteV1* const savedParamSuite = OFX::Private::gParamSuite;
+        OFX::Private::gParamSuite = &prs;
+        SxMock::Effect dmock(NULL);
+        OFX::ImageEffectDescriptor desc( dmock.handle() );
+        OFX::MultiPlane::Factory::describeInContextAddPlaneChoice(desc, NULL, kOutLayer, "Output Layer", "");
+        OFX::Private::gParamSuite = savedParamSuite;
+    }
+
+    const OutputCase cases[] = {
+        // Natron 2.6 reports None for a disconnected clip, as the spec says; the color plane comes from the created
+        // planes, and from B's planes present if it lists it
+        { "disconnected B, Output RGBA", false, kOfxImageComponentNone, false, kOfxImageComponentRGBA, 4 },
+        { "disconnected B listing Color, Output RGB", false, kOfxImageComponentNone, true, kOfxImageComponentRGB, 3 },
+        { "disconnected B, Output None", false, kOfxImageComponentNone, false, kOfxImageComponentNone, 4 },
+        // a disconnected B with components (Natron 2.5.0 gave it those of the clip preferences): B's, as before
+        { "disconnected RGB B, Output RGBA", false, kOfxImageComponentRGB, false, kOfxImageComponentRGBA, 3 },
+        // a connected B: B's components, not Output's, as before
+        { "connected RGB B, Output RGBA", true, kOfxImageComponentRGB, true, kOfxImageComponentRGBA, 3 },
+    };
+    for (const OutputCase& c : cases) {
+        runOutputCase(c);
+    }
+
+    OFX::Private::gHost = savedHost;
+    *hd = saved;
+}
 } // namespace created
 
 namespace choice_option {
@@ -1093,6 +1266,7 @@ main()
         { "multiplane disconnected clip", disconnected::run },
         { "multiplane created planes and None", created::run },
         { "multiplane keepMissingOption", created::runKeepMissing },
+        { "multiplane output color plane", created::runOutputColor },
         { "multiplane getChoiceOption", choice_option::run },
     };
     for (const auto& section : sections) {
