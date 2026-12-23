@@ -30,8 +30,10 @@
 //   alpha, which keeps the input test, its double computation; a signaling NaN input stays NaN in rows (Screen,
 //   Hard Light, Overlay);
 // - the helpers of the plug-ins that compute on MergeLimit: operator< (the larger weight of M is the larger, so that
-//   std::max and OFX::luminance's Maximum work; a strict weak ordering), mergeLimitValue(), and mergeLimitDot(), bit
-//   for bit the sum written out.
+//   std::max and OFX::luminance's Maximum work; a strict weak ordering), mergeLimitValue(), mergeLimitDot(), bit
+//   for bit the sum written out, MergeLimit::leadingTerm() (the term of highest degree, d / M where the constant term cancels
+//   exactly, 0 for a zero) and MergeLimit::isZero() (+-0, M - M; not a NaN coefficient), and the limit of a chromaticity
+//   X / (X + Y + Z) with infinite channels, divided by the leading term of its divisor.
 // Why: an infinite value is a valid result, which the operator that receives it must not clamp; a NaN is the
 // responsibility of the operator that would make it.
 //
@@ -369,6 +371,102 @@ checkLimitHelpers()
     const float mf[3] = { 0.f, 1.f, 1.f };
     const float pf[3] = { inf, inf, -inf };
     check( (float)mergeLimitDot(mf, pf), 0.f, "mergeLimitDot on floats: 0 inf + inf - inf is 0" );
+}
+
+// x is exactly the single term d M^k (k from -1 to 2): every coefficient of x - d M^k is 0, read from the highest
+// degree down (so that no product leaves degree 2) as the constant term of (x - d M^k) / M^n, without MergeLimit::isZero()
+bool
+isTerm(const OFX::MergeImages2D::MergeLimit& x,
+       double d,
+       int k)
+{
+    using OFX::MergeImages2D::MergeLimit;
+    const MergeLimit M(inf);
+    MergeLimit e(d);
+    for (int i = 0; i < k; ++i) {
+        e = e * M;
+    }
+    if (k < 0) {
+        e = e / M;
+    }
+    e = x - e;
+
+    return ( (e / M / M).value() == 0. ) && ( (e / M).value() == 0. ) && (e.value() == 0.) && ( (e * M).value() == 0. );
+}
+
+// MergeLimit::leadingTerm() and MergeLimit::isZero(), and the quotient X / (X + Y + Z) of a chromaticity divided by the leading term of its
+// divisor, which gives its limit where the channels are infinite
+void
+checkLeadingTerm()
+{
+    using OFX::MergeImages2D::MergeLimit;
+    const MergeLimit M(inf);
+    const MergeLimit one(1.);
+    // finite values, infinite inputs and sums: the term of highest degree
+    check(isTerm(MergeLimit::leadingTerm(MergeLimit(2.5)), 2.5, 0) ? 1.f : 0.f, 1.f, "leadingTerm: 2.5 is 2.5");
+    check(isTerm(MergeLimit::leadingTerm(MergeLimit(-3.)), -3., 0) ? 1.f : 0.f, 1.f, "leadingTerm: -3 is -3");
+    check(isTerm(MergeLimit::leadingTerm(M), 1., 1) ? 1.f : 0.f, 1.f, "leadingTerm: inf is M");
+    check(isTerm(MergeLimit::leadingTerm(MergeLimit(-inf)), -1., 1) ? 1.f : 0.f, 1.f, "leadingTerm: -inf is -M");
+    check(isTerm(MergeLimit::leadingTerm(M + M + 1.), 2., 1) ? 1.f : 0.f, 1.f, "leadingTerm: M + M + 1 is 2 M");
+    check(isTerm(MergeLimit::leadingTerm(M * M * 0.5 - M + 4.), 0.5, 2) ? 1.f : 0.f, 1.f, "leadingTerm: M^2 / 2 - M + 4 is M^2 / 2");
+    check(isTerm(MergeLimit::leadingTerm(M - M + 0.25), 0.25, 0) ? 1.f : 0.f, 1.f, "leadingTerm: M - M + 0.25 is 0.25");
+    // the constant term cancels exactly: (M + 2) / M - 1 is 2 / M, not 0
+    const MergeLimit twoOverM = (M + 2.) / M - one;
+    check(MergeLimit::isZero(twoOverM) ? 1.f : 0.f, 0.f, "isZero: (M + 2) / M - 1 is not 0");
+    check(isTerm(MergeLimit::leadingTerm(twoOverM), 2., -1) ? 1.f : 0.f, 1.f, "leadingTerm: (M + 2) / M - 1 is 2 / M");
+    check( (float)twoOverM.value(), 0.f, "(M + 2) / M - 1: its limit is 0" );
+    // zeros
+    check(MergeLimit::isZero(MergeLimit(0.)) ? 1.f : 0.f, 1.f, "isZero: +0");
+    check(MergeLimit::isZero(MergeLimit(-0.)) ? 1.f : 0.f, 1.f, "isZero: -0");
+    check(MergeLimit::isZero(M - M) ? 1.f : 0.f, 1.f, "isZero: M - M");
+    check(MergeLimit::isZero(MergeLimit::leadingTerm(MergeLimit(-0.))) ? 1.f : 0.f, 1.f, "leadingTerm: -0 is 0");
+    check(MergeLimit::isZero(MergeLimit::leadingTerm(M - M)) ? 1.f : 0.f, 1.f, "leadingTerm: M - M is 0");
+    check(MergeLimit::isZero(MergeLimit(1e-300)) ? 1.f : 0.f, 0.f, "isZero: 1e-300 is not 0");
+    check(MergeLimit::isZero(M) ? 1.f : 0.f, 0.f, "isZero: inf is not 0");
+    check(MergeLimit::isZero(M - M - M) ? 1.f : 0.f, 0.f, "isZero: -M is not 0");
+    // a NaN coefficient (a NaN input can't be a MergeLimit; inf - inf in a coefficient near DBL_MAX) is not 0, and
+    // is the leading term if no higher term is
+    {
+        const MergeLimit huge = MergeLimit(DBL_MAX) + DBL_MAX; // a constant term of +inf
+        const MergeLimit nanTerm = huge - huge;
+        check(MergeLimit::isZero(nanTerm) ? 1.f : 0.f, 0.f, "isZero: a NaN coefficient is not 0");
+        check(std::isnan( MergeLimit::leadingTerm(nanTerm).value() ) ? 1.f : 0.f, 1.f, "leadingTerm: a NaN constant term is kept");
+        check(MergeLimit::isZero(MergeLimit::leadingTerm(nanTerm + M) - M) ? 1.f : 0.f, 1.f, "leadingTerm: M + a NaN constant term is M");
+    }
+    // the chromaticity x = X / (X + Y + Z), divided by the leading term of X + Y + Z: its limit
+    struct Case
+    {
+        float X, Y, Z;
+        float x; // the limit
+    };
+    const Case cases[] = {
+        { 0.25f, 0.5f, 0.25f, 0.25f }, // finite
+        { inf, 1.f, 2.f, 1.f }, // M / (M + 3)
+        { inf, inf, 1.f, 0.5f }, // M / (2 M + 1)
+        { inf, inf, inf, 1.f / 3.f }, // M / (3 M)
+        { 1.f, inf, inf, 0.f }, // 1 / (2 M)
+        { -inf, inf, inf, -1.f }, // -M / M
+        { inf, -inf, 0.5f, inf }, // M / 0.5
+        { -inf, inf, 0.5f, -inf }, // -M / 0.5
+        { inf, -inf, -0.5f, -inf }, // M / -0.5
+    };
+    for (const Case& c : cases) {
+        const MergeLimit X(c.X), Y(c.Y), Z(c.Z);
+        const MergeLimit sum = X + Y + Z;
+        if ( MergeLimit::isZero(sum) ) {
+            check(0.f, 1.f, "X / (X + Y + Z): the sum is 0");
+            continue;
+        }
+        const float x = (float)( X / MergeLimit::leadingTerm(sum) ).value();
+        if ( !SxCheck::count( (x == c.x) || (std::fabs(x - c.x) <= 1e-7f) ) ) {
+            std::printf("FAIL: X / (X + Y + Z) of (%g, %g, %g) is %.9g, expected %.9g\n", c.X, c.Y, c.Z, x, c.x);
+        }
+    }
+    // a constant term that cancels exactly in the divisor: (1 / M) / ((M + 2) / M - 1) is 1 / 2, 1 / that is +inf
+    check( (float)( (one / M) / MergeLimit::leadingTerm(twoOverM) ).value(), 0.5f, "(1 / M) / (2 / M) is 1 / 2" );
+    check( (float)( one / MergeLimit::leadingTerm(twoOverM) ).value(), inf, "1 / (2 / M) is +inf" );
+    // X + Y + Z = 0 exactly (M - M + 0): isZero tells the caller that it has no limit to divide by
+    check(MergeLimit::isZero(M - M + 0.) ? 1.f : 0.f, 1.f, "X / (X + Y + Z): inf - inf + 0 is a zero divisor");
 }
 
 // the bits of v and expected are equal, or both are NaN
@@ -717,6 +815,7 @@ main()
     checkInteger();
     checkIntegerRows();
     checkLimitHelpers();
+    checkLeadingTerm();
     checkFastPath();
     checkFloatDeviation();
     checkOutputCheck();
