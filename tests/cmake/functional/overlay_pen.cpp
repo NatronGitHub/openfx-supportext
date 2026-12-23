@@ -26,6 +26,11 @@
 //   drawn, and drag along their own axes (#319). A Control drag of the center, which moves Center by the pen's
 //   motion divided by Scale and compensates Translate, keeps Center and Translate finite with a Scale X near DBL_MAX,
 //   which Scale's unbounded range allows (#435).
+// - host_key_modifiers: when the host passes the keyboard modifiers in the inArgs (kOfxInteractPropKeyModifiers, or
+//   ofxNatron.h's older kNatronOfxInteractPropKeyModifiers with an older openfx) and sends no modifier keyDown, the
+//   overlays still see Shift and Control (TransformInteract's Control drag of the center, RectangleInteract's Shift
+//   and Control corner drag): it fails if SupportExt stops taking them from the Support library
+//   (OFXS_HAVE_KEY_MODIFIERS unset), as it would have, silently, when openfx renamed the property.
 // The tracker doesn't round (its params are written unrounded), so it has no sub-pixel cases.
 // A Ramp Type value that is not an option disables the overlay, as None (#327; also built with -fsanitize=enum).
 // RampInteractHelper also works with a plug-in's own params (RampInteractParams: other names, another None option,
@@ -517,6 +522,48 @@ testTransformCenterNotPivot()
     }
 }
 
+// The host's keyboard modifiers (SX_MOCK_PROP_KEY_MODIFIERS in the inArgs), with no modifier keyDown: the overlays take
+// Shift and Control from the Support library's getKeyModifiers(), so they see them; an overlay that only counted the
+// keyDown/keyUp (OFXS_HAVE_KEY_MODIFIERS unset, as with a renamed property) would see neither, and fails these checks.
+// TransformInteract: a Control drag of the center (a pivot) moves Center and compensates Translate, where a plain drag
+// moves Translate only (see testTransformCenterNotPivot). RectangleInteract: a Shift and Control drag of the top right
+// corner keeps the aspect ratio (Shift) and moves the opposite corner too (Control: centered), where a plain drag only
+// moves the top right corner by the pen's motion.
+void
+testHostKeyModifiers()
+{
+#ifdef SX_MOCK_PROP_KEY_MODIFIERS
+    {
+        const std::string id = "transform/center_pivot/host_ctrl";
+        Session t(id, OFX::TransformOverlayDescriptorOldParamsV2().getMainEntry(), oldTransformParams, false, 0.);
+        t.setKeyModifiers(SX_MOCK_KEY_MODIFIER_CONTROL);
+        check(t.down(101., 100.) == kOfxStatOK, id, "the first penDown is on the center point (trapped)");
+        t.motion(111., 100.);
+        t.up(111., 100.);
+        const double cx = t.value(kParamTransformCenterOld, 0), cy = t.value(kParamTransformCenterOld, 1);
+        const double tx = t.value(kParamTransformTranslateOld, 0), ty = t.value(kParamTransformTranslateOld, 1);
+        check( (cx != 100. || cy != 100.) && !(tx == 10. && ty == 0.), id,
+               "the host's Control makes a center drag: Center moved, Translate compensates it" );
+    }
+    {
+        const std::string id = "rectangle/top_right/host_shift_ctrl";
+        Session t(id, OFX::RectangleOverlayDescriptor().getMainEntry(), rectangleParams, false, 0.);
+        t.setKeyModifiers(SX_MOCK_KEY_MODIFIER_SHIFT | SX_MOCK_KEY_MODIFIER_CONTROL);
+        // the rectangle (0, 0, 100, 60), its top right corner at (100, 60)
+        check(t.down(101., 61.) == kOfxStatOK, id, "the first penDown is on the top right corner (trapped)");
+        t.motion(111., 81.);
+        t.up(111., 81.);
+        const double x1 = t.value(kParamRectangleInteractBtmLeft, 0), y1 = t.value(kParamRectangleInteractBtmLeft, 1);
+        const double w = t.value(kParamRectangleInteractSize, 0), h = t.value(kParamRectangleInteractSize, 1);
+        check(h > 0. && std::fabs(w / h - 100. / 60.) < 0.05, id,
+              "the host's Shift keeps the aspect ratio (a plain drag makes it 110/80)");
+        check(x1 < 0. && y1 < 0., id, "the host's Control centers the drag: the bottom left corner moves too");
+    }
+#else
+    check(false, "host_key_modifiers", "openfx has no key-modifier property (kOfxInteractPropKeyModifiers)");
+#endif
+}
+
 // TransformInteract with Interactive Update, when the host refuses a write during a translate
 // drag (#310): the refused motion leaves the params as they were, and the next motion moves them
 // by its own pen motion only, not by the refused one again.
@@ -808,6 +855,7 @@ main()
     testTransformRefusedWrite( OFX::TransformOverlayDescriptor().getMainEntry() );
     testTransformCenterNotPivot();
     testTransformCenterHugeScale();
+    testHostKeyModifiers();
     testTransformCircleDrag( OFX::TransformOverlayDescriptor().getMainEntry() );
     testTransformRotatedScaledSkewed( OFX::TransformOverlayDescriptor().getMainEntry() );
     testRampUnknownType( OFX::RampOverlayDescriptor().getMainEntry() );

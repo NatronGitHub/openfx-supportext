@@ -308,7 +308,8 @@ private:
     OfxPointD _innerTopRightDragPos;
     OfxPointD _outerBtmLeftDragPos;
     OfxPointD _outerTopRightDragPos;
-    // counted from keyDown/keyUp: the state without OFX_EXTENSIONS_NATRON (OFXS_HAVE_KEY_MODIFIERS)
+    // counted from keyDown/keyUp: the state without the Support library's modifiers
+    // (OFXS_HAVE_KEY_MODIFIERS unset)
     int _controlDown;
     int _altDown;
     bool ctrlDown() const;

@@ -261,7 +261,8 @@ private:
     OfxPointD _lastMousePos;
     MouseStateEnum _mouseState;
     DrawStateEnum _drawState;
-    // counted from keyDown/keyUp: the state without OFX_EXTENSIONS_NATRON (OFXS_HAVE_KEY_MODIFIERS)
+    // counted from keyDown/keyUp: the state without the Support library's modifiers
+    // (OFXS_HAVE_KEY_MODIFIERS unset)
     int _modifierStateCtrl;
     int _modifierStateShift;
     bool ctrlDown() const;
