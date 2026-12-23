@@ -2,7 +2,8 @@
 // renders the pixels of Rows per pixel (ofxsFilterInterpolate2DRows), but for float rounding, through
 // transform3x3InterpolateRow on the fake host of common/MockHost.h.
 //
-// What it checks, on a float RGBA source with values outside [0, 1] and a few NaNs, with Bilinear, Cubic and Lanczos4
+// What it checks, on a float RGBA source with values outside [0, 1], a few NaNs and infinite samples (blocks of +inf
+// and -inf, a checker of both, and +inf, -inf pairs, which each pass takes the limit of, OfxsFilterLimit), with Bilinear, Cubic and Lanczos4
 // without and with Black Outside, Clamp (eFilterClampSourceRange), and the eFilterClampNegative modes: Clamp,
 // Deringing, and both; and with Lanczos6 (whose radius is the table's) and Mitchell (its own table) in a few of these
 // modes (Mode::few: without and with Black Outside, Clamp with it, and Deringing and Clamp with it):
@@ -102,6 +103,20 @@ struct Source
         for (int y = 150; y < 153; ++y) {
             for (int x = 180; x < 183; ++x) {
                 data[( (size_t)y * w + x ) * 4 + 2] = NAN;
+            }
+        }
+        // infinite samples: blocks of +inf and -inf in component 0, a checker of both in 3, and +inf, -inf pairs in 1
+        for (int y = 30; y < 90; ++y) {
+            for (int x = 100; x < 140; ++x) {
+                data[( (size_t)y * w + x ) * 4 + 0] = (x < 120) ? INFINITY : -INFINITY;
+                data[( (size_t)y * w + x ) * 4 + 3] = ( (x / 3 + y / 3) & 1 ) ? INFINITY : -INFINITY;
+            }
+        }
+        for (size_t p = 0; p < (size_t)w * h; ++p) {
+            if (p % 23 == 7) {
+                data[p * 4 + 1] = INFINITY;
+            } else if (p % 23 == 8) {
+                data[p * 4 + 1] = -INFINITY;
             }
         }
         SxMock::setImageProps(props, data.data(), OfxRectI{ 0, 0, w, h }, OfxRectI{ 0, 0, w, h },

@@ -80,11 +80,15 @@ Transform3x3Plugin::renderInternalForBitDepth(const RenderArguments &args)
     // ofxsFilterUsesClamp says
     typedef Transform3x3Processor<PIX, nComponents, maxValue> Processor;
     typename Processor::InterpolateRow interpolateRow = NULL;
+    typename Processor::InterpolateRow sampleRow = nullptr;
     typename Processor::TwoPassRows twoPassRows = transform3x3TwoPassRowsOf<PIX, nComponents, eFilterImpulse>();
     const bool known = knownFilter && ofxsFilterDispatch<eFilterSetSinc>(filter, /*clamp=*/ false, [&](auto f, auto /*c*/) {
         constexpr FilterEnum F = decltype(f)::value;
         filter = F;
         interpolateRow = &transform3x3InterpolateRow<PIX, nComponents, F>;
+        if constexpr ( (F == eFilterBilinear) || (F == eFilterCubic) ) {
+            sampleRow = &transform3x3InterpolateRow<PIX, nComponents, F, true>;
+        }
         twoPassRows = transform3x3TwoPassRowsOf<PIX, nComponents, F>();
     });
     // a Filter value outside FilterEnum (a corrupt project, a buggy host) fails the render, rather than leave the
@@ -119,7 +123,7 @@ Transform3x3Plugin::renderInternalForBitDepth(const RenderArguments &args)
                           !knownDownscale ? "Unknown downscale filtering" :
                           !knownShutterOffset ? "Unknown shutter offset" : nullptr;
     ofxsRenderFailsUnless(*this, unknown == nullptr, unknown);
-    Processor fred(*this, filter, interpolateRow, twoPassRows, _masked, ofxsFilterClampsRange(clamp, deringing, clampMode));
+    Processor fred(*this, filter, interpolateRow, twoPassRows, _masked, ofxsFilterClampsRange(clamp, deringing, clampMode), sampleRow);
     fred.setFilterClamp( clampMode, ofxsFilterClipsNegative(clamp, clampMode) );
     setupAndProcess(fred, args);
 } // renderInternalForBitDepth

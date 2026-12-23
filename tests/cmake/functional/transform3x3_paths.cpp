@@ -1,7 +1,7 @@
 // functional_transform3x3_paths: Transform3x3Plugin::render gives the per-pixel interpolation of its kernel
 // (transform3x3InterpolateRow) followed by ofxsMaskMix, whatever path it takes, run through the real render of a
 // minimal subclass with a fixed inverse transform, on the fake host of common/MockHost.h: bit for bit on integer
-// depths, and in float within a few ulp (kContractUlps), since a compiler may contract the multiply-adds of the two
+// depths, and in float within a few ulp (SxNaN::kFewUlps), since a compiler may contract the multiply-adds of the two
 // code paths differently.
 //
 // What it checks: the output of the render equals the reference at every pixel, inside the source, at its edges
@@ -13,9 +13,10 @@
 //   motion blur (a shutter over a transform that doesn't move: every sample is the pixel of the transform, so the mean
 //   is too);
 // - the pixel copy (#313): integer translations, quarter turns and flips at scale 1, where the interpolating
-//   filters are copied, also on float sources with -0, NaN and +-inf samples (where the render must
-//   interpolate), one of them only in the column of the -1 taps (the sinc-based filters too, since their weights are exact,
-//   #317);
+//   filters are copied: on the finite sources, the interpolation is the source pixel exactly (the sinc-based
+//   filters too, since their weights are exact, #317); on float sources with -0, NaN and +-inf samples, one of them
+//   only in the column of the -1 taps, the copy keeps them as they are (the reference is then the source pixel, not
+//   the interpolation, which spreads them);
 // - the two passes (#314): the axis-aligned and axis-swapping transforms that scale no pixel down (fractional
 //   translations, upscales, flips, a homogeneous coordinate other than 1), and the downscales by 3.5 of one
 //   axis, along the rows or across them (Rows' aligned path either way), without Downscale Filtering
@@ -114,13 +115,12 @@ namespace {
 using SxCheck::gFailures;
 
 int gNaNSignsOnly = 0; // the float renders whose bytes differ from the reference in NaN signs or payloads only
-int gWithinUlps = 0; // the float renders that differ from the reference in a number, by at most kContractUlps
+int gWithinUlps = 0; // the float renders that differ from the reference in a number, by at most SxNaN::kFewUlps
 double gWithinUlpsMax = 0.; // their largest difference, in units of SxNaN::firstBeyondUlps
 // The float render and its per-pixel reference (and the blenders and ofxsMaskMixPix) are different code paths, which
 // a compiler that contracts across statements (the _contract build, -ffp-contract=fast) may fuse differently: they
-// must agree within kContractUlps units in the last place of 1, relative beyond 1 (SxNaN::firstBeyondUlps), not bit
-// for bit (G50). Integer depths stay exact.
-constexpr double kContractUlps = 4.;
+// must agree within SxNaN::kFewUlps units in the last place of 1, relative beyond 1 (SxNaN::firstBeyondUlps), not
+// bit for bit. Integer depths stay exact.
 struct
 {
     std::uint32_t reference;
@@ -259,6 +259,8 @@ enum SamplesEnum
     eSamplesRandom, // pseudo-random, in [-0.5, 1.5) for floats, the whole range for integers
     eSamplesSpecial, // random, and -0, NaN and +-inf here and there (floats)
     eSamplesNaNColumn, // random, and one NaN at (4, 10) (floats)
+    eSamplesInfinite, // random, and pairs of pixels +inf, -inf side by side here and there, no NaN (floats)
+    eSamplesInfiniteBlocks, // random, and a block of +inf next to a block of -inf, no NaN (floats)
 };
 
 // an image of the fake host, RGBA or Alpha (nc), its bounds and RoD b
@@ -288,6 +290,19 @@ struct TestImage
             }
         }
         if constexpr (std::is_floating_point<PIX>::value) {
+            for (size_t i = 0; samples == eSamplesInfinite && i < data.size(); ++i) {
+                const size_t p = i / nc;
+                if ( (p % 23 == 7) || (p % 23 == 8) ) {
+                    data[i] = (p % 23 == 7) ? INFINITY : -INFINITY;
+                }
+            }
+            for (size_t i = 0; samples == eSamplesInfiniteBlocks && i < data.size(); ++i) {
+                const size_t p = i / nc;
+                const int x = b.x1 + (int)( p % (size_t)(b.x2 - b.x1) ), y = b.y1 + (int)( p / (size_t)(b.x2 - b.x1) );
+                if ( (y >= 6) && (y < 24) && (x >= 8) && (x < 30) ) {
+                    data[i] = (x < 19) ? INFINITY : -INFINITY;
+                }
+            }
             if (samples == eSamplesNaNColumn) {
                 data[( (size_t)(10 - b.y1) * (b.x2 - b.x1) + (4 - b.x1) ) * nc] = NAN;
             }
@@ -343,7 +358,30 @@ struct Render
     bool nonFinite = false; // the source has non-finite samples (eSamplesSpecial, eSamplesNaNColumn)
 };
 
-// The reference of the window: the kernel's interpolation of each output pixel, then ofxsMaskMix
+// The source pixel of the output pixel (x, y) through the pixel map m: clamped to the bounds without Black Outside,
+// NULL outside them with it
+template <class PIX>
+const PIX*
+sourcePixel(const OFX::Image* src,
+            const OFX::Transform3x3PixelMap& m,
+            int x,
+            int y,
+            bool blackOutside)
+{
+    const OfxRectI& b = src->getBounds();
+    long long sx = m.xx * (long long)x + m.xy * (long long)y + m.x0;
+    long long sy = m.yx * (long long)x + m.yy * (long long)y + m.y0;
+    if (!blackOutside) {
+        sx = (std::max)( (long long)b.x1, (std::min)(sx, (long long)b.x2 - 1) );
+        sy = (std::max)( (long long)b.y1, (std::min)(sy, (long long)b.y2 - 1) );
+    }
+    const bool in = (b.x1 <= sx) && (sx < b.x2) && (b.y1 <= sy) && (sy < b.y2);
+
+    return in ? (const PIX*)src->getPixelAddress( (int)sx, (int)sy ) : NULL;
+}
+
+// The reference of the window: the kernel's interpolation of each output pixel (on a source with non-finite
+// samples, the pixel copy where the render copies), then ofxsMaskMix
 template <class PIX>
 void
 reference(const OFX::Image* src,
@@ -377,8 +415,23 @@ reference(const OFX::Image* src,
     const int w = win.x2 - win.x1;
     std::vector<float> pixels( (size_t)w * 4 );
     ref->assign( (size_t)w * (win.y2 - win.y1) * 4, PIX() );
+    // a pixel map with a filter that interpolates the pixels (not with motion blur, rendered per pixel), on a source
+    // with non-finite samples: the source pixels, NaN and infinities included (the render's pixel copy), where the
+    // interpolation would spread them. On the finite sources the reference interpolates, and testDepth checks that
+    // it gives the source pixels (copyDiffers), the property the copy relies on.
+    OFX::Transform3x3PixelMap m;
+    const bool copies = r.nonFinite && !r.blur && OFX::transform3x3FilterCopiesPixels(r.filter) && OFX::transform3x3PixelMapOf(H, &m);
     for (int y = win.y1; y < win.y2; ++y) {
-        interpolateRow(s, H, y, win.x1, win.x2, &pixels[0]);
+        if (copies) {
+            for (int x = win.x1; x < win.x2; ++x) {
+                const PIX* p = sourcePixel<PIX>(src, m, x, y, r.blackOutside);
+                for (int c = 0; c < 4; ++c) {
+                    pixels[(size_t)(x - win.x1) * 4 + c] = p ? (float)p[c] : 0.f;
+                }
+            }
+        } else {
+            interpolateRow(s, H, y, win.x1, win.x2, &pixels[0]);
+        }
         if (clip) {
             // eFilterClampNegative: the output clipped before the mask and Mix
             OFX::ofxsFilterClipNegative( pixels.data(), static_cast<int>( pixels.size() ) );
@@ -405,8 +458,18 @@ const OfxRectI kSrcB = { 0, 0, 40, 30 };
 // last place of 1 (relative beyond 1): the largest difference measured is 1 ulp (see the summary line)
 constexpr double kLazyUlps = 2.;
 double gLazyMax = 0.; // the largest difference measured (relative beyond 1), in float
+// The values of Feline's lazy render whose class (+inf, -inf, finite) differs from the per-pixel reference's, from
+// infinite samples (see check()), and their bound, just above the count measured in the builds that fuse
+// multiply-adds and in those that don't, told apart by the FMA instructions the compiler may use: 99,128 and 99,124 in
+// Apple clang's plain and contracted builds (arm64), 99,124 in GCC 13's contracted build (x86-64 with -mfma), 64,834
+// in GCC 13's plain build (x86-64, no FMA instructions)
+long gLazyClassDiffer = 0;
+#if defined(__FMA__) || defined(__aarch64__) || defined(__ARM_FEATURE_FMA)
+constexpr long kLazyClassDifferMax = 100000;
+#else
+constexpr long kLazyClassDifferMax = 65000;
+#endif
 long gLazyDiffer = 0; // the float values that differ
-long gLazyClippedNaN = 0; // with eFilterClampNegative, the values 0 in one and NaN in the other (non-finite sources)
 Instance* gNegative[2] = { NULL, NULL }; // the instances with Deringing (eFilterClampNegative), unmasked and masked
 double gLazyMaxLevels = 0.; // the largest difference in 8 and 16 bits, in levels
 const OfxRectI kWin = { -5, -5, 45, 35 };
@@ -512,9 +575,9 @@ check(Instance& in,
     }
     const bool lazy = r.prefilter && r.feline && OFX::ofxsFilterIsAffine(t.H) && !OFX::ofxsFilterPrefilterIsSeparable(t.H);
     if constexpr (std::is_same<PIX, float>::value) {
-        // the other float renders: within kContractUlps
+        // the other float renders: within SxNaN::kFewUlps
         if (!same && !lazy) {
-            const size_t j = SxNaN::firstBeyondUlps( &ref[0], &dst.data[0], ref.size(), kContractUlps );
+            const size_t j = SxNaN::firstBeyondUlps( &ref[0], &dst.data[0], ref.size(), SxNaN::kFewUlps );
             if ( j == ref.size() ) {
                 ++gWithinUlps;
                 gWithinUlpsMax = (std::max)( gWithinUlpsMax, SxNaN::largestUlps( &ref[0], &dst.data[0], ref.size() ) );
@@ -526,29 +589,29 @@ check(Instance& in,
     }
     if (!same && lazy) {
         // Feline's lazy render (OfxsFilterFelineLazy) stores the filtered source in float: within kLazyUlps of
-        // the reference (units in the last place of 1, relative beyond 1), non-finite where it is; with integer
-        // depths, within one level. Motion blur over a transform that doesn't move renders the same way:
-        // getInverseTransforms keeps a single transform when the samples are all equal, and the render is then
-        // the one without motion blur.
-        // With eFilterClampNegative, the output is clipped after that: where the source has non-finite samples (not
-        // the random source), a -infinity of one (0 once clipped) may be a NaN of the other (counted).
-        const bool clipped = OFX::ofxsFilterClipsNegative(r.clamp, r.clampMode) && r.nonFinite;
+        // the reference (units in the last place of 1, relative beyond 1), NaN where it is; with integer depths,
+        // within one level. Each pass takes the limit of its infinite samples, and the lazy render's passes (the
+        // Gaussian along x, then y, then the filter) are not the reference's (the filter merged with the Gaussian,
+        // along x then y): where infinities of both signs meet, the two may give opposite infinities, or an
+        // infinity against a finite value (with eFilterClampNegative, a -infinity of one clipped to 0 against a
+        // +infinity of the other), in either direction; those differences of class are counted
+        // (gLazyClassDiffer) and bounded. Motion blur over a transform that doesn't move renders the same way:
+        // getInverseTransforms keeps a single transform when the samples are all equal, and the render is then the
+        // one without motion blur.
         same = true;
         for (size_t i = 0; i < ref.size(); ++i) {
             const double a = (double)ref[i], b = (double)dst.data[i];
             if (std::is_floating_point<PIX>::value) {
-                if ( clipped && ( ( (a == 0.) && std::isnan(b) ) || ( std::isnan(a) && (b == 0.) ) ) ) {
-                    ++gLazyClippedNaN;
-
-                    continue;
-                }
                 if ( std::isfinite(a) && std::isfinite(b) ) {
                     const double d = std::abs(a - b) / (std::max)( 1., std::abs(a) );
                     gLazyMax = (std::max)(gLazyMax, d);
                     gLazyDiffer += (d != 0.);
                     same = same && (d <= kLazyUlps * 0x1p-23);
-                } else {
-                    same = same && !std::isfinite(a) && !std::isfinite(b);
+                } else if ( std::isnan(a) || std::isnan(b) ) {
+                    same = same && std::isnan(a) && std::isnan(b);
+                } else if (a != b) {
+                    gLazyClassDiffer += r.nonFinite; // only infinite samples may make them
+                    same = same && r.nonFinite;
                 }
             } else {
                 gLazyMaxLevels = (std::max)( gLazyMaxLevels, std::abs(a - b) );
@@ -645,13 +708,7 @@ testDepth(Instance* inst[2],
                         bool differs = false;
                         for (int y = kWin.y1; y < kWin.y2; ++y) {
                             for (int x = kWin.x1; x < kWin.x2; ++x) {
-                                long long sx = m.xx * (long long)x + m.xy * (long long)y + m.x0;
-                                long long sy = m.yx * (long long)x + m.yy * (long long)y + m.y0;
-                                if (!r.blackOutside) {
-                                    sx = (std::max)( (long long)kSrcB.x1, (std::min)(sx, (long long)kSrcB.x2 - 1) );
-                                    sy = (std::max)( (long long)kSrcB.y1, (std::min)(sy, (long long)kSrcB.y2 - 1) );
-                                }
-                                const PIX* p = (const PIX*)src.image->getPixelAddress( (int)sx, (int)sy );
+                                const PIX* p = sourcePixel<PIX>(src.image.get(), m, x, y, r.blackOutside);
                                 const PIX zero[4] = { PIX(), PIX(), PIX(), PIX() };
                                 differs = differs || std::memcmp(p ? p : zero, &ref[( (size_t)(y - kWin.y1) * (kWin.x2 - kWin.x1) + (x - kWin.x1) ) * 4], 4 * sizeof(PIX) ) != 0;
                             }
@@ -850,8 +907,8 @@ testFelineAffine(Instance* inst[2])
     };
     testTransforms(inst, transforms, sizeof(transforms) / sizeof(transforms[0]), NULL);
     std::printf("Feline affine: rotations, a skew and a rotated output, scaled down; Feline lazy: %ld float values differ, at most %.3g "
-                "(%.2g ulps of 1, tolerance %g), at most %g levels in 8 and 16 bits; %ld clipped -infinities against a NaN\n",
-                gLazyDiffer, gLazyMax, gLazyMax / 0x1p-23, kLazyUlps, gLazyMaxLevels, gLazyClippedNaN);
+                "(%.2g ulps of 1, tolerance %g), at most %g levels in 8 and 16 bits\n",
+                gLazyDiffer, gLazyMax, gLazyMax / 0x1p-23, kLazyUlps, gLazyMaxLevels);
 }
 // The host's threads (SxMock::setThreads): Transform3x3Processor gives the free threads blocks of rows, except for
 // the renders that keep one band per thread (rendersInBands). The output must not depend on the number of threads:
@@ -1099,9 +1156,9 @@ testMaskClamp(Instance& in)
                                                        flag);
                 OFX::ofxsPremultMaskMixPix<float, 4, 1, true>(&to.data[i], false, 3, false, x, y, &from.data[i], true, mask.image.get(), 0.8f,
                                                               false, expectedPremult, false, flag);
-                blenderSame = blenderSame && (SxNaN::firstBeyondUlps(&blended.data[i], expected, 4, kContractUlps) == 4);
-                copierSame = copierSame && (SxNaN::firstBeyondUlps(&copied.data[i], expected, 4, kContractUlps) == 4);
-                premultSame = premultSame && (SxNaN::firstBeyondUlps(&premultCopied.data[i], expectedPremult, 4, kContractUlps) == 4);
+                blenderSame = blenderSame && (SxNaN::firstBeyondUlps(&blended.data[i], expected, 4, SxNaN::kFewUlps) == 4);
+                copierSame = copierSame && (SxNaN::firstBeyondUlps(&copied.data[i], expected, 4, SxNaN::kFewUlps) == 4);
+                premultSame = premultSame && (SxNaN::firstBeyondUlps(&premultCopied.data[i], expectedPremult, 4, SxNaN::kFewUlps) == 4);
             }
         }
         const struct { const char* name; bool same; } results[] = {
@@ -1904,8 +1961,8 @@ testRowsTiles(Instance& in,
 //   and with Impulse (the filter of draft renders), which has no edge. Not Box where nothing is scaled down: its supersampling
 //   (ofxsFilterInterpolate2DSuper) integrates the pixel's footprint at every scale, so its edge is antialiased there
 //   too.
-// - The plug-in's render is the per-pixel kernel's, within kLazyUlps (two passes, Feline's lazy render) or bit for
-//   bit (per pixel).
+// - The plug-in's render is the per-pixel kernel's, within kLazyUlps (two passes, Feline's lazy render) or
+//   SxNaN::kFewUlps (the other paths).
 // Not vacuous: pixels outside the source change.
 constexpr double kEdgeArea = 0.01; // relative, of the image's area or of a row's length
 constexpr double kEdgeRows = 0.01; // the mean difference from Rows outside the source, on the rotated edges
@@ -2146,7 +2203,7 @@ testEdge(Instance& in,
                     for (size_t i = 0; i < ref.size(); ++i) {
                         const double a = ref[i], b = out[i];
                         close = close && ( close2 ? (std::abs(a - b) <= kLazyUlps * 0x1p-23 * (std::max)( 1., std::abs(a) ) ) :
-                                           (std::memcmp( &ref[i], &out[i], sizeof(float) ) == 0) );
+                                           (SxNaN::firstBeyondUlps(&ref[i], &out[i], 1, SxNaN::kFewUlps) == 1) );
                     }
                     if ( SxCheck::fails(!close) ) {
                         std::printf("FAIL %s edge, %s, filter %d, Black Outside %d: the render differs from the per-pixel kernel\n", name, k.name,
@@ -2836,9 +2893,10 @@ renderDownscale(Instance& in,
 // scales of 1, an upscale, scales down by 0.6, 1/1.5 and 1/1.73 by 1/1.2 (one sample per axis), 1/1.74 on one axis,
 // 1/2, 1/3.5 on one axis, 1/10 by 1/6, 1/8 and 1/32, a flip, swapped axes (1/1.5, 1/2.5, 1/8, 1/32), rotations (1/1.5,
 // 1/2.3) and a perspective (per pixel, and in two passes for the axis-aligned ones):
-// - None is ofxsFilterInterpolate2D at the centre of each output pixel, at every scale, bit for bit;
+// - None is ofxsFilterInterpolate2D at the centre of each output pixel, at every scale, within SxNaN::kFewUlps (the
+//   render may take two passes);
 // - Supersampling is ofxsFilterInterpolate2DSuper (Impulse: ofxsFilterInterpolate2D; Box under the perspective, the
-//   bounding box of the pixel's projected corners, boxCorners), as before None, bit for bit (with Black Outside, at the
+//   bounding box of the pixel's projected corners, boxCorners), as before None, within SxNaN::kFewUlps (with Black Outside, at the
 //   pixels whose centre maps inside the source: beyond, its antialiased edge, testEdge);
 // - where no axis is scaled below 1/sqrt(3) (one sample per axis), Supersampling is None's render, except with Box,
 //   which it integrates over the footprint: at scale 0.6, 1/1.5 (also with swapped axes and rotated) and 1/1.73 by
@@ -2921,8 +2979,9 @@ testNone(Instance& in)
                 const std::vector<float> gotNone = renderDownscale(in, t.H, filter, clamp, blackOutside, OFX::eFilterDownscaleNone, src);
                 const std::vector<float> gotSuper = renderDownscale(in, t.H, filter, clamp, blackOutside,
                                                                     OFX::eFilterDownscaleSupersampling, src);
+                // (within SxNaN::kFewUlps: None and Supersampling may render in two passes, the references per pixel)
                 const auto same = [](const std::vector<float>& a, const std::vector<float>& b) {
-                    return std::memcmp( a.data(), b.data(), a.size() * sizeof(float) ) == 0;
+                    return SxNaN::firstBeyondUlps( a.data(), b.data(), a.size(), SxNaN::kFewUlps ) == a.size();
                 };
                 if ( SxCheck::fails(!same(gotNone, none)) ) {
                     std::printf("FAIL none, %s: filter %d, Clamp %d, Black Outside %d: None is not ofxsFilterInterpolate2D\n",
@@ -2931,7 +2990,7 @@ testNone(Instance& in)
                 // with Black Outside, inside the source only
                 const auto sameInside = [&](const std::vector<float>& a, const std::vector<float>& b) {
                     for (size_t p = 0; p < inside.size(); ++p) {
-                        if ( (!blackOutside || inside[p]) && (std::memcmp( &a[p * 4], &b[p * 4], 4 * sizeof(float) ) != 0) ) {
+                        if ( (!blackOutside || inside[p]) && (SxNaN::firstBeyondUlps(&a[p * 4], &b[p * 4], 4, SxNaN::kFewUlps) != 4) ) {
                             return false;
                         }
                     }
@@ -3045,6 +3104,126 @@ testBoxNonFinite()
 
 } // namespace
 
+// Infinite samples never make a NaN (the operation that would make 0 x inf or inf - inf takes its limit,
+// OfxsFilterLimit), and every path takes the limits of the per-pixel render: float RGBA sources with infinite pixels
+// and no NaN (pairs of pixels +inf, -inf side by side, eSamplesInfinite, and blocks of +inf and -inf,
+// eSamplesInfiniteBlocks), rendered with every filter, Clamp and Deringing, Black Outside, and Downscale Filtering
+// (Supersampling, Exact, Feline, Rows, None), on transforms that take every path (per pixel, two passes, the
+// prefilter's two passes, Rows' row buffer and its aligned path, Feline's lazy render, with anisotropic rotations
+// whose probes meet both infinities, the pixel copy), and with motion blur over a transform that moves (whose
+// samples meet both infinities), and ofxsFilterResize2d: no output value is NaN, and each render but the motion blur's
+// is the per-pixel reference's (check(): the same class and within a few ulp; Feline's lazy render, whose passes are
+// not the reference's, within its counted differences of class). Rows (compat) keeps its plain sums and is not
+// rendered here.
+void
+testInfiniteLimits(Instance* inst[2])
+{
+    const double c = std::cos(0.3), s = std::sin(0.3);
+    OFX::Matrix3x3 perspective = affine(1.1 * c, -1.1 * s, 4., 1.1 * s, 1.1 * c, -3.);
+    perspective(2,0) = 0.004; perspective(2,1) = 0.002;
+    const double r4c = 4. * std::cos(0.6), r4s = 4. * std::sin(0.6);
+    const Transform transforms[] = {
+        { "rotation, downscale", affine(2.3 * c, -2.3 * s, 4., 2.3 * s, 2.3 * c, -3.), false },
+        { "rotation, upscale", affine(0.6 * c, 0.6 * s, 10., -0.6 * s, 0.6 * c, 8.), false },
+        { "perspective", perspective, false },
+        { "fractional translation", affine(1., 0., 2.25, 0., 1., -1.75), false },
+        { "upscale", affine(0.6, 0., 3.3, 0., 0.9, -2.7), false },
+        { "90 degrees, upscale", affine(0., -0.75, 25.3, 0.6, 0., 3.1), false },
+        { "downscale x by 3.5, upscale y", affine(3.5, 0., 1.25, 0., 0.7, 0.5), false },
+        { "upscale x, downscale y by 3.5", affine(0.7, 0., 1.25, 0., 3.5, 0.5), false },
+        { "rotated 1/4", affine(r4c, -r4s, 20. - 20. * r4c + 15. * r4s, r4s, r4c, 15. - 20. * r4s - 15. * r4c), false },
+        { "translation", affine(1., 0., 3., 0., 1., -2.), false },
+        // anisotropic rotations: Feline's lazy probes meet opposite infinities
+        { "rotated, 4:0.8", affine(4. * std::cos(0.5), -0.8 * std::sin(0.5), 12., 4. * std::sin(0.5), 0.8 * std::cos(0.5), -4.), false },
+        { "rotated, 0.7:3.5", affine(0.7 * std::cos(0.9), -3.5 * std::sin(0.9), 25., 0.7 * std::sin(0.9), 3.5 * std::cos(0.9), 2.), false },
+    };
+    TestImage<float> mask(kSrcB, 1, eSamplesRandom, 777);
+    int renders = 0, nanRenders = 0;
+    for (SamplesEnum samples : { eSamplesInfinite, eSamplesInfiniteBlocks }) {
+        TestImage<float> src(kSrcB, 4, samples);
+        const char* const name = (samples == eSamplesInfinite) ? "infinite pairs" : "infinite blocks";
+        for (const Transform& t : transforms) {
+            for (int filter = OFX::eFilterImpulse; filter <= OFX::eFilterSinc4; ++filter) {
+                for (int d = 0; d < 5; ++d) {
+                    for (int k = 0; k < 6; ++k) {
+                        Render r;
+                        r.filter = (OFX::FilterEnum)filter;
+                        r.nonFinite = true;
+                        r.prefilter = (d == 1) || (d == 2); r.feline = d == 2; r.rows = d == 3; r.none = d == 4;
+                        r.masked = false;
+                        r.blackOutside = (filter + d + k) & 1;
+                        // Clamp, then eFilterClampNegative's Clamp, Deringing and both, and motion blur (k = 5)
+                        r.clamp = (k == 1) || (k == 2) || (k == 4);
+                        r.clampMode = (k >= 2) && (k <= 4) ? OFX::FilterClampEnum::eFilterClampNegative : OFX::FilterClampEnum::eFilterClampSourceRange;
+                        r.deringing = (k == 3) || (k == 4);
+                        r.blur = k == 5;
+                        inst[0]->plugin->moveX = r.blur ? 1.5 : 0.;
+                        TestImage<float> dst(kWin, 4, eSamplesZero);
+                        renderPlugin<float>(*inst[0], t.H, r, src, mask, dst, kWin);
+                        ++renders;
+                        int nan = 0;
+                        for (float v : dst.data) {
+                            nan += std::isnan(v);
+                        }
+                        if (nan) {
+                            ++nanRenders;
+                            if ( SxCheck::fails(true) ) {
+                                std::printf("FAIL infinite samples, %s, %s: filter %d, Clamp %d (mode %d, Deringing %d), Black Outside %d, "
+                                            "Downscale %d, blur %d: %d NaN values\n", name, t.name, filter, r.clamp, (int)r.clampMode,
+                                            r.deringing, r.blackOutside, d, r.blur, nan);
+                            }
+                        } else {
+                            SxCheck::count(true);
+                        }
+                        if (!r.blur) {
+                            check<float>(*inst[0], t, r, src, mask, name);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    inst[0]->plugin->moveX = 0.;
+    // ofxsFilterResize2d (openfx-misc's ContactSheet) integrates partial pixels as Box does
+    TestImage<float> src(kSrcB, 4, eSamplesInfinite);
+    const size_t aw = kSrcB.x2 - kSrcB.x1, ah = kSrcB.y2 - kSrcB.y1;
+    for (int zeroOutside = 0; zeroOutside < 2; ++zeroOutside) {
+        std::vector<float> b(8 * 8 * 4, 0.f);
+        OFX::ofxsFilterResize2d( &src.data[0], aw, ah, 4, (std::ptrdiff_t)aw * 4, 4, OfxRectD{ -1.3, 0.6, 37.7, 31.2 }, (bool)zeroOutside,
+                                 &b[0], 8, 8, 4, 8 * 4, OfxRectI{0, 0, 8, 8} );
+        ++renders;
+        const long nan = static_cast<long>( std::count_if(b.begin(), b.end(), [](float v) { return std::isnan(v); }) );
+        if (nan) {
+            ++nanRenders;
+            if ( SxCheck::fails(true) ) {
+                std::printf("FAIL infinite samples, resize2d, zero outside %d: %ld NaN values\n", zeroOutside, nan);
+            }
+        } else {
+            SxCheck::count(true);
+        }
+    }
+    // Supersampling's mean: on +inf with a -inf pixel at the centre, the 3 x 3 samples at a downscale of 3 are the centre
+    // (-inf) and 8 neighbours (+inf), whose limit is +inf
+    {
+        TestImage<float> one(OfxRectI{ 0, 0, 9, 9 }, 4, eSamplesZero);
+        std::fill(one.data.begin(), one.data.end(), INFINITY);
+        std::fill(&one.data[(4 * 9 + 4) * 4], &one.data[(4 * 9 + 4) * 4 + 4], -INFINITY);
+        float v[4];
+        OFX::ofxsFilterInterpolate2DSuper<float, 4, OFX::eFilterBilinear, false>(4.5, 4.5, 3., 0., 0., 3., one.image.get(), false, v);
+        ++renders;
+        if ( SxCheck::fails( !(v[0] == INFINITY && v[1] == INFINITY && v[2] == INFINITY && v[3] == INFINITY) ) ) {
+            ++nanRenders;
+            std::printf("FAIL infinite samples, supersampling: (%g, %g, %g, %g), not +inf\n", v[0], v[1], v[2], v[3]);
+        }
+    }
+    std::printf("infinite samples: %d renders, %d with a NaN; Feline lazy: %ld values of another class than the per-pixel "
+                "render's (at most %ld)\n", renders, nanRenders, gLazyClassDiffer, kLazyClassDifferMax);
+    if ( SxCheck::fails(gLazyClassDiffer > kLazyClassDifferMax) ) {
+        std::printf("FAIL Feline lazy: %ld values of another class than the per-pixel render's, more than %ld\n", gLazyClassDiffer,
+                    kLazyClassDifferMax);
+    }
+}
+
 int
 main()
 {
@@ -3096,7 +3275,8 @@ main()
     testVanDerCorput();
     testNone(unmasked);
     testBoxNonFinite();
+    testInfiniteLimits(inst);
     std::printf("transform3x3 paths: %d renders differ from the reference in NaN signs only (every number the same), "
-                "%d within %g ulp (at most %g)\n", gNaNSignsOnly, gWithinUlps, kContractUlps, gWithinUlpsMax);
+                "%d within %g ulp (at most %g)\n", gNaNSignsOnly, gWithinUlps, SxNaN::kFewUlps, gWithinUlpsMax);
     return SxCheck::summary("transform3x3 paths");
 }

@@ -70,9 +70,9 @@ Transform3x3 list the last three only with `eFilterSetSinc`.
     sample, then along the columns (y), to the two row results that bracket
     it. Exact, where the transform scales down, clamps each row's sum to the
     range of its taps in that row, then the sum of those row results to their
-    range; Exact's axis-aligned two-pass render does the same, rows first, bit
-    for bit (each source row's results are computed once and kept for the next
-    output lines). Rows, at every scale, clamps each column's sum (across the
+    range; Exact's axis-aligned two-pass render does the same, rows first
+    (each source row's results are computed once and kept for the next output
+    lines). Rows, at every scale, clamps each column's sum (across the
     line) to the range of the pixels it read, then the sum along the line to
     the range of those column results, where Clamp clips its first pass. A
     black tap counts as 0 in its pass's range, and a row (Rows: a column) with
@@ -84,7 +84,25 @@ Transform3x3 list the last three only with `eFilterSetSinc`.
     results at a corner or a diagonal edge; the clamp test measures the
     difference. Deringing alone renders as the released Clamp, except in Exact
     where the transform scales down, in Rows, and where the released Feline
-    turns a NaN into a number.
+    turns a NaN into a number. No filter, path or Downscale Filtering
+    option except Rows (compat) makes a NaN from infinite samples: per pixel
+    and in two passes, Box's area integral, Supersampling, Exact, Feline,
+    Rows and the motion blur's mean all weigh an infinite sample as a huge
+    value, so it gives ±inf at the pixels that read it (nothing where its
+    weight is 0, and a finite value where infinities of both signs and of
+    exactly equal weights cancel; weights that differ by a rounding leave
+    the sign of that rounding), and Clamp then gives the range of the taps
+    as above. Each pass takes its own limit: a pass result that is ±inf is
+    a sample of the next pass. Exact and Feline take their limits in the
+    same order in their per-pixel and two-pass renders (the columns first,
+    or with Deringing the rows first), so the two give the same limits.
+    Feline's lazy render (where it caches the source filtered by its Gaussian)
+    filters with the Gaussian along x, then along y, then with the filter,
+    where its per-pixel render merges them: where infinities of both signs
+    meet, the two can give opposite infinities, or an infinity against a
+    finite value (with Deringing, +inf against 0), in either direction. Only a
+    NaN sample gives NaN. Rows (compat) keeps its plain sums, unguarded, where
+    infinities of both signs give NaN.
   - **Both:** each pass is clamped to its range, then (Rows' first pass)
     clipped, and the output is clipped last.
   - **At the identity** (where the plug-in sees one: no transform, or a
@@ -109,16 +127,21 @@ The render paths
 ----------------
 
 Transform3x3's processor takes, in this order, the first path that applies.
-Each gives the per-pixel interpolation's result.
+Each gives the per-pixel interpolation's result within a few units in the
+last place, except where the copy says otherwise.
 
 1. **Copy**: an integer translation, quarter turn or flip at scale 1,
-   with an interpolating filter, and no -0, NaN or ±inf among the samples read.
-   The output is a pixel copy, bit for bit the interpolation.
+   with an interpolating filter. The output is a pixel copy, which is the
+   interpolation's result where every sample is finite, except that -0
+   stays -0 (the interpolation gives +0). NaN and ±inf samples are copied
+   as they are, where the interpolation would spread them to the
+   neighbouring pixels.
 2. **Two passes**: an axis-aligned or axis-swapping transform. The
    vertical pass sums the source rows into one line, and the horizontal pass
    samples that line.
    - Where nothing is scaled down, the output is the per-pixel
-     interpolation bit for bit, as the tests check.
+     interpolation within a few units in the last place (the compiler may
+     fuse the multiply-adds of the two paths differently), as the tests check.
    - With Downscale Filtering None, the same holds at every scale, scaled
      down or not, for the axis-aligned transforms. With the axes swapped, the
      second pass reads every source row that the window's columns cover,
@@ -159,10 +182,10 @@ and the same transform without it may differ by float rounding: a few
 values by a unit in the last place, and near a horizon, where the rounding
 of the line moves a tap to the next table entry, a few by up to 6.4e-3
 (measured). Affine transforms in the passes of eFilterClampNegative (Clamp,
-and Deringing with the filters that it clamps) render the same, bit for bit;
-with the filters that Deringing doesn't clamp, such as Bilinear and Cubic, Deringing
-alone renders as the plain filter, within float rounding. Rows doesn't take the two passes
-or the lazy Feline.
+and Deringing with the filters that it clamps) render the same within a few
+units in the last place; with the filters that Deringing doesn't clamp, such
+as Bilinear and Cubic, Deringing alone renders as the plain filter, within
+float rounding. Rows doesn't take the two passes or the lazy Feline.
 
 Downscale Filtering
 -------------------
@@ -768,10 +791,11 @@ every scale, where the other options integrate it over the footprint.
 
 **Cost.** One interpolation per output pixel at every scale, the fastest
 option. Scales and flips are rendered in two passes at every scale (path 2
-above), and quarter turns while the output rows are scaled by 1/T or more
-(T the filter's taps per axis), the same output bit for bit; the other
-transforms, and Box and Impulse (which have no two-pass steps), are rendered
-per pixel, or copied where path 1 applies. The source RoI is not widened: it is Supersampling's.
+above), and quarter turns while the output rows are scaled by 1/T or more (T
+the filter's taps per axis), the same output within a few units in the last
+place; the other transforms, and Box and Impulse (which have no two-pass
+steps), are rendered per pixel, or copied where path 1 applies. The source
+RoI is not widened: it is Supersampling's.
 
 **What to expect.** Scaled down by 1/d, neighbouring samples are d source
 pixels apart, and the details smaller than an output pixel are skipped
@@ -1052,6 +1076,11 @@ type (`OfxsFilterRowsTraits` for Rows, `OfxsFilterRowsCompatTraits` for Rows
 (`if constexpr`), and `transform3x3InterpolateRow` picks one of the two for
 each row. Rows' renders do not change, bit for bit (on Apple clang and GCC),
 and neither does its speed (see the cost, below).
+
+**Infinite samples.** Rows (compat) keeps its plain sums: where infinities
+of both signs meet in a sum, or an infinite sample has a weight of 0, it
+gives NaN, as plain float arithmetic does. Rows takes their limit instead
+(see Clamp, above); that difference is not measured on the reference.
 
 **The differences from Rows.** Each one is the reference's, measured on its
 renders (black-box renders of 32-bit float pictures, sampled at pixel

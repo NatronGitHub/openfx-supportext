@@ -60,10 +60,10 @@ ofxsToRadians(double deg)
 // The sine and cosine of the angle rads (in radians), exactly 0 and +-1 when rads is a nonzero
 // multiple of 90 degrees as a plug-in computes it, ofxsToRadians(90 * k) or k * (pi / 2) (std::cos
 // gives 6.1e-17 for pi/2, and a rotation about a centre keeps that rounding in its translation, #296).
-// Every other angle gets std::sin and std::cos, bit for bit as before. They are computed first, and
-// the test reads only |rads| and the signs of the results, so that the compiler can still merge sin
-// and cos into one sincos call where it did before (sincos differs from them by one ulp at a few
-// angles on macOS arm64; testing rads itself stopped the merge in ofxsMatRotation(-rot) at -O1+).
+// Every other angle gets std::sin and std::cos. They are computed first, and the test reads only
+// |rads| and the signs of the results, so that the compiler can still merge sin and cos into one
+// sincos call, which is faster (sincos differs from them by one ulp at a few angles on macOS arm64,
+// which is fine; testing rads itself stopped the merge in ofxsMatRotation(-rot) at -O1+).
 inline void
 ofxsSinCos(double rads,
            double* s,

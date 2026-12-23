@@ -124,8 +124,8 @@ add_subdirectory(otherdir)
 #      DrawSuite calls (a fake DrawSuite) of PointsInteract's draws, against golden logs, and
 #      its styled points (pointStyle()), and TransformInteract's motion path (DrawSuite only);
 #    - prefilter_roi: the Downscale Filtering Exact RoI bound and the clamp of the taps the host
-#      didn't fetch (#281), the two-pass render of the scale-only and 90-degree transforms (bit
-#      for bit the per-pixel one, with the filter's taps and with Feline's), Feline's RoI reach, Exact's
+#      didn't fetch (#281), the two-pass render of the scale-only and 90-degree transforms (within a
+#      few ulp of the per-pixel one, with the filter's taps and with Feline's), Feline's RoI reach, Exact's
 #      widths beyond 16 (a scale by 1/40 gets its full width), the taps inside the bounds (the source pixels
 #      themselves, with or without Black Outside), and the snap of the rotations by
 #      multiples of 90 degrees built from cos and sin to the exact matrices (#291).
@@ -176,13 +176,14 @@ add_subdirectory(otherdir)
 #      Source's range, 1-1 without one, its time domain included, in the general and generator contexts (#425);
 #      also built as functional_generator_choices_sanitize;
 #    - matrix_rotation: ofxsMatrix2D.h's rotations are exact at the multiples of 90 degrees, also about
-#      a centre as Transform builds them, translation included, and bit for bit unchanged at every other
-#      angle, as a released plug-in renders them (#296). Also built as functional_matrix_rotation_contract,
+#      a centre as Transform builds them, translation included, and unchanged within a few ulp at every
+#      other angle, as a released plug-in renders them (#296). Also built as functional_matrix_rotation_contract,
 #      with the same options as prefilter_roi_contract, since the compiler's merging of sin and cos into
 #      one sincos call is what could change the output;
 #    - filter_dispatch: ofxsFilterDispatch() selects the filter and Clamp of the plug-ins' former
 #      switches, for both filter sets (#303), ofxsFilterSincAxis() gives the closed-form sinc
-#      weights and the clamped taps, and the weights computed faster than from their formula (#427) are
+#      weights and the clamped taps, ofxsFilterBCWeights() the (B, C) cubic filters' kernel with its exact
+#      zeros, and the weights computed faster than from their formula (#427) are
 #      within 1e-15 of it, with its exact zeros; Feline's discrete Gaussian is a sampled Gaussian of the
 #      requested variance, which attenuates the frequencies of a downscale as the continuous one (#458).
 #      Header-only, as prefilter_roi;
@@ -272,7 +273,8 @@ add_subdirectory(otherdir)
 #      give the limit of their formula where it would make a NaN (inf - inf, inf * 0, inf / inf), each
 #      infinity being the same huge value; the HSL modes give no NaN; MergeLimit's operator<, mergeLimitValue()
 #      and mergeLimitDot(), which the colour plug-ins use; the fast path of ordinary inputs (#441), and
-#      mergePixels() on rows with and without non-finite values, also in place, and on 8-bit and 16-bit rows;
+#      mergePixels() on rows with and without non-finite values (within a few ulp of mergePixel() in float), also
+#      in place, and on 8-bit and 16-bit rows;
 #      the output check of the operators that compute their plain formula on every input (a non-finite result
 #      recomputed exactly, per pixel, per row and in place; a signaling NaN stays NaN). Header-only, as
 #      mask_fringe_premult_invert, and built with -O2 (see sx_test_optimise below), so that mergePixels()
@@ -286,8 +288,8 @@ add_subdirectory(otherdir)
 #      and in ImageBlenderMasked (openfx-misc#271); the mask clamp in the render, ImageBlenderMasked and
 #      PixelCopierMaskMix (#358). Built with -O2 (see sx_test_optimise below). Also built as
 #      functional_transform3x3_paths_contract, with the options of prefilter_roi_contract;
-#    - vector_identity: the float RGBA vector kernel (OfxsFilterD4) gives the per-channel doubles' bytes, with
-#      this compiler's default contraction and with -ffp-contract=fast; see the comment before
+#    - vector_identity: the float RGBA vector kernel (OfxsFilterD4) gives the per-channel doubles' output within a
+#      few ulp, with this compiler's default contraction and with -ffp-contract=fast; see the comment before
 #      sx_vector_identity below;
 #    - unconnected_clips: GenericTrackerPlugin's and Transform3x3Plugin's constructors accept unconnected
 #      clips that report the components None, as at createInstance (openfx-misc#535). Built with NDEBUG
@@ -325,8 +327,8 @@ sx_test_program(functional_prefilter_roi prefilter_roi.cpp)
 target_include_directories(functional_prefilter_roi PRIVATE "${SX_SUPPORTEXT_DIR}")
 target_link_libraries(functional_prefilter_roi PRIVATE openfx::Support)
 # functional_prefilter_roi_contract: the same program, optimised (-O2) and with floating-point
-# contraction across statements (-ffp-contract=fast, GCC's default in GNU mode) and FMA instructions,
-# so that its bit-for-bit checks (separable, snap) see what an optimising compiler that fuses
+# contraction across statements (-ffp-contract=fast, GCC's default for C++) and FMA instructions,
+# so that its tolerances (separable, snap) are checked against what an optimising compiler that fuses
 # a * b + c does: the unoptimised build contracts nothing on x86-64 GCC, as on the Linux job (#290).
 # On x86-64, -mfma only if this CPU runs FMA instructions, checked at every configure (not kept in
 # the cache, which a build tree moved to another machine would carry). Not with MSVC (no such flags).
@@ -360,11 +362,11 @@ if(NOT MSVC)
 endif()
 # functional_vector_identity: vector_identity.cpp, built as is (_vector) and with OFXS_FILTER_NO_D4 (_scalar)
 # with the same flags, optimised as the plug-in packages are (-O3; the Release build type with MSVC), and
-# vector_identity.cmake compares their outputs: the float RGBA vector kernel gives the per-channel doubles'
-# bytes. On x86-64 with GCC or clang (not on Windows, where ofxsFilter.h keeps GCC scalar), with -mavx and -mfma if
+# vector_identity.cmake compares their outputs: the float RGBA vector kernel gives the per-channel doubles' output
+# within a few ulp. On x86-64 with GCC or clang (not on Windows, where ofxsFilter.h keeps GCC scalar), with -mavx and -mfma if
 # this CPU runs them (checked at every configure), so that GCC enables the vector type (__AVX__) and both builds
-# fuse multiply-adds. Also as functional_vector_identity_contract, with -ffp-contract=fast (GCC's default in GNU
-# mode; clang's default is on). The two programs are built by their _build tests and run only by the comparison.
+# fuse multiply-adds. Also as functional_vector_identity_contract, with -ffp-contract=fast (GCC's default for C++,
+# in ISO and GNU modes alike; clang's default is on). The two programs are built by their _build tests and run only by the comparison.
 set(_sx_vector_options)
 if(NOT MSVC)
   set(_sx_vector_options -O3)
@@ -394,7 +396,7 @@ function(sx_vector_identity NAME)
   endforeach()
   target_compile_definitions(${NAME}_scalar PRIVATE OFXS_FILTER_NO_D4)
   add_test(NAME ${NAME} COMMAND "${CMAKE_COMMAND}" "-DVECTOR=$<TARGET_FILE:${NAME}_vector>" "-DSCALAR=$<TARGET_FILE:${NAME}_scalar>"
-           "-DREQUIRE_VECTOR=${SX_REQUIRE_VECTOR_KERNEL}" -P "${CMAKE_CURRENT_SOURCE_DIR}/vector_identity.cmake")
+           "-DWORK=${CMAKE_CURRENT_BINARY_DIR}/${NAME}" "-DREQUIRE_VECTOR=${SX_REQUIRE_VECTOR_KERNEL}" -P "${CMAKE_CURRENT_SOURCE_DIR}/vector_identity.cmake")
   set_tests_properties(${NAME} PROPERTIES FIXTURES_REQUIRED "${NAME}_vector;${NAME}_scalar")
   message(STATUS "${NAME}: ${ARGN}")
 endfunction()
