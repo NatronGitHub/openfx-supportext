@@ -21,7 +21,8 @@
 //   - Mitchell's table;
 //   - the taps near a tie, in single precision;
 //   - the entry of a tap, up to a downscale of 48 and beyond (the next entry, on and off a tie);
-//   - the pixels that the cut renders (a pixel that only touches the grown source is black);
+//   - the pixels that the cut renders (a pixel that only touches the grown source is black), and that they are one run
+//     in each row (ofxsFilterRowsCompatRun);
 //   - the transforms that repeat the edge.
 //
 // Why: Rows (compat) exists to render as the reference does, its defects included; functional_rows_reference checks
@@ -379,6 +380,31 @@ testCut()
     OFX::ofxsFilterRowsCompatBox(quad, &box);
     check(!OFX::ofxsFilterRowsCompatMeets(quad, box, box.x1, box.y1) && OFX::ofxsFilterRowsCompatMeets(quad, box, 20, 20),
           "the cut: the quad, not its box", 0.);
+    // the run of a row (ofxsFilterRowsCompatRun) is the pixels that meet the quad, on every row of rotated, skewed and
+    // perspective images (thin rows at their corners included), within windows that cut it or hold it
+    const OFX::Matrix3x3 runs[] = { R, OFX::Matrix3x3(0.9, 0.3, -2., -0.2, 1.1, 1.5, 0., 0., 1.),
+                                    OFX::Matrix3x3(1.2, 0.1, -3., 0.05, 0.9, 2., 0.004, 0.002, 1.),
+                                    OFX::Matrix3x3(std::cos(0.3) / 3., std::sin(0.3) / 3., 30.1, -std::sin(0.3) / 3., std::cos(0.3) / 3., 9.7, 0., 0., 1.) };
+    for (const OFX::Matrix3x3& M : runs) {
+        check(OFX::ofxsFilterOutputQuadOf(M, rod, one, &quad), "the cut: the image of the source", 0.);
+        OFX::ofxsFilterRowsCompatBox(quad, &box);
+        bool same = true;
+        int rows = 0;
+        for (const int x1 : { box.x1 - 3, box.x1 + 5 }) {
+            for (const int x2 : { box.x2 + 2, box.x2 - 4 }) {
+                for (int y = box.y1 - 2; y < box.y2 + 2; ++y) {
+                    int xa, xb;
+                    OFX::ofxsFilterRowsCompatRun(quad, box, y, x1, x2, &xa, &xb);
+                    same = same && (xa <= xb);
+                    for (int x = x1; x < x2; ++x) {
+                        same = same && ( OFX::ofxsFilterRowsCompatMeets(quad, box, x, y) == ( (xa <= x) && (x < xb) ) );
+                    }
+                    ++rows;
+                }
+            }
+        }
+        check(same, "the cut: the run of each row is its pixels that meet the image", rows);
+    }
 }
 
 // The transforms whose taps along the row repeat the edge

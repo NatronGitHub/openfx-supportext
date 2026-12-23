@@ -5348,6 +5348,36 @@ ofxsFilterRowsCompatMeets(const OfxsFilterOutputQuad& quad,
     return true;
 }
 
+// Rows (compat) with Black Outside: the run [*xa, *xb) of the output pixels of [x1, x2) in the row y that
+// ofxsFilterRowsCompatMeets renders (empty: *xa = *xb). Along a row, each of its tests is a bound on x (the quad's
+// projections on an axis are monotonic in x, also as rounded), so the pixels it renders are one run: found from each
+// end, a test per pixel outside it only.
+inline void
+ofxsFilterRowsCompatRun(const OfxsFilterOutputQuad& quad,
+                        const OfxRectI& box,
+                        int y,
+                        int x1,
+                        int x2,
+                        int* xa,
+                        int* xb)
+{
+    int a = (std::max)(x1, box.x1);
+    int b = (std::min)(x2, box.x2);
+    if ( (y < box.y1) || (y >= box.y2) || (a >= b) ) {
+        *xa = *xb = x1;
+
+        return;
+    }
+    while ( (a < b) && !ofxsFilterRowsCompatMeets(quad, box, a, y) ) {
+        ++a;
+    }
+    while ( (b > a) && !ofxsFilterRowsCompatMeets(quad, box, b - 1, y) ) {
+        --b;
+    }
+    *xa = a;
+    *xb = b;
+}
+
 // The output pixels that the reference host renders with Black Outside (see the note on the reference host above
 // ofxsFilterInterpolate2DRows): those that overlap the image of the source RoD grown by one source pixel on each
 // side, as a box (Rows (compat) renders the pixels in it that meet that image, ofxsFilterRowsCompatMeets);

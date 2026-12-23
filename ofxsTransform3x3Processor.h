@@ -398,6 +398,13 @@ transform3x3InterpolateRowOf(const Transform3x3Sampling& s,
     // nearest pixel on the row's line reads black beyond the source).
     const bool keepJacobian = s.rows || edgeCut;
     const OfxRectI& jacobianBounds = keepJacobian ? kOfxsFilterAnywhere : s.srcBounds;
+    // Rows (compat)'s cut: the pixels [compatX1, compatX2) of the row that meet the image of the source
+    [[maybe_unused]] int compatX1 = x1, compatX2 = x1;
+    if constexpr (Traits::cutEdge) {
+        if (compatCut) {
+            ofxsFilterRowsCompatRun(compatQuad, compatBox, y, x1, x2, &compatX1, &compatX2);
+        }
+    }
     const bool jacobianBlackOutside = !keepJacobian && s.blackOutside;
     // Box under a perspective, in every mode but None (Exact, Feline and Rows delegate Box to the supersampling): the
     // bounding box of the output pixel's projected corners (ofxsFilterInterpolate2DBoxCorners), not of its footprint
@@ -430,7 +437,7 @@ transform3x3InterpolateRowOf(const Transform3x3Sampling& s,
         bool ok = s.srcImg && ( positionOnly ? ofxsFilterTransformCentre(H, x, y, &fx, &fy, &t) :
                                 ofxsFilterTransformPixel(H, x, y, jacobianBounds, jacobianBlackOutside, &fx, &fy, J) );
         if constexpr (Traits::cutEdge) {
-            ok = ok && ( !compatCut || ofxsFilterRowsCompatMeets(compatQuad, compatBox, x, y) );
+            ok = ok && ( !compatCut || ( (compatX1 <= x) && (x < compatX2) ) );
         }
         if ( ok && edgeCut && !ofxsFilterEdgeCovers(rule, x, y, fx, fy, J) ) {
             // beyond the edge: black where it is scaled down (the widened filter gives 0), else the plain filter, as before
