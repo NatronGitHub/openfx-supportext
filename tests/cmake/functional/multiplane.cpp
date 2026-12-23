@@ -102,6 +102,12 @@
 // - a hard-coded layer (Forward) that B loses: the kept Forward.U fails too, on B, and is 0 while B is disconnected;
 //   with dynamic choices, only the color plane is hard-coded, so such an option fails in a menu without
 //   keepMissingOption as well (without dynamic choices, 3 checks that it is still the hard-coded channel).
+// - Factory::setChoiceKeepsMissingOption() sets kNatronOfxParamPropChoiceKeepsMissingOption to 1 on the descriptor
+//   (the describe helpers don't), and throws nothing on a host that refuses it;
+// - a load whose saved option B lacks (uv.U, B.uv.U, the uv plane), given by the host after the described options with
+//   its name as its label and selected (with option names, as Natron, the host with the property): the menus with
+//   keepMissingOption keep it last, once, with that label (the plane menu's uv, not uv's label), after two rebuilds,
+//   and getPlaneNeeded fails for it on B; the menu without it drops it.
 // Not checked: an output plane selector, whose kept option fails with the output clip (the fake host's
 // ClipPreferencesSetter has no "Output" clip, so getClipPreferences can't run with one).
 //
@@ -132,6 +138,11 @@
 #include "SxCheck.h"
 
 #include "ofxsMultiPlane.h"
+
+#if defined(OFX_EXTENSIONS_NATRON) && !defined(kNatronOfxParamPropChoiceKeepsMissingOption)
+// as ofxsMultiPlane.cpp, for an openfx without the property
+#define kNatronOfxParamPropChoiceKeepsMissingOption "NatronOfxParamPropChoiceKeepsMissingOption"
+#endif
 
 namespace {
 
@@ -781,7 +792,40 @@ runKeepMissing()
         OFX::Private::gParamSuite = &prs;
         SxMock::Effect dmock(NULL);
         OFX::ImageEffectDescriptor desc( dmock.handle() );
-        OFX::MultiPlane::Factory::describeInContextAddPlaneChoice(desc, NULL, kKeepPlane, "Plane", "");
+        OFX::ChoiceParamDescriptor* d = OFX::MultiPlane::Factory::describeInContextAddPlaneChoice(desc, NULL, kKeepPlane, "Plane", "");
+#ifdef OFX_EXTENSIONS_NATRON
+        // the plug-in tells the host that it keeps the missing option: not the describe helper, the setter
+        const std::map<std::string, std::vector<int> >& di = dmock.params.params[kKeepPlane]->props.i;
+        check(di.find(kNatronOfxParamPropChoiceKeepsMissingOption) == di.end(),
+              "describe: the plane menu doesn't set kNatronOfxParamPropChoiceKeepsMissingOption");
+        OFX::MultiPlane::Factory::setChoiceKeepsMissingOption(d);
+        check(di.find(kNatronOfxParamPropChoiceKeepsMissingOption) != di.end() &&
+              di.at(kNatronOfxParamPropChoiceKeepsMissingOption) == std::vector<int>{1},
+              "describe: setChoiceKeepsMissingOption() sets kNatronOfxParamPropChoiceKeepsMissingOption to 1");
+        // a host without the property (OFX 1.4, the reference host, Natron before it) refuses it: nothing is thrown
+        static OfxPropertySuiteV1 lacking = *OFX::Private::gPropSuite;
+        lacking.propSetInt = [](OfxPropertySetHandle h, const char* n, int i, int v) -> OfxStatus {
+            return (std::strcmp(n, kNatronOfxParamPropChoiceKeepsMissingOption) == 0) ? kOfxStatErrUnknown
+                                                                                      : SxMock::propSetInt(h, n, i, v);
+        };
+        OfxPropertySuiteV1* const savedPropSuite = OFX::Private::gPropSuite;
+        OFX::Private::gPropSuite = &lacking;
+        OFX::ChoiceParamDescriptor* l =
+            OFX::MultiPlane::Factory::describeInContextAddPlaneChannelChoice(desc, NULL, std::vector<std::string>{"B"},
+                                                                             kKeep, "Keep", "");
+        bool threw = false;
+        try {
+            OFX::MultiPlane::Factory::setChoiceKeepsMissingOption(l);
+        } catch (...) {
+            threw = true;
+        }
+        OFX::Private::gPropSuite = savedPropSuite;
+        const std::map<std::string, std::vector<int> >& li = dmock.params.params[kKeep]->props.i;
+        check(!threw && li.find(kNatronOfxParamPropChoiceKeepsMissingOption) == li.end(),
+              "describe: setChoiceKeepsMissingOption() on a host without the property throws nothing");
+#else
+        (void)d;
+#endif
         OFX::Private::gParamSuite = savedParamSuite;
     }
 
@@ -934,6 +978,58 @@ runKeepMissing()
         check(ret == MPE::eGetPlaneNeededRetCodeFailed,
               "without keepMissingOption: getPlaneNeeded fails for Forward.U, which B lacks" + host);
     }
+
+    // a load whose saved option B lacks, on a host that appends it (kNatronOfxParamPropChoiceKeepsMissingOption): the
+    // described options (here None), then the saved option, with its name as its label, selected. Natron, the host
+    // with the property, gives option names.
+#ifdef OFX_EXTENSIONS_NATRON
+    const Plane uvPlane( "uv", "uv", "", std::vector<std::string>{"U", "V"} );
+    std::string uvU, uvULabel, uvName, uvLabel;
+    uvPlane.getChannelOption(0, &uvU, &uvULabel);
+    uvPlane.getPlaneOption(&uvName, &uvLabel);
+    check(uvLabel != uvName, "the uv plane's label is not its name");
+    SxMock::Effect mock(NULL);
+    mock.props.s[kOfxImageEffectPropContext] = { kOfxImageEffectContextGeneral };
+    mock.addClip(kOfxImageEffectOutputClipName);
+    mock.addClip("A").s[kFnOfxImageEffectPropComponentsPresent] = { kOfxMultiplaneColorPlaneID };
+    mock.addClip("B").s[kFnOfxImageEffectPropComponentsPresent] = { kOfxMultiplaneColorPlaneID };
+    const std::pair<const char*, std::string> loaded[] = {
+        { kKeep, uvU }, { kKeepTwo, "B." + uvU }, { kKeepPlane, uvName }, { kNoKeep, uvU },
+    };
+    for (const auto& l : loaded) {
+        SxMock::Param& p = mock.addParam(l.first, kOfxParamTypeChoice, V{1.});
+        p.props.s[kOfxParamPropChoiceOption] = { kMultiPlanePlaneParamOptionNoneLabel, l.second };
+        p.props.s[kOfxParamPropChoiceEnum] = { kMultiPlanePlaneParamOptionNone, l.second };
+    }
+    KeepEffect effect( mock.handle() );
+    effect.rebuild();
+    for (const auto& l : loaded) {
+        SxMock::Param& p = *mock.params.params[l.first];
+        const std::vector<std::string>& o = optionsOf(p, true);
+        select(p, true, l.second);
+        const bool keeps = (l.first != kNoKeep);
+        check( (has(o, l.second) == keeps) && ( !keeps || ( (o.back() == l.second) &&
+                                                          (p.props.s[kOfxParamPropChoiceOption].back() == l.second) &&
+                                                          (std::count(o.begin(), o.end(), l.second) == 1) ) ),
+               std::string(l.first) + ( keeps ? ": the saved option is kept last, with the host's label"
+                                              : ": without keepMissingOption, the saved option is gone" ) );
+        if (keeps) {
+            OFX::Clip* clip = NULL;
+            Plane got;
+            int channel = -1;
+            const MPE::GetPlaneNeededRetCodeEnum ret = effect.getPlaneNeeded(0., l.first, &clip, &got, &channel);
+            check(ret == MPE::eGetPlaneNeededRetCodeFailed && clip && clip->name() == "B",
+                  std::string(l.first) + ": getPlaneNeeded fails for the saved option, on B");
+        }
+    }
+    // another rebuild keeps it, once, with the host's label
+    effect.rebuild();
+    SxMock::Param& pp = *mock.params.params[kKeepPlane];
+    select(pp, true, uvName);
+    check(optionsOf(pp, true).back() == uvName && pp.props.s[kOfxParamPropChoiceOption].back() == uvName &&
+          std::count(optionsOf(pp, true).begin(), optionsOf(pp, true).end(), uvName) == 1,
+          "plane menu: a second rebuild keeps the saved uv once, with the host's label");
+#endif
 
     OFX::Private::gHost = savedHost;
     *hd = saved;

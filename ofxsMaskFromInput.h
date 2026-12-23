@@ -107,14 +107,19 @@ InputChannel getInputChannel(const ChoiceParam& param, double time, InputChannel
 
 // Refresh a None + channels menu described as InputChannelMenu::eInputLayers with the color channels and input's
 // layers (call it from getClipPreferences()); it does nothing for the other menus, and on hosts without dynamic
-// choices (OFX 1.4). The options are reset only when they change: the host keeps the selected option by its name.
+// choices (OFX 1.4). The options are reset at every update, even when they don't change (below): the host keeps the
+// selected option by its name.
 // When input no longer has the selected option (it lost the layer, or it is disconnected), the menu keeps that option,
 // with the same name and label, after the others (appendMissingSelectedOption()), as
 // FetchChoiceParamOptions::keepMissingOption does and under its conditions: getInputChannel() then gives eKindMissing
 // for it (a mask of 0 while input is disconnected), instead of the option that the host would select once it is gone
 // (Natron 2.6 selects the default, None). When input gets the layer back, the option moves back to its place. A project
-// loaded while its input already lacks the layer is not kept: the host has replaced the option before the menu is
-// first rebuilt (Natron 2.6 gives the default, with a warning).
+// or a preset loaded while its input already lacks the layer is kept too where the host gives the saved option
+// (describeInContextAddInputChannelChoice() calls Factory::setChoiceKeepsMissingOption()), with the host's label
+// (Natron's is the option's name) until input gets the layer back. The host may remove an option that it appended at
+// load unless the plug-in sets that menu's options before the host checks, so the menu sets its options at every
+// update, as the MultiPlane menus do (buildChannelMenus()). Other hosts have replaced the option before the menu is
+// first rebuilt (Natron 2.6 without the property gives the default, with a warning).
 void updateInputChannelMenu(ChoiceParam& param, InputChannelMenu menu, const Clip* input, const std::string& inputName);
 
 // The OFX plane string of the mask layer that Inject writes (kMultiPlaneInjectPlaneID, one channel
@@ -131,7 +136,8 @@ bool hostHasDynamicChoices();
 namespace Factory {
 // A None + channels menu of inputName ("B", "the input"), None by default, not animated and a clip preferences
 // slave param, with the options of menu. The channel options are named by ImagePlaneDesc::getChannelOption(), with
-// the hint "<label> of <inputName>.".
+// the hint "<label> of <inputName>.". An InputChannelMenu::eInputLayers menu keeps its missing option
+// (Factory::setChoiceKeepsMissingOption()).
 ChoiceParamDescriptor* describeInContextAddInputChannelChoice(ImageEffectDescriptor& desc,
                                                               PageParamDescriptor* page,
                                                               const std::string& name,

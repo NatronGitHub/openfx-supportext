@@ -272,12 +272,11 @@ updateInputChannelMenu(ChoiceParam& param,
         hints.push_back(o.hint);
         names.push_back(o.name);
     }
-    std::vector<std::string> oldLabels, oldNames;
-    param.getOptions(&oldLabels, nullptr, &oldNames);
-    if ( (labels != oldLabels) || ( !oldNames.empty() && (names != oldNames) ) ) {
-        // the host keeps the selected option by its name
-        param.resetOptions(labels, hints, names);
-    }
+    // the options are set at every update, even when they don't change, as buildChannelMenus() does: a host that
+    // appended a saved option at load (Factory::setChoiceKeepsMissingOption(), which
+    // describeInContextAddInputChannelChoice() calls) may remove it unless the plug-in sets that menu's options before
+    // the host checks. The host keeps the selected option by its name.
+    param.resetOptions(labels, hints, names);
 }
 
 const std::string&
@@ -337,6 +336,10 @@ describeInContextAddInputChannelChoice(ImageEffectDescriptor& desc,
         for ( const ChoiceOption& o : getInputChannelOptions(planes, inputName) ) {
             param->appendOption(o.label, o.hint, o.name);
         }
+    }
+    if (menu == InputChannelMenu::eInputLayers) {
+        // updateInputChannelMenu() keeps the missing option: a host may give it at load
+        setChoiceKeepsMissingOption(param);
     }
     param->setDefault(0);
     param->setAnimates(false); // the options change with the input's layers

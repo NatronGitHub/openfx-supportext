@@ -1584,6 +1584,12 @@ static void refreshHostFlags()
 #endif
 }
 
+#if defined(OFX_EXTENSIONS_NATRON) && !defined(kNatronOfxParamPropChoiceKeepsMissingOption)
+// ofxNatron.h of an openfx without the property (the same name): remove it once openfx-misc, openfx-io, openfx-arena
+// and openfx-gmic pin an openfx that has it
+#define kNatronOfxParamPropChoiceKeepsMissingOption "NatronOfxParamPropChoiceKeepsMissingOption"
+#endif
+
 namespace Factory {
 ChoiceParamDescriptor*
 describeInContextAddPlaneChoice(ImageEffectDescriptor &desc,
@@ -1654,6 +1660,18 @@ describeInContextAddAllPlanesOutputCheckbox(OFX::ImageEffectDescriptor &desc, OF
         page->addChild(*param);
     }
     return param;
+}
+
+void
+setChoiceKeepsMissingOption(ChoiceParamDescriptor* param)
+{
+    assert(param);
+#ifdef OFX_EXTENSIONS_NATRON
+    // a host that doesn't know the property ignores it
+    param->getPropertySet().propSetInt(kNatronOfxParamPropChoiceKeepsMissingOption, 1, false);
+#else
+    (void)param;
+#endif
 }
 
 ChoiceParamDescriptor*
