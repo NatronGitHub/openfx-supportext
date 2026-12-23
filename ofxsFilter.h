@@ -3688,6 +3688,32 @@ ofxsFilterRowsEntryOffset(double f,
     return std::ceil(n * 0.5 - 0.5 - f * n);
 }
 
+// Q = q n + p with p in [0, n), q = floor(Q / n), for |Q| < 1e9 and n in [1, 64] (kOfxsFilterRowsTable), from
+// inverse = 1. / n (the phase of the taps of Rows' row buffer, OfxsFilterRowsRow::tableTaps): the product Q inverse is
+// within 2^-52 |Q / n| of Q / n, so truncated it is floor(Q / n), one above it for negative Q (truncation goes up),
+// or one below it where Q is a positive multiple of n and the product rounds below (n = 49: 49 * (1. / 49) is
+// 1 - 2^-53); one correction then gives q and p. An integer division at every column of a sloped row took a tenth of
+// the time of a rotation, and std::floor (with GCC on x86-64 without SSE4.1) almost as much.
+inline void
+ofxsFilterRowsPhase(int Q,
+                    int n,
+                    double inverse,
+                    int* q,
+                    int* p)
+{
+    int qq = (int)(Q * inverse);
+    int pp = Q - qq * n;
+    if (pp < 0) {
+        pp += n;
+        --qq;
+    } else if (pp >= n) {
+        pp -= n;
+        ++qq;
+    }
+    *q = qq;
+    *p = pp;
+}
+
 // Whether the taps of the variant Traits of Rows, for a filter widened by w (clamped), read the entry floor(d) + 1 of
 // their distance d in entries (nextEntryAbove48, w over kOfxsFilterRowsCompatNextEntryWidth), not the nearest one
 template <class Traits>
@@ -5070,10 +5096,10 @@ private:
 
     // The taps across the row where the row's line crosses a column at f, at n entries per pixel (the width w), into
     // _col. False if there is no tap.
-    bool columnTaps(bool rows,
-                    double f,
-                    int n,
-                    double w)
+    ALWAYS_INLINE bool columnTaps(bool rows,
+                                  double f,
+                                  int n,
+                                  double w)
     {
         const int b1 = rows ? _bounds.y1 : _bounds.x1, b2 = rows ? _bounds.y2 : _bounds.x2;
         const int r1 = rows ? _rod.y1 : _rod.x1, r2 = rows ? _rod.y2 : _rod.x2;
@@ -5106,10 +5132,10 @@ private:
     // weight depends on n and the phase p alone. False if there is no tap, or if f n is beyond the tables (|Q| >= 1e9),
     // or with Rows (compat), if the taps are near a tie (ofxsFilterRowsNearTie: they are rounded one by one). w: the
     // width (Rows (compat): ofxsFilterRowsEntryOffsetOf).
-    bool tableTaps(double f,
-                   int n,
-                   [[maybe_unused]] double w,
-                   Taps* t)
+    ALWAYS_INLINE bool tableTaps(double f,
+                                 int n,
+                                 [[maybe_unused]] double w,
+                                 Taps* t)
     {
         if constexpr (Traits::floatTaps) {
             if ( ofxsFilterRowsNearTie<Traits, filter>(f, n, w) ) {
@@ -5121,13 +5147,10 @@ private:
             return false;
         }
         const int Q = (int)y;
-        int q = Q / n;
-        int p = Q - q * n; // in (-n, n)
-        if (p < 0) {
-            p += n;
-            --q;
-        }
-        const Phase& ph = phases(n)[p];
+        const std::vector<Phase>& phs = phases(n);
+        int q, p;
+        ofxsFilterRowsPhase(Q, n, _inverse, &q, &p);
+        const Phase& ph = phs[p];
         t->first = -q;
         t->n = (int)ph.k.size();
         t->offset = ph.offset.data();
@@ -5139,7 +5162,20 @@ private:
     // The n phases of the taps at n entries per pixel (tableTaps), built at the first use: in phase p, the taps j whose
     // entry j n + p is within the filter's radius R (in entries), normalised as ofxsFilterRowsTaps normalises them (the
     // same sum: the taps that only one of them has are beyond R, with the weight 0); those whose weight is not 0 are kept
-    const std::vector<Phase>& phases(int n)
+    ALWAYS_INLINE const std::vector<Phase>& phases(int n)
+    {
+        if (n == _phasesN) {
+            return *_phases;
+        }
+        _phasesN = n;
+        _inverse = 1. / n;
+        _phases = &phasesOf(n);
+
+        return *_phases;
+    }
+
+    // phases(), built where needed
+    NEVER_INLINE std::vector<Phase>& phasesOf(int n)
     {
         std::vector<Phase>& phases = _scratch->phases[n];
         if ( phases.empty() ) {
@@ -5185,6 +5221,9 @@ private:
     Line _lines[2]; // 0: along the source rows, 1: along the source columns
     Run _runs[2]; // the same
     Entries _entries[2]; // along the row, across it
+    int _phasesN = 0; // phases(): the last n, its phases and 1 / n
+    std::vector<Phase>* _phases = nullptr;
+    double _inverse = 1.;
     ColumnTaps _col; // the taps across the row of the last column (columnTaps)
     OfxsFilterRowsTaps<filter> _tc; // _col's pixels (and weights beyond the tables), where they aren't the table's
 };

@@ -22,6 +22,9 @@
 //   widths (the format is the output) and its cut of the edge included, and a translation and a skew, where it repeats
 //   the edge along the row with Black Outside: held to the same bounds;
 // - in every case, a NaN on one side only is a failure;
+// - the phase of the column taps (ofxsFilterRowsPhase): floor(Q / n) from the reciprocal of n, for every n and Q of
+//   both signs (n = 49 needs its upward correction: without it tableTaps reads past its phases, which the renders
+//   here don't show, although they use n = 49);
 // - Rows' aligned path (transform3x3RenderRowsAligned) on affine axis-aligned transforms, Cubic, Lanczos4 and Mitchell
 //   in every mode: it renders them, and its pixels are the row buffer's, bit for bit, on scales down along the rows and
 //   by 1/8 and 1/32 over windows wider than its chunks of 256 pixels, most of them beyond the source, and an upscale;
@@ -476,6 +479,48 @@ checkAligned(const char* fname,
     }
 }
 
+// ofxsFilterRowsPhase: q = floor(Q / n) and p = Q - q n in [0, n), from 1. / n, for every n of the tables (1 to 64)
+// and Q of both signs: about 0, the multiples of n (n = 49 needs the correction upwards there), and up to the 1e9
+// that tableTaps allows
+void
+checkPhase()
+{
+    long wrong = 0, checked = 0;
+    for (int n = 1; n <= OFX::kOfxsFilterRowsTable; ++n) {
+        const double inverse = 1. / n;
+        const auto check = [&](long long Q) {
+            if ( (Q <= -1000000000LL) || (Q >= 1000000000LL) ) {
+                return;
+            }
+            int q, p;
+            OFX::ofxsFilterRowsPhase( (int)Q, n, inverse, &q, &p );
+            long long qr = Q / n;
+            if ( (Q % n) < 0 ) {
+                --qr;
+            }
+            ++checked;
+            if ( (q != qr) || (p != Q - qr * n) || (p < 0) || (p >= n) ) {
+                if (++wrong <= 5) {
+                    std::printf("FAIL phase: Q %lld, n %d: q %d, p %d, not %lld, %lld\n", Q, n, q, p, qr, Q - qr * n);
+                }
+            }
+        };
+        for (long long Q = -3000; Q <= 3000; ++Q) {
+            check(Q);
+        }
+        for (long long k = 1; k < 1000000000LL / n; k = k * 3 + 1) {
+            for (long long d = -1; d <= 1; ++d) {
+                check(k * n + d);
+                check(-k * n + d);
+            }
+        }
+    }
+    std::printf("phases: %ld of %ld quotients wrong\n", wrong, checked);
+    if ( !SxCheck::count(wrong == 0) ) {
+        std::printf("FAIL phase: ofxsFilterRowsPhase differs from floor(Q / n)\n");
+    }
+}
+
 } // namespace
 
 int
@@ -484,6 +529,7 @@ main()
     SxMock::install();
     SxMock::Host host;
     SxMock::currentHost() = &host;
+    checkPhase();
     const Source src(256, 256);
     checkFilter<OFX::eFilterBilinear>("Bilinear", src, true, false);
     checkFilter<OFX::eFilterCubic>("Cubic", src, true, true);
