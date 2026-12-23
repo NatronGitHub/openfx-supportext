@@ -22,7 +22,7 @@
 //   - the taps near a tie, in single precision;
 //   - the entry of a tap, up to a downscale of 48 and beyond (the next entry, on and off a tie);
 //   - the pixels that the cut renders (a pixel that only touches the grown source is black), and that they are one run
-//     in each row (ofxsFilterRowsCompatRun);
+//     in each row (ofxsFilterRowsCompatRun); Box, which it doesn't cut, renders as Rows' Box;
 //   - the transforms that repeat the edge.
 //
 // Why: Rows (compat) exists to render as the reference does, its defects included; functional_rows_reference checks
@@ -39,6 +39,7 @@
 
 #include "MockHost.h"
 #include "SxCheck.h"
+#include "SxNaN.h"
 
 #include "ofxsFilter.h"
 #include "ofxsTransform3x3Processor.h"
@@ -407,6 +408,58 @@ testCut()
     }
 }
 
+// Box in Rows (compat) with Black Outside renders as Rows' Box, on transforms that scale the source down (rotated by
+// 45 degrees, in perspective) or up: the reference cuts every filter but Box, and Rows (compat) doesn't cut Box
+// (transform3x3RowsCompatCuts). Cutting Box too gives the same pixels on these transforms (measured): the pixels that
+// the cut blackens read only samples beyond the source, black with Black Outside.
+void
+testBox()
+{
+    const int sw = 40, sh = 40;
+    std::vector<float> data( (size_t)sw * sh * 4 );
+    for (int y = 0; y < sh; ++y) {
+        for (int x = 0; x < sw; ++x) {
+            float* p = &data[( (size_t)y * sw + x ) * 4];
+            p[0] = (float)( (x + 0.5) / sw );
+            p[1] = (float)( (y + 0.5) / sh );
+            p[2] = ( (x + y) & 1 ) ? 1.f : 0.25f;
+            p[3] = 1.f;
+        }
+    }
+    SxMock::Props props;
+    SxMock::setImageProps(props, data.data(), OfxRectI{ 8, 8, 8 + sw, 8 + sh }, OfxRectI{ 8, 8, 8 + sw, 8 + sh }, kOfxImageComponentRGBA,
+                          kOfxBitDepthFloat, kOfxImagePreMultiplied, "source");
+    const OFX::Image image( props.handle() );
+    const double c = std::cos(0.5), sn = std::sin(0.5);
+    const OFX::Matrix3x3 transforms[] = { OFX::Matrix3x3(2.5, 0., 1.7, 0., 2.5, 2.2, 0., 0., 1.),
+                                          OFX::Matrix3x3(0.6 * c, -0.6 * sn, 22., 0.6 * sn, 0.6 * c, 6., 0., 0., 1.),
+                                          OFX::Matrix3x3(0.5, 0., 4.3, 0., 0.5, 3.6, 0., 0., 1.),
+                                          OFX::Matrix3x3(8. * std::sqrt(0.5), -8. * std::sqrt(0.5), 28., 8. * std::sqrt(0.5), 8. * std::sqrt(0.5), -230., 0., 0., 1.),
+                                          OFX::Matrix3x3(6., 0.5, 2., 0.3, 6., 1., 0.02, 0.01, 1.) };
+    for (const OFX::Matrix3x3& H : transforms) {
+        std::vector<float> out[2];
+        for (int compat = 0; compat < 2; ++compat) {
+            OFX::Transform3x3Sampling s = { &image, image.getBounds(), true, false, false, false };
+            s.rows = true;
+            s.rowsCompat = (compat != 0);
+            s.rowsFormat = true;
+            s.format = { 0, 0, 64, 64 };
+            out[compat].resize( (size_t)64 * 64 * 4 );
+            for (int y = 0; y < 64; ++y) {
+                OFX::transform3x3InterpolateRow<float, 4, OFX::eFilterBox>(s, H, y, 0, 64, &out[compat][(size_t)y * 64 * 4]);
+            }
+        }
+        long differ = 0, rendered = 0;
+        for (size_t i = 0; i < out[0].size(); ++i) {
+            differ += (SxNaN::firstBeyondUlps(&out[0][i], &out[1][i], 1, SxNaN::kFewUlps) == 0) ? 1 : 0;
+            rendered += (out[0][i] != 0.f) ? 1 : 0;
+        }
+        std::printf("Box with Black Outside: %ld of %zu values differ between Rows and Rows (compat), %ld rendered\n", differ,
+                    out[0].size(), rendered);
+        check( (differ == 0) && (rendered > 0), "Box keeps Rows' edge in Rows (compat)", (double)differ );
+    }
+}
+
 // The transforms whose taps along the row repeat the edge
 void
 testRepeat()
@@ -449,6 +502,7 @@ main()
     testFloatTaps();
     testTie();
     testCut();
+    testBox();
     testRepeat();
     std::printf("rows compat: %zu scenes, %zu samples\n", sizeof(kRowsCompatScenes) / sizeof(kRowsCompatScenes[0]),
                 sizeof(kRowsCompatSamples) / sizeof(kRowsCompatSamples[0]));

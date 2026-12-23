@@ -298,6 +298,15 @@ transform3x3EdgeCutOf(const Transform3x3Sampling& s,
     return c;
 }
 
+// Rows (compat): whether its cut (ofxsFilterRowsCompatMeets) replaces Rows' edge, with the edge c of the transform
+inline bool
+transform3x3RowsCompatCuts(const Transform3x3Sampling& s,
+                           const Transform3x3EdgeCut& c,
+                           FilterEnum filter)
+{
+    return s.blackOutside && (filter != eFilterBox) && c.boxed;
+}
+
 // The interpolation of transform3x3InterpolateRow at the source position (fx, fy), with the derivatives J. Traits: the
 // variant of Rows, and with Rows (compat), compat what it knows of the row (ofxsFilterInterpolate2DRows). limit: the
 // pixel test of Bilinear and Cubic (ofxsFilterInterpolate2D).
@@ -381,7 +390,7 @@ transform3x3InterpolateRowOf(const Transform3x3Sampling& s,
                 compatRow.repeatAlong = edge.repeatAlong;
             }
             if constexpr (Traits::cutEdge) {
-                compatCut = s.blackOutside && (filter != eFilterBox) && edge.boxed;
+                compatCut = transform3x3RowsCompatCuts(s, edge, filter);
                 if (compatCut) {
                     compatQuad = edge.quad;
                     compatBox = edge.box;
@@ -631,8 +640,8 @@ struct Transform3x3TwoPassRows
     // pixels[x * nComponents + c], x < n: the interpolation along y at a[x] of the rows v of the source rows
     // [jlo, jhi], and outside them of outside
     void (*gather[2])(const double* v, int jlo, int jhi, double outside, const Transform3x3Axis* a, int n, float* pixels);
-    // Rows for an affine axis-aligned inverse transform H, the rows of window into out (transform3x3RenderRowsAligned):
-    // false, and nothing rendered, where it doesn't apply
+    // Rows (or Rows (compat)) for an affine axis-aligned inverse transform H, the rows of window into out
+    // (transform3x3RenderRowsAligned): false, and nothing rendered, where it doesn't apply
     bool (*rowsAligned)(const Transform3x3Sampling& s, const OFX::Matrix3x3& H, const OfxRectI& window, OfxsFilterPrefilterOutput& out);
 };
 
@@ -807,15 +816,89 @@ struct Transform3x3TwoPassSteps
     }
 };
 
-// Rows (not Rows (compat)) for an inverse transform H that is affine and axis-aligned (ofxsFilterIsAffine,
+// Rows and Rows (compat) for an inverse transform H that is affine and axis-aligned (ofxsFilterIsAffine,
 // ofxsFilterIsAxisAligned), without motion blur: the rows of window, the pixels of transform3x3InterpolateRow within a
 // few units in the last place (the same sums in the same order, which the compiler may fuse differently), into out.
 // There the source position along the rows depends on x only, so each output column's taps along the row are computed
 // once per window (OfxsFilterRowsRow::alongOf), not at each pixel, and each row's columns once per run of pixels
 // (OfxsFilterRowsRow::interpolateAligned): where the image is not scaled down, the cost per pixel was 4 to 5 times that
 // of the two-pass render of the other options. With Black Outside, the pixels beyond the edge are black where
-// transform3x3InterpolateRow makes them black (ofxsFilterEdgeBlack). False, and nothing rendered, where it doesn't
-// apply.
+// transform3x3InterpolateRow makes them black (ofxsFilterEdgeBlack; with Rows (compat), its cut of the edge,
+// ofxsFilterRowsCompatMeets, and its taps along the row repeat the source's edge where transform3x3InterpolateRow's
+// do). Traits: the variant of Rows. False, and nothing rendered, where it doesn't apply.
+template <class PIX, int nComponents, FilterEnum filter, class Traits>
+bool
+transform3x3RenderRowsAlignedOf(const Transform3x3Sampling& s,
+                                const OFX::Matrix3x3& H,
+                                const OfxRectI& window,
+                                OfxsFilterPrefilterOutput& out)
+{
+    if ( !s.rows || !s.srcImg || !s.srcImg->getPixelData() || !ofxsFilterIsAffine(H) || !ofxsFilterIsAxisAligned(H) ||
+         (window.x1 >= window.x2) || (window.y1 >= window.y2) ) {
+        return false;
+    }
+    const Transform3x3EdgeCut edge = s.edgeCut ? *s.edgeCut : transform3x3EdgeCutOf(s, H, filter);
+    const bool clamp = s.clamp && ofxsFilterUsesClamp(filter);
+    // Rows (compat), as transform3x3InterpolateRowOf: whether the taps along the row repeat the edge, and with Black
+    // Outside its cut instead of Rows' edge (an affine H has no widths of perspective)
+    [[maybe_unused]] OfxsFilterRowsCompatRow compatRow;
+    const OfxsFilterRowsCompatRow* compat = nullptr;
+    bool compatCut = false;
+    if constexpr (Traits::repeatEdgeX || Traits::cutEdge) {
+        static_assert(Traits::repeatEdgeX && Traits::cutEdge, "the variants of Rows have all of these or none");
+        compatRow.repeatAlong = edge.repeatAlong;
+        compat = &compatRow;
+        compatCut = transform3x3RowsCompatCuts(s, edge, filter);
+    }
+    const bool edgeCut = edge.cut && !compatCut;
+    OfxsFilterRowsScratch scratch;
+    typedef OfxsFilterRowsRow<PIX, nComponents, filter, Traits> Row;
+    typename Row::Along along;
+    {
+        Row first(H, window.y1, s.srcImg, s.blackOutside, clamp, s.clampMode, s.clipNegative, &scratch, compat);
+        if ( !first.alongOf(H, window.x1, window.x2, window.y1, &along) ) {
+            return false;
+        }
+    }
+    const int w = window.x2 - window.x1;
+    std::vector<float> pixels( (size_t)w * nComponents );
+    std::vector<unsigned char> black( (edgeCut || compatCut) ? w : 0 );
+    for (int y = window.y1; y < window.y2; ++y) {
+        if ( out.abort() ) {
+            break;
+        }
+        double fx, fy, J[4];
+        ofxsFilterTransformPixel(H, window.x1, y, kOfxsFilterAnywhere, false, &fx, &fy, J);
+        // beyond the edge where it is scaled down, or beyond Rows (compat)'s cut: black (transform3x3InterpolateRowOf),
+        // and its columns are not computed; a row that is all black is not filtered at all
+        bool any = black.empty();
+        if (compatCut) {
+            int xa, xb;
+            ofxsFilterRowsCompatRun(edge.quad, edge.box, y, window.x1, window.x2, &xa, &xb);
+            for (int i = 0; i < w; ++i) {
+                black[i] = (window.x1 + i < xa) || (window.x1 + i >= xb);
+            }
+            any = (xa < xb);
+        } else if (edgeCut) {
+            const bool blackJ = ofxsFilterEdgeBlack(edge.rule, J);
+            for (int i = 0; i < w; ++i) {
+                black[i] = blackJ && !ofxsFilterEdgeCovers(edge.rule, window.x1 + i, y, along.fx[i], fy, J);
+                any = any || !black[i];
+            }
+        }
+        if (any) {
+            Row row(H, y, s.srcImg, s.blackOutside, clamp, s.clampMode, s.clipNegative, &scratch, compat);
+            row.interpolateAligned(along, window.x1, window.x2, fy, J, black.empty() ? nullptr : black.data(), pixels.data());
+        } else {
+            std::fill(pixels.begin(), pixels.end(), 0.f);
+        }
+        out.row(y, window.x1, window.x2, pixels.data());
+    }
+
+    return true;
+}
+
+// transform3x3RenderRowsAlignedOf for the variant of Rows of s (Rows or Rows (compat))
 template <class PIX, int nComponents, FilterEnum filter>
 bool
 transform3x3RenderRowsAligned(const Transform3x3Sampling& s,
@@ -830,51 +913,10 @@ transform3x3RenderRowsAligned(const Transform3x3Sampling& s,
         unused(out);
 
         return false;
+    } else if (s.rowsCompat) {
+        return transform3x3RenderRowsAlignedOf<PIX, nComponents, filter, OfxsFilterRowsCompatTraits>(s, H, window, out);
     } else {
-        if ( !s.rows || s.rowsCompat || !s.srcImg || !s.srcImg->getPixelData() || !ofxsFilterIsAffine(H) || !ofxsFilterIsAxisAligned(H) ||
-             (window.x1 >= window.x2) || (window.y1 >= window.y2) ) {
-            return false;
-        }
-        const Transform3x3EdgeCut edge = s.edgeCut ? *s.edgeCut : transform3x3EdgeCutOf(s, H, filter);
-        const bool clamp = s.clamp && ofxsFilterUsesClamp(filter);
-        OfxsFilterRowsScratch scratch;
-        typedef OfxsFilterRowsRow<PIX, nComponents, filter> Row;
-        typename Row::Along along;
-        {
-            Row first(H, window.y1, s.srcImg, s.blackOutside, clamp, s.clampMode, s.clipNegative, &scratch);
-            if ( !first.alongOf(H, window.x1, window.x2, window.y1, &along) ) {
-                return false;
-            }
-        }
-        const int w = window.x2 - window.x1;
-        std::vector<float> pixels( (size_t)w * nComponents );
-        std::vector<unsigned char> black( edge.cut ? w : 0 );
-        for (int y = window.y1; y < window.y2; ++y) {
-            if ( out.abort() ) {
-                break;
-            }
-            double fx, fy, J[4];
-            ofxsFilterTransformPixel(H, window.x1, y, kOfxsFilterAnywhere, false, &fx, &fy, J);
-            // beyond the edge where it is scaled down: black (transform3x3InterpolateRowOf), and its columns are not
-            // computed; a row that is all black is not filtered at all
-            bool any = !edge.cut;
-            if (edge.cut) {
-                const bool blackJ = ofxsFilterEdgeBlack(edge.rule, J);
-                for (int i = 0; i < w; ++i) {
-                    black[i] = blackJ && !ofxsFilterEdgeCovers(edge.rule, window.x1 + i, y, along.fx[i], fy, J);
-                    any = any || !black[i];
-                }
-            }
-            if (any) {
-                Row row(H, y, s.srcImg, s.blackOutside, clamp, s.clampMode, s.clipNegative, &scratch);
-                row.interpolateAligned(along, window.x1, window.x2, fy, J, edge.cut ? black.data() : nullptr, pixels.data());
-            } else {
-                std::fill(pixels.begin(), pixels.end(), 0.f);
-            }
-            out.row(y, window.x1, window.x2, pixels.data());
-        }
-
-        return true;
+        return transform3x3RenderRowsAlignedOf<PIX, nComponents, filter, OfxsFilterRowsTraits>(s, H, window, out);
     }
 }
 
@@ -1286,8 +1328,8 @@ private:
         return true;
     }
 
-    // Rows for an affine axis-aligned transform (transform3x3RenderRowsAligned): renderRows' pixels, with each output
-    // column's taps along the rows computed once. False if not rendered.
+    // Rows (or Rows (compat)) for an affine axis-aligned transform (transform3x3RenderRowsAligned): renderRows' pixels,
+    // with each output column's taps along the rows computed once. False if not rendered.
     bool renderRowsAligned(const OfxRectI& procWindow)
     {
         if (!_twoPassRows.rowsAligned) {

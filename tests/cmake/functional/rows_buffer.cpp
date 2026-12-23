@@ -26,8 +26,10 @@
 //   both signs (n = 49 needs its upward correction: without it tableTaps reads past its phases, which the renders
 //   here don't show, although they use n = 49);
 // - Rows' aligned path (transform3x3RenderRowsAligned) on affine axis-aligned transforms, Cubic, Lanczos4 and Mitchell
-//   in every mode: it renders them, and its pixels are the row buffer's, bit for bit, on scales down along the rows and
-//   by 1/8 and 1/32 over windows wider than its chunks of 256 pixels, most of them beyond the source, and an upscale;
+//   in every mode (Rows (compat): Cubic and Lanczos4): it renders them, and its pixels are the row buffer's within a
+//   few ulp (the same sums in the same order), on scales down along the rows and by 1/8, 1/32 and (Rows (compat))
+//   1/50 over windows wider than its chunks of 256 pixels, most of them beyond the source, an upscale and a
+//   translation;
 // - with Cubic, in every mode: the arrays of the buffer kept from row to row (as Transform3x3Processor keeps them)
 //   give the pixels of arrays made for each row; tiles (segments of the rows of 51 to 64 pixels, starting anywhere)
 //   give the pixels of the whole rows; and rows rendered by 4 threads at once (each with its own arrays) give the
@@ -49,6 +51,7 @@
 
 #include "MockHost.h"
 #include "SxCheck.h"
+#include "SxNaN.h"
 
 #include "ofxsFilter.h"
 #include "ofxsTransform3x3Processor.h"
@@ -432,30 +435,40 @@ struct WindowOutput
 };
 
 // Rows' aligned path (transform3x3RenderRowsAligned, affine axis-aligned transforms): it renders them (returns true),
-// and gives the row buffer's pixels (transform3x3InterpolateRow with the arrays kept from row to row) bit for bit, in
-// every mode: a scale down along the rows by 3.5 and up across them, scales by 1/8 and 1/32 over windows of 310
-// pixels, more than one chunk of the path, most of them beyond the source (black with Black Outside), and an upscale by
-// 2 with a flip
+// and gives the row buffer's pixels (transform3x3InterpolateRow with the arrays kept from row to row) within a few ulp
+// (SxNaN::kFewUlps; every NaN as one value), in
+// every mode: a scale down along the rows by 3.5 and up across them, scales by 1/8, 1/32 and, with Rows (compat), 1/50
+// (beyond 48: Rows (compat) reads the next entries) over windows of 310 pixels, more than one chunk of the path, most of them beyond the
+// source (black with Black Outside; Rows (compat) cuts the edge), an upscale by 2 with a flip, and a translation by a
+// fraction of a pixel (where Rows (compat) repeats the edge along the row with Black Outside); with Rows and Rows
+// (compat)
 template <OFX::FilterEnum filter>
 void
 checkAligned(const char* fname,
-             const Source& src)
+             const Source& src,
+             bool compat)
 {
     const struct
     {
         const char* name;
         Matrix3x3 H;
         OfxRectI window;
+        bool compatOnly; // Rows beyond 48 computes every pixel's taps: seconds, for a path that 1/32 covers
     } aligned[] = {
-        { "1/3.5 along the rows, 1/0.7 across", Matrix3x3(3.5, 0., 1.25, 0., 0.7, 0.5, 0., 0., 1.), { -3, -2, 80, 30 } },
-        { "1/8, 310 pixels wide", Matrix3x3(8., 0., -20., 0., 8., -12., 0., 0., 1.), { -10, -4, 300, 40 } },
-        { "1/32, 310 pixels wide", Matrix3x3(32., 0., 3., 0., 32., -5., 0., 0., 1.), { -10, -3, 300, 12 } },
-        { "upscale 2, flipped", Matrix3x3(-0.5, 0., 200.25, 0., 0.5, 3., 0., 0., 1.), { 0, 0, 300, 20 } },
+        { "1/3.5 along the rows, 1/0.7 across", Matrix3x3(3.5, 0., 1.25, 0., 0.7, 0.5, 0., 0., 1.), { -3, -2, 80, 30 }, false },
+        { "1/8, 310 pixels wide", Matrix3x3(8., 0., -20., 0., 8., -12., 0., 0., 1.), { -10, -4, 300, 40 }, false },
+        { "1/32, 310 pixels wide", Matrix3x3(32., 0., 3., 0., 32., -5., 0., 0., 1.), { -10, -3, 300, 12 }, false },
+        { "1/50, 310 pixels wide", Matrix3x3(50., 0., 3., 0., 50., -5., 0., 0., 1.), { -10, -3, 300, 8 }, true },
+        { "upscale 2, flipped", Matrix3x3(-0.5, 0., 200.25, 0., 0.5, 3., 0., 0., 1.), { 0, 0, 300, 20 }, false },
+        { "translation 0.3, -0.4", Matrix3x3(1., 0., 0.3, 0., 1., -0.4, 0., 0., 1.), { -4, 200, 270, 262 }, false },
     };
     for (const auto& a : aligned) {
+        if (a.compatOnly && !compat) {
+            continue;
+        }
         for (const Mode& m : kModes) {
             const Case c = { a.name, a.H, a.window.x2 - a.window.x1, a.window.y2 - a.window.y1 };
-            OFX::Transform3x3Sampling s = sampling(src, m, c, false);
+            OFX::Transform3x3Sampling s = sampling(src, m, c, compat);
             WindowOutput out(a.window);
             const bool ran = OFX::transform3x3RenderRowsAligned<float, 4, filter>(s, a.H, a.window, out);
             OFX::OfxsFilterRowsScratch kept;
@@ -465,12 +478,14 @@ checkAligned(const char* fname,
                 OFX::transform3x3InterpolateRow<float, 4, filter>(s, a.H, y, a.window.x1, a.window.x2,
                                                                  buf.data() + (size_t)(y - a.window.y1) * c.ow * 4);
             }
+            // within a few ulp: the same sums in the same order, which the compiler may contract differently
             long differ = 0;
             for (size_t i = 0; i < buf.size(); ++i) {
-                differ += same(buf[i], out.pixels[i]) ? 0 : 1;
+                differ += (SxNaN::firstBeyondUlps(&buf[i], &out.pixels[i], 1, SxNaN::kFewUlps) == 0) ? 1 : 0;
             }
-            std::printf("%s, aligned path, %s, %s: %s, %ld of %zu values differ from the row buffer\n", fname, a.name, m.name,
-                        ran ? "rendered" : "NOT RENDERED", differ, buf.size());
+            std::printf("%s, aligned path, %s, %s: %s, %ld of %zu values differ from the row buffer by more than %g ulp "
+                        "(largest %g)\n", fname, a.name, m.name, ran ? "rendered" : "NOT RENDERED", differ, buf.size(), SxNaN::kFewUlps,
+                        SxNaN::largestUlps( buf.data(), out.pixels.data(), buf.size() ) );
             if ( !SxCheck::count(ran && !differ) ) {
                 std::printf("FAIL %s, aligned path, %s, %s: %s\n", fname, a.name, m.name,
                             ran ? "it differs from the row buffer" : "the transform is not rendered by the aligned path");
@@ -539,8 +554,10 @@ main()
     checkFilter<OFX::eFilterCubic>("Cubic (compat)", src, true, true, true);
     checkFilter<OFX::eFilterLanczos4>("Lanczos4 (compat)", src, false, false, true);
     checkFilter<OFX::eFilterMitchell>("Mitchell (compat)", src, false, false, true);
-    checkAligned<OFX::eFilterCubic>("Cubic", src);
-    checkAligned<OFX::eFilterLanczos4>("Lanczos4", src);
-    checkAligned<OFX::eFilterMitchell>("Mitchell", src);
+    checkAligned<OFX::eFilterCubic>("Cubic", src, false);
+    checkAligned<OFX::eFilterLanczos4>("Lanczos4", src, false);
+    checkAligned<OFX::eFilterMitchell>("Mitchell", src, false);
+    checkAligned<OFX::eFilterCubic>("Cubic (compat)", src, true);
+    checkAligned<OFX::eFilterLanczos4>("Lanczos4 (compat)", src, true);
     return SxCheck::summary("rows buffer");
 }
