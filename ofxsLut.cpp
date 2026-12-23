@@ -34,6 +34,10 @@
 
 namespace OFX {
 namespace Color {
+using detail::conversionOrLimit;
+using detail::formulaOrLimit;
+using detail::lumaAndDifferences;
+
 // The 16-bit LUT index of a float is the high half of its IEEE-754 bit pattern. The bits are
 // copied with std::memcpy (reading the inactive member of a union is undefined behaviour in C++,
 // C.183) and split with shifts, which act on values, so no endianness test is needed.
@@ -113,9 +117,35 @@ hueSector(float h,
     return (i >= 0) ? (i % 6) : (i % 6) + 6; // take h modulo 360
 }
 
+// The direction of a colour whose max - min is not finite, for the limits of its hue and saturation, which a
+// positive scale leaves unchanged: with an infinite channel, +-1 for each infinite channel and 0 for the others
+// (every infinite channel is the same huge value M, beside which the finite ones vanish); without one (max - min
+// overflowed, channels beyond +-2^127), the colour halved, whose max - min is finite.
+static inline void
+colourDirection(float* r,
+                float* g,
+                float* b)
+{
+    if ( std::isinf(*r) || std::isinf(*g) || std::isinf(*b) ) {
+        const auto sign = [](float c) { return std::isinf(c) ? std::copysign(1.f, c) : 0.f; };
+        *r = sign(*r);
+        *g = sign(*g);
+        *b = sign(*b);
+    } else {
+        *r *= 0.5f;
+        *g *= 0.5f;
+        *b *= 0.5f;
+    }
+}
+
 // r,g,b values are linear values from 0 to 1
 // h = [0,OFXS_HUE_CIRCLE], s = [0,1], v = [0,1]
 //		if s == 0, then h = 0 (undefined)
+// With an infinite channel, v is the max (+-inf or finite), and h and s are the limits along the colour's direction
+// (colourDirection): (inf, 0.5, 0.25) is red (h = 0, s = 1), (inf, inf, 0.25) yellow (h = 1/6, s = 1), (-inf, inf,
+// 0.25) has h = 5/12 and s = 2 (max - min is 2 M), (inf, inf, inf) and (-inf, -inf, -inf) are greys (h = s = 0); where
+// the max is finite and not 0 (the other channels -inf), s = (max - min) / max is +-inf, and h that of the direction
+// ((-inf, 0.5, 0.25) is cyan, h = 1/2). Where max - min overflowed, h and s are those of the colour halved.
 // Reference:
 // "Color gamut transform pairs", Alvy Ray Smith, Proceeding SIGGRAPH '78
 // https://doi.org/10.1145/800248.807361
@@ -145,24 +175,24 @@ rgb_to_hsv( float r,
         return;
     }
 
-    if (delta == 0.) {
-        *h = 0.f;                 // gray
-    } else if (r == maxv) {
-        *h = (g - b) / delta;                       // between yellow & magenta
-    } else if (g == maxv) {
-        *h = 2 + (b - r) / delta;                   // between cyan & yellow
-    } else {
-        *h = 4 + (r - g) / delta;                   // between magenta & cyan
+    if ( !(delta <= FLT_MAX) ) {
+        // an infinite channel (inf / inf, inf - inf), or max - min overflowed: the colour's direction
+        colourDirection(&r, &g, &b);
+        minv = (std::min)((std::min)(r, g), b);
+        maxv = (std::max)((std::max)(r, g), b);
+        delta = maxv - minv;
+        if (maxv != 0.f) {
+            *s = delta / maxv;
+        }
     }
-    *h *= OFXS_HUE_CIRCLE / 6;
-    if (*h < 0) {
-        *h += OFXS_HUE_CIRCLE;
-    }
+    *h = (delta == 0.) ? 0.f : hueOf(r, g, b, maxv, delta); // 0 for a grey
 }
 
 // r,g,b values are linear values from 0 to 1
 // h = [0,OFXS_HUE_CIRCLE], s = [0,1], v = [0,1]
 //		if s == 0, then h = 0 (undefined)
+// An infinite s or v gives the limits of p = v (1 - s), q = v (1 - s f) and t = v (1 - s (1 - f)) (see "Infinite
+// colours" in ofxsLut.h): v = inf and s = 1 give p = 0, an infinite red.
 // Reference:
 // "Color gamut transform pairs", Alvy Ray Smith, Proceeding SIGGRAPH '78
 // https://doi.org/10.1145/800248.807361
@@ -188,62 +218,68 @@ hsv_to_rgb(float h,
 
     h *= 6. / OFXS_HUE_CIRCLE;            // sector 0 to 5
     float f;          // factorial part of h
-    int i = hueSector(h, &f);
-    float p = v * ( 1 - s );
-    float q = v * ( 1 - s * f );
-    float t = v * ( 1 - s * ( 1 - f ) );
+    const int i = hueSector(h, &f);
 
-    switch (i) {
-    case 0:
-        *r = v;
-        *g = t;
-        *b = p;
-        break;
-    case 1:
-        *r = q;
-        *g = v;
-        *b = p;
-        break;
-    case 2:
-        *r = p;
-        *g = v;
-        *b = t;
-        break;
-    case 3:
-        *r = p;
-        *g = q;
-        *b = v;
-        break;
-    case 4:
-        *r = t;
-        *g = p;
-        *b = v;
-        break;
-    default:                // case 5:
-        *r = v;
-        *g = p;
-        *b = q;
-        break;
-    }
+    conversionOrLimit(r, g, b, [i, f](auto* r, auto* g, auto* b, auto s, auto v) {
+        const auto p = v * ( 1 - s );
+        const auto q = v * ( 1 - s * f );
+        const auto t = v * ( 1 - s * ( 1 - f ) );
+
+        switch (i) {
+        case 0:
+            *r = v;
+            *g = t;
+            *b = p;
+            break;
+        case 1:
+            *r = q;
+            *g = v;
+            *b = p;
+            break;
+        case 2:
+            *r = p;
+            *g = v;
+            *b = t;
+            break;
+        case 3:
+            *r = p;
+            *g = q;
+            *b = v;
+            break;
+        case 4:
+            *r = t;
+            *g = p;
+            *b = v;
+            break;
+        default:                // case 5:
+            *r = v;
+            *g = p;
+            *b = q;
+            break;
+        }
+    }, s, v);
 } // hsv_to_rgb
 
-// The hue of rgb_to_hsl, in [0, OFXS_HUE_CIRCLE), from the channel maxv that is the largest one and
-// the difference delta (> 0) between the largest and the smallest one.
+// The hue of rgb_to_hsl, in [0, OFXS_HUE_CIRCLE), from the unclamped channels, the largest one maxv (clamped in the
+// old output) and the difference delta (> 0) between the largest and the smallest one (clamped in the old output),
+// with difference(x, y) for x - y
+template <class Difference>
 static inline float
 hslHue(float r,
        float g,
        float b,
        float maxv,
-       float delta)
+       float delta,
+       Difference difference)
 {
     float h;
 
     if (r == maxv) {
-        h = (g - b) / delta;                       // between yellow & magenta
+        h = difference(g, b) / delta;                       // between yellow & magenta
     } else if (g == maxv) {
-        h = 2 + (b - r) / delta;                   // between cyan & yellow
+        h = 2 + difference(b, r) / delta;                   // between cyan & yellow
     } else {
-        h = 4 + (r - g) / delta;                   // between magenta & cyan
+        h = 4 + difference(r, g) / delta;                   // between magenta & cyan
     }
     h *= OFXS_HUE_CIRCLE / 6;
     if (h < 0) {
@@ -253,6 +289,50 @@ hslHue(float r,
     return h;
 }
 
+static inline float
+hslHue(float r,
+       float g,
+       float b,
+       float maxv,
+       float delta)
+{
+    return hslHue(r, g, b, maxv, delta, [](float x, float y) { return x - y; });
+}
+
+// The limits of the old output of rgb_to_hsl where its s0 or h is NaN (out of line, off the fast path): a NaN s0 is
+// inf / inf (the three channels are the same infinity, and minv (maxv) is only clamped below (above), so that delta and
+// sden are both 1 - M (or -M): their limit is 1), and two channels that are the same infinity have the difference 0
+// (their limit) in the hue.
+static NEVER_INLINE void
+rgbToHslOldLimit(float r,
+                 float g,
+                 float b,
+                 float maxv,
+                 float delta,
+                 float s0,
+                 float* h,
+                 float* s)
+{
+    *s = std::isnan(s0) ? 1.f : s0;
+    *h = hslHue(r, g, b, maxv, delta, [](float x, float y) { return (x == y) ? 0.f : x - y; });
+}
+
+// The hue of a colour whose max - min is not finite (an infinite channel, or max - min overflowed), not a grey: that of
+// its direction (out of line, off the fast path)
+static NEVER_INLINE float
+directionHue(float r,
+             float g,
+             float b)
+{
+    colourDirection(&r, &g, &b);
+    const float minv = (std::min)((std::min)(r, g), b);
+    const float maxv = (std::max)((std::max)(r, g), b);
+
+    return hueOf(r, g, b, maxv, maxv - minv);
+}
+
+// With an infinite channel, l is the limit of (min + max) / 2 ((-inf, inf, 0.25) has l = 0), and, with
+// fixedOutOfRange, h is that of the colour's direction, as in rgb_to_hsv, and s that of the clamped colour.
 void
 rgb_to_hsl( float r,
             float g,
@@ -265,12 +345,12 @@ rgb_to_hsl( float r,
     float minv = (std::min)((std::min)(r, g), b);
     float maxv = (std::max)((std::max)(r, g), b);
 
-    *l = (minv + maxv) / 2;
+    *l = (minv == -maxv) ? 0.f : (minv + maxv) / 2; // -inf + inf has the limit 0, and x - x is +0 where x is finite
 
     if (fixedOutOfRange) {
         // the hue is computed from the unclamped channels
         const float delta = maxv - minv;
-        if ( !(delta > 0.f) ) { // NaN (e.g. inf - inf) is a grey too
+        if ( !(delta > 0.f) ) { // NaN (inf - inf: the three channels are the same infinity) is a grey too
             *h = 0.f;                 // gray
             *s = 0.f;
 
@@ -285,7 +365,7 @@ rgb_to_hsl( float r,
         const float lc = (minc + maxc) / 2;
         const float sdenc = (lc <= 0.5f) ? (maxc + minc) : ( 2 - (maxc + minc) );
         *s = (deltac == 0.f) ? 0.f : ( (sdenc != 0.f) ? (std::min)(1.f, deltac / sdenc) : 1.f );
-        *h = hslHue(r, g, b, maxv, delta);
+        *h = (delta <= FLT_MAX) ? hslHue(r, g, b, maxv, delta) : directionHue(r, g, b);
 
         return;
     }
@@ -307,10 +387,43 @@ rgb_to_hsl( float r,
     // s = delta/(1-abs(2L-1)); near white, 2 - (maxv + minv) can round to 0 (e.g. (1, 1, 0.99999994)),
     // which gave inf, then NaN in hsl_to_rgb: the saturation is then 1
     const float sden = (*l <= 0.5) ? (maxv + minv) : ( 2 - (maxv + minv) );
-    *s = (sden != 0.f) ? (delta / sden) : 1.f;
-    *h = hslHue(r, g, b, maxv, delta);
+    const float s0 = (sden != 0.f) ? (delta / sden) : 1.f;
+    const float h0 = hslHue(r, g, b, maxv, delta);
+    if ( UNLIKELY( std::isnan(s0 + h0) ) ) {
+        rgbToHslOldLimit(r, g, b, maxv, delta, s0, h, s);
+
+        return;
+    }
+    *s = s0;
+    *h = h0;
 }
 
+// v sv f of hsl_to_rgb, where sv = (v - p) / v is the saturation of HSV: on float, and on MergeLimit, where it is
+// (v - p) f (as it is where v is not 0, and 0 where it is), so that the limit needs no division by an infinite value.
+// Two overloads rather than an if constexpr in a lambda inside the generic lambda: MSVC 19.44 doesn't discard the
+// branch that isn't taken there (C2228).
+static inline float
+hslVsf(float v,
+       float p,
+       float f)
+{
+    // v == 0 (l == 0, or s == -1) would give 0/0 or x/0, then NaN in t or q
+    const float sv = (v != 0.f) ? (v - p ) / v : 0.f;
+
+    return v * sv * f;
+}
+
+static inline MergeImages2D::MergeLimit
+hslVsf(const MergeImages2D::MergeLimit& v,
+       const MergeImages2D::MergeLimit& p,
+       float f)
+{
+    return (v.value() != 0.) ? (v - p) * f : MergeImages2D::MergeLimit(0.);
+}
+
+// An infinite s or l gives the limits of v, p, t and q (see "Infinite colours" in ofxsLut.h), where v sv f, the
+// product with the saturation sv = (v - p) / v of HSV, is (v - p) f (as it is where v is not 0, and 0 where it is), so
+// that the limit needs no division by an infinite value: l = inf and s = 1 give v = 1 and p = 2 l - v = inf.
 void
 hsl_to_rgb(float h,
            float s,
@@ -332,50 +445,97 @@ hsl_to_rgb(float h,
 
     h *= 6.f / OFXS_HUE_CIRCLE;            // sector 0 to 5
     float f;          // factorial part of h
-    int i = hueSector(h, &f);
-    float v = (l <= 0.5f) ? ( l * (1.0f + s) ) : (l + s - l * s);
-    float p = l + l - v;
-    // v == 0 (l == 0, or s == -1) would give 0/0 or x/0, then NaN in t or q
-    float sv = (v != 0.f) ? (v - p ) / v : 0.f;
-    float vsf = v * sv * f;
-    float t = p + vsf;
-    float q = v - vsf;
+    const int i = hueSector(h, &f);
+    const bool lowL = (l <= 0.5f);
 
-    switch (i) {
-    case 0:
-        *r = v;
-        *g = t;
-        *b = p;
-        break;
-    case 1:
-        *r = q;
-        *g = v;
-        *b = p;
-        break;
-    case 2:
-        *r = p;
-        *g = v;
-        *b = t;
-        break;
-    case 3:
-        *r = p;
-        *g = q;
-        *b = v;
-        break;
-    case 4:
-        *r = t;
-        *g = p;
-        *b = v;
-        break;
-    default:                // case 5:
-        *r = v;
-        *g = p;
-        *b = q;
-        break;
-    }
+    conversionOrLimit(r, g, b, [i, f, lowL](auto* r, auto* g, auto* b, auto s, auto l) {
+        const auto v = lowL ? ( l * (1.0f + s) ) : (l + s - l * s);
+        const auto p = l + l - v;
+        const auto vsf = hslVsf(v, p, f);
+        const auto t = p + vsf;
+        const auto q = v - vsf;
+
+        switch (i) {
+        case 0:
+            *r = v;
+            *g = t;
+            *b = p;
+            break;
+        case 1:
+            *r = q;
+            *g = v;
+            *b = p;
+            break;
+        case 2:
+            *r = p;
+            *g = v;
+            *b = t;
+            break;
+        case 3:
+            *r = p;
+            *g = q;
+            *b = v;
+            break;
+        case 4:
+            *r = t;
+            *g = p;
+            *b = v;
+            break;
+        default:                // case 5:
+            *r = v;
+            *g = p;
+            *b = q;
+            break;
+        }
+    }, s, l);
 } // hsl_to_rgb
 
+static NEVER_INLINE float hsiHueScaled(float r, float g, float b);
+
+// The hue of rgb_to_hsi, from the angle of (r, g, b) around the grey axis; 0 for a grey (den2 == 0 would give 0/0),
+// and the cosine is clamped to [-1, 1], which rounding can exceed (acos would give NaN). Where den2 overflows (to +-inf
+// or NaN, with a fused multiply-add: finite channels that differ by more than about 1.8e19), the hue is that of the
+// colour scaled by 2^-66 (see hsiHueScaled).
+static inline float
+hsiHue(float r,
+       float g,
+       float b)
+{
+    float theta = 0.f;
+    const float den2 = (r - g) * (r - g) + (r - b) * (g - b);
+    if ( UNLIKELY( !(std::fabs(den2) <= FLT_MAX) ) && std::isfinite(r) && std::isfinite(g) && std::isfinite(b) ) {
+        return hsiHueScaled(r, g, b);
+    }
+    if (den2 > 0.f) {
+        float c = 0.5f * ( (r - g) + (r - b) ) / std::sqrt(den2);
+        c = (c > 1.f) ? 1.f : ( (c < -1.f) ? -1.f : c );
+        theta = static_cast<float>(std::acos(c) * (OFXS_HUE_CIRCLE / 2) / OFXS_PI);
+    }
+
+    if (theta > 0) {
+        return (b <= g) ? theta : (OFXS_HUE_CIRCLE - theta);
+    }
+
+    return 0.f;
+}
+
+// hsiHue of finite channels whose den2 overflowed, scaled by 2^-66 (exact, the hue is scale-invariant): each difference
+// is then at most 2 FLT_MAX 2^-66, about 9.2e18, so that den2 is at most about 2.6e38 (out of line, off the fast path)
+static NEVER_INLINE float
+hsiHueScaled(float r,
+             float g,
+             float b)
+{
+    const float scale = 0x1p-66f;
+
+    return hsiHue(r * scale, g * scale, b * scale);
+}
+
 //! Convert pixel values from RGB to HSI color spaces.
+// With an infinite channel, i is the limit of the sum / 3 ((inf, -inf, 0.25) has i = 0.25 / 3), and h and s are
+// those of the colour's direction, as in rgb_to_hsv ((inf, inf, -inf) has s = 1 - 3 (-M) / M = 4); where the
+// infinities cancel in the sum, s is +inf if the sum is > 0 (the min is -inf), and 0 otherwise. Where the sum of finite
+// channels overflows, i and s are computed in double.
 void
 rgb_to_hsi( float r,
             float g,
@@ -388,21 +548,29 @@ rgb_to_hsi( float r,
     float nG = g; //(g < 0 ? 0 : (g > 1. ? 1. : g));
     float nB = b; //(b < 0 ? 0 : (b > 1. ? 1. : b));
     float m = (std::min)((std::min)(nR, nG), nB);
-    // the hue angle; 0 for a gray pixel (den2 == 0 would give 0/0), and the cosine is clamped
-    // to [-1, 1], which rounding can exceed (acos would give NaN)
-    float theta = 0.f;
-    const float den2 = (nR - nG) * (nR - nG) + (nR - nB) * (nG - nB);
-    if (den2 > 0.f) {
-        float c = 0.5f * ( (nR - nG) + (nR - nB) ) / std::sqrt(den2);
-        c = (c > 1.f) ? 1.f : ( (c < -1.f) ? -1.f : c );
-        theta = (float)(std::acos(c) * (OFXS_HUE_CIRCLE / 2) / OFXS_PI);
-    }
+    *h = hsiHue(nR, nG, nB);
     float sum = nR + nG + nB;
+    *i = sum / 3;
+    if ( UNLIKELY( !(std::fabs(sum) <= FLT_MAX) ) && std::isfinite(nR) && std::isfinite(nG) && std::isfinite(nB) ) {
+        // a finite sum that overflowed (it is not NaN): in double, where it is finite
+        const double dsum = static_cast<double>(nR) + static_cast<double>(nG) + static_cast<double>(nB);
+        *i = static_cast<float>(dsum / 3);
+        *s = (dsum > 0) ? ( (m == 0.f) ? 1.f : static_cast<float>(1 - 3 * static_cast<double>(m) / dsum) ) : 0.f;
 
-    if (theta > 0) {
-        *h = (nB <= nG) ? theta : (OFXS_HUE_CIRCLE - theta);
-    } else {
-        *h = 0.;
+        return;
+    }
+    if ( !(std::fabs(sum) <= FLT_MAX) && ( std::isinf(nR) || std::isinf(nG) || std::isinf(nB) ) ) {
+        // an infinite channel
+        *i = formulaOrLimit([](auto r, auto g, auto b) { return (r + g + b) / 3; }, nR, nG, nB);
+        colourDirection(&nR, &nG, &nB);
+        *h = hsiHue(nR, nG, nB);
+        const float dsum = nR + nG + nB;
+        if (dsum != 0.f) { // the sum is infinite
+            sum = dsum;
+            m = (std::min)((std::min)(nR, nG), nB);
+        } else { // the infinities cancel in the sum: its sign, with m = -inf
+            sum = *i;
+        }
     }
     if (sum > 0) {
         // m == 0 gives 1 (as 1 - 3 / sum * 0 does), also when sum is so small (subnormal) that
@@ -411,9 +579,11 @@ rgb_to_hsi( float r,
     } else {
         *s = 0.;
     }
-    *i = sum / 3;
 }
 
+// A non-finite hue is hue 0, as in hsv_to_rgb and hsl_to_rgb (cos(inf) is NaN). An infinite s or i gives the limits
+// of a = i (1 - s), i (1 + s cos(h) / cos(1/6 - h)) and 3 i minus the other two (see "Infinite colours" in ofxsLut.h):
+// i = inf and s = 1 give a = 0.
 void
 hsi_to_rgb(float h,
            float s,
@@ -423,31 +593,48 @@ hsi_to_rgb(float h,
            float *b,
            bool wrapHue)
 {
-    float a = i * (1 - s);
-
-    if ( wrapHue && ( (h < 0) || (h > OFXS_HUE_CIRCLE) ) ) {
+    if ( !(std::fabs(h) <= FLT_MAX) ) {
+        h = 0.f;
+    } else if ( wrapHue && ( (h < 0) || (h > OFXS_HUE_CIRCLE) ) ) {
         // a hue outside the circle gave a non-periodic result, and a division by ~0 (inf) near
         // h = -1/12 and 13/12: wrap it. Opt-in, since it changes existing out-of-range outputs.
-        // A non-finite hue gives hue 0, as in hsv_to_rgb and hsl_to_rgb (inf - inf was NaN).
-        h = ( std::fabs(h) <= FLT_MAX ) ? ( h - OFXS_HUE_CIRCLE * std::floor(h / OFXS_HUE_CIRCLE) ) : 0.f;
+        h -= OFXS_HUE_CIRCLE * std::floor(h / OFXS_HUE_CIRCLE);
     }
 
-    if ( h < (OFXS_HUE_CIRCLE / 3) ) {
-        *b = a;
-        *r = (float)( i * ( 1 + s * std::cos( h * OFXS_PI / (OFXS_HUE_CIRCLE / 2) ) / std::cos( ( (OFXS_HUE_CIRCLE / 6) - h ) * OFXS_PI / (OFXS_HUE_CIRCLE / 2) ) ) );
-        *g = 3 * i - (*r + *b);
-    } else if ( h < (OFXS_HUE_CIRCLE * 2 / 3) ) {
-        h -= OFXS_HUE_CIRCLE / 3;
-        *r = a;
-        *g = (float)( i * ( 1 + s * std::cos( h * OFXS_PI / (OFXS_HUE_CIRCLE / 2) ) / std::cos( ( (OFXS_HUE_CIRCLE / 6) - h ) * OFXS_PI / (OFXS_HUE_CIRCLE / 2) ) ) );
-        *b = 3 * i - (*r + *g);
-    } else {
+    // the sector (red to green, green to blue, blue to red), and h within it
+    int sector = 0;
+    if ( h >= (OFXS_HUE_CIRCLE * 2 / 3) ) {
         h -= OFXS_HUE_CIRCLE * 2 / 3;
-        *g = a;
-        *b = (float)( i * ( 1 + s * std::cos( h * OFXS_PI / (OFXS_HUE_CIRCLE / 2) ) / std::cos( ( (OFXS_HUE_CIRCLE / 6) - h ) * OFXS_PI / (OFXS_HUE_CIRCLE / 2) ) ) );
-        *r = 3 * i - (*g + *b);
+        sector = 2;
+    } else if ( h >= (OFXS_HUE_CIRCLE / 3) ) {
+        h -= OFXS_HUE_CIRCLE / 3;
+        sector = 1;
     }
+    const double cosH = std::cos( h * OFXS_PI / (OFXS_HUE_CIRCLE / 2) );
+    const double cos60H = std::cos( ( (OFXS_HUE_CIRCLE / 6) - h ) * OFXS_PI / (OFXS_HUE_CIRCLE / 2) );
+
+    conversionOrLimit(r, g, b, [sector, cosH, cos60H](auto* r, auto* g, auto* b, auto s, auto i) {
+        using U = std::remove_pointer_t<decltype(r)>;
+        const auto a = i * (1 - s);
+        const U c = U( i * ( 1 + s * cosH / cos60H ) ); // the sector's first channel
+
+        if (sector == 0) {
+            *b = a;
+            *r = c;
+            *g = 3 * i - (*r + *b);
+        } else if (sector == 1) {
+            *r = a;
+            *g = c;
+            *b = 3 * i - (*r + *g);
+        } else {
+            *g = a;
+            *b = c;
+            *r = 3 * i - (*g + *b);
+        }
+    }, s, i);
 } // hsi_to_rgb
+
+// The inverse conversions (Y'CbCr, Y'PbPr and Y'UV to R'G'B') give the limits of their formulas (conversionOrLimit).
 
 // R'G'B' in the range 0-1 to Y'CbCr in the video range
 // (Y' = 16/255 to 235/255, CbCr = 16/255 to 240/255)
@@ -466,9 +653,7 @@ rgb_to_ycbcr601(float r,
 
     /// ref: http://www.equasys.de/colorconversion.html (BT.601)
     /// also http://www.intersil.com/data/an/AN9717.pdf
-    *y  =  0.257f * r + 0.504f * g + 0.098f * b + 16 / 255.f;
-    *cb = -0.148f * r - 0.291f * g + 0.439f * b + 128 / 255.f;
-    *cr =  0.439f * r - 0.368f * g - 0.071f * b + 128 / 255.f;
+    lumaAndDifferences(r, g, b, y, cb, cr, RgbToYCbCr601());
 }
 
 // Y'CbCr in the video range (Y' = 16/255 to 235/255, CbCr = 16/255 to 240/255)
@@ -491,9 +676,7 @@ ycbcr_to_rgb601(float y,
 
     /// ref: http://www.equasys.de/colorconversion.html (BT.601)
     /// also http://www.intersil.com/data/an/AN9717.pdf
-    *r = 1.164f * (y - 16 / 255.f) + 1.596f * (cr - 128 / 255.f);
-    *g = 1.164f * (y - 16 / 255.f) - 0.813f * (cr - 128 / 255.f) - 0.392f * (cb - 128 / 255.f);
-    *b = 1.164f * (y - 16 / 255.f) + 2.017f * (cb - 128 / 255.f);
+    conversionOrLimit(r, g, b, YCbCrToRgb601(), y, cb, cr);
 } // ycbcr_to_rgb601
 
 // R'G'B' in the range 0-1 to Y'CbCr in the video range
@@ -512,9 +695,7 @@ rgb_to_ycbcr709(float r,
     //*cr =  0.5016 * r -0.4556 * g -0.0459 * b + 128./255;
 
     // ref: http://www.equasys.de/colorconversion.html (BT.709)
-    *y  =  0.183f * r + 0.614f * g + 0.062f * b + 16 / 255.f;
-    *cb = -0.101f * r - 0.339f * g + 0.439f * b + 128 / 255.f;
-    *cr =  0.439f * r - 0.399f * g - 0.040f * b + 128 / 255.f;
+    lumaAndDifferences(r, g, b, y, cb, cr, RgbToYCbCr709());
 }
 
 // Y'CbCr in the video range (Y' = 16/255 to 235/255, CbCr = 16/255 to 240/255)
@@ -528,9 +709,7 @@ ycbcr_to_rgb709(float y,
                 float *b)
 {
     // ref: http://www.equasys.de/colorconversion.html (BT.709)
-    *r = 1.164f * (y - 16 / 255.f) + 1.793f * (cr - 128 / 255.f);
-    *g = 1.164f * (y - 16 / 255.f) - 0.533f * (cr - 128 / 255.f) - 0.213f * (cb - 128 / 255.f);
-    *b = 1.164f * (y - 16 / 255.f) + 2.112f * (cb - 128 / 255.f);
+    conversionOrLimit(r, g, b, YCbCrToRgb709(), y, cb, cr);
 } // ycbcr_to_rgb709
 
 // R'G'B' in the range 0-1 to Y'CbCr Analog (Y' in the range 0-1, PbPr in the range -0.5 - 0.5)
@@ -549,11 +728,7 @@ rgb_to_ypbpr601(float r,
     //*pb = -0.168736f * r - 0.331264f * g + 0.500f * b;
     //*pr =  0.500f    * r - 0.418688f * g - 0.081312f * b;
 
-#define Kb 0.114f
-#define Kr 0.299f
-    *y  =  Kr * r + (1 - Kr - Kb) * g + Kb * b;
-    *pb =  (b - *y) / ( 2 * (1 - Kb) );
-    *pr =  (r - *y) / ( 2 * (1 - Kr) );
+    lumaAndDifferences(r, g, b, y, pb, pr, RgbToYPbPr601());
 }
 
 // Y'CbCr Analog (Y' in the range 0-1, PbPr in the range -0.5 - 0.5) to R'G'B' in the range 0-1
@@ -572,11 +747,7 @@ ypbpr_to_rgb601(float y,
     //*g = y - 0.344136 * pb - 0.714136f * pr;
     //*b = y + 1.772f   * pb;
 
-    *b = pb * ( 2 * (1 - Kb) ) + y;
-    *r = pr * ( 2 * (1 - Kr) ) + y;
-    *g = (y - Kr * *r - Kb * *b) / (1 - Kr - Kb);
-#undef Kb
-#undef Kr
+    conversionOrLimit(r, g, b, YPbPrToRgb601(), y, pb, pr);
 } // ypbpr_to_rgb601
 
 // R'G'B' in the range 0-1 to Y'CbCr Analog (Y' in the range 0-1, PbPr in the range -0.5 - 0.5)
@@ -601,11 +772,7 @@ rgb_to_ypbpr709(float r,
     //*y  =  0.2126390058 * r + 0.7151686783 * g + 0.07219231534 * b;
     //*pb =  (b - *y) / 1.8556;
     //*pr =  (r - *y) / 1.5748;
-#define Kb 0.07219231534f
-#define Kr 0.2126390058f
-    *y  =  Kr * r + (1 - Kr - Kb) * g + Kb * b;
-    *pb =  (b - *y) / ( 2 * (1 - Kb) );
-    *pr =  (r - *y) / ( 2 * (1 - Kr) );
+    lumaAndDifferences(r, g, b, y, pb, pr, RgbToYPbPr709());
 }
 
 // Y'CbCr Analog (Y in the range 0-1, PbPr in the range -0.5 - 0.5) to R'G'B' in the range 0-1
@@ -632,11 +799,7 @@ ypbpr_to_rgb709(float y,
     //*r = pr * 1.5748 + y;
     ////*g = (y - 0.2126f * *r - 0.0722f * *b) / 0.7152f;
     //*g = (y - 0.2126390058 * *r - 0.07219231534 * *b) / 0.7151686783;
-    *b = pb * ( 2 * (1 - Kb) ) + y;
-    *r = pr * ( 2 * (1 - Kr) ) + y;
-    *g = (y - Kr * *r - Kb * *b) / (1 - Kr - Kb);
-#undef Kb
-#undef Kr
+    conversionOrLimit(r, g, b, YPbPrToRgb709(), y, pb, pr);
 } // ypbpr_to_rgb709
 
 // R'G'B' in the range 0-1 to Y'CbCr Analog (Y' in the range 0-1, PbPr in the range -0.5 - 0.5)
@@ -659,11 +822,7 @@ rgb_to_ypbpr2020(float r,
     //*y  =  0.2215f * r + 0.7154f * g + 0.0721f * b;
     //*pb = -0.1145f * r - 0.3855f * g + 0.5000f  * b;
     //*pr =  0.5016f * r - 0.4556f * g - 0.0459f  * b;
-#define Kb 0.0593f
-#define Kr 0.2627f
-    *y  =  Kr * r + (1 - Kr - Kb) * g + Kb * b;
-    *pb =  (b - *y) / ( 2 * (1 - Kb) );
-    *pr =  (r - *y) / ( 2 * (1 - Kr) );
+    lumaAndDifferences(r, g, b, y, pb, pr, RgbToYPbPr2020());
 }
 
 // Y'CbCr Analog (Y in the range 0-1, PbPr in the range -0.5 - 0.5) to R'G'B' in the range 0-1
@@ -681,11 +840,7 @@ ypbpr_to_rgb2020(float y,
     //*b = pb * 1.8814 + y;
     //*r = pr * 1.4746 + y;
     //*g = (y - 0.2627f * *r - 0.0593f * *b) / 0.6780f;
-    *b = pb * ( 2 * (1 - Kb) ) + y;
-    *r = pr * ( 2 * (1 - Kr) ) + y;
-    *g = (y - Kr * *r - Kb * *b) / (1 - Kr - Kb);
-#undef Kb
-#undef Kr
+    conversionOrLimit(r, g, b, YPbPrToRgb2020(), y, pb, pr);
 } // ypbpr_to_rgb2020
 
 // R'G'B' in the range 0-1 to Y'UV (Y' in the range 0-1, U in the range -0.436 - 0.436,
@@ -699,9 +854,7 @@ rgb_to_yuv601(float r,
               float *v)
 {
     /// ref: https://en.wikipedia.org/wiki/YUV#SDTV_with_BT.601
-    *y =  0.299f   * r + 0.587f   * g + 0.114f  * b;
-    *u = -0.14713f * r - 0.28886f * g + 0.436f  * b;
-    *v =  0.615f   * r - 0.51499f * g - 0.10001f * b;
+    lumaAndDifferences(r, g, b, y, u, v, RgbToYuv601());
 }
 
 // Y'UV (Y' in the range 0-1, U in the range -0.436 - 0.436,
@@ -715,9 +868,7 @@ yuv_to_rgb601(float y,
               float *b)
 {
     /// ref: https://en.wikipedia.org/wiki/YUV#SDTV_with_BT.601
-    *r = y                + 1.13983f * v;
-    *g = y - 0.39465f * u - 0.58060f * v;
-    *b = y + 2.03211f * u;
+    conversionOrLimit(r, g, b, YuvToRgb601(), y, u, v);
 } // yuv_to_rgb601
 
 // R'G'B' in the range 0-1 to Y'UV (Y' in the range 0-1, U in the range -0.436 - 0.436,
@@ -731,9 +882,7 @@ rgb_to_yuv709(float r,
               float *v)
 {
     /// ref: https://en.wikipedia.org/wiki/YUV#HDTV_with_BT.709
-    *y =  0.2126f  * r + 0.7152f  * g + 0.0722f  * b;
-    *u = -0.09991f * r - 0.33609f * g + 0.436f   * b;
-    *v =  0.615f   * r - 0.55861f * g - 0.05639f * b;
+    lumaAndDifferences(r, g, b, y, u, v, RgbToYuv709());
 }
 
 // Y'UV (Y in the range 0-1, U in the range -0.436 - 0.436,
@@ -747,9 +896,7 @@ yuv_to_rgb709(float y,
               float *b)
 {
     /// ref: https://en.wikipedia.org/wiki/YUV#HDTV_with_BT.709
-    *r = y               + 1.28033f * v;
-    *g = y - 0.21482f * u - 0.38059f * v;
-    *b = y + 2.12798f * u;
+    conversionOrLimit(r, g, b, YuvToRgb709(), y, u, v);
 } // yuv_to_rgb709
 
 static inline
@@ -761,6 +908,13 @@ labf(float x)
 
 // Convert pixel values from XYZ to Lab color spaces.
 // Uses the standard D65 white point.
+// An infinite X, Y or Z gives an infinite f (fx, fy or fz) of its sign. Two f that are the same infinity have the
+// difference 0: this is a convention, the one exception to "the limit of the formula" (see "Infinite colours" in
+// ofxsLut.h), applied after the cube root, which MergeLimit cannot represent. Along the input ray, cbrt(X / Xn) -
+// cbrt(Y / Yn) grows like M^(1/3) with a sign set by the colour, but an infinite white would then have infinite a and
+// b too, since the D65 white of the RGB matrices (X = 0.9504700) is not Lab's Xn (0.950456). With the convention, an
+// infinite white or grey has a = b = 0, and so does every colour whose X, Y and Z are all +inf (or all -inf), its hue
+// lost ((inf, 0.5, 0.25) of rgb709_to_lab is (inf, 0, 0)). The selects keep the fast path branch-free.
 void
 xyz_to_lab(float x,
            float y,
@@ -774,8 +928,8 @@ xyz_to_lab(float x,
     const float fz = labf( z / (0.019334f + 0.119193f + 0.950227f) );
 
     *l = 116 * fy - 16;
-    *a = 500 * (fx - fy);
-    *b = 200 * (fy - fz);
+    *a = (fx == fy) ? 0.f : 500 * (fx - fy); // x - x is +0 where x is finite
+    *b = (fy == fz) ? 0.f : 200 * (fy - fz);
 }
 
 static inline
@@ -787,6 +941,9 @@ labfi(float x)
 
 // Convert pixel values from Lab to XYZ color spaces.
 // Uses the standard D65 white point.
+// An infinite L, a or b gives the limits of cx = a / 500 + cy and cz = cy - b / 200, cy = (L + 16) / 116: where an
+// infinite a or b meets an infinite L, the larger weight 1 / 116 of L wins, and cx or cz is cy (L = b = inf give
+// cz = +inf); the selects keep the fast path branch-free.
 void
 lab_to_xyz(float l,
            float a,
@@ -796,11 +953,11 @@ lab_to_xyz(float l,
            float *z)
 {
     const float cy = (l + 16) / 116;
+    const float cx = ( std::isinf(a) && std::isinf(cy) ) ? cy : a / 500 + cy;
+    const float cz = ( std::isinf(b) && std::isinf(cy) ) ? cy : cy - b / 200;
 
     *y = (0.212671f + 0.715160f + 0.072169f) * labfi(cy);
-    const float cx = a / 500 + cy;
     *x = (0.412453f + 0.357580f + 0.180423f) * labfi(cx);
-    const float cz = cy - b / 200;
     *z = (0.019334f + 0.119193f + 0.950227f) * labfi(cz);
 }
 
@@ -837,4 +994,3 @@ lab_to_rgb709(float l,
 }
 }         // namespace Color
 } //namespace OFX
-
