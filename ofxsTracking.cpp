@@ -1291,7 +1291,7 @@ bool
 TrackerRegionInteract::ctrlDown() const
 {
 #ifdef OFXS_HAVE_KEY_MODIFIERS
-    return (getKeyModifiers() & kNatronOfxKeyModifierControl) != 0;
+    return (getKeyModifiers() & OFXS_KEY_MODIFIER_CONTROL) != 0;
 #else
     return _controlDown > 0;
 #endif

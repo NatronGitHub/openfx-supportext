@@ -26,6 +26,13 @@
 //   drawn, and drag along their own axes (#319). A Control drag of the center, which moves Center by the pen's
 //   motion divided by Scale and compensates Translate, keeps Center and Translate finite with a Scale X near DBL_MAX,
 //   which Scale's unbounded range allows (#435).
+// - host key modifiers: when the host passes the keyboard modifiers in the inArgs (kOfxInteractPropKeyModifiers, or
+//   ofxNatron.h's older kNatronOfxInteractPropKeyModifiers with an older openfx) and sends no modifier keyDown, the
+//   overlays still see Shift and Control, one at a time: TransformInteract's Control drag of the center (host_ctrl,
+//   with the same checks as a Control keyDown) and its Shift-constrained translate, RectangleInteract's Shift and
+//   Control corner drags, and TrackerRegionInteract's Control offset drag. They fail if SupportExt stops taking the
+//   modifiers from the Support library (OFXS_HAVE_KEY_MODIFIERS unset), as it would have, silently, when openfx
+//   renamed the property, or if an overlay reads the wrong bit.
 // The tracker doesn't round (its params are written unrounded), so it has no sub-pixel cases.
 // A Ramp Type value that is not an option disables the overlay, as None (#327; also built with -fsanitize=enum).
 // RampInteractHelper also works with a plug-in's own params (RampInteractParams: other names, another None option,
@@ -190,6 +197,40 @@ public:
         SxMock::Props in = args();
 
         return call(kOfxInteractActionDraw, in);
+    }
+
+    // how a case holds Control during its drag: not at all, with a Control keyDown (counted by the Support library,
+    // or by the overlay without OFXS_HAVE_KEY_MODIFIERS), or with no key action, the host passing it in the inArgs
+    enum ControlMode
+    {
+        eControlNone,
+        eControlKey,
+        eControlHost,
+    };
+
+    static const char* controlSuffix(ControlMode mode)
+    {
+        return mode == eControlKey ? "/ctrl" : (mode == eControlHost ? "/host_ctrl" : "");
+    }
+
+    void pressControl(ControlMode mode)
+    {
+        if (mode == eControlKey) {
+            key(kOfxInteractActionKeyDown, kOfxKey_Control_L);
+        } else if (mode == eControlHost) {
+#ifdef SX_MOCK_PROP_KEY_MODIFIERS
+            setKeyModifiers(SX_MOCK_KEY_MODIFIER_CONTROL);
+#else
+            check(false, id(), "openfx has no key-modifier property (kOfxInteractPropKeyModifiers)");
+#endif
+        }
+    }
+
+    void releaseControl(ControlMode mode)
+    {
+        if (mode == eControlKey) {
+            key(kOfxInteractActionKeyUp, kOfxKey_Control_L);
+        }
     }
 };
 
@@ -460,21 +501,20 @@ testTransformCenterHugeScale()
 void
 testTransformCenterNotPivot()
 {
+    const Session::ControlMode modes[] = { Session::eControlNone, Session::eControlKey, Session::eControlHost };
     for (int pivot = 0; pivot < 2; ++pivot) {
-        for (int ctrl = 0; ctrl < 2; ++ctrl) {
-            const std::string id = std::string("transform/center_") + (pivot ? "pivot" : "not_pivot") + (ctrl ? "/ctrl" : "");
+        for (const Session::ControlMode mode : modes) {
+            const bool ctrl = (mode != Session::eControlNone);
+            const std::string id = std::string("transform/center_") + (pivot ? "pivot" : "not_pivot") +
+                                   Session::controlSuffix(mode);
             OfxPluginEntryPoint* entry = pivot ? OFX::TransformOverlayDescriptorOldParamsV2().getMainEntry() :
                                          OFX::TransformOverlayDescriptorOldParamsCenterNotPivotV2().getMainEntry();
             Session t(id, entry, oldTransformParams, false, 0.);
-            if (ctrl) {
-                t.key(kOfxInteractActionKeyDown, kOfxKey_Control_L);
-            }
+            t.pressControl(mode);
             check(t.down(101., 100.) == kOfxStatOK, id, "the first penDown is on the center point (trapped)");
             t.motion(111., 100.);
             t.up(111., 100.);
-            if (ctrl) {
-                t.key(kOfxInteractActionKeyUp, kOfxKey_Control_L);
-            }
+            t.releaseControl(mode);
             const double cx = t.value(kParamTransformCenterOld, 0), cy = t.value(kParamTransformCenterOld, 1);
             const double tx = t.value(kParamTransformTranslateOld, 0), ty = t.value(kParamTransformTranslateOld, 1);
             if (pivot && !ctrl) {
@@ -497,24 +537,79 @@ testTransformCenterNotPivot()
     }
     // with a Translate, the point is drawn at Center + Translate, and a drag of it moves Center by the pen's
     // motion with Translate unchanged
-    for (int ctrl = 0; ctrl < 2; ++ctrl) {
-        const std::string id = std::string("transform/center_not_pivot/translated") + (ctrl ? "/ctrl" : "");
+    for (const Session::ControlMode mode : modes) {
+        const std::string id = std::string("transform/center_not_pivot/translated") + Session::controlSuffix(mode);
         Session t(id, OFX::TransformOverlayDescriptorOldParamsCenterNotPivotV2().getMainEntry(),
                   oldTransformParamsTranslated, false, 0.);
-        if (ctrl) {
-            t.key(kOfxInteractActionKeyDown, kOfxKey_Control_L);
-        }
+        t.pressControl(mode);
         check(t.down(107., 104.) == kOfxStatOK, id, "the first penDown is on the point at Center + Translate (trapped)");
         t.motion(117., 109.);
         t.up(117., 109.);
-        if (ctrl) {
-            t.key(kOfxInteractActionKeyUp, kOfxKey_Control_L);
-        }
+        t.releaseControl(mode);
         const double cx = t.value(kParamTransformCenterOld, 0), cy = t.value(kParamTransformCenterOld, 1);
         const double tx = t.value(kParamTransformTranslateOld, 0), ty = t.value(kParamTransformTranslateOld, 1);
         // with Translate and the linear part L unchanged, GodRays' light, Center + (I - L)^-1 Translate, moves with Center
         check(cx == 110. && cy == 105. && tx == 6. && ty == 4., id, "Center moved by the pen, Translate unchanged");
     }
+}
+
+// The host's keyboard modifiers (SX_MOCK_PROP_KEY_MODIFIERS in the inArgs), with no modifier keyDown: the overlays take
+// Shift and Control from the Support library's getKeyModifiers(), so they see them; an overlay that only counted the
+// keyDown/keyUp (OFXS_HAVE_KEY_MODIFIERS unset, as with a renamed property) would see neither. Each case passes one
+// modifier, so that it also fails if an overlay reads the other bit. (TransformInteract's Control: the host_ctrl cases
+// of testTransformCenterNotPivot.)
+// - TransformInteract, Shift: a translate drag keeps to the axis of its first motion, where a plain drag of (10, 3)
+//   moves Translate by (10, 3).
+// - RectangleInteract, from its top right corner (100, 60), dragged by (10, 20): Shift keeps the aspect ratio (the
+//   motion projected onto the diagonal) and the bottom left corner; Control centers the drag (the bottom left corner
+//   moves the other way) and keeps the motion as it is. A plain drag makes the rectangle (0, 0, 110, 80).
+// - TrackerRegionInteract: Control on the track's center drags the offset, and the center stays; a plain drag moves the
+//   center.
+void
+testHostKeyModifiers()
+{
+#ifdef SX_MOCK_PROP_KEY_MODIFIERS
+    {
+        const std::string id = "transform/translate/host_shift";
+        Session t(id, OFX::TransformOverlayDescriptor().getMainEntry(), transformParams, false, 0.);
+        t.setKeyModifiers(SX_MOCK_KEY_MODIFIER_SHIFT);
+        check(t.down(101., 100.) == kOfxStatOK, id, "the first penDown is on the center handle (trapped)");
+        t.motion(111., 103.);
+        t.up(111., 103.);
+        check(t.value(kParamTransformTranslate, 0) == 10. && t.value(kParamTransformTranslate, 1) == 0., id,
+              "the host's Shift keeps the drag horizontal: Translate (10, 0)");
+    }
+    for (int shift = 0; shift < 2; ++shift) {
+        const std::string id = std::string("rectangle/top_right/") + (shift ? "host_shift" : "host_ctrl");
+        Session t(id, OFX::RectangleOverlayDescriptor().getMainEntry(), rectangleParams, false, 0.);
+        t.setKeyModifiers(shift ? SX_MOCK_KEY_MODIFIER_SHIFT : SX_MOCK_KEY_MODIFIER_CONTROL);
+        check(t.down(101., 61.) == kOfxStatOK, id, "the first penDown is on the top right corner (trapped)");
+        t.motion(111., 81.);
+        t.up(111., 81.);
+        const double x1 = t.value(kParamRectangleInteractBtmLeft, 0), y1 = t.value(kParamRectangleInteractBtmLeft, 1);
+        const double w = t.value(kParamRectangleInteractSize, 0), h = t.value(kParamRectangleInteractSize, 1);
+        if (shift) {
+            check(x1 == 0. && y1 == 0. && h > 0. && std::fabs(w / h - 100. / 60.) < 0.05, id,
+                  "the host's Shift keeps the aspect ratio and the bottom left corner");
+        } else {
+            check(x1 == -10. && y1 == -20. && w == 120. && h == 100., id,
+                  "the host's Control centers the drag: (-10, -20, 120, 100)");
+        }
+    }
+    {
+        const std::string id = "tracker/center/host_ctrl";
+        Session t(id, OFX::TrackerRegionOverlayDescriptor().getMainEntry(), trackerParams, false, 0.);
+        t.setKeyModifiers(SX_MOCK_KEY_MODIFIER_CONTROL);
+        check(t.down(101., 100.) == kOfxStatOK, id, "the first penDown is on the track's center (trapped)");
+        t.motion(111., 105.);
+        t.up(111., 105.);
+        check(t.value(kParamTrackingCenterPoint, 0) == 100. && t.value(kParamTrackingCenterPoint, 1) == 100. &&
+              t.value(kParamTrackingOffset, 0) == 10. && t.value(kParamTrackingOffset, 1) == 5., id,
+              "the host's Control drags the offset: Offset (10, 5), Center unchanged");
+    }
+#else
+    check(false, "host_key_modifiers", "openfx has no key-modifier property (kOfxInteractPropKeyModifiers)");
+#endif
 }
 
 // TransformInteract with Interactive Update, when the host refuses a write during a translate
@@ -808,6 +903,7 @@ main()
     testTransformRefusedWrite( OFX::TransformOverlayDescriptor().getMainEntry() );
     testTransformCenterNotPivot();
     testTransformCenterHugeScale();
+    testHostKeyModifiers();
     testTransformCircleDrag( OFX::TransformOverlayDescriptor().getMainEntry() );
     testTransformRotatedScaledSkewed( OFX::TransformOverlayDescriptor().getMainEntry() );
     testRampUnknownType( OFX::RampOverlayDescriptor().getMainEntry() );

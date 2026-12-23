@@ -12,6 +12,20 @@
 
 #include "ofxsImageEffect.h"
 
+// The host's keyboard modifiers in the inArgs of the interact actions, by the names that the Support library reads:
+// openfx's kOfxInteractPropKeyModifiers and kOfxKeyModifier* (ofxInteract.h), or, in an older openfx, ofxNatron.h's
+// kNatronOfx names, which it reads only with OFX_EXTENSIONS_NATRON. These follow openfx, not SupportExt's
+// OFXS_HAVE_KEY_MODIFIERS, so that a test sees the overlays lose the host's modifiers.
+#if defined(kOfxInteractPropKeyModifiers)
+#define SX_MOCK_PROP_KEY_MODIFIERS kOfxInteractPropKeyModifiers
+#define SX_MOCK_KEY_MODIFIER_SHIFT kOfxKeyModifierShift
+#define SX_MOCK_KEY_MODIFIER_CONTROL kOfxKeyModifierControl
+#elif defined(OFX_EXTENSIONS_NATRON) && defined(kNatronOfxInteractPropKeyModifiers)
+#define SX_MOCK_PROP_KEY_MODIFIERS kNatronOfxInteractPropKeyModifiers
+#define SX_MOCK_KEY_MODIFIER_SHIFT kNatronOfxKeyModifierShift
+#define SX_MOCK_KEY_MODIFIER_CONTROL kNatronOfxKeyModifierControl
+#endif
+
 namespace SxMock {
 
 /// The effect an overlay belongs to (it never renders).
@@ -58,6 +72,12 @@ public:
     // the kOfxInteractPropPixelScale of the next actions
     void setPixelScale(double x, double y) { _pixelScale = OfxPointD{x, y}; }
 
+#ifdef SX_MOCK_PROP_KEY_MODIFIERS
+    // the host's keyboard modifiers (SX_MOCK_KEY_MODIFIER_* bits), passed in the inArgs of the next actions, as a
+    // host that supports the property does; by default, the host doesn't pass them
+    void setKeyModifiers(int modifiers) { _keyModifiers = modifiers; }
+#endif
+
     OfxStatus down(double x, double y, double pressure = 1.) { return pen(kOfxInteractActionPenDown, x, y, pressure); }
     OfxStatus motion(double x, double y, double pressure = 1.) { return pen(kOfxInteractActionPenMotion, x, y, pressure); }
     OfxStatus up(double x, double y, double pressure = 1.) { return pen(kOfxInteractActionPenUp, x, y, pressure); }
@@ -71,6 +91,7 @@ public:
         in.d[kOfxImageEffectPropRenderScale] = { 1., 1. };
         in.i[kOfxPropKeySym] = { keySymbol };
         in.s[kOfxPropKeyString] = { "" };
+        addKeyModifiers(in);
 
         return send(action, in);
     }
@@ -145,6 +166,7 @@ protected:
         in.d[kOfxImageEffectPropRenderScale] = { 1., 1. };
         in.d[kOfxInteractPropPixelScale] = { _pixelScale.x, _pixelScale.y };
         in.d[kOfxInteractPropBackgroundColour] = { 0., 0., 0. };
+        addKeyModifiers(in);
 
         return in;
     }
@@ -185,6 +207,18 @@ protected:
     }
 
 private:
+    // the host's keyboard modifiers, if set
+    void addKeyModifiers(Props& in) const
+    {
+#ifdef SX_MOCK_PROP_KEY_MODIFIERS
+        if (_keyModifiers >= 0) {
+            in.i[SX_MOCK_PROP_KEY_MODIFIERS] = { _keyModifiers };
+        }
+#else
+        (void)in;
+#endif
+    }
+
     // the param named param, null and a failed check if there is none
     Param* find(const std::string& param) const
     {
@@ -206,6 +240,7 @@ private:
     OfxPluginEntryPoint* _entry;
     bool _created = false;
     OfxPointD _pixelScale = OfxPointD{1., 1.};
+    int _keyModifiers = -1; // -1: not passed
 };
 } // namespace SxMock
 

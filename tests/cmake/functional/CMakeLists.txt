@@ -118,8 +118,8 @@ add_subdirectory(otherdir)
 #    what it checks and why):
 #    - overlay_pen: the param writes of the overlays' pen logic (click, pressure-only and
 #      sub-pixel motions, drags, a tablet's second penDown, the rotation bar) (#274), and a V1 draw
-#      without an OpenGL context, which draws nothing (#325), and the Ramp overlay with an unknown Type (#327); also
-#      built as functional_overlay_pen_sanitize;
+#      without an OpenGL context, which draws nothing (#325), the Ramp overlay with an unknown Type (#327), and the
+#      host's keyboard modifiers in the inArgs; also built as functional_overlay_pen_sanitize;
 #    - points_draw: the OpenGL calls (a recorder: the program defines the gl* functions) and the
 #      DrawSuite calls (a fake DrawSuite) of PointsInteract's draws, against golden logs, and
 #      its styled points (pointStyle()), and TransformInteract's motion path (DrawSuite only);

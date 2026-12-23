@@ -761,7 +761,7 @@ bool
 RectangleInteract::ctrlDown() const
 {
 #ifdef OFXS_HAVE_KEY_MODIFIERS
-    return (getKeyModifiers() & kNatronOfxKeyModifierControl) != 0;
+    return (getKeyModifiers() & OFXS_KEY_MODIFIER_CONTROL) != 0;
 #else
     return _modifierStateCtrl > 0;
 #endif
@@ -771,7 +771,7 @@ bool
 RectangleInteract::shiftDown() const
 {
 #ifdef OFXS_HAVE_KEY_MODIFIERS
-    return (getKeyModifiers() & kNatronOfxKeyModifierShift) != 0;
+    return (getKeyModifiers() & OFXS_KEY_MODIFIER_SHIFT) != 0;
 #else
     return _modifierStateShift > 0;
 #endif

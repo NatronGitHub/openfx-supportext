@@ -202,7 +202,8 @@ protected:
     DrawStateEnum _drawState;
     MouseStateEnum _mouseState;
     // the modifier keys that are down: counted from keyDown/keyUp, used for the redraws and the
-    // orientation, and for the state without OFX_EXTENSIONS_NATRON (OFXS_HAVE_KEY_MODIFIERS)
+    // orientation, and for the state without the Support library's modifiers
+    // (OFXS_HAVE_KEY_MODIFIERS unset)
     int _modifierStateCtrl;
     int _modifierStateShift;
     // center mode: a plain drag of the center point moves the center, and nothing else (no

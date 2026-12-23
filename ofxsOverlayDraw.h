@@ -190,12 +190,25 @@
 #include "ofxsMacros.h" // OFXS_PI
 
 // The openfx Support library tracks the keyboard modifiers of interacts
-// (OFX::Interact::getKeyModifiers(), ofxNatron.h extension 13, openfx ec562898 and later):
-// SupportExt's overlays then take Shift and Control from it, which also gives the modifiers
-// pressed before the overlay got the focus when the host passes them. Without
-// OFX_EXTENSIONS_NATRON, the overlays count the modifier keyDown/keyUp themselves.
-#if defined(OFX_EXTENSIONS_NATRON) && defined(kNatronOfxInteractPropKeyModifiers)
+// (OFX::Interact::getKeyModifiers()): SupportExt's overlays then take Shift and Control from it,
+// which also gives the modifiers pressed before the overlay got the focus when the host passes
+// them. openfx names them kOfxInteractPropKeyModifiers and kOfxKeyModifier* (ofxInteract.h,
+// needing no extension), the proposed OFX 1.6 names; older openfx only had ofxNatron.h's
+// kNatronOfx names, which the overlays use while a plug-in's openfx lacks the kOfx ones (remove
+// that branch once every consumer's openfx has them). Without either, OFXS_HAVE_KEY_MODIFIERS is
+// unset and the overlays count the modifier keyDown/keyUp themselves.
+// OFXS_KEY_MODIFIER_SHIFT and OFXS_KEY_MODIFIER_CONTROL are the bits of getKeyModifiers() that
+// code under OFXS_HAVE_KEY_MODIFIERS tests, with either openfx: the consumers' own overlays use
+// them too, rather than the kOfx or kNatronOfx names. They are defined only when
+// OFXS_HAVE_KEY_MODIFIERS is.
+#if defined(kOfxInteractPropKeyModifiers)
 #define OFXS_HAVE_KEY_MODIFIERS 1
+#define OFXS_KEY_MODIFIER_SHIFT kOfxKeyModifierShift
+#define OFXS_KEY_MODIFIER_CONTROL kOfxKeyModifierControl
+#elif defined(OFX_EXTENSIONS_NATRON) && defined(kNatronOfxInteractPropKeyModifiers)
+#define OFXS_HAVE_KEY_MODIFIERS 1
+#define OFXS_KEY_MODIFIER_SHIFT kNatronOfxKeyModifierShift
+#define OFXS_KEY_MODIFIER_CONTROL kNatronOfxKeyModifierControl
 #endif
 
 // DrawSuite backend: see "Enabling the DrawSuite backend" above.
