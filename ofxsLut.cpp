@@ -398,6 +398,29 @@ rgb_to_hsl( float r,
     *h = h0;
 }
 
+// v sv f of hsl_to_rgb, where sv = (v - p) / v is the saturation of HSV: on float, and on MergeLimit, where it is
+// (v - p) f (as it is where v is not 0, and 0 where it is), so that the limit needs no division by an infinite value.
+// Two overloads rather than an if constexpr in a lambda inside the generic lambda: MSVC 19.44 doesn't discard the
+// branch that isn't taken there (C2228).
+static inline float
+hslVsf(float v,
+       float p,
+       float f)
+{
+    // v == 0 (l == 0, or s == -1) would give 0/0 or x/0, then NaN in t or q
+    const float sv = (v != 0.f) ? (v - p ) / v : 0.f;
+
+    return v * sv * f;
+}
+
+static inline MergeImages2D::MergeLimit
+hslVsf(const MergeImages2D::MergeLimit& v,
+       const MergeImages2D::MergeLimit& p,
+       float f)
+{
+    return (v.value() != 0.) ? (v - p) * f : MergeImages2D::MergeLimit(0.);
+}
+
 // An infinite s or l gives the limits of v, p, t and q (see "Infinite colours" in ofxsLut.h), where v sv f, the
 // product with the saturation sv = (v - p) / v of HSV, is (v - p) f (as it is where v is not 0, and 0 where it is), so
 // that the limit needs no division by an infinite value: l = inf and s = 1 give v = 1 and p = 2 l - v = inf.
@@ -428,16 +451,7 @@ hsl_to_rgb(float h,
     conversionOrLimit(r, g, b, [i, f, lowL](auto* r, auto* g, auto* b, auto s, auto l) {
         const auto v = lowL ? ( l * (1.0f + s) ) : (l + s - l * s);
         const auto p = l + l - v;
-        const auto vsf = [&] {
-            if constexpr (std::is_floating_point<decltype(v)>::value) {
-                // v == 0 (l == 0, or s == -1) would give 0/0 or x/0, then NaN in t or q
-                const float sv = (v != 0.f) ? (v - p ) / v : 0.f;
-
-                return v * sv * f;
-            } else {
-                return (v.value() != 0.) ? (v - p) * f : MergeImages2D::MergeLimit(0.);
-            }
-        }();
+        const auto vsf = hslVsf(v, p, f);
         const auto t = p + vsf;
         const auto q = v - vsf;
 
