@@ -14,13 +14,13 @@
 
 // The host's keyboard modifiers in the inArgs of the interact actions, by the names that the Support library reads:
 // openfx's kOfxInteractPropKeyModifiers and kOfxKeyModifier* (ofxInteract.h), or, in an older openfx, ofxNatron.h's
-// kNatronOfx names. These follow openfx, not SupportExt's OFXS_HAVE_KEY_MODIFIERS, so that a test sees the overlays
-// lose the host's modifiers.
+// kNatronOfx names, which it reads only with OFX_EXTENSIONS_NATRON. These follow openfx, not SupportExt's
+// OFXS_HAVE_KEY_MODIFIERS, so that a test sees the overlays lose the host's modifiers.
 #if defined(kOfxInteractPropKeyModifiers)
 #define SX_MOCK_PROP_KEY_MODIFIERS kOfxInteractPropKeyModifiers
 #define SX_MOCK_KEY_MODIFIER_SHIFT kOfxKeyModifierShift
 #define SX_MOCK_KEY_MODIFIER_CONTROL kOfxKeyModifierControl
-#elif defined(kNatronOfxInteractPropKeyModifiers)
+#elif defined(OFX_EXTENSIONS_NATRON) && defined(kNatronOfxInteractPropKeyModifiers)
 #define SX_MOCK_PROP_KEY_MODIFIERS kNatronOfxInteractPropKeyModifiers
 #define SX_MOCK_KEY_MODIFIER_SHIFT kNatronOfxKeyModifierShift
 #define SX_MOCK_KEY_MODIFIER_CONTROL kNatronOfxKeyModifierControl

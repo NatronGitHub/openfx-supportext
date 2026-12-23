@@ -193,10 +193,14 @@
 // (OFX::Interact::getKeyModifiers()): SupportExt's overlays then take Shift and Control from it,
 // which also gives the modifiers pressed before the overlay got the focus when the host passes
 // them. openfx names them kOfxInteractPropKeyModifiers and kOfxKeyModifier* (ofxInteract.h,
-// needing no extension); older openfx only had ofxNatron.h's kNatronOfx names, which the
-// overlays use while a plug-in's openfx lacks the kOfx ones (remove that branch once every
-// consumer's openfx has them). Without either, the overlays count the modifier keyDown/keyUp
-// themselves.
+// needing no extension), the proposed OFX 1.6 names; older openfx only had ofxNatron.h's
+// kNatronOfx names, which the overlays use while a plug-in's openfx lacks the kOfx ones (remove
+// that branch once every consumer's openfx has them). Without either, OFXS_HAVE_KEY_MODIFIERS is
+// unset and the overlays count the modifier keyDown/keyUp themselves.
+// OFXS_KEY_MODIFIER_SHIFT and OFXS_KEY_MODIFIER_CONTROL are the bits of getKeyModifiers() that
+// code under OFXS_HAVE_KEY_MODIFIERS tests, with either openfx: the consumers' own overlays use
+// them too, rather than the kOfx or kNatronOfx names. They are defined only when
+// OFXS_HAVE_KEY_MODIFIERS is.
 #if defined(kOfxInteractPropKeyModifiers)
 #define OFXS_HAVE_KEY_MODIFIERS 1
 #define OFXS_KEY_MODIFIER_SHIFT kOfxKeyModifierShift
