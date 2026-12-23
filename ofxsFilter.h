@@ -32,6 +32,7 @@
 #include <cstddef> // std::ptrdiff_t
 #include <climits> // INT_MIN, INT_MAX
 #include <type_traits> // std::integral_constant
+#include <utility> // std::index_sequence
 #include <cstring> // std::memmove
 #include <optional>
 #include <vector>
@@ -843,6 +844,27 @@ inline bool
 ofxsFilterIsNaN(const OfxsFilterLimit& v)
 {
     return v.isNaN();
+}
+
+// The n values from a set to v, without a loop: Apple clang turns a loop that stores a constant into a call to
+// memset_pattern16, a call at every pixel of the Rows kernels (a fifth of their time with Clamp, measured)
+template <class A, std::size_t... I>
+ALWAYS_INLINE
+void
+ofxsFilterFillOf(A* a,
+                 const A& v,
+                 std::index_sequence<I...>)
+{
+    ( (a[I] = v), ... );
+}
+
+template <int n, class A>
+ALWAYS_INLINE
+void
+ofxsFilterFill(A* a,
+               const A& v)
+{
+    ofxsFilterFillOf( a, v, std::make_index_sequence<n>() );
 }
 
 // Whether one of the n values v (double or float) is NaN, in one test: their sum is NaN if one of them is, or if they
@@ -3870,7 +3892,8 @@ ofxsFilterRowsColumnEnd(A v,
 // too, and r is clamped to it; with clipNegative, r is then 0 where negative (ofxsFilterRowsColumnEnd). Returns the
 // flags of the result (kOfxsFilterRowsAny, kOfxsFilterRowsBlack).
 template <class PIX, int nComponents, bool range, class A = double>
-inline unsigned char
+ALWAYS_INLINE
+unsigned char
 ofxsFilterRowsColumn(const char* base,
                      std::ptrdiff_t step,
                      const double* k,
@@ -3883,12 +3906,10 @@ ofxsFilterRowsColumn(const char* base,
                      typename std::common_type<A>::type* lo, // (not deduced: nullptr without range)
                      typename std::common_type<A>::type* hi)
 {
-    for (int c = 0; c < nComponents; ++c) {
-        r[c] = 0.;
-        if (range) {
-            lo[c] = HUGE_VAL;
-            hi[c] = -HUGE_VAL;
-        }
+    ofxsFilterFill<nComponents, A>( r, A(0.) );
+    if (range) {
+        ofxsFilterFill<nComponents, A>( lo, A(HUGE_VAL) );
+        ofxsFilterFill<nComponents, A>( hi, A(-HUGE_VAL) );
     }
     bool any = false;
     bool zero = false; // a zero sample has a nonzero weight
@@ -3956,9 +3977,11 @@ ofxsFilterRowsAdd(double k,
 // The end of a pixel of Rows, from its sum acc and with clamp its range [vmin, vmax]: 0 if no pixel was read (any
 // false); else with clamp, clamped to the range: in the passes, as a pass (ofxsFilterClampToPass); otherwise to the
 // range, and to 0 too where a tap outside the bounds had a nonzero weight (black). A: the type of the sums (double, or
-// OfxsFilterLimit for their limits). Returns whether a sum was NaN before its clamp.
+// OfxsFilterLimit for their limits). Returns whether a sum was NaN before its clamp. Always inlined: out of line, Apple
+// clang kept the sums and ranges of a pixel of the row buffer in memory, stored at every tap.
 template <int nComponents, bool clamp, class A = double>
-inline bool
+ALWAYS_INLINE
+bool
 ofxsFilterRowsFinish(const A* acc,
                      const A* vmin,
                      const A* vmax,
@@ -4210,11 +4233,9 @@ ofxsFilterInterpolate2DRows(double fx,
             A acc[nComponents];
             A vmin[nComponents];
             A vmax[nComponents];
-            for (int c = 0; c < nComponents; ++c) {
-                acc[c] = 0.;
-                vmin[c] = HUGE_VAL;
-                vmax[c] = -HUGE_VAL;
-            }
+            ofxsFilterFill<nComponents, A>( acc, A(0.) );
+            ofxsFilterFill<nComponents, A>( vmin, A(HUGE_VAL) );
+            ofxsFilterFill<nComponents, A>( vmax, A(-HUGE_VAL) );
             bool any = false;
             for (int i = 0; i < ta.n; ++i) {
                 const OfxsFilterRowsTaps<filter>* const t = columnTaps(i);
@@ -4239,11 +4260,9 @@ ofxsFilterInterpolate2DRows(double fx,
         A acc[nComponents];
         A vmin[nComponents];
         A vmax[nComponents];
-        for (int c = 0; c < nComponents; ++c) {
-            acc[c] = 0.;
-            vmin[c] = HUGE_VAL;
-            vmax[c] = -HUGE_VAL;
-        }
+        ofxsFilterFill<nComponents, A>( acc, A(0.) );
+        ofxsFilterFill<nComponents, A>( vmin, A(HUGE_VAL) );
+        ofxsFilterFill<nComponents, A>( vmax, A(-HUGE_VAL) );
         bool any = false;
         bool black = false;
         for (int i = 0; i < ta.n; ++i) {
@@ -4634,11 +4653,9 @@ private:
         A acc[nComponents];
         A vmin[nComponents];
         A vmax[nComponents];
-        for (int c = 0; c < nComponents; ++c) {
-            acc[c] = 0.;
-            vmin[c] = HUGE_VAL;
-            vmax[c] = -HUGE_VAL;
-        }
+        ofxsFilterFill<nComponents, A>( acc, A(0.) );
+        ofxsFilterFill<nComponents, A>( vmin, A(HUGE_VAL) );
+        ofxsFilterFill<nComponents, A>( vmax, A(-HUGE_VAL) );
         bool any = false;
         bool black = false;
         for (int i = 0; i < ta.n; ++i) {
