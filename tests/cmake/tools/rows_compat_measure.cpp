@@ -9,7 +9,8 @@
 // src x1 y1 x2 y2 format x1 y1 x2 y2 window x1 y1 x2 y2\n" then "rle K" and K pairs "count value": the
 // (x2 - x1) (y2 - y1) 4 floats of the source, rows bottom up. clamp: 0 none, 1 the source range, 2
 // eFilterClampNegative's Deringing, 3 its Clamp (negatives clipped), 4 both. Output per scene and mode: "render NAME
-// rows|compat pixel|buffer", then one line of RGBA values per row of the window.
+// rows|compat pixel|buffer", then one line of RGBA values per row of the window. Exits with 2 if SCENES.txt can't be
+// opened, 3 at a malformed scene.
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -42,21 +43,33 @@ main(int argc, char** argv)
         int filter, black, sb[4], fb[4], wb[4];
         double par, h[9];
         int clampArg = 0;
-        std::fscanf(in, " filter %d par %lf black %d clamp %d H", &filter, &par, &black, &clampArg);
+        // a malformed scene ends the input (exit 3)
+        bool read = std::fscanf(in, " filter %d par %lf black %d clamp %d H", &filter, &par, &black, &clampArg) == 4;
         for (double& v : h) {
-            std::fscanf(in, "%lf", &v);
+            read = read && (std::fscanf(in, "%lf", &v) == 1);
         }
-        std::fscanf(in, " src %d %d %d %d format %d %d %d %d window %d %d %d %d", &sb[0], &sb[1], &sb[2], &sb[3], &fb[0], &fb[1],
-                    &fb[2], &fb[3], &wb[0], &wb[1], &wb[2], &wb[3]);
+        read = read && (std::fscanf(in, " src %d %d %d %d format %d %d %d %d window %d %d %d %d", &sb[0], &sb[1], &sb[2], &sb[3], &fb[0],
+                                    &fb[1], &fb[2], &fb[3], &wb[0], &wb[1], &wb[2], &wb[3]) == 12);
+        int runs = 0; // run-length: runs pairs "count value"
+        read = read && (std::fscanf(in, " rle %d", &runs) == 1);
+        if ( !read || (sb[2] <= sb[0]) || (sb[3] <= sb[1]) ) {
+            std::fprintf(stderr, "rows_compat_measure: malformed scene %s\n", name);
+            std::fclose(in);
+
+            return 3;
+        }
         const int sw = sb[2] - sb[0], sh = sb[3] - sb[1];
         std::vector<float> data( (size_t)sw * sh * 4 );
-        int runs = 0; // run-length: runs pairs "count value"
-        std::fscanf(in, " rle %d", &runs);
         size_t at = 0;
         for (int r = 0; r < runs; ++r) {
-            long count;
-            float v;
-            std::fscanf(in, "%ld %f", &count, &v);
+            long count = 0;
+            float v = 0.f;
+            if (std::fscanf(in, "%ld %f", &count, &v) != 2) {
+                std::fprintf(stderr, "rows_compat_measure: malformed pixels in scene %s\n", name);
+                std::fclose(in);
+
+                return 3;
+            }
             for (long i = 0; i < count && at < data.size(); ++i) {
                 data[at++] = v;
             }
