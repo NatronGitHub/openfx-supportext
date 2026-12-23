@@ -108,6 +108,14 @@ Requirements
     pocketfft's code, and so need its licence notice, by whether they have
     it (`get_property(<var> TARGET <target> PROPERTY SUPPORTEXT_POCKETFFT_THREADS SET)`).
 
+  The global property `SUPPORTEXT_POCKETFFT_SOURCE`, set when
+  `cmake/SupportExt.cmake` is included (no target needed), is the unpatched
+  header's line for Natron's `tools/license/source-archive.sh collect -f`,
+  `pocketfft/<commit>/pocketfft_hdronly.h<TAB><sha256><TAB><url>`, for the
+  corresponding source of the bundles that ship pocketfft. The pin's
+  `SUPPORTEXT_POCKETFFT_COMMIT` and `SUPPORTEXT_POCKETFFT_SHA256` are
+  internal: CMake code reads that property.
+
   To upgrade pocketfft or add a patch, see
   [cmake/pocketfft-patches/README.md](cmake/pocketfft-patches/README.md).
   Nothing is downloaded unless a target calls the function or uses
