@@ -231,6 +231,16 @@ class FitOptions:
             generator whose intensity can't be negative: a negative one is
             then 0, and the black, if fitted, the pixel-weighted mean
             amplitude (the least-squares line under that bound).
+        non_negative_amplitude: True bounds the amplitude
+            L intensity + black at 0, for a generator that renders that
+            amplitude with either sign: the line is fitted per channel
+            with no sign constraint, and where it is negative at the
+            channel's lowest or highest level, the channel gets the
+            weighted least-squares line under L intensity + black >= 0 at
+            both (bound_amplitude(); Fit.amplitude_bounded). A fixed black
+            stays, and only the intensity is bounded, unless none
+            satisfies both (the line is then left free). Not with
+            non_negative_intensity (a ValueError).
         no_grain_size: per channel, None or the size (x, y), at render
             scale 1 as Fit.size_x and size_y, finite and at least 0, of its
             field if the channel has no grain at any level of the sample
@@ -246,6 +256,7 @@ class FitOptions:
     fixed_mix: typing.Optional[float] = None
     identify_blur: bool = True
     non_negative_intensity: bool = False
+    non_negative_amplitude: bool = False
     no_grain_size: typing.Sequence[typing.Optional[typing.Sequence[float]]] = (
         None, None, None)
 
@@ -296,13 +307,20 @@ class Fit:
         intensity: (3,) the intensity of each channel.
         black: (3,) the black of each channel.
         intensity_at_zero: per channel, whether the fitted intensity was
-            negative and FitOptions.non_negative_intensity set it to 0.
+            negative and FitOptions.non_negative_intensity set it to 0;
+            with FitOptions.non_negative_amplitude, whether the bound
+            (amplitude_bounded) constrained the intensity to 0.
         no_grain: per channel, whether no level has grain
             (MIN_GRAIN_SIGMA): its intensity is 0 and its black 0 (unless
             the options fix the black), its size not measured (see size_x).
         residual: the RMS misfit of the autocorrelations of the channels
             with grain at the lags 1..max_lag along x and y.
         skew: (3,) the measured skew, never fitted.
+        amplitude_bounded: per channel, with
+            FitOptions.non_negative_amplitude, whether the free line's
+            amplitude was negative at the lowest or highest level and a
+            bound is active: the intensity and the black are the bounded
+            least-squares line's.
     """
     size_x: np.ndarray
     size_y: np.ndarray
@@ -322,6 +340,8 @@ class Fit:
     no_grain: typing.List[bool]
     residual: float
     skew: np.ndarray
+    amplitude_bounded: typing.List[bool] = dataclasses.field(
+        default_factory=lambda: [False] * 3)
 
 
 @dataclasses.dataclass
@@ -986,6 +1006,72 @@ def _residual(cov, a_mat, channels, predicted, no_grain):
     return math.sqrt(squares / (2 * int(grain.sum()) * max(max_lag, 1)))
 
 
+def bound_amplitude(level, amplitude, weight, black_fixed, intensity,
+                    black):
+    """FitOptions.non_negative_amplitude's bound on the line (intensity,
+    black), the free fit of the points (level, amplitude, weight) (with
+    black_fixed, the fit of the intensity alone at that black): if
+    L intensity + black is negative at the lowest or highest level, the
+    weighted least-squares line under L intensity + black >= 0 at both
+    (the feasible KKT point of least weighted squares: the bound at the
+    lowest level active, at the highest, both, or intensity = black = 0);
+    with black_fixed, the intensity clamped into the interval that
+    satisfies both (unchanged if it is empty). With the black free, the
+    levels must spread (else unchanged), as fit() calls it. Points without
+    grain (every amplitude of weight above 0 is 0, Fit.no_grain) are left
+    unchanged.
+
+    Returns (intensity, black, whether a bound is active)."""
+    level = np.asarray(level, np.float64)
+    amplitude = np.asarray(amplitude, np.float64)
+    weight = np.asarray(weight, np.float64)
+    used = level[weight > 0.]
+    if not used.size:
+        return intensity, black, False
+    lo, hi = float(used.min()), float(used.max())
+    if lo * intensity + black >= 0. and hi * intensity + black >= 0.:
+        return intensity, black, False
+    if not np.any(amplitude[weight > 0.] != 0.):
+        # no grain, as Fit.no_grain: a fixed black below 0 would otherwise
+        # get an intensity
+        return intensity, black, False
+    if black_fixed:
+        i_min, i_max = -math.inf, math.inf
+        for edge in (lo, hi):
+            if edge > 0.:
+                i_min = max(i_min, -black / edge)
+            elif edge < 0.:
+                i_max = min(i_max, -black / edge)
+            elif black < 0.:
+                return intensity, black, False
+        if i_min > i_max:
+            return intensity, black, False
+        return max(i_min, min(intensity, i_max)), black, True
+    if not hi > lo:
+        return intensity, black, False
+
+    def squares(i, b):
+        return float((weight * (amplitude - b - i * level) ** 2).sum())
+
+    def through(edge):
+        d = level - edge
+        return float((weight * d * amplitude).sum()) / float(
+            (weight * d * d).sum())
+
+    best_i, best_b, best = 0., 0., squares(0., 0.)
+    i_lo = through(lo)
+    if i_lo >= 0.:
+        e = squares(i_lo, -lo * i_lo)
+        if e < best:
+            best_i, best_b, best = i_lo, -lo * i_lo, e
+    i_hi = through(hi)
+    if i_hi <= 0.:
+        e = squares(i_hi, -hi * i_hi)
+        if e < best:
+            best_i, best_b, best = i_hi, -hi * i_hi, e
+    return best_i, best_b, True
+
+
 def _fit_line(stats, cov, options, no_grain):
     """5. The intensity and the black, per channel: a weighted line fit of
     the amplitude against the level. A channel whose levels don't spread
@@ -995,9 +1081,11 @@ def _fit_line(stats, cov, options, no_grain):
     black. With options.non_negative_intensity, a negative intensity is
     0, and the black, unless options.fixed_black fixes it, the mean
     amplitude, also at a single level L < 0, where the bound tells the
-    two apart. A channel without grain (no_grain) has intensity 0.
-    Returns (intensity, black, black fixed, no signal, intensity at
-    zero)."""
+    two apart. With options.non_negative_amplitude, the line is free,
+    then bounded (bound_amplitude()) where its amplitude is negative at the
+    lowest or highest level. A channel without grain (no_grain) has
+    intensity 0. Returns (intensity, black, black fixed, no signal,
+    intensity at zero, amplitude bounded)."""
     fixed_black = options.fixed_black
     weights = np.array([s.pixel_count for s in stats.levels], np.float64)
     level = np.array([s.level for s in stats.levels])
@@ -1009,6 +1097,7 @@ def _fit_line(stats, cov, options, no_grain):
     black_fixed = [False] * 3
     no_signal = [False] * 3
     at_zero = [False] * 3
+    bounded = [False] * 3
     for c in range(3):
         lv, a = level[:, c], amplitude[:, c]
         mean_l = (weights * lv).sum() / weights.sum()
@@ -1032,6 +1121,12 @@ def _fit_line(stats, cov, options, no_grain):
             intensity[c] = ((weights * (lv - mean_l) * (a - mean_a)).sum()
                             / weights.sum() / spread)
             black[c] = mean_a - intensity[c] * mean_l
+        if options.non_negative_amplitude:
+            i, b, bounded[c] = bound_amplitude(lv, a, weights, black_fixed[c],
+                                               float(intensity[c]),
+                                               float(black[c]))
+            intensity[c], black[c] = i, b
+            at_zero[c] = bounded[c] and i == 0.
         if options.non_negative_intensity and intensity[c] < 0.:
             intensity[c] = 0.
             # (a single level fixed the black at 0 only to tell it from the
@@ -1040,7 +1135,7 @@ def _fit_line(stats, cov, options, no_grain):
                 black[c] = mean_a
                 black_fixed[c] = False
             at_zero[c] = True
-    return intensity, black, black_fixed, no_signal, at_zero
+    return intensity, black, black_fixed, no_signal, at_zero, bounded
 
 
 def fit(stats, model, options=None):
@@ -1057,8 +1152,9 @@ def fit(stats, model, options=None):
     Raises:
         ValueError: stats has no level, a render scale isn't finite and
             positive, the fixed mix is outside [-1, MIX_MAX], or a
-            no_grain_size isn't finite and at least 0 (the caller's
-            errors).
+            no_grain_size isn't finite and at least 0, or both
+            non_negative_intensity and non_negative_amplitude are set (the
+            caller's errors).
         SampleError: the sample has no grain (MIN_GRAIN_SIGMA), or its
             channels' grain can't be un-mixed.
     """
@@ -1071,6 +1167,9 @@ def fit(stats, model, options=None):
     if (options.fixed_mix is not None
             and not -1. <= options.fixed_mix <= MIX_MAX):
         raise ValueError("the fixed mix must be in [-1, MIX_MAX]")
+    if options.non_negative_intensity and options.non_negative_amplitude:
+        raise ValueError("non_negative_intensity and non_negative_amplitude"
+                         " exclude each other")
     for size in options.no_grain_size:
         if size is not None and not (np.shape(size) == (2,)
                                      and np.all(np.isfinite(size))
@@ -1214,7 +1313,7 @@ def fit(stats, model, options=None):
                   and max(lengths[k]) >= _SIZE_MAX * (1. - 1e-9))
              for k in range(3)]
     residual = _residual(cov, a_mat, channels, predicted, no_grain)
-    intensity, black, black_fixed, no_signal, at_zero = _fit_line(
+    intensity, black, black_fixed, no_signal, at_zero, bounded = _fit_line(
         stats, cov, options, no_grain)
     skew = np.array([_pooled(stats, lambda s, c=c: s.skew[c],
                              lambda s, c=c: _has_grain(s, c))
@@ -1222,7 +1321,7 @@ def fit(stats, model, options=None):
     return Fit(sizes[0], sizes[1], below, above, blur_sigma, identified,
                ambiguous, evidence, mix, mix_fixed, black_fixed, no_signal,
                intensity, black, at_zero, [bool(b) for b in no_grain],
-               residual, skew)
+               residual, skew, [bool(b) for b in bounded])
 
 
 def correlation_area(level, c, area_lag=AREA_LAG):

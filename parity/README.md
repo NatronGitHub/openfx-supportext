@@ -402,7 +402,10 @@ fixes the black of a channel flat at a level above 0 beside channels that
 spread, reports the sizes at the lookup's coarse end of a clean plate that
 doesn't match the sample, refuses a sample without grain (`SampleError`, also
 for float rounding at the level 100), bounds a negative intensity at 0 with
-`non_negative_intensity`, with and without a fixed black, identifies a
+`non_negative_intensity`, with and without a fixed black, bounds a line whose
+amplitude would be negative at the edge of the sampled levels with
+`non_negative_amplitude` (and `bound_amplitude()` gives the least squares of a
+brute-force grid search under that bound), identifies a
 blur
 of 1 pixel, with and without a mix, with the intensity and the black of the
 grain before the blur, and none in unblurred grain, a black strip without grain

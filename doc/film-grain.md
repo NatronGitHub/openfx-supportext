@@ -288,7 +288,7 @@ flowchart LR
 
 The sample's statistics come from [`measure()`](../ofxsGrainFit.cpp#L635-L662), the generator's from
 [`planeStats()`](../ofxsGrainFit.h#L200-L214) and [`planeStatsOfGrid()`](../ofxsGrainFit.cpp#L664-L729), computed once
-per irregularity, seed and frame, and [`fit()`](../ofxsGrainFit.cpp#L1312-L1535) combines them. All three are in
+per irregularity, seed and frame, and [`fit()`](../ofxsGrainFit.cpp#L1422-L1648) combines them. All three are in
 `ofxsGrainFit.h`, in the namespace `OFX::GrainFit`, with a numpy twin in [`parity/grainfit.py`](../parity/grainfit.py)
 that gives the same results within the rounding.
 
@@ -362,7 +362,7 @@ The inversion runs in five steps, in this order because each one uses the result
    for the three fields, each point with the size lookups, then gives the blur; when one is identified, steps 1, 3
    and 4 run again with each field's variance $V_k$ times the blur's variance factor $r_k$, and give the mix and
    the sizes under the blur (section 8.6).
-5. **Intensity and black** ([`fitLine()`](../ofxsGrainFit.cpp#L1268-L1309)). A line fit of $a_c$ against the level,
+5. **Intensity and black** ([`fitLine()`](../ofxsGrainFit.cpp#L1270-L1321)). A line fit of $a_c$ against the level,
    weighted by the pixel counts, gives $m_c$ and $b_c$, channel by channel. A channel whose levels don't spread can't
    tell the two apart. At a single level $L \neq 0$, its black $b$ is fixed at 0, unless the caller gives another value,
    and $m_c = (a_c - b) / L$. At the level 0, as in the green and blue of a red plate, the channel has no signal to
@@ -374,6 +374,16 @@ The inversion runs in five steps, in this order because each one uses the result
    under that bound instead: an intensity of 0, and a black equal to the pixel-weighted mean amplitude (a fixed black
    stays as it is). This also holds at a single level $L < 0$, as on a float plate, where $(a_c - 0) / L$ is negative:
    the bound tells the intensity from the black there, so the black is no longer fixed at 0 and keeps the grain.
+   A generator that renders the amplitude $m_c L + b_c$ with either sign (a negative amplitude flips the grain, which
+   the sample can't tell) sets `FitOptions::nonNegativeAmplitude` instead: the line is fitted with no sign constraint,
+   and where it is negative at the channel's lowest or highest level $L_{\min}$, $L_{\max}$ (a line is negative
+   somewhere in that range only there), [`boundAmplitude()`](../ofxsGrainFit.cpp#L1324-L1420) replaces it with the
+   least-squares line, in the same weights, under $m_c L_{\min} + b_c \ge 0$ and $m_c L_{\max} + b_c \ge 0$. The
+   problem is convex with two parameters, so its optimum is the feasible point of least squares among its
+   Karush-Kuhn-Tucker points: the line through $(L_{\min}, 0)$, feasible at $L_{\max}$ if $m_c \ge 0$, the line through
+   $(L_{\max}, 0)$, feasible at $L_{\min}$ if $m_c \le 0$, and $m_c = b_c = 0$. With a fixed black, the intensity
+   alone is clamped into the interval that satisfies both. A channel without grain is not bounded, and
+   `Fit::amplitudeBounded` says which channels got the bound.
 
 The fit also reports the residual ([`residual()`](../ofxsGrainFit.cpp#L1235-L1259)), the RMS difference between the
 measured autocorrelations of the channels with grain and those of the fitted model, and the measured skew.
@@ -588,7 +598,7 @@ autocorrelation along $x$ and $y$ at the lags 1 to 32, the 3 × 3 correlation an
 tolerance is the larger of a fixed floor (5 % on the standard deviation, 0.03 on the correlations, 0.05 on the frame
 correlations) and four standard errors of the difference. The standard errors come from the effective number of
 samples of each side, the pixel count divided by the correlation area, the sum of the squared autocorrelation over
-the 2-D lags. [`compare()`](../ofxsGrainFit.cpp#L1569-L1647) takes that area as separable, the product of the sums
+the 2-D lags. [`compare()`](../ofxsGrainFit.cpp#L1682-L1760) takes that area as separable, the product of the sums
 along $x$ and along $y$, which is 0.97 to 0.99 times the 2-D sum that `parity/grainstats.py` computes, on this noise
 from 1.5 to 12 pixels. A small sample so
 gets a wider tolerance, and a real difference still fails: in the functional test, three other seeds pass, and a 10 %

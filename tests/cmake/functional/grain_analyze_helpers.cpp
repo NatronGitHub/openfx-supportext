@@ -7,7 +7,7 @@
 // - describeFit(): the whole message of a fit without caveats (the pixels, the frames, the levels and the misfit; with
 //   a mix param, and without one: no Correlation), one frame and one level (singular), and each caveat line (a size
 //   below the limit, an intensity set to 0 by its bound on a sloping sample and on a single level below 0, a single
-//   level, within its tolerance, no signal, no grain, which hides the others of its channel, a fixed mix, without the
+//   level, within its tolerance, a bounded amplitude, no signal, no grain, which hides the others of its channel, a fixed mix, without the
 //   clean input, named by DescribeOptions, at a render scale other than 1, a host without temporal clip access), each
 //   on its own line, and none for the black and the mix that the caller fixed; frame numbers in full, and no frame;
 //   describeCoarseFit()'s warning;
@@ -191,6 +191,27 @@ checkDescribe()
         r.stats.levels = { level(-0.1, 0.2, 0.2), level(-0.1 + 2e-6, 0.5, 0.5) };
         checkLine(GF::describeFit(f, r), "The red grain doesn't get stronger with the brightness in the sample: its "
                   "Intensity is set to 0, and Black to its mean amplitude.", "describeFit: levels 2e-6 apart slope");
+    }
+    {
+        // a bounded amplitude (nonNegativeAmplitude): its sentence alone, also where the bound set the intensity to 0
+        GF::Fit f = fit();
+        f.amplitudeBounded = redBlue;
+        f.intensityAtZero = red;
+        const std::string m = GF::describeFit( f, result() );
+        checkLine(m, "The red and blue grain's amplitude (Intensity times the level, plus Black) would be negative at the "
+                  "darkest or the brightest level of the sample: Intensity and Black are set to the closest fit that keeps "
+                  "it at 0 or above there.", "describeFit: a bounded amplitude");
+        check(lines(m) == 2, "describeFit: a bounded amplitude is not also an intensity at 0");
+        // the caller's fixed black: the bound sets Intensity alone, and the message doesn't say Black is set
+        GF::SampleResult r = result();
+        r.fitOptions.fixedBlack = 0.;
+        f.blackFixed = all;
+        f.amplitudeBounded = red;
+        const std::string fixed = GF::describeFit(f, r);
+        checkLine(fixed, "The red grain's amplitude (Intensity times the level, plus Black) would be negative at the "
+                  "darkest or the brightest level of the sample: Intensity is set to the closest fit that keeps it at 0 or "
+                  "above there.", "describeFit: a bounded amplitude at a fixed black");
+        check(lines(fixed) == 2, "describeFit: a bounded amplitude at a fixed black, its sentence alone");
     }
     {
         GF::Fit f = fit();

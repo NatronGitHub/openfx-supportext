@@ -1264,7 +1264,9 @@ residual(const NoiseCov& noise,
 // amplitude, and its intensity, which any value fits as well, is the smallest, 0. FitOptions::fixedBlack fixes the
 // black of every channel. With FitOptions::nonNegativeIntensity, a negative intensity is the least-squares line under
 // the bound Intensity >= 0: Intensity 0, and the black, unless FitOptions::fixedBlack fixes it, the pixel-weighted
-// mean amplitude, also at a single level L < 0 (a float plate), where the bound tells the two apart.
+// mean amplitude, also at a single level L < 0 (a float plate), where the bound tells the two apart. With
+// FitOptions::nonNegativeAmplitude, the line is free, then bounded (boundAmplitude()) where its amplitude L Intensity +
+// Black is negative at the lowest or highest level, over the same points and weights.
 void
 fitLine(const SampleStats& stats,
         const NoiseCov& noise,
@@ -1296,6 +1298,16 @@ fitLine(const SampleStats& stats,
                                   / spread;
             result.black[c] = meanA - result.intensity[c] * meanL;
         }
+        if (options.nonNegativeAmplitude) {
+            LinePoints points;
+            for (const LevelStats& s : stats.levels) {
+                points.level.push_back(s.level[c]);
+                points.amplitude.push_back( amplitude(s) );
+                points.weight.push_back( double(s.pixelCount) );
+            }
+            result.amplitudeBounded[c] = boundAmplitude(points, result.blackFixed[c], result.intensity[c], result.black[c]);
+            result.intensityAtZero[c] = result.amplitudeBounded[c] && (result.intensity[c] == 0.);
+        }
         if (options.nonNegativeIntensity && result.intensity[c] < 0.) {
             result.intensity[c] = 0.;
             // (a single level fixed the black at 0 only to tell it from the intensity, which the bound now fixes)
@@ -1308,6 +1320,104 @@ fitLine(const SampleStats& stats,
     }
 }
 } // namespace
+
+bool
+boundAmplitude(const LinePoints& points,
+               bool blackFixed,
+               double& intensity,
+               double& black)
+{
+    const std::size_t n = (std::min)( points.level.size(), (std::min)( points.amplitude.size(), points.weight.size() ) );
+    double lo = kInfinity;
+    double hi = -kInfinity;
+    for (std::size_t i = 0; i < n; ++i) {
+        if (points.weight[i] > 0.) {
+            lo = (std::min)(lo, points.level[i]);
+            hi = (std::max)(hi, points.level[i]);
+        }
+    }
+    if ( !(lo <= hi) || ( (lo * intensity + black >= 0.) && (hi * intensity + black >= 0.) ) ) {
+        return false; // (no point, or within the bound)
+    }
+    bool grain = false;
+    for (std::size_t i = 0; i < n; ++i) {
+        grain = grain || (points.weight[i] > 0. && points.amplitude[i] != 0.);
+    }
+    if (!grain) {
+        return false; // (no grain, as Fit::noGrain: a fixed black below 0 would otherwise get an intensity)
+    }
+    if (blackFixed) {
+        // one parameter: the interval of the intensities that satisfy black + L intensity >= 0 at lo and hi, into which
+        // the least-squares intensity (a convex quadratic) is clamped
+        double iMin = -kInfinity;
+        double iMax = kInfinity;
+        for (double L : { lo, hi }) {
+            if (L > 0.) {
+                iMin = (std::max)(iMin, -black / L);
+            } else if (L < 0.) {
+                iMax = (std::min)(iMax, -black / L);
+            } else if (black < 0.) {
+                return false; // (no intensity gives a level 0 an amplitude of at least 0)
+            }
+        }
+        if (iMin > iMax) {
+            return false;
+        }
+        intensity = (std::max)( iMin, (std::min)(intensity, iMax) );
+
+        return true;
+    }
+    if ( !(hi > lo) ) {
+        return false; // (a single level, whose black fit() fixes)
+    }
+    // the KKT points other than the free line (which is outside the bound): the bound at lo active, black = -lo I,
+    // feasible at hi if I >= 0; at hi, black = -hi I, feasible at lo if I <= 0; both, I = black = 0
+    const auto squares = [&](double I, double B) {
+        double sum = 0.;
+        for (std::size_t i = 0; i < n; ++i) {
+            const double e = points.amplitude[i] - B - I * points.level[i];
+            sum += points.weight[i] * e * e;
+        }
+
+        return sum;
+    };
+    const auto through = [&](double L0) { // the least-squares line through (L0, 0)
+        double num = 0.;
+        double den = 0.;
+        for (std::size_t i = 0; i < n; ++i) {
+            const double d = points.level[i] - L0;
+            num += points.weight[i] * d * points.amplitude[i];
+            den += points.weight[i] * d * d;
+        }
+
+        return num / den; // (den > 0: the levels spread)
+    };
+    double bestI = 0.;
+    double bestB = 0.;
+    double best = squares(0., 0.);
+    const double iLo = through(lo);
+    if (iLo >= 0.) {
+        const double e = squares(iLo, -lo * iLo);
+        if (e < best) {
+            best = e;
+            bestI = iLo;
+            bestB = -lo * iLo;
+        }
+    }
+    const double iHi = through(hi);
+    if (iHi <= 0.) {
+        const double e = squares(iHi, -hi * iHi);
+        if (e < best) {
+            best = e;
+            bestI = iHi;
+            bestB = -hi * iHi;
+        }
+    }
+    intensity = bestI;
+    black = bestB;
+
+    return true;
+} // boundAmplitude
 
 Fit
 fit(const SampleStats& stats,
@@ -1324,6 +1434,9 @@ fit(const SampleStats& stats,
     }
     if ( options.fixedMix && !(*options.fixedMix >= -1. && *options.fixedMix <= kMixMax) ) {
         throw std::invalid_argument("GrainFit::fit: the fixed mix must be in [-1, kMixMax]");
+    }
+    if (options.nonNegativeIntensity && options.nonNegativeAmplitude) {
+        throw std::invalid_argument("GrainFit::fit: nonNegativeIntensity and nonNegativeAmplitude exclude each other");
     }
     for (const std::optional<std::array<double, 2>>& size : options.noGrainSize) {
         if ( size && !( std::isfinite( (*size)[0] ) && std::isfinite( (*size)[1] ) && (*size)[0] >= 0. && (*size)[1] >= 0. ) ) {

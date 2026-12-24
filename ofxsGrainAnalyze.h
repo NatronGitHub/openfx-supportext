@@ -587,7 +587,8 @@ describeFit(const Fit& fit,
                            : std::string(", and set the sizes, the intensities and Black")) +
                       ". The RMS misfit of the grain's autocorrelations is " + Detail::formatG(fit.residual) + ".";
     // (a single level below 0 has no brightness range: the bound, not the sample, set its Intensity to 0)
-    std::array<bool, 3> belowLimit{}, intensityAtZero{}, singleLevel{}, singleNegativeLevel{}, noSignal{};
+    std::array<bool, 3> belowLimit{}, intensityAtZero{}, singleLevel{}, singleNegativeLevel{}, noSignal{}, bounded{};
+    std::array<bool, 3> boundedLine{}, boundedIntensity{};
     for (int c = 0; c < 3; ++c) {
         double lowest = std::numeric_limits<double>::infinity(), highest = -lowest;
         for (const LevelStats& l : result.stats.levels) {
@@ -599,8 +600,12 @@ describeFit(const Fit& fit,
         // that spread by a few 1e-6), the channel just gets the sloping sample's sentence below, which is still true
         const bool oneLevel = (highest - lowest) <= 1e-6 * (std::max)( 1., std::fabs(highest) );
         belowLimit[c] = fit.belowLimit[c] && !fit.noGrain[c];
-        intensityAtZero[c] = fit.intensityAtZero[c] && !oneLevel && !fit.noGrain[c];
-        singleNegativeLevel[c] = fit.intensityAtZero[c] && oneLevel && !fit.noGrain[c];
+        // (a bounded amplitude has its own sentence: FitOptions::nonNegativeAmplitude)
+        bounded[c] = fit.amplitudeBounded[c] && !fit.noGrain[c];
+        boundedLine[c] = bounded[c] && !fit.blackFixed[c];
+        boundedIntensity[c] = bounded[c] && fit.blackFixed[c]; // (a fixed black: the bound sets Intensity alone)
+        intensityAtZero[c] = fit.intensityAtZero[c] && !oneLevel && !fit.noGrain[c] && !bounded[c];
+        singleNegativeLevel[c] = fit.intensityAtZero[c] && oneLevel && !fit.noGrain[c] && !bounded[c];
         singleLevel[c] = fit.blackFixed[c] && !result.fitOptions.fixedBlack && !fit.noGrain[c]; // (not the caller's black)
         noSignal[c] = fit.noSignal[c] && !fit.noGrain[c];
     }
@@ -611,6 +616,15 @@ describeFit(const Fit& fit,
     if ( Detail::any(intensityAtZero) ) {
         msg += "\nThe " + channelList(intensityAtZero) + " grain doesn't get stronger with the brightness in the sample: "
                "its Intensity is set to 0, and Black to its mean amplitude.";
+    }
+    for (int fixed = 0; fixed < 2; ++fixed) {
+        const std::array<bool, 3>& channels = fixed ? boundedIntensity : boundedLine;
+        if ( Detail::any(channels) ) {
+            msg += "\nThe " + channelList(channels) + " grain's amplitude (Intensity times the level, plus Black) would "
+                   "be negative at the darkest or the brightest level of the sample: " +
+                   (fixed ? "Intensity is" : "Intensity and Black are") +
+                   " set to the closest fit that keeps it at 0 or above there.";
+        }
     }
     if ( Detail::any(singleLevel) ) {
         msg += "\nThe sample has a single brightness level in " + channelList(singleLevel) + ", which can't tell "

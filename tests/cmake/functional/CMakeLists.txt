@@ -308,7 +308,8 @@ add_subdirectory(otherdir)
 #      level, a fixed mix, render scale, a local mean, the minimum clamp, frames, a level without grain, channels
 #      without signal, a channel flat above 0, a clean plate that doesn't match (aboveLimit), the bound of
 #      nonNegativeIntensity, with and without a fixed black, pixels that aren't finite, a negative row stride), the
-#      refusal of a sample without grain, and compare() (seeds pass, a 10 % size or intensity change fails).
+#      refusal of a sample without grain, compare() (seeds pass, a 10 % size or intensity change fails), and
+#      nonNegativeAmplitude (each bound active on rendered grain; boundAmplitude() against a brute-force search).
 #      Built with -O2 (see sx_test_optimise below); functional_grain_fit_twin checks parity/grainfit.py against it.
 #    - grain_analyze: GrainFit::analyzeSample() (ofxsGrainAnalyze.h, GRAINFIT) on the fake host, with synthetic grain
 #      of GrainOFX's model: the fitted sizes, intensities and blacks on 8-bit, 16-bit and float RGBA and 8-bit RGB
