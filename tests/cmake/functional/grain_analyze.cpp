@@ -29,6 +29,8 @@
 //   1 has no pair, lag 2 has); a later frame with smaller bounds adds only its pixels (its errors printed); on a host without temporal
 //   access, only the current frame is fetched (onlyCurrentFrame); the progress callback is called after each frame,
 //   the frames before the first image included, and stops the analysis when it returns false (cancelled, no error);
+//   a std::bad_alloc during the analysis is the error kOutOfMemory; the result records the render scale and whether a
+//   source was given (SampleResult::renderScale, hasSource), on success and on failure;
 // - the errors, by their messages: an empty rectangle, an invalid render scale, a frame range outside the clip's or
 //   too long for the budget (fetching nothing), no image, no clean image, a half-float or an Alpha sample, a rectangle
 //   outside the image or only touching its edge, a rectangle too small, a sample over the budget (fetching only its
@@ -49,6 +51,7 @@
 #include <cstring>
 #include <map>
 #include <memory>
+#include <new> // std::bad_alloc
 #include <string>
 #include <vector>
 
@@ -413,6 +416,7 @@ checkFit()
         check(r.pixelCount == std::int64_t(w) * h, id, "every pixel of the window is measured");
         check(r.stats.levels.size() == kLevels.size(), id, "one level per strip");
         check(r.pixelAspectRatio == c.par, id, "the pixel aspect ratio");
+        check(r.renderScale.x == c.rs && r.renderScale.y == c.rs && r.hasSource, id, "the render scale and the source, recorded");
         // the fit's options, kept for a refit: the render scale over the pixel aspect ratio along x
         check(r.fitOptions.renderScale == std::array<double, 2>{ { c.rs / c.par, c.rs } }, id, "the fit's options: the render scale");
         const GF::Fit refit = GF::fit(r.stats, model(), r.fitOptions);
@@ -492,6 +496,7 @@ checkLocalMean()
         check(e.black <= kAccuracyLocalMean.black, "local mean", "the blacks");
     }
     check(gFetched[fx.sourceHandle].empty(), "local mean", "no source fetched");
+    check(!r.hasSource, "local mean", "no source, recorded");
 }
 
 void
@@ -581,6 +586,18 @@ checkFrames()
         const GF::SampleResult r = fx.analyze(req);
         check(!r.ok && r.cancelled && r.error.empty(), "cancel", "cancelled, not an error");
         check( (gFetched[fx.sampleHandle] == std::vector<double>{ 1. }), "cancel", "stops after the first frame" );
+    }
+    {
+        // running out of memory is an error for the user, with the request's render scale still recorded
+        Fixture fx;
+        fx.add(Look(), 1.);
+        fx.add(Look(), 2.);
+        GF::SampleRequest req = request(1., 2.);
+        req.renderScale = { 1., 1. };
+        req.progress = [](double) -> bool { throw std::bad_alloc(); };
+        const GF::SampleResult r = fx.analyze(req);
+        check(!r.ok && !r.cancelled && r.error == GF::kOutOfMemory, "bad_alloc", "kOutOfMemory");
+        check(r.renderScale.x == 1. && r.hasSource, "bad_alloc", "the render scale and the source, recorded");
     }
     {
         // the frames before the first image report their progress too, and can be cancelled

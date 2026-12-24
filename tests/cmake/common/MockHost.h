@@ -241,6 +241,9 @@ struct Write
 {
     std::string param;
     std::vector<double> value; // the components (a Boolean or a Choice as 0, 1...)
+    bool atTime = false; // written by paramSetValueAtTime (at time), else by paramSetValue
+    double time = 0.;
+    bool inEditBlock = false; // written between a paramEditBegin and its paramEditEnd
 };
 
 /// A param instance: its type (kOfxParamTypeDouble2D...), its value and its properties. Its value at time t is
@@ -347,9 +350,10 @@ getValueV(Param* p, double time, va_list ap)
     return kOfxStatOK;
 }
 
-// set p from the values of ap (paramSetValue's variadic arguments), and log the write
+// set p from the values of ap (paramSetValue's variadic arguments), and log the write (with its time if atTime:
+// paramSetValueAtTime's)
 inline OfxStatus
-setValueV(Param* p, va_list ap)
+setValueV(Param* p, va_list ap, bool atTime = false, double time = 0.)
 {
     if ( currentHost() && (currentHost()->refusedWrites > 0) ) {
         --currentHost()->refusedWrites;
@@ -358,6 +362,9 @@ setValueV(Param* p, va_list ap)
     }
     Write w;
     w.param = p->name;
+    w.atTime = atTime;
+    w.time = time;
+    w.inEditBlock = currentHost() && (currentHost()->editBlocksBegun > currentHost()->editBlocksEnded);
     if (p->type == kOfxParamTypeString) {
         p->str = va_arg(ap, const char*);
     } else {
@@ -447,7 +454,7 @@ paramSetValueAtTime(OfxParamHandle h, OfxTime time, ...)
 {
     va_list ap;
     va_start(ap, time);
-    const OfxStatus st = setValueV(param(h), ap);
+    const OfxStatus st = setValueV(param(h), ap, true, time);
     va_end(ap);
 
     return st;

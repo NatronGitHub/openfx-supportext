@@ -364,8 +364,8 @@ struct Comparison
     std::size_t statistics = 0; // the statistics compared
 };
 
-// The largest lag of correlationArea(), in pixels.
-constexpr int kAreaLag = 32;
+// The largest lag of correlationArea(), in pixels (inline: ofxsGrainAnalyze.h's inline functions odr-use it).
+inline constexpr int kAreaLag = 32;
 
 // The correlation area of channel c of a level, in square pixels: the sum of the squared autocorrelation over the
 // 2-D lags, taken as separable, (1 + 2 sum rho_x(d)^2) (1 + 2 sum rho_y(d)^2) over the lags 1 to kAreaLag, at

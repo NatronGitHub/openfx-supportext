@@ -315,8 +315,13 @@ add_subdirectory(otherdir)
 #      samples, at render scales 1 and 0.5 and pixel aspect ratios 1 and 2, the fit options kept for a refit, the
 #      sample window (partly outside the image), the clipped and transparent pixels left out, without a source (local
 #      mean), the frames (the clip's range, a moving plate with a clean source per frame, missing images and a gap, a
-#      later frame with smaller bounds, a host without temporal clip access, the progress and its cancel) and the error
-#      messages. Built with -O2.
+#      later frame with smaller bounds, a host without temporal clip access, the progress and its cancel), the error
+#      messages (std::bad_alloc's included) and the render scale and source recorded in the result. Built with -O2.
+#    - grain_analyze_helpers: the plug-in side of Analyze Sample in ofxsGrainAnalyze.h, shared by SeGrain and
+#      GrainOFX, on the fake host: describeFit()'s and describeCoarseFit()'s messages (each caveat, the labels of
+#      DescribeOptions, the caller's fixed black and mix), setAnalyzedValue() on params with and without keys, and
+#      setSampleDefaults()'s rectangle (under and over 256, odd sides), frame range (from the current frame, within
+#      the pixel-frame budget), edit block and the cases that keep the params.
 sx_test_program(functional_overlay_pen overlay_pen.cpp)
 supportext_add_sources(functional_overlay_pen COMPONENTS POSITION_INTERACT TRANSFORM_INTERACT
                        RECTANGLE_INTERACT RAMP TRACKING)
@@ -577,6 +582,8 @@ sx_test_optimise(functional_grain_fit)
 sx_test_program(functional_grain_analyze grain_analyze.cpp)
 supportext_add_sources(functional_grain_analyze COMPONENTS GRAINFIT)
 sx_test_optimise(functional_grain_analyze)
+sx_test_program(functional_grain_analyze_helpers grain_analyze_helpers.cpp)
+supportext_add_sources(functional_grain_analyze_helpers COMPONENTS GRAINFIT)
 # the public target property SUPPORTEXT_POCKETFFT_THREADS (cmake/SupportExt.cmake) tells which targets use
 # pocketfft: GRAINFIT's, OFF (NO_MULTITHREADING); a target without pocketfft doesn't have it
 get_property(_sx_threads TARGET functional_grain_fit PROPERTY SUPPORTEXT_POCKETFFT_THREADS)
