@@ -201,11 +201,6 @@ protected:
 
     DrawStateEnum _drawState;
     MouseStateEnum _mouseState;
-    // the modifier keys that are down: counted from keyDown/keyUp, used for the redraws and the
-    // orientation, and for the state without the Support library's modifiers
-    // (OFXS_HAVE_KEY_MODIFIERS unset)
-    int _modifierStateCtrl;
-    int _modifierStateShift;
     // center mode: a plain drag of the center point moves the center, and nothing else (no
     // translate param, or centerIsPivot false); otherwise it moves the translate, and a Control
     // drag moves the center and compensates the translate, so that the image stays in place
@@ -214,6 +209,8 @@ protected:
     // pivot), Shift
     bool ctrlDown() const;
     bool shiftDown() const;
+    // a modifier key whose keyDown or keyUp changes what is drawn
+    bool isRedrawingModifierKey(const OFX::KeyArgs &args) const;
     OrientationEnum _orientation;
     ImageEffect* _effect;
     Interact* _interact;

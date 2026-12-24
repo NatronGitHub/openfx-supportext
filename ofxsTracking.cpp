@@ -1290,48 +1290,13 @@ TrackerRegionInteract::penUp(const PenArgs &args)
 bool
 TrackerRegionInteract::ctrlDown() const
 {
-#ifdef OFXS_HAVE_KEY_MODIFIERS
     return (getKeyModifiers() & OFXS_KEY_MODIFIER_CONTROL) != 0;
-#else
-    return _controlDown > 0;
-#endif
-}
-
-bool
-TrackerRegionInteract::keyDown(const KeyArgs &args)
-{
-    if ( (args.keySymbol == kOfxKey_Control_L) || (args.keySymbol == kOfxKey_Control_R) ) {
-        ++_controlDown;
-    } else if ( (args.keySymbol == kOfxKey_Alt_L) || (args.keySymbol == kOfxKey_Alt_R) ) {
-        ++_altDown;
-    }
-
-    return false;
-}
-
-bool
-TrackerRegionInteract::keyUp(const KeyArgs &args)
-{
-    if ( (args.keySymbol == kOfxKey_Control_L) || (args.keySymbol == kOfxKey_Control_R) ) {
-        if (_controlDown > 0) {
-            --_controlDown;
-        }
-    } else if ( (args.keySymbol == kOfxKey_Alt_L) || (args.keySymbol == kOfxKey_Alt_R) ) {
-        if (_altDown > 0) {
-            --_altDown;
-        }
-    }
-
-    return false;
 }
 
 /** @brief Called when the interact is loses input focus */
 void
 TrackerRegionInteract::loseFocus(const FocusArgs & /*args*/)
 {
-    // reset the modifiers state
-    _controlDown = 0;
-    _altDown = 0;
     _ds = eDrawStateInactive;
     _ms = eMouseStateIdle;
     // the host restores its own cursor

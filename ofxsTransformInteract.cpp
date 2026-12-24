@@ -57,7 +57,7 @@
 
 // the parameter ranges and default coordinate systems left to Support (DaVinci Resolve clamps params without a range)
 #ifndef OFXS_SUPPORT_HAS_SPEC_PARAM_DEFAULTS
-#error "SupportExt needs NatronGitHub openfx a5d55f0a (2026-12-09) or later; this one predates 96a53ac4, whose Support library sets the spec param defaults"
+#error "SupportExt needs NatronGitHub openfx 48851891 (2026-12-23) or later; this one predates 96a53ac4, whose Support library sets the spec param defaults"
 #endif
 
 using namespace OFX;
@@ -312,8 +312,6 @@ TransformInteractHelper::TransformInteractHelper(ImageEffect* effect,
                                                  bool centerIsPivot)
     : _drawState(eInActive)
     , _mouseState(eReleased)
-    , _modifierStateCtrl(0)
-    , _modifierStateShift(0)
     , _centerMode(true)
     , _orientation(eOrientationAllDirections)
     , _effect(effect)
@@ -404,9 +402,6 @@ TransformInteractHelper::TransformInteractHelper(ImageEffect* effect,
         _interact->addParamToSlaveTo(_invert);
     }
     _centerMode = !_translate || !centerIsPivot;
-    if (_centerMode) {
-        _modifierStateCtrl = 1;
-    }
 }
 
 void
@@ -1703,45 +1698,27 @@ TransformInteractHelper::penUp(const PenArgs &args)
     return ret;
 }
 
-// keyDown just updates the modifier state
+// keyDown and keyUp redraw on a modifier event (Control only outside center mode, where it is
+// always on): the drawn state comes from the Support library's modifiers (getKeyModifiers()),
+// which are already updated. Note that on the Mac: cmd/apple/cloverleaf is kOfxKey_Control_L,
+// ctrl is kOfxKey_Meta_L, alt/option is kOfxKey_Alt_L.
+bool
+TransformInteractHelper::isRedrawingModifierKey(const KeyArgs &args) const
+{
+    return ( !_centerMode && ( (args.keySymbol == kOfxKey_Control_L) || (args.keySymbol == kOfxKey_Control_R) ) ) ||
+           (args.keySymbol == kOfxKey_Shift_L) || (args.keySymbol == kOfxKey_Shift_R);
+}
+
 bool
 TransformInteractHelper::keyDown(const KeyArgs &args)
 {
     // Always process, even if interact is not open, since this concerns modifiers
-    //if (!_interactOpen->getValueAtTime(args.time)) {
-    //    return false;
-    //}
-
-    // Note that on the Mac:
-    // cmd/apple/cloverleaf is kOfxKey_Control_L
-    // ctrl is kOfxKey_Meta_L
-    // alt/option is kOfxKey_Alt_L
-    bool mustRedraw = false;
-
-    // the two control keys may be pressed consecutively, be aware about this
-    if ( !_centerMode && ( (args.keySymbol == kOfxKey_Control_L) || (args.keySymbol == kOfxKey_Control_R) ) ) {
-        mustRedraw = (_modifierStateCtrl == 0);
-        ++_modifierStateCtrl;
-    }
     if ( (args.keySymbol == kOfxKey_Shift_L) || (args.keySymbol == kOfxKey_Shift_R) ) {
-        mustRedraw = (_modifierStateShift == 0);
-        ++_modifierStateShift;
-        if (_modifierStateShift > 0) {
-            _orientation = eOrientationNotSet;
-        }
+        _orientation = eOrientationNotSet;
     }
-#ifdef OFXS_HAVE_KEY_MODIFIERS
-    // the drawn state comes from Support's modifiers, which the counters may not follow (a
-    // modifier pressed before the overlay got the focus): redraw on every modifier event
-    if ( ( !_centerMode && ( (args.keySymbol == kOfxKey_Control_L) || (args.keySymbol == kOfxKey_Control_R) ) ) ||
-         (args.keySymbol == kOfxKey_Shift_L) || (args.keySymbol == kOfxKey_Shift_R) ) {
-        mustRedraw = true;
-    }
-#endif
-    if (mustRedraw) {
+    if ( isRedrawingModifierKey(args) ) {
         _interact->requestRedraw();
     }
-    //std::cout << std::hex << args.keySymbol << std::endl;
 
     // modifiers are not "caught"
     return false;
@@ -1753,64 +1730,25 @@ TransformInteractHelper::ctrlDown() const
     if (_centerMode) {
         return true;
     }
-#ifdef OFXS_HAVE_KEY_MODIFIERS
+
     return (_interact->getKeyModifiers() & OFXS_KEY_MODIFIER_CONTROL) != 0;
-#else
-    return _modifierStateCtrl > 0;
-#endif
 }
 
 bool
 TransformInteractHelper::shiftDown() const
 {
-#ifdef OFXS_HAVE_KEY_MODIFIERS
     return (_interact->getKeyModifiers() & OFXS_KEY_MODIFIER_SHIFT) != 0;
-#else
-    return _modifierStateShift > 0;
-#endif
 }
 
-// keyUp just updates the modifier state
 bool
 TransformInteractHelper::keyUp(const KeyArgs &args)
 {
     // Always process, even if interact is not open, since this concerns modifiers
-    //if (!_interactOpen->getValueAtTime(args.time)) {
-    //    return false;
-    //}
-
-    bool mustRedraw = false;
-
-    if ( !_centerMode && ( (args.keySymbol == kOfxKey_Control_L) || (args.keySymbol == kOfxKey_Control_R) ) ) {
-        // we may have missed a keypress
-        if (_modifierStateCtrl > 0) {
-            --_modifierStateCtrl;
-            mustRedraw = (_modifierStateCtrl == 0);
-        }
+    // (the modifiers are already updated in keyUp: the other Shift key may still be down)
+    if ( ( (args.keySymbol == kOfxKey_Shift_L) || (args.keySymbol == kOfxKey_Shift_R) ) && !shiftDown() ) {
+        _orientation = eOrientationAllDirections;
     }
-    if ( (args.keySymbol == kOfxKey_Shift_L) || (args.keySymbol == kOfxKey_Shift_R) ) {
-        if (_modifierStateShift > 0) {
-            --_modifierStateShift;
-            mustRedraw = (_modifierStateShift == 0);
-        }
-#ifdef OFXS_HAVE_KEY_MODIFIERS
-        // (the modifiers are already updated in keyUp: the other Shift key may still be down)
-        if ( !shiftDown() ) {
-#else
-        if (_modifierStateShift == 0) {
-#endif
-            _orientation = eOrientationAllDirections;
-        }
-    }
-#ifdef OFXS_HAVE_KEY_MODIFIERS
-    // the drawn state comes from Support's modifiers, which the counters may not follow (a
-    // modifier pressed before the overlay got the focus): redraw on every modifier event
-    if ( ( !_centerMode && ( (args.keySymbol == kOfxKey_Control_L) || (args.keySymbol == kOfxKey_Control_R) ) ) ||
-         (args.keySymbol == kOfxKey_Shift_L) || (args.keySymbol == kOfxKey_Shift_R) ) {
-        mustRedraw = true;
-    }
-#endif
-    if (mustRedraw) {
+    if ( isRedrawingModifierKey(args) ) {
         _interact->requestRedraw();
     }
 
@@ -1822,11 +1760,6 @@ TransformInteractHelper::keyUp(const KeyArgs &args)
 void
 TransformInteractHelper::loseFocus(const FocusArgs & /*args*/)
 {
-    // reset the modifiers state (center mode keeps Control on)
-    if (!_centerMode) {
-        _modifierStateCtrl = 0;
-    }
-    _modifierStateShift = 0;
     // the host restores its own cursor
     abandonDrag();
 }

@@ -60,16 +60,22 @@ Requirements
   "C++ standard" row of the guide's
   [Differences between the repositories](https://natron.readthedocs.io/en/rb-2.6/maintainers/guidelines.html#differences-between-the-repositories)).
 - The [NatronGitHub fork of openfx](https://github.com/NatronGitHub/openfx)
-  (the Natron extensions), at its `master` as CI uses (a5d55f0a or later, whose
-  Support library has `OFX::MultiThread::ThreadScope`, which ofxsOverlayDraw.h
-  needs, sets the spec param defaults, which ofxsGenerator, ofxsRamp,
-  ofxsTransform3x3 and ofxsTransformInteract need, has the view chooser and
-  view pair params, which ofxsMultiView.h needs, and has
-  `ParamSetDescriptor::defineChoiceParamByID()`, which the shared choice params
-  need (Filter, Downscale Filtering, Shutter Offset, By, Ramp Type, Skew Order,
-  Extent, Output Components and Output Bit Depth; checked in
-  ofxsParamHelpers.h); each is a compile error with a message naming the
-  commit, without its feature).
+  (the Natron extensions), at its `master` as CI uses: 48851891 or later.
+  Without one of these features, a build stops at a compile error whose
+  message names 48851891:
+  - `OFX::MultiThread::ThreadScope` (0b19e90e), for ofxsOverlayDraw.h;
+  - the keyboard modifiers `kOfxInteractPropKeyModifiers` and
+    `kOfxKeyModifier*` (48851891), for the overlays, checked in
+    ofxsOverlayDraw.h;
+  - `ChoiceParamDescriptor::setKeepsMissingOption()` (5c745438), for
+    ofxsMultiPlane, checked in ofxsMultiPlane.cpp with the Natron extensions;
+  - the spec param defaults (96a53ac4), for ofxsGenerator, ofxsRamp,
+    ofxsTransform3x3 and ofxsTransformInteract;
+  - the view chooser and view pair params (c0f0dc8e), for ofxsMultiView.h;
+  - `ParamSetDescriptor::defineChoiceParamByID()` (a5d55f0a), for the shared
+    choice params (Filter, Downscale Filtering, Shutter Offset, By, Ramp Type,
+    Skew Order, Extent, Output Components and Output Bit Depth), checked in
+    ofxsParamHelpers.h.
 - OFX 1.4 hosts must keep working (the guide's
   [OpenFX specification and ABI](https://natron.readthedocs.io/en/rb-2.6/maintainers/guidelines.html#openfx-specification-and-abi)):
   here, the overlays keep an OpenGL V1 path.

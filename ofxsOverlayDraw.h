@@ -121,13 +121,14 @@
  * the spec discourages), or draw nothing on hosts that pass no draw context to
  * V1 overlays.
  *
- * Requirements: SupportExt needs NatronGitHub openfx a5d55f0a (2026-12-09) or
+ * Requirements: SupportExt needs NatronGitHub openfx 48851891 (2026-12-23) or
  * later. This header checks the OFXS_SUPPORT_HAS_DRAWCONTEXT,
  * OFXS_SUPPORT_HAS_OVERLAY_INTERACT_V1_ENTRY, OFXS_SUPPORT_HAS_OVERLAY_HAS_OPENGL_DRAW,
  * OFXS_SUPPORT_HAS_OPENGL_CONTEXT_CHECK, OFXS_SUPPORT_HAS_PARAM_USE_HOST_OVERLAY_HANDLE
  * (for ofxsPositionInteract.h) and OFXS_SUPPORT_HAS_THREAD_SCOPE of the Support
- * library (an older Support library is an error, with or without the DrawSuite
- * backend); Ramp, TransformInteract, Transform3x3 and Generator check
+ * library, and kOfxInteractPropKeyModifiers of ofxInteract.h (an older openfx is an
+ * error, with or without the DrawSuite backend); ofxsMultiPlane.cpp checks
+ * kNatronOfxParamPropChoiceKeepsMissingOption; Ramp, TransformInteract, Transform3x3 and Generator check
  * OFXS_SUPPORT_HAS_SPEC_PARAM_DEFAULTS; ofxsMultiView.h checks the view chooser params.
  *
  * Enabling the DrawSuite backend: it is enabled by default; -DOFXS_HAVE_DRAWSUITE=0 disables it, and an empty value
@@ -190,26 +191,19 @@
 #include "ofxsMacros.h" // OFXS_PI
 
 // The openfx Support library tracks the keyboard modifiers of interacts
-// (OFX::Interact::getKeyModifiers()): SupportExt's overlays then take Shift and Control from it,
-// which also gives the modifiers pressed before the overlay got the focus when the host passes
-// them. openfx names them kOfxInteractPropKeyModifiers and kOfxKeyModifier* (ofxInteract.h,
-// needing no extension), the proposed OFX 1.6 names; older openfx only had ofxNatron.h's
-// kNatronOfx names, which the overlays use while a plug-in's openfx lacks the kOfx ones (remove
-// that branch once every consumer's openfx has them). Without either, OFXS_HAVE_KEY_MODIFIERS is
-// unset and the overlays count the modifier keyDown/keyUp themselves.
-// OFXS_KEY_MODIFIER_SHIFT and OFXS_KEY_MODIFIER_CONTROL are the bits of getKeyModifiers() that
-// code under OFXS_HAVE_KEY_MODIFIERS tests, with either openfx: the consumers' own overlays use
-// them too, rather than the kOfx or kNatronOfx names. They are defined only when
-// OFXS_HAVE_KEY_MODIFIERS is.
-#if defined(kOfxInteractPropKeyModifiers)
+// (OFX::Interact::getKeyModifiers()), on every host: from kOfxInteractPropKeyModifiers when the
+// host passes it (the proposed OFX 1.6 names, ofxInteract.h), else from the modifier keyDown and
+// keyUp (OFX 1.4 hosts). SupportExt's overlays take Shift and Control from it, which also gives the
+// modifiers pressed before the overlay got the focus when the host passes them.
+// OFXS_KEY_MODIFIER_SHIFT and OFXS_KEY_MODIFIER_CONTROL are the bits of getKeyModifiers(): the
+// consumers' own overlays use them too. OFXS_HAVE_KEY_MODIFIERS is always defined, for the
+// consumers that test it.
+#if !defined(kOfxInteractPropKeyModifiers)
+#error "SupportExt needs NatronGitHub openfx 48851891 (2026-12-23) or later, whose ofxInteract.h has kOfxInteractPropKeyModifiers"
+#endif
 #define OFXS_HAVE_KEY_MODIFIERS 1
 #define OFXS_KEY_MODIFIER_SHIFT kOfxKeyModifierShift
 #define OFXS_KEY_MODIFIER_CONTROL kOfxKeyModifierControl
-#elif defined(OFX_EXTENSIONS_NATRON) && defined(kNatronOfxInteractPropKeyModifiers)
-#define OFXS_HAVE_KEY_MODIFIERS 1
-#define OFXS_KEY_MODIFIER_SHIFT kNatronOfxKeyModifierShift
-#define OFXS_KEY_MODIFIER_CONTROL kNatronOfxKeyModifierControl
-#endif
 
 // DrawSuite backend: see "Enabling the DrawSuite backend" above.
 // OFXS_OVERLAYDRAW_DS is the normalized 0/1 value.
@@ -227,7 +221,7 @@
 #if !defined(OFXS_SUPPORT_HAS_DRAWCONTEXT) || !defined(OFXS_SUPPORT_HAS_OVERLAY_INTERACT_V1_ENTRY) || \
     !defined(OFXS_SUPPORT_HAS_OVERLAY_HAS_OPENGL_DRAW) || !defined(OFXS_SUPPORT_HAS_OPENGL_CONTEXT_CHECK) || \
     !defined(OFXS_SUPPORT_HAS_PARAM_USE_HOST_OVERLAY_HANDLE) || !defined(OFXS_SUPPORT_HAS_THREAD_SCOPE)
-#error "SupportExt needs NatronGitHub openfx a5d55f0a (2026-12-09) or later; this one predates 0b19e90e, whose Support library has OFX::MultiThread::ThreadScope"
+#error "SupportExt needs NatronGitHub openfx 48851891 (2026-12-23) or later; this one predates 0b19e90e, whose Support library has OFX::MultiThread::ThreadScope"
 #endif
 
 /*

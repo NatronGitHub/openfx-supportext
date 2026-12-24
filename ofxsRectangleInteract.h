@@ -103,8 +103,6 @@ public:
         , _lastMousePos()
         , _mouseState(eMouseStateIdle)
         , _drawState(eDrawStateInactive)
-        , _modifierStateCtrl(0)
-        , _modifierStateShift(0)
         , _enable(NULL)
         , _btmLeft(NULL)
         , _size(NULL)
@@ -261,12 +259,10 @@ private:
     OfxPointD _lastMousePos;
     MouseStateEnum _mouseState;
     DrawStateEnum _drawState;
-    // counted from keyDown/keyUp: the state without the Support library's modifiers
-    // (OFXS_HAVE_KEY_MODIFIERS unset)
-    int _modifierStateCtrl;
-    int _modifierStateShift;
     bool ctrlDown() const;
     bool shiftDown() const;
+    // redraws after a Control or Shift keyDown or keyUp, unless the rectangle is disabled
+    void redrawOnModifierKey(const OFX::KeyArgs &args);
     OFX::BooleanParam* _enable;
     OFX::Double2DParam* _btmLeft;
     OFX::Double2DParam* _size;

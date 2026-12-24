@@ -1596,9 +1596,7 @@ static void refreshHostFlags()
 }
 
 #if defined(OFX_EXTENSIONS_NATRON) && !defined(kNatronOfxParamPropChoiceKeepsMissingOption)
-// ofxNatron.h of an openfx without the property (the same name): remove it once openfx-misc, openfx-io, openfx-arena
-// and openfx-gmic pin an openfx that has it
-#define kNatronOfxParamPropChoiceKeepsMissingOption "NatronOfxParamPropChoiceKeepsMissingOption"
+#error "SupportExt needs NatronGitHub openfx 48851891 (2026-12-23) or later; this one predates 5c745438, whose Support library has ChoiceParamDescriptor::setKeepsMissingOption()"
 #endif
 
 namespace Factory {
@@ -1679,7 +1677,7 @@ setChoiceKeepsMissingOption(ChoiceParamDescriptor* param)
     assert(param);
 #ifdef OFX_EXTENSIONS_NATRON
     // a host that doesn't know the property ignores it
-    param->getPropertySet().propSetInt(kNatronOfxParamPropChoiceKeepsMissingOption, 1, false);
+    param->setKeepsMissingOption(true);
 #else
     (void)param;
 #endif

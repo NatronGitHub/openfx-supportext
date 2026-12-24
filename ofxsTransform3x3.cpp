@@ -71,7 +71,7 @@
 
 // the parameter ranges and default coordinate systems left to Support (DaVinci Resolve clamps params without a range)
 #ifndef OFXS_SUPPORT_HAS_SPEC_PARAM_DEFAULTS
-#error "SupportExt needs NatronGitHub openfx a5d55f0a (2026-12-09) or later; this one predates 96a53ac4, whose Support library sets the spec param defaults"
+#error "SupportExt needs NatronGitHub openfx 48851891 (2026-12-23) or later; this one predates 96a53ac4, whose Support library sets the spec param defaults"
 #endif
 
 
@@ -1505,7 +1505,8 @@ Transform3x3Plugin::getTransform(const TransformArguments &args,
     const RegionBlurParams blur = getRegionBlurParams(time);
     // A directional blur with an Amount of 0 is the identity (isIdentity(args)), whatever the plug-in's transform at
     // amount 0: the returned matrix is then the identity (below), and the edge handling none, as at any identity;
-    // without the edge handling of folded transforms, Extend Edges then doesn't decline the transform
+    // without the edge handling of folded transforms (no Natron extensions), Extend Edges then doesn't decline the
+    // transform
     const bool identity = blur.amountNone || isIdentity(time);
 
 #ifdef OFXS_SUPPORT_HAS_TRANSFORM_EDGES
@@ -1526,9 +1527,9 @@ Transform3x3Plugin::getTransform(const TransformArguments &args,
         args.transformEdges = eTransformEdgesNone;
     }
 #else
-    // Without the edge handling of folded transforms (an openfx before f9721cb3), Extend Edges gives no transform: its
-    // RoD also covers the source RoD (getRegionOfDefinition), which a host that folds this transform with others would
-    // not use, also in a draft render
+    // Without the edge handling of folded transforms (a build without the Natron extensions), Extend Edges gives no
+    // transform: its RoD also covers the source RoD (getRegionOfDefinition), which a host that folds this transform
+    // with others would not use, also in a draft render
     if ( extendsEdges(time, blackOutside, identity) ) {
         return false;
     }

@@ -753,9 +753,9 @@ setImageProps(Props& image,
 
 /// A transform attached to an image, as a host that folds transforms attaches it (kFnOfxPropMatrix2D: pixel
 /// coordinates, from the source to the output, row-major), with the folded edge handling edges
-/// (kNatronOfxImageEffectPropTransformEdges, ofxNatron.h: 0 none, 1 Black Outside, 2 Extend Edges; -1: no property,
-/// as a host without the extension; ignored with an openfx without it). The image's props are read when the plug-in
-/// fetches it.
+/// (kNatronOfxImageEffectPropTransformEdges, ofxNatron.h: 0 none, 1 Black Outside, 2 Extend Edges; -1: no property, as
+/// a host without the extension; ignored in a build without the Natron extensions). The image's props are read when the
+/// plug-in fetches it.
 inline void
 setImageTransform(Props& image,
                   const double m[9],
@@ -768,7 +768,7 @@ setImageTransform(Props& image,
         image.i[kNatronOfxImageEffectPropTransformEdges] = { edges };
     }
 #else
-    (void)edges; // an openfx without the extension
+    (void)edges; // a build without the Natron extensions
 #endif
 }
 

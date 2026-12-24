@@ -34,7 +34,7 @@
 
 // the view chooser and view pair params (defineViewChooserParam() and the others, used below), with OFX_EXTENSIONS_NUKE
 #if defined(OFX_EXTENSIONS_NUKE) && !defined(OFXS_SUPPORT_HAS_VIEW_PARAMS)
-#error "SupportExt needs NatronGitHub openfx a5d55f0a (2026-12-09) or later; this one predates c0f0dc8e, whose Support library has the view chooser and view pair params"
+#error "SupportExt needs NatronGitHub openfx 48851891 (2026-12-23) or later; this one predates c0f0dc8e, whose Support library has the view chooser and view pair params"
 #endif
 
 namespace OFX {
