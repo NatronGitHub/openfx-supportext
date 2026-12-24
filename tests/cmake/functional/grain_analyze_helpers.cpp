@@ -16,7 +16,9 @@
 // - setSampleDefaults(): the rectangle at the centre of the region of definition, a square of side 256, or of the
 //   region's smaller side under 256, its corner rounded down (odd sides, a negative corner); the frame range: the
 //   clip's frames, rounded inwards, from the current one (clamped into them), as many as kMaxSamplePixelFrames allows
-//   with the rectangle (a 1000-frame clip, a small image, a pixel aspect ratio of 2, the user's rectangle); the writes
+//   with the rectangle, counted as sampleWindow() counts them (a 1000-frame clip, a small image, pixel aspect ratios
+//   of 2 and 1.5, the user's rectangle, a fractional corner, a rectangle larger than the image, one smaller than
+//   kMinSampleSide), and analyzeSample()'s window check accepts the capped frames and refuses one more; the writes
 //   in one edit block; nothing changes for params off their defaults (each component) or with keys, an empty, infinite
 //   or huge region, a range without a whole frame or huge, a disconnected Sample, or a change that is not the user's.
 // Why: the two generators had their own copies, with different messages and defaults.
@@ -464,6 +466,7 @@ checkSampleDefaults(SxMock::Host& host)
         V size; // the Sample Size param before (empty: its default)
         V want;
         const char* what;
+        V btmLeft = V(); // the Sample Bottom Left param before (empty: its default)
     };
     const OfxRectD hd = { 0., 0., 1920., 1080. };
     const Range ranges[] = {
@@ -475,8 +478,15 @@ checkSampleDefaults(SxMock::Host& host)
         { V{ 1., 1000. }, 3., OfxRectD{ 0., 0., 64., 32. }, 1., V(), V{ 3., 1000. }, "a small image: 16384 frames of 32 x 32" },
         { V{ 1., 1000. }, 3., hd, 2., V(), V{ 3., 514. }, "pixel aspect ratio 2: 128 x 256 pixels, 512 frames" },
         { V{ 1., 1000. }, 3., hd, 1., V{ 1024., 1024. }, V{ 3., 18. }, "the user's 1024 x 1024 rectangle: 16 frames" },
-        { V{ 1., 1000. }, 3., hd, 1., V{ 8192., 8192. }, V{ 3., 3. }, "a rectangle over the budget: one frame" },
-        { V{ 1., 1000. }, 3., hd, 1., V{ 0., 0. }, V{ 3., 1000. }, "an empty rectangle: the whole range from the current frame" },
+        { V{ 1., 1000. }, 3., OfxRectD{ 0., 0., 8192., 8192. }, 1., V{ 8192., 8192. }, V{ 3., 3. }, "a rectangle over the budget: one frame" },
+        { V{ 1., 1000. }, 3., hd, 1., V{ 8192., 8192. }, V{ 3., 10. }, "a rectangle larger than the image: the image's 1920 x 1080 pixels, 8 frames" },
+        { V{ 1., 1000. }, 3., OfxRectD{ 0., 0., 512., 512. }, 1., V{ 1024., 1024. }, V{ 3., 66. }, "within the image's 512 x 512 pixels: 64 frames" },
+        { V{ 1., 1000. }, 3., hd, 1., V{ 0., 0. }, V{ 3., 1000. }, "an empty rectangle: kMinSampleSide x kMinSampleSide pixels" },
+        { V{ 1., 100000. }, 3., hd, 1., V{ 4., 4. }, V{ 3., 65538. }, "a 4 x 4 rectangle: kMinSampleSide x kMinSampleSide pixels, 65536 frames" },
+        { V{ 1., 1000. }, 3., hd, 1., V{ 256., 256. }, V{ 3., 256. }, "a corner at (100.5, 80.5): 257 x 257 pixels, 254 frames", V{ 100.5, 80.5 } },
+        { V{ 1., 1000. }, 3., hd, 1.5, V(), V{ 3., 383. }, "pixel aspect ratio 1.5: 172 x 256 pixels, 381 frames" },
+        { V{ 1., 1000. }, 3., OfxRectD{ 0., 0., 4096., 4096. }, 2., V{ 8192., 8192. }, V{ 3., 4. },
+          "pixel aspect ratio 2, a rectangle larger than the image: the image's 2048 x 4096 pixels, 2 frames" },
     };
     for (const Range& r : ranges) {
         Fixture fx(host);
@@ -486,10 +496,42 @@ checkSampleDefaults(SxMock::Host& host)
         if ( !r.size.empty() ) {
             fx.param("size").value = r.size;
         }
+        if ( !r.btmLeft.empty() ) {
+            fx.param("btmLeft").value = r.btmLeft;
+        }
         fx.connect(OFX::eChangeUserEdit, r.time);
         if ( !SxCheck::count(fx.value("frameRange") == r.want) ) {
             std::printf("FAIL: setSampleDefaults: %s: got (%g, %g), want (%g, %g)\n", r.what, fx.value("frameRange")[0],
                         fx.value("frameRange")[1], r.want[0], r.want[1]);
+        }
+        const int frames = int(r.want[1] - r.want[0] + 1.);
+        if ( (r.want[1] < r.clip[1]) && (frames > 1) && (frames < 65536) ) {
+            // a cap: analyzeSample() accepts the default rectangle over those frames, and refuses one frame more
+            // (sampleWindow(), on an image whose bounds are the region of definition's pixels)
+            const V b = fx.value("btmLeft");
+            const V z = fx.value("size");
+            GF::SampleRequest request;
+            request.rect = { b[0], b[1], b[0] + z[0], b[1] + z[1] };
+            OfxRectI bounds;
+            OFX::Coords::toPixelEnclosing(r.rod, OfxPointD{ 1., 1. }, r.par, &bounds);
+            SxMock::Props props;
+            float pixel = 0.f;
+            SxMock::setImageProps(props, &pixel, bounds, bounds, kOfxImageComponentRGBA, kOfxBitDepthFloat,
+                                  kOfxImageOpaque, "cap", r.par);
+            const OFX::Image img( props.handle() );
+            bool accepted = true, refused = false;
+            try {
+                GF::Detail::sampleWindow(img, request, r.par, std::size_t(frames));
+            } catch (const GF::SampleError&) {
+                accepted = false;
+            }
+            try {
+                GF::Detail::sampleWindow(img, request, r.par, std::size_t(frames) + 1);
+            } catch (const GF::SampleError& e) {
+                refused = std::string( e.what() ).find("the sample is too large") == 0;
+            }
+            check(accepted && refused, std::string("setSampleDefaults: ") + r.what +
+                  ": analyzeSample() accepts the frames, and refuses one more");
         }
     }
     {

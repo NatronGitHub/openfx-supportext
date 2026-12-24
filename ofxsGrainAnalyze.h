@@ -653,7 +653,10 @@ inline constexpr double kDefaultSampleSide = 256.;
 // - the frame range (1, 1) becomes the frames of the Sample's frame range (kOfxImageEffectPropFrameRange) from the
 //   current one (clamped into it), as many as analyzeSample() accepts with the rectangle at render scale 1
 //   (kMaxSamplePixelFrames): a whole plate is often too long (256 frames of 256 x 256 pixels at most); unless that
-//   range has no whole frame or is not a range of ints, as a generator's may be.
+//   range has no whole frame or is not a range of ints, as a generator's may be. The rectangle's pixels are counted
+//   as sampleWindow() counts them: its enclosing pixels at the Sample's pixel aspect ratio, within those of the
+//   Sample's region of definition (where it is finite and not empty, as the image's bounds are), each side at least
+//   kMinSampleSide (a rectangle at (100.5, 80.5) of 256 x 256 has 257 x 257 pixels, and gets 254 frames).
 // On a host's own change (args.reason other than eChangeUserEdit, such as a project load) or with the Sample
 // disconnected, it changes nothing.
 inline void
@@ -691,13 +694,21 @@ setSampleDefaults(ImageEffect& effect,
         const double hi = std::floor(range.max);
         // (a range of ints with a whole frame: not an infinite or huge one, e.g. a generator's)
         if ( (lo <= hi) && (std::fabs(lo) < 1e9) && (std::fabs(hi) < 1e9) ) {
-            // the rectangle's pixels at render scale 1, as analyzeSample() counts them
+            // the rectangle's pixels at render scale 1, as sampleWindow() counts them (see above)
+            const double par = Coords::parOrOne( sample.getPixelAspectRatio() );
             const OfxRectD rect = { x, y, x + w, y + h };
             const OfxPointD scale = { 1., 1. };
             OfxRectI window;
-            Coords::toPixelEnclosing( rect, scale, Coords::parOrOne( sample.getPixelAspectRatio() ), &window );
-            const double pixels = double( (std::max)(window.x2 - window.x1, 0) ) * double( (std::max)(window.y2 - window.y1, 0) );
-            const double frames = (pixels >= 1.) ? (std::max)( 1., std::floor(kMaxSamplePixelFrames / pixels) ) : hi - lo + 1.;
+            Coords::toPixelEnclosing(rect, scale, par, &window);
+            const OfxRectD rod = sample.getRegionOfDefinition(args.time);
+            if ( !Coords::rectIsEmpty(rod) && !Coords::rectIsInfinite(rod) ) {
+                OfxRectI rodPixels;
+                Coords::toPixelEnclosing(rod, scale, par, &rodPixels);
+                Coords::rectIntersection(window, rodPixels, &window); // (none: kMinSampleSide below)
+            }
+            const double pixels = (std::max)( double(window.x2) - window.x1, double(kMinSampleSide) ) *
+                                  (std::max)( double(window.y2) - window.y1, double(kMinSampleSide) );
+            const double frames = (std::max)( 1., std::floor(kMaxSamplePixelFrames / pixels) );
             const double from = (std::max)( lo, (std::min)(std::floor(args.time), hi) );
             const double to = (std::min)(hi, from + frames - 1.);
             sampleFrameRange.setValue( (int)from, (int)to );
