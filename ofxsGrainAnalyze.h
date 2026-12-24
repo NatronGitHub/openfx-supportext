@@ -80,9 +80,11 @@
  *   un-mixed), gives a message for the user in SampleResult::error, which says what is wrong with the sample and what
  *   to do, for the plug-in to show as it is (sendMessage, after a prefix of its own such as "Analyze Sample: "); a
  *   direct call of fit() on the same sample gives the same message. Running out of memory (std::bad_alloc, in the
- *   fetch, measure() or fit()) is such an error too, kOutOfMemory, since the planes are freed when it is reported. checkSampleRequest() makes the checks that fetch
- *   no image (the rectangle, the render scale, the frames, and the rectangle against the clip's region of definition),
- *   which analyzeSample() makes first, for a plug-in to call before a costly step of its own.
+ *   fetch, measure() or fit()) is such an error too, kOutOfMemory, since the planes are freed when it is reported,
+ *   and so is a fit that isn't finite (checkFiniteFit(), a safety net: no path to one is known), kNonFiniteFit.
+ *   checkSampleRequest() makes the checks that fetch no image (the rectangle, the render scale, the frames, and the
+ *   rectangle against the clip's region of definition), which analyzeSample() makes first, for a plug-in to call
+ *   before a costly step of its own.
  *   Wrong options of the caller (MeasureOptions::levelBins 0, a fixed mix out of range...) are the caller's bug:
  *   measure()'s and fit()'s std::invalid_argument propagates, as do the Support library's exceptions of clipGetImage
  *   and clipGetRegionOfDefinition (kOfxStatErrMemory...).
@@ -123,6 +125,26 @@ constexpr float kOpaqueFloatAlpha = 1.f - 1e-5f;
 constexpr const char* kOutsideImage = "the sample rectangle is outside the Sample input's image: move it over the image";
 // The error of a sample whose analysis ran out of memory (std::bad_alloc), for the user.
 constexpr const char* kOutOfMemory = "not enough memory for this sample: draw a smaller rectangle or analyze fewer frames";
+// The error of a fit whose sizes, intensities, blacks or mix aren't all finite (checkFiniteFit()), for the user.
+constexpr const char* kNonFiniteFit = "the grain of the sample could not be fitted: draw the rectangle over a flat, "
+                                      "grainy area of the plate, or connect the degrained plate to the clean input";
+
+// A safety net on fit(), for analyzeSample() and a caller's own refit (as GrainOFX's octaves): throws
+// SampleError(kNonFiniteFit) unless the values that a generator sets from fit (its sizes, intensities, blacks and
+// mix) are all finite. No path to a non-finite fit is known: measure() leaves out the pixels that aren't finite,
+// fit() refuses options that aren't, and its divisions are guarded.
+inline void
+checkFiniteFit(const Fit& fit)
+{
+    bool finite = std::isfinite(fit.mix);
+    for (int c = 0; c < 3; ++c) {
+        finite = finite && std::isfinite(fit.sizeX[c]) && std::isfinite(fit.sizeY[c]) && std::isfinite(fit.intensity[c]) &&
+                 std::isfinite(fit.black[c]);
+    }
+    if (!finite) {
+        throw SampleError(kNonFiniteFit);
+    }
+}
 
 struct SampleRequest
 {
@@ -469,6 +491,7 @@ analyzeSample(Clip& sample,
         result.fitOptions = fitOptions;
         result.fitOptions.renderScale = { { request.renderScale.x / result.pixelAspectRatio, request.renderScale.y } };
         result.fit = fit(result.stats, model, result.fitOptions);
+        checkFiniteFit(result.fit);
         result.ok = true;
     } catch (const SampleError& e) {
         result.error = e.what();

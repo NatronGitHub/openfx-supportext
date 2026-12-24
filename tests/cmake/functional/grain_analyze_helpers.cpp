@@ -21,6 +21,8 @@
 //   kMinSampleSide), and analyzeSample()'s window check accepts the capped frames and refuses one more; the writes
 //   in one edit block; nothing changes for params off their defaults (each component) or with keys, an empty, infinite
 //   or huge region, a range without a whole frame or huge, a disconnected Sample, or a change that is not the user's.
+// - checkFiniteFit(): a NaN or an infinity in any size, intensity, black or the mix fails with kNonFiniteFit, the
+//   residual and the blur are not checked.
 // Why: the two generators had their own copies, with different messages and defaults.
 //
 // Prints one line per failed check, and exits with 0 if all passed.
@@ -296,6 +298,41 @@ checkDescribe()
         check(GF::describeCoarseFit(f, o).find("or SampleClean doesn't match it") != std::string::npos &&
               GF::describeCoarseFit(f, o).find("version to SampleClean.") != std::string::npos,
               "describeCoarseFit: the clean input's label");
+    }
+}
+
+// checkFiniteFit(): a finite fit passes; a NaN or an infinity in any value that a generator sets fails with
+// kNonFiniteFit
+void
+checkFinite()
+{
+    bool passes = true;
+    try {
+        GF::checkFiniteFit( fit() );
+    } catch (const GF::SampleError&) {
+        passes = false;
+    }
+    check(passes, "checkFiniteFit: a finite fit passes");
+    const double nan = std::numeric_limits<double>::quiet_NaN();
+    const double inf = std::numeric_limits<double>::infinity();
+    const char* const names[] = { "sizeX", "sizeY", "intensity", "black" };
+    for (double bad : { nan, inf, -inf }) {
+        for (int field = 0; field < 5; ++field) {
+            for (int c = 0; c < ( (field == 4) ? 1 : 3 ); ++c) {
+                GF::Fit f = fit();
+                f.residual = nan; // (not set by a generator: not checked)
+                f.blurSigma = nan;
+                (field == 0 ? f.sizeX[c] : field == 1 ? f.sizeY[c] : field == 2 ? f.intensity[c] : field == 3 ? f.black[c] : f.mix) = bad;
+                std::string error;
+                try {
+                    GF::checkFiniteFit(f);
+                } catch (const GF::SampleError& e) {
+                    error = e.what();
+                }
+                check(error == GF::kNonFiniteFit, std::string("checkFiniteFit: ") + ( (field == 4) ? "mix" : names[field] ) +
+                      "[" + std::to_string(c) + "] = " + std::to_string(bad) + " fails");
+            }
+        }
     }
 }
 
@@ -604,6 +641,7 @@ int
 main()
 {
     checkDescribe();
+    checkFinite();
 
     SxMock::install();
     SxMock::Host host;
