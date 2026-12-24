@@ -4948,7 +4948,9 @@ private:
                 n = _entries[1].of(w);
             }
         }
-        if ( !columnTaps(rows, cross( rows, crossColumn(rows, col) ), n, w) ) {
+        const int index = rows ? ofxsFilterPrefilterTapIndex(col, blackAlong(), _bounds.x1, _bounds.x2, _rod.x1, _rod.x2) :
+                          ofxsFilterPrefilterTapIndex(col, blackAlong(), _bounds.y1, _bounds.y2, _rod.y1, _rod.y2);
+        if ( !columnTaps(rows, cross( rows, crossColumn(rows, col) ), n, w, index >= 0) ) {
             st.flags[e] = 0;
             for (int c = 0; c < nComponents; ++c) {
                 r[c] = 0.;
@@ -4957,8 +4959,6 @@ private:
             return;
         }
         constexpr std::ptrdiff_t pixelBytes = nComponents * sizeof(PIX);
-        const int index = rows ? ofxsFilterPrefilterTapIndex(col, blackAlong(), _bounds.x1, _bounds.x2, _rod.x1, _rod.x2) :
-                          ofxsFilterPrefilterTapIndex(col, blackAlong(), _bounds.y1, _bounds.y2, _rod.y1, _rod.y2);
         const std::ptrdiff_t step = rows ? _rowBytes : pixelBytes;
         const char* const base = (index < 0) ? nullptr :
                                  ( rows ? _data + (std::ptrdiff_t)index * pixelBytes : _data + index * _rowBytes ) + _col.shift * step;
@@ -5027,7 +5027,7 @@ private:
         double* const L = _clamp ? &st.lo[(size_t)(d1 - run.base) * nComponents] : nullptr;
         double* const Hi = _clamp ? &st.hi[(size_t)(d1 - run.base) * nComponents] : nullptr;
         const size_t values = (size_t)count * nComponents;
-        if ( !columnTaps(true, cross(true, d1), n, w) ) {
+        if ( !columnTaps(true, cross(true, d1), n, w, true) ) {
             std::fill(V, V + values, 0.);
             std::fill(F, F + count, 0);
 
@@ -5227,11 +5227,15 @@ private:
     }
 
     // The taps across the row where the row's line crosses a column at f, at n entries per pixel (the width w), into
-    // _col. False if there is no tap.
+    // _col. False if there is no tap. pixels false: a column beyond the source along the row (Black Outside), whose
+    // taps are all zero samples, read for their weights alone (ofxsFilterRowsColumn without base): the taps from the
+    // tables then get no pixels (measured: numbering them took three quarters of the time of a keystone with Black
+    // Outside, whose taps across the row near its horizon are wide and partly beyond the source).
     ALWAYS_INLINE bool columnTaps(bool rows,
                                   double f,
                                   int n,
-                                  double w)
+                                  double w,
+                                  bool pixels)
     {
         const int b1 = rows ? _bounds.y1 : _bounds.x1, b2 = rows ? _bounds.y2 : _bounds.x2;
         const int r1 = rows ? _rod.y1 : _rod.x1, r2 = rows ? _rod.y2 : _rod.x2;
@@ -5246,6 +5250,8 @@ private:
             // every tap in the bounds: the table's offsets from the first pixel (measured: numbering each tap instead
             // takes 12 to 45 % more time on perspectives and rotations)
             _col = { t.n, t.k, t.offset, t.first - b1, false };
+        } else if (!pixels) {
+            _col = { t.n, t.k, nullptr, 0, true };
         } else {
             bool black = false;
             for (int i = 0; i < t.n; ++i) {
