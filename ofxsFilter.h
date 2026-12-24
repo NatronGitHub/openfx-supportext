@@ -5669,7 +5669,7 @@ ofxsFilterTransformCentre(const OFX::Matrix3x3& H,
 // pixel coordinates, from the output to the source), and the derivatives J = (dfx/dx, dfx/dy, dfy/dx,
 // dfy/dy) that ofxsFilterInterpolate2DPrefilter() and ofxsFilterInterpolate2DSuper() take, as
 // Transform3x3Processor renders: false where the point is at infinity or behind the camera (z <= 0; a
-// NaN z is not, and gives NaN coordinates). The
+// NaN z is not, and gives NaN coordinates), with J then 0. The
 // derivatives of fx are 0 where fx is outside bounds in x, those of fy where fy is outside in y, and with
 // blackOutside all of them where either is outside (the exact RoD of Transform3x3Plugin relies on this: no
 // derivative, so no prefilter widening). zz underflows to 0 for 0 < z < ~1.6e-162 (~1.5e-154 with
@@ -5686,6 +5686,8 @@ ofxsFilterTransformPixel(const OFX::Matrix3x3& H,
 {
     OFX::Point3D t;
     if ( !ofxsFilterTransformCentre(H, x, y, fx, fy, &t) ) {
+        J[0] = J[1] = J[2] = J[3] = 0.;
+
         return false;
     }
     bool xinside = (bounds.x1 <= *fx + 0.5 && *fx - 0.5 < bounds.x2);

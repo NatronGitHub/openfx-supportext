@@ -3224,6 +3224,21 @@ testInfiniteLimits(Instance* inst[2])
     }
 }
 
+// ofxsFilterTransformPixel where the point is behind the camera: false, with the derivatives 0, not left as they were
+// (OfxsFilterPrefilterSeparable copies the line's derivatives whether or not the point has an image)
+static void
+testTransformPixelBehind()
+{
+    // z = 1 - x: the centre of pixel (2, 0) (x = 2.5) is behind the camera
+    const OFX::Matrix3x3 H(1., 0., 0., 0., 1., 0., -1., 0., 1.);
+    double fx = 0., fy = 0., J[4] = { NAN, NAN, NAN, NAN };
+    const bool ok = OFX::ofxsFilterTransformPixel(H, 2, 0, OfxRectI{ 0, 0, 8, 8 }, false, &fx, &fy, J);
+    if ( SxCheck::fails( ok || !(J[0] == 0. && J[1] == 0. && J[2] == 0. && J[3] == 0.) ) ) {
+        std::printf("FAIL transform pixel behind the camera: %s, J (%g, %g, %g, %g), not false and 0\n", ok ? "true" : "false",
+                    J[0], J[1], J[2], J[3]);
+    }
+}
+
 int
 main()
 {
@@ -3276,6 +3291,7 @@ main()
     testNone(unmasked);
     testBoxNonFinite();
     testInfiniteLimits(inst);
+    testTransformPixelBehind();
     std::printf("transform3x3 paths: %d renders differ from the reference in NaN signs only (every number the same), "
                 "%d within %g ulp (at most %g)\n", gNaNSignsOnly, gWithinUlps, SxNaN::kFewUlps, gWithinUlpsMax);
     return SxCheck::summary("transform3x3 paths");
