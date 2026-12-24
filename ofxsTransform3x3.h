@@ -348,13 +348,13 @@ OFX::PageParamDescriptor * Transform3x3DescribeInContextBegin(OFX::ImageEffectDe
 // (with eTransform3x3FilteringSincPrefilter only), Exact unless given; a released plug-in version, which filtered with
 // supersampling before the choice, passes Supersampling, so that its projects render as before. maskFringe (masked
 // only) opts in to the Fringe checkbox of the mask (ofxsMaskDescribeParams), which Transform3x3Plugin then applies.
-// extendEdges opts in to the Extend Edges checkbox (kParamTransform3x3ExtendEdges, off
-// by default): when it is checked, Black Outside is off and the transform is not the identity, the RoD is the union of
-// the transformed source RoD and the source RoD, and getTransform gives the transform and reports Extend Edges
-// (TransformArguments::transformEdges) to a host that folds the edge handling of transforms (built with an openfx
-// without OFXS_SUPPORT_HAS_TRANSFORM_EDGES, it gives no transform). The image renders as with Black Outside off: outside
-// the transformed image, the filters repeat the source's edge pixels (in every motion blur sample; behind the camera of
-// a perspective, the pixels stay transparent). filterClamp (Transform3x3DescribeOptions only) is the mode of Clamp,
+// extendEdges opts in to the Extend Edges checkbox (kParamTransform3x3ExtendEdges, off by default): when it is checked,
+// Black Outside is off and the transform is not the identity, the RoD is the union of the transformed source RoD and
+// the source RoD, and getTransform gives the transform and reports Extend Edges (TransformArguments::transformEdges) to
+// a host that folds the edge handling of transforms (built without the Natron extensions, hence without
+// OFXS_SUPPORT_HAS_TRANSFORM_EDGES, it gives no transform). The image renders as with Black Outside off: outside the
+// transformed image, the filters repeat the source's edge pixels (in every motion blur sample; behind the camera of a
+// perspective, the pixels stay transparent). filterClamp (Transform3x3DescribeOptions only) is the mode of Clamp,
 // which also describes Deringing with eFilterClampNegative (FilterClampEnum, ofxsFilter.h): the plug-in's new versions
 // pass ofxsFilterClampFromMajor(majorVersion, kNewMajor), and Transform3x3Plugin renders with the mode that the
 // Deringing param's presence gives. mixClamp (Transform3x3DescribeOptions only, masked only) gives Mix its hard range

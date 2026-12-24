@@ -239,8 +239,6 @@ public:
         , _innerTopRightDragPos()
         , _outerBtmLeftDragPos()
         , _outerTopRightDragPos()
-        , _controlDown(0)
-        , _altDown(0)
         , _centerDownPos()
         , _offsetDownPos()
         , _innerBtmLeftDownPos()
@@ -274,8 +272,6 @@ public:
     virtual bool penMotion(const OFX::PenArgs &args);
     virtual bool penDown(const OFX::PenArgs &args);
     virtual bool penUp(const OFX::PenArgs &args);
-    virtual bool keyDown(const OFX::KeyArgs &args);
-    virtual bool keyUp(const OFX::KeyArgs &args);
     virtual void loseFocus(const OFX::FocusArgs &args);
 
 private:
@@ -308,10 +304,6 @@ private:
     OfxPointD _innerTopRightDragPos;
     OfxPointD _outerBtmLeftDragPos;
     OfxPointD _outerTopRightDragPos;
-    // counted from keyDown/keyUp: the state without the Support library's modifiers
-    // (OFXS_HAVE_KEY_MODIFIERS unset)
-    int _controlDown;
-    int _altDown;
     bool ctrlDown() const;
     // the _...DragPos at penDown (from the params): penUp sets the params only if the dragged
     // values differ, so that a click, or a drag that comes back, sets nothing

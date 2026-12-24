@@ -760,103 +760,46 @@ RectangleInteract::penUp(const PenArgs &args)
 bool
 RectangleInteract::ctrlDown() const
 {
-#ifdef OFXS_HAVE_KEY_MODIFIERS
     return (getKeyModifiers() & OFXS_KEY_MODIFIER_CONTROL) != 0;
-#else
-    return _modifierStateCtrl > 0;
-#endif
 }
 
 bool
 RectangleInteract::shiftDown() const
 {
-#ifdef OFXS_HAVE_KEY_MODIFIERS
     return (getKeyModifiers() & OFXS_KEY_MODIFIER_SHIFT) != 0;
-#else
-    return _modifierStateShift > 0;
-#endif
 }
 
-// keyDown just updates the modifier state
+// keyDown and keyUp redraw on a Control or Shift event: the drawn state comes from the Support
+// library's modifiers (getKeyModifiers()), which are already updated. Note that on the Mac:
+// cmd/apple/cloverleaf is kOfxKey_Control_L, ctrl is kOfxKey_Meta_L, alt/option is kOfxKey_Alt_L.
+void
+RectangleInteract::redrawOnModifierKey(const KeyArgs &args)
+{
+    const bool modifier = (args.keySymbol == kOfxKey_Control_L) || (args.keySymbol == kOfxKey_Control_R) ||
+                          (args.keySymbol == kOfxKey_Shift_L) || (args.keySymbol == kOfxKey_Shift_R);
+
+    // no redraw while the rectangle is disabled (e.g. by an undo that disables the size)
+    if ( !modifier || _btmLeft->getIsSecret() || _size->getIsSecret() ||
+         !_btmLeft->getIsEnable() || !_size->getIsEnable() ||
+         ( _enable && !_enable->getValueAtTime(args.time) ) ) {
+        return;
+    }
+    requestRedraw();
+}
+
 bool
 RectangleInteract::keyDown(const KeyArgs &args)
 {
-    // Note that on the Mac:
-    // cmd/apple/cloverleaf is kOfxKey_Control_L
-    // ctrl is kOfxKey_Meta_L
-    // alt/option is kOfxKey_Alt_L
-    bool mustRedraw = false;
-
-    // the two control keys may be pressed consecutively, be aware about this
-    if ( (args.keySymbol == kOfxKey_Control_L) || (args.keySymbol == kOfxKey_Control_R) ) {
-        mustRedraw = _modifierStateCtrl == 0;
-        ++_modifierStateCtrl;
-    }
-    if ( (args.keySymbol == kOfxKey_Shift_L) || (args.keySymbol == kOfxKey_Shift_R) ) {
-        mustRedraw = _modifierStateShift == 0;
-        ++_modifierStateShift;
-    }
-#ifdef OFXS_HAVE_KEY_MODIFIERS
-    // the drawn state comes from Support's modifiers, which the counters may not follow (a
-    // modifier pressed before the overlay got the focus): redraw on every modifier event
-    if ( (args.keySymbol == kOfxKey_Control_L) || (args.keySymbol == kOfxKey_Control_R) ||
-         (args.keySymbol == kOfxKey_Shift_L) || (args.keySymbol == kOfxKey_Shift_R) ) {
-        mustRedraw = true;
-    }
-#endif
-    // count the modifiers even if the rectangle is disabled (e.g. by an undo that disables the
-    // size), so that no release is missed (OFX 1.4 hosts); only the redraw is skipped
-    if ( _btmLeft->getIsSecret() || _size->getIsSecret() ||
-         !_btmLeft->getIsEnable() || !_size->getIsEnable() ||
-         ( _enable && !_enable->getValueAtTime(args.time) ) ) {
-        return false;
-    }
-    if (mustRedraw) {
-        requestRedraw();
-    }
-    //std::cout << std::hex << args.keySymbol << std::endl;
+    redrawOnModifierKey(args);
 
     // modifiers are not "caught"
     return false;
 }
 
-// keyUp just updates the modifier state
 bool
 RectangleInteract::keyUp(const KeyArgs &args)
 {
-    bool mustRedraw = false;
-
-    if ( (args.keySymbol == kOfxKey_Control_L) || (args.keySymbol == kOfxKey_Control_R) ) {
-        // we may have missed a keypress
-        if (_modifierStateCtrl > 0) {
-            --_modifierStateCtrl;
-            mustRedraw = _modifierStateCtrl == 0;
-        }
-    }
-    if ( (args.keySymbol == kOfxKey_Shift_L) || (args.keySymbol == kOfxKey_Shift_R) ) {
-        if (_modifierStateShift > 0) {
-            --_modifierStateShift;
-            mustRedraw = _modifierStateShift == 0;
-        }
-    }
-#ifdef OFXS_HAVE_KEY_MODIFIERS
-    // the drawn state comes from Support's modifiers, which the counters may not follow (a
-    // modifier pressed before the overlay got the focus): redraw on every modifier event
-    if ( (args.keySymbol == kOfxKey_Control_L) || (args.keySymbol == kOfxKey_Control_R) ||
-         (args.keySymbol == kOfxKey_Shift_L) || (args.keySymbol == kOfxKey_Shift_R) ) {
-        mustRedraw = true;
-    }
-#endif
-    // count the modifiers even if the rectangle is disabled (e.g. by an undo that disables the
-    // size), so that no release is missed (OFX 1.4 hosts); only the redraw is skipped
-    if ( _btmLeft->getIsSecret() || _size->getIsSecret() ||
-         !_btmLeft->getIsEnable() || !_size->getIsEnable() ||
-         ( _enable && !_enable->getValueAtTime(args.time) ) ) {
-        return false;
-    }
-    if (mustRedraw) {
-        requestRedraw();
-    }
+    redrawOnModifierKey(args);
 
     // modifiers are not "caught"
     return false;
@@ -866,9 +809,6 @@ RectangleInteract::keyUp(const KeyArgs &args)
 void
 RectangleInteract::loseFocus(const FocusArgs & /*args*/)
 {
-    // reset the modifiers state
-    _modifierStateCtrl = 0;
-    _modifierStateShift = 0;
     // a drag is abandoned if the focus is lost (the host may never send the
     // pen up), as in TransformInteractHelper and TrackerRegionInteract; the
     // host restores its own cursor

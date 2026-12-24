@@ -548,6 +548,8 @@ inline bool
 ofxsFoldedBlackOutside(const OFX::Image* src,
                        bool blackOutside)
 {
+    // OFXS_SUPPORT_HAS_TRANSFORM_EDGES: openfx defines it with the Natron and Nuke extensions; without them, nothing is
+    // folded
 #ifdef OFXS_SUPPORT_HAS_TRANSFORM_EDGES
     if ( src && OFX::getImageEffectHostDescription()->supportsTransformEdges ) {
         const OFX::TransformEdgesEnum folded = src->getTransformEdges();

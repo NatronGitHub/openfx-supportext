@@ -70,7 +70,7 @@
 namespace OFX {
 // Choice params
 
-// SupportExt needs openfx a5d55f0a or later, whose Support library has ParamSetDescriptor::defineChoiceParamByID(),
+// SupportExt needs openfx 48851891 or later, whose Support library has ParamSetDescriptor::defineChoiceParamByID(),
 // which defines a shared choice param by option ID. openfx defines no feature macro for it, and every macro that
 // SupportExt checks predates it, so an #error can't tell: this static_assert on a call of the member (which allows
 // overloads) is the check. A helper that calls the member includes this header first, so that the message comes
@@ -89,7 +89,7 @@ struct HasDefineChoiceParamByID<D, std::void_t<decltype( std::declval<D&>().defi
 };
 } // namespace ofxsChoiceToEnumDetail
 static_assert(ofxsChoiceToEnumDetail::HasDefineChoiceParamByID<ParamSetDescriptor>::value,
-              "SupportExt needs NatronGitHub openfx a5d55f0a (2026-12-09) or later, whose Support library has "
+              "SupportExt needs NatronGitHub openfx 48851891 (2026-12-23) or later, whose Support library has "
               "ParamSetDescriptor::defineChoiceParamByID()");
 
 // The Choice value as the enum E, whose options are 0 to last, or no value if it is not one of them (a corrupt

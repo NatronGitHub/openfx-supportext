@@ -26,13 +26,14 @@
 //   drawn, and drag along their own axes (#319). A Control drag of the center, which moves Center by the pen's
 //   motion divided by Scale and compensates Translate, keeps Center and Translate finite with a Scale X near DBL_MAX,
 //   which Scale's unbounded range allows (#435).
-// - host key modifiers: when the host passes the keyboard modifiers in the inArgs (kOfxInteractPropKeyModifiers, or
-//   ofxNatron.h's older kNatronOfxInteractPropKeyModifiers with an older openfx) and sends no modifier keyDown, the
-//   overlays still see Shift and Control, one at a time: TransformInteract's Control drag of the center (host_ctrl,
-//   with the same checks as a Control keyDown) and its Shift-constrained translate, RectangleInteract's Shift and
-//   Control corner drags, and TrackerRegionInteract's Control offset drag. They fail if SupportExt stops taking the
-//   modifiers from the Support library (OFXS_HAVE_KEY_MODIFIERS unset), as it would have, silently, when openfx
-//   renamed the property, or if an overlay reads the wrong bit.
+// - host key modifiers: when the host passes the keyboard modifiers in the inArgs (kOfxInteractPropKeyModifiers) and
+//   sends no modifier keyDown, the overlays still see Shift and Control, one at a time: TransformInteract's Control
+//   drag of the center (host_ctrl, with the same checks as a Control keyDown) and its Shift-constrained translate,
+//   RectangleInteract's Shift and Control corner drags, and TrackerRegionInteract's Control offset drag. They fail if
+//   an overlay stops taking the modifiers from the Support library (counting the modifier keyDown/keyUp itself), or
+//   reads the wrong bit.
+// - key-action modifiers (OFX 1.4 hosts, no kOfxInteractPropKeyModifiers): Shift and Control from the key actions
+//   alone, during a drag too, their redraws, and their reset by loseFocus (testKeyActionModifiers).
 // The tracker doesn't round (its params are written unrounded), so it has no sub-pixel cases.
 // A Ramp Type value that is not an option disables the overlay, as None (#327; also built with -fsanitize=enum).
 // RampInteractHelper also works with a plug-in's own params (RampInteractParams: other names, another None option,
@@ -131,6 +132,17 @@ rectangleParams(SxMock::Effect& e,
     e.addParam(kParamRectangleInteractInteractive, kOfxParamTypeBoolean, V{interactive ? 1. : 0.});
 }
 
+// rectangleParams with the size disabled, which disables the rectangle
+void
+disabledRectangleParams(SxMock::Effect& e,
+                        bool interactive,
+                        double dx)
+{
+    e.addParam(kParamRectangleInteractBtmLeft, kOfxParamTypeDouble2D, V{dx, 0.});
+    e.addParam(kParamRectangleInteractSize, kOfxParamTypeDouble2D, V{100., 60.}).props.i[kOfxParamPropEnabled] = { 0 };
+    e.addParam(kParamRectangleInteractInteractive, kOfxParamTypeBoolean, V{interactive ? 1. : 0.});
+}
+
 void
 rampParams(SxMock::Effect& e,
            bool interactive,
@@ -176,6 +188,9 @@ public:
         create();
     }
 
+    // the redraws the overlay has requested so far
+    int redraws() { return host().redraws; }
+
     // a pen motion during which the host refuses the first param write: the overlay's setValue
     // throws OFX::Exception::Suite, so the action must fail with the host's status
     void motionRefused(double x, double y)
@@ -199,8 +214,8 @@ public:
         return call(kOfxInteractActionDraw, in);
     }
 
-    // how a case holds Control during its drag: not at all, with a Control keyDown (counted by the Support library,
-    // or by the overlay without OFXS_HAVE_KEY_MODIFIERS), or with no key action, the host passing it in the inArgs
+    // how a case holds Control during its drag: not at all, with a Control keyDown (tracked by the Support library),
+    // or with no key action, the host passing it in the inArgs
     enum ControlMode
     {
         eControlNone,
@@ -218,11 +233,7 @@ public:
         if (mode == eControlKey) {
             key(kOfxInteractActionKeyDown, kOfxKey_Control_L);
         } else if (mode == eControlHost) {
-#ifdef SX_MOCK_PROP_KEY_MODIFIERS
-            setKeyModifiers(SX_MOCK_KEY_MODIFIER_CONTROL);
-#else
-            check(false, id(), "openfx has no key-modifier property (kOfxInteractPropKeyModifiers)");
-#endif
+            setKeyModifiers(kOfxKeyModifierControl);
         }
     }
 
@@ -553,11 +564,10 @@ testTransformCenterNotPivot()
     }
 }
 
-// The host's keyboard modifiers (SX_MOCK_PROP_KEY_MODIFIERS in the inArgs), with no modifier keyDown: the overlays take
-// Shift and Control from the Support library's getKeyModifiers(), so they see them; an overlay that only counted the
-// keyDown/keyUp (OFXS_HAVE_KEY_MODIFIERS unset, as with a renamed property) would see neither. Each case passes one
-// modifier, so that it also fails if an overlay reads the other bit. (TransformInteract's Control: the host_ctrl cases
-// of testTransformCenterNotPivot.)
+// The host's keyboard modifiers (kOfxInteractPropKeyModifiers in the inArgs), with no modifier keyDown: the overlays
+// take Shift and Control from the Support library's getKeyModifiers(), so they see them; an overlay that only counted
+// the keyDown/keyUp would see neither. Each case passes one modifier, so that it also fails if an overlay reads the
+// other bit. (TransformInteract's Control: the host_ctrl cases of testTransformCenterNotPivot.)
 // - TransformInteract, Shift: a translate drag keeps to the axis of its first motion, where a plain drag of (10, 3)
 //   moves Translate by (10, 3).
 // - RectangleInteract, from its top right corner (100, 60), dragged by (10, 20): Shift keeps the aspect ratio (the
@@ -568,11 +578,10 @@ testTransformCenterNotPivot()
 void
 testHostKeyModifiers()
 {
-#ifdef SX_MOCK_PROP_KEY_MODIFIERS
     {
         const std::string id = "transform/translate/host_shift";
         Session t(id, OFX::TransformOverlayDescriptor().getMainEntry(), transformParams, false, 0.);
-        t.setKeyModifiers(SX_MOCK_KEY_MODIFIER_SHIFT);
+        t.setKeyModifiers(kOfxKeyModifierShift);
         check(t.down(101., 100.) == kOfxStatOK, id, "the first penDown is on the center handle (trapped)");
         t.motion(111., 103.);
         t.up(111., 103.);
@@ -582,7 +591,7 @@ testHostKeyModifiers()
     for (int shift = 0; shift < 2; ++shift) {
         const std::string id = std::string("rectangle/top_right/") + (shift ? "host_shift" : "host_ctrl");
         Session t(id, OFX::RectangleOverlayDescriptor().getMainEntry(), rectangleParams, false, 0.);
-        t.setKeyModifiers(shift ? SX_MOCK_KEY_MODIFIER_SHIFT : SX_MOCK_KEY_MODIFIER_CONTROL);
+        t.setKeyModifiers(shift ? kOfxKeyModifierShift : kOfxKeyModifierControl);
         check(t.down(101., 61.) == kOfxStatOK, id, "the first penDown is on the top right corner (trapped)");
         t.motion(111., 81.);
         t.up(111., 81.);
@@ -599,7 +608,7 @@ testHostKeyModifiers()
     {
         const std::string id = "tracker/center/host_ctrl";
         Session t(id, OFX::TrackerRegionOverlayDescriptor().getMainEntry(), trackerParams, false, 0.);
-        t.setKeyModifiers(SX_MOCK_KEY_MODIFIER_CONTROL);
+        t.setKeyModifiers(kOfxKeyModifierControl);
         check(t.down(101., 100.) == kOfxStatOK, id, "the first penDown is on the track's center (trapped)");
         t.motion(111., 105.);
         t.up(111., 105.);
@@ -607,9 +616,150 @@ testHostKeyModifiers()
               t.value(kParamTrackingOffset, 0) == 10. && t.value(kParamTrackingOffset, 1) == 5., id,
               "the host's Control drags the offset: Offset (10, 5), Center unchanged");
     }
-#else
-    check(false, "host_key_modifiers", "openfx has no key-modifier property (kOfxInteractPropKeyModifiers)");
-#endif
+}
+
+// The modifiers on an OFX 1.4 host (no kOfxInteractPropKeyModifiers): the Support library tracks them from the key
+// actions, and the overlays read them from it (getKeyModifiers()), with no count of their own.
+// - TransformInteract: a Shift keyDown constrains a translate drag to one axis and its keyUp frees it, also when they
+//   come during the drag; one of two Shift keys released still constrains; loseFocus clears Shift; a keyUp with no
+//   keyDown leaves nothing down.
+// - Redraws: Control and Shift keyDown and keyUp each request one, in TransformInteract (Control none in center mode,
+//   where it is always on) and in RectangleInteract (none while the rectangle is disabled); another key, none.
+// - RectangleInteract's Shift and Control corner drags, and TrackerRegionInteract's Control offset drag, from the keys.
+void
+testKeyActionModifiers()
+{
+    OfxPluginEntryPoint* tr = OFX::TransformOverlayDescriptor().getMainEntry();
+    auto translateDrag = [](Session& t) {
+        t.down(101., 100.); t.motion(111., 103.); t.up(111., 103.);
+    };
+    {
+        const std::string id = "k14/transform/shift_then_release";
+        Session t(id, tr, transformParams, false, 0.);
+        const int r0 = t.redraws();
+        t.key(kOfxInteractActionKeyDown, kOfxKey_Shift_L);
+        check(t.redraws() == r0 + 1, id, "Shift keyDown redraws");
+        translateDrag(t);
+        check(t.value(kParamTransformTranslate, 0) == 10. && t.value(kParamTransformTranslate, 1) == 0., id,
+              "Shift from the keyDown constrains: (10, 0)");
+        const int r1 = t.redraws();
+        t.key(kOfxInteractActionKeyUp, kOfxKey_Shift_L);
+        check(t.redraws() == r1 + 1, id, "Shift keyUp redraws");
+        t.down(111., 100.); t.motion(121., 103.); t.up(121., 103.);
+        check(t.value(kParamTransformTranslate, 0) == 20. && t.value(kParamTransformTranslate, 1) == 3., id,
+              "after the keyUp the drag is free: (20, 3)");
+    }
+    {
+        const std::string id = "k14/transform/shift_during_drag";
+        Session t(id, tr, transformParams, false, 0.);
+        t.down(101., 100.);
+        t.key(kOfxInteractActionKeyDown, kOfxKey_Shift_L);
+        t.motion(111., 103.);
+        t.up(111., 103.);
+        check(t.value(kParamTransformTranslate, 0) == 10. && t.value(kParamTransformTranslate, 1) == 0., id,
+              "a Shift keyDown after the penDown constrains the drag: (10, 0)");
+    }
+    {
+        const std::string id = "k14/transform/shift_released_during_drag";
+        Session t(id, tr, transformParams, false, 0.);
+        t.down(101., 100.);
+        t.key(kOfxInteractActionKeyDown, kOfxKey_Shift_L);
+        t.motion(111., 103.);
+        t.key(kOfxInteractActionKeyUp, kOfxKey_Shift_L);
+        t.motion(121., 107.);
+        t.up(121., 107.);
+        check(t.value(kParamTransformTranslate, 0) == 20. && t.value(kParamTransformTranslate, 1) == 4., id,
+              "a Shift keyUp during the drag frees the rest of it: (10, 0) + (10, 4)");
+    }
+    for (int center = 0; center < 2; ++center) {
+        const std::string id = std::string("k14/transform/redraws/") + (center ? "center_mode" : "translate_mode");
+        Session t(id, center ? OFX::TransformOverlayDescriptorOldParamsCenterNotPivotV2().getMainEntry() : tr,
+                  center ? oldTransformParams : transformParams, false, 0.);
+        const int keys[] = { kOfxKey_Control_L, kOfxKey_Shift_L };
+        for (const int k : keys) {
+            const int expected = (center && k == kOfxKey_Control_L) ? 0 : 1;
+            const char* name = (k == kOfxKey_Control_L) ? "Control" : "Shift";
+            int r = t.redraws();
+            t.key(kOfxInteractActionKeyDown, k);
+            check(t.redraws() == r + expected, id,
+                  (std::string(name) + " keyDown: " + (expected ? "one redraw" : "no redraw")).c_str());
+            r = t.redraws();
+            t.key(kOfxInteractActionKeyUp, k);
+            check(t.redraws() == r + expected, id,
+                  (std::string(name) + " keyUp: " + (expected ? "one redraw" : "no redraw")).c_str());
+        }
+    }
+    {
+        const std::string id = "k14/rectangle/redraws/disabled";
+        Session t(id, OFX::RectangleOverlayDescriptor().getMainEntry(), disabledRectangleParams, false, 0.);
+        const int keys[] = { kOfxKey_Control_L, kOfxKey_Shift_L };
+        const int r = t.redraws();
+        for (const int k : keys) {
+            t.key(kOfxInteractActionKeyDown, k);
+            t.key(kOfxInteractActionKeyUp, k);
+        }
+        check(t.redraws() == r, id, "no redraw on Control or Shift while the rectangle is disabled");
+    }
+    {
+        const std::string id = "k14/transform/both_shifts";
+        Session t(id, tr, transformParams, false, 0.);
+        t.key(kOfxInteractActionKeyDown, kOfxKey_Shift_L);
+        t.key(kOfxInteractActionKeyDown, kOfxKey_Shift_R);
+        t.key(kOfxInteractActionKeyUp, kOfxKey_Shift_L);
+        translateDrag(t);
+        check(t.value(kParamTransformTranslate, 1) == 0., id, "right Shift still down: constrained");
+        t.key(kOfxInteractActionKeyUp, kOfxKey_Shift_R);
+        t.down(111., 100.); t.motion(121., 103.); t.up(121., 103.);
+        check(t.value(kParamTransformTranslate, 1) == 3., id, "both released: free");
+    }
+    {
+        const std::string id = "k14/transform/lose_focus";
+        Session t(id, tr, transformParams, false, 0.);
+        t.key(kOfxInteractActionKeyDown, kOfxKey_Shift_L);
+        t.loseFocus();
+        translateDrag(t);
+        check(t.value(kParamTransformTranslate, 1) == 3., id, "loseFocus clears Shift: free (10, 3)");
+    }
+    {
+        const std::string id = "k14/transform/released_unseen";
+        Session t(id, tr, transformParams, false, 0.);
+        t.key(kOfxInteractActionKeyUp, kOfxKey_Shift_L); // a keyUp with no keyDown seen
+        translateDrag(t);
+        check(t.value(kParamTransformTranslate, 1) == 3., id, "a lone keyUp leaves nothing down");
+    }
+    for (int shift = 0; shift < 2; ++shift) {
+        const std::string id = std::string("k14/rectangle/top_right/") + (shift ? "key_shift" : "key_ctrl");
+        Session t(id, OFX::RectangleOverlayDescriptor().getMainEntry(), rectangleParams, false, 0.);
+        const int k = shift ? kOfxKey_Shift_R : kOfxKey_Control_R;
+        const int r0 = t.redraws();
+        t.key(kOfxInteractActionKeyDown, k);
+        check(t.redraws() == r0 + 1, id, "modifier keyDown redraws");
+        t.down(101., 61.); t.motion(111., 81.); t.up(111., 81.);
+        const double x1 = t.value(kParamRectangleInteractBtmLeft, 0), y1 = t.value(kParamRectangleInteractBtmLeft, 1);
+        const double w = t.value(kParamRectangleInteractSize, 0), h = t.value(kParamRectangleInteractSize, 1);
+        if (shift) {
+            check(x1 == 0. && y1 == 0. && h > 0. && std::fabs(w / h - 100. / 60.) < 0.05, id, "Shift keeps the aspect");
+        } else {
+            check(x1 == -10. && y1 == -20. && w == 120. && h == 100., id, "Control centers the drag");
+        }
+        const int r1 = t.redraws();
+        t.key(kOfxInteractActionKeyUp, k);
+        check(t.redraws() == r1 + 1, id, "modifier keyUp redraws");
+        const int r2 = t.redraws();
+        t.key(kOfxInteractActionKeyDown, kOfxKey_A);
+        check(t.redraws() == r2, id, "a non-modifier key doesn't redraw");
+    }
+    {
+        const std::string id = "k14/tracker/center/key_ctrl";
+        Session t(id, OFX::TrackerRegionOverlayDescriptor().getMainEntry(), trackerParams, false, 0.);
+        t.key(kOfxInteractActionKeyDown, kOfxKey_Control_L);
+        t.down(101., 100.); t.motion(111., 105.); t.up(111., 105.);
+        check(t.value(kParamTrackingOffset, 0) == 10. && t.value(kParamTrackingCenterPoint, 0) == 100., id,
+              "Control from the keyDown drags the offset");
+        t.key(kOfxInteractActionKeyUp, kOfxKey_Control_L);
+        t.down(101., 100.); t.motion(111., 105.); t.up(111., 105.);
+        check(t.value(kParamTrackingCenterPoint, 0) == 110., id, "after the keyUp a plain drag moves the center");
+    }
 }
 
 // TransformInteract with Interactive Update, when the host refuses a write during a translate
@@ -904,6 +1054,7 @@ main()
     testTransformCenterNotPivot();
     testTransformCenterHugeScale();
     testHostKeyModifiers();
+    testKeyActionModifiers();
     testTransformCircleDrag( OFX::TransformOverlayDescriptor().getMainEntry() );
     testTransformRotatedScaledSkewed( OFX::TransformOverlayDescriptor().getMainEntry() );
     testRampUnknownType( OFX::RampOverlayDescriptor().getMainEntry() );

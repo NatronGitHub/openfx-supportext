@@ -157,11 +157,6 @@
 
 #include "ofxsMultiPlane.h"
 
-#if defined(OFX_EXTENSIONS_NATRON) && !defined(kNatronOfxParamPropChoiceKeepsMissingOption)
-// as ofxsMultiPlane.cpp, for an openfx without the property
-#define kNatronOfxParamPropChoiceKeepsMissingOption "NatronOfxParamPropChoiceKeepsMissingOption"
-#endif
-
 namespace {
 
 typedef std::vector<double> V;
