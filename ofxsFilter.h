@@ -32,6 +32,7 @@
 #include <cstddef> // std::ptrdiff_t
 #include <climits> // INT_MIN, INT_MAX
 #include <type_traits> // std::integral_constant
+#include <utility> // std::index_sequence
 #include <cstring> // std::memmove
 #include <optional>
 #include <vector>
@@ -843,6 +844,27 @@ inline bool
 ofxsFilterIsNaN(const OfxsFilterLimit& v)
 {
     return v.isNaN();
+}
+
+// The n values from a set to v, without a loop: Apple clang turns a loop that stores a constant into a call to
+// memset_pattern16, a call at every pixel of the Rows kernels (a fifth of their time with Clamp, measured)
+template <class A, std::size_t... I>
+ALWAYS_INLINE
+void
+ofxsFilterFillOf(A* a,
+                 const A& v,
+                 std::index_sequence<I...>)
+{
+    ( (a[I] = v), ... );
+}
+
+template <int n, class A>
+ALWAYS_INLINE
+void
+ofxsFilterFill(A* a,
+               const A& v)
+{
+    ofxsFilterFillOf( a, v, std::make_index_sequence<n>() );
 }
 
 // Whether one of the n values v (double or float) is NaN, in one test: their sum is NaN if one of them is, or if they
@@ -3666,6 +3688,32 @@ ofxsFilterRowsEntryOffset(double f,
     return std::ceil(n * 0.5 - 0.5 - f * n);
 }
 
+// Q = q n + p with p in [0, n), q = floor(Q / n), for |Q| < 1e9 and n in [1, 64] (kOfxsFilterRowsTable), from
+// inverse = 1. / n (the phase of the taps of Rows' row buffer, OfxsFilterRowsRow::tableTaps): the product Q inverse is
+// within 2^-52 |Q / n| of Q / n, so truncated it is floor(Q / n), one above it for negative Q (truncation goes up),
+// or one below it where Q is a positive multiple of n and the product rounds below (n = 49: 49 * (1. / 49) is
+// 1 - 2^-53); one correction then gives q and p. An integer division at every column of a sloped row took a tenth of
+// the time of a rotation, and std::floor (with GCC on x86-64 without SSE4.1) almost as much.
+inline void
+ofxsFilterRowsPhase(int Q,
+                    int n,
+                    double inverse,
+                    int* q,
+                    int* p)
+{
+    int qq = (int)(Q * inverse);
+    int pp = Q - qq * n;
+    if (pp < 0) {
+        pp += n;
+        --qq;
+    } else if (pp >= n) {
+        pp -= n;
+        ++qq;
+    }
+    *q = qq;
+    *p = pp;
+}
+
 // Whether the taps of the variant Traits of Rows, for a filter widened by w (clamped), read the entry floor(d) + 1 of
 // their distance d in entries (nextEntryAbove48, w over kOfxsFilterRowsCompatNextEntryWidth), not the nearest one
 template <class Traits>
@@ -3783,17 +3831,17 @@ ofxsFilterRowsTaps(double f,
 // caller's arrays in the loop, GCC 13 (x86-64) spilled half of each pixel to the stack and read it back whole, a
 // store-forwarding stall at every tap.
 template <class PIX, int nComponents, bool clamp, bool checkBlack, bool zeroInRange = false, class A = double>
-inline bool
-ofxsFilterRowsColumnSum(const char* base,
-                        std::ptrdiff_t step,
-                        double ka,
-                        const double* k,
-                        const int* index,
-                        int n,
-                        A* acc,
-                        A* vmin,
-                        A* vmax,
-                        bool* black)
+ALWAYS_INLINE bool
+ofxsFilterRowsColumnSumInlined(const char* base,
+                                std::ptrdiff_t step,
+                                double ka,
+                                const double* k,
+                                const int* index,
+                                int n,
+                                A* acc,
+                                A* vmin,
+                                A* vmax,
+                                bool* black)
 {
     A a[nComponents];
     A lo[nComponents];
@@ -3841,6 +3889,24 @@ ofxsFilterRowsColumnSum(const char* base,
     return read;
 }
 
+// ofxsFilterRowsColumnSumInlined, left for the compiler to inline or not: the pixels of Rows computed one at a time
+// (ofxsFilterInterpolate2DRows).
+template <class PIX, int nComponents, bool clamp, bool checkBlack, bool zeroInRange = false, class A = double>
+inline bool
+ofxsFilterRowsColumnSum(const char* base,
+                        std::ptrdiff_t step,
+                        double ka,
+                        const double* k,
+                        const int* index,
+                        int n,
+                        A* acc,
+                        A* vmin,
+                        A* vmax,
+                        bool* black)
+{
+    return ofxsFilterRowsColumnSumInlined<PIX, nComponents, clamp, checkBlack, zeroInRange, A>(base, step, ka, k, index, n, acc, vmin, vmax, black);
+}
+
 // The flags of a column (or row) result of Rows (ofxsFilterRowsColumn)
 constexpr unsigned char kOfxsFilterRowsAny = 1; // a pixel inside the bounds has a nonzero weight
 constexpr unsigned char kOfxsFilterRowsBlack = 2; // a tap outside the bounds has a nonzero weight (a zero sample)
@@ -3868,9 +3934,15 @@ ofxsFilterRowsColumnEnd(A v,
 // base + index[j] * step (base null: a column beyond the source, every tap a zero sample), into r. With range, lo and
 // hi get the range of the pixels read with a nonzero weight, and with perPass (Deringing's passes) the zero samples
 // too, and r is clamped to it; with clipNegative, r is then 0 where negative (ofxsFilterRowsColumnEnd). Returns the
-// flags of the result (kOfxsFilterRowsAny, kOfxsFilterRowsBlack).
+// flags of the result (kOfxsFilterRowsAny, kOfxsFilterRowsBlack). Never inlined, with its sums always inlined: the
+// compilers disagree on inlining the sums into the row buffer's loop over the columns of a row with a slope
+// (OfxsFilterRowsRow::compute). GCC 13 stopped doing it once the register blocks of computeRange were in the same file,
+// and the rotations and perspectives took up to 12 % longer; forced, they took up to 1.4 times as long with Apple clang.
+// The pixels of Rows computed one at a time in passes (ofxsFilterInterpolate2DRows with Clamp in the new versions or
+// Deringing: motion blur, pixels not scaled down) call it out of line too, once per column of each pixel.
 template <class PIX, int nComponents, bool range, class A = double>
-inline unsigned char
+NEVER_INLINE
+unsigned char
 ofxsFilterRowsColumn(const char* base,
                      std::ptrdiff_t step,
                      const double* k,
@@ -3883,12 +3955,10 @@ ofxsFilterRowsColumn(const char* base,
                      typename std::common_type<A>::type* lo, // (not deduced: nullptr without range)
                      typename std::common_type<A>::type* hi)
 {
-    for (int c = 0; c < nComponents; ++c) {
-        r[c] = 0.;
-        if (range) {
-            lo[c] = HUGE_VAL;
-            hi[c] = -HUGE_VAL;
-        }
+    ofxsFilterFill<nComponents, A>( r, A(0.) );
+    if (range) {
+        ofxsFilterFill<nComponents, A>( lo, A(HUGE_VAL) );
+        ofxsFilterFill<nComponents, A>( hi, A(-HUGE_VAL) );
     }
     bool any = false;
     bool zero = false; // a zero sample has a nonzero weight
@@ -3903,11 +3973,11 @@ ofxsFilterRowsColumn(const char* base,
             }
         }
     } else if (!black) {
-        any = ofxsFilterRowsColumnSum<PIX, nComponents, range, false, false, A>(base, step, 1., k, index, n, r, lo, hi, &zero);
+        any = ofxsFilterRowsColumnSumInlined<PIX, nComponents, range, false, false, A>(base, step, 1., k, index, n, r, lo, hi, &zero);
     } else if (perPass) {
-        any = ofxsFilterRowsColumnSum<PIX, nComponents, range, true, true, A>(base, step, 1., k, index, n, r, lo, hi, &zero);
+        any = ofxsFilterRowsColumnSumInlined<PIX, nComponents, range, true, true, A>(base, step, 1., k, index, n, r, lo, hi, &zero);
     } else {
-        any = ofxsFilterRowsColumnSum<PIX, nComponents, range, true, false, A>(base, step, 1., k, index, n, r, lo, hi, &zero);
+        any = ofxsFilterRowsColumnSumInlined<PIX, nComponents, range, true, false, A>(base, step, 1., k, index, n, r, lo, hi, &zero);
     }
     for (int c = 0; c < nComponents; ++c) {
         r[c] = ofxsFilterRowsColumnEnd<A>(r[c], range ? lo[c] : A(0.), range ? hi[c] : A(0.), range && perPass, clipNegative);
@@ -3956,9 +4026,11 @@ ofxsFilterRowsAdd(double k,
 // The end of a pixel of Rows, from its sum acc and with clamp its range [vmin, vmax]: 0 if no pixel was read (any
 // false); else with clamp, clamped to the range: in the passes, as a pass (ofxsFilterClampToPass); otherwise to the
 // range, and to 0 too where a tap outside the bounds had a nonzero weight (black). A: the type of the sums (double, or
-// OfxsFilterLimit for their limits). Returns whether a sum was NaN before its clamp.
+// OfxsFilterLimit for their limits). Returns whether a sum was NaN before its clamp. Always inlined: out of line, Apple
+// clang kept the sums and ranges of a pixel of the row buffer in memory, stored at every tap.
 template <int nComponents, bool clamp, class A = double>
-inline bool
+ALWAYS_INLINE
+bool
 ofxsFilterRowsFinish(const A* acc,
                      const A* vmin,
                      const A* vmax,
@@ -4210,11 +4282,9 @@ ofxsFilterInterpolate2DRows(double fx,
             A acc[nComponents];
             A vmin[nComponents];
             A vmax[nComponents];
-            for (int c = 0; c < nComponents; ++c) {
-                acc[c] = 0.;
-                vmin[c] = HUGE_VAL;
-                vmax[c] = -HUGE_VAL;
-            }
+            ofxsFilterFill<nComponents, A>( acc, A(0.) );
+            ofxsFilterFill<nComponents, A>( vmin, A(HUGE_VAL) );
+            ofxsFilterFill<nComponents, A>( vmax, A(-HUGE_VAL) );
             bool any = false;
             for (int i = 0; i < ta.n; ++i) {
                 const OfxsFilterRowsTaps<filter>* const t = columnTaps(i);
@@ -4239,11 +4309,9 @@ ofxsFilterInterpolate2DRows(double fx,
         A acc[nComponents];
         A vmin[nComponents];
         A vmax[nComponents];
-        for (int c = 0; c < nComponents; ++c) {
-            acc[c] = 0.;
-            vmin[c] = HUGE_VAL;
-            vmax[c] = -HUGE_VAL;
-        }
+        ofxsFilterFill<nComponents, A>( acc, A(0.) );
+        ofxsFilterFill<nComponents, A>( vmin, A(HUGE_VAL) );
+        ofxsFilterFill<nComponents, A>( vmax, A(-HUGE_VAL) );
         bool any = false;
         bool black = false;
         for (int i = 0; i < ta.n; ++i) {
@@ -4634,11 +4702,9 @@ private:
         A acc[nComponents];
         A vmin[nComponents];
         A vmax[nComponents];
-        for (int c = 0; c < nComponents; ++c) {
-            acc[c] = 0.;
-            vmin[c] = HUGE_VAL;
-            vmax[c] = -HUGE_VAL;
-        }
+        ofxsFilterFill<nComponents, A>( acc, A(0.) );
+        ofxsFilterFill<nComponents, A>( vmin, A(HUGE_VAL) );
+        ofxsFilterFill<nComponents, A>( vmax, A(-HUGE_VAL) );
         bool any = false;
         bool black = false;
         for (int i = 0; i < ta.n; ++i) {
@@ -4882,7 +4948,9 @@ private:
                 n = _entries[1].of(w);
             }
         }
-        if ( !columnTaps(rows, cross( rows, crossColumn(rows, col) ), n, w) ) {
+        const int index = rows ? ofxsFilterPrefilterTapIndex(col, blackAlong(), _bounds.x1, _bounds.x2, _rod.x1, _rod.x2) :
+                          ofxsFilterPrefilterTapIndex(col, blackAlong(), _bounds.y1, _bounds.y2, _rod.y1, _rod.y2);
+        if ( !columnTaps(rows, cross( rows, crossColumn(rows, col) ), n, w, index >= 0) ) {
             st.flags[e] = 0;
             for (int c = 0; c < nComponents; ++c) {
                 r[c] = 0.;
@@ -4891,8 +4959,6 @@ private:
             return;
         }
         constexpr std::ptrdiff_t pixelBytes = nComponents * sizeof(PIX);
-        const int index = rows ? ofxsFilterPrefilterTapIndex(col, blackAlong(), _bounds.x1, _bounds.x2, _rod.x1, _rod.x2) :
-                          ofxsFilterPrefilterTapIndex(col, blackAlong(), _bounds.y1, _bounds.y2, _rod.y1, _rod.y2);
         const std::ptrdiff_t step = rows ? _rowBytes : pixelBytes;
         const char* const base = (index < 0) ? nullptr :
                                  ( rows ? _data + (std::ptrdiff_t)index * pixelBytes : _data + index * _rowBytes ) + _col.shift * step;
@@ -4961,15 +5027,11 @@ private:
         double* const L = _clamp ? &st.lo[(size_t)(d1 - run.base) * nComponents] : nullptr;
         double* const Hi = _clamp ? &st.hi[(size_t)(d1 - run.base) * nComponents] : nullptr;
         const size_t values = (size_t)count * nComponents;
-        std::fill(V, V + values, 0.);
-        if ( !columnTaps(true, cross(true, d1), n, w) ) {
+        if ( !columnTaps(true, cross(true, d1), n, w, true) ) {
+            std::fill(V, V + values, 0.);
             std::fill(F, F + count, 0);
 
             return;
-        }
-        if (_clamp) {
-            std::fill(L, L + values, HUGE_VAL);
-            std::fill(Hi, Hi + values, -HUGE_VAL);
         }
         // the pixel of each column in a source row (inside the bounds: consecutive, but at the clamped edges)
         if ( (int)st.index.size() < count ) {
@@ -4979,41 +5041,7 @@ private:
         for (int i = 0; i < count; ++i) {
             index[i] = ofxsFilterPrefilterTapIndex(d1 + i, blackAlong(), _bounds.x1, _bounds.x2, _rod.x1, _rod.x2) * nComponents;
         }
-        unsigned char flags = 0;
-        for (int j = 0; j < _col.n; ++j) {
-            const double k = _col.k[j];
-            if (k == 0.) {
-                continue;
-            }
-            if ( _col.black && (_col.index[j] < 0) ) {
-                // outside the bounds: a zero sample
-                flags |= kOfxsFilterRowsBlack;
-                if (_perPass) {
-                    for (size_t i = 0; i < values; ++i) {
-                        L[i] = (std::min)(L[i], 0.);
-                        Hi[i] = (std::max)(Hi[i], 0.);
-                    }
-                }
-                continue;
-            }
-            flags |= kOfxsFilterRowsAny;
-            const PIX* const row = reinterpret_cast<const PIX*>( _data + (std::ptrdiff_t)(_col.shift + _col.index[j]) * _rowBytes );
-            for (int i = 0; i < count; ++i) {
-                const PIX* const p = row + index[i];
-                double* const v = V + (size_t)i * nComponents;
-                for (int c = 0; c < nComponents; ++c) {
-                    v[c] += k * p[c];
-                }
-                if (_clamp) {
-                    double* const lo = L + (size_t)i * nComponents;
-                    double* const hi = Hi + (size_t)i * nComponents;
-                    for (int c = 0; c < nComponents; ++c) {
-                        lo[c] = (std::min)( lo[c], static_cast<double>(p[c]) );
-                        hi[c] = (std::max)( hi[c], static_cast<double>(p[c]) );
-                    }
-                }
-            }
-        }
+        const unsigned char flags = _clamp ? columnsSum<true>(index, count, V, L, Hi) : columnsSum<false>(index, count, V, nullptr, nullptr);
         std::fill(F, F + count, flags);
         if (_perPass || _clipNegative) {
             for (size_t i = 0; i < values; ++i) {
@@ -5024,6 +5052,153 @@ private:
             const bool nan = ofxsFilterAnyNaN( V, (size_t)values );
             if ( UNLIKELY(nan) ) {
                 rangeLimit(run, d1, count, n, w);
+            }
+        }
+    }
+
+    // The sums of computeRange: the taps _col of the columns whose pixel in a source row is at index[i] (in PIX, from
+    // the row's start), count of them, into V, and with clamp the range of what each read into L and Hi (nComponents
+    // per column); returns their flags (ofxsFilterRowsColumn). Each column adds its taps in the order of
+    // ofxsFilterRowsColumn, so the same values within a few units in the last place. The columns go in blocks of B,
+    // whose sums (and with clamp, ranges) stay in registers over a group of G taps, instead of going through memory at
+    // every tap: renders of axis-aligned downscales by 2 to 50 with Lanczos4 were 1.25 to 1.35 times as fast without Clamp
+    // and about twice as fast with it (Apple clang, arm64), and 1.15 to 1.4 times as fast without Clamp and 0.9 to 1.1
+    // times with it (GCC 13, x86-64, where a sum and a range per channel fill the 16 vector registers).
+    template <bool clamp>
+    unsigned char columnsSum(const int* index,
+                             int count,
+                             double* V,
+                             double* L,
+                             double* Hi) const
+    {
+        // the values of a block (B columns of nComponents sums): half the doubles that the vector registers hold (32
+        // registers of 2 doubles on arm64, 16 on x86-64 up to SSE4.2), a quarter of those with clamp (a sum and a range
+        // per channel); larger blocks spill to memory (measured: no-clamp blocks of 32 values were 1.5 to 2.6 times
+        // as slow as blocks of 16 with GCC 13 on x86-64-v2, and 1.1 times as fast with Apple clang on arm64)
+#if defined(__aarch64__) || defined(_M_ARM64)
+        constexpr int lanes = 32;
+#else
+        constexpr int lanes = 16;
+#endif
+        constexpr int B = (std::max)(1, (clamp ? lanes / 4 : lanes) / nComponents);
+        constexpr int G = 8;
+        constexpr int capacity = OfxsFilterRowsTaps<filter>::capacity;
+        // the taps whose weight is not 0: their weight and source row; nullptr: outside the bounds, a zero sample, kept
+        // only where it is in the range (Deringing's passes)
+        double tk[capacity];
+        const PIX* trow[capacity];
+        int m = 0;
+        unsigned char flags = 0;
+        for (int j = 0; j < _col.n; ++j) {
+            const double k = _col.k[j];
+            if (k == 0.) {
+                continue;
+            }
+            if ( _col.black && (_col.index[j] < 0) ) {
+                flags |= kOfxsFilterRowsBlack;
+                if (clamp && _perPass) {
+                    tk[m] = k;
+                    trow[m++] = nullptr;
+                }
+                continue;
+            }
+            flags |= kOfxsFilterRowsAny;
+            tk[m] = k;
+            trow[m++] = reinterpret_cast<const PIX*>( _data + (std::ptrdiff_t)(_col.shift + _col.index[j]) * _rowBytes );
+        }
+        if (m == 0) {
+            std::fill(V, V + (size_t)count * nComponents, 0.);
+            if (clamp) {
+                std::fill(L, L + (size_t)count * nComponents, HUGE_VAL);
+                std::fill(Hi, Hi + (size_t)count * nComponents, -HUGE_VAL);
+            }
+        }
+        // the taps in groups of G, each over all the columns: a group reads G source rows at once, which the
+        // processor's prefetch follows (all the taps of a wide filter at once, it doesn't)
+        for (int t1 = 0; t1 < m; t1 += G) {
+            const int t2 = (std::min)(m, t1 + G);
+            int i = 0;
+            for (; i + B <= count; i += B) {
+                double* const v = V + (size_t)i * nComponents;
+                double* const lo = clamp ? L + (size_t)i * nComponents : nullptr;
+                double* const hi = clamp ? Hi + (size_t)i * nComponents : nullptr;
+                if (index[i + B - 1] - index[i] == (B - 1) * nComponents) {
+                    columnsBlock<clamp, B, true>(tk, trow, t1, t2, index + i, v, lo, hi);
+                } else {
+                    columnsBlock<clamp, B, false>(tk, trow, t1, t2, index + i, v, lo, hi);
+                }
+            }
+            for (; i < count; ++i) {
+                columnsBlock<clamp, 1, true>(tk, trow, t1, t2, index + i, V + (size_t)i * nComponents, clamp ? L + (size_t)i * nComponents : nullptr,
+                                             clamp ? Hi + (size_t)i * nComponents : nullptr);
+            }
+        }
+
+        return flags;
+    }
+
+    // The taps [t1, t2) of columnsSum (their weights tk and source rows trow, nullptr for a zero sample) of the b
+    // columns whose pixels in a row are at index[0], ..., index[b - 1] (contiguous: consecutive, from index[0]), added
+    // to their sums v (and with clamp, ranges lo and hi) so far, or from 0 (and an empty range) at the first tap
+    template <bool clamp, int b, bool contiguous>
+    static ALWAYS_INLINE void columnsBlock(const double* tk,
+                                           const PIX* const* trow,
+                                           int t1,
+                                           int t2,
+                                           const int* index,
+                                           double* v,
+                                           double* vlo,
+                                           double* vhi)
+    {
+        constexpr int nv = b * nComponents;
+        // written before they are read: from the start values at the first tap, else from v (and vlo, vhi)
+        double a[nv];
+        [[maybe_unused]] double lo[nv]; // (clamp only)
+        [[maybe_unused]] double hi[nv];
+        if (t1 == 0) {
+            ofxsFilterFill<nv>(a, 0.);
+            if constexpr (clamp) {
+                ofxsFilterFill<nv>(lo, HUGE_VAL);
+                ofxsFilterFill<nv>(hi, -HUGE_VAL);
+            }
+        } else {
+            for (int e = 0; e < nv; ++e) {
+                a[e] = v[e];
+                if constexpr (clamp) {
+                    lo[e] = vlo[e];
+                    hi[e] = vhi[e];
+                }
+            }
+        }
+        for (int t = t1; t < t2; ++t) {
+            const PIX* const row = trow[t];
+            if constexpr (clamp) {
+                if (!row) {
+                    // a zero sample in the range
+                    for (int e = 0; e < nv; ++e) {
+                        lo[e] = (std::min)(lo[e], 0.);
+                        hi[e] = (std::max)(hi[e], 0.);
+                    }
+                    continue;
+                }
+            }
+            const double k = tk[t];
+            const PIX* const first = row + index[0];
+            for (int e = 0; e < nv; ++e) {
+                // (contiguous: the pixels from the first one, which the compiler loads as one vector)
+                const double p = contiguous ? first[e] : row[index[e / nComponents] + e % nComponents];
+                a[e] += k * p;
+                if constexpr (clamp) {
+                    lo[e] = (std::min)(lo[e], p);
+                    hi[e] = (std::max)(hi[e], p);
+                }
+            }
+        }
+        for (int e = 0; e < nv; ++e) {
+            v[e] = a[e];
+            if constexpr (clamp) {
+                vlo[e] = lo[e];
+                vhi[e] = hi[e];
             }
         }
     }
@@ -5052,11 +5227,15 @@ private:
     }
 
     // The taps across the row where the row's line crosses a column at f, at n entries per pixel (the width w), into
-    // _col. False if there is no tap.
-    bool columnTaps(bool rows,
-                    double f,
-                    int n,
-                    double w)
+    // _col. False if there is no tap. pixels false: a column beyond the source along the row (Black Outside), whose
+    // taps are all zero samples, read for their weights alone (ofxsFilterRowsColumn without base): the taps from the
+    // tables then get no pixels (measured: numbering them took three quarters of the time of a keystone with Black
+    // Outside, whose taps across the row near its horizon are wide and partly beyond the source).
+    ALWAYS_INLINE bool columnTaps(bool rows,
+                                  double f,
+                                  int n,
+                                  double w,
+                                  bool pixels)
     {
         const int b1 = rows ? _bounds.y1 : _bounds.x1, b2 = rows ? _bounds.y2 : _bounds.x2;
         const int r1 = rows ? _rod.y1 : _rod.x1, r2 = rows ? _rod.y2 : _rod.x2;
@@ -5071,6 +5250,8 @@ private:
             // every tap in the bounds: the table's offsets from the first pixel (measured: numbering each tap instead
             // takes 12 to 45 % more time on perspectives and rotations)
             _col = { t.n, t.k, t.offset, t.first - b1, false };
+        } else if (!pixels) {
+            _col = { t.n, t.k, nullptr, 0, true };
         } else {
             bool black = false;
             for (int i = 0; i < t.n; ++i) {
@@ -5089,10 +5270,10 @@ private:
     // weight depends on n and the phase p alone. False if there is no tap, or if f n is beyond the tables (|Q| >= 1e9),
     // or with Rows (compat), if the taps are near a tie (ofxsFilterRowsNearTie: they are rounded one by one). w: the
     // width (Rows (compat): ofxsFilterRowsEntryOffsetOf).
-    bool tableTaps(double f,
-                   int n,
-                   [[maybe_unused]] double w,
-                   Taps* t)
+    ALWAYS_INLINE bool tableTaps(double f,
+                                 int n,
+                                 [[maybe_unused]] double w,
+                                 Taps* t)
     {
         if constexpr (Traits::floatTaps) {
             if ( ofxsFilterRowsNearTie<Traits, filter>(f, n, w) ) {
@@ -5104,13 +5285,10 @@ private:
             return false;
         }
         const int Q = (int)y;
-        int q = Q / n;
-        int p = Q - q * n; // in (-n, n)
-        if (p < 0) {
-            p += n;
-            --q;
-        }
-        const Phase& ph = phases(n)[p];
+        const std::vector<Phase>& phs = phases(n);
+        int q, p;
+        ofxsFilterRowsPhase(Q, n, _inverse, &q, &p);
+        const Phase& ph = phs[p];
         t->first = -q;
         t->n = (int)ph.k.size();
         t->offset = ph.offset.data();
@@ -5122,7 +5300,20 @@ private:
     // The n phases of the taps at n entries per pixel (tableTaps), built at the first use: in phase p, the taps j whose
     // entry j n + p is within the filter's radius R (in entries), normalised as ofxsFilterRowsTaps normalises them (the
     // same sum: the taps that only one of them has are beyond R, with the weight 0); those whose weight is not 0 are kept
-    const std::vector<Phase>& phases(int n)
+    ALWAYS_INLINE const std::vector<Phase>& phases(int n)
+    {
+        if (n == _phasesN) {
+            return *_phases;
+        }
+        _phasesN = n;
+        _inverse = 1. / n;
+        _phases = &phasesOf(n);
+
+        return *_phases;
+    }
+
+    // phases(), built where needed
+    NEVER_INLINE std::vector<Phase>& phasesOf(int n)
     {
         std::vector<Phase>& phases = _scratch->phases[n];
         if ( phases.empty() ) {
@@ -5168,6 +5359,9 @@ private:
     Line _lines[2]; // 0: along the source rows, 1: along the source columns
     Run _runs[2]; // the same
     Entries _entries[2]; // along the row, across it
+    int _phasesN = 0; // phases(): the last n, its phases and 1 / n
+    std::vector<Phase>* _phases = nullptr;
+    double _inverse = 1.;
     ColumnTaps _col; // the taps across the row of the last column (columnTaps)
     OfxsFilterRowsTaps<filter> _tc; // _col's pixels (and weights beyond the tables), where they aren't the table's
 };
@@ -5290,6 +5484,36 @@ ofxsFilterRowsCompatMeets(const OfxsFilterOutputQuad& quad,
     }
 
     return true;
+}
+
+// Rows (compat) with Black Outside: the run [*xa, *xb) of the output pixels of [x1, x2) in the row y that
+// ofxsFilterRowsCompatMeets renders (empty: *xa = *xb). Along a row, each of its tests is a bound on x (the quad's
+// projections on an axis are monotonic in x, also as rounded), so the pixels it renders are one run: found from each
+// end, a test per pixel outside it only.
+inline void
+ofxsFilterRowsCompatRun(const OfxsFilterOutputQuad& quad,
+                        const OfxRectI& box,
+                        int y,
+                        int x1,
+                        int x2,
+                        int* xa,
+                        int* xb)
+{
+    int a = (std::max)(x1, box.x1);
+    int b = (std::min)(x2, box.x2);
+    if ( (y < box.y1) || (y >= box.y2) || (a >= b) ) {
+        *xa = *xb = x1;
+
+        return;
+    }
+    while ( (a < b) && !ofxsFilterRowsCompatMeets(quad, box, a, y) ) {
+        ++a;
+    }
+    while ( (b > a) && !ofxsFilterRowsCompatMeets(quad, box, b - 1, y) ) {
+        --b;
+    }
+    *xa = a;
+    *xb = b;
 }
 
 // The output pixels that the reference host renders with Black Outside (see the note on the reference host above
@@ -5583,7 +5807,7 @@ ofxsFilterTransformCentre(const OFX::Matrix3x3& H,
 // pixel coordinates, from the output to the source), and the derivatives J = (dfx/dx, dfx/dy, dfy/dx,
 // dfy/dy) that ofxsFilterInterpolate2DPrefilter() and ofxsFilterInterpolate2DSuper() take, as
 // Transform3x3Processor renders: false where the point is at infinity or behind the camera (z <= 0; a
-// NaN z is not, and gives NaN coordinates). The
+// NaN z is not, and gives NaN coordinates), with J then 0. The
 // derivatives of fx are 0 where fx is outside bounds in x, those of fy where fy is outside in y, and with
 // blackOutside all of them where either is outside (the exact RoD of Transform3x3Plugin relies on this: no
 // derivative, so no prefilter widening). zz underflows to 0 for 0 < z < ~1.6e-162 (~1.5e-154 with
@@ -5600,6 +5824,8 @@ ofxsFilterTransformPixel(const OFX::Matrix3x3& H,
 {
     OFX::Point3D t;
     if ( !ofxsFilterTransformCentre(H, x, y, fx, fy, &t) ) {
+        J[0] = J[1] = J[2] = J[3] = 0.;
+
         return false;
     }
     bool xinside = (bounds.x1 <= *fx + 0.5 && *fx - 0.5 < bounds.x2);

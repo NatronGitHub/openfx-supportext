@@ -5,11 +5,15 @@
 //
 //   rows_bench speed [rounds]  ms per render of each scene, the modes interleaved within each round (7 rounds by
 //                              default): CSV "speed;scene;filter;mode;median_ms;min_ms;max_ms;rounds"
-//   rows_bench hash            the FNV-1a hash of the bytes of each scene's Rows render: CSV "hash;scene;filter;hash"
+//   rows_bench hash            the FNV-1a hash of the bytes of each scene's render in each mode: CSV
+//                              "hash;scene;filter;mode;hash"
 //
 // The scenes, on a 1024 x 1024 float RGBA source (a sum of sinusoids, alpha 1) with Cubic and Lanczos4: a downscale by
 // 3, a perspective of about 1/3, a rotation by 20 degrees with a downscale by 2, an upscale by 2, a keystone with Black
-// Outside, and the rotation with motion blur (rendered per pixel). Compare two builds by running them alternately (for
+// Outside, the rotation with motion blur (rendered per pixel); downscales by 2, 3.7, 8 and 50 (beyond 48, where Rows
+// (compat) reads the next entries), a rotation by 30 degrees with a downscale by 3, the perspective, some of them with
+// Clamp (which only Lanczos4 uses), and a translation by a fraction of a pixel with Black Outside, past the source's
+// edges. Compare two builds by running them alternately (for
 // example, 15 times each, one round per run) and taking the medians: see doc/filtering.md, "Rows (compat)".
 // Built by tests/cmake on demand (target rows_bench), not by default nor run by its tests.
 #include <algorithm>
@@ -146,6 +150,7 @@ struct Scene
     int w; // the output window, w x w from (0, 0)
     bool blackOutside;
     double motionBlur; // source pixels per frame along x, 0 for none
+    bool clamp = false; // Clamp (the filter's range clamp, Lanczos4 only: Cubic has no negative weights)
 };
 
 // about the centre of the w x w window, onto the centre of the source: x' = N / 2 + M (x - w / 2)
@@ -167,13 +172,32 @@ scenes()
     // a keystone with Black Outside: the source's top edge shrunk to a third of its bottom edge, in the output
     const OFX::Matrix3x3 key(1., 0.4, 0., 0., 1., 0., 0., 2. / 512., 1.);
 
+    const auto scale = [](double s) {
+        return OFX::Matrix3x3(s, 0., 0., 0., s, 0., 0., 0., 1.);
+    };
+    const double b = 30. * 3.14159265358979323846 / 180.;
+    const OFX::Matrix3x3 rot3(3. * std::cos(b), -3. * std::sin(b), 0., 3. * std::sin(b), 3. * std::cos(b), 0., 0., 0., 1.);
+    // a translation by a fraction of a pixel, the window past the source's edges (where Rows (compat) repeats the edge)
+    const OFX::Matrix3x3 shift(1., 0., N / 2. + 0.3 - 520., 0., 1., N / 2. - 0.2 - 520., 0., 0., 1.);
+
     return {
-        { "downscale 1/3", about(OFX::Matrix3x3(3., 0., 0., 0., 3., 0., 0., 0., 1.), 340), 340, false, 0. },
+        { "downscale 1/3", about(scale(3.), 340), 340, false, 0. },
         { "perspective about 1/3", about(OFX::Matrix3x3(3., 0., 0., 0., 3., 0., 0.15 / 256., 0., 1.), 340), 340, false, 0. },
         { "rotation 20, downscale 1/2", about(rot, 512), 512, false, 0. },
-        { "upscale 2", about(OFX::Matrix3x3(0.5, 0., 0., 0., 0.5, 0., 0., 0., 1.), 512), 512, false, 0. },
+        { "upscale 2", about(scale(0.5), 512), 512, false, 0. },
         { "keystone, Black Outside", about(key, 512), 512, true, 0. },
         { "rotation 20, downscale 1/2, motion blur", about(rot, 256), 256, false, 4. },
+        { "downscale 1/2", about(scale(2.), 512), 512, false, 0. },
+        { "downscale 1/2, Clamp", about(scale(2.), 512), 512, false, 0., true },
+        { "downscale 1/3.7", about(scale(3.7), 276), 276, false, 0. },
+        { "downscale 1/8", about(scale(8.), 128), 128, false, 0. },
+        { "downscale 1/8, Clamp", about(scale(8.), 128), 128, false, 0., true },
+        { "downscale 1/50", about(scale(50.), 20), 20, false, 0. },
+        { "downscale 1/50, Clamp", about(scale(50.), 20), 20, false, 0., true },
+        { "rotation 30, downscale 1/3", about(rot3, 340), 340, false, 0. },
+        { "rotation 30, downscale 1/3, Clamp", about(rot3, 340), 340, false, 0., true },
+        { "perspective about 1/3, Clamp", about(OFX::Matrix3x3(3., 0., 0., 0., 3., 0., 0.15 / 256., 0., 1.), 340), 340, false, 0., true },
+        { "translation 0.3, -0.2, Black Outside", shift, 1040, true, 0. },
     };
 }
 
@@ -199,6 +223,7 @@ render(Instance& in,
     in.set(kParamFilterType, filter);
     in.set(kParamFilterDownscale, mode);
     in.set(kParamFilterBlackOutside, sc.blackOutside ? 1. : 0.);
+    in.set(kParamFilterClamp, sc.clamp ? 1. : 0.);
     in.set(kParamTransform3x3MotionBlur, sc.motionBlur ? 1. : 0.);
     in.set(kParamShutter, sc.motionBlur ? 1. : 0.);
     OFX::RenderArguments args = OFX::RenderArguments();
@@ -273,17 +298,19 @@ void
 hash(Instance& in,
      Image& src)
 {
-    std::printf("hash;scene;filter;hash\n");
+    std::printf("hash;scene;filter;mode;hash\n");
     for (const Scene& sc : scenes()) {
         for (int fi = 0; fi < 2; ++fi) {
-            Image dst( { 0, 0, sc.w, sc.w } );
-            render(in, sc, kFilters[fi], OFX::eFilterDownscaleRows, src, dst);
-            std::uint64_t h = 1469598103934665603ull; // FNV-1a
-            const unsigned char* p = reinterpret_cast<const unsigned char*>( dst.data.data() );
-            for (size_t i = 0; i < dst.data.size() * sizeof(float); ++i) {
-                h = (h ^ p[i]) * 1099511628211ull;
+            for (int m = 0; m < kModeCount; ++m) {
+                Image dst( { 0, 0, sc.w, sc.w } );
+                render(in, sc, kFilters[fi], kModes[m], src, dst);
+                std::uint64_t h = 1469598103934665603ull; // FNV-1a
+                const unsigned char* p = reinterpret_cast<const unsigned char*>( dst.data.data() );
+                for (size_t i = 0; i < dst.data.size() * sizeof(float); ++i) {
+                    h = (h ^ p[i]) * 1099511628211ull;
+                }
+                std::printf("hash;%s;%s;%s;%016llx\n", sc.name, kFilterNames[fi], kModeNames[m], (unsigned long long)h);
             }
-            std::printf("hash;%s;%s;%016llx\n", sc.name, kFilterNames[fi], (unsigned long long)h);
         }
     }
 }

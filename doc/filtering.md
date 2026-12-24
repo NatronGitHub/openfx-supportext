@@ -308,9 +308,9 @@ options.
 Filter and Downscale Filtering values. Transform3x3 never supersamples
 Impulse, so a draft render takes the nearest source pixel at the centre of
 each output pixel: the same image as None with Impulse. With Impulse, on the
-Mac, Exact, Feline and Supersampling take 0.9 to 1.15 times None's time on the
-transforms of "Choosing an option" (Feline 1.5 times on the smaller rotated
-window), and Rows 1.7 to 3.5 times (the Impulse table that
+Mac, Exact, Feline and Supersampling take 0.95 to 1.1 times None's time on the
+transforms of "Choosing an option" (Feline 1.6 times on the smaller rotated
+window), and Rows 1.6 to 3.5 times (the Impulse table that
 `filtering_table.sh` prints), so the choice of Supersampling for drafts
 changes neither their image nor their speed.
 
@@ -349,8 +349,8 @@ that removes the moiré on every transform measured, at every downscale. With
 Cubic, on the Mac, it is also faster than Supersampling wherever Supersampling
 filters (from a downscale of 1/√3 on; above it, on affine transforms without
 motion blur, Supersampling renders as None, and as fast), and the fastest option
-that filters up to a downscale of 16, with Rows on the axis-aligned scales
-(beyond, Feline is faster, as it stops widening its filter). The other options follow by decreasing correctness, and
+that filters up to a downscale of 16 but for Rows on the axis-aligned scales
+(beyond, Feline is faster than Exact, as it stops widening its filter). The other options follow by decreasing correctness, and
 None, the fastest, comes last:
 
 1. **Rows** equals Exact with Cubic on the axis-aligned scales by powers of
@@ -468,7 +468,7 @@ Supersampling's moiré as correct and an option that removes it as wrong.
 
 **Speed.** One thread, float RGBA, on an Apple M5 Pro (Apple clang, -O3), the
 median of 15 rounds in which the options alternate, on a shared machine (a
-load of about 8): the absolute times vary from run to run, but the ratios
+load of about 15): the absolute times vary from run to run, but the ratios
 between options hold, since each round runs all of them. The timed source is
 not the star but a sum of four sinusoids across the band, at the same size. The window is 512 × 512
 about the centre of the source; where that window leaves the source (1/8 and
@@ -478,46 +478,45 @@ not dilute them. The times are in ns per output pixel, and relative to None,
 which takes one sample per pixel. The ratios between options depend on the
 machine. On an x86-64 server built for x86-64-v2 (GCC 13, -O3, an AMD EPYC
 7R32), where GCC computes the four channels of a pixel one by one rather than
-as one vector of four doubles (`OfxsFilterD4`, which needs AVX), the same
-program, run with the options in their previous order, measured Exact 1.5 to
-18 times faster than Supersampling with Cubic from 1/2 on, but 1.1 to 1.25
-times slower on a 4:1 anisotropic scale; Rows took 0.8 to 1.45
-times Exact's time with Cubic, and about half of it with Lanczos4 on the
-rotation and the perspective.
+as one vector of four doubles (`OfxsFilterD4`, which needs AVX), one run of
+the same program (15 rounds, a load of 6 to 13 on 8 cores) measured Exact 1.6
+to 20 times faster than Supersampling with Cubic from 1/2 on; Rows took 0.75
+to 1.6 times Exact's time with Cubic, and about half of it with Lanczos4 on
+the rotations and the perspective.
 
 **Results with Cubic.**
 
 | Transform | Option | ns per pixel | × None | MTF(0.25) | MTF(0.4) | Aliasing | Far aliasing | SNR (dB) |
 |---|---|---|---|---|---|---|---|---|
-| scale 1/2 | Exact | 14 | 2.0 | 0.84 | 0.64 | 0.16 | — | 22.1 |
-| | Rows | 14 | 2.0 | 0.84 | 0.64 | 0.16 | — | 22.1 |
-| | Feline | 23 | 3.2 | 0.80 | 0.57 | 0.12 | — | 20.6 |
-| | Supersampling | 57 | 7.9 | 0.86 | 0.69 | 0.20 | — | 23.1 |
+| scale 1/2 | Exact | 15 | 2.0 | 0.84 | 0.64 | 0.16 | — | 22.1 |
+| | Rows | 13 | 1.8 | 0.84 | 0.64 | 0.16 | — | 22.1 |
+| | Feline | 23 | 3.1 | 0.80 | 0.57 | 0.12 | — | 20.6 |
+| | Supersampling | 60 | 8.1 | 0.86 | 0.69 | 0.20 | — | 23.1 |
 | | None | 7 | 1.0 | 0.92 | 0.81 | 0.29 | — | 24.4 |
-| scale 1/8 | Exact | 77 | 8.9 | 0.85 | 0.65 | 0.13 | 0.006 | 22.1 |
-| | Rows | 78 | 9.0 | 0.85 | 0.65 | 0.13 | 0.006 | 22.1 |
-| | Feline | 127 | 14.8 | 0.83 | 0.61 | 0.13 | 0.009 | 21.2 |
-| | Supersampling | 336 | 39.1 | 0.90 | 0.75 | 0.20 | 0.067 | 23.2 |
-| | None | 9 | 1.0 | 1.00 | 0.99 | 0.63 | 0.537 | 16.1 |
-| scale 1/32 | Exact | 984 | 31.9 | 0.85 | — | 0.12 | 0.011 | 20.9 |
-| | Rows | 959 | 31.1 | 0.85 | — | 0.12 | 0.011 | 20.9 |
-| | Feline | 862 | 28.0 | 0.95 | — | 0.39 | 0.146 | 18.3 |
-| | Supersampling | 2864 | 93.0 | 0.90 | — | 0.20 | 0.058 | 21.9 |
-| | None | 31 | 1.0 | 1.00 | — | 0.76 | 0.869 | 12.8 |
-| rotated 30°, 1/8 | Exact | 146 | 5.0 | 0.85 | 0.65 | 0.13 | 0.007 | 20.1 |
-| | Rows | 184 | 6.3 | 0.85 | 0.66 | 0.18 | 0.027 | 19.6 |
-| | Feline | 447 | 15.4 | 0.83 | 0.62 | 0.13 | 0.010 | 19.3 |
-| | Supersampling | 358 | 12.3 | 0.90 | 0.76 | 0.21 | 0.060 | 21.1 |
-| | None | 29 | 1.0 | 1.00 | 0.99 | 0.66 | 0.600 | 13.4 |
-| perspective, about 1/3 | Exact | 54 | 3.3 | 0.85 | 0.64 | 0.14 | 0.007 | 21.4 |
-| | Rows | 73 | 4.4 | 0.85 | 0.65 | 0.14 | 0.007 | 21.4 |
-| | Feline | 290 | 17.6 | 0.83 | 0.62 | 0.14 | 0.019 | 20.3 |
-| | Supersampling | 65 | 4.0 | 0.89 | 0.74 | 0.20 | 0.042 | 22.6 |
-| | None | 16 | 1.0 | 0.98 | 0.95 | 0.54 | 0.447 | 17.4 |
+| scale 1/8 | Exact | 78 | 9.2 | 0.85 | 0.65 | 0.13 | 0.006 | 22.1 |
+| | Rows | 63 | 7.5 | 0.85 | 0.65 | 0.13 | 0.006 | 22.1 |
+| | Feline | 126 | 15.0 | 0.83 | 0.61 | 0.13 | 0.009 | 21.2 |
+| | Supersampling | 348 | 41.4 | 0.90 | 0.75 | 0.20 | 0.067 | 23.2 |
+| | None | 8 | 1.0 | 1.00 | 0.99 | 0.63 | 0.537 | 16.1 |
+| scale 1/32 | Exact | 1049 | 33.0 | 0.85 | — | 0.12 | 0.011 | 20.9 |
+| | Rows | 750 | 23.6 | 0.85 | — | 0.12 | 0.011 | 20.9 |
+| | Feline | 892 | 28.1 | 0.95 | — | 0.39 | 0.146 | 18.3 |
+| | Supersampling | 2980 | 93.7 | 0.90 | — | 0.20 | 0.058 | 21.9 |
+| | None | 32 | 1.0 | 1.00 | — | 0.76 | 0.869 | 12.8 |
+| rotated 30°, 1/8 | Exact | 154 | 5.1 | 0.85 | 0.65 | 0.13 | 0.007 | 20.1 |
+| | Rows | 175 | 5.8 | 0.85 | 0.66 | 0.18 | 0.027 | 19.6 |
+| | Feline | 450 | 14.8 | 0.83 | 0.62 | 0.13 | 0.010 | 19.3 |
+| | Supersampling | 375 | 12.4 | 0.90 | 0.76 | 0.21 | 0.060 | 21.1 |
+| | None | 30 | 1.0 | 1.00 | 0.99 | 0.66 | 0.600 | 13.4 |
+| perspective, about 1/3 | Exact | 55 | 3.2 | 0.85 | 0.64 | 0.14 | 0.007 | 21.4 |
+| | Rows | 68 | 4.0 | 0.85 | 0.65 | 0.14 | 0.007 | 21.4 |
+| | Feline | 299 | 17.7 | 0.83 | 0.62 | 0.14 | 0.019 | 20.3 |
+| | Supersampling | 69 | 4.1 | 0.89 | 0.74 | 0.20 | 0.042 | 22.6 |
+| | None | 17 | 1.0 | 0.98 | 0.95 | 0.54 | 0.447 | 17.4 |
 | upscale ×2 | Exact | 3 | 1.0 | — | — | — | — | 13.6 |
 | | Rows | 5 | 1.5 | — | — | — | — | 13.6 |
 | | Feline | 3 | 1.0 | — | — | — | — | 13.6 |
-| | Supersampling | 3 | 1.0 | — | — | — | — | 13.6 |
+| | Supersampling | 3 | 0.9 | — | — | — | — | 13.6 |
 | | None | 3 | 1.0 | — | — | — | — | 13.6 |
 
 The MTF at 0.4 is missing at 1/32, where the 64-pixel output holds too few
@@ -531,8 +530,8 @@ What the table shows:
 
 - **Exact** removes the moiré: its far aliasing is 0.006 to 0.011, a fifth to a
   tenth of Supersampling's, at every scale and on the rotation and the
-  perspective. It is also the fastest option that filters, with Rows on the
-  axis-aligned scales (2 to 9 times None up to 1/8), and 1.2 to 10 times
+  perspective. It is also the fastest option that filters but for Rows on the
+  axis-aligned scales (2 to 9 times None up to 1/8), and 1.25 to 10 times
   faster than Supersampling with Cubic, on every
   transform that Supersampling filters (from 1/√3 on).
   The price is a little sharpness with Cubic: 0.85 at half the Nyquist
@@ -546,19 +545,20 @@ What the table shows:
   four times Exact's far aliasing through with Cubic (0.027 against 0.007)
   and nine times with Lanczos4 (0.014 against 0.002), as its width across a
   row is |Jyy|, the reference's, smaller than the rotated row's footprint
-  ("The rules" under "Rows"): choose Exact there. It is about as fast as
-  Exact on the axis-aligned scales (0.9 to 1.1 times its time with Cubic),
-  1.2 to 1.4 times slower on the rotation and the perspective with Cubic
-  (with Lanczos4 it is faster than Exact there: 10.8 against 16.4 ms on the
-  rotation, 24 against 37 ms on the perspective), and its
+  ("The rules" under "Rows"): choose Exact there. It is faster than
+  Exact on the axis-aligned scales (0.6 to 0.95 times its time with Cubic,
+  the less the larger the downscale),
+  1.15 to 1.3 times slower on the rotation and the perspective with Cubic
+  (with Lanczos4 it is faster than Exact there: 11 against 17 ms on the
+  rotation, 23 against 37 ms on the perspective), and its
   upscale is about 1.5 times slower than the other options'. On a rotation by
   30° at scale 1, which the tables leave out, Rows is a little softer than
   Exact's plain filter (0.83 at half the Nyquist frequency against 0.85, 0.62
   against 0.65 at 0.4; with Lanczos4, 0.94 against 0.96 and 0.72 against
-  0.79), and takes 2.7 times Exact's time with Cubic.
+  0.79), and takes 2.4 times Exact's time with Cubic.
 - **Feline** comes close to Exact's correctness on the scales and the
-  rotation up to 1/16, but costs more, especially on rotations (2.3 to 2.8
-  times Exact) and in perspective (5.3 times). Beyond 1/16, its Gaussians stop
+  rotation up to 1/16, but costs more, especially on rotations (2.5 to 2.9
+  times Exact) and in perspective (5.5 times). Beyond 1/16, its Gaussians stop
   growing (`kOfxsFilterFelineMaxWidth`) and it aliases: at 1/32 its far aliasing
   is 0.15. On the perspective, its far aliasing (0.019 with Cubic, 0.020 with
   Lanczos4) is half Supersampling's (0.042 and 0.040), three times Exact's
@@ -577,7 +577,8 @@ What the table shows:
   and it is the slowest at heavy downscales (40 times None at 1/8, 90 at
   1/32). At 1/1.5, it renders exactly as None does (every measure is the
   same), and on affine transforms without motion blur it takes None's
-  render (1.06 times None's time with Cubic, 1.03 with Lanczos4).
+  render (0.95 to 1.05 times None's time, at 1/1.5, on the rotation at scale 1
+  and on the upscale).
 - **None** is the fastest and the sharpest, and it aliases fully beyond the
   Nyquist frequency: use it only where the source has no fine detail.
 
@@ -585,31 +586,31 @@ What the table shows:
 
 | Transform | Option | ns per pixel | × None | MTF(0.25) | MTF(0.4) | Aliasing | Far aliasing | SNR (dB) |
 |---|---|---|---|---|---|---|---|---|
-| scale 1/2 | Exact | 19 | 1.8 | 0.96 | 0.79 | 0.13 | — | 31.4 |
-| | Rows | 20 | 1.8 | 0.96 | 0.79 | 0.13 | — | 31.5 |
-| | Feline | 26 | 2.4 | 0.86 | 0.67 | 0.16 | — | 23.4 |
-| | Supersampling | 74 | 6.9 | 0.87 | 0.70 | 0.21 | — | 23.3 |
-| | None | 11 | 1.0 | 0.99 | 0.97 | 0.42 | — | 23.1 |
-| scale 1/8 | Exact | 140 | 6.8 | 0.95 | 0.76 | 0.10 | 0.001 | 30.3 |
-| | Rows | 139 | 6.7 | 0.95 | 0.76 | 0.10 | 0.003 | 30.4 |
-| | Feline | 137 | 6.6 | 0.83 | 0.62 | 0.13 | 0.010 | 21.3 |
-| | Supersampling | 338 | 16.3 | 0.90 | 0.75 | 0.20 | 0.066 | 23.2 |
-| | None | 21 | 1.0 | 1.00 | 1.00 | 0.68 | 0.624 | 15.5 |
-| scale 1/32 | Exact | 2067 | 36.2 | 0.95 | — | 0.09 | 0.002 | 29.5 |
-| | Rows | 1976 | 34.6 | 0.95 | — | 0.09 | 0.003 | 29.6 |
-| | Feline | 901 | 15.8 | 0.95 | — | 0.39 | 0.147 | 18.3 |
-| | Supersampling | 2833 | 49.6 | 0.90 | — | 0.20 | 0.058 | 21.9 |
-| | None | 57 | 1.0 | 1.00 | — | 0.77 | 0.894 | 12.7 |
-| rotated 30°, 1/8 | Exact | 528 | 6.9 | 0.95 | 0.77 | 0.13 | 0.002 | 26.3 |
-| | Rows | 350 | 4.5 | 0.96 | 0.79 | 0.19 | 0.014 | 23.7 |
-| | Feline | 524 | 6.8 | 0.83 | 0.62 | 0.13 | 0.010 | 19.4 |
-| | Supersampling | 379 | 4.9 | 0.90 | 0.76 | 0.21 | 0.060 | 21.1 |
-| | None | 77 | 1.0 | 1.00 | 1.00 | 0.68 | 0.644 | 13.1 |
-| perspective, about 1/3 | Exact | 140 | 4.0 | 0.95 | 0.77 | 0.11 | 0.001 | 29.9 |
-| | Rows | 91 | 2.6 | 0.95 | 0.76 | 0.11 | 0.004 | 29.8 |
-| | Feline | 430 | 12.3 | 0.85 | 0.65 | 0.15 | 0.020 | 21.1 |
-| | Supersampling | 84 | 2.4 | 0.89 | 0.74 | 0.21 | 0.040 | 22.6 |
-| | None | 35 | 1.0 | 1.00 | 1.00 | 0.59 | 0.482 | 16.8 |
+| scale 1/2 | Exact | 20 | 2.2 | 0.96 | 0.79 | 0.13 | — | 31.4 |
+| | Rows | 17 | 1.9 | 0.96 | 0.79 | 0.13 | — | 31.5 |
+| | Feline | 26 | 2.9 | 0.86 | 0.67 | 0.16 | — | 23.4 |
+| | Supersampling | 72 | 7.9 | 0.87 | 0.70 | 0.21 | — | 23.3 |
+| | None | 9 | 1.0 | 0.99 | 0.97 | 0.42 | — | 23.1 |
+| scale 1/8 | Exact | 141 | 8.2 | 0.95 | 0.76 | 0.10 | 0.001 | 30.3 |
+| | Rows | 105 | 6.1 | 0.95 | 0.76 | 0.10 | 0.003 | 30.4 |
+| | Feline | 137 | 7.9 | 0.83 | 0.62 | 0.13 | 0.010 | 21.3 |
+| | Supersampling | 353 | 20.4 | 0.90 | 0.75 | 0.20 | 0.066 | 23.2 |
+| | None | 17 | 1.0 | 1.00 | 1.00 | 0.68 | 0.624 | 15.5 |
+| scale 1/32 | Exact | 2210 | 34.7 | 0.95 | — | 0.09 | 0.002 | 29.5 |
+| | Rows | 1500 | 23.5 | 0.95 | — | 0.09 | 0.003 | 29.6 |
+| | Feline | 957 | 15.0 | 0.95 | — | 0.39 | 0.147 | 18.3 |
+| | Supersampling | 2979 | 46.8 | 0.90 | — | 0.20 | 0.058 | 21.9 |
+| | None | 64 | 1.0 | 1.00 | — | 0.77 | 0.894 | 12.7 |
+| rotated 30°, 1/8 | Exact | 547 | 6.5 | 0.95 | 0.77 | 0.13 | 0.002 | 26.3 |
+| | Rows | 363 | 4.3 | 0.96 | 0.79 | 0.19 | 0.014 | 23.7 |
+| | Feline | 557 | 6.6 | 0.83 | 0.62 | 0.13 | 0.010 | 19.4 |
+| | Supersampling | 394 | 4.7 | 0.90 | 0.76 | 0.21 | 0.060 | 21.1 |
+| | None | 84 | 1.0 | 1.00 | 1.00 | 0.68 | 0.644 | 13.1 |
+| perspective, about 1/3 | Exact | 141 | 3.7 | 0.95 | 0.77 | 0.11 | 0.001 | 29.9 |
+| | Rows | 88 | 2.3 | 0.95 | 0.76 | 0.11 | 0.004 | 29.8 |
+| | Feline | 448 | 11.6 | 0.85 | 0.65 | 0.15 | 0.020 | 21.1 |
+| | Supersampling | 85 | 2.2 | 0.89 | 0.74 | 0.21 | 0.040 | 22.6 |
+| | None | 38 | 1.0 | 1.00 | 1.00 | 0.59 | 0.482 | 16.8 |
 | upscale ×2 | Exact | 4 | 1.0 | — | — | — | — | 22.1 |
 | | Rows | 6 | 1.4 | — | — | — | — | 22.1 |
 | | Feline | 4 | 1.0 | — | — | — | — | 22.1 |
@@ -621,10 +622,11 @@ Nyquist frequency rises to 0.95 and Exact's far aliasing falls to 0.001 to
 0.002 (SNR 26 to 31 dB, against 21 to 23 for Supersampling, whose sharpness
 and aliasing barely change with the filter at these scales, since it averages
 samples over the footprint). Exact costs more with Lanczos4's wider kernel: it
-stays faster than Supersampling on the axis-aligned scales (0.2 to 0.7 times
+stays faster than Supersampling on the axis-aligned scales (0.2 to 0.75 times
 its time), but becomes slower on the rotation (1.2 to 1.4 times) and in
-perspective (1.7 times); there the fastest filtering options are Rows (the
-rotations) and Supersampling (the perspective).
+perspective (1.7 times); there Rows is the fastest filtering option on the
+rotations, and Rows and Supersampling are about as fast on the perspective
+(23 and 22 ms).
 
 **The star through each option.** The two figures show the centre of the
 star with Cubic (the central 96 × 96 output pixels, enlarged twice), through
@@ -922,7 +924,14 @@ options, all eight neighbours get a part.
   a tie the lower one, toward −∞ (−23 for −22.5, 22 for 22.5). Rows computes
   it as i E + ⌈E / 2 − ½ − c E⌉, computed once for all the taps, so
   that taps on a tie in exact arithmetic (as with scales by 0.7), a few ulps
-  off it in double, read the entry of the tie, as the reference does.
+  off it in double, read the entry of the tie, as the reference does. Where
+  c itself carries a rounding error (a perspective, or coefficients of the
+  transform that are not exact in binary), a tap within that error of a tie
+  can read either entry, depending on how the compiler rounds c E (whether it
+  fuses the multiply-add): measured, up to 2.5e-3 on 8 pixels of a keystone
+  with Lanczos4 between GCC 13 builds with fused multiply-adds
+  (-march=x86-64-v3) and without. No rounding rule removes this: any rule has
+  a boundary, and some samples land on it within their rounding.
 - The table of Mitchell is the Mitchell–Netravali cubic of B = C = ⅓, as in
   the other options (8/9 at 0, 1/18 at one pixel).
 - The truncated kernels of Lanczos4, Lanczos6 and Sinc4 do not sum to 1 over
@@ -1019,12 +1028,17 @@ each pixel then reads (2 reach(wa) + 1) of those results. The weights of the
 taps across the row depend only on the entries per pixel and the phase of
 the first tap's entry, so they are tabulated once per render thread. Where
 the row has no slope (an axis-aligned scale), the columns share their taps,
-and are computed together, a few ahead of the pixel. On one thread, from a
-1024 × 1024 float RGBA source, the row buffer renders Lanczos4 in 9.2 ms
-where the per-pixel render takes 35 ms (a downscale by 3 with a mild
-perspective), 4.9 against 18 ms (a downscale by 3), 13 against 46 ms (a
-rotation by 20 degrees with a downscale by 2) and 65 against 159 ms (an
-upscale by 2), with Apple clang on arm64.
+and are computed together, a few ahead of the pixel, in blocks of a few
+columns whose sums (and with Clamp, their ranges) stay in registers over a
+group of eight taps, rather than going through memory at every tap. Where
+the row has a slope, each column finds the phase of its first tap from the
+reciprocal of the entries per pixel, not by an integer division. On one
+thread, from a 1024 × 1024 float RGBA source, the row buffer renders
+Lanczos4 in 8.9 ms where the per-pixel render takes 39 ms (a downscale by 3
+with a mild perspective, on a 340 × 340 window), 3.8 against 22 ms (a
+downscale by 3, 340 × 340), 11 against 47 ms (a rotation by 20 degrees with
+a downscale by 2, 512 × 512) and 3.5 against 12 ms (an upscale by 2,
+512 × 512), with Apple clang on arm64.
 Where the transform is also axis-aligned and affine (a scale, a translation,
 a flip), without motion blur, the source position along a row depends on x
 only: each output column's taps along the row are computed once per render
@@ -1035,12 +1049,12 @@ multiply-adds. Each row also finds which of its pixels the edge's fade
 blackens with Black Outside, and skips their columns, and a row whose pixels
 are all black is skipped, so a window that is mostly outside the scaled-down
 source costs little. On the sector star with Cubic ("Choosing an option"),
-this takes an upscale by 2 from 4.7 to 1.5 times None's time (with Lanczos4,
-from 3.7 to 1.4), and the axis-aligned downscales to 0.5 to 0.7 of their
-former time (with Cubic, 14 instead of 26 ns per pixel at 1/2, 78 instead of
-116 at 1/8, 959 instead of 1874 at 1/32, on windows inside the image), also
-on 512-pixel windows that cross the image's edge (5.9 instead of 8.7 ms at
-1/8, 4.6 instead of 8.5 ms at 1/32, about Exact's time). The rest of the gap on an upscale is the
+an upscale by 2 takes 1.5 times None's time (1.4 with Lanczos4), and the
+axis-aligned downscales 0.6 to 0.95 times Exact's (13 ns per pixel at 1/2,
+63 at 1/8, 750 at 1/32, on windows inside the image), also on 512-pixel
+windows that cross the image's edge (4.6 ms at 1/8 and 3.5 ms at 1/32,
+against Exact's 6.0 and 5.7 ms). Rows (compat) renders these transforms
+through the same path. The rest of the gap on an upscale is the
 table: Rows reads its kernels from the table of 64 entries per pixel even at
 the width 1, where the other options evaluate the plain filter, so it can't
 take their render without changing its output.
@@ -1212,38 +1226,41 @@ from one source column to the next, so the row buffer recomputes the taps of
 a column where its width changes, and draws the line of widths once per
 output row (`ofxsFilterRowsCrossOfRow`); the columns computed together for an
 axis-aligned scale are not affected, as a scale has no perspective. With
-Black Outside, the cut tests each output pixel against the image of the
-source, a quadrilateral computed once per row. With motion blur, the cut and
+Black Outside, the cut keeps the output pixels that meet the image of the
+source, a quadrilateral computed once per row: each of its tests bounds x
+along the row, so those pixels are one run, found from each end of the row
+(`ofxsFilterRowsCompatRun`), with a test for each pixel outside it only. An
+axis-aligned affine transform without motion blur takes Rows' aligned path
+("The cost" in "Rows"), with the cut and the taps that repeat the edge.
+With motion blur, the cut and
 the widths are computed again for the transform of each sample. On tiled
 renders in perspective, the source RoI of each tile covers the ends of its
 rows, so it is larger than Rows'. Measured with `rows_bench`
-(`tests/cmake/tools/rows_bench.cpp`: a 1024 × 1024 RGBA float picture, rounds
-that alternate the versions, medians), Rows (compat) takes, against Rows,
-with Cubic and with Lanczos4:
+(`tests/cmake/tools/rows_bench.cpp`: a 1024 × 1024 RGBA float picture, runs
+of 3 rounds that alternate the modes, the smallest median of 7 runs, one
+thread), Rows (compat) takes, against Rows, with Cubic and with Lanczos4:
 
-| Scene | Apple clang, arm64 | GCC 13, x86-64-v2 |
+| Scene | Apple clang, arm64 | GCC 13, x86-64 |
 |---|---|---|
-| downscale by 3 | −8 %, +8 % | +4 %, +1 % |
-| perspective that shrinks the picture by about 3 | +14 %, +17 % | +37 %, +19 % |
-| keystone with Black Outside | +8 %, +6.5 % | +15 %, −8.5 % |
-| rotation by 20°, scaled by ½ | +6 %, +5 % | +10 %, +1 % |
-| the same with motion blur | +10 %, +3 % | +4.5 %, +4 % |
-| upscale by 2 | +4.5 %, +4 % | +3 %, +5 % |
+| downscale by 3 | −4 %, −2.5 % | −12.5 %, −9.5 % |
+| perspective that shrinks the picture by about 3 | +14 %, +10.5 % | +27 %, +18 % |
+| keystone with Black Outside | +29 %, +27 % | +39 %, +37 % |
+| rotation by 20°, scaled by ½ | +10.5 %, +5 % | +3.5 %, +1 % |
+| the same with motion blur | +18 %, +13 % | +7.5 %, +3.5 % |
+| upscale by 2 | 0 %, −2.5 % | −18.5 %, −14.5 % |
+| translation by a fraction of a pixel with Black Outside | −14.5 %, −9 % | −17 %, −15.5 % |
 
 Rows' renders are bit-identical to those of Rows built without Rows (compat),
-with both compilers (`rows_bench hash`). With GCC 13 (15 rounds, where two
-runs of one build differ by at most 0.6 %), Rows keeps its speed within −2.3 %
-to +1.8 % in every case but one: the keystone with Black Outside and Cubic is
-17.5 % slower, although Rows' code for it is unchanged: across the steps that
-add Rows (compat), none of which touches that path, it moves between +1 %
-and +22 %, and keeping either variant's kernel out of line does not remove it.
-With GCC, the speed of Rows changes by up to 30 % with the layout of unrelated
-code in the same file, so each change of these headers is measured again. With
-Apple clang, on a shared machine (45 rounds), the medians of Rows lean slower
-than those of Rows built without Rows (compat), by +0.6 % to +7 %, while two
-runs of one build differ by up to 4.7 % either way: on that loaded machine, a
-slowdown of a few percent can't be ruled out. The Apple clang column above has
-the same noise. Both variants are instantiated for every depth, number of
+with both compilers (`rows_bench hash`). The row buffer skips the taps of the
+columns beyond the source, which are all zero samples: numbering them would
+take three quarters of the render of a keystone with Black Outside (the table
+above), whose taps across the row near the horizon are the widest. With
+GCC, the speed of Rows changes by up to 30 % with the layout of unrelated code
+in the same file, and by up to 12 % on the rotations and perspectives with
+what GCC inlines into the row buffer: `ofxsFilterRowsColumn` stays out of
+line, with its sums inlined, which both compilers render fast. Each change of
+these headers is therefore measured again. The Apple clang column above has
+a noise of a few percent (a shared machine). Both variants are instantiated for every depth, number of
 components and filter, which makes the render's objects
 (`ofxsTransform3x3Render1.cpp` to `ofxsTransform3x3Render4.cpp`, one per number
 of components) and the plug-ins that link them larger: openfx-misc's `Misc.ofx` grows from 26.0 to 28.8 MB
