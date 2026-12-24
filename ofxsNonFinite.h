@@ -150,8 +150,10 @@ namespace MergeImages2D {
  * value +-M, and the result is the limit of the formula as M grows: two infinities of the same
  * weight cancel (leaving the rest of the formula), otherwise the larger weight wins; inf * 0 is 0;
  * inf / inf is the ratio of the signs. A value is a Laurent polynomial in M of degree -1 to 2
- * (at most two infinite factors, and one division by an infinite alpha), whose coefficients are
- * computed in double: the result is the limit up to the double rounding of the finite values.
+ * (at most two infinite factors, and one division by an infinite alpha or by the leadingTerm() of
+ * a value; a division by a term of degree -1, d / M, needs a dividend of degree 1 at most), whose
+ * coefficients are computed in double: the result is the limit up to the double rounding of the
+ * finite values.
  * Only used where the formula, computed as before, gave a NaN from inputs that are not NaN, so
  * every other result, finite or infinite, is unchanged.
  **/
@@ -208,14 +210,13 @@ public:
         return r;
     }
 
-    // division by a constant or by an infinite input, d M^k (the only divisors in the formulas)
+    // division by a single term d M^k: a constant or an infinite input (the divisors of the merge formulas), or the
+    // leadingTerm() of a divisor with several terms. Precondition: a divisor of degree -1 (d / M) needs a dividend of
+    // degree 1 at most, since the quotient has no term above degree 2
     friend MergeLimit operator/(const MergeLimit& x,
                                 const MergeLimit& y)
     {
-        int k = kSize - 1;
-        while ( (k > 0) && (y._c[k] == 0.) ) {
-            --k;
-        }
+        const int k = y.leadingIndex();
         const double d = y._c[k];
         assert(d != 0.);
         MergeLimit r(0.);
@@ -224,10 +225,36 @@ public:
             assert( (i == k) || (y._c[i] == 0.) );
             if ( (0 <= j) && (j < kSize) ) {
                 r._c[j] = x._c[i] / d;
+            } else {
+                // below degree -1 a term vanishes; beyond degree 2 the formulas have no term
+                assert( (j < 0) || (x._c[i] == 0.) );
             }
         }
 
         return r;
+    }
+
+    // The leading term of x, d M^k, its term of highest degree whose coefficient is not 0, the only one that the limit
+    // of a quotient keeps: a / leadingTerm(b) is the limit of a / b, where b may have several terms. It is the value
+    // itself for a finite input, M for an infinite input, 2 M for M + M + 1, d / M where a constant term cancels
+    // exactly ((M + d) / M - 1, whose limit is 0 but which can still divide a dividend of degree 1 at most), and 0
+    // (the zero MergeLimit, which can't be divided by) where every coefficient is 0 (+0 or -0). A NaN coefficient
+    // (see operator<; a NaN input can't be a MergeLimit) is not 0: it is the leading term if no higher term is.
+    static MergeLimit leadingTerm(const MergeLimit& x)
+    {
+        const int k = x.leadingIndex();
+        MergeLimit r(0.);
+        r._c[k] = x._c[k];
+
+        return r;
+    }
+
+    // Whether x is 0, every coefficient being 0 (+0 or -0), so that leadingTerm(x) can't be divided by: true for +0
+    // and -0 and for M - M; false for a finite value that is not 0, an infinite input, d / M (d not 0, as in
+    // (M + d) / M - 1), whose limit is 0, and a NaN coefficient (see leadingTerm)
+    static bool isZero(const MergeLimit& x)
+    {
+        return x._c[x.leadingIndex()] == 0.;
     }
 
     // x < y: the limit of x - y is negative, so that std::max and OFX::luminance (its Maximum) work on a MergeLimit.
@@ -261,6 +288,18 @@ public:
 private:
     static constexpr int kZero = 1; // _c[kZero + n] is the coefficient of M^n
     static constexpr int kSize = 4;
+
+    // the index of the leading term (see leadingTerm): the highest i whose _c[i] is not 0, or 0 if every one is 0
+    int leadingIndex() const
+    {
+        int k = kSize - 1;
+        while ( (k > 0) && (_c[k] == 0.) ) {
+            --k;
+        }
+
+        return k;
+    }
+
     double _c[kSize];
 };
 
