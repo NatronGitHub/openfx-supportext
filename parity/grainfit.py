@@ -400,18 +400,106 @@ def _box_mean(image, radius):
         return np.where(count > 0., total / count, math.nan)
 
 
+# the cells of the level grid per level bin, and at most (ofxsGrainFit.h's
+# kLevelCellsPerBin and kMaxLevelCells)
+LEVEL_CELLS_PER_BIN = 32
+MAX_LEVEL_CELLS = 256
+
+
+def _ilogb(x):
+    """The exponent of x > 0, as C's ilogb()."""
+    return math.frexp(x)[1] - 1
+
+
+def _round(x):
+    """x rounded half away from zero, as C's round()."""
+    return math.copysign(math.floor(abs(x) + .5), x)
+
+
+class LevelGrid:
+    """The cells of the level value that measure() bins the pixels on.
+
+    The twin of ofxsGrainFit.h's LevelGrid: cells of a width that is a
+    power of 2, on the multiples of that width, covering the values
+    included so far, the finest width that holds them (at least 2^-40
+    times the first range's magnitude); a range that doesn't fit moves the
+    cells and doubles their width, and a value keeps its cell. The bins
+    are the equal-width bins of [lo, hi] with their edges snapped to the
+    nearest cell boundary.
+    """
+
+    def __init__(self, cells):
+        if cells < 2 or cells % 2:
+            raise ValueError("an even number of cells, at least 2")
+        self.cells = cells
+        self.exponent = 0
+        self.origin = 0
+        self.lo = math.inf
+        self.hi = -math.inf
+
+    def empty(self):
+        """No value included yet."""
+        return not self.lo <= self.hi
+
+    def _span(self, exponent):
+        return (math.floor(math.ldexp(self.hi, -exponent))
+                - math.floor(math.ldexp(self.lo, -exponent)))
+
+    def include(self, lo, hi):
+        """Includes the finite values from lo to hi (lo <= hi)."""
+        if not (math.isfinite(lo) and math.isfinite(hi) and lo <= hi):
+            raise ValueError("finite values, lo <= hi")
+        first = self.empty()
+        if not first and lo >= self.lo and hi <= self.hi:
+            return
+        self.lo = lo if first else min(self.lo, lo)
+        self.hi = hi if first else max(self.hi, hi)
+        if first:
+            # the finest width at which the range can fit: at
+            # 2^ilogb(span / cells), the range spans at least cells cells
+            finest = _ilogb(max(abs(self.lo), abs(self.hi), 1.)) - 40
+            span = self.hi - self.lo
+            self.exponent = (max(finest, _ilogb(span / self.cells) + 1)
+                             if span > 0. else finest)
+        while self._span(self.exponent) >= self.cells:
+            self.exponent += 1
+        self.origin = math.floor(math.ldexp(self.lo, -self.exponent))
+
+    def cell(self, values):
+        """The cell of each value, values within the range included."""
+        return (np.floor(np.ldexp(values, -self.exponent)).astype(np.int64)
+                - self.origin)
+
+    def bins(self, bins):
+        """The bin of each cell among bins bins (all 0 for a range of one
+        value, within 1e-12 relative)."""
+        if (self.empty() or bins <= 1
+                or self.hi - self.lo <= 1e-12 * max(1., abs(self.hi))):
+            return np.zeros(self.cells, np.int64)
+        edges = [_round(math.ldexp(self.lo + k * (self.hi - self.lo) / bins,
+                                   -self.exponent)) for k in range(1, bins)]
+        index = self.origin + np.arange(self.cells, dtype=np.float64)
+        return np.searchsorted(np.asarray(edges), index,
+                               side="right").astype(np.int64)
+
+
 def _bin_labels(levels, valid, bins):
-    """The bin of each pixel (-1 outside), from its channels' mean level."""
+    """The bin of each pixel (-1 outside), from its channels' mean level,
+    on the snapped edges of the LevelGrid of the frames read in order.
+
+    levels and valid are (frames, h, w, 3) and (frames, h, w).
+    """
     value = levels.mean(axis=-1)
     labels = np.full(value.shape, -1, np.int64)
-    if not valid.any():
+    most_bins = MAX_LEVEL_CELLS // LEVEL_CELLS_PER_BIN
+    grid = LevelGrid(LEVEL_CELLS_PER_BIN * min(max(bins, 1), most_bins))
+    for f in range(value.shape[0]):
+        if valid[f].any():
+            v = value[f][valid[f]]
+            grid.include(float(v.min()), float(v.max()))
+    if grid.empty():
         return labels
-    lo, hi = float(value[valid].min()), float(value[valid].max())
-    if hi - lo <= 1e-12 * max(1., abs(hi)):
-        labels[valid] = 0
-        return labels
-    index = np.floor((value[valid] - lo) / (hi - lo) * bins).astype(np.int64)
-    labels[valid] = np.minimum(index, bins - 1)
+    labels[valid] = grid.bins(bins)[grid.cell(value[valid])]
     return labels
 
 
@@ -456,8 +544,11 @@ def measure(frames, source=None, options=None):
 
     Returns:
         The SampleStats: one LevelStats per bin of options.level_bins
-        equal-width bins of the source level (the mean of its 3 channels)
-        that has at least MIN_BIN_PIXELS pixels, in increasing level. The
+        equal-width bins of the source level (the mean of its 3 channels),
+        their edges snapped to the cells of a LevelGrid that includes each
+        frame's range in turn (as the C++ side, which reads the frames one
+        at a time, bins them), that has at least MIN_BIN_PIXELS pixels, in
+        increasing level. The
         grain is the frame minus the source, its mean taken per bin and
         channel over every frame; the autocovariance at a lag is the mean
         product of the pixel pairs at that lag in the same frame, both in

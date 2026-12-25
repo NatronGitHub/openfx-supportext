@@ -355,282 +355,488 @@ readRGB(const float* image,
     return rgb;
 }
 
-// The pixels of a sample, (frame, y, x) and 3 channels: the grain, the source level, and the bin of each pixel (-1
-// for a pixel left out).
-struct Pixels
+// One frame of a sample, read: per pixel (y, x) and channel, the grain (the frame minus its level) and the level (its
+// source, or its box mean), and per pixel whether it is measured (all its channels and levels finite, and above
+// options.minimum). A frame without an image (nullptr, or no source where the sample has sources) has no pixels.
+struct FrameRead
 {
     std::vector<double> grain;
     std::vector<double> levels;
-    std::vector<int> label;
+    std::vector<char> valid;
 };
 
-// The equal-width bins of the measured pixels' mean levels (the mean of their 3 channels).
-std::vector<int>
-binLabels(const std::vector<double>& levels,
-          const std::vector<char>& valid,
-          int bins)
+FrameRead
+readFrame(const float* frame,
+          const float* source,
+          bool withSource,
+          int width,
+          int height,
+          std::ptrdiff_t rowFloats,
+          int nComponents,
+          const MeasureOptions& options)
 {
-    const std::size_t total = valid.size();
-    std::vector<double> value(total);
+    FrameRead read;
+    if ( !frame || (withSource && !source) ) {
+        return read;
+    }
+    const std::ptrdiff_t plane = std::ptrdiff_t(width) * height;
+    std::vector<double> values = readRGB(frame, width, height, rowFloats, nComponents);
+    read.levels = withSource ? readRGB(source, width, height, rowFloats, nComponents) : boxMean(values, width, height, options.localMeanRadius);
+    read.valid.resize( index(plane) );
+    for (std::ptrdiff_t p = 0; p < plane; ++p) {
+        bool ok = true;
+        for (int c = 0; c < 3; ++c) {
+            const std::size_t i = index(p * 3 + c);
+            const double value = values[i];
+            const double clean = read.levels[i];
+            values[i] = value - clean; // (the grain, in place)
+            ok = ok && std::isfinite(value) && std::isfinite(clean) && value > options.minimum[c];
+        }
+        read.valid[index(p)] = ok;
+    }
+    read.grain = std::move(values);
+
+    return read;
+}
+
+// The value that bins pixel p: the mean of its 3 levels.
+double
+binValue(const std::vector<double>& levels,
+         std::size_t p)
+{
+    return (levels[p * 3] + levels[p * 3 + 1] + levels[p * 3 + 2]) / 3.;
+}
+
+// The difference of two means, per channel.
+std::array<double, 3>
+minus(const std::array<double, 3>& x,
+      const std::array<double, 3>& y)
+{
+    return { { x[0] - y[0], x[1] - y[1], x[2] - y[2] } };
+}
+} // namespace
+
+MeasureAccumulator::MeasureAccumulator(int width,
+                                       int height,
+                                       std::ptrdiff_t rowFloats,
+                                       int nComponents,
+                                       bool withSource,
+                                       const MeasureOptions& options)
+    : _width(width)
+    , _height(height)
+    , _rowFloats(rowFloats)
+    , _nComponents(nComponents)
+    , _withSource(withSource)
+    , _options(options)
+    , _grid( kLevelCellsPerBin * std::clamp(options.levelBins, 1, kMaxLevelCells / kLevelCellsPerBin) )
+{
+    if ( width < 2 || height < 2 || nComponents < 3 || std::abs(rowFloats) < std::ptrdiff_t(width) * nComponents ) {
+        throw std::invalid_argument("GrainFit::measure: needs at least one frame of 2 x 2 pixels of 3 or more components");
+    }
+    if (!withSource && options.localMeanRadius <= 0) {
+        throw std::invalid_argument("GrainFit::measure: without a source, set localMeanRadius");
+    }
+    if (options.levelBins < 1) {
+        throw std::invalid_argument("GrainFit::measure: levelBins must be at least 1");
+    }
+    _maxLag = std::min( { (options.maxLag > 0) ? options.maxLag : std::max(1, std::min(width, height) / 4), width - 1, height - 1 } );
+    for (int lag : options.frameLags) {
+        _frameLagMax = std::max(_frameLagMax, lag);
+    }
+    const int cells = _grid.cells();
+    _cells.resize( index(cells) );
+    _lags.resize(2 * index(_maxLag));
+    _frameLags.resize( options.frameLags.size() );
+    for (std::vector<PairTable>* tables : { &_lags, &_frameLags }) {
+        for (PairTable& t : *tables) {
+            t.slot.assign(index(cells) * index(cells), 0);
+        }
+    }
+    _recent.resize( index(_frameLagMax) );
+}
+
+// Adds from, whose sides are centred on means that are eI and eJ above those of to, to to: for a' = a + eI and
+// b' = b + eJ, sum a'b' = sum ab + eJ sum a + eI sum b + pairs eI eJ.
+void
+MeasureAccumulator::addShifted(PairCell& to,
+                               const PairCell& from,
+                               const std::array<double, 3>& eI,
+                               const std::array<double, 3>& eJ)
+{
+    to.pairs += from.pairs;
+    for (std::size_t c = 0; c < 3; ++c) {
+        to.ab[c] += from.ab[c] + eJ[c] * from.a[c] + eI[c] * from.b[c] + from.pairs * eI[c] * eJ[c];
+        to.a[c] += from.a[c] + from.pairs * eI[c];
+        to.b[c] += from.b[c] + from.pairs * eJ[c];
+    }
+}
+
+MeasureAccumulator::PairCell&
+MeasureAccumulator::pairCell(PairTable& table,
+                             int i,
+                             int j) const
+{
+    const std::uint32_t key = std::uint32_t(i) * std::uint32_t( _grid.cells() ) + std::uint32_t(j);
+    std::uint16_t& slot = table.slot[key];
+    if (slot == 0) {
+        table.pairs.emplace_back();
+        table.key.push_back(key);
+        slot = static_cast<std::uint16_t>( table.pairs.size() ); // (at most cells (cells + 1) / 2 <= 32896)
+    }
+
+    return table.pairs[slot - 1u];
+}
+
+// Adds a pair of pixels in cells i and j, of grains a and b (3 channels, centred on their cells' references).
+void
+MeasureAccumulator::addPair(PairTable& table,
+                            int i,
+                            int j,
+                            const double* a,
+                            const double* b) const
+{
+    const bool swapped = j < i; // (selects, not a branch that the cells' random order would mispredict)
+    pairCell(table, swapped ? j : i, swapped ? i : j).add(swapped ? b : a, swapped ? a : b);
+}
+
+// Merges the moments of the pixels of part (count, mean level and grain, centred sums) into total: Chan, Golub and
+// LeVeque's update of the mean and of the sum of squares, with Schubert and Gertz's for the co-moments and Terriberry's
+// for the third moment. The references are not changed.
+void
+MeasureAccumulator::mergeMoments(Cell& total,
+                                 const Cell& part)
+{
+    if (part.count == 0) {
+        return;
+    }
+    const double na = double(total.count);
+    const double nb = double(part.count);
+    const double n = na + nb;
+    std::array<double, 3> delta{};
+    for (std::size_t c = 0; c < 3; ++c) {
+        delta[c] = part.mean[c] - total.mean[c];
+    }
+    for (std::size_t c = 0; c < 3; ++c) {
+        total.m3[c] += part.m3[c] + delta[c] * delta[c] * delta[c] * na * nb * (na - nb) / (n * n) +
+                       3. * delta[c] * (na * part.m2[c][c] - nb * total.m2[c][c]) / n;
+    }
+    for (std::size_t c = 0; c < 3; ++c) {
+        for (std::size_t d = 0; d < 3; ++d) {
+            total.m2[c][d] += part.m2[c][d] + delta[c] * delta[d] * na * nb / n;
+        }
+        total.mean[c] = (na * total.mean[c] + nb * part.mean[c]) / n;
+        total.level[c] = (na * total.level[c] + nb * part.level[c]) / n;
+    }
+    total.count += part.count;
+}
+
+// Moves the cells and the pair cells from the grid before to the current one: the cells that fall into one merge, and
+// their pair sums move to the merged cell's mean, its new reference.
+void
+MeasureAccumulator::regrid(const LevelGrid& before)
+{
+    const int cells = _grid.cells();
+    std::vector<int> to( index(cells), -1 );
+    std::vector<Cell> merged( index(cells) );
+    for (int i = 0; i < cells; ++i) {
+        if (_cells[index(i)].count > 0) {
+            to[index(i)] = _grid.map(before, i);
+            mergeMoments(merged[index(to[index(i)])], _cells[index(i)]);
+        }
+    }
+    for (Cell& c : merged) {
+        c.ref = c.mean;
+    }
+    for (std::vector<PairTable>* tables : { &_lags, &_frameLags }) {
+        for (PairTable& table : *tables) {
+            PairTable moved;
+            moved.slot.assign(table.slot.size(), 0);
+            for (std::size_t k = 0; k < table.pairs.size(); ++k) {
+                const int i = int(table.key[k] / std::uint32_t(cells));
+                const int j = int(table.key[k] % std::uint32_t(cells));
+                const int ni = to[index(i)];
+                const int nj = to[index(j)]; // (map() keeps the order: ni <= nj)
+                addShifted( pairCell(moved, ni, nj), table.pairs[k], minus(_cells[index(i)].ref, merged[index(ni)].ref),
+                            minus(_cells[index(j)].ref, merged[index(nj)].ref) );
+            }
+            table = std::move(moved);
+        }
+    }
+    _cells = std::move(merged);
+}
+
+// Merges this frame's moments of each cell, centred on the cell's mean in this frame, into the cells' (a new cell's
+// reference: its mean in this frame).
+void
+MeasureAccumulator::addMoments(const std::vector<int>& cell,
+                               const std::vector<double>& grain,
+                               const std::vector<double>& levels)
+{
+    const std::size_t plane = cell.size();
+    std::vector<Cell> sums( _cells.size() );
+    for (std::size_t p = 0; p < plane; ++p) {
+        if (cell[p] >= 0) {
+            Cell& s = sums[index(cell[p])];
+            ++s.count;
+            for (std::size_t c = 0; c < 3; ++c) {
+                s.level[c] += levels[p * 3 + c];
+                s.mean[c] += grain[p * 3 + c];
+            }
+        }
+    }
+    for (Cell& s : sums) {
+        if (s.count > 0) {
+            for (std::size_t c = 0; c < 3; ++c) {
+                s.level[c] /= double(s.count);
+                s.mean[c] /= double(s.count);
+            }
+        }
+    }
+    for (std::size_t p = 0; p < plane; ++p) {
+        if (cell[p] < 0) {
+            continue;
+        }
+        Cell& s = sums[index(cell[p])];
+        double g[3];
+        for (std::size_t c = 0; c < 3; ++c) {
+            g[c] = grain[p * 3 + c] - s.mean[c];
+        }
+        for (std::size_t c = 0; c < 3; ++c) {
+            s.m3[c] += g[c] * g[c] * g[c];
+            for (std::size_t d = 0; d < 3; ++d) {
+                s.m2[c][d] += g[c] * g[d];
+            }
+        }
+    }
+    for (std::size_t i = 0; i < sums.size(); ++i) {
+        if (sums[i].count > 0) {
+            if (_cells[i].count == 0) {
+                _cells[i].ref = sums[i].mean;
+            }
+            mergeMoments(_cells[i], sums[i]);
+        }
+    }
+}
+
+// The pairs of pair table table (a lag along x, then along y), both pixels measured, their grains centred on their
+// cells' references. The pairs of a row are summed in a run while they stay in the same pair of cells, as they often
+// do, and each run is added to its pair cell, so that the sums of successive pairs don't wait on each other through
+// memory.
+void
+MeasureAccumulator::addLagPairs(std::size_t table,
+                                const std::vector<int>& cell,
+                                const std::vector<double>& centred)
+{
+    const bool alongY = table >= index(_maxLag);
+    const int d = int( alongY ? table - index(_maxLag) : table ) + 1;
+    const std::size_t step = alongY ? index(_width) : 1;
+    PairTable& pairs = _lags[table];
+    for (int y = 0; y < _height - (alongY ? d : 0); ++y) {
+        PairCell run;
+        int runI = -1;
+        int runJ = -1;
+        const auto flush = [&]() {
+            if (runI >= 0) {
+                pairCell(pairs, runI, runJ).add(run);
+            }
+        };
+        const std::size_t row = index(std::ptrdiff_t(y) * _width);
+        for (int x = 0; x < _width - (alongY ? 0 : d); ++x) {
+            const std::size_t p = row + index(x);
+            const std::size_t q = p + index(d) * step;
+            const int cp = cell[p];
+            const int cq = cell[q];
+            if ( (cp | cq) < 0 ) {
+                continue;
+            }
+            // (selects, not a branch that the cells' random order would mispredict)
+            const bool swapped = cq < cp;
+            const int i = swapped ? cq : cp;
+            const int j = swapped ? cp : cq;
+            const double* a = &centred[(swapped ? q : p) * 3];
+            const double* b = &centred[(swapped ? p : q) * 3];
+            if (i != runI || j != runJ) {
+                flush();
+                run = PairCell();
+                runI = i;
+                runJ = j;
+            }
+            run.add(a, b);
+        }
+        flush();
+    }
+}
+
+// The pairs of the same pixel in the frame options.frameLags[k] frames before and in this one, both measured, centred
+// on the cells' references (the frames before keep their level values, which the current grid bins).
+void
+MeasureAccumulator::addFrameLagPairs(std::size_t k,
+                                     std::size_t frameIndex,
+                                     const std::vector<int>& cell,
+                                     const std::vector<double>& centred)
+{
+    const int lag = _options.frameLags[k];
+    if ( lag <= 0 || frameIndex < index(lag) ) {
+        return;
+    }
+    const Recent& before = _recent[(frameIndex - index(lag)) % _recent.size()];
+    if ( before.value.empty() ) {
+        return;
+    }
+    for (std::size_t p = 0; p < cell.size(); ++p) {
+        if ( cell[p] >= 0 && !std::isnan(before.value[p]) ) {
+            const int cb = _grid.cell(before.value[p]);
+            const std::array<double, 3>& ref = _cells[index(cb)].ref;
+            const double b[3] = { before.grain[p * 3] - ref[0], before.grain[p * 3 + 1] - ref[1],
+                                  before.grain[p * 3 + 2] - ref[2] };
+            addPair(_frameLags[k], cb, cell[p], b, &centred[p * 3]);
+        }
+    }
+}
+
+void
+MeasureAccumulator::addFrame(const float* frame,
+                             const float* source)
+{
+    const std::size_t frameIndex = _frames++;
+    FrameRead read = readFrame(frame, source, _withSource, _width, _height, _rowFloats, _nComponents, _options);
+    const std::size_t plane = read.valid.size();
+    Recent current;
+    current.value.assign(plane, kNaN);
     double lo = kInfinity;
     double hi = -kInfinity;
-    for (std::size_t i = 0; i < total; ++i) {
-        value[i] = (levels[i * 3] + levels[i * 3 + 1] + levels[i * 3 + 2]) / 3.;
-        if (valid[i]) {
-            lo = std::min(lo, value[i]);
-            hi = std::max(hi, value[i]);
+    for (std::size_t p = 0; p < plane; ++p) {
+        if (read.valid[p]) {
+            current.value[p] = binValue(read.levels, p);
+            lo = std::min(lo, current.value[p]);
+            hi = std::max(hi, current.value[p]);
         }
     }
-    const bool oneBin = hi - lo <= 1e-12 * std::max( 1., std::fabs(hi) );
-    std::vector<int> label(total, -1);
-    for (std::size_t i = 0; i < total; ++i) {
-        if (valid[i]) {
-            label[i] = oneBin ? 0 : std::min(static_cast<int>( std::floor( (value[i] - lo) / (hi - lo) * bins ) ), bins - 1);
+    if (lo <= hi) {
+        const LevelGrid before = _grid;
+        if ( _grid.include(lo, hi) && !before.empty() ) {
+            regrid(before);
         }
-    }
-
-    return label;
-}
-
-Pixels
-readPixels(const float* const* frames,
-           int frameCount,
-           const float* const* sources,
-           int width,
-           int height,
-           std::ptrdiff_t rowFloats,
-           int nComponents,
-           const MeasureOptions& options)
-{
-    const std::ptrdiff_t plane = std::ptrdiff_t(width) * height;
-    Pixels pixels;
-    pixels.grain.resize(index(plane * frameCount * 3));
-    pixels.levels.resize(pixels.grain.size());
-    std::vector<char> valid(index(plane * frameCount));
-    for (int f = 0; f < frameCount; ++f) {
-        const std::vector<double> frame = readRGB(frames[f], width, height, rowFloats, nComponents);
-        const std::vector<double> level = sources ? readRGB(sources[f], width, height, rowFloats, nComponents) : boxMean(frame, width, height, options.localMeanRadius);
-        for (std::ptrdiff_t p = 0; p < plane; ++p) {
-            bool ok = true;
-            for (int c = 0; c < 3; ++c) {
-                const std::size_t i = index( (f * plane + p) * 3 + c );
-                const double value = frame[index(p * 3 + c)];
-                const double clean = level[index(p * 3 + c)];
-                pixels.grain[i] = value - clean;
-                pixels.levels[i] = clean;
-                ok = ok && std::isfinite(value) && std::isfinite(clean) && value > options.minimum[c];
+        std::vector<int> cell(plane, -1);
+        for (std::size_t p = 0; p < plane; ++p) {
+            if (read.valid[p]) {
+                cell[p] = _grid.cell(current.value[p]);
             }
-            valid[index(f * plane + p)] = ok;
         }
+        addMoments(cell, read.grain, read.levels);
+        // the grain centred on its cell's reference, for the pairs
+        std::vector<double> centred(plane * 3, 0.);
+        for (std::size_t p = 0; p < plane; ++p) {
+            if (cell[p] >= 0) {
+                const std::array<double, 3>& ref = _cells[index(cell[p])].ref;
+                for (std::size_t c = 0; c < 3; ++c) {
+                    centred[p * 3 + c] = read.grain[p * 3 + c] - ref[c];
+                }
+            }
+        }
+        // one task per pair table, each written by its task alone
+        const std::size_t lagTables = _lags.size();
+        const auto task = [&](int t) {
+            const std::size_t k = index(t);
+            if (k < lagTables) {
+                addLagPairs(k, cell, centred);
+            } else {
+                addFrameLagPairs(k - lagTables, frameIndex, cell, centred);
+            }
+        };
+        const int tasks = int( lagTables + _frameLags.size() );
+        if (_runTasks) {
+            _runTasks(tasks, task);
+        } else {
+            for (int t = 0; t < tasks; ++t) {
+                task(t);
+            }
+        }
+        current.grain = std::move(read.grain);
+    } else {
+        current = Recent(); // (no pixels)
     }
-    pixels.label = binLabels(pixels.levels, valid, options.levelBins);
-
-    return pixels;
+    if (_frameLagMax > 0) {
+        _recent[frameIndex % _recent.size()] = std::move(current);
+    }
 }
 
-// The LevelStats of the bins of at least kMinBinPixels pixels, with their level and pixel count; relabels the pixels
-// with the index of their LevelStats (-1 for the bins left out).
 SampleStats
-keptLevels(Pixels& pixels,
-           int bins)
+MeasureAccumulator::stats() const
 {
-    std::vector<std::int64_t> counts(index(bins), 0);
-    for (int l : pixels.label) {
-        if (l >= 0) {
-            ++counts[index(l)];
-        }
-    }
-    std::vector<int> kept(index(bins), -1);
     SampleStats stats;
-    for (int b = 0; b < bins; ++b) {
-        if (counts[index(b)] >= kMinBinPixels) {
-            kept[index(b)] = int( stats.levels.size() );
-            stats.levels.emplace_back();
-            stats.levels.back().pixelCount = counts[index(b)];
-        }
+    if ( _grid.empty() ) {
+        return stats;
     }
-    for (int& l : pixels.label) {
-        l = (l >= 0) ? kept[index(l)] : -1;
+    const int cells = _grid.cells();
+    const int nBins = _options.levelBins;
+    const std::vector<int> bin = _grid.bins(nBins);
+    std::vector<Cell> bins( index(nBins) );
+    for (int i = 0; i < cells; ++i) {
+        mergeMoments(bins[index(bin[index(i)])], _cells[index(i)]);
     }
-    for (std::size_t i = 0; i < pixels.label.size(); ++i) {
-        if (pixels.label[i] >= 0) {
-            LevelStats& s = stats.levels[index(pixels.label[i])];
-            for (std::size_t c = 0; c < 3; ++c) {
-                s.level[c] += pixels.levels[i * 3 + c];
+    // each bin's pair sums, centred on the bin's mean
+    const auto binPairs = [&](const PairTable& table, std::vector<PairCell>& out) {
+        out.assign( index(nBins), PairCell() );
+        for (std::size_t k = 0; k < table.pairs.size(); ++k) {
+            const int i = int(table.key[k] / std::uint32_t(cells));
+            const int j = int(table.key[k] % std::uint32_t(cells));
+            const int b = bin[index(i)];
+            if (bin[index(j)] == b) {
+                addShifted( out[index(b)], table.pairs[k], minus(_cells[index(i)].ref, bins[index(b)].mean),
+                            minus(_cells[index(j)].ref, bins[index(b)].mean) );
             }
         }
+    };
+    std::vector<std::vector<PairCell> > lagPairs( _lags.size() );
+    for (std::size_t k = 0; k < _lags.size(); ++k) {
+        binPairs(_lags[k], lagPairs[k]);
     }
-    for (LevelStats& s : stats.levels) {
-        for (double& v : s.level) {
-            v /= double(s.pixelCount);
+    std::vector<std::vector<PairCell> > framePairs( _frameLags.size() );
+    for (std::size_t k = 0; k < _frameLags.size(); ++k) {
+        binPairs(_frameLags[k], framePairs[k]);
+    }
+    const std::size_t lags = index(_maxLag);
+    for (int b = 0; b < nBins; ++b) {
+        const Cell& sum = bins[index(b)];
+        if (sum.count < kMinBinPixels) {
+            continue;
+        }
+        stats.levels.emplace_back();
+        LevelStats& s = stats.levels.back();
+        const double n = double(sum.count);
+        s.level = sum.level;
+        s.pixelCount = sum.count;
+        for (std::size_t c = 0; c < 3; ++c) {
+            s.sigma[c] = std::sqrt(sum.m2[c][c] / n);
+        }
+        for (std::size_t c = 0; c < 3; ++c) {
+            const double safe = (s.sigma[c] > 0.) ? s.sigma[c] : 1.;
+            s.skew[c] = sum.m3[c] / n / (safe * safe * safe);
+            for (std::size_t d = 0; d < 3; ++d) {
+                const double safeD = (s.sigma[d] > 0.) ? s.sigma[d] : 1.;
+                s.corr[c][d] = sum.m2[c][d] / n / (safe * safeD);
+            }
+            s.acovX[c].assign(lags, 0.);
+            s.acovY[c].assign(lags, 0.);
+            for (std::size_t d = 0; d < lags; ++d) {
+                const PairCell& x = lagPairs[d][index(b)];
+                const PairCell& y = lagPairs[lags + d][index(b)];
+                s.acovX[c][d] = x.ab[c] / std::max(x.pairs, 1.);
+                s.acovY[c][d] = y.ab[c] / std::max(y.pairs, 1.);
+            }
+            s.frameCorr[c].assign(_options.frameLags.size(), kNaN);
+            for (std::size_t k = 0; k < _options.frameLags.size(); ++k) {
+                const PairCell& f = framePairs[k][index(b)];
+                if (f.pairs > 0.) {
+                    s.frameCorr[c][k] = f.ab[c] / f.pairs / (safe * safe);
+                }
+            }
         }
     }
 
     return stats;
 }
-
-// Centres the grain on its bin's mean (0 outside the bins), and sets sigma, the skew and the lag-0 correlations.
-void
-centreAndMoments(Pixels& pixels,
-                 SampleStats& stats)
-{
-    const std::size_t nLevels = stats.levels.size();
-    std::vector<std::array<double, 3>> mean(nLevels, std::array<double, 3>{});
-    for (std::size_t i = 0; i < pixels.label.size(); ++i) {
-        if (pixels.label[i] >= 0) {
-            for (std::size_t c = 0; c < 3; ++c) {
-                mean[index(pixels.label[i])][c] += pixels.grain[i * 3 + c];
-            }
-        }
-    }
-    for (std::size_t l = 0; l < nLevels; ++l) {
-        for (double& m : mean[l]) {
-            m /= double(stats.levels[l].pixelCount);
-        }
-    }
-    std::vector<Matrix3> cov(nLevels, Matrix3{});
-    std::vector<std::array<double, 3>> third(nLevels, std::array<double, 3>{});
-    for (std::size_t i = 0; i < pixels.label.size(); ++i) {
-        const int l = pixels.label[i];
-        double* g = &pixels.grain[i * 3];
-        for (std::size_t c = 0; c < 3; ++c) {
-            g[c] = (l >= 0) ? g[c] - mean[index(l)][c] : 0.;
-        }
-        if (l < 0) {
-            continue;
-        }
-        for (std::size_t c = 0; c < 3; ++c) {
-            third[index(l)][c] += g[c] * g[c] * g[c];
-            for (std::size_t d = 0; d < 3; ++d) {
-                cov[index(l)][c][d] += g[c] * g[d];
-            }
-        }
-    }
-    for (std::size_t l = 0; l < nLevels; ++l) {
-        LevelStats& s = stats.levels[l];
-        const double n = double(s.pixelCount);
-        for (std::size_t c = 0; c < 3; ++c) {
-            s.sigma[c] = std::sqrt(cov[l][c][c] / n);
-        }
-        for (std::size_t c = 0; c < 3; ++c) {
-            const double safe = (s.sigma[c] > 0.) ? s.sigma[c] : 1.;
-            s.skew[c] = third[l][c] / n / (safe * safe * safe);
-            for (std::size_t d = 0; d < 3; ++d) {
-                const double safeD = (s.sigma[d] > 0.) ? s.sigma[d] : 1.;
-                s.corr[c][d] = cov[l][c][d] / n / (safe * safeD);
-            }
-        }
-    }
-}
-
-// The autocovariances at the lags 1..maxLag along x and y: the mean product of the pixel pairs of the same bin and
-// frame at each lag.
-void
-autocovariances(const Pixels& pixels,
-                int frameCount,
-                int width,
-                int height,
-                int maxLag,
-                SampleStats& stats)
-{
-    const std::size_t nLevels = stats.levels.size();
-    const std::size_t lags = index(maxLag);
-    std::vector<double> pairsX(nLevels * lags, 0.);
-    std::vector<double> pairsY(nLevels * lags, 0.);
-    std::vector<double> sumX(nLevels * lags * 3, 0.);
-    std::vector<double> sumY(nLevels * lags * 3, 0.);
-    for (int f = 0; f < frameCount; ++f) {
-        for (int y = 0; y < height; ++y) {
-            const std::ptrdiff_t row = (std::ptrdiff_t(f) * height + y) * width;
-            for (int x = 0; x < width; ++x) {
-                const std::ptrdiff_t i = row + x;
-                const int l = pixels.label[index(i)];
-                if (l < 0) {
-                    continue;
-                }
-                const double* g = &pixels.grain[index(i * 3)];
-                const int lagsX = std::min(maxLag, width - 1 - x);
-                for (int d = 1; d <= lagsX; ++d) {
-                    if (pixels.label[index(i + d)] == l) {
-                        const double* h = &pixels.grain[index( (i + d) * 3 )];
-                        const std::size_t k = index(l) * lags + index(d - 1);
-                        pairsX[k] += 1.;
-                        for (std::size_t c = 0; c < 3; ++c) {
-                            sumX[k * 3 + c] += g[c] * h[c];
-                        }
-                    }
-                }
-                const int lagsY = std::min(maxLag, height - 1 - y);
-                for (int d = 1; d <= lagsY; ++d) {
-                    const std::ptrdiff_t j = i + std::ptrdiff_t(d) * width;
-                    if (pixels.label[index(j)] == l) {
-                        const double* h = &pixels.grain[index(j * 3)];
-                        const std::size_t k = index(l) * lags + index(d - 1);
-                        pairsY[k] += 1.;
-                        for (std::size_t c = 0; c < 3; ++c) {
-                            sumY[k * 3 + c] += g[c] * h[c];
-                        }
-                    }
-                }
-            }
-        }
-    }
-    for (std::size_t l = 0; l < nLevels; ++l) {
-        for (std::size_t c = 0; c < 3; ++c) {
-            stats.levels[l].acovX[c].assign(lags, 0.);
-            stats.levels[l].acovY[c].assign(lags, 0.);
-            for (std::size_t d = 0; d < lags; ++d) {
-                const std::size_t k = l * lags + d;
-                stats.levels[l].acovX[c][d] = sumX[k * 3 + c] / std::max(pairsX[k], 1.);
-                stats.levels[l].acovY[c][d] = sumY[k * 3 + c] / std::max(pairsY[k], 1.);
-            }
-        }
-    }
-}
-
-// The correlations of the pixels of each bin in the frames f and f + lag, at the frame lags (NaN without a pair).
-void
-frameCorrelations(const Pixels& pixels,
-                  int frameCount,
-                  std::ptrdiff_t plane,
-                  const std::vector<int>& frameLags,
-                  SampleStats& stats)
-{
-    const std::size_t nLevels = stats.levels.size();
-    for (LevelStats& s : stats.levels) {
-        for (std::vector<double>& v : s.frameCorr) {
-            v.assign(frameLags.size(), kNaN);
-        }
-    }
-    const std::ptrdiff_t total = plane * frameCount;
-    for (std::size_t j = 0; j < frameLags.size(); ++j) {
-        const int lag = frameLags[j];
-        if (lag <= 0 || lag >= frameCount) {
-            continue;
-        }
-        const std::ptrdiff_t offset = lag * plane;
-        std::vector<double> pairs(nLevels, 0.);
-        std::vector<double> sums(nLevels * 3, 0.);
-        for (std::ptrdiff_t i = 0; i + offset < total; ++i) {
-            const int l = pixels.label[index(i)];
-            if (l >= 0 && pixels.label[index(i + offset)] == l) {
-                pairs[index(l)] += 1.;
-                for (std::size_t c = 0; c < 3; ++c) {
-                    sums[index(l) * 3 + c] += pixels.grain[index(i * 3) + c] * pixels.grain[index( (i + offset) * 3 ) + c];
-                }
-            }
-        }
-        for (std::size_t l = 0; l < nLevels; ++l) {
-            if (pairs[l] > 0.) {
-                for (std::size_t c = 0; c < 3; ++c) {
-                    const double safe = (stats.levels[l].sigma[c] > 0.) ? stats.levels[l].sigma[c] : 1.;
-                    stats.levels[l].frameCorr[c][j] = sums[l * 3 + c] / pairs[l] / (safe * safe);
-                }
-            }
-        }
-    }
-}
-} // namespace
 
 SampleStats
 measure(const float* const* frames,
@@ -642,23 +848,101 @@ measure(const float* const* frames,
         int nComponents,
         const MeasureOptions& options)
 {
-    if ( !frames || frameCount < 1 || width < 2 || height < 2 || nComponents < 3 || std::abs(rowFloats) < std::ptrdiff_t(width) * nComponents ) {
+    if (!frames || frameCount < 1) {
         throw std::invalid_argument("GrainFit::measure: needs at least one frame of 2 x 2 pixels of 3 or more components");
     }
-    if (!sources && options.localMeanRadius <= 0) {
-        throw std::invalid_argument("GrainFit::measure: without a source, set localMeanRadius");
+    MeasureAccumulator accumulator(width, height, rowFloats, nComponents, sources != nullptr, options);
+    for (int f = 0; f < frameCount; ++f) {
+        accumulator.addFrame( frames[f], sources ? sources[f] : nullptr );
     }
-    if (options.levelBins < 1) {
-        throw std::invalid_argument("GrainFit::measure: levelBins must be at least 1");
-    }
-    Pixels pixels = readPixels(frames, frameCount, sources, width, height, rowFloats, nComponents, options);
-    SampleStats stats = keptLevels(pixels, options.levelBins);
-    centreAndMoments(pixels, stats);
-    const int maxLag = std::min( { (options.maxLag > 0) ? options.maxLag : std::max(1, std::min(width, height) / 4), width - 1, height - 1 } );
-    autocovariances(pixels, frameCount, width, height, maxLag, stats);
-    frameCorrelations(pixels, frameCount, std::ptrdiff_t(width) * height, options.frameLags, stats);
 
-    return stats;
+    return accumulator.stats();
+}
+
+LevelGrid::LevelGrid(int cells)
+    : _cells(cells)
+{
+    if (cells < 2 || cells % 2 != 0) {
+        throw std::invalid_argument("GrainFit::LevelGrid: needs an even number of cells, at least 2");
+    }
+}
+
+double
+LevelGrid::span(int exponent) const
+{
+    return std::floor( std::ldexp(_hi, -exponent) ) - std::floor( std::ldexp(_lo, -exponent) );
+}
+
+bool
+LevelGrid::include(double lo,
+                   double hi)
+{
+    if ( !(std::isfinite(lo) && std::isfinite(hi) && lo <= hi) ) {
+        throw std::invalid_argument("GrainFit::LevelGrid::include: needs finite values, lo <= hi");
+    }
+    const bool first = empty();
+    if (!first && lo >= _lo && hi <= _hi) {
+        return false;
+    }
+    _lo = first ? lo : std::min(_lo, lo);
+    _hi = first ? hi : std::max(_hi, hi);
+    const int exponent = _exponent;
+    const std::int64_t origin = _origin;
+    if (first) {
+        // the finest width at which the range can fit, at least 2^-40 times the values' magnitude (a range of one
+        // value gets cells that a later, wider range coarsens): at 2^ilogb(range / cells), range / width >= cells, so
+        // the range spans at least cells cells
+        const int finest = std::ilogb( std::max( { std::fabs(_lo), std::fabs(_hi), 1. } ) ) - 40;
+        const double range = _hi - _lo;
+        _exponent = (range > 0.) ? std::max(finest, std::ilogb(range / _cells) + 1) : finest;
+    }
+    while ( span(_exponent) >= double(_cells) ) {
+        ++_exponent;
+    }
+    _origin = static_cast<std::int64_t>( std::floor( std::ldexp(_lo, -_exponent) ) );
+
+    return first || _exponent != exponent || _origin != origin;
+}
+
+int
+LevelGrid::cell(double v) const
+{
+    return static_cast<int>( static_cast<std::int64_t>( std::floor( std::ldexp(v, -_exponent) ) ) - _origin );
+}
+
+int
+LevelGrid::map(const LevelGrid& before,
+               int i) const
+{
+    const double m = double(before._origin + i);
+
+    return static_cast<int>( static_cast<std::int64_t>( std::floor( std::ldexp(m, before._exponent - _exponent) ) ) - _origin );
+}
+
+double
+LevelGrid::width() const
+{
+    return std::ldexp(1., _exponent);
+}
+
+std::vector<int>
+LevelGrid::bins(int bins) const
+{
+    std::vector<int> bin(index(_cells), 0);
+    if ( empty() || bins <= 1 || _hi - _lo <= 1e-12 * std::max( 1., std::fabs(_hi) ) ) {
+        return bin;
+    }
+    // the edges lo + k (hi - lo) / bins, k = 1..bins - 1, at their nearest cell boundary
+    std::vector<double> edge( index(bins - 1) );
+    for (int k = 1; k < bins; ++k) {
+        edge[index(k - 1)] = std::round( std::ldexp(_lo + k * (_hi - _lo) / bins, -_exponent) );
+    }
+    for (int i = 0; i < _cells; ++i) {
+        const double m = double(_origin + i);
+        bin[index(i)] = int( std::upper_bound(edge.begin(), edge.end(), m) - edge.begin() );
+    }
+
+    return bin;
 }
 
 PlaneStats

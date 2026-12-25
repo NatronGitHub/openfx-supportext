@@ -27,25 +27,33 @@
 //   with the clean source of each frame (a moving plate, its strips in another order on frame 2, fits within
 //   kAccuracy); the frames before the first image are skipped; a frame missing in the middle keeps the frame lags (lag
 //   1 has no pair, lag 2 has); a later frame with smaller bounds adds only its pixels (its errors printed); on a host without temporal
-//   access, only the current frame is fetched (onlyCurrentFrame); the progress callback is called after each frame,
-//   the frames before the first image included, and stops the analysis when it returns false (cancelled, no error);
+//   access, only the current frame is fetched (onlyCurrentFrame); each frame is fetched once, and the progress
+//   callback is called after each frame, the frames before the first image included, and stops the analysis when it
+//   returns false (cancelled, no error, no frame measured);
 //   a std::bad_alloc during the analysis is the error kOutOfMemory; the result records the render scale and whether a
 //   source was given (SampleResult::renderScale, hasSource), on success and on failure;
 // - the errors, by their messages: an empty rectangle, an invalid render scale, a frame range outside the clip's or
-//   too long for the budget (fetching nothing), no image, no clean image, a half-float or an Alpha sample, an Alpha
-//   source, a rectangle outside the image or only touching its edge, a rectangle too small, a sample over the budget
-//   (fetching only its first frame), frames or a source with another pixel aspect ratio, a sample where no level has
-//   enough pixels, and a sample without grain (fit()'s SampleError, the same message as a direct fit's); each says what
-//   to do, and names no clean input (each plug-in labels its own, and the shared code says "the clean plate"); the errors
+//   of more than kMaxSampleFrames (fetching nothing), no image, no clean image, a half-float or an Alpha sample, an
+//   Alpha source, a rectangle outside the image or only touching its edge, a rectangle too small or of more than
+//   kMaxSamplePixels (sampleWindow(), on an image of 4096 x 2049), frames or a source with another pixel aspect ratio,
+//   a sample where no level has enough pixels, and a sample without grain (fit()'s SampleError, the same message as a
+//   direct fit's); each says what to do, and names no clean input (each plug-in labels its own, and the shared code
+//   says "the clean plate"); the errors
 //   of an empty rectangle, an invalid render scale, the frame ranges and a rectangle outside the image (its region of
 //   definition at every frame that has one) come from checkSampleRequest() too, which fetches no image, and
 //   analyzeSample() gives them before fetching one, while the others pass checkSampleRequest(); a frame without an
 //   image, whose region of definition the host fails to give or gives empty (Natron), is skipped by both; Options
-//   that measure() refuses are the caller's bug: their std::invalid_argument propagates.
+//   that measure() refuses are the caller's bug: their std::invalid_argument propagates;
+// - the threads: with the fake host's multithread suite on 3 and 8 threads, and with one whose multiThread fails, the
+//   statistics are the same, to the bit, as without it (the measurement's tasks each write their own pair table),
+//   with a source and with a local mean; each task runs once without the suite, on one CPU, on 4 threads, when
+//   multiThread fails, and when called from a spawned thread (inline); a task's exception is rethrown in the calling
+//   thread, the first in task order, after every task has run.
 //
 // Prints one line per failed check, and exits with 0 if all passed.
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -53,6 +61,7 @@
 #include <map>
 #include <memory>
 #include <new> // std::bad_alloc
+#include <stdexcept>
 #include <string>
 #include <vector>
 
@@ -515,6 +524,116 @@ checkLocalMean()
     check(!r.hasSource, "local mean", "no source, recorded");
 }
 
+// Every statistic of a and b, compared exactly.
+bool
+sameStats(const GF::SampleStats& a,
+          const GF::SampleStats& b)
+{
+    if ( a.levels.size() != b.levels.size() ) {
+        return false;
+    }
+    for (std::size_t i = 0; i < a.levels.size(); ++i) {
+        const GF::LevelStats& x = a.levels[i];
+        const GF::LevelStats& y = b.levels[i];
+        bool same = x.pixelCount == y.pixelCount && x.level == y.level && x.sigma == y.sigma && x.skew == y.skew &&
+                    x.corr == y.corr;
+        for (std::size_t c = 0; c < 3; ++c) {
+            same = same && x.acovX[c] == y.acovX[c] && x.acovY[c] == y.acovY[c];
+            for (std::size_t k = 0; k < x.frameCorr[c].size(); ++k) {
+                same = same && ( x.frameCorr[c][k] == y.frameCorr[c][k] ||
+                                 (std::isnan(x.frameCorr[c][k]) && std::isnan(y.frameCorr[c][k])) );
+            }
+        }
+        if (!same) {
+            return false;
+        }
+    }
+
+    return true;
+}
+
+// The measurement's tasks on the host's threads: the same statistics, to the bit, on 3 and 8 threads, and with a
+// host whose multiThread fails, as without the multithread suite, with a source and with a local mean, over 2 frames
+// with a frame lag; each task runs once without the suite, on one CPU, on 4 threads, when multiThread fails and from
+// spawned threads; a task's exception is rethrown in the calling thread once every other task has run.
+void
+checkThreads()
+{
+    for (bool withSource : { true, false }) {
+        Fixture fx;
+        fx.add(Look(), 1., withSource);
+        Look moved;
+        moved.reversed = true;
+        fx.add(moved, 2., withSource);
+        GF::MeasureOptions options;
+        options.frameLags = { 1 };
+        const char* what = withSource ? "threads, source" : "threads, local mean";
+        SxMock::setThreads(0);
+        const GF::SampleResult one = fx.analyze(request(1., 2.), withSource, options);
+        check(one.ok, what, one.error.c_str());
+        for (unsigned threads : { 3u, 8u }) {
+            SxMock::setThreads(threads);
+            const GF::SampleResult r = fx.analyze(request(1., 2.), withSource, options);
+            check(r.ok && sameStats(one.stats, r.stats), what,
+                  ("the same statistics on " + std::to_string(threads) + " threads").c_str());
+        }
+        if (withSource) {
+            // a host whose multiThread fails: the calling thread runs the tasks
+            SxMock::setThreads(4);
+            SxMock::setThreadsRefused(true);
+            const GF::SampleResult r = fx.analyze(request(1., 2.), withSource, options);
+            SxMock::setThreadsRefused(false);
+            check(r.ok && sameStats(one.stats, r.stats), what, "the same statistics when multiThread fails");
+        }
+        SxMock::setThreads(0);
+    }
+    // each task once: without the suite, on one CPU, on 4 threads, when multiThread fails, and from the threads of
+    // another runTasksOnHostThreads (spawned threads run their tasks inline)
+    const auto onceEach = [](const char* how, unsigned threads, bool refused, bool nested) {
+        SxMock::setThreads(threads);
+        SxMock::setThreadsRefused(refused);
+        std::vector<std::atomic<int> > ran(nested ? 4 * 8 : 32);
+        if (nested) {
+            GF::Detail::runTasksOnHostThreads(4, [&ran](int outer) {
+                GF::Detail::runTasksOnHostThreads( 8, [&ran, outer](int k) { ++ran[std::size_t(outer * 8 + k)]; } );
+            });
+        } else {
+            GF::Detail::runTasksOnHostThreads( 32, [&ran](int k) { ++ran[std::size_t(k)]; } );
+        }
+        SxMock::setThreadsRefused(false);
+        SxMock::setThreads(0);
+        bool once = true;
+        for (const std::atomic<int>& n : ran) {
+            once = once && n == 1;
+        }
+        check(once, "tasks", (std::string(how) + ": every task runs once").c_str());
+    };
+    onceEach("no multithread suite", 0, false, false);
+    onceEach("one CPU", 1, false, false);
+    onceEach("4 threads", 4, false, false);
+    onceEach("multiThread fails", 4, true, false);
+    onceEach("nested in spawned threads", 4, false, true);
+    for (unsigned threads : { 0u, 4u }) {
+        SxMock::setThreads(threads);
+        std::vector<int> ran(16, 0);
+        bool rethrown = false;
+        try {
+            GF::Detail::runTasksOnHostThreads(16, [&ran](int k) {
+                ++ran[std::size_t(k)];
+                if (k == 5 || k == 9) {
+                    throw std::runtime_error( "task " + std::to_string(k) );
+                }
+            });
+        } catch (const std::runtime_error& e) {
+            rethrown = std::string( e.what() ) == "task 5";
+        }
+        const std::string what = "task exceptions, " + std::to_string(threads) + " threads";
+        check(rethrown, what.c_str(), "the first task's exception is rethrown");
+        check(std::count(ran.begin(), ran.end(), 1) == 16, what.c_str(), "every task ran once");
+    }
+    SxMock::setThreads(0);
+}
+
 void
 checkFrames()
 {
@@ -604,6 +723,20 @@ checkFrames()
         check( (gFetched[fx.sampleHandle] == std::vector<double>{ 1. }), "cancel", "stops after the first frame" );
     }
     {
+        // a cancel after a measured frame stops the analysis too, and reports no frame
+        Fixture fx(3.);
+        fx.add(Look(), 1.);
+        fx.add(Look(), 2.);
+        fx.add(Look(), 3.);
+        GF::SampleRequest req = request(1., 3.);
+        req.progress = [](double f) { return f < 0.5; };
+        const GF::SampleResult r = fx.analyze(req);
+        check(!r.ok && r.cancelled && r.error.empty() && r.frames.empty(), "cancel after a measured frame",
+              "cancelled, not an error, no frame reported");
+        check( (gFetched[fx.sampleHandle] == std::vector<double>{ 1., 2. }), "cancel after a measured frame",
+               "stops after the second frame" );
+    }
+    {
         // running out of memory is an error for the user, with the request's render scale still recorded
         Fixture fx;
         fx.add(Look(), 1.);
@@ -685,9 +818,6 @@ checkErrors()
         { "too small", { Look() }, true, OfxRectD{ 0., 0., 10., 100. }, 1, 1, 2, one,
           "the sample rectangle is too small (10 x 100 pixels at the current render scale, and at least 16 x 16 are needed): "
           "draw a larger rectangle" },
-        { "too large", { Look() }, true, rect, 1, 300, 300, one,
-          "the sample is too large (256 x 1024 pixels over 300 frames need 78643200 pixel-frames, and at most 16777216 are "
-          "allowed): draw a smaller rectangle or analyze fewer frames" },
         { "frames of another par", { Look(), wide }, true, rect, 1, 2, 2, one,
           "the frames of the Sample input have different pixel aspect ratios: analyze frames of one pixel aspect ratio" },
         { "no level", { Look() }, true, OfxRectD{ 0., 0., 16., 16. }, 1, 1, 2, one,
@@ -722,11 +852,31 @@ checkErrors()
         if (checked) {
             check(gFetched[fx.sampleHandle].empty(), c.id, "analyzeSample fails before fetching");
         }
-        if (std::string(c.id) == "too large") {
-            check(gFetched[fx.sampleHandle].size() == 1, c.id, "only the first frame is fetched");
-        }
         if (std::string(c.id) == "frame range too long") {
             check(gFetched[fx.sampleHandle].empty(), c.id, "nothing is fetched");
+        }
+    }
+    {
+        // a window of more than kMaxSamplePixels pixels is refused (an image of 4096 x 2049: its bounds only, no pixels)
+        for (int rows : { 2048, 2049 }) {
+            SxMock::Props props;
+            float pixel = 0.f;
+            const OfxRectI bounds = { 0, 0, 4096, rows };
+            SxMock::setImageProps(props, &pixel, bounds, bounds, kOfxImageComponentRGBA, kOfxBitDepthFloat, kOfxImageOpaque,
+                                  "large", 1.);
+            const OFX::Image img( props.handle() );
+            GF::SampleRequest req;
+            req.rect = { 0., 0., 4096., double(rows) };
+            std::string error;
+            try {
+                GF::Detail::sampleWindow(img, req, 1.);
+            } catch (const GF::SampleError& e) {
+                error = e.what();
+            }
+            check(error == ( (rows == 2048) ? std::string() : std::string("the sample rectangle is too large (4096 x 2049 pixels at "
+                                                                            "the current render scale, and at most 8388608 are "
+                                                                            "allowed): draw a smaller rectangle") ),
+                  "too large", ("the window of 4096 x " + std::to_string(rows) + ": \"" + error + "\"").c_str());
         }
     }
     // the region of definition of a frame without an image, kOfxStatFailed or empty (Natron's): checkSampleRequest()
@@ -753,7 +903,7 @@ checkErrors()
             check(r.ok, "first frame without an image", (host + ": " + r.error).c_str());
         }
         {
-            // no image at all: fetchPlanes()'s message
+            // no image at all: analyzeSample()'s message
             Fixture fx;
             const GF::SampleRequest req = request(1., 1.);
             check(checked(fx, req).empty(), "no image", (host + ": checkSampleRequest accepts it").c_str());
@@ -850,6 +1000,7 @@ main()
     checkLeftOut();
     checkLocalMean();
     checkFrames();
+    checkThreads();
     checkErrors();
 
     return SxCheck::summary("grain analyze");

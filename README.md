@@ -97,9 +97,11 @@ their sources and what they link.
   component), is what a grain generator's "Analyze Sample" button calls:
   `analyzeSample()` fetches a rectangle of a clip over a frame range, at any
   render scale and pixel aspect ratio, in 8-bit, 16-bit or float, with its
-  clean source if there is one, and returns the fit, the statistics and the
-  pixel counts; `checkSampleRequest()` makes its checks that fetch no image,
-  for a plug-in to fail early, before building its model. The plug-in side,
+  clean source if there is one, one frame at a time (in one read, so that a
+  long sample needs the memory of a few frames), and returns the fit, the
+  statistics and the pixel counts; `checkSampleRequest()` makes its checks
+  that fetch no image, for a plug-in to fail early, before building its
+  model. The plug-in side,
   shared so that every grain generator's button behaves the same:
   `describeFit()` and `describeCoarseFit()` give the messages for the user
   after a fit, `setAnalyzedValue()` writes a fitted value (a key where the

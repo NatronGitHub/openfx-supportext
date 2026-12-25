@@ -286,25 +286,83 @@ flowchart LR
   F --> R["sizes along x and y per channel, blur, mix, intensity, black, residual, skew, below-limit and blur flags"]
 ```
 
-The sample's statistics come from [`measure()`](../ofxsGrainFit.cpp#L635-L662), the generator's from
-[`planeStats()`](../ofxsGrainFit.h#L200-L214) and [`planeStatsOfGrid()`](../ofxsGrainFit.cpp#L664-L729), computed once
-per irregularity, seed and frame, and [`fit()`](../ofxsGrainFit.cpp#L1422-L1648) combines them. All three are in
+The sample's statistics come from [`measure()`](../ofxsGrainFit.cpp#L841-L860), the generator's from
+[`planeStats()`](../ofxsGrainFit.h#L384-L398) and [`planeStatsOfGrid()`](../ofxsGrainFit.cpp#L948-L1013), computed once
+per irregularity, seed and frame, and [`fit()`](../ofxsGrainFit.cpp#L1706-L1933) combines them. All three are in
 `ofxsGrainFit.h`, in the namespace `OFX::GrainFit`, with a numpy twin in [`parity/grainfit.py`](../parity/grainfit.py)
 that gives the same results within the rounding.
 
 ### 8.2 Measurement
 
-`measure()` bins the pixels by their source level, in equal-width bins of the mean of the source's three channels: the
-clean source when it is given, otherwise a box mean of the sample over a radius `localMeanRadius`, which also acts as a
-high-pass filter on real plates. That box mean must stay within a flat region: across the edge of two levels, it adds
-their step to the grain. Pixels that aren't finite are left out (the box mean is that of the finite values), and so are
-the pixels at the generator's minimum clamp and the bins of fewer than 64 pixels. Leaving out the clamped pixels cuts
-the lower tail of the grain at the levels where the clamp acts, whose standard deviation then comes out low and skew
-positive: such levels are best left out of the sample. Per bin, it records the mean level of each channel, the standard
-deviation and the skew of each channel, the 3 × 3 correlation at lag 0, the autocovariance of each channel at the pixel
-lags 1 to a quarter of the region's smaller side, along $x$ and along $y$, and, when several frames are given, the
-correlations at the frame lags. The autocovariance at a lag is the mean product of the pixel pairs at that lag that are
-both in the bin, the same quantity as `parity/grainstats.py` measures with a mask.
+`measure()` bins the pixels by their source level, in equal-width bins of the mean of the source's three channels (their
+edges snapped to a grid of cells, below): the clean source when it is given, otherwise a box mean of the sample over a
+radius `localMeanRadius`, which also acts as a high-pass filter on real plates. That box mean must stay within a flat
+region: across the edge of two levels, it adds their step to the grain. Pixels that aren't finite are left out (the box
+mean is that of the finite values), and so are the pixels at the generator's minimum clamp and the bins of fewer than 64
+pixels. Leaving out the clamped pixels cuts the lower tail of the grain at the levels where the clamp acts, whose
+standard deviation then comes out low and skew positive: such levels are best left out of the sample. Per bin, it
+records the mean level of each channel, the standard deviation and the skew of each channel, the 3 × 3 correlation at
+lag 0, the autocovariance of each channel at the pixel lags 1 to a quarter of the region's smaller side, along $x$ and
+along $y$, and, when several frames are given, the correlations at the frame lags. The autocovariance at a lag is the
+mean product of the pixel pairs at that lag that are both in the bin, the same quantity as `parity/grainstats.py`
+measures with a mask.
+
+`measure()` reads the frames once, one at a time ([`MeasureAccumulator`](../ofxsGrainFit.h#L218-L352)), so that a long
+sample needs the memory of one frame, of the frames of the largest frame lag before it and of tables whose size depends
+on the lags, not on the frames; `analyzeSample()` fetches each frame from its clip once, so the frame count of an
+analysis costs time, not memory. Since the range of the levels is known only once every frame is read, each frame's
+pixels go into cells of the level value: cells of a width $w = 2^e$ on the multiples of $w$, 32 per bin up to 8 bins
+(256 cells), that cover the range read so far, at the finest width that holds it. When a frame's levels fall outside,
+the cells move and, while the range spans more cells than there are, double their width; a level $v$ keeps its cell,
+since $\lfloor v / 2w \rfloor = \lfloor \lfloor v / w \rfloor / 2 \rfloor$. The bins are the equal-width bins of the
+whole range with their edges moved to the nearest cell boundary: within half a cell, at most $1/32$ of a bin up to 8
+bins (a bin spans 16 to 32 cells). It is the one difference from binning on the exact edges: on a source of a few flat
+levels, the bins and their statistics are the same; where the levels spread (a local mean, a ramp), some pixels near an
+edge change bins, which changes the fitted sizes by $0.2\,\%$ at most in `functional_grain_fit`, and by up to $7.6\,\%$ on
+a sample whose bins between strips hold only the pixels at their edges, where the box mean adds the step between the
+strips to the grain.
+
+Each statistic is computed per frame, on the grain centred on the frame's own means, and merged into the totals of the
+frames before, never summed as raw powers over the whole sample, which would lose precision to cancellation when the
+grain's mean is large against its standard deviation, and small terms in large sums. For two sets $A$ and $B$ of $n_A$
+and $n_B$ pixels, with $n = n_A + n_B$ and $\delta = \bar x_B - \bar x_A$, the merged mean is
+$(n_A \bar x_A + n_B \bar x_B) / n$ and the sum of the squared deviations
+$M_2 = M_{2,A} + M_{2,B} + \delta^2 n_A n_B / n$ (Chan, Golub and LeVeque, *Updating Formulae and a Pairwise Algorithm
+for Computing Sample Variances*, Stanford report STAN-CS-79-773, 1979). The co-moments between the channels merge in
+the same way (Schubert and Gertz, *Numerically Stable Parallel Computation of (Co-)Variance*, SSDBM 2018), and the sums
+of the cubed deviations as
+
+$$
+M_3 = M_{3,A} + M_{3,B} + \delta^3 \frac{n_A n_B (n_A - n_B)}{n^2} + 3 \delta \frac{n_A M_{2,B} - n_B M_{2,A}}{n}
+$$
+
+(Terriberry, *Computing Higher-Order Moments Online*, 2008). These sums are kept per cell, and merged into bins at the
+end. The pixel pairs at a lag (along $x$, along $y$, or across frames) are kept per pair of cells: their count $P$ and
+the sums $\sum a b$, $\sum a$ and $\sum b$ of the two grains, each centred on its cell's reference mean (the cell's
+mean in its first frame). They move to other means exactly: with $a' = a + e_a$ and $b' = b + e_b$,
+
+$$
+\sum a' b' = \sum a b + e_b \sum a + e_a \sum b + P e_a e_b,
+$$
+
+so the totals move to the bins' means at the end. Since a later, wider range can bring any two cells into one bin,
+each lag keeps every pair of cells that has pairs: a vector of their sums, in the order of their first pair, and a
+table of 16-bit indices into it for each pair of cells (128 KB at 256 cells). Along a row, the pairs that stay in the
+same pair of cells are summed first and added to their entry once. The grain is a difference of single-precision
+floats, so its products and cubes stay within the range of a double (about $10^{-135}$ to $10^{117}$ when it isn't 0):
+no scaling is needed against underflow or overflow. On the snapped edges, the statistics are those of all the frames
+at once within a relative $2 \cdot 10^{-11}$ in `functional_grain_measure`, on a grain whose mean is $3 \cdot 10^4$
+times its standard deviation, and the bins and pixel counts are the same.
+
+The memory is bounded whatever the number of frames: about 85 bytes per pixel for one frame's buffers (100 without a
+source), 32 per pixel for each frame of the largest frame lag before, and per lag the index table and 84 bytes per pair
+of cells that has pairs. On a sample of 256 × 256 pixels with 32 lags, a frame lag of 1 and 8 bins, that is 15 MB on a
+source of 4 flat levels, 25 MB on a textured source, and 40 to 100 MB with the local mean, whose cells change from pixel
+to pixel, for 4 to 256 frames alike. A frame then takes 5 to 7 ms with a source and 16 to 21 ms with the local mean on
+one thread (Apple M-series, clang -O2). Most of that time goes to the pairs, which are added one pair table at a time
+(each lag along $x$ and $y$, each frame lag), each table a task that `analyzeSample()` runs on the host's threads
+through the multithread suite: on 8 threads, a frame takes 2 to 5 ms. Each table's sums are added in the same order
+whatever the threads, so the statistics are the same to the bit.
 
 The plane statistics are measured once per generator setting: `planeStats()` samples the generator's noise on each
 channel's plane on a grid of 2048 × 2048 points, $1/16$ of a noise unit apart, and records its variance and its 2-D
@@ -318,15 +376,15 @@ table the blur (section 8.6).
 
 The inversion runs in five steps, in this order because each one uses the results of the previous ones.
 
-1. **Colour mix** ([`fitMix()`](../ofxsGrainFit.cpp#L745-L766)). The model's lag-0 correlation between channels depends
+1. **Colour mix** ([`fitMix()`](../ofxsGrainFit.cpp#L1029-L1050)). The model's lag-0 correlation between channels depends
    only on $\rho$ and the $V_k$: it is a ratio of quadratics in $\rho$. A 1-D lookup over $\rho \in [-1, 0.999]$,
    refined by a parabola, matches it to the measured correlations, pooled over the levels where both channels have
    grain. A pair of channels that has no such level is left out; when no pair has one (grain in one channel only),
    the mix can't be identified, and the fit reports 0, as fixed.
-2. **Scale per level** ([`unmix()`](../ofxsGrainFit.cpp#L820-L842)). With $\rho$ known, the variance of each mixed
+2. **Scale per level** ([`unmix()`](../ofxsGrainFit.cpp#L1104-L1126)). With $\rho$ known, the variance of each mixed
    channel $n_c$ is known, and the measured variance gives $a_c = \sqrt{\mathrm{Var}(r_c) / \mathrm{Var}(n_c)}$ at each
    level.
-3. **Un-mixing** ([`channelRho()`](../ofxsGrainFit.cpp#L777-L794) and [`unmix()`](../ofxsGrainFit.cpp#L820-L842)). The
+3. **Un-mixing** ([`channelRho()`](../ofxsGrainFit.cpp#L1061-L1078) and [`unmix()`](../ofxsGrainFit.cpp#L1104-L1126)). The
    cross terms vanish, because the fields are independent, so the normalised autocovariance of channel $c$ at lag $d$ is
    $`\sum_k A_{ck}\, \rho_k(d / s_k)`$ with $A_{ck} = M_{ck}^2 V_k$. The channels' autocorrelations are pooled over the
    levels where the channel has grain, each level weighing by its pixels: a level without grain, such as a black area
@@ -355,14 +413,14 @@ The inversion runs in five steps, in this order because each one uses the result
    and not at all without a mix. A lookup of it against the residual finds it within 3 % on those strips, but it would
    add a lookup around the others for little: the generator renders the hidden field at its own Size anyway, so the fit
    takes that Size rather than fitting it.
-4. **Sizes** ([`fitLength()`](../ofxsGrainFit.cpp#L846-L872), [`sizeLimits()`](../ofxsGrainFit.cpp#L285-L306)). Each
+4. **Sizes** ([`fitLength()`](../ofxsGrainFit.cpp#L1130-L1156), [`sizeLimits()`](../ofxsGrainFit.cpp#L285-L306)). Each
    $\rho_k$ is a known curve, decreasing from 1 to its first zero, so a 1-D lookup on it, by least squares over the
    lags, gives $s_{x,k}$ and $s_{y,k}$, reported at a render scale of 1. The lookup keeps to the sizes whose one-pixel
    lag falls before the minimum that follows that zero (section 8.5). A grid over a Gaussian blur of the grain, one
    for the three fields, each point with the size lookups, then gives the blur; when one is identified, steps 1, 3
    and 4 run again with each field's variance $V_k$ times the blur's variance factor $r_k$, and give the mix and
    the sizes under the blur (section 8.6).
-5. **Intensity and black** ([`fitLine()`](../ofxsGrainFit.cpp#L1270-L1321)). A line fit of $a_c$ against the level,
+5. **Intensity and black** ([`fitLine()`](../ofxsGrainFit.cpp#L1554-L1605)). A line fit of $a_c$ against the level,
    weighted by the pixel counts, gives $m_c$ and $b_c$, channel by channel. A channel whose levels don't spread can't
    tell the two apart. At a single level $L \neq 0$, its black $b$ is fixed at 0, unless the caller gives another value,
    and $m_c = (a_c - b) / L$. At the level 0, as in the green and blue of a red plate, the channel has no signal to
@@ -377,7 +435,7 @@ The inversion runs in five steps, in this order because each one uses the result
    A generator that renders the amplitude $m_c L + b_c$ with either sign (a negative amplitude flips the grain, which
    the sample can't tell) sets `FitOptions::nonNegativeAmplitude` instead: the line is fitted with no sign constraint,
    and where it is negative at the channel's lowest or highest level $L_{\min}$, $L_{\max}$ (a line is negative
-   somewhere in that range only there), [`boundAmplitude()`](../ofxsGrainFit.cpp#L1324-L1420) replaces it with the
+   somewhere in that range only there), [`boundAmplitude()`](../ofxsGrainFit.cpp#L1608-L1704) replaces it with the
    least-squares line, in the same weights, under $m_c L_{\min} + b_c \ge 0$ and $m_c L_{\max} + b_c \ge 0$. The
    problem is convex with two parameters, so its optimum is the feasible point of least squares among its
    Karush-Kuhn-Tucker points: the line through $(L_{\min}, 0)$, feasible at $L_{\max}$ if $m_c \ge 0$, the line through
@@ -385,7 +443,7 @@ The inversion runs in five steps, in this order because each one uses the result
    alone is clamped into the interval that satisfies both. A channel without grain is not bounded, and
    `Fit::amplitudeBounded` says which channels got the bound.
 
-The fit also reports the residual ([`residual()`](../ofxsGrainFit.cpp#L1235-L1259)), the RMS difference between the
+The fit also reports the residual ([`residual()`](../ofxsGrainFit.cpp#L1519-L1543)), the RMS difference between the
 measured autocorrelations of the channels with grain and those of the fitted model, and the measured skew.
 
 ### 8.4 Accuracy
@@ -446,7 +504,7 @@ white noise, blurred.
 
 A blur after the grain, by a lens, a scanner, a resize or a Blur node after the generator, smooths it, and the size
 lookup alone reads blurred grain as coarser, weaker grain. So the fit also looks up a Gaussian blur, one for the three
-channels, jointly with the sizes ([`fitBlur()`](../ofxsGrainFit.cpp#L1154-L1197)). This section gives the model of a blurred field, the
+channels, jointly with the sizes ([`fitBlur()`](../ofxsGrainFit.cpp#L1438-L1481)). This section gives the model of a blurred field, the
 lookup, the rules that decide whether a blur is identified, and the measured accuracy.
 
 A blur by the sampled Gaussian kernel $K$ of standard deviation $\sigma$ pixels (radius $\lceil 4\sigma \rceil$,
@@ -598,7 +656,7 @@ autocorrelation along $x$ and $y$ at the lags 1 to 32, the 3 × 3 correlation an
 tolerance is the larger of a fixed floor (5 % on the standard deviation, 0.03 on the correlations, 0.05 on the frame
 correlations) and four standard errors of the difference. The standard errors come from the effective number of
 samples of each side, the pixel count divided by the correlation area, the sum of the squared autocorrelation over
-the 2-D lags. [`compare()`](../ofxsGrainFit.cpp#L1682-L1760) takes that area as separable, the product of the sums
+the 2-D lags. [`compare()`](../ofxsGrainFit.cpp#L1967-L2045) takes that area as separable, the product of the sums
 along $x$ and along $y$, which is 0.97 to 0.99 times the 2-D sum that `parity/grainstats.py` computes, on this noise
 from 1.5 to 12 pixels. A small sample so
 gets a wider tolerance, and a real difference still fails: in the functional test, three other seeds pass, and a 10 %

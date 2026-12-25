@@ -35,6 +35,12 @@
 // - without a source, the box mean of localMeanRadius gives the level and the sizes;
 // - the pixels at MeasureOptions::minimum are left out; identical frames correlate at 1, and successive frames of
 //   the aperiodic lattice hardly at all;
+// - snapped edges: measure()'s bins, whose edges are snapped to its cells of the level value, against the exact edges
+//   of SxGrainMeasureRef::measure(), on the 4 strips and on 16 random levels over 1 and 3 drifting frames, with a
+//   source and with a local mean, at the irregularity 0.3 with the mix 0.4 and 1.3 with 0: the same flags and bin
+//   counts, and the fit's sizes, intensities, blacks and mix within kSnap (the same bins; bins moved; bins moved on
+//   the strips' edges, which the box mean contaminates), set just above the largest changes measured, which are
+//   printed;
 // - compare(): two seeds pass, a 10 % size change and a 10 % intensity change fail, and a different level count
 //   fails;
 // - a level without grain (a black strip) leaves the fit of the others unchanged;
@@ -79,11 +85,13 @@
 #include <iterator> // std::size
 #include <limits>
 #include <map>
+#include <random>
 #include <stdexcept>
 #include <string>
 #include <vector>
 
 #include "SxCheck.h"
+#include "SxGrainMeasureRef.h"
 
 #include "ofxsGrainFit.h"
 
@@ -329,6 +337,157 @@ const Accuracy kAccuracy[] = {
     { 128, { 0.025, 0.006, 0.024, 0.007 }, { 0.11, 0.036, 0.11, 0.032 } },
     { 64, { 0.045, 0.02, 0.055, 0.01 }, { 0.24, 0.1, 0.21, 0.055 } },
 };
+
+// The largest change of the fit from binning on snapped edges (measure(), one read) rather than on the exact edges
+// (SxGrainMeasureRef::measure(), all the frames at once), set just above the largest measured (G50: printed).
+struct SnapBounds
+{
+    double size, intensity, black, mix;
+};
+// [0] the same bins (a source: strips of a few levels); [1] bins moved by up to half a cell, on levels that spread
+// over flat areas (a local mean on 16 random levels); [2] the same on the 4 strips with a local mean, whose bins
+// between the strips hold the pixels near their edges, where the box mean adds the step between them to the grain:
+// a sample that the bins' edges change, as any small change of its range would
+// (measured on Apple clang and GCC 13, default and -march=x86-64-v3: [0] 1.1e-13; [1] 0.0020, 0.0011, 0.0014,
+// 0.00039; [2] 0.076, 0.017, 0.0017, 0.00021)
+constexpr SnapBounds kSnap[] = { { 1e-12, 1e-12, 1e-12, 1e-12 }, { 0.0025, 0.0013, 0.0016, 0.0005 },
+                                 { 0.085, 0.02, 0.002, 0.0003 } };
+constexpr const char* kSnapCases[] = { "same bins", "bins moved", "bins moved, strip edges" };
+
+// The fits of a sample's statistics measured both ways: the same flags, and the largest changes of the sizes and
+// intensities (relative), the blacks (relative to the channel's amplitude at its mean level) and the mix.
+void
+checkSnappedEdges()
+{
+    struct Worst
+    {
+        double size = 0., intensity = 0., black = 0., mix = 0., stats = 0.;
+        int movedPixels = 0;
+        std::string where;
+    };
+    Worst worst[3];
+    int flagChanges = 0;
+    const auto compareFits = [&](const std::vector<Sample>& frames,
+                                 const std::vector<Sample>& sources,
+                                 bool withSource,
+                                 const Params& p,
+                                 const std::string& what) {
+        std::vector<const float*> f, src;
+        for (std::size_t i = 0; i < frames.size(); ++i) {
+            f.push_back( frames[i].image.data() );
+            src.push_back( sources[i].source.data() );
+        }
+        const Sample& s = frames.front();
+        GF::MeasureOptions options;
+        options.maxLag = 32;
+        options.frameLags = { 1 };
+        if (!withSource) {
+            options.localMeanRadius = 8;
+        }
+        const std::ptrdiff_t row = std::ptrdiff_t(s.width) * 4;
+        const int n = int( frames.size() );
+        const GF::SampleStats exact = SxGrainMeasureRef::measure(f.data(), n, withSource ? src.data() : nullptr, s.width,
+                                                                 s.height, row, 4, options);
+        const GF::SampleStats snapped = GF::measure(f.data(), n, withSource ? src.data() : nullptr, s.width, s.height,
+                                                    row, 4, options);
+        SxGrainMeasureRef::Difference d;
+        const bool sameBins = SxGrainMeasureRef::compareStats(exact, snapped, d);
+        Worst& w = worst[ sameBins ? 0 : (what.find("4 strips") != std::string::npos ? 2 : 1) ];
+        if (sameBins) {
+            w.stats = std::max(w.stats, d.largest);
+        }
+        int changed = 0;
+        for (std::size_t b = 0; b < std::min( exact.levels.size(), snapped.levels.size() ); ++b) {
+            changed += int( std::llabs(exact.levels[b].pixelCount - snapped.levels[b].pixelCount) );
+        }
+        w.movedPixels = std::max(w.movedPixels, changed);
+        const GF::Model& m = cachedModel(p);
+        const GF::Fit a = GF::fit(exact, m);
+        const GF::Fit b = GF::fit(snapped, m);
+        const bool flags = exact.levels.size() == snapped.levels.size() && a.belowLimit == b.belowLimit &&
+                           a.aboveLimit == b.aboveLimit && a.blurIdentified == b.blurIdentified &&
+                           a.blurAmbiguous == b.blurAmbiguous && a.noGrain == b.noGrain;
+        if (!flags) {
+            ++flagChanges;
+            std::printf("snapped edges: %s: the flags or the bin count change\n", what.c_str());
+        }
+        double level = 0.;
+        for (const GF::LevelStats& l : exact.levels) {
+            level += l.level[0] / double( exact.levels.size() );
+        }
+        const auto note = [&](double& worst, double v) {
+            if (v > worst) {
+                worst = v;
+                if (&worst == &w.size) {
+                    w.where = what;
+                }
+            }
+        };
+        for (int k = 0; k < 3; ++k) {
+            note( w.size, std::fabs(b.sizeX[k] / a.sizeX[k] - 1.) );
+            note( w.size, std::fabs(b.sizeY[k] / a.sizeY[k] - 1.) );
+            note( w.intensity, std::fabs(b.intensity[k] / a.intensity[k] - 1.) );
+            note( w.black, std::fabs(b.black[k] - a.black[k]) / std::fabs(a.intensity[k] * level + a.black[k]) );
+        }
+        note( w.mix, std::fabs(b.mix - a.mix) );
+    };
+    // (the two ends of the irregularities, each with one mix: the bounds are the same quantities on every pair)
+    const std::pair<double, double> settings[] = { { 0.3, 0.4 }, { 1.3, 0. } };
+    for (const auto& [irr, mix] : settings) {
+        Params p;
+        p.irregularity = irr;
+        p.sizeX = p.sizeY = { { 3.34, 2.94, 2.55 } };
+        {
+            p.mix = mix;
+            char what[120];
+            // the 4 strips, with a source (the same bins) and with a local mean (levels that spread)
+            const Sample strips = render(p, 128);
+            for (bool withSource : { true, false }) {
+                std::snprintf(what, sizeof(what), "irregularity %g, mix %g, 4 strips, %s", irr, mix,
+                              withSource ? "source" : "local mean");
+                compareFits({ strips }, { strips }, withSource, p, what);
+            }
+            // 16 random levels, strips of 64, and 3 frames whose levels drift by 2 % a frame
+            std::mt19937 rng( std::uint32_t(irr * 10. + mix * 100.) );
+            std::uniform_real_distribution<double> u(0.05, 1.);
+            std::vector<double> levels(16);
+            for (double& v : levels) {
+                v = u(rng);
+            }
+            std::sort( levels.begin(), levels.end() );
+            std::vector<Sample> frames;
+            for (int f = 0; f < 3; ++f) {
+                Params pf = p;
+                pf.frame = f;
+                std::vector<double> drifted = levels;
+                for (double& v : drifted) {
+                    v *= 1. + 0.02 * f;
+                }
+                frames.push_back( render(pf, 64, drifted) );
+            }
+            for (bool withSource : { true, false }) {
+                std::snprintf(what, sizeof(what), "irregularity %g, mix %g, 16 random levels, 3 frames, %s", irr, mix,
+                              withSource ? "source" : "local mean");
+                compareFits(frames, frames, withSource, p, what);
+                compareFits({ frames[0] }, { frames[0] }, withSource, p, std::string(what) + ", frame 0 alone");
+            }
+        }
+    }
+    check(flagChanges == 0, "snapped edges: the same flags and bin counts");
+    for (int i = 0; i < 3; ++i) {
+        const Worst& w = worst[i];
+        const SnapBounds& bound = kSnap[i];
+        std::printf("snapped edges, %s: largest change of the sizes %.3g, intensities %.3g, blacks %.3g, mix %.3g "
+                    "(%s); statistics %.3g; pixels moved between bins %d\n",
+                    kSnapCases[i], w.size, w.intensity, w.black, w.mix, w.where.c_str(), w.stats,
+                    w.movedPixels);
+        const std::string c = std::string(", ") + kSnapCases[i];
+        check(w.size <= bound.size, "snapped edges: the sizes" + c, w.size, bound.size);
+        check(w.intensity <= bound.intensity, "snapped edges: the intensities" + c, w.intensity, bound.intensity);
+        check(w.black <= bound.black, "snapped edges: the blacks" + c, w.black, bound.black);
+        check(w.mix <= bound.mix, "snapped edges: the mix" + c, w.mix, bound.mix);
+    }
+}
 
 void
 checkAccuracy()
@@ -2102,6 +2261,7 @@ main(int argc,
     checkNonNegativeAmplitude();
     checkNonFinite();
     checkCompare();
+    checkSnappedEdges();
     checkAccuracy();
     checkBlur();
     checkBlurRoundTrip();

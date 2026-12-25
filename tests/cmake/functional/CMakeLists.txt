@@ -309,8 +309,17 @@ add_subdirectory(otherdir)
 #      without signal, a channel flat above 0, a clean plate that doesn't match (aboveLimit), the bound of
 #      nonNegativeIntensity, with and without a fixed black, pixels that aren't finite, a negative row stride), the
 #      refusal of a sample without grain, compare() (seeds pass, a 10 % size or intensity change fails), and
-#      nonNegativeAmplitude (each bound active on rendered grain; boundAmplitude() against a brute-force search).
-#      Built with -O2 (see sx_test_optimise below); functional_grain_fit_twin checks parity/grainfit.py against it.
+#      nonNegativeAmplitude (each bound active on rendered grain; boundAmplitude() against a brute-force search),
+#      and the fit on measure()'s snapped bin edges against the exact edges (common/SxGrainMeasureRef.h), within
+#      bounds set just above the changes measured. Built with -O2 (see sx_test_optimise below);
+#      functional_grain_fit_twin checks parity/grainfit.py against it.
+#    - grain_measure: the one-read measurement of ofxsGrainFit.h: LevelGrid's cells (doubling upwards, downwards and
+#      both ways, the finest width that fits, every value keeping its cell, the snapped bin edges within half a
+#      cell); MeasureAccumulator against common/SxGrainMeasureRef.h, the measurement of all the frames at once on
+#      the same snapped edges (the same bins and counts, every statistic within 2e-11 of its scale, on samples whose
+#      cells double, whose distant cells end in one bin, and whose grain mean is large against its sigma), and its
+#      peak memory (operator new replaced), bounded from 4 to 256 frames and growing by less than a byte per pixel
+#      and frame from 64 to 256 frames. Built with -O2.
 #    - grain_analyze: GrainFit::analyzeSample() (ofxsGrainAnalyze.h, GRAINFIT) on the fake host, with synthetic grain
 #      of GrainOFX's model: the fitted sizes, intensities and blacks on 8-bit, 16-bit and float RGBA and 8-bit RGB
 #      samples, at render scales 1 and 0.5 and pixel aspect ratios 1 and 2, the fit options kept for a refit, the
@@ -321,9 +330,9 @@ add_subdirectory(otherdir)
 #    - grain_analyze_helpers: the plug-in side of Analyze Sample in ofxsGrainAnalyze.h, shared by SeGrain and
 #      GrainOFX, on the fake host: describeFit()'s and describeCoarseFit()'s messages (each caveat, the labels of
 #      DescribeOptions, the caller's fixed black and mix), setAnalyzedValue() on params with and without keys, and
-#      setSampleDefaults()'s rectangle (under and over 256, odd sides), frame range (the whole clip within the
-#      pixel-frame budget, else from the current frame or ending at the clip's last one), edit block and the cases
-#      that keep the params.
+#      setSampleDefaults()'s rectangle (under and over 256, odd sides), frame range (the whole clip up to
+#      kMaxSampleFrames frames, else from the current frame or ending at the clip's last one), edit block and the
+#      cases that keep the params.
 sx_test_program(functional_overlay_pen overlay_pen.cpp)
 supportext_add_sources(functional_overlay_pen COMPONENTS POSITION_INTERACT TRANSFORM_INTERACT
                        RECTANGLE_INTERACT RAMP TRACKING)
@@ -581,6 +590,9 @@ target_compile_options(functional_unconnected_clips PRIVATE $<IF:$<CXX_COMPILER_
 sx_test_program(functional_grain_fit grain_fit.cpp)
 supportext_add_sources(functional_grain_fit COMPONENTS GRAINFIT)
 sx_test_optimise(functional_grain_fit)
+sx_test_program(functional_grain_measure grain_measure.cpp grain_measure_alloc.cpp)
+supportext_add_sources(functional_grain_measure COMPONENTS GRAINFIT)
+sx_test_optimise(functional_grain_measure)
 sx_test_program(functional_grain_analyze grain_analyze.cpp)
 supportext_add_sources(functional_grain_analyze COMPONENTS GRAINFIT)
 sx_test_optimise(functional_grain_analyze)
