@@ -1470,8 +1470,9 @@ fit(const SampleStats& stats,
     const double measuredChannels = double( std::count(noGrain.begin(), noGrain.end(), false) );
     if ( std::all_of(noGrain.begin(), noGrain.end(), [](bool b) { return b; }) ) {
         // (else the sizes would be those of white noise, the limit, and the intensities 0)
-        throw SampleError("the sample has no grain (it is the same as its clean input, or flat): draw the rectangle over a "
-                          "grainy area of the plate, or connect the degrained plate to the clean input");
+        throw SampleError("the sample has no grain (it is the same as the clean plate, or flat): draw the rectangle over a "
+                          "grainy area of the plate and, if a clean plate is connected, check that it is the degrained "
+                          "version of the sample");
     }
     // the fields' variances before a blur: the planes', 0 for an absent field
     auto fieldVariance = [&](int k) { return absent[k] ? 0. : model.planes[k].variance; };

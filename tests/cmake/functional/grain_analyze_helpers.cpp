@@ -25,7 +25,7 @@
 //   in one edit block; nothing changes for params off their defaults (each component) or with keys, an empty, infinite
 //   or huge region, a range without a whole frame or huge, a disconnected Sample, or a change that is not the user's.
 // - checkFiniteFit(): a NaN or an infinity in any size, intensity, black or the mix fails with kNonFiniteFit, the
-//   residual and the blur are not checked.
+//   residual and the blur are not checked; kNonFiniteFit's message names no clean input (each plug-in labels its own).
 // Why: the two generators had their own copies, with different messages and defaults.
 //
 // Prints one line per failed check, and exits with 0 if all passed.
@@ -337,6 +337,11 @@ checkFinite()
         passes = false;
     }
     check(passes, "checkFiniteFit: a finite fit passes");
+    // the message for the user names no clean input: each plug-in labels its own, and checkFiniteFit() has no label
+    const std::string message = GF::kNonFiniteFit;
+    check(message.find("clean input") == std::string::npos && message.find("Sample Clean") == std::string::npos &&
+          message.find("SampleClean") == std::string::npos,
+          "kNonFiniteFit: the message names no clean input");
     const double nan = std::numeric_limits<double>::quiet_NaN();
     const double inf = std::numeric_limits<double>::infinity();
     const char* const names[] = { "sizeX", "sizeY", "intensity", "black" };

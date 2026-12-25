@@ -125,9 +125,11 @@ constexpr float kOpaqueFloatAlpha = 1.f - 1e-5f;
 constexpr const char* kOutsideImage = "the sample rectangle is outside the Sample input's image: move it over the image";
 // The error of a sample whose analysis ran out of memory (std::bad_alloc), for the user.
 constexpr const char* kOutOfMemory = "not enough memory for this sample: draw a smaller rectangle or analyze fewer frames";
-// The error of a fit whose sizes, intensities, blacks or mix aren't all finite (checkFiniteFit()), for the user.
+// The error of a fit whose sizes, intensities, blacks or mix aren't all finite (checkFiniteFit()), for the user. It
+// names no input, since each plug-in labels its own (SeGrain's clean input is "Sample Clean").
 constexpr const char* kNonFiniteFit = "the grain of the sample could not be fitted: draw the rectangle over a flat, "
-                                      "grainy area of the plate, or connect the degrained plate to the clean input";
+                                      "grainy area of the plate and, if a clean plate is connected, check that it is "
+                                      "the degrained version of the sample";
 
 // A safety net on fit(), for analyzeSample() and a caller's own refit (as GrainOFX's octaves): throws
 // SampleError(kNonFiniteFit) unless the values that a generator sets from fit (its sizes, intensities, blacks and
@@ -331,7 +333,7 @@ fetchPlanes(Clip& sample,
                                   "one pixel aspect ratio");
             }
             if ( clean.get() && (Coords::parOrOne( clean->getPixelAspectRatio() ) != result->pixelAspectRatio) ) {
-                throw SampleError("the clean input and the Sample input have different pixel aspect ratios: give them "
+                throw SampleError("the clean plate and the Sample input have different pixel aspect ratios: give them "
                                   "the same one");
             }
             planes->frames.emplace_back( missing.size() );
@@ -341,7 +343,7 @@ fetchPlanes(Clip& sample,
             if (complete) {
                 Detail::toFloatRGB(*img, result->window, true, "Sample input", planes->frames.back().data());
                 if (source) {
-                    Detail::toFloatRGB(*clean, result->window, false, "clean input", planes->sources.back().data());
+                    Detail::toFloatRGB(*clean, result->window, false, "clean plate", planes->sources.back().data());
                 }
                 result->frames.push_back(t);
                 trailing = 0;
@@ -364,8 +366,8 @@ fetchPlanes(Clip& sample,
     }
     if ( planes->frames.empty() ) {
         if ( !std::isnan(noClean) ) {
-            throw SampleError("the clean input gave no image at frame " + std::to_string( (long long)noClean ) +
-                              ": connect a clean input that covers the frame range, or disconnect it");
+            throw SampleError("the clean plate gave no image at frame " + std::to_string( (long long)noClean ) +
+                              ": connect a clean plate that covers the frame range, or disconnect it");
         }
         throw SampleError("the Sample input gave no image in the frame range: choose frames within its range");
     }

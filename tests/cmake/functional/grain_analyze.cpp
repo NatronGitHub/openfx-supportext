@@ -32,10 +32,11 @@
 //   a std::bad_alloc during the analysis is the error kOutOfMemory; the result records the render scale and whether a
 //   source was given (SampleResult::renderScale, hasSource), on success and on failure;
 // - the errors, by their messages: an empty rectangle, an invalid render scale, a frame range outside the clip's or
-//   too long for the budget (fetching nothing), no image, no clean image, a half-float or an Alpha sample, a rectangle
-//   outside the image or only touching its edge, a rectangle too small, a sample over the budget (fetching only its
-//   first frame), frames or a source with another pixel aspect ratio, a sample where no level has enough pixels, and
-//   a sample without grain (fit()'s SampleError, the same message as a direct fit's); each says what to do; the errors
+//   too long for the budget (fetching nothing), no image, no clean image, a half-float or an Alpha sample, an Alpha
+//   source, a rectangle outside the image or only touching its edge, a rectangle too small, a sample over the budget
+//   (fetching only its first frame), frames or a source with another pixel aspect ratio, a sample where no level has
+//   enough pixels, and a sample without grain (fit()'s SampleError, the same message as a direct fit's); each says what
+//   to do, and names no clean input (each plug-in labels its own, and the shared code says "the clean plate"); the errors
 //   of an empty rectangle, an invalid render scale, the frame ranges and a rectangle outside the image (its region of
 //   definition at every frame that has one) come from checkSampleRequest() too, which fetches no image, and
 //   analyzeSample() gives them before fetching one, while the others pass checkSampleRequest(); a frame without an
@@ -75,8 +76,23 @@ const std::array<double, 3> kSize = { 4., 5., 6. };
 const std::array<double, 3> kIntensity = { 0.3, 0.35, 0.4 };
 const std::array<double, 3> kBlack = { 0.02, 0.01, 0. };
 // fit()'s SampleError for a sample without grain
-const std::string kNoGrain = "the sample has no grain (it is the same as its clean input, or flat): draw the rectangle "
-                             "over a grainy area of the plate, or connect the degrained plate to the clean input";
+const std::string kNoGrain = "the sample has no grain (it is the same as the clean plate, or flat): draw the rectangle "
+                             "over a grainy area of the plate and, if a clean plate is connected, check that it is the "
+                             "degrained version of the sample";
+
+// A message for the user names no clean input: each plug-in labels its own (SeGrain's and Grain's "Sample Clean"),
+// and the shared code has no label to give.
+bool
+namesNoCleanInput(const std::string& message)
+{
+    for (const char* name : { "clean input", "Sample Clean", "SampleClean" }) {
+        if (message.find(name) != std::string::npos) {
+            return false;
+        }
+    }
+
+    return true;
+}
 
 // GrainOFX's noise of channel k at the plane point (X, Y) of frame, in noise units.
 double
@@ -659,7 +675,7 @@ checkErrors()
         { "frame range too long", { Look() }, true, rect, 1, 65537, 65537, one, "the frame range is too long: analyze fewer frames" },
         { "no image", {}, true, rect, 1, 1, 2, one, "the Sample input gave no image in the frame range: choose frames within its range" },
         { "no clean image", { Look() }, false, rect, 1, 1, 2, one,
-          "the clean input gave no image at frame 1: connect a clean input that covers the frame range, or disconnect it" },
+          "the clean plate gave no image at frame 1: connect a clean plate that covers the frame range, or disconnect it" },
         { "half float", { half }, true, rect, 1, 1, 2, one, "the Sample input is not 8-bit, 16-bit or float: convert it to float" },
         { "alpha", { alpha }, true, rect, 1, 1, 2, one, "the Sample input is neither RGB nor RGBA: convert it to RGBA" },
         { "outside", { Look() }, true, OfxRectD{ 5000., 5000., 5100., 5100. }, 1, 1, 2, one,
@@ -702,6 +718,7 @@ checkErrors()
         check(gFetched[fx.sampleHandle].empty(), c.id, "checkSampleRequest fetches no image");
         const GF::SampleResult r = fx.analyze(req, true, std::string(c.id) == "no level" ? options : GF::MeasureOptions());
         check(!r.ok && r.error == c.message, c.id, ("the message: \"" + r.error + "\"").c_str());
+        check(namesNoCleanInput(r.error), c.id, "the message names no clean input");
         if (checked) {
             check(gFetched[fx.sampleHandle].empty(), c.id, "analyzeSample fails before fetching");
         }
@@ -768,8 +785,20 @@ checkErrors()
         w.par = 2.;
         gImages[fx.sourceHandle][1.] = makeImage(w, 1., false);
         const GF::SampleResult r = fx.analyze( request(1., 1.) );
-        check(!r.ok && r.error == "the clean input and the Sample input have different pixel aspect ratios: give them the same one",
+        check(!r.ok && r.error == "the clean plate and the Sample input have different pixel aspect ratios: give them the same one",
               "source of another par", ("the message: \"" + r.error + "\"").c_str());
+        check(namesNoCleanInput(r.error), "source of another par", "the message names no clean input");
+    }
+    {
+        // an Alpha source
+        Fixture fx;
+        fx.add(Look(), 1., false);
+        Look a;
+        a.components = kOfxImageComponentAlpha;
+        gImages[fx.sourceHandle][1.] = makeImage(a, 1., false);
+        const GF::SampleResult r = fx.analyze( request(1., 1.) );
+        check(!r.ok && r.error == "the clean plate is neither RGB nor RGBA: convert it to RGBA", "Alpha source",
+              ("the message: \"" + r.error + "\"").c_str());
     }
     {
         // a sample without grain (the clean plate as the sample): fit()'s SampleError, whose message a direct fit gives too
@@ -785,6 +814,7 @@ checkErrors()
         }
         check(!r.ok && r.error == kNoGrain && direct == r.error,
               "no grain", ("the message: \"" + r.error + "\", a direct fit's: \"" + direct + "\"").c_str());
+        check(namesNoCleanInput(r.error), "no grain", "the message names no clean input");
     }
     {
         // options that measure() refuses are the caller's bug: its std::invalid_argument propagates, not a SampleError
