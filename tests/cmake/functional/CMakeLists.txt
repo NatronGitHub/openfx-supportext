@@ -625,13 +625,18 @@ endif()
 # functions against ofxsUnPremult, ofxsPremultMaskMixPix and ofxsMaskMixPix, the 1D pass, the two-pass filter and the 2D
 # gather against the CPU filters' 1D rule and its limit arithmetic, the parameter blocks, the IEEE semantics and the
 # subnormal probe; header-only, built with -O2. functional_gpu_dialect_opencl and functional_gpu_dialect_metal: the same
-# kernels compile as OpenCL C 1.2 and MSL 3.0, warnings as errors (gpu_dialect.cmake), or are skipped without a compiler
+# kernels compile as OpenCL C 1.2 and (on macOS only) MSL 3.0, warnings as errors (gpu_dialect.cmake), or are skipped
+# without a compiler
 sx_test_program(functional_gpu_reference gpu_reference.cpp)
 supportext_add_sources(functional_gpu_reference COMPONENTS GPU_REFERENCE)
 sx_test_optimise(functional_gpu_reference)
 find_program(SX_OPENCL_CLANG NAMES clang clang-22 clang-21 clang-20 clang-19 clang-18 DOC "a clang that compiles OpenCL C, for functional_gpu_dialect_opencl")
-find_program(SX_XCRUN NAMES xcrun DOC "xcrun, for functional_gpu_dialect_metal")
-foreach(_backend opencl metal)
+set(_sx_gpu_dialects opencl)
+if(APPLE) # (no Metal compiler elsewhere: a test that always skips would only be noise)
+  find_program(SX_XCRUN NAMES xcrun DOC "xcrun, for functional_gpu_dialect_metal")
+  list(APPEND _sx_gpu_dialects metal)
+endif()
+foreach(_backend IN LISTS _sx_gpu_dialects)
   if(_backend STREQUAL "opencl")
     set(_compiler "${SX_OPENCL_CLANG}")
   else()

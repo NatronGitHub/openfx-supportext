@@ -197,7 +197,9 @@ ofxsGPUFetchPixelRaw(OFXS_GPU_CONSTANT const OfxsGPUImageDesc* img,
 
 // ofxsGPUStore: writes v to sample c of pixel (x, y), which must be inside the image's bounds (the host checks that
 // the launch window is). A float sample is stored as it is, NaN included (ofxsPix); for an integer depth, v is in
-// [0, maxValue] before the clamp, and is clamped, added 0.5 and truncated, as ofxsClampIfInt does, and a NaN is 0.
+// [0, maxValue] before the clamp, and is clamped and rounded half away from zero, which gives exactly what
+// ofxsClampIfInt gives by adding 0.5 in double and truncating (q + 0.5f in float would round the float just below 0.5
+// up to 1), and a NaN is 0.
 OFXS_GPU_FUNC void
 ofxsGPUStore(OFXS_GPU_CONSTANT const OfxsGPUImageDesc* img,
              OFXS_GPU_GLOBAL OFXS_GPU_UINT8* buf,
@@ -215,7 +217,7 @@ ofxsGPUStore(OFXS_GPU_CONSTANT const OfxsGPUImageDesc* img,
     }
     const float maxValue = ofxsGPUMaxValue(img->depth);
     const float q = isnan(v) ? 0.f : ( (v < 0.f) ? 0.f : ( (v > maxValue) ? maxValue : v ) );
-    const float t = q + 0.5f;
+    const float t = round(q);
     if (img->depth == OFXS_GPU_DEPTH_USHORT) {
         ( (OFXS_GPU_GLOBAL OFXS_GPU_UINT16*)buf )[i] = (OFXS_GPU_UINT16)t;
     } else {

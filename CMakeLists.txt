@@ -45,13 +45,18 @@ if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
       set(CMAKE_COMPILE_WARNING_AS_ERROR ON)
     endif()
   endif()
-  add_library(SupportExtCheck OBJECT)
-  target_include_directories(SupportExtCheck PRIVATE
-    "${OPENFX_DIR}/include" "${OPENFX_DIR}/Support/include" "${OPENFX_DIR}/Support/Plugins/include")
-  target_compile_definitions(SupportExtCheck PRIVATE
-    OFX_EXTENSIONS_VEGAS OFX_EXTENSIONS_NUKE OFX_EXTENSIONS_NATRON OFX_EXTENSIONS_TUTTLE
-    OFX_SUPPORTS_OPENGLRENDER $<$<BOOL:${APPLE}>:GL_SILENCE_DEPRECATION>)
-  supportext_add_sources(SupportExtCheck ALL COMPONENTS GPU_REFERENCE)
+  # SupportExtCheck builds as the consumers do; SupportExtGPUReferenceCheck, with GPU_REFERENCE (OFXS_GPU_BACKEND_CPP
+  # and gpu/ on the include path, which no plug-in has), compiles the C++ reference headers
+  foreach(_check SupportExtCheck SupportExtGPUReferenceCheck)
+    add_library(${_check} OBJECT)
+    target_include_directories(${_check} PRIVATE
+      "${OPENFX_DIR}/include" "${OPENFX_DIR}/Support/include" "${OPENFX_DIR}/Support/Plugins/include")
+    target_compile_definitions(${_check} PRIVATE
+      OFX_EXTENSIONS_VEGAS OFX_EXTENSIONS_NUKE OFX_EXTENSIONS_NATRON OFX_EXTENSIONS_TUTTLE
+      OFX_SUPPORTS_OPENGLRENDER $<$<BOOL:${APPLE}>:GL_SILENCE_DEPRECATION>)
+  endforeach()
+  supportext_add_sources(SupportExtCheck ALL)
+  supportext_add_sources(SupportExtGPUReferenceCheck COMPONENTS GPU_REFERENCE)
   # every public header on its own, in one generated source each, so that each is self-contained and
   # compiled in the standard of this check, also the header-only ones that no SupportExt source
   # includes (ofxsMerging.h, ofxsCopier.h...); ofxsOGLDebug.h after the OpenGL header it requires.
@@ -64,7 +69,11 @@ if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
       set(_content "#include \"ofxsOGLFunctions.h\"\n${_content}")
     endif()
     file(GENERATE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/headers/${_n}.cpp" CONTENT "${_content}")
-    target_sources(SupportExtCheck PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/headers/${_n}.cpp")
+    if(_h STREQUAL "ofxsGPUReference.h")
+      target_sources(SupportExtGPUReferenceCheck PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/headers/${_n}.cpp")
+    else()
+      target_sources(SupportExtCheck PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/headers/${_n}.cpp")
+    endif()
   endforeach()
   # the GPU kernel headers (gpu/, doc/gpu-layer.md), which are not ordinary headers, each on its own as the C++ reference
   # build compiles them (ofxsGPUReference.h): inside namespace OFX::GPUReference, unsuffixed float literals as errors
@@ -76,7 +85,7 @@ if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
     if(NOT _n MATCHES "^ofxsGPUCompat(OpenCL|Metal|CUDA)$")
       file(GENERATE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/headers/gpu_${_n}.cpp" CONTENT
            "#include \"ofxsGPUReference.h\"\nOFXS_GPU_REFERENCE_BEGIN\n#include \"${_h}\"\nOFXS_GPU_REFERENCE_END\n")
-      target_sources(SupportExtCheck PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/headers/gpu_${_n}.cpp")
+      target_sources(SupportExtGPUReferenceCheck PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/headers/gpu_${_n}.cpp")
     endif()
   endforeach()
   add_library(SupportExtGPUStandardCheck OBJECT "${CMAKE_CURRENT_BINARY_DIR}/headers/ofxsGPU.cpp")

@@ -26,7 +26,8 @@
  *   NaN included (the built-in min, max, fmin, fmax and clamp differ on NaN, and are not used);
  * - float-float arithmetic: a value h + l of two floats, from error-free products (fma) and sums;
  * - the summation accumulator OfxsGPUSum of the filters (Section 8.2).
- * Every float-float step is its own statement, so that contraction within an expression can't reach it.
+ * The float-float helpers are independent of contraction: every product that feeds a sum is an explicit fma, which
+ * no compiler contracts further, and the other steps are sums, which contraction leaves alone.
  * The language subset (Section 3.1): C99 statements, typedef'd structs, int, unsigned int, float and the dialect's
  * integer types, float literals with the f suffix only; no templates, references, overloading, double, bool in
  * arguments or blocks, vector types, atomics, barriers or local memory.
@@ -144,12 +145,17 @@ ofxsGPUMakeFF(float hi,
     return r;
 }
 
-// a * b as hi + lo, exactly where nothing overflows or underflows (Muller et al. 2018, 4.4: the product with an FMA)
+// a * b as hi + lo, exactly where nothing overflows or underflows (Muller et al. 2018, 4.4: the product with an FMA).
+// The rounded product is an fma with a zero addend, not a * b: a compiler that contracts across statements (GCC's
+// default -ffp-contract=fast, nvcc's --fmad=true) would fuse a * b into the addition that the caller makes of h,
+// and h would no longer be the rounded product of which l is the error. An fma is never contracted, and without
+// fast math a compiler can't turn fma(a, b, +0) back into a * b, since they differ for a product of -0 (which gives
+// +0 here, and which no caller distinguishes: the sums start from +0)
 OFXS_GPU_FUNC OfxsGPUFF
 ofxsGPUTwoProd(float a,
                float b)
 {
-    const float h = a * b;
+    const float h = fma(a, b, 0.f);
     const float l = fma(a, b, -h);
 
     return ofxsGPUMakeFF(h, l);
@@ -182,8 +188,9 @@ ofxsGPUFastTwoSum(float a,
     return ofxsGPUMakeFF(s, e);
 }
 
-// x + y, the accurate double-word addition (Joldes, Muller and Popescu 2017, Algorithm 6): relative error at most
-// 3u^2 / (1 - 4u), u = 2^-24, whatever the signs
+// x + y, the accurate double-word addition (Joldes, Muller and Popescu 2017, Algorithm 6 and Theorem 3.1): relative
+// error at most 3u^2 / (1 - 4u) < 3u^2 + 13u^3, u = 2^-24, whatever the signs (proven formally by Muller and Rideau
+// 2022, who also show that the bound is asymptotically optimal)
 OFXS_GPU_FUNC OfxsGPUFF
 ofxsGPUFFAdd(OfxsGPUFF x,
              OfxsGPUFF y)

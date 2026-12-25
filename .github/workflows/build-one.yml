@@ -200,6 +200,15 @@ jobs:
             echo "$t:"
             "$tmp/supportext-cmake-tests/functional/$t" | grep -E "infinite samples:|checks,"
           done
+      - name: GPU reference cancellation counts
+        # functional_gpu_reference counts the samples that only its cancellation terms accept, under a ceiling set
+        # just above the largest count of the CI platforms: printed here, since ctest shows a passing test's output
+        # only on failure
+        if: ${{ !cancelled() && steps.functional.outcome != 'skipped' }}
+        run: |
+          set -eo pipefail
+          tmp=$(cygpath -u "$RUNNER_TEMP" 2>/dev/null || echo "$RUNNER_TEMP")
+          "$tmp/supportext-cmake-tests/functional/functional_gpu_reference" | grep -E "cancellation bound only|checks,"
       - name: Maintainer tools (build only)
         # rows_bench and rows_compat_measure (tests/cmake, built on demand) and filtering_table (its own project,
         # tests/cmake/tools/filtering_table) are not run here, but they must keep compiling: rows_compat_measure

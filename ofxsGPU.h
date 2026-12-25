@@ -36,6 +36,7 @@
 #include <cmath>
 #include <cstddef> // offsetof
 #include <cstdint>
+#include <optional>
 #include <vector>
 
 #include "ofxCore.h" // OfxRectI
@@ -102,25 +103,27 @@ struct GPUTapWeight
     double w;
 };
 
-/// The exponent s of the weights whose magnitudes sum to sumAbs (Section 8.2): the smallest s >= 0 with
-/// 2^s >= sumAbs. False, where the render fails with kOfxStatGPURenderFailed, if sumAbs is not finite or s > 127,
-/// where 2^s is not a float.
-inline bool
-ofxsGPUWeightExponent(double sumAbs,
-                      int* s)
+/// The exponent s of the weights whose magnitudes sum to sumAbs (Section 8.2): 0 for sumAbs = 0, else the smallest
+/// s >= 0 with 2^s >= 2 sumAbs, one bit of headroom, so that the float-float operations of a sum of taps up to
+/// FLT_MAX can't overflow. None, where the render fails with kOfxStatGPURenderFailed, if sumAbs is not finite or
+/// s > 127, where 2^s is not a float (sumAbs > 2^126).
+inline std::optional<int>
+ofxsGPUWeightExponent(double sumAbs)
 {
     if ( !std::isfinite(sumAbs) ) {
-        return false;
+        return std::nullopt;
+    }
+    if (sumAbs == 0.) {
+        return 0;
     }
     int e = 0;
-    const double m = std::frexp(sumAbs, &e); // sumAbs = m 2^e, m in [0.5, 1), or 0
-    const int k = (std::max)(0, (m == 0.5) ? e - 1 : e);
+    const double m = std::frexp(sumAbs, &e); // sumAbs = m 2^e, m in [0.5, 1): 2 sumAbs = m 2^(e + 1)
+    const int k = (std::max)(0, (m == 0.5) ? e : e + 1);
     if (k > 127) {
-        return false;
+        return std::nullopt;
     }
-    *s = k;
 
-    return true;
+    return k;
 }
 
 /// The weight w scaled by 2^-s, as hi + lo: hi = float(w 2^-s), lo = float(w 2^-s - hi), about 48 bits of w
@@ -138,94 +141,100 @@ ofxsGPUSplitWeight(double w,
     return r;
 }
 
-/// The table of ofxsGPUFilter1D for the weights w (w[0] is the weight of offset -radius), and its scaleUp = 2^s;
-/// false if the weights can't be scaled (ofxsGPUWeightExponent)
-inline bool
-ofxsGPUWeightTable(const std::vector<double>& w,
-                   std::vector<OfxsGPUWeight>* table,
-                   float* scaleUp)
+/// The table of ofxsGPUFilter1D (weights[0] is the weight of offset -radius) and its scaleUp = 2^s
+struct GPUWeightTable
+{
+    std::vector<OfxsGPUWeight> weights;
+    float scaleUp;
+};
+
+/// The table of ofxsGPUFilter1D for the weights w, or none if they can't be scaled (ofxsGPUWeightExponent)
+inline std::optional<GPUWeightTable>
+ofxsGPUWeightTable(const std::vector<double>& w)
 {
     double sumAbs = 0.;
     for (double v : w) {
         sumAbs += std::fabs(v);
     }
-    int s = 0;
-    if ( !ofxsGPUWeightExponent(sumAbs, &s) ) {
-        return false;
+    const std::optional<int> s = ofxsGPUWeightExponent(sumAbs);
+    if (!s) {
+        return std::nullopt;
     }
-    table->clear();
+    GPUWeightTable t;
     for (double v : w) {
-        table->push_back( ofxsGPUSplitWeight(v, s) );
+        t.weights.push_back( ofxsGPUSplitWeight(v, *s) );
     }
-    *scaleUp = std::ldexp(1.f, s);
+    t.scaleUp = std::ldexp(1.f, *s);
 
-    return true;
+    return t;
 }
 
-/// The table of ofxsGPUGather2D for the taps, in their order, and its scaleUp = 2^s (as ofxsGPUWeightTable)
-inline bool
-ofxsGPUTapTable(const std::vector<GPUTapWeight>& taps,
-                std::vector<OfxsGPUTap>* table,
-                float* scaleUp)
+/// The table of ofxsGPUGather2D (its taps in their order) and its scaleUp = 2^s
+struct GPUTapTable
+{
+    std::vector<OfxsGPUTap> taps;
+    float scaleUp;
+};
+
+/// The table of ofxsGPUGather2D for the taps, or none if their weights can't be scaled (as ofxsGPUWeightTable)
+inline std::optional<GPUTapTable>
+ofxsGPUTapTable(const std::vector<GPUTapWeight>& taps)
 {
     double sumAbs = 0.;
     for (const GPUTapWeight& t : taps) {
         sumAbs += std::fabs(t.w);
     }
-    int s = 0;
-    if ( !ofxsGPUWeightExponent(sumAbs, &s) ) {
-        return false;
+    const std::optional<int> s = ofxsGPUWeightExponent(sumAbs);
+    if (!s) {
+        return std::nullopt;
     }
-    table->clear();
+    GPUTapTable table;
     for (const GPUTapWeight& t : taps) {
-        const OfxsGPUWeight w = ofxsGPUSplitWeight(t.w, s);
+        const OfxsGPUWeight w = ofxsGPUSplitWeight(t.w, *s);
         OfxsGPUTap tap;
         tap.dx = t.dx;
         tap.dy = t.dy;
         tap.hi = w.hi;
         tap.lo = w.lo;
-        table->push_back(tap);
+        table.taps.push_back(tap);
     }
-    *scaleUp = std::ldexp(1.f, s);
+    table.scaleUp = std::ldexp(1.f, *s);
 
-    return true;
+    return table;
 }
 
-/// The first, horizontal, pass of a two-pass separable filter of radius radius over renderWindow (Section 9.4),
-/// whose edge rectangle is edgeRect, on a source with the bounds srcBounds: the window that it is launched over (the
-/// columns of renderWindow; its rows are empty where every output sample is 0) and the edge rectangle it uses,
-/// edgeRect intersected with srcBounds. Its float output, whose bounds are that window, is the second pass's
-/// source, with those bounds as its edge rectangle: with OFXS_GPU_EDGE_NEAREST, the second pass clamps its rows to
-/// that window, and with OFXS_GPU_EDGE_BLACK it reads the rows outside it as black.
-struct GPUSeparablePass
-{
-    OfxRectI window;
-    OfxRectI edgeRect;
-};
-
-inline GPUSeparablePass
+/// The window of the first, horizontal, pass of a two-pass separable filter of radius radius over renderWindow
+/// (Section 9.4), whose edge rectangle is edgeRect, on a source with the bounds srcBounds: the columns of
+/// renderWindow, and the rows that the second pass reads. The first pass uses edgeRect, as the single pass and the
+/// gather do. Its float output, whose bounds are that window, is the second pass's source, with those bounds as its
+/// edge rectangle: with OFXS_GPU_EDGE_NEAREST, the window's rows are those of edgeRect that the second pass's taps
+/// reach after clamping, rows outside srcBounds included (they are black), so that the second pass clamps its rows
+/// to them as the single pass clamps to edgeRect; with OFXS_GPU_EDGE_BLACK, they are also limited to srcBounds,
+/// since the rows outside it are black either way, and the second pass reads the rows outside the window as black.
+/// The window is empty where every output sample is 0.
+inline OfxRectI
 ofxsGPUSeparableFirstPass(const OfxRectI& renderWindow,
                           const OfxRectI& edgeRect,
                           const OfxRectI& srcBounds,
                           int radius,
                           int edge)
 {
-    GPUSeparablePass pass;
+    OfxRectI window;
 
-    pass.edgeRect.x1 = (std::max)(edgeRect.x1, srcBounds.x1);
-    pass.edgeRect.x2 = (std::min)(edgeRect.x2, srcBounds.x2);
-    pass.edgeRect.y1 = (std::max)(edgeRect.y1, srcBounds.y1);
-    pass.edgeRect.y2 = (std::min)(edgeRect.y2, srcBounds.y2);
-    pass.window.x1 = renderWindow.x1;
-    pass.window.x2 = renderWindow.x2;
-    pass.window.y1 = pass.window.y2 = renderWindow.y1; // empty
-    const std::int64_t e1 = pass.edgeRect.y1;
-    const std::int64_t e2 = pass.edgeRect.y2;
-    if ( (e1 >= e2) || (pass.edgeRect.x1 >= pass.edgeRect.x2) || (renderWindow.x1 >= renderWindow.x2) ||
-         (renderWindow.y1 >= renderWindow.y2) ) {
-        return pass;
+    window.x1 = renderWindow.x1;
+    window.x2 = renderWindow.x2;
+    window.y1 = window.y2 = renderWindow.y1; // empty
+    std::int64_t e1 = edgeRect.y1; // ES.103: 64 bits
+    std::int64_t e2 = edgeRect.y2;
+    if (edge != OFXS_GPU_EDGE_NEAREST) {
+        e1 = (std::max)( e1, static_cast<std::int64_t>(srcBounds.y1) );
+        e2 = (std::min)( e2, static_cast<std::int64_t>(srcBounds.y2) );
     }
-    const std::int64_t lo = static_cast<std::int64_t>(renderWindow.y1) - radius; // ES.103: 64 bits
+    if ( (e1 >= e2) || (edgeRect.x1 >= edgeRect.x2) || (srcBounds.x1 >= srcBounds.x2) || (srcBounds.y1 >= srcBounds.y2) ||
+         (renderWindow.x1 >= renderWindow.x2) || (renderWindow.y1 >= renderWindow.y2) ) {
+        return window;
+    }
+    const std::int64_t lo = static_cast<std::int64_t>(renderWindow.y1) - radius;
     const std::int64_t hi = static_cast<std::int64_t>(renderWindow.y2) + radius;
     std::int64_t y1 = 0;
     std::int64_t y2 = 0;
@@ -237,11 +246,11 @@ ofxsGPUSeparableFirstPass(const OfxRectI& renderWindow,
         y2 = (std::min)(e2, hi);
     }
     if (y1 < y2) {
-        pass.window.y1 = static_cast<int>(y1);
-        pass.window.y2 = static_cast<int>(y2);
+        window.y1 = static_cast<int>(y1);
+        window.y2 = static_cast<int>(y2);
     }
 
-    return pass;
+    return window;
 }
 } // namespace OFX
 

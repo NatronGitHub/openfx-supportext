@@ -37,7 +37,7 @@
 #define OFXS_GPU_GLOBAL
 #define OFXS_GPU_CONSTANT
 #define OFXS_GPU_PRIVATE
-#define OFXS_GPU_KERNEL(name) void name
+#define OFXS_GPU_KERNEL(name) inline void name
 #define OFXS_GPU_KERNEL_IDS , [[maybe_unused]] int ofxsGPUIdX, [[maybe_unused]] int ofxsGPUIdY
 #define OFXS_GPU_ARG_PARAMS(type, name) const type* name
 #define OFXS_GPU_ARG_BUFFER(type, name, index) type* name
