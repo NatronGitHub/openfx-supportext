@@ -30,7 +30,9 @@
 #define OFXS_GPU_GLOBAL __global
 #define OFXS_GPU_CONSTANT __constant
 #define OFXS_GPU_PRIVATE
-#define OFXS_GPU_KERNEL(name, ...) __kernel void name(__VA_ARGS__)
+// OFXS_GPU_KERNEL takes the name only: OpenCL C 1.2 has no variadic macros (Section 6.9, Restrictions)
+#define OFXS_GPU_KERNEL(name) __kernel void name
+#define OFXS_GPU_KERNEL_IDS
 #define OFXS_GPU_ARG_PARAMS(type, name) __constant type* name
 #define OFXS_GPU_ARG_BUFFER(type, name, index) __global type* name
 #define OFXS_GPU_ID_X ( (int)get_global_id(0) )

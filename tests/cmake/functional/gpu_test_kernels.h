@@ -24,13 +24,12 @@ typedef struct SxGPUPixelParams
 } SxGPUPixelParams;
 
 // buffers: 1 src, 2 mask, 3 unp, 4 dst, 5 dst2
-OFXS_GPU_KERNEL(sxGPUTestPixel,
-                OFXS_GPU_ARG_PARAMS(SxGPUPixelParams, p),
-                OFXS_GPU_ARG_BUFFER(const OFXS_GPU_UINT8, src, 1),
-                OFXS_GPU_ARG_BUFFER(const OFXS_GPU_UINT8, mask, 2),
-                OFXS_GPU_ARG_BUFFER(OFXS_GPU_UINT8, unpBuf, 3),
-                OFXS_GPU_ARG_BUFFER(OFXS_GPU_UINT8, dst, 4),
-                OFXS_GPU_ARG_BUFFER(OFXS_GPU_UINT8, dst2, 5))
+OFXS_GPU_KERNEL(sxGPUTestPixel)(OFXS_GPU_ARG_PARAMS(SxGPUPixelParams, p),
+                                OFXS_GPU_ARG_BUFFER(const OFXS_GPU_UINT8, src, 1),
+                                OFXS_GPU_ARG_BUFFER(const OFXS_GPU_UINT8, mask, 2),
+                                OFXS_GPU_ARG_BUFFER(OFXS_GPU_UINT8, unpBuf, 3),
+                                OFXS_GPU_ARG_BUFFER(OFXS_GPU_UINT8, dst, 4),
+                                OFXS_GPU_ARG_BUFFER(OFXS_GPU_UINT8, dst2, 5) OFXS_GPU_KERNEL_IDS)
 {
     const int x = p->win.x1 + OFXS_GPU_ID_X;
     const int y = p->win.y1 + OFXS_GPU_ID_Y;
@@ -64,10 +63,9 @@ OFXS_GPU_KERNEL(sxGPUTestPixel,
 
 // buffers: 1 the inputs {0, 1, -1, 1 + 2^-12}, read at run time so that nothing is folded at compile time; 2 seven
 // results, each 1 where the backend follows IEEE 754
-OFXS_GPU_KERNEL(sxGPUTestIEEE,
-                OFXS_GPU_ARG_PARAMS(OfxsGPUProbeParams, p),
-                OFXS_GPU_ARG_BUFFER(const float, values, 1),
-                OFXS_GPU_ARG_BUFFER(int, res, 2))
+OFXS_GPU_KERNEL(sxGPUTestIEEE)(OFXS_GPU_ARG_PARAMS(OfxsGPUProbeParams, p),
+                               OFXS_GPU_ARG_BUFFER(const float, values, 1),
+                               OFXS_GPU_ARG_BUFFER(int, res, 2) OFXS_GPU_KERNEL_IDS)
 {
     if ( (OFXS_GPU_ID_X != 0) || (OFXS_GPU_ID_Y != 0) || (p->win.x1 >= p->win.x2) ) {
         return;
@@ -121,10 +119,9 @@ sxGPULayoutDesc(OFXS_GPU_CONSTANT const OfxsGPUImageDesc* d,
     return i + 8;
 }
 
-OFXS_GPU_KERNEL(sxGPUTestLayoutCopy,
-                OFXS_GPU_ARG_PARAMS(OfxsGPUCopyParams, p),
-                OFXS_GPU_ARG_BUFFER(int, ints, 1),
-                OFXS_GPU_ARG_BUFFER(float, floats, 2))
+OFXS_GPU_KERNEL(sxGPUTestLayoutCopy)(OFXS_GPU_ARG_PARAMS(OfxsGPUCopyParams, p),
+                                     OFXS_GPU_ARG_BUFFER(int, ints, 1),
+                                     OFXS_GPU_ARG_BUFFER(float, floats, 2) OFXS_GPU_KERNEL_IDS)
 {
     if ( (OFXS_GPU_ID_X != 0) || (OFXS_GPU_ID_Y != 0) ) {
         return;
@@ -147,10 +144,9 @@ OFXS_GPU_KERNEL(sxGPUTestLayoutCopy,
     floats[0] = p->mm.mix;
 }
 
-OFXS_GPU_KERNEL(sxGPUTestLayoutFilter1D,
-                OFXS_GPU_ARG_PARAMS(OfxsGPUFilter1DParams, p),
-                OFXS_GPU_ARG_BUFFER(int, ints, 1),
-                OFXS_GPU_ARG_BUFFER(float, floats, 2))
+OFXS_GPU_KERNEL(sxGPUTestLayoutFilter1D)(OFXS_GPU_ARG_PARAMS(OfxsGPUFilter1DParams, p),
+                                         OFXS_GPU_ARG_BUFFER(int, ints, 1),
+                                         OFXS_GPU_ARG_BUFFER(float, floats, 2) OFXS_GPU_KERNEL_IDS)
 {
     if ( (OFXS_GPU_ID_X != 0) || (OFXS_GPU_ID_Y != 0) ) {
         return;
@@ -167,10 +163,9 @@ OFXS_GPU_KERNEL(sxGPUTestLayoutFilter1D,
     floats[4] = p->scaleUp;
 }
 
-OFXS_GPU_KERNEL(sxGPUTestLayoutGather2D,
-                OFXS_GPU_ARG_PARAMS(OfxsGPUGather2DParams, p),
-                OFXS_GPU_ARG_BUFFER(int, ints, 1),
-                OFXS_GPU_ARG_BUFFER(float, floats, 2))
+OFXS_GPU_KERNEL(sxGPUTestLayoutGather2D)(OFXS_GPU_ARG_PARAMS(OfxsGPUGather2DParams, p),
+                                         OFXS_GPU_ARG_BUFFER(int, ints, 1),
+                                         OFXS_GPU_ARG_BUFFER(float, floats, 2) OFXS_GPU_KERNEL_IDS)
 {
     if ( (OFXS_GPU_ID_X != 0) || (OFXS_GPU_ID_Y != 0) ) {
         return;

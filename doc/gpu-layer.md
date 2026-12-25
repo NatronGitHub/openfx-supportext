@@ -199,7 +199,7 @@ Each compatibility header defines the same macros. The backend is selected by de
 | `OFXS_GPU_GLOBAL` | A pointer into an image or a buffer | `__global` | `device` | empty |
 | `OFXS_GPU_CONSTANT` | A pointer to the read-only parameter block | `__constant` | `constant` | empty (the pointer is to `const`) |
 | `OFXS_GPU_PRIVATE` | A pointer to a function-local variable or array | empty (private is the default) | `thread` | empty |
-| `OFXS_GPU_KERNEL(name, ...)` | Declares the kernel entry point `name` with the given arguments, and adds the work-item position | `__kernel void name(...)` | `kernel void name(...)`, with the grid position added as a parameter with the thread-position-in-grid attribute | `void name(..., [[maybe_unused]] int ofxsGPUIdX, [[maybe_unused]] int ofxsGPUIdY)`, so that a 1D kernel that reads one index compiles under `-Wextra -Werror` |
+| `OFXS_GPU_KERNEL(name)`, `OFXS_GPU_KERNEL_IDS` | Declare the kernel entry point `name`, written `OFXS_GPU_KERNEL(name)(arguments OFXS_GPU_KERNEL_IDS)`: the first macro gives the qualifier, the return type and the name, the second, after the last argument, adds the work-item position | `__kernel void name`, and nothing | `kernel void name`, and the grid position as a parameter with the thread-position-in-grid attribute | `void name`, and `, [[maybe_unused]] int ofxsGPUIdX, [[maybe_unused]] int ofxsGPUIdY`, so that a 1D kernel that reads one index compiles under `-Wextra -Werror` |
 | `OFXS_GPU_ARG_PARAMS(type, name)` | The parameter block, always argument 0 | a `__constant` pointer to `type` | a `constant` pointer to `type`, bound at buffer index 0 | a pointer to `const type` |
 | `OFXS_GPU_ARG_BUFFER(type, name, index)` | A buffer argument at the given index (1, 2, …) | a `__global` pointer to `type` | a `device` pointer to `type`, bound at buffer index `index` | a pointer to `type` |
 | `OFXS_GPU_ID_X`, `OFXS_GPU_ID_Y` | The work item's position in the launch grid, as `int`, from 0 | from the global id of dimensions 0 and 1 | from the grid position parameter | `ofxsGPUIdX`, `ofxsGPUIdY` |
@@ -207,11 +207,13 @@ Each compatibility header defines the same macros. The backend is selected by de
 | `OFXS_GPU_FLT_MAX`, `OFXS_GPU_FLT_MIN`, `OFXS_GPU_FLT_EPSILON`, `OFXS_GPU_INFINITY` | Float constants | the built-in constants | the MSL constants | `FLT_MAX`, `FLT_MIN`, `FLT_EPSILON`, `HUGE_VALF` |
 | `OFXS_GPU_NAN` | A quiet NaN, for the results that the CPU code makes NaN | `NAN` | `NAN` | `NAN` |
 
-Example: `OFXS_GPU_KERNEL(ofxsGPUCopyMaskMix, OFXS_GPU_ARG_PARAMS(OfxsGPUCopyParams, p), OFXS_GPU_ARG_BUFFER(const OFXS_GPU_UINT8, src, 1), OFXS_GPU_ARG_BUFFER(const OFXS_GPU_UINT8, orig, 2), OFXS_GPU_ARG_BUFFER(const OFXS_GPU_UINT8, mask, 3), OFXS_GPU_ARG_BUFFER(OFXS_GPU_UINT8, dst, 4))`, the kernel of [Section 9.3](#93-the-unpremultiply-mask-mix-and-premultiply-stage).
+Example: `OFXS_GPU_KERNEL(ofxsGPUCopyMaskMix)(OFXS_GPU_ARG_PARAMS(OfxsGPUCopyParams, p), OFXS_GPU_ARG_BUFFER(const OFXS_GPU_UINT8, src, 1), OFXS_GPU_ARG_BUFFER(const OFXS_GPU_UINT8, orig, 2), OFXS_GPU_ARG_BUFFER(const OFXS_GPU_UINT8, mask, 3), OFXS_GPU_ARG_BUFFER(OFXS_GPU_UINT8, dst, 4) OFXS_GPU_KERNEL_IDS)`, the kernel of [Section 9.3](#93-the-unpremultiply-mask-mix-and-premultiply-stage).
 
 Every backend uses explicit buffer indices, rather than argument order alone, so that the host code binds arguments the same way on all of them: index 0 is the parameter block, and the other buffers follow. On Metal, the index is the buffer-index attribute. On OpenCL and CUDA, it is the argument position, which the macro order must match: a kernel's buffer arguments have the indices 1, 2, 3… in order.
 
 `OFXS_GPU_ID_X` and `OFXS_GPU_ID_Y` may be used only in a kernel body; helpers receive coordinates as arguments.
+
+The dialect's macros are not variadic, and kernel sources must not define variadic macros either: OpenCL C 1.2 does not support them (Section 6.9 of the OpenCL C 1.2 specification, Restrictions). Some compilers reject them, while clang accepts them as an extension and warns only with `-pedantic`, which the dialect test therefore uses ([Section 11](#11-test-plan)). This is why the kernel's arguments follow `OFXS_GPU_KERNEL(name)` instead of being its arguments.
 
 **The launch window.** Every parameter block begins with an `OfxsGPUWindow` member, `win`, holding the launch window $x_1, y_1, x_2, y_2$ in pixel coordinates. The layer fills it for each launch from the window it is given: usually the render window, or another rectangle for an intermediate pass ([Section 9.4](#94-the-separable-1d-pass)). A kernel computes its pixel as `win.x1` plus the x index and `win.y1` plus the y index. It returns at once when the pixel is at or beyond `win.x2` or `win.y2`, because OpenCL and CUDA may round the grid up to a multiple of the work-group size. No backend uses a grid offset: Metal's dispatch has none, and OpenCL's global work offset is not used, so that all backends compute pixels the same way.
 
@@ -835,7 +837,7 @@ The tests run where they can, and say why they skip.
 In `tests/cmake/functional`, three tests run the rows that need no device:
 
 - `functional_gpu_reference` runs the C++ reference against the CPU functions, the parameter block layout kernel, the IEEE semantics and the subnormal probe on the CPU, and the weight and tap tables of `ofxsGPU.h`;
-- `functional_gpu_dialect_opencl` compiles the basic kernels and the test kernels as OpenCL C 1.2 with clang's OpenCL front end (`-x cl -cl-std=CL1.2 -Wall -Werror`), which needs no OpenCL runtime;
+- `functional_gpu_dialect_opencl` compiles the basic kernels and the test kernels as OpenCL C 1.2 with clang's OpenCL front end (`-x cl -cl-std=CL1.2 -Wall -pedantic -Werror`, so that clang's extensions, such as variadic macros, fail as they do on other OpenCL compilers), which needs no OpenCL runtime;
 - `functional_gpu_dialect_metal` compiles them as MSL 3.0 with Xcode's `metal` compiler (`-std=metal3.0 -Wall -Werror`).
 
 The two dialect tests skip, and print why, where their compiler is missing; the Metal one runs only on macOS.

@@ -39,12 +39,11 @@
 
 // buffers: 1 src (the processed image, unpremultiplied), 2 orig, 3 mask, 4 dst; src, orig and dst have the same
 // depth and components (1, 3 or 4)
-OFXS_GPU_KERNEL(ofxsGPUCopyMaskMix,
-                OFXS_GPU_ARG_PARAMS(OfxsGPUCopyParams, p),
-                OFXS_GPU_ARG_BUFFER(const OFXS_GPU_UINT8, src, 1),
-                OFXS_GPU_ARG_BUFFER(const OFXS_GPU_UINT8, orig, 2),
-                OFXS_GPU_ARG_BUFFER(const OFXS_GPU_UINT8, mask, 3),
-                OFXS_GPU_ARG_BUFFER(OFXS_GPU_UINT8, dst, 4))
+OFXS_GPU_KERNEL(ofxsGPUCopyMaskMix)(OFXS_GPU_ARG_PARAMS(OfxsGPUCopyParams, p),
+                                    OFXS_GPU_ARG_BUFFER(const OFXS_GPU_UINT8, src, 1),
+                                    OFXS_GPU_ARG_BUFFER(const OFXS_GPU_UINT8, orig, 2),
+                                    OFXS_GPU_ARG_BUFFER(const OFXS_GPU_UINT8, mask, 3),
+                                    OFXS_GPU_ARG_BUFFER(OFXS_GPU_UINT8, dst, 4) OFXS_GPU_KERNEL_IDS)
 {
     const int x = p->win.x1 + OFXS_GPU_ID_X;
     const int y = p->win.y1 + OFXS_GPU_ID_Y;
@@ -93,11 +92,10 @@ OFXS_GPU_KERNEL(ofxsGPUCopyMaskMix,
 // buffers: 1 src, 2 the 2 radius + 1 weights (read for the sum only), 3 dst (float, or 8 or 16 bits: the
 // normalized result times its maximum); the sum in the order -radius ... radius with OfxsGPUSum, the minimum and
 // maximum folded in that order from the first tap
-OFXS_GPU_KERNEL(ofxsGPUFilter1D,
-                OFXS_GPU_ARG_PARAMS(OfxsGPUFilter1DParams, p),
-                OFXS_GPU_ARG_BUFFER(const OFXS_GPU_UINT8, src, 1),
-                OFXS_GPU_ARG_BUFFER(const OfxsGPUWeight, weights, 2),
-                OFXS_GPU_ARG_BUFFER(OFXS_GPU_UINT8, dst, 3))
+OFXS_GPU_KERNEL(ofxsGPUFilter1D)(OFXS_GPU_ARG_PARAMS(OfxsGPUFilter1DParams, p),
+                                 OFXS_GPU_ARG_BUFFER(const OFXS_GPU_UINT8, src, 1),
+                                 OFXS_GPU_ARG_BUFFER(const OfxsGPUWeight, weights, 2),
+                                 OFXS_GPU_ARG_BUFFER(OFXS_GPU_UINT8, dst, 3) OFXS_GPU_KERNEL_IDS)
 {
     const int x = p->win.x1 + OFXS_GPU_ID_X;
     const int y = p->win.y1 + OFXS_GPU_ID_Y;
@@ -136,11 +134,10 @@ OFXS_GPU_KERNEL(ofxsGPUFilter1D,
 }
 
 // buffers: 1 src, 2 the nTaps taps, summed in table order, 3 dst (as ofxsGPUFilter1D's)
-OFXS_GPU_KERNEL(ofxsGPUGather2D,
-                OFXS_GPU_ARG_PARAMS(OfxsGPUGather2DParams, p),
-                OFXS_GPU_ARG_BUFFER(const OFXS_GPU_UINT8, src, 1),
-                OFXS_GPU_ARG_BUFFER(const OfxsGPUTap, taps, 2),
-                OFXS_GPU_ARG_BUFFER(OFXS_GPU_UINT8, dst, 3))
+OFXS_GPU_KERNEL(ofxsGPUGather2D)(OFXS_GPU_ARG_PARAMS(OfxsGPUGather2DParams, p),
+                                 OFXS_GPU_ARG_BUFFER(const OFXS_GPU_UINT8, src, 1),
+                                 OFXS_GPU_ARG_BUFFER(const OfxsGPUTap, taps, 2),
+                                 OFXS_GPU_ARG_BUFFER(OFXS_GPU_UINT8, dst, 3) OFXS_GPU_KERNEL_IDS)
 {
     const int x = p->win.x1 + OFXS_GPU_ID_X;
     const int y = p->win.y1 + OFXS_GPU_ID_Y;
@@ -165,10 +162,9 @@ OFXS_GPU_KERNEL(ofxsGPUGather2D,
 // buffers: 1 the inputs {s, one, a, b}: a subnormal s, 1, and two normal floats whose product is subnormal
 // (1e-40, 1, 1e-20, 1e-20), read at run time; 2 the three results, 1 where the device keeps the subnormal: s > 0,
 // s times one is not 0, a times b is not 0. A device flushes subnormals if any result is 0.
-OFXS_GPU_KERNEL(ofxsGPUProbeSubnormals,
-                OFXS_GPU_ARG_PARAMS(OfxsGPUProbeParams, p),
-                OFXS_GPU_ARG_BUFFER(const float, probeIn, 1),
-                OFXS_GPU_ARG_BUFFER(int, probeOut, 2))
+OFXS_GPU_KERNEL(ofxsGPUProbeSubnormals)(OFXS_GPU_ARG_PARAMS(OfxsGPUProbeParams, p),
+                                        OFXS_GPU_ARG_BUFFER(const float, probeIn, 1),
+                                        OFXS_GPU_ARG_BUFFER(int, probeOut, 2) OFXS_GPU_KERNEL_IDS)
 {
     if ( (OFXS_GPU_ID_X != 0) || (OFXS_GPU_ID_Y != 0) || (p->win.x1 >= p->win.x2) || (p->win.y1 >= p->win.y2) ) {
         return;
