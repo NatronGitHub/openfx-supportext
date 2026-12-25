@@ -364,7 +364,11 @@ The memory is bounded whatever the number of frames: about 85 bytes per pixel fo
 source), 32 per pixel for each frame of the largest frame lag before, and per lag the index table and 84 bytes per pair
 of cells that has pairs. On a sample of 256 × 256 pixels with 32 lags, a frame lag of 1 and 8 bins, that is 15 MB on a
 source of 4 flat levels, 25 MB on a textured source, and 40 to 100 MB with the local mean, whose cells change from pixel
-to pixel, for 4 to 256 frames alike. A frame then takes 5 to 7 ms with a source and 16 to 21 ms with the local mean on
+to pixel, for 4 to 256 frames alike. In all, `analyzeSample()` holds about 142 bytes per pixel with a frame lag of 1,
+with a source or a local mean alike (without a source, the box mean's buffers take about the room of the source's
+plane), and 32 more per further frame of the largest frame lag: 1.3 GB on a DCI 4K frame of
+4096 × 2160 pixels, 2.4 GB at 4096 × 4096 ($2^{24}$ pixels, the largest window that it measures) and 4.0 GB there with
+a frame lag of 4. A frame then takes 5 to 7 ms with a source and 16 to 21 ms with the local mean on
 one thread (Apple M-series, clang -O2). Most of that time goes to the pairs, which are added one pair table at a time
 (each lag along $x$ and $y$, each frame lag), each table a task that `analyzeSample()` runs on the host's threads
 through the multithread suite: on 8 threads, a frame takes 2 to 5 ms. Each table's sums are added in the same order

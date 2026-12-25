@@ -64,20 +64,22 @@
  *   pixels at the render scale) gives the level. The local mean also takes away part of the grain, so the sizes come
  *   out smaller: by about 10 % for sizes of 4 to 6 pixels at the default radius (functional_grain_analyze), more for
  *   coarser grain, and the intensities are off by about 4 %. The caller says that the fit is approximate then;
- * - the cost: one frame at a time, whatever the number of frames: the frame and its source in float (24 bytes per
- *   pixel), the accumulator's buffers of one frame (about 85 bytes per pixel, 100 without a source) and the level
- *   values and grain of the frames of the largest frame lag before (32 bytes per pixel each), and its pair tables (15
- *   to 100 MB at 32 lags and 8 bins, bounded whatever the frames), so a window of more than kMaxSamplePixels pixels
- *   (about 1.2 GB with one frame lag) is refused at the first frame. The time grows with the frames, each fetched once:
- *   at 256 x 256 pixels, about 5 to 20 ms a frame for the measurement on one thread (Apple M-series), more with a local
- *   mean than with a source. The measurement's pair tables are filled on the host's threads, through the multithread
- *   suite (OFX::MultiThread::Processor, as ImageStatistics' analysis in openfx-misc does from its instanceChanged): the
- *   suite isn't limited to the render actions, and a host without it runs them in the calling thread. The statistics
- *   are the same, to the bit, whatever the threads. With MeasureOptions::maxLag 0, the largest lag is a quarter of the
- *   window's smaller side, at most kAreaLag (the lags that compare() and the blur fit read). SampleRequest::progress,
- *   if set, is called after each frame fetched, with or without an image, from 0 to 1, and stops the analysis when it
- *   returns false (the caller's progressUpdate() and abort()): a cancel is not an error, SampleResult::cancelled is set
- *   and error is empty;
+ * - the cost: one frame at a time, whatever the number of frames: the frame and its source in float (12 bytes per pixel
+ *   each), the accumulator's buffers of one frame (about 85 bytes per pixel, 100 without a source) and the level values
+ *   and grain of the frames of the largest frame lag before (32 bytes per pixel each), and its pair tables (15 to 100
+ *   MB at 32 lags and 8 bins, bounded whatever the frames): about 142 bytes per pixel with the frame lag 1, 32 more per
+ *   further frame of the largest frame lag (measured at 4096 x 4096: 2.4 GB with the frame lag 1, 4.0 GB with 4), with
+ *   a source or a local mean alike (without a source, the box mean's buffers take about the room of the source's
+ *   plane), so a window of more than kMaxSamplePixels pixels is refused at the first frame. The time grows with the
+ *   frames, each fetched once: at 256 x 256 pixels, about 5 to 20 ms a frame for the measurement on one thread (Apple
+ *   M-series), more with a local mean than with a source. The measurement's pair tables are filled on the host's
+ *   threads, through the multithread suite (OFX::MultiThread::Processor, as ImageStatistics' analysis in openfx-misc
+ *   does from its instanceChanged): the suite isn't limited to the render actions, and a host without it runs them in
+ *   the calling thread. The statistics are the same, to the bit, whatever the threads. With MeasureOptions::maxLag 0,
+ *   the largest lag is a quarter of the window's smaller side, at most kAreaLag (the lags that compare() and the blur
+ *   fit read). SampleRequest::progress, if set, is called after each frame fetched, with or without an image, from 0 to
+ *   1, and stops the analysis when it returns false (the caller's progressUpdate() and abort()): a cancel is not an
+ *   error, SampleResult::cancelled is set and error is empty;
  * - the render scale: the images are at the action's render scale, SampleRequest::renderScale (the
  *   kOfxImageEffectPropRenderScale of kOfxActionInstanceChanged's inArgs, "the render scale currently being applied
  *   to any image fetched from a clip"; not the image's own property, which openfx's Support library keeps protected
@@ -129,9 +131,10 @@ namespace GrainFit {
 constexpr int kDefaultLocalMeanRadius = 8;
 // The smallest window measured, in pixels along x and y at the render scale.
 constexpr int kMinSampleSide = 16;
-// The largest window of one frame, in pixels at the render scale (2^23, such as 4096 x 2048: about 1.2 GB with one
-// frame lag; analyzeSample() holds one frame at a time, whatever the number of frames).
-constexpr double kMaxSamplePixels = 8388608.;
+// The largest window of one frame, in pixels at the render scale (2^24, such as a DCI 4K frame of 4096 x 2160 or 4096 x
+// 4096: 2.4 GB at 4096 x 4096 with one frame lag, 1.3 GB at 4096 x 2160; analyzeSample() holds one frame at a time,
+// whatever the number of frames).
+constexpr double kMaxSamplePixels = 16777216.;
 // The most frames of a sample (2^16): the analysis reads each one once, which takes time but no more memory, and the
 // user sees its progress and can cancel it; this bound only refuses a frame range that no one means to analyze.
 constexpr int kMaxSampleFrames = 65536;
