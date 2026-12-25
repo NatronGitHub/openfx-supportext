@@ -803,6 +803,16 @@ count()
     return n;
 }
 
+// set by setThreadsRefused(): multiThread() then runs nothing and returns kOfxStatFailed, as a host that can't start
+// its threads ("the threading function failed to launch")
+inline bool&
+refused()
+{
+    static bool r = false;
+
+    return r;
+}
+
 inline thread_local unsigned tIndex = 0;
 inline thread_local int tSpawned = 0;
 
@@ -811,6 +821,9 @@ multiThread(OfxThreadFunctionV1 func,
             unsigned int nThreads,
             void* arg)
 {
+    if ( refused() ) {
+        return kOfxStatFailed;
+    }
     std::vector<std::thread> threads;
     for (unsigned i = 1; i < nThreads; ++i) {
         threads.emplace_back([=] {
@@ -844,6 +857,13 @@ setThreads(unsigned n)
                                         Threads::mutexDestroy, Threads::mutexLock, Threads::mutexUnLock, Threads::mutexTryLock };
     Threads::count() = n;
     OFX::Private::gThreadSuite = (n > 0) ? &ts : NULL;
+}
+
+/// With refused, the suite of setThreads() fails every multiThread() call (kOfxStatFailed) without running anything.
+inline void
+setThreadsRefused(bool refused)
+{
+    Threads::refused() = refused;
 }
 } // namespace SxMock
 

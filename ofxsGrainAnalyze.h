@@ -45,10 +45,11 @@
  *
  * What it does:
  * - the frames: the request's range, intersected with the sample clip's frame range (kOfxImageEffectPropFrameRange,
- *   "the frames for which the clip can produce valid data"), or the current frame alone (above). The frames before
- *   the first one that the host gives (clipGetImage's kOfxStatFailed for the others), with its source if one is given,
- *   are skipped, and so are those after the last one; between them, a frame without a sample or source image is a
- *   frame of NaN pixels, so that the lags of MeasureOptions::frameLags stay lags in time (its pairs are left out);
+ *   "the frames for which the clip can produce valid data"), at most kMaxSampleFrames, or the current frame alone
+ *   (above). Each frame is fetched once and measured as it comes (MeasureAccumulator, ofxsGrainFit.h). The frames
+ *   before the first one that the host gives (clipGetImage's kOfxStatFailed for the others), with its source if one is
+ *   given, are skipped, and so are those after the last one; between them, a frame without a sample or source image is
+ *   a frame without pixels, so that the lags of MeasureOptions::frameLags stay lags in time (its pairs are left out);
  * - the pixels: each frame is fetched on the rectangle (clipGetImage's region, in canonical coordinates), and the
  *   rectangle's enclosing pixels at the render scale and the image's pixel aspect ratio (Coords::toPixelEnclosing),
  *   within the first image's bounds, are measured: at least kMinSampleSide x kMinSampleSide of them. Pixels that a
@@ -63,12 +64,20 @@
  *   pixels at the render scale) gives the level. The local mean also takes away part of the grain, so the sizes come
  *   out smaller: by about 10 % for sizes of 4 to 6 pixels at the default radius (functional_grain_analyze), more for
  *   coarser grain, and the intensities are off by about 4 %. The caller says that the fit is approximate then;
- * - the cost: measure() holds about 80 bytes per pixel and frame, and this 24 more (the sample and the source), so a
- *   sample of more than kMaxSamplePixelFrames pixels times frames (about 1.7 GB) is refused before its frames are
- *   fetched (only the first is). With MeasureOptions::maxLag 0, the largest lag is a quarter of the window's smaller
- *   side, at most kAreaLag (the lags that compare() and the blur fit read). SampleRequest::progress, if set, is called
- *   after each frame fetched, with or without an image, and stops the analysis when it returns false (the caller's
- *   progressUpdate() and abort()): a cancel is not an error, SampleResult::cancelled is set and error is empty;
+ * - the cost: one frame at a time, whatever the number of frames: the frame and its source in float (24 bytes per
+ *   pixel), the accumulator's buffers of one frame (about 85 bytes per pixel, 100 without a source) and the level
+ *   values and grain of the frames of the largest frame lag before (32 bytes per pixel each), and its pair tables (15
+ *   to 100 MB at 32 lags and 8 bins, bounded whatever the frames), so a window of more than kMaxSamplePixels pixels
+ *   (about 1.2 GB with one frame lag) is refused at the first frame. The time grows with the frames, each fetched once:
+ *   at 256 x 256 pixels, about 5 to 20 ms a frame for the measurement on one thread (Apple M-series), more with a local
+ *   mean than with a source. The measurement's pair tables are filled on the host's threads, through the multithread
+ *   suite (OFX::MultiThread::Processor, as ImageStatistics' analysis in openfx-misc does from its instanceChanged): the
+ *   suite isn't limited to the render actions, and a host without it runs them in the calling thread. The statistics
+ *   are the same, to the bit, whatever the threads. With MeasureOptions::maxLag 0, the largest lag is a quarter of the
+ *   window's smaller side, at most kAreaLag (the lags that compare() and the blur fit read). SampleRequest::progress,
+ *   if set, is called after each frame fetched, with or without an image, from 0 to 1, and stops the analysis when it
+ *   returns false (the caller's progressUpdate() and abort()): a cancel is not an error, SampleResult::cancelled is set
+ *   and error is empty;
  * - the render scale: the images are at the action's render scale, SampleRequest::renderScale (the
  *   kOfxImageEffectPropRenderScale of kOfxActionInstanceChanged's inArgs, "the render scale currently being applied
  *   to any image fetched from a clip"; not the image's own property, which openfx's Support library keeps protected
@@ -95,10 +104,12 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cmath>
 #include <cstddef> // std::ptrdiff_t, std::size_t
 #include <cstdint>
 #include <cstdio> // std::snprintf
+#include <exception>
 #include <functional>
 #include <limits>
 #include <memory>
@@ -107,6 +118,7 @@
 #include <vector>
 
 #include "ofxsImageEffect.h"
+#include "ofxsMultiThread.h"
 #include "ofxsCoords.h"
 #include "ofxsGrainFit.h"
 
@@ -117,14 +129,18 @@ namespace GrainFit {
 constexpr int kDefaultLocalMeanRadius = 8;
 // The smallest window measured, in pixels along x and y at the render scale.
 constexpr int kMinSampleSide = 16;
-// The largest sample, in pixels times frames (2^24: about 1.7 GB).
-constexpr double kMaxSamplePixelFrames = 16777216.;
+// The largest window of one frame, in pixels at the render scale (2^23, such as 4096 x 2048: about 1.2 GB with one
+// frame lag; analyzeSample() holds one frame at a time, whatever the number of frames).
+constexpr double kMaxSamplePixels = 8388608.;
+// The most frames of a sample (2^16): the analysis reads each one once, which takes time but no more memory, and the
+// user sees its progress and can cancel it; this bound only refuses a frame range that no one means to analyze.
+constexpr int kMaxSampleFrames = 65536;
 // The smallest alpha of a float sample taken as opaque (8-bit and 16-bit: the largest value only).
 constexpr float kOpaqueFloatAlpha = 1.f - 1e-5f;
 // The SampleError of a rectangle outside the image, before (checkSampleRequest()) and after the fetch.
 constexpr const char* kOutsideImage = "the sample rectangle is outside the Sample input's image: move it over the image";
 // The error of a sample whose analysis ran out of memory (std::bad_alloc), for the user.
-constexpr const char* kOutOfMemory = "not enough memory for this sample: draw a smaller rectangle or analyze fewer frames";
+constexpr const char* kOutOfMemory = "not enough memory for this sample: draw a smaller rectangle";
 // The error of a fit whose sizes, intensities, blacks or mix aren't all finite (checkFiniteFit()), for the user. It
 // names no input, since each plug-in labels its own (SeGrain's clean input is "Sample Clean").
 constexpr const char* kNonFiniteFit = "the grain of the sample could not be fitted: draw the rectangle over a flat, "
@@ -178,7 +194,7 @@ struct SampleResult
 
 namespace Detail {
 // The frames of request: its range within the sample clip's frame range (as ImageStatistics' Analyze Sequence), or the
-// current frame alone without temporal clip access. Throws SampleError for a range too long to fit the budget.
+// current frame alone without temporal clip access. Throws SampleError for a range of more than kMaxSampleFrames.
 inline std::vector<double>
 sampleTimes(Clip& sample,
             const SampleRequest& request)
@@ -192,8 +208,7 @@ sampleTimes(Clip& sample,
     const OfxRangeD range = sample.getFrameRange();
     const double first = (std::max)( double( (std::min)(request.firstFrame, request.lastFrame) ), std::ceil(range.min) );
     const double last = (std::min)( double( (std::max)(request.firstFrame, request.lastFrame) ), std::floor(range.max) );
-    // (each frame has kMinSampleSide x kMinSampleSide pixels at least)
-    if (last - first + 1. > kMaxSamplePixelFrames / double(kMinSampleSide * kMinSampleSide) ) {
+    if (last - first + 1. > double(kMaxSampleFrames) ) {
         throw SampleError("the frame range is too long: analyze fewer frames");
     }
     for (double t = first; t <= last; t += 1.) {
@@ -261,13 +276,12 @@ toFloatRGB(const Image& img,
     }
 }
 
-// The window of the first image, checked: at least kMinSampleSide pixels each way, and within the budget for the
-// frames left. Throws SampleError with a message for the user.
+// The window of the first image, checked: at least kMinSampleSide pixels each way, and at most kMaxSamplePixels.
+// Throws SampleError with a message for the user.
 inline OfxRectI
 sampleWindow(const Image& img,
              const SampleRequest& request,
-             double par,
-             std::size_t frames)
+             double par)
 {
     OfxRectI window;
     Coords::toPixelEnclosing(request.rect, request.renderScale, par, &window);
@@ -282,101 +296,131 @@ sampleWindow(const Image& img,
                           " pixels at the current render scale, and at least " + std::to_string(kMinSampleSide) + " x " +
                           std::to_string(kMinSampleSide) + " are needed): draw a larger rectangle");
     }
-    const double pixelFrames = double(w) * double(h) * double(frames);
-    if (pixelFrames > kMaxSamplePixelFrames) {
-        throw SampleError("the sample is too large (" + std::to_string(w) + " x " + std::to_string(h) + " pixels over " +
-                          std::to_string(frames) + " frames need " + std::to_string( (long long)pixelFrames ) +
-                          " pixel-frames, and at most " + std::to_string( (long long)kMaxSamplePixelFrames ) +
-                          " are allowed): draw a smaller rectangle or analyze fewer frames");
+    if (double(w) * double(h) > kMaxSamplePixels) {
+        throw SampleError("the sample rectangle is too large (" + std::to_string(w) + " x " + std::to_string(h) +
+                          " pixels at the current render scale, and at most " +
+                          std::to_string( (long long)kMaxSamplePixels ) + " are allowed): draw a smaller rectangle");
     }
 
     return window;
 }
 
-// The frames of a sample and their sources (none without a source), each the window's pixels in float RGB.
-struct Planes
+// One frame of a sample and its source, fetched: the window's pixels in float RGB (3 floats per pixel).
+struct FramePlanes
 {
-    std::vector<std::vector<float> > frames;
-    std::vector<std::vector<float> > sources;
+    std::vector<float> frame;
+    std::vector<float> source;
 };
 
-// Fetches the frames of times into planes (see above) and sets result's frames, window and pixel aspect ratio.
-// Returns false if request.progress stopped it. Throws SampleError with a message for the user.
+// Fetches frame t of sample, and of source if not null, into planes; returns whether both images are there (sets
+// *sampleImage to whether the sample's is). The first frame with both images (result->window still empty) sets
+// result's window and pixel aspect ratio. Throws SampleError with a message for the user.
 inline bool
-fetchPlanes(Clip& sample,
-            Clip* source,
-            const SampleRequest& request,
-            const std::vector<double>& times,
-            Planes* planes,
-            SampleResult* result)
+fetchFrame(Clip& sample,
+           Clip* source,
+           const SampleRequest& request,
+           double t,
+           FramePlanes* planes,
+           SampleResult* result,
+           bool* sampleImage)
 {
-    std::vector<float> missing; // the NaN plane of a frame without an image
-    std::size_t trailing = 0; // the NaN planes at the end
-    double noClean = std::numeric_limits<double>::quiet_NaN(); // the first frame with a sample image but no clean one
-    for (std::size_t i = 0; i < times.size(); ++i) {
-        const double t = times[i];
-        std::unique_ptr<const Image> img( sample.fetchImage(t, request.rect) );
-        std::unique_ptr<const Image> clean( (img.get() && source) ? source->fetchImage(t, request.rect) : nullptr );
-        const bool complete = img.get() && (!source || clean.get());
-        if ( img.get() && !complete && std::isnan(noClean) ) {
-            noClean = t;
-        }
-        if ( complete && planes->frames.empty() ) { // the first frame
-            result->pixelAspectRatio = Coords::parOrOne( img->getPixelAspectRatio() );
-            result->window = sampleWindow(*img, request, result->pixelAspectRatio, times.size() - i);
-            const OfxRectI& w = result->window;
-            missing.assign( std::size_t(w.x2 - w.x1) * std::size_t(w.y2 - w.y1) * 3, std::numeric_limits<float>::quiet_NaN() );
-        }
-        if ( !planes->frames.empty() || complete ) { // (the frames before the first one are skipped)
-            if ( img.get() && (Coords::parOrOne( img->getPixelAspectRatio() ) != result->pixelAspectRatio) ) {
-                throw SampleError("the frames of the Sample input have different pixel aspect ratios: analyze frames of "
-                                  "one pixel aspect ratio");
-            }
-            if ( clean.get() && (Coords::parOrOne( clean->getPixelAspectRatio() ) != result->pixelAspectRatio) ) {
-                throw SampleError("the clean plate and the Sample input have different pixel aspect ratios: give them "
-                                  "the same one");
-            }
-            planes->frames.emplace_back( missing.size() );
-            if (source) {
-                planes->sources.emplace_back( missing.size() );
-            }
-            if (complete) {
-                Detail::toFloatRGB(*img, result->window, true, "Sample input", planes->frames.back().data());
-                if (source) {
-                    Detail::toFloatRGB(*clean, result->window, false, "clean plate", planes->sources.back().data());
-                }
-                result->frames.push_back(t);
-                trailing = 0;
-            } else {
-                // a frame of NaN pixels, which keeps the frame lags
-                planes->frames.back() = missing;
-                if (source) {
-                    planes->sources.back() = missing;
-                }
-                ++trailing;
-            }
-        }
-        if ( request.progress && !request.progress( double(i + 1) / double( times.size() ) ) ) {
-            return false;
-        }
+    std::unique_ptr<const Image> img( sample.fetchImage(t, request.rect) );
+    std::unique_ptr<const Image> clean( (img.get() && source) ? source->fetchImage(t, request.rect) : nullptr );
+    *sampleImage = img.get() != nullptr;
+    const bool first = (result->window.x2 <= result->window.x1);
+    if ( first && !(img.get() && (!source || clean.get())) ) {
+        return false; // (the frames before the first one are skipped)
     }
-    planes->frames.resize(planes->frames.size() - trailing);
+    if (first) {
+        result->pixelAspectRatio = Coords::parOrOne( img->getPixelAspectRatio() );
+        result->window = sampleWindow(*img, request, result->pixelAspectRatio);
+    }
+    if ( img.get() && (Coords::parOrOne( img->getPixelAspectRatio() ) != result->pixelAspectRatio) ) {
+        throw SampleError("the frames of the Sample input have different pixel aspect ratios: analyze frames of "
+                          "one pixel aspect ratio");
+    }
+    if ( clean.get() && (Coords::parOrOne( clean->getPixelAspectRatio() ) != result->pixelAspectRatio) ) {
+        throw SampleError("the clean plate and the Sample input have different pixel aspect ratios: give them "
+                          "the same one");
+    }
+    if ( !img.get() || (source && !clean.get()) ) {
+        return false;
+    }
+    const OfxRectI& w = result->window;
+    const std::size_t floats = std::size_t(w.x2 - w.x1) * std::size_t(w.y2 - w.y1) * 3;
+    planes->frame.resize(floats);
+    Detail::toFloatRGB(*img, w, true, "Sample input", planes->frame.data());
     if (source) {
-        planes->sources.resize(planes->sources.size() - trailing);
-    }
-    if ( planes->frames.empty() ) {
-        if ( !std::isnan(noClean) ) {
-            throw SampleError("the clean plate gave no image at frame " + std::to_string( (long long)noClean ) +
-                              ": connect a clean plate that covers the frame range, or disconnect it");
-        }
-        throw SampleError("the Sample input gave no image in the frame range: choose frames within its range");
+        planes->source.resize(floats);
+        Detail::toFloatRGB(*clean, w, false, "clean plate", planes->source.data());
     }
 
     return true;
-} // fetchPlanes
+} // fetchFrame
 } // namespace Detail
 
 namespace Detail {
+// MeasureAccumulator's tasks on the host's threads, through the multithread suite (OFX::MultiThread::Processor, which
+// runs on the calling thread alone on a host without it, or when called from one of its threads): each thread takes
+// the next task until none is left. An exception of a task is kept and rethrown here, that of the first task in
+// order, so that none escapes into the host's thread. The tasks must call no host function (no OFX suite, no progress
+// or abort callback): they run on threads the host spawned, where the OFX thread-safety rules, written for its main and
+// render threads, say nothing of what may be called.
+class TaskProcessor
+    : public OFX::MultiThread::Processor
+{
+public:
+    TaskProcessor(int count,
+                  const std::function<void(int)>& task)
+        : _count(count)
+        , _task(task)
+        , _errors( std::size_t( (std::max)(count, 0) ) )
+    {
+    }
+
+    void run()
+    {
+        try {
+            multiThread( (std::min)( unsigned(_count), OFX::MultiThread::getNumCPUs() ) );
+        } catch (...) {
+            // the host could not start its threads (the tasks' own exceptions are kept in _errors)
+        }
+        multiThreadFunction(0, 1); // the tasks that no thread took
+        for (const std::exception_ptr& e : _errors) {
+            if (e) {
+                std::rethrow_exception(e);
+            }
+        }
+    }
+
+    void multiThreadFunction(unsigned int /*threadID*/,
+                             unsigned int /*nThreads*/) override
+    {
+        for (int k = _next++; k < _count; k = _next++) {
+            try {
+                _task(k);
+            } catch (...) {
+                _errors[std::size_t(k)] = std::current_exception();
+            }
+        }
+    }
+
+private:
+    const int _count;
+    const std::function<void(int)>& _task;
+    std::atomic<int> _next{0};
+    std::vector<std::exception_ptr> _errors;
+};
+
+inline void
+runTasksOnHostThreads(int count,
+                      const std::function<void(int)>& task)
+{
+    if (count > 0) {
+        TaskProcessor(count, task).run();
+    }
+}
+
 // checkSampleRequest(), which returns the frames of request (sampleTimes()).
 inline std::vector<double>
 checkedSampleTimes(Clip& sample,
@@ -395,7 +439,7 @@ checkedSampleTimes(Clip& sample,
                           "the Sample input's range");
     }
     // the rectangle against the regions of definition, from the first frame on: a frame with an empty one (Natron's,
-    // without an upstream image) has no image, and is skipped as fetchPlanes() skips it
+    // without an upstream image) has no image, and is skipped as fetchFrame() skips it
     bool outside = false;
     for (double t : times) {
         OfxRectD rod;
@@ -457,30 +501,53 @@ analyzeSample(Clip& sample,
         const std::vector<double> times = Detail::checkedSampleTimes(sample, request);
         result.onlyCurrentFrame = !getImageEffectHostDescription()->temporalClipAccess;
 
-        Detail::Planes planes;
-        if ( !Detail::fetchPlanes(sample, source, request, times, &planes, &result) ) {
-            result.cancelled = true; // not an error
+        // one read of the frames, one at a time (MeasureAccumulator): from the first frame with an image on, each
+        // frame is measured as it is fetched, and a frame without an image is a frame without pixels
+        double noClean = std::numeric_limits<double>::quiet_NaN(); // the first frame with a sample image but no clean one
+        Detail::FramePlanes planes;
+        std::unique_ptr<MeasureAccumulator> accumulator;
+        for (std::size_t i = 0; i < times.size(); ++i) {
+            bool sampleImage = false;
+            const bool complete = Detail::fetchFrame(sample, source, request, times[i], &planes, &result, &sampleImage);
+            if ( sampleImage && !complete && std::isnan(noClean) ) {
+                noClean = times[i];
+            }
+            if (complete && !accumulator) { // the first frame
+                const int width = result.window.x2 - result.window.x1;
+                const int height = result.window.y2 - result.window.y1;
+                if (!source && measureOptions.localMeanRadius <= 0) {
+                    measureOptions.localMeanRadius = kDefaultLocalMeanRadius;
+                }
+                if (measureOptions.maxLag <= 0) {
+                    measureOptions.maxLag = (std::min)( (std::min)(width, height) / 4, kAreaLag ); // >= kMinSampleSide / 4
+                }
+                accumulator = std::make_unique<MeasureAccumulator>(width, height, std::ptrdiff_t(width) * 3, 3,
+                                                                   source != nullptr, measureOptions);
+                accumulator->setRunTasks(Detail::runTasksOnHostThreads);
+            }
+            if (complete) {
+                accumulator->addFrame( planes.frame.data(), source ? planes.source.data() : nullptr );
+                result.frames.push_back(times[i]);
+            } else if (accumulator) {
+                accumulator->addFrame(nullptr, nullptr); // (no pixels: the frame lags stay lags in time)
+            }
+            if ( request.progress && !request.progress( double(i + 1) / double( times.size() ) ) ) {
+                result.frames.clear();
+                result.cancelled = true; // not an error
 
-            return result;
-        }
-        std::vector<const float*> frames;
-        std::vector<const float*> sources;
-        for (std::size_t f = 0; f < planes.frames.size(); ++f) {
-            frames.push_back( planes.frames[f].data() );
-            if (source) {
-                sources.push_back( planes.sources[f].data() );
+                return result;
             }
         }
-        const int width = result.window.x2 - result.window.x1;
-        const int height = result.window.y2 - result.window.y1;
-        if (!source && measureOptions.localMeanRadius <= 0) {
-            measureOptions.localMeanRadius = kDefaultLocalMeanRadius;
+        if (!accumulator) {
+            if ( !std::isnan(noClean) ) {
+                throw SampleError("the clean plate gave no image at frame " + std::to_string( (long long)noClean ) +
+                                  ": connect a clean plate that covers the frame range, or disconnect it");
+            }
+            throw SampleError("the Sample input gave no image in the frame range: choose frames within its range");
         }
-        if (measureOptions.maxLag <= 0) {
-            measureOptions.maxLag = (std::min)( (std::min)(width, height) / 4, kAreaLag ); // >= kMinSampleSide / 4
-        }
-        result.stats = measure(frames.data(), int( frames.size() ), source ? sources.data() : nullptr, width, height,
-                               std::ptrdiff_t(width) * 3, 3, measureOptions);
+        planes = Detail::FramePlanes();
+        result.stats = accumulator->stats();
+        accumulator.reset();
         for (const LevelStats& l : result.stats.levels) {
             result.pixelCount += l.pixelCount;
         }
@@ -498,7 +565,7 @@ analyzeSample(Clip& sample,
     } catch (const SampleError& e) {
         result.error = e.what();
     } catch (const std::bad_alloc&) {
-        // the planes and measure()'s buffers (about 100 bytes per pixel and frame, see above) are freed by now
+        // the planes and the accumulator's buffers (see above) are freed by now
         result.error = kOutOfMemory;
     }
 
@@ -689,15 +756,11 @@ inline constexpr double kDefaultSampleSide = 256.;
 // - the rectangle at (0, 0) of size (kDefaultSampleSide, kDefaultSampleSide) becomes a square of that side, or of the
 //   smaller side of the Sample's region of definition at args.time if it is smaller, at its centre (its bottom left
 //   corner rounded down to whole canonical units; unless that region is empty or infinite);
-// - the frame range (1, 1) becomes the whole frames of the Sample's frame range (kOfxImageEffectPropFrameRange) if
-//   analyzeSample() accepts them all with the rectangle at render scale 1 (kMaxSamplePixelFrames); else, since a whole
-//   plate is often too long (256 frames of 256 x 256 pixels at most), as many of them as it accepts, from the current
-//   one (clamped into the range), or ending at the range's last frame where the current one is too close to it (at
-//   frame 900 of 1 to 1000, 745 to 1000); unless that range has no whole frame or is not a range of ints, as a
-//   generator's may be. The rectangle's pixels are counted as sampleWindow() counts them: its enclosing pixels at the
-//   Sample's pixel aspect ratio, within those of the Sample's region of definition (where it is finite and not empty,
-//   as the image's bounds are), each side at least kMinSampleSide (a rectangle at (100.5, 80.5) of 256 x 256 has
-//   257 x 257 pixels, and gets 254 frames).
+// - the frame range (1, 1) becomes the whole frames of the Sample's frame range (kOfxImageEffectPropFrameRange): the
+//   analysis holds one frame at a time, so that its frame count costs time, not memory. A range of more than
+//   kMaxSampleFrames frames gets that many, from the current one (clamped into the range), or ending at the range's
+//   last frame where the current one is too close to it; unless that range has no whole frame or is not a range of
+//   ints, as a generator's may be.
 // On a host's own change (args.reason other than eChangeUserEdit, such as a project load) or with the Sample
 // disconnected, it changes nothing.
 inline void
@@ -735,22 +798,9 @@ setSampleDefaults(ImageEffect& effect,
         const double hi = std::floor(range.max);
         // (a range of ints with a whole frame: not an infinite or huge one, e.g. a generator's)
         if ( (lo <= hi) && (std::fabs(lo) < 1e9) && (std::fabs(hi) < 1e9) ) {
-            // the rectangle's pixels at render scale 1, as sampleWindow() counts them (see above)
-            const double par = Coords::parOrOne( sample.getPixelAspectRatio() );
-            const OfxRectD rect = { x, y, x + w, y + h };
-            const OfxPointD scale = { 1., 1. };
-            OfxRectI window;
-            Coords::toPixelEnclosing(rect, scale, par, &window);
-            const OfxRectD rod = sample.getRegionOfDefinition(args.time);
-            if ( !Coords::rectIsEmpty(rod) && !Coords::rectIsInfinite(rod) ) {
-                OfxRectI rodPixels;
-                Coords::toPixelEnclosing(rod, scale, par, &rodPixels);
-                Coords::rectIntersection(window, rodPixels, &window); // (none: kMinSampleSide below)
-            }
-            const double pixels = (std::max)( double(window.x2) - window.x1, double(kMinSampleSide) ) *
-                                  (std::max)( double(window.y2) - window.y1, double(kMinSampleSide) );
-            const double frames = (std::max)( 1., std::floor(kMaxSamplePixelFrames / pixels) );
-            // (the whole range if it fits; else from the current frame, slid back to end at the last one)
+            const double frames = double(kMaxSampleFrames);
+            // (the whole range if it has at most kMaxSampleFrames; else from the current frame, slid back to end at the
+            // last one)
             const double from = (std::max)( lo, (std::min)(std::floor(args.time), hi - frames + 1.) );
             const double to = (std::min)(hi, from + frames - 1.);
             sampleFrameRange.setValue( (int)from, (int)to );
