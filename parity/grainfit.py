@@ -1183,10 +1183,11 @@ def fit(stats, model, options=None):
               for k in range(3)]
     no_grain = np.array([not p for p in pixels])
     if no_grain.all():
-        raise SampleError("the sample has no grain (it is the same as its"
-                          " clean input, or flat): draw the rectangle over a"
-                          " grainy area of the plate, or connect the degrained"
-                          " plate to the clean input")
+        raise SampleError("the sample has no grain (it is the same as the"
+                          " clean plate, or flat): draw the rectangle over a"
+                          " grainy area of the plate and, if a clean plate is"
+                          " connected, check that it is the degrained version"
+                          " of the sample")
     # the lengths of the fields of the channels without grain, in sample
     # pixels per noise unit: those that options.no_grain_size gives, and
     # under a blur the mean of the measured fields' for the others; a size

@@ -125,8 +125,9 @@ struct Params
 const std::array<double, 4> kLevels = { 0.1, 0.25, 0.5, 1. };
 const std::array<double, 3> kRec709 = { 0.2126, 0.7152, 0.0722 };
 // fit()'s SampleError for a sample without grain
-const std::string kNoGrain = "the sample has no grain (it is the same as its clean input, or flat): draw the rectangle "
-                             "over a grainy area of the plate, or connect the degrained plate to the clean input";
+const std::string kNoGrain = "the sample has no grain (it is the same as the clean plate, or flat): draw the rectangle "
+                             "over a grainy area of the plate and, if a clean plate is connected, check that it is the "
+                             "degrained version of the sample";
 
 // The reference noise of channel k at the plane point (X, Y), in noise units.
 double

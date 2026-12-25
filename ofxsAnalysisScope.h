@@ -35,9 +35,11 @@
 namespace OFX {
 
 // Sets kOfxImageEffectPropInAnalysis to 1 on the effect, and to 0 on exit. Scopes must not nest:
-// the inner one would end the outer analysis. The property is in ofxOld.h (it was removed from
-// OFX 1.4, and HostSupport doesn't have it), which the Support headers include: it is set with
-// throwOnFailure=false, so hosts that don't have it ignore it.
+// the inner one would end the outer analysis. The property was deprecated in OFX 1.4, which moved
+// it to ofxOld.h ("officially commented out v1.4"), and the Support headers include that file.
+// openfx's HostSupport still gives effect instances the property (read/write, default 0) where
+// ofxOld.h defines it, but other hosts may lack it: it is set with throwOnFailure=false, so hosts
+// that don't have it ignore it.
 class InAnalysisScope
 {
 public:

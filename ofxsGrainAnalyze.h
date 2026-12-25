@@ -125,9 +125,11 @@ constexpr float kOpaqueFloatAlpha = 1.f - 1e-5f;
 constexpr const char* kOutsideImage = "the sample rectangle is outside the Sample input's image: move it over the image";
 // The error of a sample whose analysis ran out of memory (std::bad_alloc), for the user.
 constexpr const char* kOutOfMemory = "not enough memory for this sample: draw a smaller rectangle or analyze fewer frames";
-// The error of a fit whose sizes, intensities, blacks or mix aren't all finite (checkFiniteFit()), for the user.
+// The error of a fit whose sizes, intensities, blacks or mix aren't all finite (checkFiniteFit()), for the user. It
+// names no input, since each plug-in labels its own (SeGrain's clean input is "Sample Clean").
 constexpr const char* kNonFiniteFit = "the grain of the sample could not be fitted: draw the rectangle over a flat, "
-                                      "grainy area of the plate, or connect the degrained plate to the clean input";
+                                      "grainy area of the plate and, if a clean plate is connected, check that it is "
+                                      "the degrained version of the sample";
 
 // A safety net on fit(), for analyzeSample() and a caller's own refit (as GrainOFX's octaves): throws
 // SampleError(kNonFiniteFit) unless the values that a generator sets from fit (its sizes, intensities, blacks and
@@ -331,7 +333,7 @@ fetchPlanes(Clip& sample,
                                   "one pixel aspect ratio");
             }
             if ( clean.get() && (Coords::parOrOne( clean->getPixelAspectRatio() ) != result->pixelAspectRatio) ) {
-                throw SampleError("the clean input and the Sample input have different pixel aspect ratios: give them "
+                throw SampleError("the clean plate and the Sample input have different pixel aspect ratios: give them "
                                   "the same one");
             }
             planes->frames.emplace_back( missing.size() );
@@ -341,7 +343,7 @@ fetchPlanes(Clip& sample,
             if (complete) {
                 Detail::toFloatRGB(*img, result->window, true, "Sample input", planes->frames.back().data());
                 if (source) {
-                    Detail::toFloatRGB(*clean, result->window, false, "clean input", planes->sources.back().data());
+                    Detail::toFloatRGB(*clean, result->window, false, "clean plate", planes->sources.back().data());
                 }
                 result->frames.push_back(t);
                 trailing = 0;
@@ -364,8 +366,8 @@ fetchPlanes(Clip& sample,
     }
     if ( planes->frames.empty() ) {
         if ( !std::isnan(noClean) ) {
-            throw SampleError("the clean input gave no image at frame " + std::to_string( (long long)noClean ) +
-                              ": connect a clean input that covers the frame range, or disconnect it");
+            throw SampleError("the clean plate gave no image at frame " + std::to_string( (long long)noClean ) +
+                              ": connect a clean plate that covers the frame range, or disconnect it");
         }
         throw SampleError("the Sample input gave no image in the frame range: choose frames within its range");
     }
@@ -687,13 +689,15 @@ inline constexpr double kDefaultSampleSide = 256.;
 // - the rectangle at (0, 0) of size (kDefaultSampleSide, kDefaultSampleSide) becomes a square of that side, or of the
 //   smaller side of the Sample's region of definition at args.time if it is smaller, at its centre (its bottom left
 //   corner rounded down to whole canonical units; unless that region is empty or infinite);
-// - the frame range (1, 1) becomes the frames of the Sample's frame range (kOfxImageEffectPropFrameRange) from the
-//   current one (clamped into it), as many as analyzeSample() accepts with the rectangle at render scale 1
-//   (kMaxSamplePixelFrames): a whole plate is often too long (256 frames of 256 x 256 pixels at most); unless that
-//   range has no whole frame or is not a range of ints, as a generator's may be. The rectangle's pixels are counted
-//   as sampleWindow() counts them: its enclosing pixels at the Sample's pixel aspect ratio, within those of the
-//   Sample's region of definition (where it is finite and not empty, as the image's bounds are), each side at least
-//   kMinSampleSide (a rectangle at (100.5, 80.5) of 256 x 256 has 257 x 257 pixels, and gets 254 frames).
+// - the frame range (1, 1) becomes the whole frames of the Sample's frame range (kOfxImageEffectPropFrameRange) if
+//   analyzeSample() accepts them all with the rectangle at render scale 1 (kMaxSamplePixelFrames); else, since a whole
+//   plate is often too long (256 frames of 256 x 256 pixels at most), as many of them as it accepts, from the current
+//   one (clamped into the range), or ending at the range's last frame where the current one is too close to it (at
+//   frame 900 of 1 to 1000, 745 to 1000); unless that range has no whole frame or is not a range of ints, as a
+//   generator's may be. The rectangle's pixels are counted as sampleWindow() counts them: its enclosing pixels at the
+//   Sample's pixel aspect ratio, within those of the Sample's region of definition (where it is finite and not empty,
+//   as the image's bounds are), each side at least kMinSampleSide (a rectangle at (100.5, 80.5) of 256 x 256 has
+//   257 x 257 pixels, and gets 254 frames).
 // On a host's own change (args.reason other than eChangeUserEdit, such as a project load) or with the Sample
 // disconnected, it changes nothing.
 inline void
@@ -746,7 +750,8 @@ setSampleDefaults(ImageEffect& effect,
             const double pixels = (std::max)( double(window.x2) - window.x1, double(kMinSampleSide) ) *
                                   (std::max)( double(window.y2) - window.y1, double(kMinSampleSide) );
             const double frames = (std::max)( 1., std::floor(kMaxSamplePixelFrames / pixels) );
-            const double from = (std::max)( lo, (std::min)(std::floor(args.time), hi) );
+            // (the whole range if it fits; else from the current frame, slid back to end at the last one)
+            const double from = (std::max)( lo, (std::min)(std::floor(args.time), hi - frames + 1.) );
             const double to = (std::min)(hi, from + frames - 1.);
             sampleFrameRange.setValue( (int)from, (int)to );
         }
