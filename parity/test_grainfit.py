@@ -215,6 +215,53 @@ def render(sizes_x, sizes_y, mix, irregularity, side, seed=SEED,
 
 
 @unittest.skipIf(np is None, "numpy is missing")
+class LevelGridTest(unittest.TestCase):
+    """LevelGrid, as functional_grain_measure checks ofxsGrainFit.h's."""
+
+    def test_grid(self):
+        rng = np.random.default_rng(3)
+        sequences = [[(.2, .3), (.25, .9), (.2, 1.7)],
+                     [(.2, .3), (.1, .25), (-.4, .3)],
+                     [(.5, .5), (.4, .6), (-1., 2.), (-30., 0.)],
+                     [(1e-6, 2e-6), (0., 1e-5)],
+                     [(1e30, 1.0001e30), (.9e30, 1.1e30)]]
+        for s, sequence in enumerate(sequences):
+            grid = gf.LevelGrid(256)
+            values = np.empty(0)
+            for r, (lo, hi) in enumerate(sequence):
+                with self.subTest(sequence=s, range=r):
+                    before = (grid.exponent, grid.origin)
+                    old = grid.cell(values) if values.size else None
+                    grid.include(lo, hi)
+                    fresh = np.concatenate([[lo, hi],
+                                            rng.uniform(lo, hi, 200)])
+                    values = np.concatenate([values, fresh])
+                    cell = grid.cell(values)
+                    self.assertEqual(int(cell.min()), 0)
+                    self.assertLess(int(cell.max()), 256)
+                    if old is not None:
+                        # a value keeps its cell: floor(v / 2w) is
+                        # floor(floor(v / w) / 2)
+                        shift = grid.exponent - before[0]
+                        self.assertTrue(np.array_equal(
+                            np.floor(np.ldexp(old + before[1], -shift))
+                            - grid.origin, cell[:old.size]))
+                    width = math.ldexp(1., grid.exponent)
+                    for bins in (1, 3, 8):
+                        bin_of = grid.bins(bins)
+                        self.assertTrue(np.all(np.diff(bin_of) >= 0))
+                        lo_, hi_ = grid.lo, grid.hi
+                        if bins == 1 or hi_ - lo_ <= 1e-12 * max(1., abs(hi_)):
+                            self.assertFalse(bin_of.any())
+                            continue
+                        for i in np.flatnonzero(np.diff(bin_of)) + 1:
+                            edge = (grid.origin + i) * width
+                            for k in range(bin_of[i - 1] + 1, bin_of[i] + 1):
+                                exact = lo_ + k * (hi_ - lo_) / bins
+                                self.assertLessEqual(abs(edge - exact),
+                                                     width / 2.)
+
+
 class NoiseTest(unittest.TestCase):
     """The numpy port of ofxsNoise.h's noise."""
 

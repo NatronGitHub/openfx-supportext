@@ -9,12 +9,18 @@
 //   cell as cell() gives in the new grid), exactly; and the bins' edges, snapped to cell boundaries, are within half a
 //   cell of lo + k (hi - lo) / bins, each bin a run of whole cells in increasing order, empty only where bins are
 //   narrower than a cell (a range of one value: one bin).
-// - SxGrainMeasureRef::measure(), the reference that measures all the frames at once, is measure(): the same bins and
-//   statistics within kCopyTolerance, on random samples of 1 to 6 frames (with a source and with a local mean, one
-//   level bin or 8, NaN pixels, a minimum clamp, levels that drift or grow 10 times per frame, a grain whose mean is
-//   large against its standard deviation).
-// Why: measure() reads each frame once, so it bins the levels before it knows their whole range; the reference keeps
-// the measurement of all the frames at once to compare with.
+// - MeasureAccumulator, frame by frame, against SxGrainMeasureRef::measureOnGrid(), the measurement of all the frames
+//   at once on the accumulator's snapped edges, on random samples of 1 to 6 frames (with a source and with a local
+//   mean, one level bin or 8, frame lags of 1 to 3 and of 0 or past the frames, NaN pixels, a minimum clamp, levels
+//   that drift, or grow 3 or 10 times per frame so that the cells double and pairs of distant cells, across the
+//   strips' edges, end in one bin, and grain means large against the standard deviation, up to 100 against 0.003):
+//   the bins and their pixel counts are the same, exactly; every statistic (levels, sigmas, skews, correlations,
+//   autocovariances, frame correlations) is the same within kTolerance, relative to its scale (the largest level,
+//   the channel's sigma, its variance for the autocovariances, 1 for the ratios), and a NaN frame correlation is NaN
+//   in both; the largest difference is printed; measure() gives the accumulator's statistics;
+// - a frame without an image (nullptr) gives the statistics of a frame of NaN pixels, which keeps the frame lags.
+// Why: measure() reads each frame once, so that a long sample needs the memory of a few frames, and bins the levels
+// before it knows their whole range.
 //
 // Prints one line per failed check, and exits with 0 if all passed.
 #include <algorithm>
@@ -36,8 +42,9 @@ namespace {
 namespace GF = OFX::GrainFit;
 
 constexpr int kCells = 256;
-// the largest difference between the reference and the code it copies, relative to each statistic's scale
-constexpr double kCopyTolerance = 1e-12;
+// the largest difference between the accumulator and the reference on its grid, relative to each statistic's scale
+// (measured: 1.3e-11, on Apple clang and GCC 13, default and -march=x86-64-v3)
+constexpr double kTolerance = 2e-11;
 
 // A sample: strips of levels that move by drift per frame and grow by growth per frame (the level of frame f is
 // times growth^f), a grain of amplitude amp (a box-filtered uniform noise, so that its lags correlate) plus offset,
@@ -152,6 +159,11 @@ cases()
             }
         }
     }
+    // a grain mean of 100 against a sigma of about 0.003, with cells that double: the pair sums stay centred on
+    // the cells' references through the regrids
+    for (bool withSource : { true, false }) {
+        all.push_back( randomCase(seed++, 40, 48, 3, withSource, 8, 0., 0.01, 100., 0., 3.) );
+    }
     Case k = randomCase(seed++, 64, 64, 3, true, 8, 0.03, 0.05, 0., 0.);
     k.options.minimum = { 0.3, 0.3, 0.3 };
     k.what += ", minimum 0.3";
@@ -257,24 +269,68 @@ checkLevelGrid()
     }
 }
 
-// SxGrainMeasureRef::measure() is the measure() it was copied from: the same statistics within kCopyTolerance.
-void
-checkReference()
+// the accumulator of a case's frames (frame f nullptr where missing[f])
+GF::MeasureAccumulator
+accumulate(const Case& k,
+           const std::vector<bool>& missing = std::vector<bool>())
 {
-    SxGrainMeasureRef::Difference overall;
+    GF::MeasureAccumulator acc(k.width, k.height, std::ptrdiff_t(k.width) * 4, 4, k.withSource, k.options);
+    for (int f = 0; f < k.frames; ++f) {
+        const bool none = std::size_t(f) < missing.size() && missing[std::size_t(f)];
+        acc.addFrame(none ? nullptr : k.images[std::size_t(f)].data(),
+                     k.withSource ? k.sources[std::size_t(f)].data() : nullptr);
+    }
+
+    return acc;
+}
+
+// The accumulator against the reference on the accumulator's grid, and measure() against the accumulator.
+void
+checkAccumulator(SxGrainMeasureRef::Difference& overall)
+{
     for (const Case& k : cases()) {
         const std::vector<const float*> frames = pointers(k.images);
         const std::vector<const float*> sources = pointers(k.sources);
         const float* const* src = k.withSource ? sources.data() : nullptr;
         const std::ptrdiff_t row = std::ptrdiff_t(k.width) * 4;
-        const GF::SampleStats ref = SxGrainMeasureRef::measure(frames.data(), k.frames, src, k.width, k.height, row, 4,
-                                                               k.options);
-        const GF::SampleStats got = GF::measure(frames.data(), k.frames, src, k.width, k.height, row, 4, k.options);
+        const GF::MeasureAccumulator acc = accumulate(k);
+        const GF::SampleStats got = acc.stats();
+        const GF::SampleStats ref = SxGrainMeasureRef::measureOnGrid(acc.grid(), frames.data(), k.frames, src, k.width,
+                                                                     k.height, row, 4, k.options);
         SxGrainMeasureRef::Difference d;
         const bool same = SxGrainMeasureRef::compareStats(ref, got, d);
-        SxCheck::check(same && !ref.levels.empty() && d.largest <= kCopyTolerance,
-                       k.what + ": the reference is measure()");
+        SxCheck::check(same && !ref.levels.empty(), k.what + ": the same bins and pixel counts");
+        if ( !SxCheck::count(d.largest <= kTolerance) ) {
+            std::printf("FAIL: %s: %s differs by %.3g relative\n", k.what.c_str(), d.where.c_str(), d.largest);
+        }
+        if (d.largest > overall.largest) {
+            overall = d;
+            overall.where = k.what + ": " + d.where;
+        }
+        SxGrainMeasureRef::Difference m;
+        const GF::SampleStats measured = GF::measure(frames.data(), k.frames, src, k.width, k.height, row, 4,
+                                                     k.options);
+        SxCheck::check(SxGrainMeasureRef::compareStats(got, measured, m) && m.largest == 0.,
+                       k.what + ": measure() is the accumulator");
     }
+}
+
+// A frame without an image (nullptr) is a frame of NaN pixels: the frame lags stay lags in time.
+void
+checkMissingFrame()
+{
+    const Case k = randomCase(77, 40, 36, 4, true, 4, 0.01, 0.05, 0., 0.);
+    std::vector<float> nanPlane(k.images[0].size(), std::numeric_limits<float>::quiet_NaN());
+    std::vector<const float*> withNaN = pointers(k.images);
+    withNaN[1] = nanPlane.data();
+    const std::vector<const float*> sources = pointers(k.sources);
+    const GF::MeasureAccumulator acc = accumulate(k, { false, true, false, false });
+    const GF::SampleStats ref = SxGrainMeasureRef::measureOnGrid(acc.grid(), withNaN.data(), k.frames, sources.data(),
+                                                                 k.width, k.height, std::ptrdiff_t(k.width) * 4, 4,
+                                                                 k.options);
+    SxGrainMeasureRef::Difference d;
+    const bool same = SxGrainMeasureRef::compareStats(ref, acc.stats(), d);
+    SxCheck::check(same && d.largest <= kTolerance, "a frame without an image: the statistics of a frame of NaN pixels");
 }
 } // namespace
 
@@ -282,7 +338,11 @@ int
 main()
 {
     checkLevelGrid();
-    checkReference();
+    SxGrainMeasureRef::Difference overall;
+    checkAccumulator(overall);
+    checkMissingFrame();
+    std::printf("largest relative difference to the reference on the same grid: %.3g (%s)\n", overall.largest,
+                overall.where.c_str());
 
     return SxCheck::summary("grain measure");
 }

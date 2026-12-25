@@ -313,8 +313,10 @@ add_subdirectory(otherdir)
 #      Built with -O2 (see sx_test_optimise below); functional_grain_fit_twin checks parity/grainfit.py against it.
 #    - grain_measure: the one-read measurement of ofxsGrainFit.h: LevelGrid's cells (doubling upwards, downwards and
 #      both ways, the finest width that fits, every value keeping its cell, the snapped bin edges within half a
-#      cell); common/SxGrainMeasureRef.h, the reference that measures all the frames at once, against measure().
-#      Built with -O2.
+#      cell); MeasureAccumulator against common/SxGrainMeasureRef.h, the measurement of all the frames at once on
+#      the same snapped edges (the same bins and counts, every statistic within 2e-11 of its scale, on samples whose
+#      cells double, whose distant cells end in one bin, and whose grain mean is large against its sigma). Built
+#      with -O2.
 #    - grain_analyze: GrainFit::analyzeSample() (ofxsGrainAnalyze.h, GRAINFIT) on the fake host, with synthetic grain
 #      of GrainOFX's model: the fitted sizes, intensities and blacks on 8-bit, 16-bit and float RGBA and 8-bit RGB
 #      samples, at render scales 1 and 0.5 and pixel aspect ratios 1 and 2, the fit options kept for a refit, the

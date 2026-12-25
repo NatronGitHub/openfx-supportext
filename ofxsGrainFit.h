@@ -98,7 +98,8 @@
  *   skew positive, so the caller should leave those levels out of the sample. Real plates need flat regions, a
  *   clean source (one per frame, so that a moving plate has its own), or the high-pass of
  *   MeasureOptions::localMeanRadius, which also takes away some of the grain of large sizes. The sample is meant to
- *   be a crop: measure() holds about 80 bytes per pixel and frame.
+ *   be a crop: measure() reads the frames one at a time (MeasureAccumulator), and holds one frame's buffers, the
+ *   frames of the largest frame lag and its pair tables, whatever the number of frames.
  *
  * The numpy twin is parity/grainfit.py, and doc/film-grain.md explains the method and its accuracy. The OFX side,
  * ofxsGrainAnalyze.h, fetches a sample from a clip (a rectangle over a frame range, at any render scale and depth) and
@@ -111,6 +112,7 @@
 #include <array>
 #include <cstddef> // std::ptrdiff_t
 #include <cstdint>
+#include <functional>
 #include <limits>
 #include <optional>
 #include <stdexcept>
@@ -205,8 +207,150 @@ constexpr int kMinBinPixels = 64;
 // The grain of frame f is frames[f] minus sources[f]. The pixels are binned on the mean of the source's 3
 // channels, and each LevelStats records each channel's own mean level, which the line fit of fit() uses.
 // Throws std::invalid_argument on a size, a layout or options it can't measure.
+// It runs a MeasureAccumulator over the frames (below): the bins' edges are snapped to its LevelGrid's cells.
 SampleStats measure(const float* const* frames, int frameCount, const float* const* sources, int width, int height,
                     std::ptrdiff_t rowFloats, int nComponents, const MeasureOptions& options = MeasureOptions());
+
+// the cells of MeasureAccumulator's LevelGrid per level bin, and at most
+constexpr int kLevelCellsPerBin = 32;
+constexpr int kMaxLevelCells = 256;
+
+// measure(), one frame at a time, in one read of the frames, for a sample too long to hold: it bins each frame's pixels
+// on a LevelGrid of cells (kLevelCellsPerBin per bin, at most kMaxLevelCells), and the bins are the equal-width bins of
+// the whole range with their edges snapped to the cells (within half a cell, at most 1/32 of a bin up to 8 bins: the one
+// difference from binning on the exact edges). Every statistic is computed per frame, then merged into the totals of the frames
+// before, never summed as raw powers over the whole sample, against cancellation and the loss of small terms in large
+// sums: per cell, the count, the mean level and grain, and the sums of the products of the grain centred on the frame's
+// mean (of 2 channels, and the cubes of one), merged with the pairwise update of Chan, Golub and LeVeque ("Updating
+// Formulae and a Pairwise Algorithm for Computing Sample Variances", Stanford STAN-CS-79-773, 1979) for the means and
+// the sums of squares, Schubert and Gertz's ("Numerically Stable Parallel Computation of (Co-)Variance", SSDBM 2018)
+// for the co-moments between the channels, and Terriberry's ("Computing Higher-Order Moments Online", 2008) for the
+// third moments. Per pair of cells (i <= j) and lag (along x and y, and across frames), it adds the pairs of pixels in
+// them, with the sums of the products of their grains and of each side's grain, centred on each cell's reference (its
+// mean in its first frame); stats() merges the cells of each bin and moves the pair sums to the bin's mean exactly (for
+// a' = a + e_i and b' = b + e_j: sum a'b' = sum ab + e_j sum a + e_i sum b + pairs e_i e_j). Each lag's pair cells
+// are a vector, in the order of their first pair, and a cells x cells table of 16-bit indices into it (128 KB at 256
+// cells), since a later, wider range can bring any two cells into one bin. The grain is a difference of floats, so its
+// products and cubes stay within the range of a double (about 1e-135 to 1e117 for nonzero grain): no scaling is needed.
+// Its memory is bounded, whatever the number of frames: one frame's buffers, about 85 bytes per pixel (100 without a
+// source: the box mean), the level and grain of the frames of the largest positive frame lag before (32 bytes per pixel
+// each), and per lag the table and 84 bytes per pair of cells that has pairs (at most cells (cells + 1) / 2). At 256 x
+// 256 pixels, 32 lags, a frame lag of 1 and 8 bins, that is 15 to 100 MB, from a few distinct pairs of cells per lag (a
+// source of a few levels) to tens of thousands (the box mean of a flat plate, whose cells change from pixel to pixel),
+// and a frame takes about 5 to 20 ms on one thread (Apple M-series, clang -O2). The pairs, most of that time, are added
+// one pair table at a time, each table a task of its own that setRunTasks() can run on several threads (2 to 5 ms a
+// frame on 8): each table's sums are added in the same order whatever the threads, so the statistics are the same to
+// the bit. A frame without an image (frame nullptr, or source nullptr where the sample has sources) is a frame
+// without pixels, which keeps the frame lags in time.
+class MeasureAccumulator
+{
+public:
+    // Throws std::invalid_argument as measure() does (withSource: sources are given; else options.localMeanRadius).
+    MeasureAccumulator(int width, int height, std::ptrdiff_t rowFloats, int nComponents, bool withSource,
+                       const MeasureOptions& options = MeasureOptions());
+
+    // Runs task(0) to task(count - 1), each once, in any order and on any threads, and returns when they have all
+    // returned (rethrowing an exception of one of them). addFrame() gives it one task per pair table (each lag along
+    // x and y, each frame lag): a task writes only its own table, so the sums are the same, to the bit, whatever the
+    // threads and their order. Without one (the default, and measure()), the tasks run in turn on the calling thread.
+    // The tasks call no host function (no OFX suite, no progress or abort callback), so that any thread may run them.
+    using RunTasks = std::function<void(int count, const std::function<void(int)>& task)>;
+    void setRunTasks(RunTasks runTasks) { _runTasks = std::move(runTasks); }
+
+    // the next frame of the sample and its source
+    void addFrame(const float* frame, const float* source);
+    // the statistics of the frames added
+    SampleStats stats() const;
+    // the cells, for a reference that bins all the frames at once on the same edges
+    const LevelGrid& grid() const { return _grid; }
+
+private:
+    // the pairs of pixels in a pair of cells (i <= j) at a lag, and the sums of the products of their grains and of
+    // the grains in cell i and in cell j, each centred on a mean of its cell
+    struct PairCell
+    {
+        double pairs = 0.;
+        std::array<double, 3> ab{};
+        std::array<double, 3> a{};
+        std::array<double, 3> b{};
+
+        // adds a pair of grains a (in cell i) and b (in cell j), 3 channels each
+        void add(const double* ga,
+                 const double* gb)
+        {
+            pairs += 1.;
+            for (std::size_t c = 0; c < 3; ++c) {
+                ab[c] += ga[c] * gb[c];
+                a[c] += ga[c];
+                b[c] += gb[c];
+            }
+        }
+
+        // adds the pairs of other, centred on the same means
+        void add(const PairCell& other)
+        {
+            pairs += other.pairs;
+            for (std::size_t c = 0; c < 3; ++c) {
+                ab[c] += other.ab[c];
+                a[c] += other.a[c];
+                b[c] += other.b[c];
+            }
+        }
+    };
+    // the pair cells of one lag that have pairs, in the order of their first pair, and where each pair of cells is
+    // (at most cells (cells + 1) / 2 <= 32896 pair cells, so 16-bit indices)
+    struct PairTable
+    {
+        std::vector<std::uint16_t> slot; // [i * cells + j], i <= j: 1 + the index of its pair cell, 0 for none
+        std::vector<PairCell> pairs;
+        std::vector<std::uint32_t> key; // i * cells + j of each pair cell
+    };
+    // the sums of one cell (or bin): its pixel count, its mean level and grain, the sums of the products of the grain
+    // centred on that mean, and the reference mean of its pair sums
+    struct Cell
+    {
+        std::int64_t count = 0;
+        std::array<double, 3> level{};
+        std::array<double, 3> mean{};
+        std::array<std::array<double, 3>, 3> m2{};
+        std::array<double, 3> m3{};
+        std::array<double, 3> ref{};
+    };
+    // a frame before: the level value of each pixel (NaN outside the measured ones) and its grain
+    struct Recent
+    {
+        std::vector<double> value;
+        std::vector<double> grain;
+    };
+
+    PairCell& pairCell(PairTable& table, int i, int j) const;
+    void addPair(PairTable& table, int i, int j, const double* a, const double* b) const;
+    void regrid(const LevelGrid& before);
+    void addMoments(const std::vector<int>& cell, const std::vector<double>& grain, const std::vector<double>& levels);
+    void addLagPairs(std::size_t table, const std::vector<int>& cell, const std::vector<double>& centred);
+    void addFrameLagPairs(std::size_t k, std::size_t frameIndex, const std::vector<int>& cell,
+                          const std::vector<double>& centred);
+    static void mergeMoments(Cell& total, const Cell& part);
+    static void addShifted(PairCell& to, const PairCell& from, const std::array<double, 3>& eI,
+                           const std::array<double, 3>& eJ);
+
+    int _width;
+    int _height;
+    std::ptrdiff_t _rowFloats;
+    int _nComponents;
+    bool _withSource;
+    MeasureOptions _options;
+    int _maxLag = 1;
+    int _frameLagMax = 0;
+    LevelGrid _grid;
+    std::size_t _frames = 0; // the frames added so far
+    std::vector<Cell> _cells;
+    std::vector<PairTable> _lags; // [axis * maxLag + lag - 1], axis 0 along x, 1 along y
+    std::vector<PairTable> _frameLags; // [options.frameLags index]
+    std::vector<Recent> _recent; // the last _frameLagMax frames, by frame modulo _frameLagMax
+    RunTasks _runTasks;
+};
+
 
 // 2. A generator's model
 
