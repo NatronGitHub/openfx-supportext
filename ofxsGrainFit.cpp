@@ -661,6 +661,92 @@ measure(const float* const* frames,
     return stats;
 }
 
+LevelGrid::LevelGrid(int cells)
+    : _cells(cells)
+{
+    if (cells < 2 || cells % 2 != 0) {
+        throw std::invalid_argument("GrainFit::LevelGrid: needs an even number of cells, at least 2");
+    }
+}
+
+double
+LevelGrid::span(int exponent) const
+{
+    return std::floor( std::ldexp(_hi, -exponent) ) - std::floor( std::ldexp(_lo, -exponent) );
+}
+
+bool
+LevelGrid::include(double lo,
+                   double hi)
+{
+    if ( !(std::isfinite(lo) && std::isfinite(hi) && lo <= hi) ) {
+        throw std::invalid_argument("GrainFit::LevelGrid::include: needs finite values, lo <= hi");
+    }
+    const bool first = empty();
+    if (!first && lo >= _lo && hi <= _hi) {
+        return false;
+    }
+    _lo = first ? lo : std::min(_lo, lo);
+    _hi = first ? hi : std::max(_hi, hi);
+    const int exponent = _exponent;
+    const std::int64_t origin = _origin;
+    if (first) {
+        // the finest width at which the range can fit, at least 2^-40 times the values' magnitude (a range of one
+        // value gets cells that a later, wider range coarsens): at 2^ilogb(range / cells), range / width >= cells, so
+        // the range spans at least cells cells
+        const int finest = std::ilogb( std::max( { std::fabs(_lo), std::fabs(_hi), 1. } ) ) - 40;
+        const double range = _hi - _lo;
+        _exponent = (range > 0.) ? std::max(finest, std::ilogb(range / _cells) + 1) : finest;
+    }
+    while ( span(_exponent) >= double(_cells) ) {
+        ++_exponent;
+    }
+    _origin = static_cast<std::int64_t>( std::floor( std::ldexp(_lo, -_exponent) ) );
+
+    return first || _exponent != exponent || _origin != origin;
+}
+
+int
+LevelGrid::cell(double v) const
+{
+    return static_cast<int>( static_cast<std::int64_t>( std::floor( std::ldexp(v, -_exponent) ) ) - _origin );
+}
+
+int
+LevelGrid::map(const LevelGrid& before,
+               int i) const
+{
+    const double m = double(before._origin + i);
+
+    return static_cast<int>( static_cast<std::int64_t>( std::floor( std::ldexp(m, before._exponent - _exponent) ) ) - _origin );
+}
+
+double
+LevelGrid::width() const
+{
+    return std::ldexp(1., _exponent);
+}
+
+std::vector<int>
+LevelGrid::bins(int bins) const
+{
+    std::vector<int> bin(index(_cells), 0);
+    if ( empty() || bins <= 1 || _hi - _lo <= 1e-12 * std::max( 1., std::fabs(_hi) ) ) {
+        return bin;
+    }
+    // the edges lo + k (hi - lo) / bins, k = 1..bins - 1, at their nearest cell boundary
+    std::vector<double> edge( index(bins - 1) );
+    for (int k = 1; k < bins; ++k) {
+        edge[index(k - 1)] = std::round( std::ldexp(_lo + k * (_hi - _lo) / bins, -_exponent) );
+    }
+    for (int i = 0; i < _cells; ++i) {
+        const double m = double(_origin + i);
+        bin[index(i)] = int( std::upper_bound(edge.begin(), edge.end(), m) - edge.begin() );
+    }
+
+    return bin;
+}
+
 PlaneStats
 planeStatsOfGrid(std::vector<double> grid,
                  int samples,

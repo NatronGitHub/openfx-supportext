@@ -151,6 +151,44 @@ struct LevelStats
     std::array<std::vector<double>, 3> frameCorr;
 };
 
+// The cells of the level value that measure() bins the pixels on (the mean of a pixel's 3 source levels), so that it
+// can bin them in one read of the frames: cells of a width that is a power of 2, on the multiples of that width, which
+// cover the range of the values included so far. When a frame's values don't fit, the grid moves (its first cell is
+// always that of the smallest value) and, while the range spans more cells than it has, doubles its width, each new
+// cell the union of two old ones; the values keep their cell, since floor(v / 2w) = floor(floor(v / w) / 2) exactly.
+// The bins are the equal-width bins of [lo, hi] with their edges snapped to the nearest cell boundary, so a bin is a
+// union of whole cells and its edges are within half a cell of lo + k (hi - lo) / bins.
+class LevelGrid
+{
+public:
+    explicit LevelGrid(int cells);
+
+    // Includes the finite values from lo to hi (lo <= hi); returns whether the cells changed (moved or coarser).
+    bool include(double lo, double hi);
+    bool empty() const { return !(_lo <= _hi); }
+    int cells() const { return _cells; }
+    // the cell of v, a value within the range included
+    int cell(double v) const;
+    // the cell in this grid of cell i of grid before, which this one includes (the same or a coarser width)
+    int map(const LevelGrid& before, int i) const;
+    double width() const; // a power of 2
+    std::int64_t origin() const { return _origin; } // the index of cell 0 on the multiples of width()
+    double lo() const { return _lo; }
+    double hi() const { return _hi; }
+    // the bin of each cell among bins bins (all 0 for a range of one value, within 1e-12 relative, as measure()'s)
+    std::vector<int> bins(int bins) const;
+
+private:
+    // the cells from the cell of lo to that of hi at the width 2^exponent, minus 1
+    double span(int exponent) const;
+
+    int _cells;
+    int _exponent = 0;
+    std::int64_t _origin = 0;
+    double _lo = kInfinity;
+    double _hi = -kInfinity;
+};
+
 // One LevelStats per bin of at least kMinBinPixels pixels, in increasing level.
 struct SampleStats
 {

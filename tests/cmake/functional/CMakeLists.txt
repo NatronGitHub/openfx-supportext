@@ -311,6 +311,9 @@ add_subdirectory(otherdir)
 #      refusal of a sample without grain, compare() (seeds pass, a 10 % size or intensity change fails), and
 #      nonNegativeAmplitude (each bound active on rendered grain; boundAmplitude() against a brute-force search).
 #      Built with -O2 (see sx_test_optimise below); functional_grain_fit_twin checks parity/grainfit.py against it.
+#    - grain_measure: the one-read measurement of ofxsGrainFit.h: LevelGrid's cells (doubling upwards, downwards and
+#      both ways, the finest width that fits, every value keeping its cell, the snapped bin edges within half a
+#      cell). Built with -O2.
 #    - grain_analyze: GrainFit::analyzeSample() (ofxsGrainAnalyze.h, GRAINFIT) on the fake host, with synthetic grain
 #      of GrainOFX's model: the fitted sizes, intensities and blacks on 8-bit, 16-bit and float RGBA and 8-bit RGB
 #      samples, at render scales 1 and 0.5 and pixel aspect ratios 1 and 2, the fit options kept for a refit, the
@@ -581,6 +584,9 @@ target_compile_options(functional_unconnected_clips PRIVATE $<IF:$<CXX_COMPILER_
 sx_test_program(functional_grain_fit grain_fit.cpp)
 supportext_add_sources(functional_grain_fit COMPONENTS GRAINFIT)
 sx_test_optimise(functional_grain_fit)
+sx_test_program(functional_grain_measure grain_measure.cpp)
+supportext_add_sources(functional_grain_measure COMPONENTS GRAINFIT)
+sx_test_optimise(functional_grain_measure)
 sx_test_program(functional_grain_analyze grain_analyze.cpp)
 supportext_add_sources(functional_grain_analyze COMPONENTS GRAINFIT)
 sx_test_optimise(functional_grain_analyze)
