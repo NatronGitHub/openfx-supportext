@@ -619,6 +619,32 @@ if(Python3_Interpreter_FOUND AND _sx_numpy EQUAL 0)
 else()
   message(STATUS "functional_grain_fit_twin: no Python 3 with numpy, not defined")
 endif()
+# functional_gpu_reference: the C++ reference build of the GPU kernels (GPU_REFERENCE, doc/gpu-layer.md) against
+# SupportExt's CPU functions (see gpu_reference.cpp): ofxsGPUCopyMaskMix against PixelCopierPremultMaskMix, the pixel
+# functions against ofxsUnPremult, ofxsPremultMaskMixPix and ofxsMaskMixPix, the 1D pass, the two-pass filter and the 2D
+# gather against the CPU filters' 1D rule and its limit arithmetic, the parameter blocks, the IEEE semantics and the
+# subnormal probe; header-only, built with -O2. functional_gpu_dialect_opencl and functional_gpu_dialect_metal: the same
+# kernels compile as OpenCL C 1.2 and MSL 3.0, warnings as errors (gpu_dialect.cmake), or are skipped without a compiler
+sx_test_program(functional_gpu_reference gpu_reference.cpp)
+supportext_add_sources(functional_gpu_reference COMPONENTS GPU_REFERENCE)
+sx_test_optimise(functional_gpu_reference)
+find_program(SX_OPENCL_CLANG NAMES clang clang-22 clang-21 clang-20 clang-19 clang-18 DOC "a clang that compiles OpenCL C, for functional_gpu_dialect_opencl")
+find_program(SX_XCRUN NAMES xcrun DOC "xcrun, for functional_gpu_dialect_metal")
+foreach(_backend opencl metal)
+  if(_backend STREQUAL "opencl")
+    set(_compiler "${SX_OPENCL_CLANG}")
+  else()
+    set(_compiler "${SX_XCRUN}")
+  endif()
+  if(NOT _compiler)
+    set(_compiler "")
+  endif()
+  add_test(NAME functional_gpu_dialect_${_backend}
+           COMMAND "${CMAKE_COMMAND}" -DBACKEND=${_backend} "-DCOMPILER=${_compiler}" "-DSUPPORTEXT=${SX_SUPPORTEXT_DIR}"
+                   "-DTESTS=${CMAKE_CURRENT_SOURCE_DIR}" "-DWORK=${CMAKE_CURRENT_BINARY_DIR}/gpu_dialect"
+                   -P "${CMAKE_CURRENT_SOURCE_DIR}/gpu_dialect.cmake")
+  set_tests_properties(functional_gpu_dialect_${_backend} PROPERTIES SKIP_REGULAR_EXPRESSION "SKIPPED: ")
+endforeach()
 sx_test_program(functional_choice_by_id choice_by_id.cpp)
 supportext_add_sources(functional_choice_by_id COMPONENTS SHUTTER RAMP TRANSFORM_INTERACT GENERATOR)
 # the threads case runs the fake host's std::thread suite (SxMock::setThreads)

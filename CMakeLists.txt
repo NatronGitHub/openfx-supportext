@@ -51,7 +51,7 @@ if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
   target_compile_definitions(SupportExtCheck PRIVATE
     OFX_EXTENSIONS_VEGAS OFX_EXTENSIONS_NUKE OFX_EXTENSIONS_NATRON OFX_EXTENSIONS_TUTTLE
     OFX_SUPPORTS_OPENGLRENDER $<$<BOOL:${APPLE}>:GL_SILENCE_DEPRECATION>)
-  supportext_add_sources(SupportExtCheck ALL)
+  supportext_add_sources(SupportExtCheck ALL COMPONENTS GPU_REFERENCE)
   # every public header on its own, in one generated source each, so that each is self-contained and
   # compiled in the standard of this check, also the header-only ones that no SupportExt source
   # includes (ofxsMerging.h, ofxsCopier.h...); ofxsOGLDebug.h after the OpenGL header it requires.
@@ -66,6 +66,22 @@ if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
     file(GENERATE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/headers/${_n}.cpp" CONTENT "${_content}")
     target_sources(SupportExtCheck PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/headers/${_n}.cpp")
   endforeach()
+  # the GPU kernel headers (gpu/, doc/gpu-layer.md), which are not ordinary headers, each on its own as the C++ reference
+  # build compiles them (ofxsGPUReference.h): inside namespace OFX::GPUReference, unsuffixed float literals as errors
+  # (-Wdouble-promotion); the OpenCL and Metal compatibility headers are compiled by tests/cmake's
+  # functional_gpu_dialect instead. ofxsGPU.h also without the OFX extensions, since the GPU API is standard OFX 1.5.
+  file(GLOB _sx_gpu_headers RELATIVE "${CMAKE_CURRENT_LIST_DIR}" CONFIGURE_DEPENDS "${CMAKE_CURRENT_LIST_DIR}/gpu/*.h")
+  foreach(_h IN LISTS _sx_gpu_headers)
+    get_filename_component(_n "${_h}" NAME_WE)
+    if(NOT _n MATCHES "^ofxsGPUCompat(OpenCL|Metal|CUDA)$")
+      file(GENERATE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/headers/gpu_${_n}.cpp" CONTENT
+           "#include \"ofxsGPUReference.h\"\nOFXS_GPU_REFERENCE_BEGIN\n#include \"${_h}\"\nOFXS_GPU_REFERENCE_END\n")
+      target_sources(SupportExtCheck PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/headers/gpu_${_n}.cpp")
+    endif()
+  endforeach()
+  add_library(SupportExtGPUStandardCheck OBJECT "${CMAKE_CURRENT_BINARY_DIR}/headers/ofxsGPU.cpp")
+  target_include_directories(SupportExtGPUStandardCheck PRIVATE
+    "${CMAKE_CURRENT_LIST_DIR}" "${OPENFX_DIR}/include" "${OPENFX_DIR}/Support/include")
   # ofxsOGLFunctions_mesa.cpp (the OSMESA option) needs an OSMesa::OSMesa target:
   # compile it without HAVE_OSMESA, which at least checks it is a valid file
   target_sources(SupportExtCheck PRIVATE "${CMAKE_CURRENT_LIST_DIR}/ofxsOGLFunctions_mesa.cpp")
