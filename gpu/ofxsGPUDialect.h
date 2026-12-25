@@ -1,0 +1,277 @@
+/* -*- mode: c++; tab-width: 4; indent-tabs-mode: nil; c-basic-offset: 4; -*- */
+/* ***** BEGIN LICENSE BLOCK *****
+ * This file is part of openfx-supportext <https://github.com/NatronGitHub/openfx-supportext>,
+ * (C) 2018-2026 The Natron Developers
+ *
+ * openfx-supportext is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation; either version 2 of the License, or
+ * (at your option) any later version.
+ *
+ * openfx-supportext is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with openfx-supportext.  If not, see <http://www.gnu.org/licenses/gpl-2.0.html>
+ * ***** END LICENSE BLOCK ***** */
+
+/*
+ * The GPU kernel dialect (doc/gpu-layer.md, Section 3): one kernel source compiles as OpenCL C 1.2, as MSL 3.0 and
+ * as C++17 to C++23, with the macros of the compatibility header that the backend macro selects (exactly one of
+ * OFXS_GPU_BACKEND_OPENCL, OFXS_GPU_BACKEND_METAL, OFXS_GPU_BACKEND_CPP and, later, OFXS_GPU_BACKEND_CUDA), and the
+ * helpers below, which are the same on every backend (Section 3.3):
+ * - comparison-based min, max and clamps, which give the results of std::min, std::max and ofxsNonFinite.h's clamps,
+ *   NaN included (the built-in min, max, fmin, fmax and clamp differ on NaN, and are not used);
+ * - float-float arithmetic: a value h + l of two floats, from error-free products (fma) and sums;
+ * - the summation accumulator OfxsGPUSum of the filters (Section 8.2).
+ * Every float-float step is its own statement, so that contraction within an expression can't reach it.
+ * The language subset (Section 3.1): C99 statements, typedef'd structs, int, unsigned int, float and the dialect's
+ * integer types, float literals with the f suffix only; no templates, references, overloading, double, bool in
+ * arguments or blocks, vector types, atomics, barriers or local memory.
+ */
+
+#ifndef openfx_supportext_gpu_ofxsGPUDialect_h
+#define openfx_supportext_gpu_ofxsGPUDialect_h
+
+#if (defined(OFXS_GPU_BACKEND_OPENCL) + defined(OFXS_GPU_BACKEND_METAL) + defined(OFXS_GPU_BACKEND_CPP) + \
+     defined(OFXS_GPU_BACKEND_CUDA)) != 1
+#error "ofxsGPUDialect.h: define exactly one of OFXS_GPU_BACKEND_OPENCL, OFXS_GPU_BACKEND_METAL, OFXS_GPU_BACKEND_CPP and OFXS_GPU_BACKEND_CUDA"
+#endif
+
+#if defined(OFXS_GPU_BACKEND_OPENCL)
+#include "ofxsGPUCompatOpenCL.h"
+#elif defined(OFXS_GPU_BACKEND_METAL)
+#include "ofxsGPUCompatMetal.h"
+#elif defined(OFXS_GPU_BACKEND_CPP)
+#include "ofxsGPUCompatCPP.h"
+#elif defined(OFXS_GPU_BACKEND_CUDA)
+#include "ofxsGPUCompatCUDA.h"
+#endif
+
+// std::min(a, b), NaN included: std::min(NaN, 1) is NaN, std::min(1, NaN) is 1
+OFXS_GPU_FUNC float
+ofxsGPUMinF(float a,
+            float b)
+{
+    return (b < a) ? b : a;
+}
+
+// std::max(a, b), NaN included: std::max(0, NaN) is 0, std::max(NaN, 0) is NaN
+OFXS_GPU_FUNC float
+ofxsGPUMaxF(float a,
+            float b)
+{
+    return (a < b) ? b : a;
+}
+
+// clampToUnit (ofxsNonFinite.h): [0, 1], NaN gives 0
+OFXS_GPU_FUNC float
+ofxsGPUClampToUnit(float v)
+{
+    return (v >= 0.f) ? ( (v < 1.f) ? v : 1.f ) : 0.f;
+}
+
+// clampToFloatRange (ofxsNonFinite.h): +-inf gives +-FLT_MAX, NaN gives 0
+OFXS_GPU_FUNC float
+ofxsGPUClampToFloatRange(float v)
+{
+    return (v > -OFXS_GPU_FLT_MAX) ? ( (v < OFXS_GPU_FLT_MAX) ? v : OFXS_GPU_FLT_MAX )
+                                   : ( (v < 0.f) ? -OFXS_GPU_FLT_MAX : 0.f );
+}
+
+OFXS_GPU_FUNC int
+ofxsGPUMinI(int a,
+            int b)
+{
+    return (b < a) ? b : a;
+}
+
+OFXS_GPU_FUNC int
+ofxsGPUMaxI(int a,
+            int b)
+{
+    return (a < b) ? b : a;
+}
+
+OFXS_GPU_FUNC int
+ofxsGPUClampI(int v,
+              int lo,
+              int hi)
+{
+    return ofxsGPUMaxI( lo, ofxsGPUMinI(v, hi) );
+}
+
+OFXS_GPU_FUNC OFXS_GPU_INT64
+ofxsGPUMinI64(OFXS_GPU_INT64 a,
+              OFXS_GPU_INT64 b)
+{
+    return (b < a) ? b : a;
+}
+
+OFXS_GPU_FUNC OFXS_GPU_INT64
+ofxsGPUMaxI64(OFXS_GPU_INT64 a,
+              OFXS_GPU_INT64 b)
+{
+    return (a < b) ? b : a;
+}
+
+OFXS_GPU_FUNC OFXS_GPU_INT64
+ofxsGPUClampI64(OFXS_GPU_INT64 v,
+                OFXS_GPU_INT64 lo,
+                OFXS_GPU_INT64 hi)
+{
+    return ofxsGPUMaxI64( lo, ofxsGPUMinI64(v, hi) );
+}
+
+// A float-float value: the exact sum hi + lo, with |lo| at most half an ulp of hi (about 48 significant bits)
+typedef struct OfxsGPUFF
+{
+    float hi;
+    float lo;
+} OfxsGPUFF;
+
+OFXS_GPU_FUNC OfxsGPUFF
+ofxsGPUMakeFF(float hi,
+              float lo)
+{
+    OfxsGPUFF r;
+
+    r.hi = hi;
+    r.lo = lo;
+
+    return r;
+}
+
+// a * b as hi + lo, exactly where nothing overflows or underflows (Muller et al. 2018, 4.4: the product with an FMA)
+OFXS_GPU_FUNC OfxsGPUFF
+ofxsGPUTwoProd(float a,
+               float b)
+{
+    const float h = a * b;
+    const float l = fma(a, b, -h);
+
+    return ofxsGPUMakeFF(h, l);
+}
+
+// a + b as s + e, exactly (Knuth's 2Sum, Muller et al. 2018, 4.3: six operations, no ordering of a and b)
+OFXS_GPU_FUNC OfxsGPUFF
+ofxsGPUTwoSum(float a,
+              float b)
+{
+    const float s = a + b;
+    const float bb = s - a;
+    const float ab = s - bb;
+    const float db = b - bb;
+    const float da = a - ab;
+    const float e = da + db;
+
+    return ofxsGPUMakeFF(s, e);
+}
+
+// a + b as s + e where a is 0 or |a| >= |b| (Fast2Sum, Muller et al. 2018, 4.3)
+OFXS_GPU_FUNC OfxsGPUFF
+ofxsGPUFastTwoSum(float a,
+                  float b)
+{
+    const float s = a + b;
+    const float z = s - a;
+    const float e = b - z;
+
+    return ofxsGPUMakeFF(s, e);
+}
+
+// x + y, the accurate double-word addition (Joldes, Muller and Popescu 2017, Algorithm 6): relative error at most
+// 3u^2 / (1 - 4u), u = 2^-24, whatever the signs
+OFXS_GPU_FUNC OfxsGPUFF
+ofxsGPUFFAdd(OfxsGPUFF x,
+             OfxsGPUFF y)
+{
+    const OfxsGPUFF s = ofxsGPUTwoSum(x.hi, y.hi);
+    const OfxsGPUFF t = ofxsGPUTwoSum(x.lo, y.lo);
+    const float c = s.lo + t.hi;
+    const OfxsGPUFF v = ofxsGPUFastTwoSum(s.hi, c);
+    const float w = t.lo + v.lo;
+
+    return ofxsGPUFastTwoSum(v.hi, w);
+}
+
+// x + a * b, the product error-free
+OFXS_GPU_FUNC OfxsGPUFF
+ofxsGPUFFAddProd(OfxsGPUFF x,
+                 float a,
+                 float b)
+{
+    return ofxsGPUFFAdd( x, ofxsGPUTwoProd(a, b) );
+}
+
+// hi + lo rounded once to float
+OFXS_GPU_FUNC float
+ofxsGPUFFToFloat(OfxsGPUFF x)
+{
+    return x.hi + x.lo;
+}
+
+// The weighted sum of the filters (doc/gpu-layer.md, Section 8.2), in one pass over the taps: NaN if a tap is NaN;
+// else +-inf by the sign of the limit coefficient m of the infinite taps (the sum of their weights times their
+// signs), where it is not 0; else the finite part f. The weights are scaled by 2^-s on the host (sum |w| <= 1), so
+// that no partial sum overflows; the result is multiplied back by the exact power of two scaleUp = 2^s.
+typedef struct OfxsGPUSum
+{
+    int nanFlag; // 1 once a NaN tap was added
+    OfxsGPUFF m; // the limit coefficient of the infinite taps
+    OfxsGPUFF f; // the finite part
+} OfxsGPUSum;
+
+OFXS_GPU_FUNC OfxsGPUSum
+ofxsGPUSumInit(void)
+{
+    OfxsGPUSum s;
+
+    s.nanFlag = 0;
+    s.m = ofxsGPUMakeFF(0.f, 0.f);
+    s.f = ofxsGPUMakeFF(0.f, 0.f);
+
+    return s;
+}
+
+// adds w v, for the scaled weight w (a float-float value) and the tap v
+OFXS_GPU_FUNC void
+ofxsGPUSumAdd(OFXS_GPU_PRIVATE OfxsGPUSum* s,
+              OfxsGPUFF w,
+              float v)
+{
+    if ( isnan(v) ) {
+        s->nanFlag = 1;
+    } else if ( isinf(v) ) {
+        const OfxsGPUFF sw = (v > 0.f) ? w : ofxsGPUMakeFF(-w.hi, -w.lo);
+        s->m = ofxsGPUFFAdd(s->m, sw);
+    } else {
+        // w v = hi v + lo v: hi v exactly, and lo v + the error of hi v rounded once, then renormalized
+        const OfxsGPUFF p = ofxsGPUTwoProd(w.hi, v);
+        const float t = fma(w.lo, v, p.lo);
+        s->f = ofxsGPUFFAdd( s->f, ofxsGPUTwoSum(p.hi, t) );
+    }
+}
+
+// the result of the sum, times the exact power of two scaleUp
+OFXS_GPU_FUNC float
+ofxsGPUSumResult(OFXS_GPU_PRIVATE const OfxsGPUSum* s,
+                 float scaleUp)
+{
+    if (s->nanFlag) {
+        return OFXS_GPU_NAN;
+    }
+    if (s->m.hi > 0.f) {
+        return OFXS_GPU_INFINITY;
+    }
+    if (s->m.hi < 0.f) {
+        return -OFXS_GPU_INFINITY;
+    }
+    const float f = ofxsGPUFFToFloat(s->f);
+
+    return f * scaleUp;
+}
+
+#endif // openfx_supportext_gpu_ofxsGPUDialect_h
