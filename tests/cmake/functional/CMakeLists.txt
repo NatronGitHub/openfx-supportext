@@ -315,8 +315,9 @@ add_subdirectory(otherdir)
 #      both ways, the finest width that fits, every value keeping its cell, the snapped bin edges within half a
 #      cell); MeasureAccumulator against common/SxGrainMeasureRef.h, the measurement of all the frames at once on
 #      the same snapped edges (the same bins and counts, every statistic within 2e-11 of its scale, on samples whose
-#      cells double, whose distant cells end in one bin, and whose grain mean is large against its sigma). Built
-#      with -O2.
+#      cells double, whose distant cells end in one bin, and whose grain mean is large against its sigma), and its
+#      peak memory (operator new replaced), bounded from 4 to 256 frames and growing by less than a byte per pixel
+#      and frame from 64 to 256 frames. Built with -O2.
 #    - grain_analyze: GrainFit::analyzeSample() (ofxsGrainAnalyze.h, GRAINFIT) on the fake host, with synthetic grain
 #      of GrainOFX's model: the fitted sizes, intensities and blacks on 8-bit, 16-bit and float RGBA and 8-bit RGB
 #      samples, at render scales 1 and 0.5 and pixel aspect ratios 1 and 2, the fit options kept for a refit, the
@@ -587,7 +588,7 @@ target_compile_options(functional_unconnected_clips PRIVATE $<IF:$<CXX_COMPILER_
 sx_test_program(functional_grain_fit grain_fit.cpp)
 supportext_add_sources(functional_grain_fit COMPONENTS GRAINFIT)
 sx_test_optimise(functional_grain_fit)
-sx_test_program(functional_grain_measure grain_measure.cpp)
+sx_test_program(functional_grain_measure grain_measure.cpp grain_measure_alloc.cpp)
 supportext_add_sources(functional_grain_measure COMPONENTS GRAINFIT)
 sx_test_optimise(functional_grain_measure)
 sx_test_program(functional_grain_analyze grain_analyze.cpp)

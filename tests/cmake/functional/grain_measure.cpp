@@ -18,13 +18,18 @@
 //   autocovariances, frame correlations) is the same within kTolerance, relative to its scale (the largest level,
 //   the channel's sigma, its variance for the autocovariances, 1 for the ratios), and a NaN frame correlation is NaN
 //   in both; the largest difference is printed; measure() gives the accumulator's statistics;
-// - a frame without an image (nullptr) gives the statistics of a frame of NaN pixels, which keeps the frame lags.
+// - a frame without an image (nullptr) gives the statistics of a frame of NaN pixels, which keeps the frame lags;
+// - the peak memory of the accumulator (operator new replaced, counting the bytes allocated), with a source and with
+//   a local mean, on strips whose pairs across the edges are pairs of distant cells: it grows by at most kPeakGrowth
+//   from 4 to 256 frames, and by at most kPeakBytesPerPixelFrame per pixel and frame from 64 to 256 frames, where a
+//   frame held would add 16 bytes per pixel; the peaks are printed.
 // Why: measure() reads each frame once, so that a long sample needs the memory of a few frames, and bins the levels
 // before it knows their whole range.
 //
 // Prints one line per failed check, and exits with 0 if all passed.
 #include <algorithm>
 #include <cmath>
+#include <cstddef>
 #include <cstdint>
 #include <cstdio>
 #include <limits>
@@ -38,6 +43,13 @@
 
 #include "ofxsGrainFit.h"
 
+// grain_measure_alloc.cpp: the bytes allocated with operator new and not freed yet, and their peak since resetPeak()
+namespace SxAllocation {
+std::size_t live();
+std::size_t peak();
+void resetPeak();
+} // namespace SxAllocation
+
 namespace {
 namespace GF = OFX::GrainFit;
 
@@ -45,6 +57,11 @@ constexpr int kCells = 256;
 // the largest difference between the accumulator and the reference on its grid, relative to each statistic's scale
 // (measured: 1.3e-11, on Apple clang and GCC 13, default and -march=x86-64-v3)
 constexpr double kTolerance = 2e-11;
+// the largest growth of the accumulator's peak memory from 4 to 256 frames, the pair cells that the later frames add
+// (measured: 17 % with a local mean, 0 with a source), and per pixel and frame from 64 to 256 frames (measured: 0.11
+// bytes with a local mean, 0 with a source)
+constexpr double kPeakGrowth = 1.2;
+constexpr double kPeakBytesPerPixelFrame = 0.5;
 
 // A sample: strips of levels that move by drift per frame and grow by growth per frame (the level of frame f is
 // times growth^f), a grain of amplitude amp (a box-filtered uniform noise, so that its lags correlate) plus offset,
@@ -330,7 +347,46 @@ checkMissingFrame()
                                                                  k.options);
     SxGrainMeasureRef::Difference d;
     const bool same = SxGrainMeasureRef::compareStats(ref, acc.stats(), d);
-    SxCheck::check(same && d.largest <= kTolerance, "a frame without an image: the statistics of a frame of NaN pixels");
+    SxCheck::check(same && d.largest <= kTolerance,
+                   "a frame without an image: the statistics of a frame of NaN pixels");
+}
+// The peak memory of the accumulator stays bounded as the frame count grows: frames of 64 x 64 pixels with frame lags
+// of 1 and 2 and lags up to 16, on a plate whose levels drift, measured over 4, 64 and 256 frames (the frames
+// themselves are allocated before). The pair tables of 34 lags dominate it (about 24 MB); the map of the pairs of
+// distant cells grows as the levels move to new cells, up to the cells' count squared, and the regrids collapse it.
+void
+checkPeakMemory()
+{
+    const int width = 64;
+    const int height = 64;
+    for (bool withSource : { true, false }) {
+        Case k = randomCase(91, width, height, 256, withSource, 8, 0., 0.05, 0., 0.01);
+        k.options.frameLags = { 1, 2 };
+        k.options.maxLag = 16;
+        std::vector<std::size_t> peaks;
+        for (int frames : { 4, 64, 256 }) {
+            Case part = k;
+            part.frames = frames;
+            const std::size_t before = SxAllocation::live();
+            SxAllocation::resetPeak();
+            {
+                const GF::MeasureAccumulator acc = accumulate(part);
+                const GF::SampleStats stats = acc.stats();
+                SxCheck::check(!stats.levels.empty(), "peak memory: levels measured");
+            }
+            peaks.push_back(SxAllocation::peak() - before);
+            std::printf("peak memory, %s, %d frames of %d x %d: %zu bytes (%.1f per pixel)\n",
+                        withSource ? "source" : "local mean", frames, width, height, peaks.back(),
+                        double( peaks.back() ) / (double(width) * height));
+        }
+        // (all the frames at once would hold 80 bytes per pixel and frame: 84 MB at 256 frames)
+        const std::string what = std::string("peak memory, ") + (withSource ? "source" : "local mean");
+        SxCheck::check(double(peaks[2]) <= kPeakGrowth * double(peaks[0]) && peaks[1] <= peaks[2],
+                       what + ": bounded from 4 to 256 frames");
+        const double perPixelFrame = double(peaks[2] - peaks[1]) / (192. * width * height);
+        std::printf("%s: %.3g bytes per pixel and frame from 64 to 256 frames\n", what.c_str(), perPixelFrame);
+        SxCheck::check(perPixelFrame <= kPeakBytesPerPixelFrame, what + ": no growth per frame from 64 to 256 frames");
+    }
 }
 } // namespace
 
@@ -341,6 +397,7 @@ main()
     SxGrainMeasureRef::Difference overall;
     checkAccumulator(overall);
     checkMissingFrame();
+    checkPeakMemory();
     std::printf("largest relative difference to the reference on the same grid: %.3g (%s)\n", overall.largest,
                 overall.where.c_str());
 
