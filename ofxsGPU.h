@@ -18,15 +18,18 @@
  * ***** END LICENSE BLOCK ***** */
 
 /*
- * The host side of SupportExt's GPU layer (doc/gpu-layer.md, Section 6), plain C++, in namespace OFX. This first
- * part holds what the host code and the C++ reference tests share with the kernels:
+ * The host side of SupportExt's GPU layer (doc/gpu-layer.md, Sections 4 to 7), plain C++, in namespace OFX:
  * - the checks of the parameter blocks' layout (gpu/ofxsGPUParams.h, Section 4.1), and of the codes of their enums
  *   against ofxsMaskMix.h's;
  * - the weight and tap tables of the sums (Sections 4.1 and 8.2): weights computed in double, scaled by 2^-s so that
  *   their magnitudes sum to at most 1, and split into float pairs hi + lo; the kernel multiplies the sum back by the
  *   exact float scaleUp = 2^s;
- * - the first pass of a two-pass separable filter (Section 9.4).
- * The device layer (API choice, render object, buffers, program cache, errors) comes with the backends.
+ * - the first pass of a two-pass separable filter (Section 9.4);
+ * - the device interface (Section 6.1): the API of a render, the "supported" properties, the render object that
+ *   launches the kernels embedded by supportext_gpu_kernels() (Section 5) on the host's queue, and the errors that
+ *   make the host render on the CPU (Section 7). GPU handles appear only as void*: this header includes no OpenCL,
+ *   Metal or CUDA header. The component GPU of cmake/SupportExt.cmake compiles the implementation, ofxsGPU.cpp and
+ *   its backends.
  */
 
 #ifndef openfx_supportext_ofxsGPU_h
@@ -36,10 +39,16 @@
 #include <cmath>
 #include <cstddef> // offsetof
 #include <cstdint>
+#include <initializer_list>
+#include <memory>
 #include <optional>
+#include <string>
+#include <type_traits>
 #include <vector>
 
 #include "ofxCore.h" // OfxRectI
+#include "ofxGPURender.h" // the statuses and properties of GPU renders
+#include "ofxsImageEffect.h"
 #include "ofxsMaskMix.h" // the enums whose codes the blocks carry
 
 #include "gpu/ofxsGPUParams.h"
@@ -252,6 +261,251 @@ ofxsGPUSeparableFirstPass(const OfxRectI& renderWindow,
 
     return window;
 }
+/// A kernel source embedded by supportext_gpu_kernels() (Section 5): the text with its includes inlined, its length
+/// without the final NUL, and the SHA-256 of the text in hexadecimal, which keys the program caches
+struct GPUKernelSource
+{
+    const char* text;
+    std::size_t length;
+    const char* sha256;
+};
+
+/// Declares OFX::GPUKernels::name, embedded by supportext_gpu_kernels(<target> name SOURCES ...); at global scope
+#define OFXS_GPU_DECLARE_KERNELS(name) \
+    namespace OFX { namespace GPUKernels { extern const ::OFX::GPUKernelSource name; } }
+
+/// The GPU APIs (Section 6.1)
+enum class GPUApiEnum
+{
+    eGPUApiNone,
+    eGPUApiOpenCL,
+    eGPUApiMetal,
+    eGPUApiCUDA
+};
+
+/// A set of GPU APIs: GPUApiSet{GPUApiEnum::eGPUApiOpenCL, GPUApiEnum::eGPUApiMetal}
+class GPUApiSet
+{
+public:
+    GPUApiSet() = default;
+    GPUApiSet(std::initializer_list<GPUApiEnum> apis)
+    {
+        for (GPUApiEnum a : apis) {
+            insert(a);
+        }
+    }
+
+    void insert(GPUApiEnum a) { _bits |= bit(a); }
+    void erase(GPUApiEnum a) { _bits &= ~bit(a); }
+    bool contains(GPUApiEnum a) const { return (a != GPUApiEnum::eGPUApiNone) && ( (_bits & bit(a)) != 0 ); }
+    bool empty() const { return _bits == 0; }
+
+private:
+    static unsigned bit(GPUApiEnum a) { return (a == GPUApiEnum::eGPUApiNone) ? 0u : ( 1u << static_cast<unsigned>(a) ); }
+
+    unsigned _bits = 0;
+};
+
+/// A GPU render that can't be done, with kOfxStatGPURenderFailed or kOfxStatGPUOutOfMemory (Section 7): the Support
+/// library returns the status to the host, which then renders on the CPU
+class GPUError
+    : public OFX::Exception::Suite
+{
+public:
+    GPUError(OfxStatus status,
+             const std::string& message)
+        : OFX::Exception::Suite(status)
+        , _message( std::make_shared<const std::string>(message) )
+    {
+    }
+
+    const char* what() const OFX_NOTHROW override { return _message->c_str(); }
+
+private:
+    std::shared_ptr<const std::string> _message; // shared, so that copying the exception can't throw (E.16)
+};
+
+/// Called last in each plug-in factory's load(), and in its unload(): the last unload releases the cached programs
+void ofxsGPULoad();
+void ofxsGPUUnload();
+
+/// The APIs of apis that this build has (OpenCL on platforms other than Apple's, Metal on Apple's) and that the
+/// environment variable OFXS_GPU_DISABLE doesn't turn off (1 or all: every API; else a comma-separated list of
+/// opencl, metal and cuda)
+GPUApiSet ofxsGPUAvailable(const GPUApiSet& apis);
+
+/// In describe: declares the APIs of ofxsGPUAvailable(apis) "supported" (kOfxImageEffectPropOpenCLRenderSupported,
+/// kOfxImageEffectPropMetalRenderSupported); the CPU render stays supported
+void ofxsGPUDescribe(ImageEffectDescriptor& desc, const GPUApiSet& apis);
+
+/// On an instance (its constructor, changedParam): the same properties, true for the APIs of ofxsGPUAvailable(apis)
+/// and false for the others that the build has; the empty set for parameters that select a CPU-only path (R17)
+void ofxsGPUSetInstanceSupport(ImageEffect& effect, const GPUApiSet& apis);
+
+/// In render: the API that the host enabled, or eGPUApiNone for a CPU render. Throws a GPUError with
+/// kOfxStatGPURenderFailed if more than one API is enabled, for a Metal texture render, and for an API that no
+/// ofxsGPUDescribe() of this binary declared or that ofxsGPUAvailable() leaves out.
+GPUApiEnum ofxsGPUApiFromArgs(const RenderArguments& args);
+
+/// An image of a GPU render (Section 4.2): its buffer (a cl_mem or an id<MTLBuffer>) and descriptor. An absent image
+/// (null) has present = 0 and binds no buffer. Throws a GPUError with kOfxStatGPURenderFailed for an OpenCL image,
+/// a depth other than 8-bit, 16-bit and float, a component count other than 1 to 4, and row bytes that are not
+/// positive multiples of the sample size at least as large as a row.
+class GPUImage
+{
+public:
+    explicit GPUImage(const Image* image);
+
+    const OfxsGPUImageDesc& desc() const { return _desc; }
+    void* handle() const { return _handle; }
+    /// the bytes that the bounds need in the buffer
+    std::uint64_t bytes() const { return _bytes; }
+
+private:
+    OfxsGPUImageDesc _desc;
+    void* _handle;
+    std::uint64_t _bytes;
+};
+
+/// A scratch or uploaded buffer of a GPURender, owned by it: valid until the render object is destroyed. A scratch
+/// buffer has a float descriptor (desc().present = 1); an uploaded table has none (present = 0).
+class GPUBuffer
+{
+public:
+    const OfxsGPUImageDesc& desc() const { return _desc; }
+    void* handle() const { return _handle; }
+
+private:
+    friend class GPURender;
+    GPUBuffer(void* handle,
+              const OfxsGPUImageDesc& desc)
+        : _desc(desc)
+        , _handle(handle)
+    {
+    }
+
+    OfxsGPUImageDesc _desc;
+    void* _handle;
+};
+
+class GPUArg;
+class GPURender;
+
+/// The argument for an image or a scratch buffer that the kernel writes
+template <class T>
+GPUArg ofxsGPUOutput(const T& imageOrBuffer);
+
+/// An argument of GPURender::launch(): an image or a buffer that the kernel reads, or with ofxsGPUOutput() one it
+/// writes, whose bounds must then contain the launch window. It refers to its image or buffer, so it lives only in
+/// a launch's brace list: launch(..., { s, ofxsGPUOutput(d) }, ...), never in a variable or a container.
+class GPUArg
+{
+public:
+    // implicit, so that a launch's arguments are a brace list of images and buffers
+    GPUArg(const GPUImage& image)
+        : _handle( image.handle() )
+        , _desc( &image.desc() )
+        , _bytes( image.bytes() )
+        , _hostImage(true)
+        , _writes(false)
+    {
+    }
+
+    GPUArg(const GPUBuffer& buffer)
+        : _handle( buffer.handle() )
+        , _desc( &buffer.desc() )
+        , _bytes(0)
+        , _hostImage(false)
+        , _writes(false)
+    {
+    }
+
+private:
+    friend class GPURender;
+    template <class T>
+    friend GPUArg ofxsGPUOutput(const T& imageOrBuffer);
+
+    void* _handle;
+    const OfxsGPUImageDesc* _desc;
+    std::uint64_t _bytes; ///< for an image of the host, the bytes its bounds need in its buffer
+    bool _hostImage;
+    bool _writes;
+};
+
+template <class T>
+GPUArg
+ofxsGPUOutput(const T& imageOrBuffer)
+{
+    GPUArg a(imageOrBuffer);
+
+    a._writes = true;
+
+    return a;
+}
+
+namespace GPUDetail {
+class Backend;
+}
+
+/// One per GPU render action (Section 6.1): the host's queue, the device found from it, the render's scratch and
+/// uploaded buffers, and the launches. Every method throws a GPUError on failure; the destructor releases the
+/// buffers and submits the launched work without waiting for it, unless an exception is unwinding the render, where
+/// it submits nothing that the API lets it withdraw (Section 6.6). Not copyable.
+class GPURender
+{
+public:
+    GPURender(GPUApiEnum api, const RenderArguments& args);
+    ~GPURender();
+    GPURender(const GPURender&) = delete;
+    GPURender& operator=(const GPURender&) = delete;
+
+    GPUApiEnum api() const { return _api; }
+    /// the name of the device, for diagnostics and tests
+    std::string deviceName() const;
+
+    /// A float scratch buffer of nComponents per pixel over bounds, not initialized (Section 4.3)
+    GPUBuffer scratch(const OfxRectI& bounds, int nComponents);
+
+    /// A read-only copy of count table entries (Section 4.1)
+    template <class T>
+    GPUBuffer upload(const T* data,
+                     std::size_t count)
+    {
+        static_assert(std::is_trivially_copyable<T>::value && (sizeof(T) % 4 == 0), "tables have 4-byte members");
+
+        return uploadBytes( data, count * sizeof(T) );
+    }
+
+    /// Fills params.win from window, and launches the kernel kernelName of source over window, with params at index 0
+    /// and args at 1, 2...; builds the program on its first use on the device. An empty window launches nothing.
+    template <class P>
+    void launch(const GPUKernelSource& source,
+                const char* kernelName,
+                P& params,
+                std::initializer_list<GPUArg> args,
+                const OfxRectI& window)
+    {
+        static_assert(std::is_trivially_copyable<P>::value && std::is_standard_layout<P>::value,
+                      "a parameter block of gpu/ofxsGPUParams.h");
+        static_assert(std::is_same<decltype(params.win), OfxsGPUWindow>::value && (offsetof(P, win) == 0),
+                      "a parameter block begins with its window");
+        static_assert(sizeof(P) < 4096, "parameter blocks under 4 KB");
+        params.win.x1 = window.x1;
+        params.win.y1 = window.y1;
+        params.win.x2 = window.x2;
+        params.win.y2 = window.y2;
+        launchBytes(source, kernelName, &params, sizeof(P), args, window);
+    }
+
+private:
+    GPUBuffer uploadBytes(const void* data, std::size_t bytes);
+    void launchBytes(const GPUKernelSource& source, const char* kernelName, const void* params, std::size_t paramBytes,
+                     std::initializer_list<GPUArg> args, const OfxRectI& window);
+
+    GPUApiEnum _api;
+    int _uncaught; // std::uncaught_exceptions() at construction: the destructor discards the work of a failed render
+    std::unique_ptr<GPUDetail::Backend> _backend;
+};
 } // namespace OFX
 
 #endif // openfx_supportext_ofxsGPU_h

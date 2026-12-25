@@ -19,6 +19,9 @@ if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
     set(CMAKE_OSX_DEPLOYMENT_TARGET 14.0 CACHE STRING "Minimum macOS version")
   endif()
   project(SupportExt CXX)
+  if(APPLE)
+    enable_language(OBJCXX) # the Metal backend of the component GPU (ofxsGPUMetal.mm)
+  endif()
 endif()
 include("${CMAKE_CURRENT_LIST_DIR}/cmake/SupportExt.cmake")
 
@@ -45,8 +48,9 @@ if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
       set(CMAKE_COMPILE_WARNING_AS_ERROR ON)
     endif()
   endif()
-  # SupportExtCheck builds as the consumers do; SupportExtGPUReferenceCheck, with GPU_REFERENCE (OFXS_GPU_BACKEND_CPP
-  # and gpu/ on the include path, which no plug-in has), compiles the C++ reference headers
+  # SupportExtCheck builds as the consumers do, the device layer (GPU) included; SupportExtGPUReferenceCheck, with
+  # GPU_REFERENCE (OFXS_GPU_BACKEND_CPP and gpu/ on the include path, which no plug-in has), compiles the C++
+  # reference headers
   foreach(_check SupportExtCheck SupportExtGPUReferenceCheck)
     add_library(${_check} OBJECT)
     target_include_directories(${_check} PRIVATE
@@ -55,7 +59,7 @@ if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
       OFX_EXTENSIONS_VEGAS OFX_EXTENSIONS_NUKE OFX_EXTENSIONS_NATRON OFX_EXTENSIONS_TUTTLE
       OFX_SUPPORTS_OPENGLRENDER $<$<BOOL:${APPLE}>:GL_SILENCE_DEPRECATION>)
   endforeach()
-  supportext_add_sources(SupportExtCheck ALL)
+  supportext_add_sources(SupportExtCheck ALL COMPONENTS GPU)
   supportext_add_sources(SupportExtGPUReferenceCheck COMPONENTS GPU_REFERENCE)
   # every public header on its own, in one generated source each, so that each is self-contained and
   # compiled in the standard of this check, also the header-only ones that no SupportExt source
@@ -78,7 +82,8 @@ if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
   # the GPU kernel headers (gpu/, doc/gpu-layer.md), which are not ordinary headers, each on its own as the C++ reference
   # build compiles them (ofxsGPUReference.h): inside namespace OFX::GPUReference, unsuffixed float literals as errors
   # (-Wdouble-promotion); the OpenCL and Metal compatibility headers are compiled by tests/cmake's
-  # functional_gpu_dialect instead. ofxsGPU.h also without the OFX extensions, since the GPU API is standard OFX 1.5.
+  # functional_gpu_dialect instead. ofxsGPU.h and the component GPU also without the OFX extensions, since the GPU API is
+  # standard OFX 1.5.
   file(GLOB _sx_gpu_headers RELATIVE "${CMAKE_CURRENT_LIST_DIR}" CONFIGURE_DEPENDS "${CMAKE_CURRENT_LIST_DIR}/gpu/*.h")
   foreach(_h IN LISTS _sx_gpu_headers)
     get_filename_component(_n "${_h}" NAME_WE)
@@ -89,8 +94,8 @@ if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
     endif()
   endforeach()
   add_library(SupportExtGPUStandardCheck OBJECT "${CMAKE_CURRENT_BINARY_DIR}/headers/ofxsGPU.cpp")
-  target_include_directories(SupportExtGPUStandardCheck PRIVATE
-    "${CMAKE_CURRENT_LIST_DIR}" "${OPENFX_DIR}/include" "${OPENFX_DIR}/Support/include")
+  target_include_directories(SupportExtGPUStandardCheck PRIVATE "${OPENFX_DIR}/include" "${OPENFX_DIR}/Support/include")
+  supportext_add_sources(SupportExtGPUStandardCheck COMPONENTS GPU)
   # ofxsOGLFunctions_mesa.cpp (the OSMESA option) needs an OSMesa::OSMesa target:
   # compile it without HAVE_OSMESA, which at least checks it is a valid file
   target_sources(SupportExtCheck PRIVATE "${CMAKE_CURRENT_LIST_DIR}/ofxsOGLFunctions_mesa.cpp")

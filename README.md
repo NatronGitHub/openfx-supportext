@@ -129,6 +129,12 @@ their sources and what they link.
   function tables of [ofxsOGLFunctions.h](ofxsOGLFunctions.h)
   (`OGL_FUNCTIONS`, and the `OSMESA` option; see
   [ofxsOGLFunctions-README.md](ofxsOGLFunctions-README.md)).
+- GPU: [ofxsGPU.h](ofxsGPU.h) (`GPU`), OpenCL and Metal renders on the
+  host's queue, with OpenCL loaded at run time and no GPU SDK at build time;
+  `supportext_gpu_kernels()` embeds the kernel sources of
+  [gpu/](gpu/) into the plug-in, and `GPU_REFERENCE` builds the same kernels
+  as C++ for tests. On macOS, the plug-in's project enables `OBJCXX`. See
+  [doc/gpu-layer.md](doc/gpu-layer.md).
 
 Contributing
 ------------
