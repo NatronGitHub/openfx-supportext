@@ -318,9 +318,15 @@ since $\lfloor v / 2w \rfloor = \lfloor \lfloor v / w \rfloor / 2 \rfloor$. The 
 whole range with their edges moved to the nearest cell boundary: within half a cell, at most $1/32$ of a bin up to 8
 bins (a bin spans 16 to 32 cells). It is the one difference from binning on the exact edges: on a source of a few flat
 levels, the bins and their statistics are the same; where the levels spread (a local mean, a ramp), some pixels near an
-edge change bins, which changes the fitted sizes by $0.2\,\%$ at most in `functional_grain_fit`, and by up to $7.6\,\%$ on
-a sample whose bins between strips hold only the pixels at their edges, where the box mean adds the step between the
-strips to the grain.
+edge change bins. How much the fit changes depends on how many pixels the levels between an exact edge and its
+snapped edge hold. On levels spread over flat areas (a local mean of random levels), the fitted sizes change by
+$0.2\,\%$ at most in `functional_grain_fit`. On a clean ramp with a source, each column is one level, so a column whose
+level falls between the two edges moves to the next bin whole: on a ramp of 128 by 128 pixels, 128 pixels, a sixteenth
+of a bin, cross each edge that they straddle, and the fitted sizes, the intensities and the blacks (relative to the
+channel's amplitude) change by up to $0.42\,\%$, $0.48\,\%$ and $0.49\,\%$, the mix by $6 \cdot 10^{-4}$; a ramp whose
+columns all fall on the same side of both edges keeps the same bins. The change is largest on a sample whose bins
+between strips hold only the pixels at their edges, where the box mean adds the step between the strips to the grain:
+up to $7.6\,\%$ on the sizes.
 
 Each statistic is computed per frame, on the grain centred on the frame's own means, and merged into the totals of the
 frames before, never summed as raw powers over the whole sample, which would lose precision to cancellation when the

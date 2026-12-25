@@ -37,10 +37,11 @@
 //   the aperiodic lattice hardly at all;
 // - snapped edges: measure()'s bins, whose edges are snapped to its cells of the level value, against the exact edges
 //   of SxGrainMeasureRef::measure(), on the 4 strips and on 16 random levels over 1 and 3 drifting frames, with a
-//   source and with a local mean, at the irregularity 0.3 with the mix 0.4 and 1.3 with 0: the same flags and bin
-//   counts, and the fit's sizes, intensities, blacks and mix within kSnap (the same bins; bins moved; bins moved on
-//   the strips' edges, which the box mean contaminates), set just above the largest changes measured, which are
-//   printed;
+//   source and with a local mean, and on two clean ramps of 128 x 128 with a source (0.15 to 0.6 and 0.3 to 0.45), at
+//   the irregularity 0.3 with the mix 0.4 and 1.3 with 0: the same flags and bin counts, and the fit's sizes,
+//   intensities, blacks and mix within kSnap (the same bins; bins moved; bins moved on the strips' edges, which the
+//   box mean contaminates; whole ramp columns moved across a snapped edge), set just above the largest changes
+//   measured, which are printed;
 // - compare(): two seeds pass, a 10 % size change and a 10 % intensity change fail, and a different level count
 //   fails;
 // - a level without grain (a black strip) leaves the fit of the others unchanged;
@@ -281,6 +282,35 @@ renderVariants(const Params& p,
     return samples;
 }
 
+// A sample of p on a clean plate that is a horizontal ramp from lo to hi over side x side pixels (each column its own
+// level, as a graded plate's), from the same noise fields as render()'s.
+Sample
+renderRamp(const Params& p,
+           int side,
+           double lo,
+           double hi)
+{
+    Params unit = p;
+    unit.intensity = { { 0., 0., 0. } };
+    unit.black = { { 1., 1., 1. } };
+    unit.minimum = -std::numeric_limits<double>::infinity(); // the noise unclamped: p.minimum clamps the ramp below
+    Sample s = renderVariants(unit, side, { { p.mix, p.blur } }, { 0. }).front(); // the noise alone
+    for (int y = 0; y < side; ++y) {
+        for (int x = 0; x < side; ++x) {
+            const double level = lo + (hi - lo) * x / (side - 1.);
+            const std::size_t i = ( std::size_t(y) * std::size_t(side) + std::size_t(x) ) * 4;
+            for (int c = 0; c < 3; ++c) {
+                const double noise = s.image[i + std::size_t(c)];
+                s.image[i + std::size_t(c)] =
+                    float( std::max(p.minimum, level + noise * (level * p.intensity[c] + p.black[c])) );
+                s.source[i + std::size_t(c)] = float(level);
+            }
+        }
+    }
+
+    return s;
+}
+
 // The samples of p at each of the mixes.
 std::vector<Sample>
 renderMixes(const Params& p,
@@ -347,12 +377,34 @@ struct SnapBounds
 // [0] the same bins (a source: strips of a few levels); [1] bins moved by up to half a cell, on levels that spread
 // over flat areas (a local mean on 16 random levels); [2] the same on the 4 strips with a local mean, whose bins
 // between the strips hold the pixels near their edges, where the box mean adds the step between them to the grain:
-// a sample that the bins' edges change, as any small change of its range would
+// a sample that the bins' edges change, as any small change of its range would; [3] a clean ramp with a source, each
+// 128-pixel column its own level: where a snapped edge falls on the other side of a column's level than the exact
+// edge, the whole column (1/16 of its bin) moves to the next bin, as on a graded plate's gradient
 // (measured on Apple clang and GCC 13, default and -march=x86-64-v3: [0] 1.1e-13; [1] 0.0020, 0.0011, 0.0014,
-// 0.00039; [2] 0.076, 0.017, 0.0017, 0.00021)
+// 0.00039; [2] 0.076, 0.017, 0.0017, 0.00021; [3] 0.0042, 0.0048, 0.0049, 0.00058)
 constexpr SnapBounds kSnap[] = { { 1e-12, 1e-12, 1e-12, 1e-12 }, { 0.0025, 0.0013, 0.0016, 0.0005 },
-                                 { 0.085, 0.02, 0.002, 0.0003 } };
-constexpr const char* kSnapCases[] = { "same bins", "bins moved", "bins moved, strip edges" };
+                                 { 0.085, 0.02, 0.002, 0.0003 }, { 0.005, 0.0055, 0.0055, 0.0007 } };
+constexpr const char* kSnapCases[] = { "same bins", "bins moved", "bins moved, strip edges", "bins moved, clean ramp" };
+constexpr int kSnapKinds = 4;
+
+// The kind of a snapped-edges case, its index into kSnap and kSnapCases: the same bins, or else the kind that its
+// description what names.
+int
+snapKind(bool sameBins,
+         const std::string& what)
+{
+    if (sameBins) {
+        return 0;
+    }
+    if (what.find("ramp") != std::string::npos) {
+        return 3;
+    }
+    if (what.find("4 strips") != std::string::npos) {
+        return 2;
+    }
+
+    return 1;
+}
 
 // The fits of a sample's statistics measured both ways: the same flags, and the largest changes of the sizes and
 // intensities (relative), the blacks (relative to the channel's amplitude at its mean level) and the mix.
@@ -365,7 +417,7 @@ checkSnappedEdges()
         int movedPixels = 0;
         std::string where;
     };
-    Worst worst[3];
+    Worst worst[kSnapKinds];
     int flagChanges = 0;
     const auto compareFits = [&](const std::vector<Sample>& frames,
                                  const std::vector<Sample>& sources,
@@ -392,7 +444,7 @@ checkSnappedEdges()
                                                     row, 4, options);
         SxGrainMeasureRef::Difference d;
         const bool sameBins = SxGrainMeasureRef::compareStats(exact, snapped, d);
-        Worst& w = worst[ sameBins ? 0 : (what.find("4 strips") != std::string::npos ? 2 : 1) ];
+        Worst& w = worst[ snapKind(sameBins, what) ];
         if (sameBins) {
             w.stats = std::max(w.stats, d.largest);
         }
@@ -447,6 +499,12 @@ checkSnappedEdges()
                               withSource ? "source" : "local mean");
                 compareFits({ strips }, { strips }, withSource, p, what);
             }
+            // a clean plate that is a ramp, each column its own level, so that whole columns cross the snapped edges
+            for (const auto& [lo, hi] : { std::pair<double, double>(0.15, 0.6), std::pair<double, double>(0.3, 0.45) }) {
+                const Sample ramp = renderRamp(p, 128, lo, hi);
+                std::snprintf(what, sizeof(what), "irregularity %g, mix %g, ramp %g to %g, source", irr, mix, lo, hi);
+                compareFits({ ramp }, { ramp }, true, p, what);
+            }
             // 16 random levels, strips of 64, and 3 frames whose levels drift by 2 % a frame
             std::mt19937 rng( std::uint32_t(irr * 10. + mix * 100.) );
             std::uniform_real_distribution<double> u(0.05, 1.);
@@ -474,7 +532,7 @@ checkSnappedEdges()
         }
     }
     check(flagChanges == 0, "snapped edges: the same flags and bin counts");
-    for (int i = 0; i < 3; ++i) {
+    for (int i = 0; i < kSnapKinds; ++i) {
         const Worst& w = worst[i];
         const SnapBounds& bound = kSnap[i];
         std::printf("snapped edges, %s: largest change of the sizes %.3g, intensities %.3g, blacks %.3g, mix %.3g "
