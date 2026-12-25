@@ -309,8 +309,10 @@ add_subdirectory(otherdir)
 #      without signal, a channel flat above 0, a clean plate that doesn't match (aboveLimit), the bound of
 #      nonNegativeIntensity, with and without a fixed black, pixels that aren't finite, a negative row stride), the
 #      refusal of a sample without grain, compare() (seeds pass, a 10 % size or intensity change fails), and
-#      nonNegativeAmplitude (each bound active on rendered grain; boundAmplitude() against a brute-force search).
-#      Built with -O2 (see sx_test_optimise below); functional_grain_fit_twin checks parity/grainfit.py against it.
+#      nonNegativeAmplitude (each bound active on rendered grain; boundAmplitude() against a brute-force search),
+#      and the fit on measure()'s snapped bin edges against the exact edges (common/SxGrainMeasureRef.h), within
+#      bounds set just above the changes measured. Built with -O2 (see sx_test_optimise below);
+#      functional_grain_fit_twin checks parity/grainfit.py against it.
 #    - grain_measure: the one-read measurement of ofxsGrainFit.h: LevelGrid's cells (doubling upwards, downwards and
 #      both ways, the finest width that fits, every value keeping its cell, the snapped bin edges within half a
 #      cell); MeasureAccumulator against common/SxGrainMeasureRef.h, the measurement of all the frames at once on
