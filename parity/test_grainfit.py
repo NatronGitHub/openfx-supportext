@@ -44,10 +44,18 @@ SeGrain's model on the 2-octave fBm of ofxsNoise.h, ported to numpy here
   functional_grain_fit_twin sets it), the numpy
   twin gives the C++ results on the samples that the program writes: the
   plane statistics, the measured statistics and the fit (without and
-  with non_negative_intensity, also with a fixed black) within 1e-9
+  with non_negative_intensity, also with a fixed black, and with
+  non_negative_amplitude, whose bound two cases make active, at the
+  highest and the lowest level) within 1e-9
   (relative to the scale of each statistic: its largest magnitude, 1 for
   the autocorrelations, the mix and the residual), compare()'s verdicts
-  exactly; also the fit with FitOptions.no_grain_size in green.
+  exactly; also the fit with FitOptions.no_grain_size in green, and
+  bound_amplitude() on the C++ test's random point sets (both bounds,
+  each one, a fixed black);
+- bound_amplitude() gives the least squares of a brute-force grid search
+  under the bound, and fit() with non_negative_amplitude bounds green's
+  line at the highest (lowest) level of a convexly falling (rising)
+  amplitude and leaves the other channels.
 They need numpy, and are skipped without it.
 """
 
@@ -427,6 +435,154 @@ class FitTest(unittest.TestCase):
                          ([.06] * 3, [True] * 3))
 
 
+    def test_non_negative_amplitude(self):
+        # green's grain scaled per strip so that its amplitude falls (rises)
+        # convexly with the level: the free line is negative at the highest
+        # (lowest) level, and the bound gives green the line that is 0 there
+        sizes = (3.34, 2.94, 2.55)
+        sample, source = render(sizes, sizes, 0., .6, 128,
+                                intensity=(.5, 0., 1.), black=(.02, .05, 0.))
+        for factors, falling in (((4., 1., .2, .1), True),
+                                 ((.01, .04, .2, 4.), False)):
+            scaled = sample.copy()
+            scale = np.repeat(np.asarray(factors, np.float64), 128)
+            scaled[..., 1] = (source[..., 1] + (
+                sample[..., 1].astype(np.float64) - source[..., 1])
+                * scale[:, None]).astype(np.float32)
+            stats = gf.measure(scaled, source)
+            levels = [s.level[1] for s in stats.levels]
+            edge, other = ((max(levels), min(levels)) if falling
+                           else (min(levels), max(levels)))
+            free = gf.fit(stats, self.model)
+            bound = gf.fit(stats, self.model,
+                           gf.FitOptions(non_negative_amplitude=True))
+            self.assertLess(free.black[1] + free.intensity[1] * edge, 0.)
+            self.assertEqual(free.amplitude_bounded, [False] * 3)
+            self.assertEqual(bound.amplitude_bounded, [False, True, False])
+            self.assertAlmostEqual(bound.black[1] + bound.intensity[1] * edge,
+                                   0., delta=1e-15)
+            self.assertGreater(bound.black[1] + bound.intensity[1] * other,
+                               0.)
+            self.assertEqual(bound.intensity[1] < 0., falling)
+            self.assertEqual(bound.intensity_at_zero, [False] * 3)
+            for k in (0, 2):
+                self.assertEqual((bound.intensity[k], bound.black[k]),
+                                 (free.intensity[k], free.black[k]))
+        with self.assertRaises(ValueError):
+            gf.fit(stats, self.model, gf.FitOptions(
+                non_negative_amplitude=True, non_negative_intensity=True))
+
+
+@unittest.skipIf(np is None, "numpy is missing")
+class BoundAmplitudeTest(unittest.TestCase):
+    """bound_amplitude() against a brute-force grid search."""
+
+    @staticmethod
+    def squares(level, amplitude, weight, i, b):
+        """The weighted squares of the lines (i, b) (arrays)."""
+        e = amplitude[None, :] - b[:, None] - i[:, None] * level[None, :]
+        return (weight[None, :] * e * e).sum(1)
+
+    def brute_force(self, level, amplitude, weight, fixed_black):
+        """The least weighted squares over a feasible grid, refined twice
+        around its best, and that line."""
+        ci, cb = 0., 0. if fixed_black is None else fixed_black
+        best = math.inf
+        for step in (.2, .01, .001):
+            offsets = np.arange(-100, 101) * step
+            i = (ci if step != .2 else 0.) + offsets
+            if fixed_black is None:
+                b = (cb if step != .2 else 0.) + offsets
+                i, b = np.meshgrid(i, b)
+                i, b = i.ravel(), b.ravel()
+            else:
+                b = np.full_like(i, fixed_black)
+            used = level[weight > 0.]  # (a point of weight 0 bounds nothing)
+            feasible = np.all(b[:, None] + i[:, None] * used[None, :] >= 0.,
+                              1)
+            if not feasible.any():
+                return math.inf, ci, cb
+            e = np.where(feasible, self.squares(level, amplitude, weight,
+                                                i, b), math.inf)
+            j = int(np.argmin(e))
+            best, ci, cb = float(e[j]), float(i[j]), float(b[j])
+        return best, ci, cb
+
+    def test_optimum(self):
+        rng = np.random.default_rng(7)
+        met = set()
+        for t in range(200):
+            n = int(rng.integers(3, 7))
+            level = rng.uniform(-1., 2., n)
+            amplitude = rng.uniform(-1., 1., n)
+            weight = rng.uniform(.1, 3., n)
+            if t % 2:
+                # a point of weight 0 outside the levels must not move the
+                # bounds
+                level = np.append(level, -2.5 if t % 3 else 3.5)
+                amplitude = np.append(amplitude, rng.uniform(-1., 1.))
+                weight = np.append(weight, 0.)
+            used = level[weight > 0.]
+            fixed = (t % 4 == 3)
+            if fixed:
+                b0 = -.5 + (t % 7) / 6.
+                i0 = float((weight * level * (amplitude - b0)).sum()
+                           / (weight * level * level).sum())
+            else:
+                ml = (weight * level).sum() / weight.sum()
+                ma = (weight * amplitude).sum() / weight.sum()
+                i0 = float((weight * (level - ml) * (amplitude - ma)).sum()
+                           / (weight * (level - ml) ** 2).sum())
+                b0 = float(ma - i0 * ml)
+            i, b, bounded = gf.bound_amplitude(level, amplitude, weight,
+                                               fixed, i0, b0)
+            with self.subTest(case=t):
+                if np.all(b0 + i0 * used >= 0.):
+                    self.assertEqual((i, b, bounded), (i0, b0, False))
+                    met.add("unchanged")
+                    continue
+                brute, _, _ = self.brute_force(level, amplitude, weight,
+                                               b0 if fixed else None)
+                if fixed and math.isinf(brute):
+                    self.assertEqual((i, b, bounded), (i0, b0, False))
+                    met.add("refused")
+                    continue
+                self.assertTrue(bounded)
+                self.assertTrue(np.all(b + i * used >= -1e-12))
+                e = float(self.squares(level, amplitude, weight,
+                                       np.array([i]), np.array([b]))[0])
+                self.assertLessEqual(e, brute + 1e-12)
+                self.assertLessEqual(brute - e, 1e-2 * (1. + brute))
+                if fixed:
+                    self.assertEqual(b, b0)
+                    met.add("clamped")
+                    continue
+                at_lo = abs(b + i * used.min()) <= 1e-12
+                at_hi = abs(b + i * used.max()) <= 1e-12
+                self.assertTrue(at_lo or at_hi)
+                met.add("both" if at_lo and at_hi else
+                        "low" if at_lo else "high")
+        self.assertEqual(met, {"unchanged", "refused", "clamped", "both",
+                               "low", "high"})
+
+    def test_black_below_zero_at_level_zero(self):
+        # no intensity keeps a fixed black below 0 at 0 at a level exactly
+        # 0 (random levels never are): the line is left as it is
+        level = np.array([0., .5, 1.])
+        self.assertEqual(
+            gf.bound_amplitude(level, .4 * level, np.ones(3), True, .5, -.1),
+            (.5, -.1, False))
+
+    def test_no_grain(self):
+        # no grain (Fit.no_grain: every amplitude of weight above 0 is 0) at
+        # a fixed black below 0: no intensity, no bound; a point of weight 0
+        # with an amplitude doesn't count as grain
+        self.assertEqual(
+            gf.bound_amplitude([.2, .5, .8], [0., 0., 1.], [100., 100., 0.],
+                               True, 0., -.1),
+            (0., -.1, False))
+
+
 @unittest.skipIf(np is None, "numpy is missing")
 class NoGrainTest(unittest.TestCase):
     """A level without grain, channels without signal, and pixels that
@@ -696,11 +852,28 @@ class CppTwinTest(unittest.TestCase):
             with open(os.path.join(directory, "cases.txt"),
                       encoding="utf-8") as f:
                 names = f.read().split()
-            self.assertEqual(len(names), 18)
+            self.assertEqual(len(names), 20)
             first = None
             for name in names:
                 with self.subTest(case=name):
                     first = self.check_case(directory, name, first)
+            # bound_amplitude() on the C++ test's point sets
+            with open(os.path.join(directory, "bounded_lines.json"),
+                      encoding="utf-8") as f:
+                lines = json.load(f)
+            self.assertEqual(len(lines), 40)
+            kinds = set()
+            for t, line in enumerate(lines):
+                with self.subTest(line=t):
+                    i, b, bounded = gf.bound_amplitude(
+                        line["level"], line["amplitude"], line["weight"],
+                        line["black_fixed"], *line["free"])
+                    expected = line["bounded_line"]
+                    self.close([i, b], expected[:2], "bounded line %d" % t,
+                               max(1., abs(expected[0]), abs(expected[1])))
+                    self.assertEqual(float(bounded), expected[2])
+                    kinds.add((line["black_fixed"], bool(bounded)))
+            self.assertEqual(len(kinds), 4)
 
     def check_case(self, directory, name, first):
         case, frames, source = _load_case(directory, name)
@@ -757,7 +930,9 @@ class CppTwinTest(unittest.TestCase):
         for key, options in (
                 ("non_negative", gf.FitOptions(non_negative_intensity=True)),
                 ("fixed_black_non_negative", gf.FitOptions(
-                    fixed_black=.06, non_negative_intensity=True))):
+                    fixed_black=.06, non_negative_intensity=True)),
+                ("non_negative_amplitude", gf.FitOptions(
+                    non_negative_amplitude=True))):
             bound = gf.fit(stats, m, options)
             self.close(bound.intensity, case[key + "_intensity"],
                        name + " " + key + " intensity")
@@ -765,6 +940,11 @@ class CppTwinTest(unittest.TestCase):
                        name + " " + key + " black")
             self.assertEqual([float(z) for z in bound.intensity_at_zero],
                              case[key + "_at_zero"])
+            self.assertEqual([float(z) for z in bound.amplitude_bounded],
+                             case[key + "_bounded"])
+        if name.startswith("amplitude_bound_"):
+            self.assertEqual(case["non_negative_amplitude_bounded"],
+                             [0., 1., 0.])
         # FitOptions.no_grain_size in green, ignored where green has grain
         given = gf.fit(stats, m, gf.FitOptions(
             no_grain_size=(None, case["given_size"], None)))

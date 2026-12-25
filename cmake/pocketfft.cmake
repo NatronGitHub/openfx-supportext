@@ -8,13 +8,13 @@
 # writes <dir>/include/pocketfft_hdronly.h and <dir>/LICENSE_pocketfft.txt, and keeps the checked,
 # unpatched header as <dir>/original/pocketfft_hdronly.h (a valid SUPPORTEXT_POCKETFFT).
 #
-# The fetch downloads the header at the pinned commit (TLS verified), or copies the file named by
-# SUPPORTEXT_POCKETFFT (offline builds), and checks its SHA-256; then it applies the patches of
-# cmake/pocketfft-patches/*.patch, in the order of their names (with git apply), and writes the
-# patched header and its licence notice (the header's first comment), once it has checked that the
-# patched header has no thread_local. It runs again when the pin or the patches change, from the
-# kept original when it matches the pin. cmake/pocketfft-patches/README.md says how to upgrade
-# pocketfft and add a patch.
+# The fetch downloads the header at the pinned commit (TLS verified, in up to 3 attempts), or
+# copies the file named by SUPPORTEXT_POCKETFFT (offline builds), and checks its SHA-256; then it
+# applies the patches of cmake/pocketfft-patches/*.patch, in the order of their names (with git
+# apply), and writes the patched header and its licence notice (the header's first comment), once
+# it has checked that the patched header has no thread_local. It runs again when the pin or the
+# patches change, from the kept original when it matches the pin. cmake/pocketfft-patches/README.md
+# says how to upgrade pocketfft and add a patch.
 
 set(SUPPORTEXT_POCKETFFT_COMMIT 2b80f5e8f323e5c5f5aa8f4f579265d9c364728d)
 set(SUPPORTEXT_POCKETFFT_SHA256 c24d4e4ad1bc3a4b58fe658b90f3675588d5cb73787fb728e439fa1135c1fe5d)
@@ -92,16 +92,42 @@ function(_supportext_pocketfft_fetch DIR SOURCE PATCHES)
     set(_from "${SOURCE}")
   else()
     set(_from "${_url}")
-    message(STATUS "Fetching ${_from}")
-    file(DOWNLOAD "${_from}" "${_copy}" STATUS _status TLS_VERIFY ON INACTIVITY_TIMEOUT 60)
-    list(GET _status 0 _code)
-    if(NOT _code EQUAL 0)
+    # up to 3 attempts, 5 s then 15 s apart: a transient HTTP error of the server fails a CI build
+    # otherwise (https://github.com/NatronGitHub/openfx-misc/actions/runs/51660310452); a download of
+    # the wrong content (an error page, a truncated file) is retried too
+    set(_attempts 3)
+    set(_delays 5 15)
+    foreach(_attempt RANGE 1 ${_attempts})
+      message(STATUS "Fetching ${_from} (attempt ${_attempt} of ${_attempts})")
+      file(DOWNLOAD "${_from}" "${_copy}" STATUS _status TLS_VERIFY ON INACTIVITY_TIMEOUT 60)
+      list(GET _status 0 _code)
+      set(_error "")
+      if(NOT _code EQUAL 0)
+        set(_error "could not download it (${_status})")
+      else()
+        file(SHA256 "${_copy}" _sum)
+        if(NOT _sum STREQUAL _sha256)
+          set(_error "not pocketfft_hdronly.h at ${_commit} (sha256 ${_sum}, expected ${_sha256})")
+        endif()
+      endif()
+      if(NOT _error)
+        break()
+      endif()
+      file(REMOVE "${_copy}") # (a partial or wrong file)
+      if(_attempt LESS _attempts)
+        math(EXPR _index "${_attempt} - 1")
+        list(GET _delays ${_index} _delay)
+        message(STATUS "${_from}: ${_error}: retrying in ${_delay} s")
+        execute_process(COMMAND "${CMAKE_COMMAND}" -E sleep ${_delay})
+      endif()
+    endforeach()
+    if(_error)
       file(REMOVE_RECURSE "${_work}")
-      message(FATAL_ERROR "Could not download ${_from} (${_status}): download it and configure with "
-        "-DSUPPORTEXT_POCKETFFT=<path>")
+      message(FATAL_ERROR "${_from}: ${_error}, after ${_attempts} attempts: download it and configure "
+        "with -DSUPPORTEXT_POCKETFFT=<path>")
     endif()
   endif()
-  file(SHA256 "${_copy}" _sum)
+  file(SHA256 "${_copy}" _sum) # (a download is checked above: this checks SUPPORTEXT_POCKETFFT's file)
   if(NOT _sum STREQUAL _sha256)
     file(REMOVE_RECURSE "${_work}")
     message(FATAL_ERROR "${_from}: not pocketfft_hdronly.h at ${_commit} (sha256 ${_sum}, expected ${_sha256})")

@@ -21,8 +21,16 @@
  * The OFX side of the grain fit (ofxsGrainFit.h): analyzeSample() fetches a grain sample from a clip, a rectangle in
  * canonical coordinates over a frame range, converts it to float RGB, measures it (GrainFit::measure()) and fits a
  * generator's model to it (GrainFit::fit()). It is what an "Analyze Sample" push button of a grain generator calls,
- * in its changedParam(); it sets no param, and the plug-in sets its own from the result. Header-only: a plug-in that
- * includes it compiles the GRAINFIT component and links openfx's Support library.
+ * in its changedParam(). analyzeSample() sets no param: the plug-in sets its own from the result (setAnalyzedValue(),
+ * below). Header-only: a plug-in that includes it compiles the GRAINFIT component and links openfx's Support library.
+ * The caller runs it inside the InAnalysisScope and ProgressScope of ofxsAnalysisScope.h, as the other analyses of
+ * the plug-in repositories do: the host's "in analysis" property (kOfxImageEffectPropInAnalysis, of OFX 1.3, which
+ * hosts without it ignore) and the progress bar end however the analysis ends.
+ *
+ * The plug-in side, shared by the grain generators so that their Analyze Sample behaves the same (at the end of this
+ * file): describeFit() and describeCoarseFit(), the messages for the user after a fit; setAnalyzedValue(), which
+ * writes a fitted value at the current time where the param is animated; and setSampleDefaults(), the rectangle and
+ * the frame range of a Sample input that the user connects.
  *
  * When images can be fetched: ofxImageClip.rst (OFX 1.5.1 and upstream main), "Images may be fetched from an attached
  * clip in the following situations... in the kOfxImageEffectActionRender action, in the kOfxActionInstanceChanged and
@@ -71,9 +79,12 @@
  * - errors: every case above, and a sample that fit() can't fit (its SampleError: no grain, or channels that can't be
  *   un-mixed), gives a message for the user in SampleResult::error, which says what is wrong with the sample and what
  *   to do, for the plug-in to show as it is (sendMessage, after a prefix of its own such as "Analyze Sample: "); a
- *   direct call of fit() on the same sample gives the same message. checkSampleRequest() makes the checks that fetch
- *   no image (the rectangle, the render scale, the frames, and the rectangle against the clip's region of definition),
- *   which analyzeSample() makes first, for a plug-in to call before a costly step of its own.
+ *   direct call of fit() on the same sample gives the same message. Running out of memory (std::bad_alloc, in the
+ *   fetch, measure() or fit()) is such an error too, kOutOfMemory, since the planes are freed when it is reported,
+ *   and so is a fit that isn't finite (checkFiniteFit(), a safety net: no path to one is known), kNonFiniteFit.
+ *   checkSampleRequest() makes the checks that fetch no image (the rectangle, the render scale, the frames, and the
+ *   rectangle against the clip's region of definition), which analyzeSample() makes first, for a plug-in to call
+ *   before a costly step of its own.
  *   Wrong options of the caller (MeasureOptions::levelBins 0, a fixed mix out of range...) are the caller's bug:
  *   measure()'s and fit()'s std::invalid_argument propagates, as do the Support library's exceptions of clipGetImage
  *   and clipGetRegionOfDefinition (kOfxStatErrMemory...).
@@ -83,9 +94,11 @@
 #define openfx_supportext_ofxsGrainAnalyze_h
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstddef> // std::ptrdiff_t, std::size_t
 #include <cstdint>
+#include <cstdio> // std::snprintf
 #include <functional>
 #include <limits>
 #include <memory>
@@ -110,6 +123,28 @@ constexpr double kMaxSamplePixelFrames = 16777216.;
 constexpr float kOpaqueFloatAlpha = 1.f - 1e-5f;
 // The SampleError of a rectangle outside the image, before (checkSampleRequest()) and after the fetch.
 constexpr const char* kOutsideImage = "the sample rectangle is outside the Sample input's image: move it over the image";
+// The error of a sample whose analysis ran out of memory (std::bad_alloc), for the user.
+constexpr const char* kOutOfMemory = "not enough memory for this sample: draw a smaller rectangle or analyze fewer frames";
+// The error of a fit whose sizes, intensities, blacks or mix aren't all finite (checkFiniteFit()), for the user.
+constexpr const char* kNonFiniteFit = "the grain of the sample could not be fitted: draw the rectangle over a flat, "
+                                      "grainy area of the plate, or connect the degrained plate to the clean input";
+
+// A safety net on fit(), for analyzeSample() and a caller's own refit (as GrainOFX's octaves): throws
+// SampleError(kNonFiniteFit) unless the values that a generator sets from fit (its sizes, intensities, blacks and
+// mix) are all finite. No path to a non-finite fit is known: measure() leaves out the pixels that aren't finite,
+// fit() refuses options that aren't, and its divisions are guarded.
+inline void
+checkFiniteFit(const Fit& fit)
+{
+    bool finite = std::isfinite(fit.mix);
+    for (int c = 0; c < 3; ++c) {
+        finite = finite && std::isfinite(fit.sizeX[c]) && std::isfinite(fit.sizeY[c]) && std::isfinite(fit.intensity[c]) &&
+                 std::isfinite(fit.black[c]);
+    }
+    if (!finite) {
+        throw SampleError(kNonFiniteFit);
+    }
+}
 
 struct SampleRequest
 {
@@ -135,6 +170,8 @@ struct SampleResult
     bool onlyCurrentFrame = false; // the host has no temporal clip access: only the current frame was measured
     OfxRectI window = { 0, 0, 0, 0 }; // the pixel window measured, at the render scale
     double pixelAspectRatio = 1.; // the images' pixel aspect ratio
+    OfxPointD renderScale = { 1., 1. }; // the render scale measured at (SampleRequest::renderScale)
+    bool hasSource = false; // a clean source was given (without it, the local mean gave the levels)
 };
 
 namespace Detail {
@@ -412,6 +449,8 @@ analyzeSample(Clip& sample,
               FitOptions fitOptions = FitOptions())
 {
     SampleResult result;
+    result.renderScale = request.renderScale;
+    result.hasSource = (source != nullptr);
     try {
         const std::vector<double> times = Detail::checkedSampleTimes(sample, request);
         result.onlyCurrentFrame = !getImageEffectHostDescription()->temporalClipAccess;
@@ -452,13 +491,267 @@ analyzeSample(Clip& sample,
         result.fitOptions = fitOptions;
         result.fitOptions.renderScale = { { request.renderScale.x / result.pixelAspectRatio, request.renderScale.y } };
         result.fit = fit(result.stats, model, result.fitOptions);
+        checkFiniteFit(result.fit);
         result.ok = true;
     } catch (const SampleError& e) {
         result.error = e.what();
+    } catch (const std::bad_alloc&) {
+        // the planes and measure()'s buffers (about 100 bytes per pixel and frame, see above) are freed by now
+        result.error = kOutOfMemory;
     }
 
     return result;
 } // analyzeSample
+
+// The plug-in side of Analyze Sample (see above).
+
+// The labels that the messages of describeFit() and describeCoarseFit() name.
+struct DescribeOptions
+{
+    std::string cleanInput = "Sample Clean"; // the clean input's
+    std::string mix = "Correlation"; // the mix param's (Fit::mix); empty for a model without a mix (Model::hasMix false)
+};
+
+// The channels of flags, for a message: "red", "red and blue", "red, green and blue" (empty: none).
+inline std::string
+channelList(const std::array<bool, 3>& flags)
+{
+    static const char* const names[3] = { "red", "green", "blue" };
+    std::string list;
+    const int n = int(flags[0]) + int(flags[1]) + int(flags[2]);
+    int listed = 0;
+    for (int c = 0; c < 3; ++c) {
+        if (flags[c]) {
+            list += (listed == 0) ? "" : (listed == n - 1) ? " and " : ", ";
+            list += names[c];
+            ++listed;
+        }
+    }
+
+    return list;
+}
+
+namespace Detail {
+// v with %g.
+inline std::string
+formatG(double v)
+{
+    char buf[32];
+    std::snprintf(buf, sizeof(buf), "%g", v);
+
+    return buf;
+}
+
+inline bool
+any(const std::array<bool, 3>& flags)
+{
+    return flags[0] || flags[1] || flags[2];
+}
+} // namespace Detail
+
+// The warning when fit has a channel above the limit (Fit::aboveLimit), for the plug-in to show as it is
+// (eMessageWarning), instead of setting its params: a size at the coarse end of the lookup comes from image detail or
+// a clean input that doesn't match the sample, which corrupts the fit of the other channels too (ofxsGrainFit.h).
+inline std::string
+describeCoarseFit(const Fit& fit,
+                  const DescribeOptions& options = DescribeOptions())
+{
+    return "Analyze Sample: the " + channelList(fit.aboveLimit) + " grain comes out coarser than any real grain, so "
+           "nothing was set. The sample has image detail, or " + options.cleanInput + " doesn't match it: draw the "
+           "rectangle over a flat, grainy area of the plate, or connect its degrained version to " + options.cleanInput +
+           ".";
+}
+
+// The message after a fit whose values the plug-in has set (eMessageMessage): what result measured (its pixels,
+// frames and levels), the misfit of fit, and what the sample could not tell, in one sentence per case, on lines of
+// their own; nothing more about a channel without grain (Fit::noGrain), which keeps its Size. fit is result's, or a
+// refit of result.stats with result.fitOptions (as GrainOFX's octaves), whose fixed black and mix are the caller's,
+// not something that the sample can't tell. Without a channel above the limit (else: describeCoarseFit()).
+inline std::string
+describeFit(const Fit& fit,
+            const SampleResult& result,
+            const DescribeOptions& options = DescribeOptions())
+{
+    const std::size_t nFrames = result.frames.size();
+    // (the frames are whole: sampleTimes())
+    const auto frame = [](double t) { return std::to_string( (long long)t ); };
+    const std::string frames = (nFrames == 0) ? "no frame"
+                               : (nFrames == 1) ? "1 frame (frame " + frame( result.frames.front() ) + ")"
+                               : std::to_string(nFrames) + " frames (frames " + frame( result.frames.front() ) + " to " +
+                                 frame( result.frames.back() ) + ")";
+    const bool mix = !options.mix.empty();
+    std::string msg = "Analyze Sample measured " + std::to_string(result.pixelCount) + " pixels in " + frames + ", at " +
+                      std::to_string( result.stats.levels.size() ) +
+                      (result.stats.levels.size() == 1 ? " brightness level" : " brightness levels") +
+                      (mix ? ", and set the sizes, the intensities, Black and " + options.mix
+                           : std::string(", and set the sizes, the intensities and Black")) +
+                      ". The RMS misfit of the grain's autocorrelations is " + Detail::formatG(fit.residual) + ".";
+    // (a single level below 0 has no brightness range: the bound, not the sample, set its Intensity to 0)
+    std::array<bool, 3> belowLimit{}, intensityAtZero{}, singleLevel{}, singleNegativeLevel{}, noSignal{}, bounded{};
+    std::array<bool, 3> boundedLine{}, boundedIntensity{};
+    for (int c = 0; c < 3; ++c) {
+        double lowest = std::numeric_limits<double>::infinity(), highest = -lowest;
+        for (const LevelStats& l : result.stats.levels) {
+            lowest = (std::min)(lowest, l.level[c]);
+            highest = (std::max)(highest, l.level[c]);
+        }
+        // the fit's single-level rule (fitLine() in ofxsGrainFit.cpp: the pooled spread of the levels against the
+        // squared mean level), measured more strictly here, by the range of the levels: where the two disagree (levels
+        // that spread by a few 1e-6), the channel just gets the sloping sample's sentence below, which is still true
+        const bool oneLevel = (highest - lowest) <= 1e-6 * (std::max)( 1., std::fabs(highest) );
+        belowLimit[c] = fit.belowLimit[c] && !fit.noGrain[c];
+        // (a bounded amplitude has its own sentence: FitOptions::nonNegativeAmplitude)
+        bounded[c] = fit.amplitudeBounded[c] && !fit.noGrain[c];
+        boundedLine[c] = bounded[c] && !fit.blackFixed[c];
+        boundedIntensity[c] = bounded[c] && fit.blackFixed[c]; // (a fixed black: the bound sets Intensity alone)
+        intensityAtZero[c] = fit.intensityAtZero[c] && !oneLevel && !fit.noGrain[c] && !bounded[c];
+        singleNegativeLevel[c] = fit.intensityAtZero[c] && oneLevel && !fit.noGrain[c] && !bounded[c];
+        singleLevel[c] = fit.blackFixed[c] && !result.fitOptions.fixedBlack && !fit.noGrain[c]; // (not the caller's black)
+        noSignal[c] = fit.noSignal[c] && !fit.noGrain[c];
+    }
+    if ( Detail::any(belowLimit) ) {
+        msg += "\nThe " + channelList(belowLimit) + " grain is finer than the sample can resolve: its size is set to the "
+               "finest that the sample can tell, and it may be smaller.";
+    }
+    if ( Detail::any(intensityAtZero) ) {
+        msg += "\nThe " + channelList(intensityAtZero) + " grain doesn't get stronger with the brightness in the sample: "
+               "its Intensity is set to 0, and Black to its mean amplitude.";
+    }
+    for (int fixed = 0; fixed < 2; ++fixed) {
+        const std::array<bool, 3>& channels = fixed ? boundedIntensity : boundedLine;
+        if ( Detail::any(channels) ) {
+            msg += "\nThe " + channelList(channels) + " grain's amplitude (Intensity times the level, plus Black) would "
+                   "be negative at the darkest or the brightest level of the sample: " +
+                   (fixed ? "Intensity is" : "Intensity and Black are") +
+                   " set to the closest fit that keeps it at 0 or above there.";
+        }
+    }
+    if ( Detail::any(singleLevel) ) {
+        msg += "\nThe sample has a single brightness level in " + channelList(singleLevel) + ", which can't tell "
+               "Intensity from Black: Black is set to 0 there. A sample with darker and brighter areas fits both.";
+    }
+    if ( Detail::any(singleNegativeLevel) ) {
+        msg += "\nThe sample has a single brightness level, below 0, in " + channelList(singleNegativeLevel) + ": its "
+               "Intensity is set to 0, and Black to the grain's amplitude. A sample with darker and brighter areas fits "
+               "both.";
+    }
+    if ( Detail::any(noSignal) ) {
+        msg += "\nThe sample is black (no signal) in " + channelList(noSignal) + ", which can't tell Intensity from "
+               "Black: Intensity is set to 0 there, and Black to the grain's amplitude.";
+    }
+    if ( Detail::any(fit.noGrain) ) {
+        msg += "\nThe sample has no grain in " + channelList(fit.noGrain) + ": Intensity and Black are set to 0 there, "
+               "and Size is kept.";
+    }
+    if (mix && fit.mixFixed && !result.fitOptions.fixedMix) { // (not the caller's mix)
+        msg += "\nThe sample can't tell " + options.mix + ": it is set to " + Detail::formatG(fit.mix) + ".";
+    }
+    if (!result.hasSource) {
+        msg += "\nWithout " + options.cleanInput + ", the levels are estimated by a local mean, which takes away part of "
+               "the grain: the sizes and intensities are approximate (the sizes come out smaller), and edges in the "
+               "rectangle are taken for grain.";
+    }
+    if ( (result.renderScale.x != 1.) || (result.renderScale.y != 1.) ) {
+        msg += "\nThe sample was measured at render scale " + Detail::formatG(result.renderScale.x) + " x " +
+               Detail::formatG(result.renderScale.y) + " (proxy or a reduced resolution), which filters the grain: "
+               "analyze at full resolution for the best fit.";
+    }
+    if (result.onlyCurrentFrame) {
+        msg += "\nThe host can only give the current frame: only that frame was measured.";
+    }
+
+    return msg;
+} // describeFit
+
+// Sets param to values (its components) as Analyze Sample sets a fitted value: at time if the param is animated (it
+// has keys), else its constant value.
+template <class PARAM, class... VALUES>
+void
+setAnalyzedValue(PARAM& param,
+                 double time,
+                 VALUES... values)
+{
+    if (param.getNumKeys() > 0) {
+        param.setValueAtTime(time, values...);
+    } else {
+        param.setValue(values...);
+    }
+}
+
+// The default side of the sample rectangle, in canonical units (its Size param's default along x and y).
+inline constexpr double kDefaultSampleSide = 256.;
+
+// The defaults of a Sample input that the user connects (call it from changedClip() for the Sample input), in one
+// edit block ("Sample connected", one undo step for these param changes), each only if its params still have their
+// defaults (described with these values) and no keys:
+// - the rectangle at (0, 0) of size (kDefaultSampleSide, kDefaultSampleSide) becomes a square of that side, or of the
+//   smaller side of the Sample's region of definition at args.time if it is smaller, at its centre (its bottom left
+//   corner rounded down to whole canonical units; unless that region is empty or infinite);
+// - the frame range (1, 1) becomes the frames of the Sample's frame range (kOfxImageEffectPropFrameRange) from the
+//   current one (clamped into it), as many as analyzeSample() accepts with the rectangle at render scale 1
+//   (kMaxSamplePixelFrames): a whole plate is often too long (256 frames of 256 x 256 pixels at most); unless that
+//   range has no whole frame or is not a range of ints, as a generator's may be. The rectangle's pixels are counted
+//   as sampleWindow() counts them: its enclosing pixels at the Sample's pixel aspect ratio, within those of the
+//   Sample's region of definition (where it is finite and not empty, as the image's bounds are), each side at least
+//   kMinSampleSide (a rectangle at (100.5, 80.5) of 256 x 256 has 257 x 257 pixels, and gets 254 frames).
+// On a host's own change (args.reason other than eChangeUserEdit, such as a project load) or with the Sample
+// disconnected, it changes nothing.
+inline void
+setSampleDefaults(ImageEffect& effect,
+                  const InstanceChangedArgs& args,
+                  Clip& sample,
+                  Double2DParam& sampleBtmLeft,
+                  Double2DParam& sampleSize,
+                  Int2DParam& sampleFrameRange)
+{
+    if ( (args.reason != eChangeUserEdit) || !sample.isConnected() ) {
+        return;
+    }
+    ParamSet::EditBlock eb(effect, "Sample connected"); // (these param changes in one undo step)
+    double x, y, w, h;
+    sampleBtmLeft.getValue(x, y);
+    sampleSize.getValue(w, h);
+    if ( (x == 0.) && (y == 0.) && (w == kDefaultSampleSide) && (h == kDefaultSampleSide) &&
+         (sampleBtmLeft.getNumKeys() == 0) && (sampleSize.getNumKeys() == 0) ) {
+        const OfxRectD rod = sample.getRegionOfDefinition(args.time);
+        if ( !Coords::rectIsEmpty(rod) && !Coords::rectIsInfinite(rod) ) {
+            const double side = (std::min)( kDefaultSampleSide, (std::min)(rod.x2 - rod.x1, rod.y2 - rod.y1) );
+            x = std::floor( (rod.x1 + rod.x2 - side) / 2. );
+            y = std::floor( (rod.y1 + rod.y2 - side) / 2. );
+            w = h = side;
+            sampleBtmLeft.setValue(x, y);
+            sampleSize.setValue(w, h);
+        }
+    }
+    int first, last;
+    sampleFrameRange.getValue(first, last);
+    if ( (first == 1) && (last == 1) && (sampleFrameRange.getNumKeys() == 0) ) {
+        const OfxRangeD range = sample.getFrameRange();
+        const double lo = std::ceil(range.min);
+        const double hi = std::floor(range.max);
+        // (a range of ints with a whole frame: not an infinite or huge one, e.g. a generator's)
+        if ( (lo <= hi) && (std::fabs(lo) < 1e9) && (std::fabs(hi) < 1e9) ) {
+            // the rectangle's pixels at render scale 1, as sampleWindow() counts them (see above)
+            const double par = Coords::parOrOne( sample.getPixelAspectRatio() );
+            const OfxRectD rect = { x, y, x + w, y + h };
+            const OfxPointD scale = { 1., 1. };
+            OfxRectI window;
+            Coords::toPixelEnclosing(rect, scale, par, &window);
+            const OfxRectD rod = sample.getRegionOfDefinition(args.time);
+            if ( !Coords::rectIsEmpty(rod) && !Coords::rectIsInfinite(rod) ) {
+                OfxRectI rodPixels;
+                Coords::toPixelEnclosing(rod, scale, par, &rodPixels);
+                Coords::rectIntersection(window, rodPixels, &window); // (none: kMinSampleSide below)
+            }
+            const double pixels = (std::max)( double(window.x2) - window.x1, double(kMinSampleSide) ) *
+                                  (std::max)( double(window.y2) - window.y1, double(kMinSampleSide) );
+            const double frames = (std::max)( 1., std::floor(kMaxSamplePixelFrames / pixels) );
+            const double from = (std::max)( lo, (std::min)(std::floor(args.time), hi) );
+            const double to = (std::min)(hi, from + frames - 1.);
+            sampleFrameRange.setValue( (int)from, (int)to );
+        }
+    }
+} // setSampleDefaults
 } // namespace GrainFit
 } // namespace OFX
 

@@ -52,6 +52,14 @@
 // - FitOptions::nonNegativeIntensity: a negative intensity is 0 and its black the mean amplitude, the other channels
 //   and the single-level fit at L > 0 unchanged; at a single level L < 0 (a float plate), intensity 0 and the black
 //   the amplitude, no longer fixed; with a fixed black, the black is kept and only the negative intensities are 0;
+// - FitOptions::nonNegativeAmplitude: on green grain whose amplitude falls (rises) convexly with the level, the free
+//   line is negative at the highest (lowest) level, and the bound gives green the line that is 0 there and above 0 at
+//   the other edge, with the slope's sign, the other channels, the sizes, the mix and the residual unchanged; a fixed
+//   black of 0 bounds the intensity alone, at 0; a falling line above 0 and one level are unchanged; with
+//   nonNegativeIntensity, an invalid argument. boundAmplitude() on 400 deterministic random point sets (signed
+//   amplitudes, some fixed blacks): within the bound, unchanged; else feasible, with the least squares of a brute-force
+//   grid search (at most its best), each KKT point met (lowest, highest, both bounds, a fixed black's clamp, no
+//   feasible intensity); and two analytic optima;
 // - pixels that aren't finite are left out, with a source and with a local mean, and a negative row stride gives
 //   the same statistics;
 // - planeStatsOfGrid(): its 2-D autocorrelation is the direct one within 1e-12, and rhoX and rhoY are its rows;
@@ -1215,6 +1223,328 @@ checkNonNegativeIntensity()
     }
 }
 
+// FitOptions::nonNegativeAmplitude.
+// green's grain scaled by factor[strip] on each strip of side rows: grain whose amplitude isn't a line of the level
+void
+scaleGreenGrain(Sample& s,
+                int side,
+                const std::array<double, 4>& factor)
+{
+    for (int y = 0; y < s.height; ++y) {
+        const double f = factor[std::size_t(y / side)];
+        for (int x = 0; x < s.width; ++x) {
+            const std::size_t i = (std::size_t(y) * std::size_t(s.width) + std::size_t(x)) * 4 + 1;
+            s.image[i] = float(s.source[i] + (double(s.image[i]) - s.source[i]) * f);
+        }
+    }
+}
+
+// The factors of scaleGreenGrain() whose free line is negative at the highest level (a convex fall: 0.2, 0.05, 0.01,
+// 0.005 of an amplitude of 0.05 at the levels 0.1 to 1), and at the lowest (a convex rise).
+const std::array<double, 4> kFallingGreen = { { 4., 1., 0.2, 0.1 } };
+const std::array<double, 4> kRisingGreen = { { 0.01, 0.04, 0.2, 4. } };
+
+// A channel's points (level, amplitude, weight), and its free weighted least-squares line.
+struct Points
+{
+    GF::LinePoints p;
+    double squares(double I, double B) const
+    {
+        double sum = 0.;
+        for (std::size_t i = 0; i < p.level.size(); ++i) {
+            const double e = p.amplitude[i] - B - I * p.level[i];
+            sum += p.weight[i] * e * e;
+        }
+
+        return sum;
+    }
+
+    void freeLine(double& I, double& B) const
+    {
+        double w = 0., l = 0., a = 0.;
+        for (std::size_t i = 0; i < p.level.size(); ++i) {
+            w += p.weight[i];
+            l += p.weight[i] * p.level[i];
+            a += p.weight[i] * p.amplitude[i];
+        }
+        l /= w;
+        a /= w;
+        double num = 0., den = 0.;
+        for (std::size_t i = 0; i < p.level.size(); ++i) {
+            num += p.weight[i] * (p.level[i] - l) * (p.amplitude[i] - a);
+            den += p.weight[i] * (p.level[i] - l) * (p.level[i] - l);
+        }
+        I = num / den;
+        B = a - I * l;
+    }
+
+    // whether black + L I >= -tolerance at every level of weight above 0 (a point of weight 0 bounds nothing)
+    bool feasible(double I, double B, double tolerance = 0.) const
+    {
+        for (std::size_t i = 0; i < p.level.size(); ++i) {
+            if (p.weight[i] > 0. && B + I * p.level[i] < -tolerance) {
+                return false;
+            }
+        }
+
+        return true;
+    }
+};
+
+// The deterministic points of the brute-force check: 3 to 6 levels in [-1, 2], amplitudes in [-1, 1] (signed, so that
+// both bounds can be active together), weights in [0.1, 3]; half of the sets also have a point of weight 0 outside
+// that range (at -2.5 or 3.5), which must not move the bounds.
+Points
+randomPoints(std::uint32_t& state)
+{
+    const auto next = [&state]() {
+        state = state * 1664525u + 1013904223u;
+
+        return double(state >> 8) / double(1u << 24);
+    };
+    Points pts;
+    const int n = 3 + int(next() * 4.);
+    for (int i = 0; i < n; ++i) {
+        pts.p.level.push_back(-1. + 3. * next());
+        pts.p.amplitude.push_back(-1. + 2. * next());
+        pts.p.weight.push_back(0.1 + 2.9 * next());
+    }
+    if (next() < 0.5) {
+        const double level = (next() < 0.5) ? -2.5 : 3.5;
+        pts.p.level.push_back(level);
+        pts.p.amplitude.push_back(-1. + 2. * next());
+        pts.p.weight.push_back(0.);
+    }
+
+    return pts;
+}
+
+// The least weighted squares over a grid of feasible lines (or intensities alone, at a fixed black): coarse, then
+// refined around the best, to 1e-3.
+double
+bruteForce(const Points& pts,
+           bool blackFixed,
+           double fixedBlack,
+           double* bestI,
+           double* bestB)
+{
+    double best = std::numeric_limits<double>::infinity();
+    double ci = 0., cb = blackFixed ? fixedBlack : 0.;
+    for (const double step : { 0.2, 0.01, 0.001 }) {
+        const double i0 = (step == 0.2) ? 0. : ci;
+        const double b0 = (step == 0.2) ? 0. : cb;
+        const int half = (step == 0.2) ? 100 : 100;
+        double ni = ci, nb = cb;
+        for (int j = -half; j <= half; ++j) {
+            const double I = i0 + j * step;
+            for (int k = blackFixed ? 0 : -half; k <= (blackFixed ? 0 : half); ++k) {
+                const double B = blackFixed ? fixedBlack : b0 + k * step;
+                if ( !pts.feasible(I, B) ) {
+                    continue;
+                }
+                const double e = pts.squares(I, B);
+                if (e < best) {
+                    best = e;
+                    ni = I;
+                    nb = B;
+                }
+            }
+        }
+        ci = ni;
+        cb = nb;
+    }
+    *bestI = ci;
+    *bestB = cb;
+
+    return best;
+}
+
+// boundAmplitude(): the free line where it is within the bound (unchanged, false); else a feasible line whose weighted
+// squares are at most those of every feasible line of a brute-force grid (and near its best), with each KKT point the optimum
+// on some of the cases (the bound at the lowest level, at the highest, both; and a fixed black's clamp).
+void
+checkBoundAmplitude()
+{
+    std::uint32_t state = 12345u;
+    int unchanged = 0, low = 0, high = 0, both = 0, clamped = 0, refused = 0;
+    for (int t = 0; t < 400; ++t) {
+        const Points pts = randomPoints(state);
+        const bool blackFixed = (t % 4 == 3);
+        double I, B;
+        if (blackFixed) {
+            B = -0.5 + double(t % 7) / 6.; // (some below 0, some cases with no feasible intensity)
+            double num = 0., den = 0.;
+            for (std::size_t i = 0; i < pts.p.level.size(); ++i) {
+                num += pts.p.weight[i] * pts.p.level[i] * (pts.p.amplitude[i] - B);
+                den += pts.p.weight[i] * pts.p.level[i] * pts.p.level[i];
+            }
+            I = num / den;
+        } else {
+            pts.freeLine(I, B);
+        }
+        const double freeI = I, freeB = B;
+        const bool bounded = GF::boundAmplitude(pts.p, blackFixed, I, B);
+        const std::string id = "boundAmplitude case " + std::to_string(t);
+        if ( pts.feasible(freeI, freeB) ) {
+            check(!bounded && I == freeI && B == freeB, id + ": a free line within the bound is kept");
+            ++unchanged;
+            continue;
+        }
+        double bi, bb;
+        const double brute = bruteForce(pts, blackFixed, freeB, &bi, &bb);
+        if ( blackFixed && !std::isfinite(brute) ) {
+            check(!bounded && I == freeI && B == freeB, id + ": no feasible intensity at the fixed black: unchanged");
+            ++refused;
+            continue;
+        }
+        const double e = pts.squares(I, B);
+        check(bounded && pts.feasible(I, B, 1e-12), id + ": bounded, and within the bound", I, B);
+        // (the grid's best is at most 1e-3 from the bound, so its squares are a little above the optimum's)
+        check(e <= brute + 1e-12 && brute - e <= 1e-2 * (1. + brute), id + ": the least squares of the brute force", e, brute);
+        if (blackFixed) {
+            check(B == freeB, id + ": the fixed black kept", B, freeB);
+            ++clamped;
+            continue;
+        }
+        double lo = pts.p.level[0], hi = lo; // (the first point has a weight above 0)
+        for (std::size_t i = 0; i < pts.p.level.size(); ++i) {
+            if (pts.p.weight[i] <= 0.) {
+                continue;
+            }
+            const double L = pts.p.level[i];
+            lo = std::min(lo, L);
+            hi = std::max(hi, L);
+        }
+        const bool atLo = std::fabs(B + I * lo) <= 1e-12, atHi = std::fabs(B + I * hi) <= 1e-12;
+        both += (atLo && atHi);
+        low += (atLo && !atHi);
+        high += (atHi && !atLo);
+        check(atLo || atHi, id + ": a bound active");
+    }
+    std::printf("boundAmplitude: %d unchanged, %d low, %d high, %d both, %d clamped, %d refused\n", unchanged, low, high, both,
+                clamped, refused);
+    check(unchanged > 0 && low > 0 && high > 0 && both > 0 && clamped > 0 && refused > 0, "boundAmplitude: every case met");
+    // two analytic optima: two points below 0 give Intensity = Black = 0, both bounds active (the line through each
+    // edge alone is infeasible at the other)
+    {
+        Points pts;
+        pts.p = { { 0.1, 1. }, { -1., -2. }, { 1., 1. } };
+        double I, B;
+        pts.freeLine(I, B);
+        check(GF::boundAmplitude(pts.p, false, I, B) && I == 0. && B == 0., "boundAmplitude: amplitudes below 0 give 0", I, B);
+    }
+    {
+        // a single bound: the least squares through (lo, 0), sum w (L - lo) a / sum w (L - lo)^2
+        Points pts;
+        pts.p = { { 0., 1., 2. }, { 0., 0., 3. }, { 1., 1., 1. } };
+        double I, B;
+        pts.freeLine(I, B); // I = 1.5, B = -0.5: negative at 0
+        check(GF::boundAmplitude(pts.p, false, I, B) && std::fabs(I - 6. / 5.) <= 1e-15 && B == 0.,
+              "boundAmplitude: the bound at the lowest level, analytic", I, 6. / 5.);
+    }
+    {
+        // a fixed black below 0 and a level exactly 0, where no intensity keeps the amplitude at 0 or above: the line is
+        // left as it is, not bounded (random levels are never exactly 0)
+        Points pts;
+        pts.p = { { 0., 0.5, 1. }, { 0., 0.2, 0.4 }, { 1., 1., 1. } };
+        double I = 0.5, B = -0.1;
+        check(!GF::boundAmplitude(pts.p, true, I, B) && I == 0.5 && B == -0.1,
+              "boundAmplitude: a fixed black below 0 at level 0 is refused", I, B);
+    }
+    {
+        // no grain (Fit::noGrain: every amplitude of weight above 0 is 0) at a fixed black below 0: no intensity, no
+        // bound; a point of weight 0 with an amplitude doesn't count as grain
+        Points pts;
+        pts.p = { { 0.2, 0.5, 0.8 }, { 0., 0., 1. }, { 100., 100., 0. } };
+        double I = 0., B = -0.1;
+        check(!GF::boundAmplitude(pts.p, true, I, B) && I == 0. && B == -0.1,
+              "boundAmplitude: no grain at a fixed black below 0 is not bounded", I, B);
+    }
+}
+
+void
+checkNonNegativeAmplitude()
+{
+    Params p;
+    p.sizeX = p.sizeY = { { 3.34, 2.94, 2.55 } };
+    p.intensity = { { 0.5, 0., 1. } };
+    p.black = { { 0.02, 0.05, 0. } };
+    const GF::Model& m = cachedModel(p);
+    GF::FitOptions options;
+    options.nonNegativeAmplitude = true;
+    for (int falling = 0; falling < 2; ++falling) {
+        Sample s = render(p, 128);
+        scaleGreenGrain(s, 128, falling ? kFallingGreen : kRisingGreen);
+        const GF::SampleStats stats = measure(s);
+        const GF::Fit free = GF::fit(stats, m);
+        const GF::Fit bound = GF::fit(stats, m, options);
+        const std::string id = falling ? "nonNegativeAmplitude, falling green" : "nonNegativeAmplitude, rising green";
+        double lo = std::numeric_limits<double>::infinity(), hi = -lo; // (the measured levels' range)
+        for (const GF::LevelStats& l : stats.levels) {
+            lo = std::min(lo, l.level[1]);
+            hi = std::max(hi, l.level[1]);
+        }
+        const double edge = falling ? hi : lo;
+        const double other = falling ? lo : hi;
+        check(free.amplitudeBounded == std::array<bool, 3>{} && free.black[1] + free.intensity[1] * edge < 0.,
+              id + ": off, the free line is negative at the edge", free.black[1] + free.intensity[1] * edge, 0.);
+        check(bound.amplitudeBounded == std::array<bool, 3>{ { false, true, false } }, id + ": green bounded");
+        // (0 within the rounding of the product: black is -edge times intensity)
+        check(std::fabs(bound.black[1] + bound.intensity[1] * edge) <= 1e-15 * std::fabs(bound.black[1]) &&
+              bound.black[1] + bound.intensity[1] * other > 0.,
+              id + ": the amplitude 0 at the edge, above 0 at the other", bound.black[1] + bound.intensity[1] * other, 0.);
+        check(falling ? (bound.intensity[1] < 0.) : (bound.intensity[1] > 0.), id + ": the slope's sign kept", bound.intensity[1], 0.);
+        check(bound.intensityAtZero == std::array<bool, 3>{}, id + ": no intensity at 0");
+        for (int k : { 0, 2 }) {
+            check(bound.intensity[k] == free.intensity[k] && bound.black[k] == free.black[k],
+                  id + ": channel " + std::to_string(k) + " as without it");
+        }
+        check(bound.sizeX == free.sizeX && bound.sizeY == free.sizeY && bound.mix == free.mix && bound.residual == free.residual,
+              id + ": the sizes, the mix and the residual are the same");
+        // a fixed black of 0: the intensity is bounded alone, to 0 (L I >= 0 at 0.1 and 1)
+        GF::FitOptions fixed = options;
+        fixed.fixedBlack = 0.;
+        const GF::Fit f = GF::fit(stats, m, fixed);
+        GF::FitOptions fixedFree;
+        fixedFree.fixedBlack = 0.;
+        const GF::Fit fFree = GF::fit(stats, m, fixedFree);
+        const bool negative = fFree.intensity[1] < 0.;
+        check(f.black[1] == 0. && f.amplitudeBounded[1] == negative && f.intensityAtZero[1] == negative &&
+              f.intensity[1] == (negative ? 0. : fFree.intensity[1]), id + ": a fixed black of 0 bounds the intensity at 0",
+              f.intensity[1], fFree.intensity[1]);
+    }
+    // a free line with a negative intensity and a black above 0, within the bound over the levels: unchanged
+    {
+        Params q = p;
+        q.intensity = { { 0., -0.02, 0.5 } };
+        q.black = { { 0.05, 0.06, 0.01 } };
+        const GF::SampleStats stats = measure( render(q, 128) );
+        const GF::Fit free = GF::fit(stats, m);
+        const GF::Fit bound = GF::fit(stats, m, options);
+        check(free.intensity[1] < 0. && bound.intensity == free.intensity && bound.black == free.black &&
+              bound.amplitudeBounded == std::array<bool, 3>{}, "nonNegativeAmplitude: a falling line above 0 kept", bound.intensity[1],
+              free.intensity[1]);
+        // one level (the black fixed at 0): unchanged
+        const GF::SampleStats one = measure( render(q, 128, { 0.5 }) );
+        const GF::Fit oneFree = GF::fit(one, m);
+        const GF::Fit oneBound = GF::fit(one, m, options);
+        check(oneBound.intensity == oneFree.intensity && oneBound.black == oneFree.black &&
+              oneBound.amplitudeBounded == std::array<bool, 3>{}, "nonNegativeAmplitude, one level: unchanged");
+    }
+    {
+        GF::FitOptions both = options;
+        both.nonNegativeIntensity = true;
+        bool refused = false;
+        try {
+            GF::fit(measure( render(p, 64) ), m, both);
+        } catch (const GF::SampleError&) {
+        } catch (const std::invalid_argument&) {
+            refused = true;
+        }
+        check(refused, "nonNegativeAmplitude with nonNegativeIntensity: an invalid argument");
+    }
+}
+
 // Pixels that aren't finite are left out, and the box mean is that of the finite values; an image stored bottom-up
 // (a negative row stride) gives the same statistics.
 void
@@ -1489,6 +1819,7 @@ dump(const std::string& directory)
         bool noSignal = false; // green and blue: the grain alone, over a source of 0 (zeroGreenBlue())
         bool flatGreen = false; // green: the grain alone, over a source of 0.5 (flatGreen())
         bool wrongSource = false; // a constant clean source, red 0.3 (wrongSource())
+        const std::array<double, 4>* greenFactors = nullptr; // green's grain scaled per strip (scaleGreenGrain())
     };
     std::vector<Case> cases;
     Params p;
@@ -1574,6 +1905,20 @@ dump(const std::string& directory)
     p = Params();
     p.sizeX = p.sizeY = { { 3.34, 2.94, 2.55 } };
     cases.push_back( { "negative_level", p, 64, true, 1, { -0.3 } } );
+    // green's amplitude falling (rising) convexly with the level: nonNegativeAmplitude's bound at the highest
+    // (lowest) level (every case also records the fit with it)
+    p = Params();
+    p.sizeX = p.sizeY = { { 3.34, 2.94, 2.55 } };
+    p.intensity = { { 0.5, 0., 1. } };
+    p.black = { { 0.02, 0.05, 0. } };
+    {
+        Case falling = { "amplitude_bound_high", p, 64, true, 1 };
+        falling.greenFactors = &kFallingGreen;
+        cases.push_back(falling);
+        Case rising = { "amplitude_bound_low", p, 64, true, 1 };
+        rising.greenFactors = &kRisingGreen;
+        cases.push_back(rising);
+    }
     std::FILE* index = std::fopen( (directory + "/cases.txt").c_str(), "w" );
     if (!index) {
         std::printf("cannot write in %s\n", directory.c_str());
@@ -1599,6 +1944,9 @@ dump(const std::string& directory)
             }
             if (c.wrongSource) {
                 wrongSource(samples.back());
+            }
+            if (c.greenFactors) {
+                scaleGreenGrain(samples.back(), c.side, *c.greenFactors);
             }
         }
         if (c.nanPixel) {
@@ -1627,6 +1975,9 @@ dump(const std::string& directory)
         const GF::Fit n = GF::fit(stats, m, nonNegative);
         nonNegative.fixedBlack = 0.06;
         const GF::Fit nf = GF::fit(stats, m, nonNegative);
+        GF::FitOptions amplitudeBound;
+        amplitudeBound.nonNegativeAmplitude = true;
+        const GF::Fit na = GF::fit(stats, m, amplitudeBound);
         const GF::Fit g = GF::fit( stats, m, greenSizeGiven(c.p) );
         if ( first.levels.empty() ) {
             first = stats;
@@ -1662,13 +2013,16 @@ dump(const std::string& directory)
         writeArray( out, "intensity", std::vector<double>( f.intensity.begin(), f.intensity.end() ) );
         writeArray( out, "black", std::vector<double>( f.black.begin(), f.black.end() ) );
         writeArray( out, "skew", std::vector<double>( f.skew.begin(), f.skew.end() ) );
-        for (const auto& bound : { std::make_pair("non_negative", n), std::make_pair("fixed_black_non_negative", nf) }) {
+        for (const auto& bound : { std::make_pair("non_negative", n), std::make_pair("fixed_black_non_negative", nf),
+                                   std::make_pair("non_negative_amplitude", na) }) {
             const std::string key = bound.first;
             const GF::Fit& b = bound.second;
             writeArray( out, (key + "_intensity").c_str(), std::vector<double>( b.intensity.begin(), b.intensity.end() ) );
             writeArray( out, (key + "_black").c_str(), std::vector<double>( b.black.begin(), b.black.end() ) );
             writeArray( out, (key + "_at_zero").c_str(),
                         { double(b.intensityAtZero[0]), double(b.intensityAtZero[1]), double(b.intensityAtZero[2]) } );
+            writeArray( out, (key + "_bounded").c_str(),
+                        { double(b.amplitudeBounded[0]), double(b.amplitudeBounded[1]), double(b.amplitudeBounded[2]) } );
         }
         const GF::FitOptions given = greenSizeGiven(c.p);
         writeArray( out, "given_size", { (*given.noGrainSize[1])[0], (*given.noGrainSize[1])[1] } );
@@ -1685,6 +2039,42 @@ dump(const std::string& directory)
         std::fprintf(index, "%s\n", c.name);
     }
     std::fclose(index);
+    // boundAmplitude() on the point sets of checkBoundAmplitude(): their points, their line before and after, and
+    // whether a bound is active
+    std::FILE* lines = std::fopen( (directory + "/bounded_lines.json").c_str(), "w" );
+    if (!lines) {
+        return false;
+    }
+    std::fprintf(lines, "[\n");
+    std::uint32_t state = 12345u;
+    for (int t = 0; t < 40; ++t) {
+        const Points pts = randomPoints(state);
+        const bool blackFixed = (t % 4 == 3);
+        double I, B;
+        if (blackFixed) {
+            B = -0.5 + double(t % 7) / 6.;
+            double num = 0., den = 0.;
+            for (std::size_t i = 0; i < pts.p.level.size(); ++i) {
+                num += pts.p.weight[i] * pts.p.level[i] * (pts.p.amplitude[i] - B);
+                den += pts.p.weight[i] * pts.p.level[i] * pts.p.level[i];
+            }
+            I = num / den;
+        } else {
+            pts.freeLine(I, B);
+        }
+        const double freeI = I, freeB = B;
+        const bool bounded = GF::boundAmplitude(pts.p, blackFixed, I, B);
+        std::fprintf(lines, "{");
+        writeArray(lines, "level", pts.p.level);
+        writeArray(lines, "amplitude", pts.p.amplitude);
+        writeArray(lines, "weight", pts.p.weight);
+        std::fprintf(lines, "\"black_fixed\": %s,\n", blackFixed ? "true" : "false");
+        writeArray(lines, "free", { freeI, freeB });
+        writeArray(lines, "bounded_line", { I, B, double(bounded) }, false);
+        std::fprintf(lines, "}%s\n", (t + 1 < 40) ? "," : "");
+    }
+    std::fprintf(lines, "]\n");
+    std::fclose(lines);
 
     return true;
 }
@@ -1707,6 +2097,8 @@ main(int argc,
     checkNoGrainFlag();
     checkNoSignal();
     checkNonNegativeIntensity();
+    checkBoundAmplitude();
+    checkNonNegativeAmplitude();
     checkNonFinite();
     checkCompare();
     checkAccuracy();

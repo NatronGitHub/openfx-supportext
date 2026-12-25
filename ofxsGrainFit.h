@@ -90,7 +90,9 @@
  *   theirs).
  * - A negative intensity (grain about as strong at every level, or stronger in the shadows) is a valid line; a
  *   generator whose Intensity can't be negative sets FitOptions::nonNegativeIntensity, and intensityAtZero says
- *   which channels the bound set to 0.
+ *   which channels the bound set to 0. A generator that renders the amplitude L Intensity + Black with either sign
+ *   sets FitOptions::nonNegativeAmplitude instead, and amplitudeBounded says which channels' line would have been
+ *   negative at the edge of the sampled levels, and got the least-squares line that is 0 there.
  * - Clamped pixels (MeasureOptions::minimum) and pixels that aren't finite are left out. Leaving out the clamped
  *   pixels cuts the lower tail of the grain at the levels where the clamp acts: their sigma comes out low and their
  *   skew positive, so the caller should leave those levels out of the sample. Real plates need flat regions, a
@@ -239,6 +241,16 @@ struct FitOptions
     // With it, a negative intensity is 0 and the black (if fitted) the pixel-weighted mean amplitude, the least-squares
     // line under that bound (Fit::intensityAtZero says which channels)
     bool nonNegativeIntensity = false;
+    // true bounds the amplitude L Intensity + Black at 0, for a generator that renders that amplitude (its sign flips
+    // the grain, which the sample can't tell) and whose Intensity param accepts negative values (the line, free or
+    // bounded, may have one, and a host clamps a value below the param's range): Intensity and Black are fitted per
+    // channel with no sign constraint, and where that line is negative at the channel's lowest or highest level (the
+    // sampled levels' range: a line is negative somewhere in it only there), the channel gets the weighted
+    // least-squares line under L Intensity + Black >= 0 at both, in the norm of the free fit (boundAmplitude();
+    // Fit::amplitudeBounded says which channels). A fixed black stays as it is, and only Intensity is bounded, unless
+    // no Intensity can satisfy both (a black below 0 with levels on both sides of 0, or at 0): the line is then left
+    // free. Not with nonNegativeIntensity (an invalid argument). A channel without grain (Fit::noGrain) is not bounded.
+    bool nonNegativeAmplitude = false;
     // per channel: the size (x, y, at render scale 1, as Fit::sizeX and sizeY, finite and at least 0) of its field if
     // the channel has no grain at any level of the sample (Fit::noGrain), ignored otherwise. Such a channel's field is
     // not measured, but under a mix it still enters the other channels' grain, so their un-mixing assumes its
@@ -288,8 +300,13 @@ struct Fit
     std::array<bool, 3> noSignal{};
     std::array<double, 3> intensity{};
     std::array<double, 3> black{};
-    // per channel: the fitted intensity was negative, and FitOptions::nonNegativeIntensity set it to 0
+    // per channel: the fitted intensity was negative, and FitOptions::nonNegativeIntensity set it to 0; with
+    // FitOptions::nonNegativeAmplitude, the bound (amplitudeBounded) constrained the intensity to 0
     std::array<bool, 3> intensityAtZero{};
+    // per channel, with FitOptions::nonNegativeAmplitude: the free line's amplitude was negative at the lowest or
+    // highest level, and a bound is active (the amplitude is 0 there): the intensity and the black are the bounded
+    // least-squares line's
+    std::array<bool, 3> amplitudeBounded{};
     // per channel: no level has grain (kMinGrainSigma): its intensity is 0 and its black 0 (unless fixedBlack fixes
     // the black), its size not measured (see sizeX), and a generator keeps its own; a generator reads it rather than
     // inferring it from intensity == 0 && black == 0
@@ -317,10 +334,29 @@ struct SampleError
 constexpr double kMinGrainSigma = 1e-6;
 
 // Fits model's parameters to stats. Throws std::invalid_argument without a level, with a render scale that isn't
-// finite and positive, a fixed mix outside [-1, kMixMax], or a noGrainSize that isn't finite and at least 0 (the
-// caller's errors), and SampleError on a sample without
+// finite and positive, a fixed mix outside [-1, kMixMax], a noGrainSize that isn't finite and at least 0, or both
+// nonNegativeIntensity and nonNegativeAmplitude (the caller's errors), and SampleError on a sample without
 // grain (kMinGrainSigma) or whose channels' grain can't be un-mixed.
 Fit fit(const SampleStats& stats, const Model& model, const FitOptions& options = FitOptions());
+
+// The points of a channel's line fit (fit()'s step 5): per level, its level L, its amplitude a and its weight (its
+// pixel count), for the weighted least squares sum weight (a - Black - L Intensity)^2.
+struct LinePoints
+{
+    std::vector<double> level;
+    std::vector<double> amplitude;
+    std::vector<double> weight;
+};
+
+// FitOptions::nonNegativeAmplitude's bound on the line (intensity, black), the free fit of points (or, with
+// blackFixed, the fit of intensity alone at that black): if L intensity + black is negative at the lowest or
+// highest level of points, replaces it with the weighted least-squares line under L Intensity + Black >= 0 at both,
+// and returns true. That is the optimum of the convex problem among its KKT points (the line with the lowest bound
+// active, with the highest one active, both, Intensity = Black = 0): the feasible one of least weighted squares;
+// with blackFixed, the intensity clamped into the interval that satisfies both (unchanged and false if it is empty).
+// With the black free, the levels must spread (else it returns false), as fit() calls it. Points without grain (every
+// amplitude of weight above 0 is 0: Fit::noGrain) are left unchanged, and it returns false: the bound gives no grain.
+bool boundAmplitude(const LinePoints& points, bool blackFixed, double& intensity, double& black);
 
 // The blur fit: a blur of the sample's grain is the Gaussian kernel of standard deviation sigma sampled at the
 // pixels, radius ceil(4 sigma), normalised, the same along x and y and for the three fields. The fit looks it up on
@@ -364,8 +400,8 @@ struct Comparison
     std::size_t statistics = 0; // the statistics compared
 };
 
-// The largest lag of correlationArea(), in pixels.
-constexpr int kAreaLag = 32;
+// The largest lag of correlationArea(), in pixels (inline: ofxsGrainAnalyze.h's inline functions odr-use it).
+inline constexpr int kAreaLag = 32;
 
 // The correlation area of channel c of a level, in square pixels: the sum of the squared autocorrelation over the
 // 2-D lags, taken as separable, (1 + 2 sum rho_x(d)^2) (1 + 2 sum rho_y(d)^2) over the lags 1 to kAreaLag, at

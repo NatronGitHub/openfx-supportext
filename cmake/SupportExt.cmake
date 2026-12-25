@@ -50,7 +50,7 @@
 #                       compiled with <target>'s OpenMP flags, a no-op without OpenMP
 #   GRAINFIT            ofxsGrainFit.cpp (grain parameter fitting, OFX::GrainFit; no OFX dependency),
 #                       with pocketfft (supportext_pocketfft() below, NO_MULTITHREADING); its OFX side,
-#                       the header-only ofxsGrainAnalyze.h (analyzeSample()), needs openfx::Support
+#                       the header-only ofxsGrainAnalyze.h (analyzeSample(), describeFit()...), needs openfx::Support
 # Options:
 #   ALL     every component above, plus OPENGL (not OSMESA); GRAINFIT downloads pocketfft
 #           unless -DSUPPORTEXT_POCKETFFT=<path> gives it (offline builds)

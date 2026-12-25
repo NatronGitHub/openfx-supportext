@@ -99,7 +99,12 @@ their sources and what they link.
   render scale and pixel aspect ratio, in 8-bit, 16-bit or float, with its
   clean source if there is one, and returns the fit, the statistics and the
   pixel counts; `checkSampleRequest()` makes its checks that fetch no image,
-  for a plug-in to fail early, before building its model. The fit uses the
+  for a plug-in to fail early, before building its model. The plug-in side,
+  shared so that every grain generator's button behaves the same:
+  `describeFit()` and `describeCoarseFit()` give the messages for the user
+  after a fit, `setAnalyzedValue()` writes a fitted value (a key where the
+  param is animated), and `setSampleDefaults()` sets the rectangle and the
+  frame range of a Sample input that the user connects. The fit uses the
   header-only FFT [pocketfft](https://github.com/mreineck/pocketfft)
   (BSD-3-Clause), which `supportext_pocketfft()` downloads at configure time:
   a binary that includes it ships its licence notice, which CMake writes to
