@@ -654,6 +654,33 @@ foreach(_backend IN LISTS _sx_gpu_dialects)
                    -P "${CMAKE_CURRENT_SOURCE_DIR}/gpu_dialect.cmake")
   set_tests_properties(functional_gpu_dialect_${_backend} PROPERTIES SKIP_REGULAR_EXPRESSION "SKIPPED: ")
 endforeach()
+# functional_gpu_runtime: the component GPU and supportext_gpu_kernels() on a real device, Metal on Apple's platforms
+# and OpenCL elsewhere (see gpu_runtime.cpp): the embedded kernels, the API of a render and the "supported"
+# properties, ofxsGPUCopyMaskMix, the two passes of a separable filter, the 2D gather and the pixel functions against
+# the C++ reference build, the parameter blocks, IEEE semantics, the subnormal probe, determinism and the errors;
+# "SKIPPED: " without a device (a failure with SX_GPU_REQUIRE_DEVICE=1, which the Linux CI jobs set).
+# functional_gpu_runtime_disabled and _disabled_list: the same program with OFXS_GPU_DISABLE=1 and with a list of
+# names, which declares and accepts no API.
+if(APPLE)
+  set(_sx_gpu_device gpu_runtime_metal.mm)
+else()
+  set(_sx_gpu_device gpu_runtime_opencl.cpp)
+endif()
+sx_test_program(functional_gpu_runtime gpu_runtime.cpp ${_sx_gpu_device})
+supportext_add_sources(functional_gpu_runtime COMPONENTS GPU GPU_REFERENCE)
+supportext_gpu_kernels(functional_gpu_runtime sxGPUTestKernels SOURCES gpu_test_kernels.h
+                       INCLUDE_DIRECTORIES "${CMAKE_CURRENT_SOURCE_DIR}")
+target_include_directories(functional_gpu_runtime PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+sx_test_optimise(functional_gpu_runtime)
+# TIMEOUT: Metal compiles the kernels at run time, which can take minutes on the macOS runners' paravirtual device
+set_tests_properties(functional_gpu_runtime PROPERTIES SKIP_REGULAR_EXPRESSION "SKIPPED: " TIMEOUT 900)
+add_test(NAME functional_gpu_runtime_disabled COMMAND functional_gpu_runtime --disabled)
+set_tests_properties(functional_gpu_runtime_disabled PROPERTIES ENVIRONMENT "OFXS_GPU_DISABLE=1"
+                     FIXTURES_REQUIRED functional_gpu_runtime)
+# the list form, with the APIs' names as they are written, in any case
+add_test(NAME functional_gpu_runtime_disabled_list COMMAND functional_gpu_runtime --disabled)
+set_tests_properties(functional_gpu_runtime_disabled_list PROPERTIES ENVIRONMENT "OFXS_GPU_DISABLE= Metal, OpenCL "
+                     FIXTURES_REQUIRED functional_gpu_runtime)
 sx_test_program(functional_choice_by_id choice_by_id.cpp)
 supportext_add_sources(functional_choice_by_id COMPONENTS SHUTTER RAMP TRANSFORM_INTERACT GENERATOR)
 # the threads case runs the fake host's std::thread suite (SxMock::setThreads)
