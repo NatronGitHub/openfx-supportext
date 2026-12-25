@@ -377,6 +377,7 @@ if(NOT MSVC)
   target_link_libraries(functional_transform3x3_paths_contract PRIVATE Threads::Threads)
   supportext_add_sources(functional_transform3x3_paths_contract COMPONENTS TRANSFORM3X3)
   target_compile_options(functional_transform3x3_paths_contract PRIVATE ${_sx_contract_options})
+  set_tests_properties(functional_transform3x3_paths_contract PROPERTIES TIMEOUT 1800) # as functional_transform3x3_paths
 endif()
 # functional_vector_identity: vector_identity.cpp, built as is (_vector) and with OFXS_FILTER_NO_D4 (_scalar)
 # with the same flags, optimised as the plug-in packages are (-O3; the Release build type with MSVC), and
@@ -568,6 +569,8 @@ target_compile_definitions(functional_mask_from_input PRIVATE NDEBUG)
 sx_test_program(functional_transform3x3_paths transform3x3_paths.cpp)
 supportext_add_sources(functional_transform3x3_paths COMPONENTS TRANSFORM3X3)
 sx_test_optimise(functional_transform3x3_paths)
+# the slowest test: 451 s with MSVC on a hosted runner (Release), above a third of the CI jobs' ctest --timeout 900
+set_tests_properties(functional_transform3x3_paths PROPERTIES TIMEOUT 1800)
 # The maintainer tools of ../tools, not built by default (cmake --build <dir> --target <tool>; CI's Linux job
 # builds them, build-one.yml): rows_bench, the speed of
 # Rows and Rows (compat) and a hash of Rows' renders, to compare two versions of the headers; rows_compat_measure, the

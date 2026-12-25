@@ -31,7 +31,13 @@ jobs:
   build:
     name: ${{ inputs.name }}
     runs-on: ${{ inputs.os }}
-    timeout-minutes: 45
+    # a change to a header that every plug-in includes (ofxsMaskMix.h) misses ccache in most of the job, since pull
+    # requests restore their base branch's cache and save none: on Linux without any cache, the functional tests and
+    # openfx-misc's build and renders take about 16 and 17 minutes on 4 cores, about 41 minutes for the job, and a
+    # slow runner takes up to 1.4 times as long (58 minutes); 90 minutes leave a margin. A hung test ends earlier,
+    # at the ctest calls' --timeout 900 (15 minutes; 30 for functional_transform3x3_paths, the slowest, which takes
+    # up to 451 s with MSVC: tests/cmake/functional/CMakeLists.txt)
+    timeout-minutes: 90
     defaults:
       run:
         shell: ${{ inputs.shell }}
@@ -176,7 +182,7 @@ jobs:
           # the tests run in parallel; the ones that build share the build tree and take turns (RESOURCE_LOCK)
           n="$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 4)"
           CMAKE_BUILD_PARALLEL_LEVEL="$n" \
-            ctest --test-dir "$RUNNER_TEMP/supportext-cmake-tests" -R functional_ -j "$n" --output-on-failure --no-tests=error
+            ctest --test-dir "$RUNNER_TEMP/supportext-cmake-tests" -R functional_ -j "$n" --timeout 900 --output-on-failure --no-tests=error
       - name: Rows against the reference host
         # functional_rows_reference's and functional_rows_compat's largest difference per scene, from which their twins
         # are set (just above the largest over the CI platforms): printed here, since ctest shows a passing test's
@@ -237,7 +243,7 @@ jobs:
             exit 1
           fi
           ctest --test-dir "$RUNNER_TEMP/supportext-cmake-tests" -R regression_ -j "$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 4)" \
-            --output-on-failure --no-tests=error
+            --timeout 900 --output-on-failure --no-tests=error
       - name: Build openfx-misc with this SupportExt, and render all its plug-ins
         # openfx-misc's own smoke test (.github/tools/smoketest.sh --supportext):
         # builds openfx-misc with CMake (Release, hostDemo, tests) using THIS
