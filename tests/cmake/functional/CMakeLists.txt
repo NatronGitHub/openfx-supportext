@@ -268,7 +268,8 @@ add_subdirectory(otherdir)
 #      the complement of Fringe for every mask, continuous at 1), and its default the former ones (#358), and
 #      ofxsMaskClampFromMajor picks it from a first major version on; the mask clamped before Mix
 #      (eMaskClampMask) gives clamp(mask) x Mix, as openfx-misc's Dissolve needs; the mix keeps infinities and gives
-#      opposite infinities the one with the larger weight (0 for equal weights); ofxsMaskMixWeight is the weight
+#      opposite infinities the one with the larger weight (0 for equal weights), and an infinite product beside a
+#      finite one that overflows to the opposite infinity that infinity; ofxsMaskMixWeight is the weight
 #      that ofxsMaskMixPix applies, bit for bit, for every mask, Mix and clamp (#405). Header-only, as prefilter_roi;
 #    - merging: the Merge operators of ofxsMerging.h keep an infinite input (Plus of inf is inf), and
 #      give the limit of their formula where it would make a NaN (inf - inf, inf * 0, inf / inf), each

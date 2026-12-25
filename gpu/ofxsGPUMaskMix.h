@@ -264,11 +264,20 @@ ofxsGPUInfiniteProductSign(float a,
     return 0;
 }
 
-// ofxsMixValue: tmp alpha + (1 - alpha) src (Section 8.3), its three cases decided as the CPU's double products
+// 1 where the exact product a b is NaN: a NaN factor, or an infinite factor times 0
+OFXS_GPU_FUNC int
+ofxsGPUProductIsNaN(float a,
+                    float b)
+{
+    return isnan(a) || isnan(b) || ( isinf(a) && (b == 0.f) ) || ( isinf(b) && (a == 0.f) );
+}
+
+// ofxsMixValue: tmp alpha + (1 - alpha) src (Section 8.3), its four cases decided as the CPU's double products
 // decide them: A, opposite infinite exact products, gives the one whose weight is larger in magnitude (0 for equal
-// ones); B, finite factors whose float product overflows, gives the exact sum rounded once (in float-float on factors
-// scaled by 2^-65, then scaled back by 2^130, which overflows exactly where the sum is beyond the float range);
-// C, otherwise, the float expression. A NaN gives 0.
+// ones); B, an infinite exact product and another one that is not NaN, gives that infinity; C, finite factors whose
+// float product overflows, gives the exact sum rounded once (in float-float on factors scaled by 2^-65, then scaled
+// back by 2^130, which overflows exactly where the sum is beyond the float range); D, otherwise, the float
+// expression. A NaN gives 0.
 OFXS_GPU_FUNC float
 ofxsGPUMixValue(float tmp,
                 float src,
@@ -283,6 +292,9 @@ ofxsGPUMixValue(float tmp,
         const float w2 = fabs(beta);
 
         return (w1 > w2) ? tmp * alpha : ( (w2 > w1) ? src * beta : 0.f );
+    }
+    if ( ( (s1 != 0) || (s2 != 0) ) && !ofxsGPUProductIsNaN(tmp, alpha) && !ofxsGPUProductIsNaN(src, beta) ) {
+        return ( ( (s1 != 0) ? s1 : s2 ) > 0 ) ? OFXS_GPU_INFINITY : -OFXS_GPU_INFINITY;
     }
     const float p1 = tmp * alpha;
     const float p2 = src * beta;

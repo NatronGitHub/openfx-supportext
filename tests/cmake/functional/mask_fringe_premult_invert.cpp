@@ -47,7 +47,8 @@
 // - the mix of infinite values (ofxsMixValue, ofxsMixPix, ofxsMaskMixPix): an infinity mixed with a finite value
 //   stays infinite, also without a source pixel, two overflowing finite products give +-inf (not +-FLT_MAX), and
 //   opposite infinities give the one with the larger weight in magnitude (also when extrapolating), 0 for equal
-//   weights (Mix 0.5); a NaN input gives 0, as before.
+//   weights (Mix 0.5); an infinite product beside a finite one that overflows to the opposite infinity gives the
+//   infinity, with or without fused multiply-adds; a NaN input gives 0, as before.
 // - ofxsMaskMixWeight (#405) is the weight that ofxsMaskMixPix applies, bit for bit, on float, 8-bit and 16-bit masks
 //   (outside [0, 1], NaN, +-inf, no mask pixel, no mask image), with and without a mask, Invert Mask and Fringe, for
 //   Mix below 0, above 1, NaN and +-inf, and every mask and Mix clamp; and a few of its weights by value.
@@ -881,8 +882,14 @@ checkMixInfinite()
     check(ofxsMixValue(inf, -inf, 0.5f) == 0.f, "ofxsMixValue: opposite infinities, Mix 0.5 gives 0", 0.5);
     check(ofxsMixValue(inf, inf, 2.f) == inf, "ofxsMixValue: extrapolated, 2 inf - inf gives inf", 2.);
     check(ofxsMixValue(inf, inf, -1.f) == inf, "ofxsMixValue: extrapolated, -inf + 2 inf gives inf", -1.);
-    // a NaN input gives 0, as before
+    // an infinite exact product against a finite one that overflows in float to the opposite infinity: the
+    // infinity, whether or not the compiler fuses a product into the sum (inf - inf would give a NaN, so 0)
+    check(ofxsMixValue(FLT_MAX, inf, FLT_MAX) == -inf, "ofxsMixValue: FLT_MAX FLT_MAX + inf (1 - FLT_MAX) gives -inf", FLT_MAX);
+    check(ofxsMixValue(inf, FLT_MAX, -FLT_MAX) == -inf, "ofxsMixValue: inf (-FLT_MAX) + FLT_MAX (1 + FLT_MAX) gives -inf", -FLT_MAX);
+    check(ofxsMixValue(-FLT_MAX, -inf, FLT_MAX) == inf, "ofxsMixValue: -FLT_MAX FLT_MAX - inf (1 - FLT_MAX) gives inf", FLT_MAX);
+    // a NaN input gives 0, as before, also beside an infinite product
     check(ofxsMixValue(NAN, 0.5f, 0.5f) == 0.f, "ofxsMixValue: a NaN input gives 0", 0.5);
+    check(ofxsMixValue(inf, NAN, 0.5f) == 0.f, "ofxsMixValue: an infinite product beside a NaN gives 0", 0.5);
     // through ofxsMixPix and ofxsMaskMixPix, with and without a source pixel
     const float tmp[4] = { inf, -inf, inf, 0.5f };
     const float src[4] = { 0.5f, 0.5f, -inf, 0.5f };
