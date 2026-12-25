@@ -15,8 +15,11 @@
 //   time (paramSetValueAtTime), for 1, 2 and 3 components, a Choice included;
 // - setSampleDefaults(): the rectangle at the centre of the region of definition, a square of side 256, or of the
 //   region's smaller side under 256, its corner rounded down (odd sides, a negative corner); the frame range: the
-//   clip's frames, rounded inwards, from the current one (clamped into them), as many as kMaxSamplePixelFrames allows
-//   with the rectangle, counted as sampleWindow() counts them (a 1000-frame clip, a small image, pixel aspect ratios
+//   clip's frames, rounded inwards, all of them where kMaxSamplePixelFrames allows it with the rectangle (at any
+//   current frame, within the clip or outside it), else as many as it allows, from the current one (clamped into
+//   them) or ending at the clip's last frame, with the rectangle's pixels counted as sampleWindow() counts them (a
+//   1000-frame clip at its first, a middle, a late and its last frame, clips of exactly the budget, of one frame
+//   more and of one frame, a small image, pixel aspect ratios
 //   of 2 and 1.5, the user's rectangle, a fractional corner, a rectangle larger than the image, one smaller than
 //   kMinSampleSide), and analyzeSample()'s window check accepts the capped frames and refuses one more; the writes
 //   in one edit block; nothing changes for params off their defaults (each component) or with keys, an empty, infinite
@@ -506,7 +509,7 @@ checkSampleDefaults(SxMock::Host& host)
         gRoD = { 0., 0., 1920., 1080. };
         fx.sampleProps().d[kOfxImageEffectPropFrameRange] = { 0.5, 10.5 };
         fx.connect();
-        check(fx.value("frameRange") == V({ 3., 10. }), "setSampleDefaults: the clip's frame range from the current frame, rounded inwards");
+        check(fx.value("frameRange") == V({ 1., 10. }), "setSampleDefaults: the whole clip's frame range, rounded inwards");
         check(host.editBlocksBegun == 1 && host.editBlocksEnded == 1, "setSampleDefaults: one edit block");
         bool inBlock = (host.writes.size() == 3);
         for (const SxMock::Write& w : host.writes) {
@@ -514,7 +517,8 @@ checkSampleDefaults(SxMock::Host& host)
         }
         check(inBlock, "setSampleDefaults: the frame range, the corner and the size, once each, in the edit block");
     }
-    // the frames that analyzeSample() accepts with the rectangle (kMaxSamplePixelFrames), from the current frame
+    // the whole clip if analyzeSample() accepts it with the rectangle (kMaxSamplePixelFrames), else as many frames as
+    // it accepts, from the current frame or ending at the clip's last one
     struct Range
     {
         V clip;
@@ -529,17 +533,29 @@ checkSampleDefaults(SxMock::Host& host)
     const OfxRectD hd = { 0., 0., 1920., 1080. };
     const Range ranges[] = {
         { V{ 1., 1000. }, 3., hd, 1., V(), V{ 3., 258. }, "1000 frames: 256 frames of 256 x 256 pixels" },
-        { V{ 1., 1000. }, 900., hd, 1., V(), V{ 900., 1000. }, "1000 frames, near the end: to the last frame" },
+        { V{ 1., 1000. }, 1., hd, 1., V(), V{ 1., 256. }, "1000 frames, at the first one: 256 frames from it" },
+        { V{ 1., 1000. }, 900., hd, 1., V(), V{ 745., 1000. }, "1000 frames, near the end: 256 frames to the last one" },
+        { V{ 1., 1000. }, 1000., hd, 1., V(), V{ 745., 1000. }, "1000 frames, at the last one: 256 frames to it" },
         { V{ 10., 1000. }, 3., hd, 1., V(), V{ 10., 265. }, "a current frame before the range: from its first frame" },
-        { V{ 1., 1000. }, 2000., hd, 1., V(), V{ 1000., 1000. }, "a current frame after the range: its last frame" },
+        { V{ 1., 1000. }, 2000., hd, 1., V(), V{ 745., 1000. }, "a current frame after the range: 256 frames to its last one" },
+        { V{ 1., 100. }, 50., hd, 1., V(), V{ 1., 100. }, "100 frames, at a middle one: the whole clip" },
+        { V{ 1., 100. }, -5., hd, 1., V(), V{ 1., 100. }, "100 frames, a current frame before them: the whole clip" },
+        { V{ 1., 100. }, 500., hd, 1., V(), V{ 1., 100. }, "100 frames, a current frame after them: the whole clip" },
+        { V{ 1., 256. }, 1., hd, 1., V(), V{ 1., 256. }, "256 frames, the budget, at the first one: the whole clip" },
+        { V{ 1., 256. }, 256., hd, 1., V(), V{ 1., 256. }, "256 frames, the budget, at the last one: the whole clip" },
+        { V{ 1., 256. }, 1000., hd, 1., V(), V{ 1., 256. }, "256 frames, the budget, a current frame after them: the whole clip" },
+        { V{ 1., 257. }, 257., hd, 1., V(), V{ 2., 257. }, "257 frames, one over the budget, at the last one: 256 frames to it" },
+        { V{ 5., 5. }, -3., hd, 1., V(), V{ 5., 5. }, "1 frame, a current frame before it: that frame" },
+        { V{ 5., 5. }, 5., hd, 1., V(), V{ 5., 5. }, "1 frame, at it: that frame" },
+        { V{ 5., 5. }, 100., hd, 1., V(), V{ 5., 5. }, "1 frame, a current frame after it: that frame" },
         { V{ 1., 1000. }, 3.7, hd, 1., V(), V{ 3., 258. }, "a current time between frames: from the frame before" },
-        { V{ 1., 1000. }, 3., OfxRectD{ 0., 0., 64., 32. }, 1., V(), V{ 3., 1000. }, "a small image: 16384 frames of 32 x 32" },
+        { V{ 1., 1000. }, 3., OfxRectD{ 0., 0., 64., 32. }, 1., V(), V{ 1., 1000. }, "a small image: 16384 frames of 32 x 32, the whole clip" },
         { V{ 1., 1000. }, 3., hd, 2., V(), V{ 3., 514. }, "pixel aspect ratio 2: 128 x 256 pixels, 512 frames" },
         { V{ 1., 1000. }, 3., hd, 1., V{ 1024., 1024. }, V{ 3., 18. }, "the user's 1024 x 1024 rectangle: 16 frames" },
         { V{ 1., 1000. }, 3., OfxRectD{ 0., 0., 8192., 8192. }, 1., V{ 8192., 8192. }, V{ 3., 3. }, "a rectangle over the budget: one frame" },
         { V{ 1., 1000. }, 3., hd, 1., V{ 8192., 8192. }, V{ 3., 10. }, "a rectangle larger than the image: the image's 1920 x 1080 pixels, 8 frames" },
         { V{ 1., 1000. }, 3., OfxRectD{ 0., 0., 512., 512. }, 1., V{ 1024., 1024. }, V{ 3., 66. }, "within the image's 512 x 512 pixels: 64 frames" },
-        { V{ 1., 1000. }, 3., hd, 1., V{ 0., 0. }, V{ 3., 1000. }, "an empty rectangle: kMinSampleSide x kMinSampleSide pixels" },
+        { V{ 1., 1000. }, 3., hd, 1., V{ 0., 0. }, V{ 1., 1000. }, "an empty rectangle: kMinSampleSide x kMinSampleSide pixels, the whole clip" },
         { V{ 1., 100000. }, 3., hd, 1., V{ 4., 4. }, V{ 3., 65538. }, "a 4 x 4 rectangle: kMinSampleSide x kMinSampleSide pixels, 65536 frames" },
         { V{ 1., 1000. }, 3., hd, 1., V{ 256., 256. }, V{ 3., 256. }, "a corner at (100.5, 80.5): 257 x 257 pixels, 254 frames", V{ 100.5, 80.5 } },
         { V{ 1., 1000. }, 3., hd, 1.5, V(), V{ 3., 383. }, "pixel aspect ratio 1.5: 172 x 256 pixels, 381 frames" },
@@ -563,7 +579,7 @@ checkSampleDefaults(SxMock::Host& host)
                         fx.value("frameRange")[1], r.want[0], r.want[1]);
         }
         const int frames = int(r.want[1] - r.want[0] + 1.);
-        if ( (r.want[1] < r.clip[1]) && (frames > 1) && (frames < 65536) ) {
+        if ( (frames < r.clip[1] - r.clip[0] + 1.) && (frames > 1) && (frames < 65536) ) {
             // a cap: analyzeSample() accepts the default rectangle over those frames, and refuses one frame more
             // (sampleWindow(), on an image whose bounds are the region of definition's pixels)
             const V b = fx.value("btmLeft");
