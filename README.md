@@ -26,7 +26,9 @@ adds the selected sources, their dependencies and SupportExt's include
 directories to `<target>`, and links the libraries they need. The header of
 [cmake/SupportExt.cmake](cmake/SupportExt.cmake) documents every component and
 option, what is linked, and the rules for calls from another directory than
-the target's.
+the target's. [cmake/SupportExtDownload.cmake](cmake/SupportExtDownload.cmake)'s
+`supportext_download()` fetches a file of known SHA-256 from several URLs,
+with retries, for a consumer's configure-time downloads.
 
 The SupportExt sources are compiled with `<target>`'s compile options. With
 openfx's `OFX_X86_64_V2` option on (off by default), an x86-64 plug-in of

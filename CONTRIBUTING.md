@@ -88,7 +88,9 @@ Requirements
   is not vendored. The function:
   - downloads the header at configure time, at the commit and SHA-256 of the
     `SUPPORTEXT_POCKETFFT_COMMIT` and `SUPPORTEXT_POCKETFFT_SHA256` lines of
-    `cmake/pocketfft.cmake` (network needed;
+    `cmake/pocketfft.cmake` (network needed: from GitHub, else from the
+    jsDelivr mirror, retried for about 2 minutes by
+    `cmake/SupportExtDownload.cmake`'s `supportext_download()`;
     `-DSUPPORTEXT_POCKETFFT=<path>` takes a copy of that header instead, for
     offline builds), checks its SHA-256, applies the patches of
     `cmake/pocketfft-patches/` and writes it to

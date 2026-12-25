@@ -4,7 +4,7 @@
 #     cmake -P source_line.cmake
 # The line has three tab-separated fields, for the pin: the name
 # pocketfft/<full commit>/pocketfft_hdronly.h, the pin's SHA-256 (the fetch checks the header
-# against it) and the URL of the header at that commit (the one the fetch downloads).
+# against it) and the URL of the header at that commit (the first one the fetch tries).
 include("${CMAKE_CURRENT_LIST_DIR}/../../../cmake/pocketfft.cmake")
 get_property(_line GLOBAL PROPERTY SUPPORTEXT_POCKETFFT_SOURCE)
 string(REPLACE "\t" ";" _fields "${_line}")

@@ -8,8 +8,9 @@
 # writes <dir>/include/pocketfft_hdronly.h and <dir>/LICENSE_pocketfft.txt, and keeps the checked,
 # unpatched header as <dir>/original/pocketfft_hdronly.h (a valid SUPPORTEXT_POCKETFFT).
 #
-# The fetch downloads the header at the pinned commit (TLS verified, in up to 3 attempts), or
-# copies the file named by SUPPORTEXT_POCKETFFT (offline builds), and checks its SHA-256; then it
+# The fetch downloads the header at the pinned commit (with cmake/SupportExtDownload.cmake's
+# supportext_download(): TLS verified, from two URLs, retried for about 2 minutes), or copies the
+# file named by SUPPORTEXT_POCKETFFT (offline builds), and checks its SHA-256; then it
 # applies the patches of cmake/pocketfft-patches/*.patch, in the order of their names (with git
 # apply), and writes the patched header and its licence notice (the header's first comment), once
 # it has checked that the patched header has no thread_local. It runs again when the pin or the
@@ -18,17 +19,28 @@
 
 set(SUPPORTEXT_POCKETFFT_COMMIT 2b80f5e8f323e5c5f5aa8f4f579265d9c364728d)
 set(SUPPORTEXT_POCKETFFT_SHA256 c24d4e4ad1bc3a4b58fe658b90f3675588d5cb73787fb728e439fa1135c1fe5d)
-# the header's URL at the pin, which the fetch downloads
+# the header's URLs at the pin, in the order the fetch tries them: GitHub's own raw file first (the
+# upstream source, served without a redirect), then the jsDelivr CDN's copy of the same commit, on
+# other servers, for when raw.githubusercontent.com refuses a CI runner for minutes (it did on
+# Windows runners: https://github.com/NatronGitHub/openfx-misc/actions/runs/51854714211). The
+# github.com/<owner>/<repo>/raw/<commit>/<file> form is no fallback: it redirects to
+# raw.githubusercontent.com. The SHA-256 check makes any mirror safe.
 set(_supportext_pocketfft_url "https://raw.githubusercontent.com/mreineck/pocketfft/${SUPPORTEXT_POCKETFFT_COMMIT}/pocketfft_hdronly.h")
-# as a global property too: the fetch runs from any directory
+set(_supportext_pocketfft_mirror "https://cdn.jsdelivr.net/gh/mreineck/pocketfft@${SUPPORTEXT_POCKETFFT_COMMIT}/pocketfft_hdronly.h")
+# as global properties too: the fetch runs from any directory
 set_property(GLOBAL PROPERTY _SUPPORTEXT_POCKETFFT_PIN
-  "${SUPPORTEXT_POCKETFFT_COMMIT};${SUPPORTEXT_POCKETFFT_SHA256};${_supportext_pocketfft_url}")
+  "${SUPPORTEXT_POCKETFFT_COMMIT};${SUPPORTEXT_POCKETFFT_SHA256}")
+set_property(GLOBAL PROPERTY _SUPPORTEXT_POCKETFFT_URLS
+  "${_supportext_pocketfft_url};${_supportext_pocketfft_mirror}")
 # the unpatched header as an upstream source of the bundles that include it, documented in
 # SupportExt.cmake: a "<name><TAB><sha256><TAB><url>" line of Natron's
 # tools/license/source-archive.sh collect -f
 set_property(GLOBAL PROPERTY SUPPORTEXT_POCKETFFT_SOURCE
   "pocketfft/${SUPPORTEXT_POCKETFFT_COMMIT}/pocketfft_hdronly.h\t${SUPPORTEXT_POCKETFFT_SHA256}\t${_supportext_pocketfft_url}")
 unset(_supportext_pocketfft_url)
+unset(_supportext_pocketfft_mirror)
+
+include("${CMAKE_CURRENT_LIST_DIR}/SupportExtDownload.cmake")
 
 # Stops, after removing the directory <work> (if not empty), if the header text <text> (<what>: the
 # pin and the patches) has a thread_local, in either threading mode: macOS never unloads a binary
@@ -53,7 +65,7 @@ function(_supportext_pocketfft_fetch DIR SOURCE PATCHES)
   get_property(_pin GLOBAL PROPERTY _SUPPORTEXT_POCKETFFT_PIN)
   list(GET _pin 0 _commit)
   list(GET _pin 1 _sha256)
-  list(GET _pin 2 _url)
+  get_property(_urls GLOBAL PROPERTY _SUPPORTEXT_POCKETFFT_URLS)
   set(_header "${DIR}/include/pocketfft_hdronly.h")
   set(_licence "${DIR}/LICENSE_pocketfft.txt")
   set(_stamp "${DIR}/stamp.txt")
@@ -91,41 +103,11 @@ function(_supportext_pocketfft_fetch DIR SOURCE PATCHES)
     configure_file("${SOURCE}" "${_copy}" COPYONLY)
     set(_from "${SOURCE}")
   else()
-    set(_from "${_url}")
-    # up to 3 attempts, 5 s then 15 s apart: a transient HTTP error of the server fails a CI build
-    # otherwise (https://github.com/NatronGitHub/openfx-misc/actions/runs/51660310452); a download of
-    # the wrong content (an error page, a truncated file) is retried too
-    set(_attempts 3)
-    set(_delays 5 15)
-    foreach(_attempt RANGE 1 ${_attempts})
-      message(STATUS "Fetching ${_from} (attempt ${_attempt} of ${_attempts})")
-      file(DOWNLOAD "${_from}" "${_copy}" STATUS _status TLS_VERIFY ON INACTIVITY_TIMEOUT 60)
-      list(GET _status 0 _code)
-      set(_error "")
-      if(NOT _code EQUAL 0)
-        set(_error "could not download it (${_status})")
-      else()
-        file(SHA256 "${_copy}" _sum)
-        if(NOT _sum STREQUAL _sha256)
-          set(_error "not pocketfft_hdronly.h at ${_commit} (sha256 ${_sum}, expected ${_sha256})")
-        endif()
-      endif()
-      if(NOT _error)
-        break()
-      endif()
-      file(REMOVE "${_copy}") # (a partial or wrong file)
-      if(_attempt LESS _attempts)
-        math(EXPR _index "${_attempt} - 1")
-        list(GET _delays ${_index} _delay)
-        message(STATUS "${_from}: ${_error}: retrying in ${_delay} s")
-        execute_process(COMMAND "${CMAKE_COMMAND}" -E sleep ${_delay})
-      endif()
-    endforeach()
-    if(_error)
-      file(REMOVE_RECURSE "${_work}")
-      message(FATAL_ERROR "${_from}: ${_error}, after ${_attempts} attempts: download it and configure "
-        "with -DSUPPORTEXT_POCKETFFT=<path>")
-    endif()
+    list(GET _urls 0 _from)
+    # (a failure leaves <dir>/work, empty: the next fetch starts by removing it)
+    supportext_download(URLS ${_urls} FILE "${_copy}" SHA256 "${_sha256}"
+      NAME "pocketfft_hdronly.h at ${_commit}"
+      BYPASS "Download it from one of these URLs and configure with -DSUPPORTEXT_POCKETFFT=<path>.")
   endif()
   file(SHA256 "${_copy}" _sum) # (a download is checked above: this checks SUPPORTEXT_POCKETFFT's file)
   if(NOT _sum STREQUAL _sha256)

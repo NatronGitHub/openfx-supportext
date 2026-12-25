@@ -108,7 +108,8 @@
 # header-only C++ FFT pocketfft_hdronly.h of https://github.com/mreineck/pocketfft (BSD-3-Clause), at
 # the commit pinned in cmake/pocketfft.cmake, with the patches of cmake/pocketfft-patches/, for any
 # consumer (GRAINFIT calls it with NO_MULTITHREADING). The header is downloaded at configure time
-# into ${CMAKE_BINARY_DIR}/pocketfft/include (network needed), or copied from the cache variable
+# into ${CMAKE_BINARY_DIR}/pocketfft/include (network needed: from GitHub, else from a mirror, with
+# retries, see supportext_download() below), or copied from the cache variable
 # SUPPORTEXT_POCKETFFT (offline builds: the unpatched header at the pinned commit); either is checked
 # against the pinned SHA-256 before it is patched. <target> gets that directory as a SYSTEM include
 # directory (#include "pocketfft_hdronly.h"), also in the global property
@@ -136,6 +137,13 @@
 # public property, which keeps its name and meaning: consumers may query it to know whether a target
 # ships pocketfft's code, and so needs its licence notice, with
 #   get_property(<var> TARGET <target> PROPERTY SUPPORTEXT_POCKETFFT_THREADS SET)
+#
+# Downloads: supportext_download(URLS <url>... FILE <file> SHA256 <sha256> [NAME <what>]
+# [BYPASS <how to do without the download>]), of cmake/SupportExtDownload.cmake (included here, and
+# includable on its own, also by a cmake -P script), fetches a file of known SHA-256, trying each URL
+# in turn and retrying after waits of about 2 minutes in total (each download stops after 120 s), and
+# logs each failure with its curl error and the server's HTTP status, for downloads that a server's
+# transient refusals must not fail; supportext_pocketfft() uses it. That file's header documents it.
 #
 # If a source tree contains several copies of SupportExt (e.g. openfx-arena's
 # SupportExt and OpenFX-IO/SupportExt), the first one included is used by every

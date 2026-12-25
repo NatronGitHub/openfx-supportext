@@ -23,6 +23,8 @@
 #                and with one target in both modes, which must fail (functional_pocketfft_mixed)
 #                pocketfft/thread_local.cmake: the fetch's thread_local check (functional_pocketfft_thread_local)
 #                pocketfft/source_line.cmake: the SUPPORTEXT_POCKETFFT_SOURCE line (functional_pocketfft_source)
+#   download/    retry.cmake: cmake/SupportExtDownload.cmake's retries and fallback URLs, on file://
+#                URLs (functional_download)
 #   regression/  contrived layouts that reproduced a specific failure of a past version
 #                of the helper (each names the commit it failed with): separate projects,
 #                each a test regression_<name> that configures and generates it.
@@ -95,6 +97,9 @@ set_tests_properties(functional_pocketfft_thread_local PROPERTIES
                      PASS_REGULAR_EXPRESSION "pocketfft_hdronly.h with one added has thread_local")
 add_test(NAME functional_pocketfft_source
          COMMAND "${CMAKE_COMMAND}" -P "${CMAKE_CURRENT_SOURCE_DIR}/pocketfft/source_line.cmake")
+add_test(NAME functional_download
+         COMMAND "${CMAKE_COMMAND}" "-DWORK=${CMAKE_CURRENT_BINARY_DIR}/download_test"
+                 -P "${CMAKE_CURRENT_SOURCE_DIR}/download/retry.cmake")
 
 # regression/<name>: configured and generated with this CMake (oldpolicy: with a CMake 3, see
 # below), generator and compiler, in a build directory of its own. A test whose layout needs a
