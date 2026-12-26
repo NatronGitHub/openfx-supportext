@@ -30,6 +30,7 @@
 #ifndef openfx_supportext_ofxsGPUTransform_h
 #define openfx_supportext_ofxsGPUTransform_h
 
+#include <cassert>
 #include <cstddef> // offsetof
 #include <cstring>
 
@@ -43,6 +44,10 @@
 #endif
 
 namespace OFX {
+static_assert(eFilterDownscaleExact == OFXS_GPU_DOWNSCALE_EXACT && eFilterDownscaleRows == OFXS_GPU_DOWNSCALE_ROWS &&
+              eFilterDownscaleRowsCompat == OFXS_GPU_DOWNSCALE_ROWS_COMPAT && eFilterDownscaleFeline == OFXS_GPU_DOWNSCALE_FELINE &&
+              eFilterDownscaleSupersampling == OFXS_GPU_DOWNSCALE_SUPERSAMPLING && eFilterDownscaleNone == OFXS_GPU_DOWNSCALE_NONE,
+              "OFXS_GPU_DOWNSCALE_* are FilterDownscaleEnum");
 static_assert(eFilterImpulse == OFXS_GPU_FILTER_IMPULSE && eFilterBox == OFXS_GPU_FILTER_BOX &&
               eFilterBilinear == OFXS_GPU_FILTER_BILINEAR && eFilterCubic == OFXS_GPU_FILTER_CUBIC &&
               eFilterKeys == OFXS_GPU_FILTER_KEYS && eFilterSimon == OFXS_GPU_FILTER_SIMON &&
@@ -50,7 +55,8 @@ static_assert(eFilterImpulse == OFXS_GPU_FILTER_IMPULSE && eFilterBox == OFXS_GP
               eFilterParzen == OFXS_GPU_FILTER_PARZEN && eFilterNotch == OFXS_GPU_FILTER_NOTCH &&
               eFilterLanczos4 == OFXS_GPU_FILTER_LANCZOS4 && eFilterLanczos6 == OFXS_GPU_FILTER_LANCZOS6 &&
               eFilterSinc4 == OFXS_GPU_FILTER_SINC4, "the kernels' filter codes are FilterEnum's");
-static_assert(sizeof(OfxsGPUTransformParams) == 468 && offsetof(OfxsGPUTransformParams, h2) == 444 && offsetof(OfxsGPUTransformParams, J) == 316 &&
+static_assert(sizeof(OfxsGPUTransformParams) == 476 && offsetof(OfxsGPUTransformParams, h2) == 444 &&
+              offsetof(OfxsGPUTransformParams, downscale) == 468 && offsetof(OfxsGPUTransformParams, clampRange) == 472 && offsetof(OfxsGPUTransformParams, J) == 316 &&
               offsetof(OfxsGPUTransformParams, edgeBox) == 364 && offsetof(OfxsGPUTransformParams, levels) == 396 &&
               offsetof(OfxsGPUTransformParams, reach) == 440 && offsetof(OfxsGPUTransformParams, srcDesc) == 16 &&
               offsetof(OfxsGPUTransformParams, dstDesc) == 48 && offsetof(OfxsGPUTransformParams, bounds) == 80 &&
@@ -124,6 +130,9 @@ ofxsGPUTransformParamsSet(OfxsGPUTransformParams& p,
     p.edgeGrows = 1;
     // ofxsFilterEdgeReach: 0 for Impulse and Box (no kernel), else the larger of a bilinear sample's and the support
     p.reach = (ofxsFilterRadius(filter) == 0) ? 0.f : (float)(std::max)( 0.5, ofxsFilterSupport(filter) );
+    p.downscale = OFXS_GPU_DOWNSCALE_SUPERSAMPLING;
+    p.clampRange = 1;
+    p.rod = p.bounds; // the bounds, which the caller sets first; ofxsGPUTransformDownscaleSet sets the RoD
     p.filter = (int)filter;
     p.blackOutside = blackOutside ? 1 : 0;
     p.deringing = deringing ? 1 : 0;
@@ -131,19 +140,26 @@ ofxsGPUTransformParamsSet(OfxsGPUTransformParams& p,
     p.arith = arith;
 }
 
-/// Black Outside's antialiased edge of Supersampling (ofxsGPUTransformSuper) for H and the source's region of
-/// definition rod, as transform3x3EdgeCutOf computes it: none without Black Outside, for Impulse, or where
-/// ofxsFilterEdgeBox finds no box (a corner of the source behind the camera). Call after ofxsGPUTransformParamsSet.
+/// The downscale path of ofxsGPUTransformSuper (Supersampling) or ofxsGPUTransformExact (Exact), downscale, and what it
+/// needs of the source: its region of definition rod (Exact's taps are black beyond it with Black Outside), Exact's
+/// clamp mode (the plug-in's FilterClampEnum, Transform3x3Processor::setFilterClamp), and Black Outside's antialiased edge
+/// for H as transform3x3EdgeCutOf computes it: none without Black Outside, for Impulse, or where ofxsFilterEdgeBox finds
+/// no box (a corner of the source behind the camera). grows: OfxsFilterEdge::grows. Call after ofxsGPUTransformParamsSet.
 inline void
-ofxsGPUTransformEdgeSet(OfxsGPUTransformParams& p,
-                        const Matrix3x3& H,
-                        const OfxRectI& rod,
-                        bool grows = true)
+ofxsGPUTransformDownscaleSet(OfxsGPUTransformParams& p,
+                             const Matrix3x3& H,
+                             const OfxRectI& rod,
+                             FilterDownscaleEnum downscale = eFilterDownscaleSupersampling,
+                             FilterClampEnum clampMode = FilterClampEnum::eFilterClampSourceRange,
+                             bool grows = true)
 {
+    assert( (downscale == eFilterDownscaleSupersampling) || (downscale == eFilterDownscaleExact) );
     OfxsFilterEdge edge;
     const FilterEnum filter = (FilterEnum)p.filter;
+    p.downscale = (int)downscale;
+    p.clampRange = (clampMode == FilterClampEnum::eFilterClampSourceRange) ? 1 : 0;
     p.edgeCut = ( p.blackOutside && (filter != eFilterImpulse) &&
-                  ofxsFilterEdgeBox(H, rod, filter, eFilterDownscaleSupersampling, grows, &edge) ) ? 1 : 0;
+                  ofxsFilterEdgeBox(H, rod, filter, downscale, grows, &edge) ) ? 1 : 0;
     p.edgeGrows = grows ? 1 : 0;
     p.edgeBox.x1 = edge.box.x1;
     p.edgeBox.y1 = edge.box.y1;

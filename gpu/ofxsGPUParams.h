@@ -73,6 +73,14 @@
 #define OFXS_GPU_ARITH_MIXED 0
 #define OFXS_GPU_ARITH_FF 1
 
+// OfxsGPUTransformParams::downscale, the values of FilterDownscaleEnum (ofxsFilter.h, checked in ofxsGPUTransform.h)
+#define OFXS_GPU_DOWNSCALE_EXACT 0
+#define OFXS_GPU_DOWNSCALE_ROWS 1
+#define OFXS_GPU_DOWNSCALE_ROWS_COMPAT 2
+#define OFXS_GPU_DOWNSCALE_FELINE 3
+#define OFXS_GPU_DOWNSCALE_SUPERSAMPLING 4
+#define OFXS_GPU_DOWNSCALE_NONE 5
+
 // A rectangle in pixels, x1 <= x < x2 and y1 <= y < y2: the launch window of a kernel, or an edge rectangle
 typedef struct OfxsGPUWindow
 {
@@ -192,7 +200,8 @@ typedef struct OfxsGPUTransformParams
     float margin[2]; // the edge's margin, kOfxsFilterEdgeMargin, hi then lo
     float scalesDown2[2]; // the square of the width that scales down, (1 + kOfxsFilterScalesDownTolerance)^2, hi then lo
     OfxsGPUWindow edgeBox; // the output pixels that may get the filter at the edge (OfxsFilterEdge::box)
-    OfxsGPUWindow rod; // the source's region of definition, which the edge reaches (OfxsFilterEdge::rod)
+    OfxsGPUWindow rod; // the source's region of definition, which the edge reaches (OfxsFilterEdge::rod), and beyond
+                       // which Exact's taps are black with Black Outside (ofxsFilterPrefilterTapIndex)
     int levels[8]; // an affine transform's supersampling levels (isx, isy) for the derivatives that
                    // ofxsFilterTransformPixel keeps, at 2 (xin + 2 yin): along x if xin, along y if yin
     int affine; // 1: the last row of the transform is (0, 0, z): J and the levels are the host's
@@ -200,6 +209,9 @@ typedef struct OfxsGPUTransformParams
     int edgeGrows; // OfxsFilterEdge::grows
     float reach; // how far Supersampling's filter reaches beyond the footprint (ofxsFilterEdgeReach): 0 for Impulse and Box
     float h2[6]; // H's third column, hi then lo, for the images of the pixels' corners (Box under a perspective)
+    int downscale; // OFXS_GPU_DOWNSCALE_*: the path whose edge (edgeBox, the reach) and kernel these are
+    int clampRange; // Exact with deringing: 1, the range of every tap (eFilterClampSourceRange's Clamp); 0, each pass
+                    // to its taps' range (eFilterClampNegative's Deringing)
 } OfxsGPUTransformParams;
 
 // ofxsGPUProbeSubnormals (Section 8.4): a launch of one work item
