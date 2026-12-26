@@ -361,8 +361,8 @@ ofxsGPUSincWeights(int filter,
 }
 
 // The taps of one axis of the separable filters: the first tap and their number n, and the weights, float (w) and
-// float-float (wf, filled for OFXS_GPU_ARITH_FF only; the recomputation of non-finite samples computes them in both
-// arithmetics)
+// float-float (wf: the sinc filters' float weights in both arithmetics; the BC filters' for OFXS_GPU_ARITH_FF only,
+// which ofxsGPUInterpolateExt computes for the non-finite samples of the other)
 typedef struct OfxsGPUTaps
 {
     OFXS_GPU_INT64 first;
@@ -392,10 +392,9 @@ ofxsGPUTapsOf(OFXS_GPU_CONSTANT const OfxsGPUTransformParams* p,
         t.n = 2 * R;
         t.first = a.c - R + 1;
         ofxsGPUSincWeights(filter, d, t.w);
-        if (ff) {
-            for (int k = 0; k < t.n; ++k) {
-                t.wf[k] = ofxsGPUMakeFF(t.w[k], 0.f);
-            }
+        // in both arithmetics: the float weights as float-float, for ofxsGPUInterpolateExt
+        for (int k = 0; k < t.n; ++k) {
+            t.wf[k] = ofxsGPUMakeFF(t.w[k], 0.f);
         }
     }
 
@@ -522,16 +521,16 @@ ofxsGPUInterpolateExt(OFXS_GPU_CONSTANT const OfxsGPUTransformParams* p,
     // signs, and a float BC weight next to a zero of the kernel cancels (Parzen's (1 - d)^3 / 6 near d = 1 rounds to 0
     // where the CPU's double weight is 1e-13), which would drop or flip an infinite tap. The sinc filters' weights
     // are float in both.
+    // (the taps' wf: ofxsGPUTapsOf computes the BC ones in float-float only)
     OfxsGPUFF wx[OFXS_GPU_RESAMPLE_MAX_TAPS];
     OfxsGPUFF wy[OFXS_GPU_RESAMPLE_MAX_TAPS];
-    if ( ofxsGPUFilterIsBC(filter) ) {
+    OFXS_GPU_PRIVATE const OfxsGPUFF* kx = tx->wf;
+    OFXS_GPU_PRIVATE const OfxsGPUFF* ky = ty->wf;
+    if ( ofxsGPUFilterIsBC(filter) && (p->arith != OFXS_GPU_ARITH_FF) ) {
         ofxsGPUBCWeightsFF(p->bc, ax.d, wx);
         ofxsGPUBCWeightsFF(p->bc, ay.d, wy);
-    } else {
-        for (int k = 0; k < tx->n; ++k) {
-            wx[k] = ofxsGPUMakeFF(tx->w[k], 0.f);
-            wy[k] = ofxsGPUMakeFF(ty->w[k], 0.f);
-        }
+        kx = wx;
+        ky = wy;
     }
     OfxsGPUFF rows[OFXS_GPU_RESAMPLE_MAX_TAPS];
     for (int j = 0; j < ty->n; ++j) {
@@ -539,10 +538,10 @@ ofxsGPUInterpolateExt(OFXS_GPU_CONSTANT const OfxsGPUTransformParams* p,
         for (int i = 0; i < tx->n; ++i) {
             v[i] = ofxsGPUExtOfTap(ofxsGPUResampleTap(p, src, tx->first + i, ty->first + j, c), scale);
         }
-        rows[j] = ofxsGPUPassExt(wx, v, tx->n, clamp);
+        rows[j] = ofxsGPUPassExt(kx, v, tx->n, clamp);
     }
 
-    return ofxsGPUExtToFloat(ofxsGPUPassExt(wy, rows, ty->n, clamp), 8.f);
+    return ofxsGPUExtToFloat(ofxsGPUPassExt(ky, rows, ty->n, clamp), 8.f);
 }
 
 // One pass of a separable filter in float, in the CPU's order (ofxsFilterWeightedSum), then Deringing's clamp to the
