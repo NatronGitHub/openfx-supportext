@@ -6465,8 +6465,12 @@ ofxsFilterFelineLine(double R1,
         return;
     }
     const double T1 = std::sqrt(R1 * R1 + rho * rho);
-    const double D = (std::max)( std::sqrt(R2 * R2 + rho * rho), 2. * T1 / (kOfxsFilterFelineMaxProbes + 1) );
-    const double r2 = (std::max)(D * D - rho * rho, R2 * R2);
+    const double Dr = std::sqrt(R2 * R2 + rho * rho); // T2
+    const double Dc = 2. * T1 / (kOfxsFilterFelineMaxProbes + 1); // the spacing at the cap
+    const double D = (std::max)(Dr, Dc);
+    // R2^2 itself where D is T2, not T2^2 - rho^2, whose rounding gives a footprint of R2 = 0 (a minor axis not scaled
+    // down) a Gaussian of variance about 1e-17, whose taps read the infinities and NaNs next to its probes
+    const double r2 = (Dr < Dc) ? (std::max)(Dc * Dc - rho * rho, R2 * R2) : R2 * R2;
     line->variance = kOfxsFilterFelineGaussianSigma * kOfxsFilterFelineGaussianSigma * r2;
     const double count = (std::max)(2. * T1 / D - 1., 1.);
     // the probes k = -m..m, and the fraction f of the two at +-(m + 1)

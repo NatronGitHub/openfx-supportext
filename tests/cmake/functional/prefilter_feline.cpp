@@ -23,6 +23,8 @@
 //   prefilters it replaces (Exact with Cubic, Keys, Lanczos6) times 1.15. Both RMS, their ratio and the worst ratio are
 //   printed;
 // - how often the probe cap widens the probes beyond the footprint's total minor radius, and by how much (printed);
+// - the probes' Gaussian where the minor axis is not scaled down: the identity, without the rounding of T2^2 - rho^2,
+//   so that a row of NaN next to a 1/4 x 1 downscale's probes is not read;
 // - the lazy render of the affine transforms (OfxsFilterFelineLazy): within 1e-6 of the per-pixel Feline and of
 //   its definition, about the source's centre, edge and corner, with and without Clamp and Black Outside (with
 //   its antialiased edge, as Transform3x3Processor renders it), and the same bytes however the window is split;
@@ -786,6 +788,54 @@ testContinuity(const Source& src)
         }
     }
 }
+// The probes' Gaussian of a footprint whose minor axis is not scaled down (R2 = 0) is the identity where the probes'
+// spacing is T2 = rho (variance exactly 0, not the rounding of T2^2 - rho^2), and its variance is c^2 R2^2 exactly
+// elsewhere below the cap; so that a probe doesn't read the pixels next to it, whose infinities and NaNs would reach
+// the output (an anisotropic downscale's edge, or Black Outside's, with nothing scaled down across it)
+void
+testMinorVariance()
+{
+    int zeros = 0, exact = 0, n = 0;
+    for (int fi = OFX::eFilterBilinear; fi <= OFX::eFilterSinc4; ++fi) {
+        const double rho = OFX::ofxsFilterFelineRecon( (OFX::FilterEnum)fi );
+        for (int k = 1; k <= 400; ++k) {
+            const double R1 = 0.04 * k;
+            const double R2s[2] = { 0., R1 * 0.37 };
+            for (double R2 : R2s) {
+                OFX::OfxsFilterFelineLine line;
+                OFX::ofxsFilterFelineLine(R1, R2, rho, &line);
+                const double T1 = std::sqrt(R1 * R1 + rho * rho);
+                if ( 2. * T1 / (OFX::kOfxsFilterFelineMaxProbes + 1) > std::sqrt(R2 * R2 + rho * rho) ) {
+                    continue; // the cap widens the spacing
+                }
+                ++n;
+                zeros += (R2 == 0.) && (line.variance == 0.);
+                exact += (R2 > 0.) && ( line.variance == kC * kC * (R2 * R2) );
+            }
+        }
+    }
+    std::printf("the probes' variance below the cap: %d footprints, %d of them with R2 = 0 and the identity, %d exactly c^2 R2^2\n", n,
+                zeros, exact);
+    if ( SxCheck::fails(zeros + exact != n) ) {
+        std::printf("FAIL the probes' variance below the cap: %d of %d footprints are not c^2 R2^2\n", n - zeros - exact, n);
+    }
+    // a 1/4 x 1 downscale whose interpolation reads rows 7 and 8, next to a row of NaN: the output is finite
+    std::vector<float> data( (size_t)16 * 16 * 4, 0.5f );
+    for (int x = 0; x < 16; ++x) {
+        for (int c = 0; c < 4; ++c) {
+            data[( (size_t)9 * 16 + x ) * 4 + c] = std::nanf("");
+        }
+    }
+    SxMock::Props props;
+    SxMock::setImageProps(props, data.data(), OfxRectI{ 0, 0, 16, 16 }, OfxRectI{ 0, 0, 16, 16 }, kOfxImageComponentRGBA, kOfxBitDepthFloat,
+                          kOfxImagePreMultiplied, "nan row");
+    const OFX::Image img( props.handle() );
+    float v[4];
+    OFX::ofxsFilterInterpolate2DFelineOf<float, 4>(OFX::eFilterCubic, false, 8., 8.3, 4., 0., 0., 1., &img, false, v);
+    if ( SxCheck::fails( !std::isfinite(v[0]) ) ) {
+        std::printf("FAIL a 1/4 x 1 downscale next to a row of NaN reads it: %g\n", v[0]);
+    }
+}
 } // namespace
 
 int
@@ -799,5 +849,6 @@ main()
     testAffine(src);
     testLazySplit(src);
     testContinuity(src);
+    testMinorVariance();
     return SxCheck::summary("prefilter feline");
 }
