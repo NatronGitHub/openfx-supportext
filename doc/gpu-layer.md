@@ -22,7 +22,7 @@ The precision rule is that a GPU render matches the CPU render within a relative
 
 One difference is accepted and documented: devices that flush float subnormals to zero. Apple's GPUs do this, as measured on an M5 Pro, even in Metal's safe math mode. For an alpha below FLT_MIN, such a device gives a different pixel under the reference premultiply rule, and the tests allow that difference on those devices only.
 
-The tests compare the C++ reference with SupportExt's CPU functions in every CI job, without a GPU. They also run OpenCL on PoCL in the Linux jobs, and Metal on the Mac.
+The tests compare the C++ reference with SupportExt's CPU functions in every CI job, without a GPU. They also run OpenCL on PoCL in the Linux x86-64 job, and Metal on the Mac.
 
 The main limits:
 
@@ -52,7 +52,7 @@ The sections follow the path of a kernel: written in the dialect, embedded, buil
 - [Section 10](#10-the-c-reference-build) covers the C++ reference build.
 - [Section 11](#11-test-plan) is the test plan.
 - [Section 12](#12-what-the-layer-provides-for-later-steps-and-what-is-left-out) says what the layer provides for the later steps, and what it deliberately leaves out.
-- [Section 13](#13-open-questions) lists the remaining questions, each with a recommendation.
+- [Section 13](#13-decisions) records the decisions on the questions that the design had left open.
 
 ## 1. Requirements
 
@@ -125,7 +125,7 @@ flowchart LR
 
 A kernel source includes the dialect header and the basic kernels' header. The dialect header selects one compatibility header by a backend macro. At build time, the CMake helper inlines the quoted includes into one string, for the run-time compilers of OpenCL and Metal. The C++ reference includes the same source directly. CUDA, when it comes, compiles ahead of time to PTX, which the driver turns into machine code on the user's GPU.
 
-The files are all new, and named in SupportExt's style. The device-side headers go into a new directory `gpu/`. They are not ordinary C++ headers, and SupportExt's compile check compiles every top-level `*.h` on its own as C++ with the OFX headers ([CMakeLists.txt:59-69](#ref-supportext)), which they would fail. The compile check gets its own step for them instead ([Section 11](#11-test-plan)).
+The files are all new, and named in SupportExt's style. The device-side headers go into a new directory `gpu/`. They are not ordinary C++ headers, and SupportExt's compile check compiles every top-level `*.h` on its own as C++ with the OFX headers ([CMakeLists.txt:64-81](#ref-supportext)), which they would fail. The compile check gets its own step for them instead ([Section 11](#11-test-plan)).
 
 | File | Content |
 |---|---|
@@ -135,8 +135,9 @@ The files are all new, and named in SupportExt's style. The device-side headers 
 | `gpu/ofxsGPUPixel.h` | Pixel fetch and store, with edge modes and depth conversion ([Section 9.1](#91-pixel-fetch-and-store)). |
 | `gpu/ofxsGPUMaskMix.h` | The (un)premultiply, mask and mix stage ([Section 9.3](#93-the-unpremultiply-mask-mix-and-premultiply-stage)). |
 | `gpu/ofxsGPUBasics.h` | The basic kernels: copy with mask and mix, the separable 1D pass, the 2D gather ([Sections 9.4](#94-the-separable-1d-pass) and [9.5](#95-the-2d-gather)), and the subnormal probe ([Section 8.4](#84-division-subnormals-and-devices-that-flush)). |
-| `ofxsGPU.h`, `ofxsGPU.cpp` | The host-side interface: API choice, render object, image wrapping, uploads, program cache, errors ([Section 6](#6-the-device-layer)). Plain C++: GPU handles appear only as `void*`. The first part of the layer puts in `ofxsGPU.h` only what the C++ reference and its tests need: the `static_assert`s on the parameter blocks' layout and size and on their codes, the weight and tap tables with their scaling ([Section 8.2](#82-sums-of-many-terms)), and the window and edge rectangle of a separable filter's first pass ([Section 9.4](#94-the-separable-1d-pass)). The device interface and `ofxsGPU.cpp` join them in the second part. |
+| `ofxsGPU.h`, `ofxsGPU.cpp` | The host-side interface: API choice, render object, image wrapping, uploads, program cache, errors ([Section 6](#6-the-device-layer)). Plain C++: GPU handles appear only as `void*`. The first part of the layer puts in `ofxsGPU.h` only what the C++ reference and its tests need: the `static_assert`s on the parameter blocks' layout and size and on their codes, the weight and tap tables with their scaling ([Section 8.2](#82-sums-of-many-terms)), and the window and edge rectangle of a separable filter's first pass ([Section 9.4](#94-the-separable-1d-pass)). The second part adds the device interface of [Section 6.1](#61-the-interface) and `ofxsGPU.cpp`, which implements it. |
 | `ofxsGPUOpenCL.cpp`, `ofxsGPUMetal.mm`, later `ofxsGPUCUDA.cpp` | One backend each, behind the interface of `ofxsGPU.h`. |
+| `ofxsGPUBackend.h`, `ofxsGPUOpenCLAPI.h` | Internal to the component `GPU` and its tests: the interface between `ofxsGPU.cpp` and the backends, and the subset of the OpenCL 1.2 API that the OpenCL backend declares itself ([Section 6.2](#62-run-time-loading)). |
 | `ofxsGPUReference.h` | The C++ reference driver ([Section 10](#10-the-c-reference-build)), header-only, for tests in SupportExt and in the consumers. |
 
 `cmake/SupportExt.cmake` gets two components and one function:
@@ -145,7 +146,7 @@ The files are all new, and named in SupportExt's style. The device-side headers 
 - the component `GPU_REFERENCE` (the reference driver and the include directory of the `gpu/` headers, for test targets);
 - a function that embeds kernel sources ([Section 5](#5-embedding-the-kernels-with-cmake)).
 
-Neither component is part of `ALL` until a plug-in uses it: on Apple, `GPU` brings the Objective-C++ language and two frameworks, and `ALL` consumers would otherwise get them unasked. The compile check names both components explicitly. `GPU` joins the components that link CMake's `CMAKE_DL_LIBS` ([cmake/SupportExt.cmake:342](#ref-supportext)).
+Neither component is part of `ALL` until a plug-in uses it: on Apple, `GPU` brings the Objective-C++ language and two frameworks, and `ALL` consumers would otherwise get them unasked. The compile check names both components explicitly. `GPU` joins the components that link CMake's `CMAKE_DL_LIBS` ([cmake/SupportExt.cmake:363](#ref-supportext)).
 
 ## 3. The kernel dialect
 
@@ -368,7 +369,7 @@ OpenCL and Metal compile kernels from source at run time, and the plug-in must n
 1. **Inlining.** It reads each source and replaces each line `#include "file"` by the content of that file. The file is looked up in the listed include directories and then in SupportExt's `gpu/` directory, recursively. A file is inlined only once per program: the dialect headers use include guards, and the inliner also skips a file it has already inlined. Lines `#include <…>` are left as they are. The MSL compatibility header needs `#include <metal_stdlib>`, which the Metal compiler resolves, and the OpenCL compiler never sees that line, because it sits inside the Metal-only `#if` block. A stray angle include elsewhere fails the PoCL or Metal build in CI.
 2. **What is not inlined.** It does not inline `ofxsGPUCompatCPP.h` and `ofxsGPUCompatCUDA.h`, which no run-time compiler uses: their include lines, inside inactive `#if` blocks, are left in place. The inliner evaluates no `#if`, so this is a fixed list of file names.
 3. **Line directives.** It surrounds each inlined file with `#line` directives that give the original file name and line number, so that a run-time compiler's error messages point at the real source. The names are relative to the include directory they were found in, never absolute build paths, so that builds stay reproducible and paths do not leak into the binary.
-4. **The generated source.** It writes a C++ source file in the build tree. That file defines, in the plug-in's namespace, an object `<name>` of type `OFX::GPUKernelSource` with:
+4. **The generated source.** It writes a C++ source file in the build tree. That file defines an object `OFX::GPUKernels::<name>` of type `OFX::GPUKernelSource`, which the plug-in's sources declare with `OFXS_GPU_DECLARE_KERNELS(<name>)` from `ofxsGPU.h`, with:
    - the text as an array of bytes ending in a NUL, rather than as a string literal, which MSVC limits in length;
    - the length of the text, without the NUL;
    - the SHA-256 of the text, computed with CMake's `string(SHA256)`.
@@ -397,19 +398,59 @@ The interface in `ofxsGPU.h`, in namespace `OFX`, is plain C++ ([C++ Core Guidel
 | `ofxsGPULoad()`, `ofxsGPUUnload()` | functions | Called from each plug-in factory's `load()` and `unload()`. A binary such as openfx-misc's holds many plug-ins that share SupportExt's statics, and each gets its own unload action, so the layer counts the calls. `ofxsGPULoad()` is the last statement of a factory's `load()`, so that a `load()` that throws before it adds no count, as the Support library's own count does for a failed load. `ofxsGPUUnload()` ignores an unload at a count of 0, which a host may send after a failed load. At the last unload, it releases every cached program and pipeline. It never does so from a static destructor, because at process exit the GPU libraries may already be gone. The OpenCL and CUDA libraries are never unloaded, because the host keeps them loaded anyway. |
 | `ofxsGPUDescribe(desc, apis)` | function | In describe: sets the "supported" property of each API in `apis` that is compiled in and not disabled by the environment variable: `kOfxImageEffectPropOpenCLRenderSupported`, `kOfxImageEffectPropMetalRenderSupported`, and later `kOfxImageEffectPropCudaRenderSupported` and `kOfxImageEffectPropCudaStreamSupported`. It leaves `kOfxImageEffectPropCPURenderSupported` at "true" ([R11](#1-requirements)). It never sets `kOfxImageEffectPropOpenCLSupported` (OpenCL images) or `kOfxImageEffectPropMetalTextureSupported`. |
 | `ofxsGPUSetInstanceSupport(effect, apis)` | function | Sets the same properties on an instance ([R17](#1-requirements)), for the APIs of `apis` that are compiled in and not disabled by the environment variable, as `ofxsGPUDescribe` does, so that an instance never declares an API that its descriptor left out. An instance whose parameters select a CPU-only path calls it with the empty set from its constructor and from `changedParam`, and with the plug-in's set when its parameters allow the GPU again. OFX allows this: "An instance inherits the value set on the plug-in descriptor until the plug-in sets this property on the instance". The fork's Support library has no setter for these properties on an instance, so the function sets them on the instance's property set directly, without throwing on a host that doesn't know them. |
-| `ofxsGPUApiFromArgs(args)` | function | In render: the API that the host enabled for this render, from `RenderArguments` (`isEnabledOpenCLRender`, `isEnabledMetalRender`, `isEnabledCudaRender`), or `eGPUApiNone` for a CPU render. It throws a `GPUError` with `kOfxStatGPURenderFailed` in these cases: more than one API enabled; an API that the plug-in did not declare, or that the environment variable disables (a host may reuse a description cached before the variable was set); a Metal texture render (`isEnabledMetalTextureRender`); an image passed as an OpenCL image (`getOpenCLImage()` not null). |
-| `GPURender` | class | One per GPU render action, built from the render arguments. It holds the host's queue or stream, the device found from it, and the render's scratch and uploaded buffers, and it launches the kernels. It releases everything in its destructor, which does not throw ([C++ Core Guidelines R.1](https://isocpp.github.io/CppCoreGuidelines/CppCoreGuidelines#rr-raii) and [E.16](https://isocpp.github.io/CppCoreGuidelines/CppCoreGuidelines#re-never-fail)). Not copyable. |
+| `ofxsGPUApiFromArgs(args)` | function | In render: the API that the host enabled for this render, from `RenderArguments` (`isEnabledOpenCLRender`, `isEnabledMetalRender`, `isEnabledCudaRender`), or `eGPUApiNone` for a CPU render. It throws a `GPUError` with `kOfxStatGPURenderFailed` in these cases: a Metal texture render (`isEnabledMetalTextureRender`), checked first, since OFX has `kOfxImageEffectPropMetalEnabled` at 0 for such a render and its images are textures, which a CPU render must never read as pixels; more than one API enabled; an API that the plug-in did not declare, or that the environment variable disables (a host may reuse a description cached before the variable was set). An image passed as an OpenCL image (`getOpenCLImage()` not null) fails when its `GPUImage` is built, since the render arguments hold no image. The declared APIs are those of every `ofxsGPUDescribe` call in the binary, because the render arguments do not say which plug-in renders. |
+| `GPURender` | class | One per GPU render action, built from the render arguments. Its constructor fails with `kOfxStatGPURenderFailed` where the API's library does not load or the device or queue fails the checks of its backend. It holds the host's queue or stream, the device found from it, and the render's scratch and uploaded buffers, and it launches the kernels. It releases everything in its destructor, which does not throw, and which submits nothing that the API lets it withdraw when an exception unwinds the render ([Section 6.6](#66-the-render-flow)) ([C++ Core Guidelines R.1](https://isocpp.github.io/CppCoreGuidelines/CppCoreGuidelines#rr-raii) and [E.16](https://isocpp.github.io/CppCoreGuidelines/CppCoreGuidelines#re-never-fail)). Not copyable. |
 | `GPUImage` | class | Built from an `OFX::Image*` (null for an absent image). It holds the buffer handle (`getPixelData()`, which is then a `cl_mem`, an `id<MTLBuffer>` or a CUDA pointer) and the descriptor of [Section 4.2](#42-image-descriptors), once that section's checks have passed. |
 | `GPUBuffer` | class | A handle to a scratch or an uploaded buffer, owned by its `GPURender`. |
-| `GPURender::scratch(bytes)` | method | Returns a `GPUBuffer` for a scratch buffer ([Section 4.3](#43-scratch-and-uploaded-buffers)). |
+| `GPUArg` | class | An argument of a launch, made implicitly from a `GPUImage` or a `GPUBuffer`, or by `ofxsGPUOutput()` for one that the kernel writes. It refers to its image or buffer, so it lives only in a launch's brace list; its members are private. |
+| `GPURender::scratch(bounds, nComponents)` | method | Returns a `GPUBuffer` for a float scratch buffer over `bounds`, with its descriptor ([Section 4.3](#43-scratch-and-uploaded-buffers)). Its size is checked against the device's allocation limit before it is computed, so that it can't wrap ([C++ Core Guidelines ES.103](https://isocpp.github.io/CppCoreGuidelines/CppCoreGuidelines#res-overflow)). |
 | `GPURender::upload(const T* data, count)` | method template | Returns a `GPUBuffer` holding a copy of `count` table entries, for `T` one of the table types of [Section 4.1](#41-parameter-blocks-and-tables). |
-| `GPURender::launch(source, kernelName, params, args, window)` | method template | Gets the program for the render's device from the cache, building it if needed. Fills `params.win` from `window` (an `OfxRectI`), binds `params` at index 0 and `args` (a list of `GPUImage` and `GPUBuffer`) at 1, 2, …, and enqueues a 2D grid of the window's size. It is a template on the parameter block type, which must be one of the types of `gpu/ofxsGPUParams.h`. An empty window enqueues nothing. |
-| `GPUError` | exception | Derives from `OFX::Exception::Suite`, with status `kOfxStatGPURenderFailed` or `kOfxStatGPUOutOfMemory` and a message. The Support library already catches that exception and returns its status to the host ([ofxsImageEffect.cpp:6065-6071](#ref-ofx-fork)), so a render needs no conversion code. |
+| `GPURender::launch(source, kernelName, params, args, window)` | method template | Gets the program for the render's device from the cache, building it if needed. Fills `params.win` from `window` (an `OfxRectI`), binds `params` at index 0 and `args` (a brace list of `GPUImage` and `GPUBuffer`, the ones the kernel writes wrapped in `ofxsGPUOutput()`) at 1, 2, …, and enqueues a 2D grid of the window's size. It checks that each output's bounds contain the window and that each image's buffer holds its descriptor's extent. It is a template on the parameter block type, which must be trivially copyable and standard-layout, begin with its `OfxsGPUWindow win`, and be smaller than 4 kB, as the types of `gpu/ofxsGPUParams.h` are. An empty window enqueues nothing. |
+| `GPUError` | exception | Derives from `OFX::Exception::Suite`, with status `kOfxStatGPURenderFailed` or `kOfxStatGPUOutOfMemory` and a message, shared so that copying the exception can't throw ([C++ Core Guidelines E.16](https://isocpp.github.io/CppCoreGuidelines/CppCoreGuidelines#re-never-fail)). The Support library already catches that exception and returns its status to the host ([ofxsImageEffect.cpp:6065-6071](#ref-ofx-fork)), so a render needs no conversion code. |
 | `GPUKernelSource` | struct | The embedded source of [Section 5](#5-embedding-the-kernels-with-cmake). |
 
 The plug-in's render keeps its CPU branch. If `ofxsGPUApiFromArgs` gives `eGPUApiNone`, the plug-in renders on the CPU as before. Otherwise it fetches its images, whose data are then GPU handles, builds a `GPURender`, and calls the GPU functions of its kernels. A plug-in declares GPU support only for its latest major version, and never for compat options ([R15](#1-requirements)).
 
-The environment variable `OFXS_GPU_DISABLE` turns the layer off ([R14](#1-requirements)). Set to `1` or `all`, it makes the plug-ins declare no GPU API. Set to a comma-separated list of `opencl`, `metal` and `cuda`, it makes them leave out those APIs. It is read once, at its first use, whether in `ofxsGPUDescribe`, `ofxsGPUSetInstanceSupport` or `ofxsGPUApiFromArgs`, under a `std::call_once`, since a host may render with a description cached by an earlier process.
+A separable blur, for example, renders its two passes like this; its factory calls `ofxsGPULoad()` last in `load()` and `ofxsGPUUnload()` in `unload()`, and its describe `ofxsGPUDescribe(desc, GPUApiSet{GPUApiEnum::eGPUApiOpenCL, GPUApiEnum::eGPUApiMetal})`:
+
+```cpp
+const GPUApiEnum api = ofxsGPUApiFromArgs(args);
+if (api == GPUApiEnum::eGPUApiNone) {
+    renderOnTheCPU(args);
+    return;
+}
+std::unique_ptr<Image> srcImg( _srcClip->fetchImage(args.time) ), dstImg( _dstClip->fetchImage(args.time) );
+const std::optional<GPUWeightTable> w = ofxsGPUWeightTable(weights); // the 2 radius + 1 weights, in double
+if (!w) {
+    throw GPUError(kOfxStatGPURenderFailed, "weights beyond the float range");
+}
+GPURender render(api, args); // every failure from here on throws a GPUError, which the Support library returns
+GPUImage src( srcImg.get() ), dst( dstImg.get() );
+GPUBuffer table = render.upload( w->weights.data(), w->weights.size() );
+const OfxRectI edgeRect = srcImg->getBounds(); // (the source's region of definition, say)
+const OfxRectI firstPass = ofxsGPUSeparableFirstPass(args.renderWindow, edgeRect, srcImg->getBounds(), radius, OFXS_GPU_EDGE_NEAREST);
+GPUBuffer tmp = render.scratch(firstPass, 4);
+OfxsGPUFilter1DParams h = {}; // the descriptors must match the arguments, in the kernel's order: nothing checks that
+h.srcDesc = src.desc();
+h.dstDesc = tmp.desc();
+h.edgeRect = { edgeRect.x1, edgeRect.y1, edgeRect.x2, edgeRect.y2 };
+h.edge = OFXS_GPU_EDGE_NEAREST;
+h.axis = 0;
+h.radius = radius;
+h.reduction = OFXS_GPU_REDUCE_SUM;
+h.scaleUp = w->scaleUp;
+OfxsGPUFilter1DParams v = h;
+v.srcDesc = tmp.desc();
+v.dstDesc = dst.desc();
+v.edgeRect = { tmp.desc().x1, tmp.desc().y1, tmp.desc().x2, tmp.desc().y2 };
+v.axis = 1;
+render.launch( GPUKernels::blurKernels, "ofxsGPUFilter1D", h, { src, table, ofxsGPUOutput(tmp) }, firstPass );
+render.launch( GPUKernels::blurKernels, "ofxsGPUFilter1D", v, { tmp, table, ofxsGPUOutput(dst) }, args.renderWindow );
+```
+
+Here `blurKernels` is the plug-in's source, embedded with `supportext_gpu_kernels()` and declared with `OFXS_GPU_DECLARE_KERNELS(blurKernels)`, and the destructor of `render` submits both passes. The parameter blocks and the launches' argument lists are written separately, and must agree with the kernel's signature; typed launch helpers per basic kernel may come with the first ported plug-in.
+
+The environment variable `OFXS_GPU_DISABLE` turns the layer off ([R14](#1-requirements)). Set to `1` or `all`, it makes the plug-ins declare no GPU API. Set to a comma-separated list of `opencl`, `metal` and `cuda`, in any case and with blanks around the names, it makes them leave out those APIs; an unknown name is reported once on the standard error. It is read once, at its first use, whether in `ofxsGPUDescribe`, `ofxsGPUSetInstanceSupport` or `ofxsGPUApiFromArgs`, under a `std::call_once`, since a host may render with a description cached by an earlier process.
 
 ### 6.2 Run-time loading
 
@@ -420,7 +461,7 @@ OpenCL and the CUDA driver are loaded the first time a GPU render of that API ha
 
 If loading fails, the GPU render fails with `kOfxStatGPURenderFailed`.
 
-The sources that include `<windows.h>` define `NOMINMAX` and `WIN32_LEAN_AND_MEAN` first, as `ofxsThreadSuite.cpp` does ([ofxsThreadSuite.cpp:61-66](#ref-supportext)). No source that includes the kernels includes `<windows.h>`.
+On Windows, with openfx's `OFX_EXTENSIONS_VEGAS` (on by default), `<windows.h>` reaches every source that includes `ofxsGPU.h`: the OpenFX C++ support's `ofxsImageEffect.h` includes it, with `NOMINMAX` (through `ofxsHWNDInteract.h`). So the host code, the `gpu/` headers and the kernel sources compiled as C++ avoid the names that the Windows headers define as macros (`small`, `near`, `far`, `min` and `max` unparenthesized), and the MSVC job checks it.
 
 The plug-in needs the types, constants and function signatures of the APIs without their SDK headers. SupportExt declares the subset it uses itself, in its own words, from the public specifications ([OpenCL 1.2](#ref-opencl12) and the [CUDA driver API](#ref-cuda)). The declarations cover the opaque handle types, the integer types, the constants of the queries and error codes it uses, and the function pointer types, with the calling convention of the specification. On 32-bit Windows that convention is `__stdcall`, but the plug-ins don't target 32-bit Windows, so it is the default convention on every supported platform. A comment next to each constant cites its section of the specification. The OpenCL test on PoCL catches a wrong value at run time. Metal is a system framework on macOS 14, the plug-ins' minimum, and is linked directly.
 
@@ -433,13 +474,13 @@ The host gives a `cl_command_queue` (`pOpenCLCmdQ`). The layer finds the context
 **Building.** The layer always builds its own programs ([R6](#1-requirements)). It calls `clCreateProgramWithSource` on the embedded source with the backend macro prepended, then `clBuildProgram` with these options:
 
 - `-cl-std=CL1.2`. Without `-cl-std`, an OpenCL 2.x or 3.0 device compiles OpenCL C at the highest 1.x version it supports ([OpenCL 3.0](#ref-opencl30), `clBuildProgram`, `-cl-std`), so the option only makes that explicit.
-- `-cl-fp32-correctly-rounded-divide-sqrt`, where the device reports `CL_FP_CORRECTLY_ROUNDED_DIVIDE_SQRT` in `CL_DEVICE_SINGLE_FP_CONFIG`. Without it, OpenCL 1.2 allows 2.5 ulp for a division and 3 ulp for a square root, which the precision rule tolerates but which is avoidable.
+- `-cl-fp32-correctly-rounded-divide-sqrt`. The layer requires a device that reports `CL_FP_CORRECTLY_ROUNDED_DIVIDE_SQRT` in `CL_DEVICE_SINGLE_FP_CONFIG`, and fails the render of another with `kOfxStatGPURenderFailed`, so that the host can render it on the CPU. Without the option, OpenCL 1.2 allows 2.5 ulp for a division and 3 ulp for a square root, and that breaks the precision rule: an 8-bit copy with a mask far above 1 and no mask clamp, measured on an NVIDIA A10G without the option, amplifies one ulp of the division by the maximum code value into a full-range difference (255 against 0). The GPU vendors' desktop drivers and PoCL on x86-64 report the flag; PoCL's aarch64 CPU device (PoCL 5.0, Ubuntu 24.04) does not, and the layer refuses it.
 
-The layer never passes any of the math options that relax IEEE semantics ([OpenCL 1.2](#ref-opencl12), §5.6.4.2 and §5.6.4.3): `-cl-fast-relaxed-math`, `-cl-finite-math-only`, `-cl-unsafe-math-optimizations`, `-cl-no-signed-zeros`, `-cl-mad-enable` and `-cl-denorms-are-zero` ([R3](#1-requirements)). On a build failure, it reads the build log (`CL_PROGRAM_BUILD_LOG`) and writes it once to the plug-in's log.
+The layer never passes any of the math options that relax IEEE semantics ([OpenCL 1.2](#ref-opencl12), §5.6.4.2 and §5.6.4.3): `-cl-fast-relaxed-math`, `-cl-finite-math-only`, `-cl-unsafe-math-optimizations`, `-cl-no-signed-zeros`, `-cl-mad-enable` and `-cl-denorms-are-zero` ([R3](#1-requirements)). With `-cl-no-signed-zeros`, for one, a compiler could turn `ofxsGPUTwoProd`'s `fma(a, b, 0)` back into a product and contract it ([Section 3.3](#33-dialect-helpers)). The options are one constant, which `functional_gpu_runtime` checks. On a build failure, it reads the build log (`CL_PROGRAM_BUILD_LOG`) and writes it once to the standard error, prefixed with `openfx-supportext: GPU:`.
 
 **Cache.** OFX asks for "a separate set of kernels per OpenCL content", and also says "Do not retain OpenCL objects without a matching release within the render action". The layer follows the first: programs are cached in memory, keyed by the context, the device and the source's SHA-256. The build options are fixed per device, so they need not be part of the key. A cached program holds a reference to its context, so a context that the host releases stays alive until the last `ofxsGPUUnload()`; this is the one departure from the second sentence.
 
-The cache is protected by a mutex, held through lock guards ([C++ Core Guidelines CP.20](https://isocpp.github.io/CppCoreGuidelines/CppCoreGuidelines#rconc-raii)). The first render on a device builds the program, and concurrent renders wait for it. A failed build is remembered, so that every later render fails at once instead of rebuilding. Programs, kernels and memory objects are held by owning handles that release them in their destructors.
+Each program of the cache has its own mutex, held through a lock guard while it builds ([C++ Core Guidelines CP.20](https://isocpp.github.io/CppCoreGuidelines/CppCoreGuidelines#rconc-raii)): the first render that needs a program on a device builds it, the concurrent renders that need the same program wait for it, and the others go on; the cache's own mutex guards only its maps, and is never held through a build, which runs the driver's compiler for a second or more ([CP.43](https://isocpp.github.io/CppCoreGuidelines/CppCoreGuidelines#rconc-time)). A failed build is remembered, so that every later render fails at once instead of rebuilding. Programs, kernels, events and memory objects are held by owning handles (`std::unique_ptr` with the library's release function as deleter) that release them in their destructors ([C++ Core Guidelines R.1](https://isocpp.github.io/CppCoreGuidelines/CppCoreGuidelines#rr-raii), [R.12](https://isocpp.github.io/CppCoreGuidelines/CppCoreGuidelines#rr-immediate-alloc)).
 
 **Launching.** `cl_kernel` objects are not safe to share between threads that set their arguments ([OpenCL 1.2](#ref-opencl12), Appendix A.2), so the layer creates a kernel object per launch from the cached program (`clCreateKernel` is cheap). It sets the arguments and enqueues the kernel with `clEnqueueNDRangeKernel` over the launch window, with no global offset and no local size: the driver chooses the local size, and the global size is then exactly the window. It then releases the kernel object, since an enqueued kernel keeps what it needs. It never calls `clFinish` and never waits for events. To log faults that happen after the render action has returned, it registers a callback on the last kernel's event (`clSetEventCallback` for `CL_COMPLETE`), which logs a negative execution status without blocking.
 
@@ -453,6 +494,8 @@ The host gives an `id<MTLCommandQueue>` (`pMetalCmdQ`); the device is the queue'
 - on macOS 15 and later, `mathMode` safe and `mathFloatingPointFunctions` precise;
 - on macOS 14, `fastMathEnabled` NO ([R3](#1-requirements)).
 
+`mathMode` is in the macOS 15 SDK (Xcode 16) and later. With an older SDK, the backend still builds, and sets `fastMathEnabled` NO on every macOS version, which the Metal headers keep as a deprecated alternative.
+
 The SDK's header documents that `fastMathEnabled` defaults to YES and is deprecated from macOS 15 in favour of `mathMode` ([Metal headers](#ref-metal-headers)). It also documents that `mathFloatingPointFunctions` defaults to fast, and that the default of `mathMode` "depends on the language standard version". A test on an Apple M5 Pro (macOS 27.3) settles the rest:
 
 - with `languageVersion` 3.0 and the compile options left at their defaults, `isnan(0.0f / 0.0f)` is false, so the default is fast;
@@ -461,7 +504,9 @@ The SDK's header documents that `fastMathEnabled` defaults to YES and is depreca
 
 So `mathMode` takes effect with MSL 3.0, and leaving it unset is a bug. Each kernel's `MTLComputePipelineState` is created from the library with `newComputePipelineStateWithFunction:error:`.
 
-**Cache.** Libraries and pipelines are cached in memory, keyed by the device's `registryID`, the source hash and the kernel name. The cache is protected by a mutex, failures are remembered, and the entries are released at the last `ofxsGPUUnload()`. A disk cache (Metal binary archives, keyed by the device's name, the OS version and the source hash) is a possible later improvement ([Section 13](#13-open-questions)).
+**Cache.** Libraries and pipelines are cached in memory, keyed by the device's `registryID`, the source hash and the kernel name. As on OpenCL, each entry has its own mutex, held while it builds, and the cache's mutex guards only the maps; failures are remembered, and the entries are released at the last `ofxsGPUUnload()`. There is no disk cache in the first step ([Section 13](#13-decisions)).
+
+**Errors.** A library or pipeline that fails to build is logged once with the error's full description (`[error description]`: its domain, code and user info, which holds the compiler's log), not its `localizedDescription`, which can be only "Compilation failed".
 
 **Launching.** A render creates one command buffer from the host's queue and one compute command encoder with the default (serial) dispatch type. Each pass:
 
@@ -506,7 +551,7 @@ sequenceDiagram
   H->>P: render again on the CPU (Natron 2.6, Resolve)
 ```
 
-The plug-in returns as soon as its work is enqueued. Every check and every build happens before the first enqueue, so a failure leaves no partial work on the host's queue. The one exception is an allocation failure in a later pass, which leaves earlier passes enqueued on scratch buffers that the host never reads, and is harmless.
+The plug-in returns as soon as its work is enqueued. The checks of a render's images happen before its first launch, and the build of a source's program at its first launch, so a render whose passes share one source fails before anything is enqueued. A failure after the first launch (a later launch, an allocation, the build of a second source, or the plug-in's own exception) unwinds the render: `GPURender`'s destructor sees the exception (`std::uncaught_exceptions()`, compared with its value at construction) and tells the backend to submit nothing. On Metal, the command buffer is then never committed, so nothing of the render runs. On OpenCL, the earlier passes are already enqueued and can't be withdrawn. They write only into scratch buffers and the render's outputs, and the host renders the frame again on the CPU, so this is harmless. `functional_gpu_runtime` checks both.
 
 ## 7. Errors and fallback
 
@@ -520,7 +565,7 @@ A GPU render can fail at three points: before anything runs (an unsupported imag
 
 Natron 2.6 and Resolve then render the frame on the CPU. OFX says that hosts "should" for OpenGL and "may" for OpenCL, so the tests check it on each host ([Section 11](#11-test-plan)).
 
-The layer writes its own diagnostics, such as build logs and API error names, once per device and status, not once per frame. The Support library separately logs each returned status in its own log, which is outside the layer.
+The layer writes its own diagnostics, such as build logs and API error names, to the standard error, once per device and status, not once per frame. The Support library separately logs each returned status in its own log, which is outside the layer.
 
 Some failures happen on the GPU after the render action has returned:
 
@@ -528,7 +573,7 @@ Some failures happen on the GPU after the render action has returned:
 - a Metal command buffer's error status;
 - an OpenCL execution fault.
 
-These cannot be reported to the host, because the plug-in must not wait for its work. The completion callbacks of [Sections 6.3](#63-opencl) and [6.4](#64-metal) log them. The kernels must therefore never read or write outside their buffers, which the index arithmetic and the descriptor checks of [Section 4.2](#42-image-descriptors) ensure.
+These cannot be reported to the host, because the plug-in must not wait for its work. The completion callbacks of [Sections 6.3](#63-opencl) and [6.4](#64-metal) log them. Those callbacks are code of the plug-in's binary, which the driver runs after the render has returned: a host that unloaded the binary while that work was still queued would make them call unmapped code. No known host does that, and neither the render nor `ofxsGPUUnload()`, which has no queue, may wait for the work. The kernels must therefore never read or write outside their buffers, which the index arithmetic and the descriptor checks of [Section 4.2](#42-image-descriptors) ensure.
 
 The plug-in never returns `kOfxStatFailed` for a GPU-only problem. That status would tell the host that the render failed outright, rather than ask it to fall back.
 
@@ -589,7 +634,7 @@ Two rare cases remain:
 - **The coefficient $m$.** The CPU computes it from double weights, and the GPU from 48-bit ones. When opposite infinite taps have weights that are equal in their first 48 bits but differ in double, the GPU gives the finite part where the CPU gives $\pm\infty$. Symmetric kernels give mirrored taps exactly equal weights on both sides, so this cannot happen for them.
 - **The overflow threshold.** A result within the sum's error bound above of the float overflow threshold, $2^{128} - 2^{103}$, may be finite on one side and infinite on the other.
 
-The tests report both cases separately ([Section 13](#13-open-questions)).
+The tests report both cases separately ([Section 13](#13-decisions)).
 
 ### 8.3 The mix near the float overflow
 
@@ -612,7 +657,7 @@ A NaN product (a NaN factor, or an infinite factor times zero) beside a finite o
 
 ### 8.4 Division, subnormals and devices that flush
 
-OpenCL 1.2 allows 2.5 ulp for a float division and 3 ulp for a square root, unless the correctly-rounded option is given ([Section 6.3](#63-opencl)). Both are far inside the tolerance, and change no NaN or infinity class.
+OpenCL 1.2 allows 2.5 ulp for a float division and 3 ulp for a square root, unless the correctly-rounded option is given. Those errors would be inside the tolerance on their own, and change no NaN or infinity class, but a later factor can amplify them beyond it, as a mask far above 1 does: the layer therefore always gives the option, and refuses devices that don't support it ([Section 6.3](#63-opencl)).
 
 Subnormals are the sharper risk. The reference (un)premultiply rule divides by every alpha $b$ with $0 \lt b \lt 1$, subnormals included, and multiplies back by the same $b$ ([ofxsMaskMix.h:88-109](#ref-supportext)). On the CPU, for $`0 \lt b \lt \mathrm{FLT\_MIN}`$, the quotient is huge: infinite for $b$ below about $2.9 \cdot 10^{-39}$ when $|c| \le 1$, finite but huge above it. The premultiply then multiplies that quotient by $b$, which gives back about the colour, or an infinity. A device that flushes subnormals sees such a $b$ as 0, and its result is black.
 
@@ -834,8 +879,8 @@ The tests run where they can, and say why they skip.
 | Parameter block layout | Every CI job, and every backend | The host's `static_assert`s, and a kernel that copies a block's fields to a buffer, compared field by field. |
 | Subnormal probe | Every backend | `ofxsGPUProbeSubnormals`, whose result selects the allowed differences of [Section 8.4](#84-division-subnormals-and-devices-that-flush). The test output reports it with the device's name. |
 | IEEE semantics | Every backend | `isnan`, `isinf`, comparisons with NaN, `copysign` on zeros, `fma`, and division by zero: this checks that fast math is off. |
-| OpenCL on PoCL | The Linux CI jobs, with PoCL's CPU device and the ICD loader installed from the distribution's packages at run time (no headers) | The same cases through `ofxsGPU.h`, with a test-created context and in-order queue standing in for the host. Also: the program cache (one build per device), the refusal of an out-of-order queue, and determinism (two renders, bit-identical). |
-| Metal | The maintainer's Mac, and the macOS CI runner where it has a Metal device | The same cases, with the system default device and a new queue. Also: the compile options (the IEEE test above), nil binding of absent images, and determinism. |
+| OpenCL on PoCL | The Linux x86-64 CI job (on arm64, the layer refuses PoCL's device: [Section 11](#11-test-plan)), with PoCL's CPU device and the ICD loader installed from the distribution's packages at run time (no headers) | The same cases through `ofxsGPU.h`, with a test-created context and in-order queue standing in for the host. Also: the program cache (one build per device), the refusal of an out-of-order queue, and determinism (two renders, bit-identical). |
+| Metal | The maintainer's Mac, and the macOS CI job on the runner's paravirtual device | The same cases, with the system default device and a new queue. Also: the compile options (the IEEE test above), nil binding of absent images, and determinism. |
 | Error paths | Every backend | An unsupported depth or layout gives `kOfxStatGPURenderFailed` before anything is enqueued. A build failure is reported once and remembered. A request above the single-allocation limit gives `kOfxStatGPUOutOfMemory`. |
 | Dialect compile | Every backend, and the compile check | Every kernel source builds as OpenCL C 1.2 (`-cl-std=CL1.2 -Werror` on PoCL), as MSL 3.0, and as C++17, C++20 and C++23 with the double-promotion warning as an error. The compile check also compiles each `gpu/*.h` on its own with `OFXS_GPU_BACKEND_CPP`, and `ofxsGPU.h` and the `GPU` sources both with and without the `OFX_EXTENSIONS_*` definitions, since the GPU API is standard OFX 1.5. |
 | Host fallback (before the first ported plug-in ships) | hostDemo, Natron 2.6 and Resolve, black-box | That each host renders on the CPU after `kOfxStatGPURenderFailed` and `kOfxStatGPUOutOfMemory`. That it respects an instance's "supported" property ([R17](#1-requirements)). |
@@ -849,7 +894,26 @@ In `tests/cmake/functional`, three tests run the rows that need no device:
 
 The two dialect tests first compile a trivial kernel, and skip, printing why, where that fails: no compiler, or, for Metal, an Xcode without its Metal toolchain component.
 
-A backend test that cannot run, for lack of an OpenCL loader or a Metal device, skips and prints that reason, so that a CI job whose GPU tests never run is visible. The Linux jobs install PoCL, so that the OpenCL tests always run there. The CUDA backend, when it comes, is tested on an NVIDIA machine, and on the openfx fork's fake CUDA driver for the device-layer paths.
+Two more tests run the rows that need a device, through `ofxsGPU.h` and the backend of the platform: Metal on macOS, OpenCL elsewhere. `functional_gpu_runtime` opens a device and a queue that stand in for the host's: Metal's system default device and a new queue, or, with an in-order queue, the first device of the first platform (of the platforms whose name contains `SX_OPENCL_PLATFORM`, if that variable is set) whose first device gives a context and a queue. It then checks:
+
+- the embedded source of [Section 5](#5-embedding-the-kernels-with-cmake): its length, the form of its SHA-256, the inlined includes, each file once, the `#line` directives and their relative names;
+- the render arguments: the API of a render, the refusal of two APIs, of a Metal texture render and of an API that no describe declared, and the "supported" property of an instance;
+- the parameter block layout, the IEEE semantics and the subnormal probe on the device, which the test prints with the device's name;
+- `ofxsGPUCopyMaskMix` on 8-bit, 16-bit and float images, against the C++ reference, with and without a mask (an absent image binds as null), with both source boundaries, both premultiply rules, premultiplied or not, the three mask clamps and three Mix values;
+- the two-pass filter through a scratch buffer and the 2D gather against the reference, each rendered twice to check that the results are bit-identical;
+- the pixel functions, through the test kernel of the C++ reference;
+- the error paths: an output that doesn't contain the window, an image whose bounds exceed its buffer, row bytes that are odd or negative, a half-float image, a source that doesn't build, a kernel name that the source doesn't have, an empty table, a scratch buffer above the allocation limit and one whose size would wrap in 64 bits, an out-of-order OpenCL queue, a missing queue, and a Metal texture render as OFX defines it (the texture flag alone);
+- a render that fails after its first pass, in the layer's checks of a second launch and in a later allocation: on Metal, nothing of it runs; on OpenCL, the test prints whether the first pass ran;
+- the program cache, through an internal build counter: a second render of a source builds nothing, a failed build is not tried again, and a render after the last `ofxsGPUUnload()` and a new `ofxsGPULoad()` builds again;
+- on OpenCL, that the build options name no relaxed-math option. On Metal, the IEEE checks above fail with fast math, as measured.
+
+Two things are not tested, because no test device can be made to produce them on demand: the statuses of the backends' own allocation failures (OpenCL's allocation error codes, a nil Metal buffer), which map to `kOfxStatGPUOutOfMemory` as [Section 7](#7-errors-and-fallback) lists, and leaks of the backends' objects.
+
+The test prints the time of its first render, which builds the program, for the record of [Section 13](#13-decisions), and CI prints that line, the device's name and its subnormal probe (or why the test skipped) in a step of its own, from ctest's log of the run (`Testing/Temporary/LastTest.log`): a second run would find the drivers' caches warm. Its ctest timeout is 15 minutes, since run-time Metal compilation can take minutes on the macOS runners. The two-pass filter and the gather are rendered with the source's bounds as the edge rectangle and with a larger one.
+
+`functional_gpu_runtime_disabled` and `functional_gpu_runtime_disabled_list` check that `OFXS_GPU_DISABLE=1`, and a list of the APIs' names as they are written (` Metal, OpenCL `), leave every API out. The runtime test skips, and prints why, where no device opens or the layer refuses the device, unless `SX_GPU_REQUIRE_DEVICE=1`, where it fails.
+
+A backend test that cannot run, for lack of an OpenCL loader or a Metal device, skips and prints that reason, so that a CI job whose GPU tests never run is visible. The Linux jobs install PoCL. The x86-64 job sets `SX_GPU_REQUIRE_DEVICE=1`, so that the OpenCL tests always run there, and fail if PoCL gives no device that the layer accepts. On the arm64 job, the layer refuses PoCL's device, which has no correctly rounded division ([Section 6.3](#63-opencl)): the test checks that a render then fails with `kOfxStatGPURenderFailed`, and for that reason (`SX_GPU_EXPECT_REFUSAL=CL_FP_CORRECTLY_ROUNDED_DIVIDE_SQRT`: a device that doesn't open, or a refusal for another reason, fails), and skips. A check that fails before a skip fails the test instead. The CUDA backend, when it comes, is tested on an NVIDIA machine, and on the openfx fork's fake CUDA driver for the device-layer paths.
 
 ## 12. What the layer provides for later steps, and what is left out
 
@@ -871,12 +935,23 @@ The first step builds only the basics, but the later steps' needs shape its inte
 - **Ahead-of-time device binaries, disk caches and the host's program suite.** Shipping one binary per GPU architecture, keeping compiled programs on disk, or using the host's OpenCL program suite all save start-up time, for kernels that take seconds to compile. SupportExt's kernels are small, and the in-memory cache builds them once per process.
 - **OpenCL images, Metal textures, half floats, OpenCL on macOS, and OpenGL.** Buffers cover every host that renders with these APIs. Half-float images fail with `kOfxStatGPURenderFailed` in the first version, which makes Natron 2.6 and Resolve render them on the CPU.
 
-## 13. Open questions
+## 13. Decisions
 
-1. **The two boundary cases of float-float sums** ([Section 8.2](#82-sums-of-many-terms)): opposite infinite taps whose weights are equal in 48 bits but not in double, and results within the sums' error bound of the float overflow threshold. *Recommendation:* accept both as documented limits of the 48-bit arithmetic, and report them separately in the tests, rather than carry weights in three floats. Neither case is reachable with symmetric kernels and data below FLT_MAX / 2.
-2. **A disk cache for programs.** *Recommendation:* none in the first step. Measure the first-render build time on each backend, expected to be well under a second for the basic kernels. Add a disk cache (OpenCL program binaries, Metal binary archives) only if a ported plug-in's kernels take long enough to be noticed, keyed by device, driver or OS version, and source hash.
-3. **The name and values of the environment variable.** *Recommendation:* `OFXS_GPU_DISABLE`, as [Section 6.1](#61-the-interface) says; the hosts' own preferences remain the main switch.
-4. **Metal on the macOS CI runner.** Whether the hosted macOS runners expose a Metal device is not known from their documentation. *Recommendation:* run the Metal tests in the macOS job, let them skip with their reason when there is no device, and run them on the maintainer's Mac before every push that touches the Metal backend.
+The design left four questions to the maintainer, who decided them as follows.
+
+1. **The two boundary cases of float-float sums are accepted as documented limits** ([Section 8.2](#82-sums-of-many-terms)): opposite infinite taps whose weights are equal in 48 bits but not in double, and results within the sums' error bound of the float overflow threshold. Carrying weights in three floats would cost every tap for cases that symmetric kernels and data below FLT_MAX / 2 never reach. The tests report both cases separately.
+2. **No disk cache for programs in the first step.** The in-memory cache builds each program once per process and device, and the drivers cache compiled programs on disk themselves, as the measurements below show. A disk cache (OpenCL program binaries, Metal binary archives, keyed by device, driver or OS version, and source hash) is added only if a ported plug-in's kernels take long enough to be noticed. `functional_gpu_runtime` prints the time of its first render, which builds the test program (the basic kernels and the test kernels) and its first kernels (measured 2026-12-25, in milliseconds; a warm run is a second process, which may use the driver's own cache):
+
+   | Backend and device | Cold | Warm |
+   |---|---|---|
+   | Metal, Apple M5 Pro (macOS 27.3) | 111 (a source the system's shader cache hasn't seen) | 8 |
+   | OpenCL, NVIDIA A10G (Linux driver, ec2) | 1,466 (`CUDA_CACHE_DISABLE=1`); 906 on the next run | 8 |
+   | OpenCL, PoCL 5.0 CPU device (AMD EPYC 7R32, ec2, at nice 19 on a loaded host) | 1,526 (an empty `POCL_CACHE_DIR`) | 53 |
+
+   About a second and a half without a cache, once per process, is noticeable but rare: the drivers' own caches (the system's Metal shader cache, NVIDIA's compute cache, PoCL's kernel cache) already bring the later processes down to milliseconds. The macOS runner's time is printed by its CI job.
+
+3. **The environment variable is `OFXS_GPU_DISABLE`**, as [Section 6.1](#61-the-interface) describes; the hosts' own preferences remain the main switch.
+4. **Metal runs in the macOS CI job, on the runner's paravirtual device.** On the macos-15 arm64 runners (checked 2026-11-11), `MTLCreateSystemDefaultDevice()` returns "Apple Paravirtual device", which supports the Mac2 family but not Apple7 or Metal3, and on which MSL 3.0 and `MTLMathModeSafe` work. Its back-end compiler can fail where real GPUs don't (`newComputePipelineStateWithFunction` reporting "Compilation failed", `CompilerError` 2), and run-time compilation can take minutes on heavily inlined code. So `functional_gpu_runtime` runs in the macOS job and skips only without a device; it prints the device's name and the subnormal probe, which is not known on that device; the backend logs the full error description of a failed build ([Section 6.4](#64-metal)); the test has a 15-minute ctest timeout, and the first-render time it prints, read from ctest's log of that run, shows whether compilation is slow there (the basic kernels' helpers are small; a ported plug-in whose kernels compile slowly on the runner moves its large helpers out of line); and any later use of an Apple7 or Metal3 feature checks `supportsFamily` first (the basic kernels use none). Whether the runner image has `xcrun metal` is not known: `functional_gpu_dialect_metal` compiles a trivial kernel first and skips where it fails (the component comes from `xcodebuild -downloadComponent MetalToolchain`).
 
 ## References
 

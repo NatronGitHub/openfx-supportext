@@ -30,6 +30,10 @@
 #include <metal_stdlib>
 using namespace metal;
 
+// a program uses only some of the dialect's helpers: the run-time compiler would print a warning for each of the
+// others in the host's log, at every first render
+#pragma clang diagnostic ignored "-Wunused-function"
+
 #define OFXS_GPU_FUNC static inline
 #define OFXS_GPU_GLOBAL device
 #define OFXS_GPU_CONSTANT constant

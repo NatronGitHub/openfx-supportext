@@ -51,12 +51,16 @@
 #   GRAINFIT            ofxsGrainFit.cpp (grain parameter fitting, OFX::GrainFit; no OFX dependency),
 #                       with pocketfft (supportext_pocketfft() below, NO_MULTITHREADING); its OFX side,
 #                       the header-only ofxsGrainAnalyze.h (analyzeSample(), describeFit()...), needs openfx::Support
+#   GPU                 ofxsGPU.cpp and its backend, the GPU layer's device interface (ofxsGPU.h, doc/gpu-layer.md):
+#                       ofxsGPUMetal.mm on Apple's platforms (Objective-C++ with -fobjc-arc, linking the Metal and
+#                       Foundation frameworks: the consumer enables OBJCXX in its project() call), ofxsGPUOpenCL.cpp
+#                       elsewhere (OpenCL loaded at run time: links ${CMAKE_DL_LIBS}); not in ALL
 #   GPU_REFERENCE       no source: the C++ reference build of the GPU kernels (ofxsGPUReference.h, doc/gpu-layer.md),
 #                       for test targets: the include directory gpu/ (the kernel dialect and the basic kernels),
 #                       and OFXS_GPU_BACKEND_CPP; the compiler's default contraction (no -ffp-contract option, as
 #                       for the plug-ins); not in ALL
 # Options:
-#   ALL     every component above but GPU_REFERENCE, plus OPENGL (not OSMESA); GRAINFIT downloads pocketfft
+#   ALL     every component above but GPU and GPU_REFERENCE, plus OPENGL (not OSMESA); GRAINFIT downloads pocketfft
 #           unless -DSUPPORTEXT_POCKETFFT=<path> gives it (offline builds)
 #   OPENGL  the OpenGL loader: glad/glad.cpp ofxsOGLUtilities.cpp, plus EGL, which
 #           ofxsOGLUtilities uses on Linux and the BSDs (Wayland)
@@ -68,6 +72,12 @@
 #           directories, the OSMesa library, and its dependencies, e.g. a mangled
 #           OSMesa and LLVM, see openfx-misc's Shadertoy); it is an error if it
 #           does not exist.
+#
+# supportext_gpu_kernels(<target> <name> SOURCES <kernel source>... [INCLUDE_DIRECTORIES <dir>...]) embeds the kernel
+# sources, concatenated in order, in <target> as the OFX::GPUKernelSource OFX::GPUKernels::<name> (a C++ identifier;
+# declare it with OFXS_GPU_DECLARE_KERNELS(<name>) of ofxsGPU.h): their #include "file" lines are inlined at build
+# time from the include directories, then SupportExt's gpu/ (cmake/SupportExtGPUKernels.cmake, doc/gpu-layer.md
+# Section 5). <target> also needs the component GPU.
 #
 # Linking:
 # - the components that call OpenGL (TEXT, the overlays and interacts, OPENGL,
@@ -311,7 +321,7 @@ function(supportext_add_sources TARGET)
       OGL_FUNCTIONS EGL OPENMP GRAINFIT)
   set(_internal GLAD OPENGL OSMESA)
   # components that ALL leaves out
-  set(_optional GPU_REFERENCE)
+  set(_optional GPU GPU_REFERENCE)
   set(_THREADS_SOURCES            ofxsThreadSuite.cpp)
   set(_FILEOPEN_SOURCES           ofxsFileOpen.cpp)
   set(_LUT_SOURCES                ofxsLut.cpp)
@@ -342,10 +352,15 @@ function(supportext_add_sources TARGET)
   set(_OSMESA_SOURCES             ofxsOGLFunctions_mesa.cpp)
   set(_OPENMP_SOURCES             ofxsOpenMP.cpp)
   set(_GRAINFIT_SOURCES           ofxsGrainFit.cpp)
+  if(APPLE)
+    set(_GPU_SOURCES              ofxsGPU.cpp ofxsGPUMetal.mm)
+  else()
+    set(_GPU_SOURCES              ofxsGPU.cpp ofxsGPUOpenCL.cpp)
+  endif()
   # components that call OpenGL, or use dlopen (glad, EGL)
   set(_gl_components TEXT OVERLAY POSITION_INTERACT TRANSFORM_INTERACT RECTANGLE_INTERACT
       GENERATOR RAMP TRACKING GLAD OGL_FUNCTIONS OPENGL)
-  set(_dl_components GLAD EGL OPENMP)
+  set(_dl_components GLAD EGL OPENMP GPU)
 
   if(SX_ALL)
     list(APPEND _todo ${_components} OPENGL)
@@ -405,6 +420,18 @@ function(supportext_add_sources TARGET)
     supportext_pocketfft(${TARGET} NO_MULTITHREADING)
   endif()
 
+  if("GPU" IN_LIST _done AND NOT "GPU" IN_LIST _added AND APPLE)
+    # enable_language() works only at file scope, in the directory common to the targets that use it
+    if(NOT CMAKE_OBJCXX_COMPILER_LOADED)
+      message(FATAL_ERROR "supportext_add_sources(${TARGET} GPU): enable the OBJCXX language in the project() call "
+        "or at the top of the top-level CMakeLists.txt (ofxsGPUMetal.mm is Objective-C++)")
+    endif()
+    # a target property, whichever directory calls this function
+    target_compile_options(${TARGET} PRIVATE $<$<COMPILE_LANGUAGE:OBJCXX>:-fobjc-arc>)
+    _supportext_link(${TARGET} "-framework Metal")
+    _supportext_link(${TARGET} "-framework Foundation")
+  endif()
+
   if("GPU_REFERENCE" IN_LIST _done AND NOT "GPU_REFERENCE" IN_LIST _added)
     target_include_directories(${TARGET} PRIVATE "${_dir}/gpu")
     target_compile_definitions(${TARGET} PRIVATE OFXS_GPU_BACKEND_CPP=1)
@@ -443,6 +470,55 @@ function(supportext_add_sources TARGET)
     _supportext_find_global(Threads Threads::Threads)
     _supportext_link(${TARGET} Threads::Threads)
   endif()
+endfunction()
+
+# supportext_gpu_kernels(<target> <name> SOURCES <source>... [INCLUDE_DIRECTORIES <dir>...]) (see above)
+function(supportext_gpu_kernels TARGET NAME)
+  if(NOT TARGET ${TARGET})
+    message(FATAL_ERROR "supportext_gpu_kernels: ${TARGET} is not a target")
+  endif()
+  if(NOT NAME MATCHES "^[A-Za-z_][A-Za-z0-9_]*$")
+    message(FATAL_ERROR "supportext_gpu_kernels(${TARGET}): ${NAME} is not a C++ identifier")
+  endif()
+  cmake_parse_arguments(SX "" "" "SOURCES;INCLUDE_DIRECTORIES" ${ARGN})
+  if(NOT SX_SOURCES OR SX_UNPARSED_ARGUMENTS)
+    message(FATAL_ERROR "supportext_gpu_kernels(${TARGET} ${NAME}): SOURCES <kernel source>... "
+      "[INCLUDE_DIRECTORIES <dir>...] (unexpected: ${SX_UNPARSED_ARGUMENTS})")
+  endif()
+  get_property(_dir GLOBAL PROPERTY SUPPORTEXT_DIR)
+  set(_sources "")
+  foreach(_s ${SX_SOURCES})
+    get_filename_component(_s "${_s}" ABSOLUTE BASE_DIR "${CMAKE_CURRENT_SOURCE_DIR}")
+    list(APPEND _sources "${_s}")
+  endforeach()
+  set(_dirs "")
+  foreach(_d ${SX_INCLUDE_DIRECTORIES})
+    get_filename_component(_d "${_d}" ABSOLUTE BASE_DIR "${CMAKE_CURRENT_SOURCE_DIR}")
+    list(APPEND _dirs "${_d}")
+  endforeach()
+  set(_out "${CMAKE_CURRENT_BINARY_DIR}/supportext_gpu_kernels/${TARGET}_${NAME}.cpp")
+  # the lists travel as |-separated arguments: a ; would split the command's argument
+  string(REPLACE ";" "|" _sources_arg "${_sources}")
+  string(REPLACE ";" "|" _dirs_arg "${_dirs}")
+  set(_depends ${_sources} "${_dir}/cmake/SupportExtGPUKernels.cmake")
+  set(_depfile "")
+  if(CMAKE_GENERATOR MATCHES "Ninja")
+    set(_depfile DEPFILE "${_out}.d")
+  else()
+    # generators that need a newer CMake for DEPFILE: every file that an include may name
+    foreach(_d ${_dirs} "${_dir}/gpu")
+      file(GLOB_RECURSE _files CONFIGURE_DEPENDS "${_d}/*")
+      list(APPEND _depends ${_files})
+    endforeach()
+  endif()
+  add_custom_command(OUTPUT "${_out}"
+    COMMAND "${CMAKE_COMMAND}" "-DOUTPUT=${_out}" "-DDEPFILE=${_out}.d" "-DNAME=${NAME}" "-DSOURCES=${_sources_arg}"
+            "-DINCLUDE_DIRECTORIES=${_dirs_arg}" "-DGPU_DIR=${_dir}/gpu" -P "${_dir}/cmake/SupportExtGPUKernels.cmake"
+    DEPENDS ${_depends}
+    ${_depfile}
+    COMMENT "Embedding the GPU kernels ${NAME}"
+    VERBATIM)
+  target_sources(${TARGET} PRIVATE "${_out}")
 endfunction()
 
 cmake_policy(POP)

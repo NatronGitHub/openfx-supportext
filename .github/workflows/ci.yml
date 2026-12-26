@@ -140,9 +140,13 @@ jobs:
           ref: master
           path: openfx
       - name: Install Ubuntu packages
+        # ocl-icd-libopencl1 and pocl-opencl-icd: the OpenCL loader and a CPU device, for functional_gpu_runtime;
+        # PoCL's aarch64 device has no correctly rounded division (CL_FP_CORRECTLY_ROUNDED_DIVIDE_SQRT), which the
+        # layer requires, so that the test checks that the layer refuses it for that reason
+        # (SX_GPU_EXPECT_REFUSAL), and skips
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends libgl-dev libglu1-mesa-dev libegl-dev libexpat1-dev g++-14 ninja-build ccache python3-numpy
+          sudo apt-get install -y --no-install-recommends libgl-dev libglu1-mesa-dev libegl-dev libexpat1-dev g++-14 ninja-build ccache python3-numpy ocl-icd-libopencl1 pocl-opencl-icd
       - name: Compiler version
         run: g++-14 --version
       - name: ccache
@@ -176,7 +180,7 @@ jobs:
             -DCMAKE_CXX_COMPILER=g++-14 -DSX_REQUIRE_UNLOAD_TEST=ON -DSX_REQUIRE_VECTOR_KERNEL=ON
           # the tests run in parallel; the ones that build share the build tree and take turns (RESOURCE_LOCK)
           n="$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 4)"
-          CMAKE_BUILD_PARALLEL_LEVEL="$n" \
+          CMAKE_BUILD_PARALLEL_LEVEL="$n" SX_GPU_EXPECT_REFUSAL=CL_FP_CORRECTLY_ROUNDED_DIVIDE_SQRT \
             ctest --test-dir "$RUNNER_TEMP/supportext-cmake-tests" -R functional_ -j "$n" --timeout 900 --output-on-failure --no-tests=error
       - name: Renders that differ in NaN signs only
         # transform3x3_paths compares the two-pass render (scalar) with the per-pixel one (the vector kernel here)
@@ -201,6 +205,12 @@ jobs:
         run: |
           set -eo pipefail
           "$RUNNER_TEMP/supportext-cmake-tests/functional/functional_gpu_reference" | grep -E "cancellation bound only|checks,"
+      - name: GPU device, subnormal probe and first-render time
+        # as build-one.yml's step of the same name: here, why the test skipped (the layer refuses PoCL's aarch64 device)
+        if: ${{ !cancelled() }}
+        timeout-minutes: 2
+        run: |
+          grep -E "^device: |^first render|^gpu runtime: |^SKIPPED: |^FAIL: no GPU device" "$RUNNER_TEMP/supportext-cmake-tests/Testing/Temporary/LastTest.log"
       - name: ccache statistics
         if: ${{ !cancelled() && steps.ccache.outcome == 'success' }}
         run: ccache -s
@@ -283,13 +293,15 @@ jobs:
         # (SX_CMAKE3), and fails without it (SX_REQUIRE_CMAKE3). With OFX_X86_64_V2 (openfx's
         # cmake/OpenFX.cmake), /arch:SSE4.2, as the Windows x86-64 plug-ins (x86-64-v2,
         # NatronGitHub/Natron#2949): every C and C++ compile of the tree (ninja -t commands: the test
-        # targets, the SupportExt sources in them, openfx's) must have it; none is left out.
+        # targets, the SupportExt sources in them, openfx's; the compiles are the commands with
+        # "-c <source>", which cl accepts as /c, not the custom commands that name a source, such as
+        # the GPU kernel embedding) must have it; none is left out.
         run: |
           cmake -S tests/cmake -B "$env:RUNNER_TEMP/supportext-cmake-tests" -G Ninja -DOPENFX_DIR="$PWD/openfx" `
             -DCMAKE_CXX_COMPILER=cl -DCMAKE_BUILD_TYPE=Release -DOFX_X86_64_V2=ON `
             -DSX_REQUIRE_CMAKE3=ON "-DSX_CMAKE3=$env:RUNNER_TEMP/cmake3/Scripts/cmake.exe"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          $cmds = @(ninja -C "$env:RUNNER_TEMP/supportext-cmake-tests" -t commands | Where-Object { $_ -match '\.(c|cpp)( |$)' })
+          $cmds = @(ninja -C "$env:RUNNER_TEMP/supportext-cmake-tests" -t commands | Where-Object { $_ -match ' -c [^ ]+\.(c|cpp)( |$)' })
           $v2 = @($cmds | Where-Object { $_.Contains('/arch:SSE4.2') })
           echo "/arch:SSE4.2 in $($v2.Count) of the $($cmds.Count) C and C++ compiles"
           if ($cmds.Count -eq 0 -or $v2.Count -ne $cmds.Count) { echo "::error::OFX_X86_64_V2: a compile lacks /arch:SSE4.2"; exit 1 }
