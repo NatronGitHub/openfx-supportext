@@ -268,7 +268,8 @@ add_subdirectory(otherdir)
 #      the complement of Fringe for every mask, continuous at 1), and its default the former ones (#358), and
 #      ofxsMaskClampFromMajor picks it from a first major version on; the mask clamped before Mix
 #      (eMaskClampMask) gives clamp(mask) x Mix, as openfx-misc's Dissolve needs; the mix keeps infinities and gives
-#      opposite infinities the one with the larger weight (0 for equal weights); ofxsMaskMixWeight is the weight
+#      opposite infinities the one with the larger weight (0 for equal weights), and an infinite product beside a
+#      finite one that overflows to the opposite infinity that infinity; ofxsMaskMixWeight is the weight
 #      that ofxsMaskMixPix applies, bit for bit, for every mask, Mix and clamp (#405). Header-only, as prefilter_roi;
 #    - merging: the Merge operators of ofxsMerging.h keep an infinite input (Plus of inf is inf), and
 #      give the limit of their formula where it would make a NaN (inf - inf, inf * 0, inf / inf), each
@@ -376,6 +377,7 @@ if(NOT MSVC)
   target_link_libraries(functional_transform3x3_paths_contract PRIVATE Threads::Threads)
   supportext_add_sources(functional_transform3x3_paths_contract COMPONENTS TRANSFORM3X3)
   target_compile_options(functional_transform3x3_paths_contract PRIVATE ${_sx_contract_options})
+  set_tests_properties(functional_transform3x3_paths_contract PROPERTIES TIMEOUT 1800) # as functional_transform3x3_paths
 endif()
 # functional_vector_identity: vector_identity.cpp, built as is (_vector) and with OFXS_FILTER_NO_D4 (_scalar)
 # with the same flags, optimised as the plug-in packages are (-O3; the Release build type with MSVC), and
@@ -567,6 +569,8 @@ target_compile_definitions(functional_mask_from_input PRIVATE NDEBUG)
 sx_test_program(functional_transform3x3_paths transform3x3_paths.cpp)
 supportext_add_sources(functional_transform3x3_paths COMPONENTS TRANSFORM3X3)
 sx_test_optimise(functional_transform3x3_paths)
+# the slowest test: 451 s with MSVC on a hosted runner (Release), above a third of the CI jobs' ctest --timeout 900
+set_tests_properties(functional_transform3x3_paths PROPERTIES TIMEOUT 1800)
 # The maintainer tools of ../tools, not built by default (cmake --build <dir> --target <tool>; CI's Linux job
 # builds them, build-one.yml): rows_bench, the speed of
 # Rows and Rows (compat) and a hash of Rows' renders, to compare two versions of the headers; rows_compat_measure, the
@@ -619,6 +623,37 @@ if(Python3_Interpreter_FOUND AND _sx_numpy EQUAL 0)
 else()
   message(STATUS "functional_grain_fit_twin: no Python 3 with numpy, not defined")
 endif()
+# functional_gpu_reference: the C++ reference build of the GPU kernels (GPU_REFERENCE, doc/gpu-layer.md) against
+# SupportExt's CPU functions (see gpu_reference.cpp): ofxsGPUCopyMaskMix against PixelCopierPremultMaskMix, the pixel
+# functions against ofxsUnPremult, ofxsPremultMaskMixPix and ofxsMaskMixPix, the 1D pass, the two-pass filter and the 2D
+# gather against the CPU filters' 1D rule and its limit arithmetic, the parameter blocks, the IEEE semantics and the
+# subnormal probe; header-only, built with -O2. functional_gpu_dialect_opencl and functional_gpu_dialect_metal: the same
+# kernels compile as OpenCL C 1.2 and (on macOS only) MSL 3.0, warnings as errors (gpu_dialect.cmake), or are skipped
+# without a compiler
+sx_test_program(functional_gpu_reference gpu_reference.cpp)
+supportext_add_sources(functional_gpu_reference COMPONENTS GPU_REFERENCE)
+sx_test_optimise(functional_gpu_reference)
+find_program(SX_OPENCL_CLANG NAMES clang clang-22 clang-21 clang-20 clang-19 clang-18 DOC "a clang that compiles OpenCL C, for functional_gpu_dialect_opencl")
+set(_sx_gpu_dialects opencl)
+if(APPLE) # (no Metal compiler elsewhere: a test that always skips would only be noise)
+  find_program(SX_XCRUN NAMES xcrun DOC "xcrun, for functional_gpu_dialect_metal")
+  list(APPEND _sx_gpu_dialects metal)
+endif()
+foreach(_backend IN LISTS _sx_gpu_dialects)
+  if(_backend STREQUAL "opencl")
+    set(_compiler "${SX_OPENCL_CLANG}")
+  else()
+    set(_compiler "${SX_XCRUN}")
+  endif()
+  if(NOT _compiler)
+    set(_compiler "")
+  endif()
+  add_test(NAME functional_gpu_dialect_${_backend}
+           COMMAND "${CMAKE_COMMAND}" -DBACKEND=${_backend} "-DCOMPILER=${_compiler}" "-DSUPPORTEXT=${SX_SUPPORTEXT_DIR}"
+                   "-DTESTS=${CMAKE_CURRENT_SOURCE_DIR}" "-DWORK=${CMAKE_CURRENT_BINARY_DIR}/gpu_dialect"
+                   -P "${CMAKE_CURRENT_SOURCE_DIR}/gpu_dialect.cmake")
+  set_tests_properties(functional_gpu_dialect_${_backend} PROPERTIES SKIP_REGULAR_EXPRESSION "SKIPPED: ")
+endforeach()
 sx_test_program(functional_choice_by_id choice_by_id.cpp)
 supportext_add_sources(functional_choice_by_id COMPONENTS SHUTTER RAMP TRANSFORM_INTERACT GENERATOR)
 # the threads case runs the fake host's std::thread suite (SxMock::setThreads)

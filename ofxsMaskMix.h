@@ -910,6 +910,10 @@ ofxsPremultPix(const float unpPix[4], //!< interpolated unpremultiplied pixel
 //   equal weights (Mix 0.5), where the two cancel; this is also the limit of the mix of two huge
 //   opposite values of the same magnitude. An infinite weight (an overflowing mask times Mix, with
 //   eMixClampNone) gives 0 there, as before;
+// - one exact product is infinite (an infinite factor times a non-zero one) and the other is not
+//   NaN: the result is that infinity. The float expression gave it too, except where the other
+//   product overflows in float to the opposite infinity, where it gave a NaN, so 0, without
+//   contraction and the infinity with a fused multiply-add: the result depended on the compiler;
 // - a NaN, which comes from a NaN input (or from an infinite weight times a colour of 0), gives 0,
 //   as before: a NaN is never a valid result, and an integer destination can't represent it.
 // So every finite result is unchanged.
@@ -926,6 +930,9 @@ ofxsMixValue(float tmp,
         const float w2 = std::fabs(beta);
 
         return (w1 > w2) ? (float)p1 : ( (w2 > w1) ? (float)p2 : 0.f );
+    }
+    if ( ( std::isinf(p1) || std::isinf(p2) ) && !std::isnan(p1) && !std::isnan(p2) ) {
+        return (float)(p1 + p2); // one infinite exact product, or two of the same sign
     }
     if ( ( (std::fabs(p1) >= kOfxsFloatOverflow) || (std::fabs(p2) >= kOfxsFloatOverflow) ) &&
          !std::isinf(p1) && !std::isinf(p2) ) {

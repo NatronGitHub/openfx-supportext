@@ -1,0 +1,156 @@
+/* -*- mode: c++; tab-width: 4; indent-tabs-mode: nil; c-basic-offset: 4; -*- */
+/* ***** BEGIN LICENSE BLOCK *****
+ * This file is part of openfx-supportext <https://github.com/NatronGitHub/openfx-supportext>,
+ * (C) 2018-2026 The Natron Developers
+ *
+ * openfx-supportext is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation; either version 2 of the License, or
+ * (at your option) any later version.
+ *
+ * openfx-supportext is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with openfx-supportext.  If not, see <http://www.gnu.org/licenses/gpl-2.0.html>
+ * ***** END LICENSE BLOCK ***** */
+
+/*
+ * The parameter blocks, image descriptors, windows and tables of the GPU kernels (doc/gpu-layer.md, Section 4),
+ * shared by the kernels and the host code. It includes nothing and uses no dialect macro, so that host C++ and
+ * every device language read it as it is, with the same layout: 4-byte members only (int, unsigned int, float,
+ * and fixed-size arrays and nested structs of them), no bool, pointer, double, 8-byte integer or vector, no
+ * padding. The host checks the sizes and offsets (ofxsGPU.h). Every block begins with its launch window win, and
+ * stays under 4 KB.
+ */
+
+#ifndef openfx_supportext_gpu_ofxsGPUParams_h
+#define openfx_supportext_gpu_ofxsGPUParams_h
+
+// OfxsGPUImageDesc::depth
+#define OFXS_GPU_DEPTH_UBYTE 8
+#define OFXS_GPU_DEPTH_USHORT 16
+#define OFXS_GPU_DEPTH_FLOAT 32
+
+// the edge modes of the fetch (Section 9.1)
+#define OFXS_GPU_EDGE_BLACK 0 // outside the edge rectangle, every sample is 0
+#define OFXS_GPU_EDGE_NEAREST 1 // outside it, the coordinates are clamped to it, in x and y independently
+
+// OfxsGPUMaskMixParams codes, the values of the CPU enums of ofxsMaskMix.h (checked in ofxsGPU.h)
+#define OFXS_GPU_PREMULT_RULE_LEGACY 0 // PremultRuleEnum::ePremultRuleLegacy
+#define OFXS_GPU_PREMULT_RULE_REFERENCE 1 // PremultRuleEnum::ePremultRuleReference
+#define OFXS_GPU_MASK_CLAMP_NONE 0 // MaskClampEnum::eMaskClampNone
+#define OFXS_GPU_MASK_CLAMP_WEIGHT 1 // MaskClampEnum::eMaskClampWeight
+#define OFXS_GPU_MASK_CLAMP_MASK 2 // MaskClampEnum::eMaskClampMask
+#define OFXS_GPU_MIX_CLAMP 0 // MixClampEnum::eMixClamp
+#define OFXS_GPU_MIX_CLAMP_WEIGHT 1 // MixClampEnum::eMixClampWeight
+#define OFXS_GPU_MIX_CLAMP_NONE 2 // MixClampEnum::eMixClampNone
+
+// OfxsGPUFilter1DParams::reduction
+#define OFXS_GPU_REDUCE_SUM 0
+#define OFXS_GPU_REDUCE_MIN 1
+#define OFXS_GPU_REDUCE_MAX 2
+
+// A rectangle in pixels, x1 <= x < x2 and y1 <= y < y2: the launch window of a kernel, or an edge rectangle
+typedef struct OfxsGPUWindow
+{
+    int x1;
+    int y1;
+    int x2;
+    int y2;
+} OfxsGPUWindow;
+
+// An image (Section 4.2): sample c of pixel (x, y) is at (y - y1) * rowStride + (x - x1) * nComponents + c, in
+// samples of the depth, from the start of the buffer (row 0 is the bottom row, at y1). Empty bounds (x1 = x2), or
+// present 0, read black.
+typedef struct OfxsGPUImageDesc
+{
+    int x1; // kOfxImagePropBounds
+    int y1;
+    int x2;
+    int y2;
+    int rowStride; // the row bytes divided by the size of a sample: > 0
+    int nComponents; // 1 (Alpha), 2 (XY), 3 (RGB) or 4 (RGBA)
+    int depth; // OFXS_GPU_DEPTH_*
+    int present; // 1 if the image exists
+} OfxsGPUImageDesc;
+
+// The (un)premult, mask and mix parameters of ofxsMaskMix.h (Section 9.3), as int codes and the Mix
+typedef struct OfxsGPUMaskMixParams
+{
+    int premult;
+    int premultChannel; // the channel of the alpha under the legacy rule (3), not used, as on the CPU
+    int premultInvert;
+    int premultRule; // OFXS_GPU_PREMULT_RULE_*
+    int domask;
+    int maskInvert;
+    int maskFringe;
+    int maskClamp; // OFXS_GPU_MASK_CLAMP_*
+    int mixClamp; // OFXS_GPU_MIX_CLAMP*
+    float mix;
+} OfxsGPUMaskMixParams;
+
+// ofxsGPUCopyMaskMix (Section 9.3), the GPU twin of PixelCopierPremultMaskMix
+typedef struct OfxsGPUCopyParams
+{
+    OfxsGPUWindow win;
+    OfxsGPUImageDesc srcDesc; // the processed image, unpremultiplied
+    OfxsGPUImageDesc origDesc; // the original image: the mix's source, and the input alpha of the reference rule
+    OfxsGPUImageDesc maskDesc;
+    OfxsGPUImageDesc dstDesc;
+    int srcBoundary; // 0: black, 1: nearest
+    OfxsGPUMaskMixParams mm;
+} OfxsGPUCopyParams;
+
+// An entry of a 1D weight table: the weight w, computed in double and scaled by 2^-s, as hi + lo (Section 4.1)
+typedef struct OfxsGPUWeight
+{
+    float hi;
+    float lo;
+} OfxsGPUWeight;
+
+// An entry of a 2D tap table: the offset and the scaled weight
+typedef struct OfxsGPUTap
+{
+    int dx;
+    int dy;
+    float hi;
+    float lo;
+} OfxsGPUTap;
+
+// ofxsGPUFilter1D (Section 9.4): the 2 radius + 1 weights w[-radius ... radius] in buffer 2 (sum only)
+typedef struct OfxsGPUFilter1DParams
+{
+    OfxsGPUWindow win;
+    OfxsGPUImageDesc srcDesc;
+    OfxsGPUImageDesc dstDesc;
+    OfxsGPUWindow edgeRect; // the rectangle of the edge mode: usually the source's bounds
+    int edge; // OFXS_GPU_EDGE_*
+    int axis; // 0: along x, 1: along y
+    int radius;
+    int reduction; // OFXS_GPU_REDUCE_*
+    int reverseOrder; // min and max: 1 to fold as ofxsGPUMinF(v, acc), 0 as ofxsGPUMinF(acc, v)
+    float scaleUp; // 2^s, exact (sum only)
+} OfxsGPUFilter1DParams;
+
+// ofxsGPUGather2D (Section 9.5): the nTaps taps in buffer 2
+typedef struct OfxsGPUGather2DParams
+{
+    OfxsGPUWindow win;
+    OfxsGPUImageDesc srcDesc;
+    OfxsGPUImageDesc dstDesc;
+    OfxsGPUWindow edgeRect;
+    int edge;
+    int nTaps;
+    float scaleUp;
+} OfxsGPUGather2DParams;
+
+// ofxsGPUProbeSubnormals (Section 8.4): a launch of one work item
+typedef struct OfxsGPUProbeParams
+{
+    OfxsGPUWindow win;
+} OfxsGPUProbeParams;
+
+#endif // openfx_supportext_gpu_ofxsGPUParams_h

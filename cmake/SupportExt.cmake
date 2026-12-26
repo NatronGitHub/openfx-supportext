@@ -51,8 +51,12 @@
 #   GRAINFIT            ofxsGrainFit.cpp (grain parameter fitting, OFX::GrainFit; no OFX dependency),
 #                       with pocketfft (supportext_pocketfft() below, NO_MULTITHREADING); its OFX side,
 #                       the header-only ofxsGrainAnalyze.h (analyzeSample(), describeFit()...), needs openfx::Support
+#   GPU_REFERENCE       no source: the C++ reference build of the GPU kernels (ofxsGPUReference.h, doc/gpu-layer.md),
+#                       for test targets: the include directory gpu/ (the kernel dialect and the basic kernels),
+#                       and OFXS_GPU_BACKEND_CPP; the compiler's default contraction (no -ffp-contract option, as
+#                       for the plug-ins); not in ALL
 # Options:
-#   ALL     every component above, plus OPENGL (not OSMESA); GRAINFIT downloads pocketfft
+#   ALL     every component above but GPU_REFERENCE, plus OPENGL (not OSMESA); GRAINFIT downloads pocketfft
 #           unless -DSUPPORTEXT_POCKETFFT=<path> gives it (offline builds)
 #   OPENGL  the OpenGL loader: glad/glad.cpp ofxsOGLUtilities.cpp, plus EGL, which
 #           ofxsOGLUtilities uses on Linux and the BSDs (Wayland)
@@ -306,6 +310,8 @@ function(supportext_add_sources TARGET)
       POSITION_INTERACT TRANSFORM_INTERACT RECTANGLE_INTERACT GENERATOR RAMP TRACKING
       OGL_FUNCTIONS EGL OPENMP GRAINFIT)
   set(_internal GLAD OPENGL OSMESA)
+  # components that ALL leaves out
+  set(_optional GPU_REFERENCE)
   set(_THREADS_SOURCES            ofxsThreadSuite.cpp)
   set(_FILEOPEN_SOURCES           ofxsFileOpen.cpp)
   set(_LUT_SOURCES                ofxsLut.cpp)
@@ -351,9 +357,9 @@ function(supportext_add_sources TARGET)
     list(GET _todo 0 _c)
     list(REMOVE_AT _todo 0)
     string(TOUPPER "${_c}" _c)
-    if(NOT _c IN_LIST _components AND NOT _c IN_LIST _internal)
+    if(NOT _c IN_LIST _components AND NOT _c IN_LIST _internal AND NOT _c IN_LIST _optional)
       message(FATAL_ERROR "supportext_add_sources(${TARGET}): unknown component or option ${_c} "
-        "(components: ${_components}; options: ALL OPENGL EGL OSMESA)")
+        "(components: ${_components} ${_optional}; options: ALL OPENGL EGL OSMESA)")
     endif()
     if(NOT _c IN_LIST _done)
       list(APPEND _done ${_c})
@@ -397,6 +403,11 @@ function(supportext_add_sources TARGET)
   if("GRAINFIT" IN_LIST _done AND NOT "GRAINFIT" IN_LIST _added)
     # the analysis needs no thread, and the plug-ins stay unloadable on every platform
     supportext_pocketfft(${TARGET} NO_MULTITHREADING)
+  endif()
+
+  if("GPU_REFERENCE" IN_LIST _done AND NOT "GPU_REFERENCE" IN_LIST _added)
+    target_include_directories(${TARGET} PRIVATE "${_dir}/gpu")
+    target_compile_definitions(${TARGET} PRIVATE OFXS_GPU_BACKEND_CPP=1)
   endif()
 
   # include directories, once per target
