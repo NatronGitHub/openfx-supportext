@@ -25,6 +25,10 @@ public:
     virtual void* queue() = 0;
     /// an out-of-order queue of the same device, which the layer must refuse; null where the API has none
     virtual void* outOfOrderQueue() = 0;
+    /// another in-order queue of the same context (OpenCL: the buffer pool's tests); null on Metal
+    virtual void* otherQueue() = 0;
+    /// true for a GPU (OpenCL's CL_DEVICE_TYPE_GPU; every Metal device), false for a CPU device such as PoCL's
+    virtual bool gpu() = 0;
     /// a buffer of bytes, a copy of init if not null, that the test reads back
     virtual void* newBuffer(std::size_t bytes, const void* init) = 0;
     /// waits for the work queued so far, and copies the buffer into out

@@ -331,7 +331,7 @@ makeMetalBackend(void* queue)
 void
 retireSubmissions(bool all)
 {
-    submissions().retire(done, all);
+    submissions().retire(done, all, [](auto&) {}); // (a command buffer keeps what it uses)
 }
 
 void

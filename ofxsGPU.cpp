@@ -216,6 +216,15 @@ ofxsGPUUnload()
     }
 }
 
+void
+ofxsGPUPurge()
+{
+    GPUDetail::retireSubmissions(false); // (the finished ones: their buffers go to the pool)
+#ifndef __APPLE__
+    GPUDetail::purgeOpenCLPool();
+#endif
+}
+
 GPUApiSet
 ofxsGPUAvailable(const GPUApiSet& apis)
 {

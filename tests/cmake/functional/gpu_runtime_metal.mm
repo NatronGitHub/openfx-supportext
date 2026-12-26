@@ -45,6 +45,8 @@ public:
     OFX::GPUApiEnum api() const override { return OFX::GPUApiEnum::eGPUApiMetal; }
     void* queue() override { return (__bridge void*)_queue; }
     void* outOfOrderQueue() override { return nullptr; }
+    void* otherQueue() override { return nullptr; }
+    bool gpu() override { return true; }
 
     void* newBuffer(std::size_t bytes,
                     const void* init) override

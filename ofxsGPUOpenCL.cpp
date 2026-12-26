@@ -26,9 +26,13 @@
 
 #include "ofxsGPUOpenCLAPI.h"
 
+#include <algorithm>
 #include <atomic>
+#include <cstdint>
 #include <cstdlib> // strtol
 #include <cstring>
+#include <deque>
+#include <limits>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -107,7 +111,8 @@ load()
         lookUp(lib, "clEnqueueNDRangeKernel", &f.enqueueNDRangeKernel) &&
         lookUp(lib, "clEnqueueReadBuffer", &f.enqueueReadBuffer) &&
         lookUp(lib, "clEnqueueWriteBuffer", &f.enqueueWriteBuffer) && lookUp(lib, "clFinish", &f.finish) &&
-        lookUp(lib, "clGetEventInfo", &f.getEventInfo) && lookUp(lib, "clReleaseEvent", &f.releaseEvent);
+        lookUp(lib, "clGetEventInfo", &f.getEventInfo) && lookUp(lib, "clReleaseEvent", &f.releaseEvent) &&
+        lookUp(lib, "clWaitForEvents", &f.waitForEvents);
 
     return ok ? &f : nullptr; // the library stays loaded
 }
@@ -135,6 +140,21 @@ using namespace GPUOpenCL;
 const char kBuildOptions[] = "-cl-std=CL1.2 -cl-fp32-correctly-rounded-divide-sqrt";
 
 std::atomic<unsigned long> gBuilds(0);
+std::atomic<int> gFailAllocations(0); // (failOpenCLAllocations())
+std::atomic<int> gFailEnqueues(0); // (failOpenCLEnqueues())
+std::atomic<std::size_t> gOutOfMemoryPurges(0);
+std::atomic<std::size_t> gAllocations(0);
+
+// takes one of the failures that the tests ask for (failOpenCLAllocations(), failOpenCLEnqueues()): true if there was one
+bool
+takeFailure(std::atomic<int>& n)
+{
+    int k = n.load();
+    while ( (k > 0) && !n.compare_exchange_weak(k, k - 1) ) {
+    }
+
+    return k > 0;
+}
 
 // an owning handle of an OpenCL object, released by the loaded library's clRelease* function (R.1, R.12)
 template <class H>
@@ -219,6 +239,7 @@ struct DeviceInfo
     std::string error;
     std::string name;
     cl_ulong maxAlloc;
+    cl_ulong globalMem;
 };
 
 // a program of the cache: built once, by the first render that needs it, while the renders that need another
@@ -252,6 +273,7 @@ checkDevice(const Functions* f,
     DeviceInfo d;
     d.ok = false;
     d.maxAlloc = 0;
+    d.globalMem = 0;
     d.name = deviceString(f, device, CL_DEVICE_NAME);
     if (deviceString(f, device, CL_DEVICE_PROFILE) != "FULL_PROFILE") {
         d.error = "not a full-profile OpenCL device";
@@ -274,8 +296,9 @@ checkDevice(const Functions* f,
 
         return d;
     }
-    if (f->getDeviceInfo(device, CL_DEVICE_MAX_MEM_ALLOC_SIZE, sizeof(d.maxAlloc), &d.maxAlloc, nullptr) != CL_SUCCESS) {
-        d.error = "no CL_DEVICE_MAX_MEM_ALLOC_SIZE";
+    if ( (f->getDeviceInfo(device, CL_DEVICE_MAX_MEM_ALLOC_SIZE, sizeof(d.maxAlloc), &d.maxAlloc, nullptr) != CL_SUCCESS) ||
+         (f->getDeviceInfo(device, CL_DEVICE_GLOBAL_MEM_SIZE, sizeof(d.globalMem), &d.globalMem, nullptr) != CL_SUCCESS) ) {
+        d.error = "no CL_DEVICE_MAX_MEM_ALLOC_SIZE or CL_DEVICE_GLOBAL_MEM_SIZE";
 
         return d;
     }
@@ -284,29 +307,325 @@ checkDevice(const Functions* f,
     return d;
 }
 
-// the last events of the past renders (Section 7): a kernel's fault is logged at a later render or at the last unload,
-// and the driver never gets a callback
-Submissions<CLPtr<cl_event> >&
+// a buffer of the layer's (a parameter block, a scratch or an uploaded buffer), with what the pool needs to reuse it
+struct Buffer
+{
+    CLPtr<cl_mem> mem;
+    cl_command_queue queue = nullptr; // the queue of its last commands
+    cl_bitfield flags = 0; // CL_MEM_READ_WRITE or CL_MEM_READ_ONLY (never CL_MEM_COPY_HOST_PTR)
+    std::size_t bytes = 0; // its size class (Pool::sizeClass())
+};
+
+// The buffers of the finished renders, per context, for the later renders on the same queue to reuse instead of
+// allocating (Section 4.3): NVIDIA's clReleaseMemObject of a buffer that a command has used waits until the commands
+// queued on its queue have run, the host's included, so a buffer that the layer released at a later render's start
+// would make that render wait for the host's work (Section 6.3). The sizes are rounded up to classes 2^(1/2) apart, so
+// that renders whose windows vary reuse the same buffers. A context's pool keeps at most the larger of 256 MB and twice
+// the largest working set of a render seen on it, and at most 1/8 of the device's memory; past that, the oldest buffers
+// are released, which may wait. ofxsGPUPurge(), the last ofxsGPUUnload() and an allocation, a write or a launch that
+// fails for want of memory release them all. The releases happen after the mutex is unlocked, as for the submissions.
+class Pool
+{
+public:
+    static constexpr std::size_t kFloor = std::size_t(256) << 20;
+
+    /// the size of the class of bytes: the smallest of 2^n and 2^n * 2^(1/2) (rounded up to 256 bytes) that holds it
+    static std::size_t sizeClass(std::size_t bytes)
+    {
+        std::size_t p = 256;
+        while ( p < bytes && p <= (std::numeric_limits<std::size_t>::max() >> 1) ) {
+            p <<= 1;
+        }
+        if (p < bytes) {
+            return bytes;
+        }
+        // (between p/2 and p: p/2 * 2^(1/2), 181/128 = 1.4140625 being 2^(1/2) rounded down to 1/128, then up to 256 bytes)
+        const std::size_t mid = ( (p / 256 * 181 + 255) / 256 ) * 256;
+
+        return (p > 256 && mid >= bytes) ? mid : p;
+    }
+
+    /// moves to *out a buffer of the context and queue, of flags and exactly bytes (a size class): false if there is none
+    bool take(cl_context context,
+              cl_command_queue queue,
+              cl_bitfield flags,
+              std::size_t bytes,
+              Buffer* out)
+    {
+        std::lock_guard<std::mutex> lock(_mutex);
+        const auto c = _free.find(context);
+        if ( c == _free.end() ) {
+            return false;
+        }
+        std::deque<Buffer>& list = c->second.buffers;
+        for (auto it = list.rbegin(); it != list.rend(); ++it) { // (the newest first)
+            if ( (it->queue == queue) && (it->flags == flags) && (it->bytes == bytes) ) {
+                *out = std::move(*it);
+                list.erase(std::next(it).base());
+                c->second.total -= out->bytes;
+
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /// keeps the buffers of a render whose commands have all completed, and whose working set was workingSet bytes, on
+    /// a device whose memory is deviceMemory bytes
+    void give(cl_context context,
+              std::vector<Buffer> buffers,
+              std::size_t workingSet,
+              std::uint64_t deviceMemory)
+    {
+        std::vector<Buffer> evicted; // destroyed after the lock is released
+        {
+            std::lock_guard<std::mutex> lock(_mutex);
+            Free& f = _free[context];
+            f.largestSet = std::max(f.largestSet, workingSet);
+            for (Buffer& b : buffers) {
+                f.total += b.bytes;
+                f.buffers.push_back( std::move(b) );
+            }
+            const std::uint64_t cap = std::min<std::uint64_t>(std::max(kFloor, 2 * f.largestSet), deviceMemory / 8);
+            while ( (f.total > cap) && !f.buffers.empty() ) {
+                f.total -= f.buffers.front().bytes;
+                evicted.push_back( std::move( f.buffers.front() ) );
+                f.buffers.pop_front();
+            }
+            _evictions += evicted.size();
+            _peakKept = std::max(_peakKept, f.total + bytesLocked(context));
+        }
+    }
+
+    /// releases every buffer of the context (an allocation, a write or a launch that failed for want of memory), or of all
+    /// with null
+    void clear(cl_context context = nullptr)
+    {
+        std::map<cl_context, Free> released; // destroyed after the lock is released
+        {
+            std::lock_guard<std::mutex> lock(_mutex);
+            if (!context) {
+                released.swap(_free);
+                _peakKept = 0;
+            } else {
+                const auto c = _free.find(context);
+                if ( c != _free.end() ) {
+                    released.insert( std::move(*c) );
+                    _free.erase(c);
+                }
+            }
+        }
+    }
+
+    /// the bytes kept, the evictions past the cap, and the largest total kept since the last clear() of every context
+    /// (for the tests)
+    std::size_t bytes() const
+    {
+        std::lock_guard<std::mutex> lock(_mutex);
+
+        return bytesLocked(nullptr);
+    }
+
+    std::size_t evictions() const
+    {
+        std::lock_guard<std::mutex> lock(_mutex);
+
+        return _evictions;
+    }
+
+    std::size_t peakKept() const
+    {
+        std::lock_guard<std::mutex> lock(_mutex);
+
+        return _peakKept;
+    }
+
+private:
+    struct Free
+    {
+        std::deque<Buffer> buffers; // the oldest first
+        std::size_t total = 0;
+        std::size_t largestSet = 0;
+    };
+
+    // the bytes of every context but except (with _mutex held)
+    std::size_t bytesLocked(cl_context except) const
+    {
+        std::size_t n = 0;
+        for (const auto& c : _free) {
+            if (c.first != except) {
+                n += c.second.total;
+            }
+        }
+
+        return n;
+    }
+
+    mutable std::mutex _mutex;
+    std::map<cl_context, Free> _free;
+    std::size_t _evictions = 0;
+    std::size_t _peakKept = 0; // (the buffers in use are not counted)
+};
+
+Pool&
+pool()
+{
+    static auto* p = new Pool; // never destroyed: released at the last ofxsGPUUnload()
+
+    return *p;
+}
+
+// the host copies that the pending writes of the renders still running at the last ofxsGPUUnload() read: never freed,
+// so that the driver may read them however late, and the unload waits for no queue (at most the parameter blocks and
+// uploads of 64 renders per last unload, Section 7)
+void
+keepCopiesForever(std::vector<std::vector<unsigned char> >* copies)
+{
+    static std::mutex m;
+    static auto* kept = new std::vector<std::vector<unsigned char> >; // never destroyed
+    std::lock_guard<std::mutex> lock(m);
+    for (auto& c : *copies) {
+        kept->push_back( std::move(c) );
+    }
+    copies->clear();
+}
+
+// a past render (Section 7): its last command's event, its buffers, and the host copies that its pending writes read.
+// Once its commands have completed, its buffers go to the pool; otherwise (a failed command, the last unload, the
+// list's bound, an out-of-memory keep) they are released, which may wait on NVIDIA, after a wait for its pending writes
+// if it has copies left, since they are freed with it (the last unload keeps them forever instead: dropCopies())
+class Submission
+{
+public:
+    Submission(cl_context c,
+               cl_command_queue q,
+               std::uint64_t memory,
+               CLPtr<cl_event> e,
+               std::vector<Buffer> b,
+               std::vector<std::vector<unsigned char> > w,
+               std::size_t set)
+        : _context(c)
+        , _queue(q)
+        , _deviceMemory(memory)
+        , _event( std::move(e) )
+        , _buffers( std::move(b) )
+        , _copies( std::move(w) )
+        , _workingSet(set)
+    {
+    }
+
+    // the moves leave the source empty (no event, buffers or copies), so that its destructor does nothing; a move
+    // assignment first settles the target, as its destructor would (C.64, C.21)
+    Submission(Submission&& o) noexcept
+        : _context(o._context)
+        , _queue(o._queue)
+        , _deviceMemory(o._deviceMemory)
+        , _event( std::move(o._event) )
+        , _buffers( std::move(o._buffers) )
+        , _copies( std::move(o._copies) )
+        , _workingSet(o._workingSet)
+        , _completed(o._completed)
+    {
+        o.empty();
+    }
+
+    Submission& operator=(Submission&& o) noexcept
+    {
+        if (this != &o) {
+            settle();
+            _context = o._context;
+            _queue = o._queue;
+            _deviceMemory = o._deviceMemory;
+            _event = std::move(o._event);
+            _buffers = std::move(o._buffers);
+            _copies = std::move(o._copies);
+            _workingSet = o._workingSet;
+            _completed = o._completed;
+            o.empty();
+        }
+
+        return *this;
+    }
+
+    Submission(const Submission&) = delete;
+    Submission& operator=(const Submission&) = delete;
+
+    ~Submission() { settle(); }
+
+    cl_event event() const { return _event.get(); }
+    /// set by done(): every command completed, the buffers can be reused
+    void setCompleted(bool c) { _completed = c; }
+    /// the last unload: the pending writes' copies are kept forever, so that destroying this waits for nothing
+    void dropCopies() noexcept
+    {
+        try {
+            keepCopiesForever(&_copies);
+        } catch (...) { // (out of memory: destroying this waits for the writes)
+        }
+    }
+
+private:
+    void empty() noexcept
+    {
+        _event.reset();
+        _buffers.clear();
+        _copies.clear();
+        _completed = false;
+    }
+
+    void settle() noexcept
+    {
+        if ( !_completed && !_copies.empty() && _event ) {
+            const cl_event e = _event.get();
+            functions()->waitForEvents(1, &e); // (not null: an event comes from a backend, which needs the functions)
+        }
+        if ( _completed && !_buffers.empty() ) {
+            for (Buffer& b : _buffers) {
+                b.queue = _queue;
+            }
+            try {
+                pool().give(_context, std::move(_buffers), _workingSet, _deviceMemory);
+            } catch (...) { // (out of memory: the buffers are released)
+            }
+        }
+        empty();
+    }
+
+    cl_context _context;
+    cl_command_queue _queue;
+    std::uint64_t _deviceMemory;
+    CLPtr<cl_event> _event;
+    std::vector<Buffer> _buffers;
+    std::vector<std::vector<unsigned char> > _copies;
+    std::size_t _workingSet;
+    bool _completed = false;
+};
+
+// the past renders: a kernel's fault is logged at a later render or at the last unload, and the driver never gets a
+// callback
+Submissions<Submission>&
 submissions()
 {
-    static auto* s = new Submissions<CLPtr<cl_event> >; // never destroyed: released at the last ofxsGPUUnload()
+    static auto* s = new Submissions<Submission>; // never destroyed: released at the last ofxsGPUUnload()
 
     return *s;
 }
 
-// polls an event without waiting: true if its command has completed or failed, after logging a failure; an event whose
-// status can't be queried is released too
+// polls a render's last event without waiting: true if its command has completed or failed, after logging a failure; an
+// event whose status can't be queried is released too
 bool
-done(const CLPtr<cl_event>& event)
+done(Submission& submission)
 {
     const Functions* f = functions(); // (not null: an event comes from a backend, which needs the functions)
     cl_int status = CL_COMPLETE;
-    if (f->getEventInfo(event.get(), CL_EVENT_COMMAND_EXECUTION_STATUS, sizeof(status), &status, nullptr) != CL_SUCCESS) {
+    if (f->getEventInfo(submission.event(), CL_EVENT_COMMAND_EXECUTION_STATUS, sizeof(status), &status, nullptr) != CL_SUCCESS) {
         return true;
     }
     if (status < 0) {
         logOnce( "opencl-exec" + std::to_string(status), "an OpenCL kernel failed after the render returned, error " + std::to_string(status) );
     }
+    submission.setCompleted(status == CL_COMPLETE);
 
     return status <= CL_COMPLETE;
 }
@@ -360,17 +679,20 @@ public:
 
     ~OpenCLBackend() override
     {
-        // the last kernel, if it has already completed, is released now; else a fault of it is logged at a later render or
-        // at the last unload, without waiting (Section 6.3)
+        // the render's last event is released now, and its buffers go to the pool, if its last command has already
+        // completed; else they are kept: a fault of the kernel is logged at a later render or at the last unload, and
+        // the buffers go to the pool once it has completed, without waiting (Sections 4.3 and 6.3). Without a command,
+        // no command uses the buffers. An enqueued command can't be withdrawn, so discard() has nothing to do.
         try {
-            if ( _last && !done(_last) ) {
-                submissions().add(std::move(_last), done);
+            Submission s( _context, _queue, _info.globalMem, std::move(_last), std::move(_owned), std::move(_copies), _workingSet );
+            if ( !s.event() ) {
+                s.setCompleted(true);
+            } else if ( !done(s) ) {
+                submissions().add(std::move(s), done);
             }
-        } catch (...) { // (out of memory: the event is released now, and a fault of it isn't logged)
+        } catch (...) { // (out of memory: released now, and a fault of the kernel isn't logged)
             logFailedKeep();
         }
-        // the buffers of _owned are released after this: the objects are deleted once the commands that use them
-        // complete (OpenCL 1.2, Section 5.4.1). An enqueued command can't be withdrawn, so discard() has nothing to do.
     }
 
     OpenCLBackend(const OpenCLBackend&) = delete;
@@ -389,11 +711,11 @@ public:
         return n;
     }
 
-    void* createScratch(std::size_t bytes) override { return create(CL_MEM_READ_WRITE, bytes, nullptr); }
+    void* createScratch(std::size_t bytes) override { return obtain(CL_MEM_READ_WRITE, bytes, nullptr); }
     void* createUpload(const void* data,
                        std::size_t bytes) override
     {
-        return create( CL_MEM_READ_ONLY | CL_MEM_COPY_HOST_PTR, bytes, const_cast<void*>(data) );
+        return obtain(CL_MEM_READ_ONLY, bytes, data);
     }
 
     void discard() noexcept override {}
@@ -411,15 +733,10 @@ public:
         // a kernel object per launch (Appendix A.2); an enqueued kernel keeps what it needs
         const CLPtr<cl_kernel> kernel = own(_f->createKernel(program->program.get(), kernelName, &err), _f->releaseKernel);
         if (!kernel) {
-            failWith(err, std::string("no OpenCL kernel ") + kernelName);
+            failOpenCL(err, std::string("no OpenCL kernel ") + kernelName);
         }
-        // the parameter block, copied at creation (Section 4.1)
-        const CLPtr<cl_mem> block = own(_f->createBuffer( _context, CL_MEM_READ_ONLY | CL_MEM_COPY_HOST_PTR, paramBytes, const_cast<void*>(params), &err ),
-                                        _f->releaseMemObject);
-        if (!block) {
-            failWith(err, "the OpenCL parameter block");
-        }
-        const cl_mem b = block.get();
+        // the parameter block (Section 4.1), from the pool or new
+        const cl_mem b = static_cast<cl_mem>( obtain(CL_MEM_READ_ONLY, paramBytes, params) );
         err = _f->setKernelArg( kernel.get(), 0, sizeof(cl_mem), &b );
         for (std::size_t i = 0; (err == CL_SUCCESS) && ( i < buffers.size() ); ++i) {
             const cl_mem m = static_cast<cl_mem>(buffers[i]);
@@ -429,28 +746,94 @@ public:
         cl_event event = nullptr;
         if (err == CL_SUCCESS) {
             const std::size_t global[2] = { static_cast<std::size_t>(width), static_cast<std::size_t>(height) };
-            err = _f->enqueueNDRangeKernel(_queue, kernel.get(), 2, nullptr, global, nullptr, 0, nullptr, &event);
+            err = takeFailure(gFailEnqueues) ? CL_MEM_OBJECT_ALLOCATION_FAILURE :
+                  _f->enqueueNDRangeKernel(_queue, kernel.get(), 2, nullptr, global, nullptr, 0, nullptr, &event);
         }
         if (err != CL_SUCCESS) {
-            failWith(err, std::string("the OpenCL launch of ") + kernelName);
+            failOpenCL(err, std::string("the OpenCL launch of ") + kernelName);
         }
         _last = own(event, _f->releaseEvent);
     }
 
 private:
-    void* create(cl_bitfield flags,
+    // a buffer of flags, of bytes or more (its size class, Pool::sizeClass()), from the pool if it has one for this
+    // queue, else new (Section 4.3), holding a copy of data if not null: written by a non-blocking write, which reads a
+    // host copy that the render's submission keeps. Never CL_MEM_COPY_HOST_PTR: NVIDIA's enqueue of a kernel that takes
+    // such a buffer waits until the queue has run its queued work (Section 6.3). An allocation that fails for want of
+    // memory releases the context's pool, and is tried once more; a write that fails so releases it too (failOpenCL())
+    void* obtain(cl_bitfield flags,
                  std::size_t bytes,
-                 void* data)
+                 const void* data)
     {
-        cl_int err = CL_SUCCESS;
-        CLPtr<cl_mem> m = own(_f->createBuffer(_context, flags, bytes, data, &err), _f->releaseMemObject);
-        if (!m) {
-            failWith(err, "an OpenCL buffer");
+        _owned.reserve(_owned.size() + 1); // (nothing below throws once a write is enqueued)
+        _copies.reserve(_copies.size() + 1);
+        std::size_t size = Pool::sizeClass(bytes);
+        if (size > _info.maxAlloc) {
+            size = bytes; // (a class of its own)
         }
-        const cl_mem handle = m.get();
-        _owned.push_back( std::move(m) ); // (if this throws, m still owns the buffer)
+        Buffer b;
+        cl_int err = CL_SUCCESS;
+        if ( !pool().take(_context, _queue, flags, size, &b) ) {
+            b.mem = own(create(flags, size, &err), _f->releaseMemObject);
+            if ( !b.mem && ( (err == CL_MEM_OBJECT_ALLOCATION_FAILURE) || (err == CL_OUT_OF_RESOURCES) ) ) {
+                ++gOutOfMemoryPurges;
+                pool().clear(_context); // (may wait on NVIDIA, Section 4.3)
+                b.mem = own(create(flags, size, &err), _f->releaseMemObject);
+            }
+            if (!b.mem) {
+                failWith(err, "an OpenCL buffer"); // (a shortage has released the pool above)
+            }
+            b.flags = flags;
+            b.bytes = size;
+        }
+        if (data) {
+            const unsigned char* d = static_cast<const unsigned char*>(data);
+            std::vector<unsigned char> copy(d, d + bytes);
+            cl_event e = nullptr;
+            err = takeFailure(gFailEnqueues) ? CL_MEM_OBJECT_ALLOCATION_FAILURE :
+                  _f->enqueueWriteBuffer(_queue, b.mem.get(), CL_FALSE, 0, bytes, copy.data(), 0, nullptr, &e);
+            if (err != CL_SUCCESS) {
+                failOpenCL(err, "an OpenCL upload");
+            }
+            _copies.push_back( std::move(copy) ); // (its data stays where the write reads it)
+            _last = own(e, _f->releaseEvent);
+        }
+        const cl_mem handle = b.mem.get();
+        _workingSet += b.bytes;
+        _owned.push_back( std::move(b) );
 
         return handle;
+    }
+
+    // clCreateBuffer, or a failure for want of memory that the tests ask for (failOpenCLAllocations())
+    cl_mem create(cl_bitfield flags,
+                  std::size_t bytes,
+                  cl_int* err)
+    {
+        if ( takeFailure(gFailAllocations) ) {
+            *err = CL_MEM_OBJECT_ALLOCATION_FAILURE;
+
+            return nullptr;
+        }
+        const cl_mem m = _f->createBuffer(_context, flags, bytes, nullptr, err);
+        if (m) {
+            ++gAllocations;
+        }
+
+        return m;
+    }
+
+    // failWith(), after releasing the context's pool where the error is a shortage of memory, so that the host's retry
+    // (kOfxStatGPUOutOfMemory) finds that memory: NVIDIA reports a shortage at the first write or launch that uses a
+    // buffer, not at its creation (Section 4.3). The release happens outside the pool's lock, and may wait on NVIDIA
+    [[noreturn]] void failOpenCL(cl_int err,
+                                 const std::string& what)
+    {
+        if ( (err == CL_MEM_OBJECT_ALLOCATION_FAILURE) || (err == CL_OUT_OF_RESOURCES) ) {
+            ++gOutOfMemoryPurges;
+            pool().clear(_context);
+        }
+        failWith(err, what);
     }
 
     std::shared_ptr<ProgramEntry> programFor(const GPUKernelSource& source)
@@ -465,42 +848,52 @@ private:
             }
             e = slot;
         }
-        std::lock_guard<std::mutex> lock(e->mutex);
-        if (e->built) {
-            if (!e->program) {
-                fail("the OpenCL program did not build on " + _info.name); // remembered (Section 6.3)
-            }
-
-            return e;
-        }
-        e->built = true;
-        ++gBuilds;
-        const std::string text = sourceWithBackend(source, "OPENCL");
-        const char* s = text.c_str();
-        const std::size_t n = text.size();
         cl_int err = CL_SUCCESS;
-        CLPtr<cl_program> program = own(_f->createProgramWithSource(_context, 1, &s, &n, &err), _f->releaseProgram);
-        if (program) {
-            err = _f->buildProgram(program.get(), 1, &_device, kBuildOptions, nullptr, nullptr);
-            if (err != CL_SUCCESS) {
-                std::size_t logSize = 0;
-                std::string log;
-                if ( (_f->getProgramBuildInfo(program.get(), _device, CL_PROGRAM_BUILD_LOG, 0, nullptr, &logSize) == CL_SUCCESS) && (logSize > 0) ) {
-                    std::vector<char> b(logSize + 1, '\0');
-                    if (_f->getProgramBuildInfo(program.get(), _device, CL_PROGRAM_BUILD_LOG, logSize, b.data(), nullptr) == CL_SUCCESS) {
-                        log = b.data();
-                    }
+        {
+            std::lock_guard<std::mutex> lock(e->mutex);
+            if (e->built) {
+                if (!e->program) {
+                    fail("the OpenCL program did not build on " + _info.name); // remembered (Section 6.3)
                 }
-                logOnce( "opencl-build " + _info.name + std::string(source.sha256), "the OpenCL program did not build on " + _info.name + ":\n" + log );
-                program.reset();
-            }
-        }
-        if (!program) {
-            failWith(err, "the OpenCL program did not build on " + _info.name);
-        }
-        e->program = std::move(program);
 
-        return e;
+                return e;
+            }
+            ++gBuilds;
+            const std::string text = sourceWithBackend(source, "OPENCL");
+            const char* s = text.c_str();
+            const std::size_t n = text.size();
+            CLPtr<cl_program> program = own(_f->createProgramWithSource(_context, 1, &s, &n, &err), _f->releaseProgram);
+            std::string log;
+            if (program) {
+                err = _f->buildProgram(program.get(), 1, &_device, kBuildOptions, nullptr, nullptr);
+                if (err != CL_SUCCESS) {
+                    std::size_t logSize = 0;
+                    if ( (_f->getProgramBuildInfo(program.get(), _device, CL_PROGRAM_BUILD_LOG, 0, nullptr, &logSize) == CL_SUCCESS) && (logSize > 0) ) {
+                        std::vector<char> b(logSize + 1, '\0');
+                        if (_f->getProgramBuildInfo(program.get(), _device, CL_PROGRAM_BUILD_LOG, logSize, b.data(), nullptr) == CL_SUCCESS) {
+                            log = b.data();
+                        }
+                    }
+                    program.reset();
+                }
+            }
+            // a build that failed for a shortage of memory is not remembered, so that a later render (the host's
+            // retry, once failOpenCL() has released the pool) builds again; any other failure is, and is logged once
+            const bool shortage = (err == CL_OUT_OF_RESOURCES) || (err == CL_OUT_OF_HOST_MEMORY) ||
+                                  (err == CL_MEM_OBJECT_ALLOCATION_FAILURE);
+            if (program || !shortage) {
+                e->built = true;
+            }
+            if (!program && !shortage) {
+                logOnce( "opencl-build " + _info.name + std::string(source.sha256), "the OpenCL program did not build on " + _info.name + ":\n" + log );
+            }
+            if (program) {
+                e->program = std::move(program);
+
+                return e;
+            }
+        } // (the program's mutex is released before failOpenCL() releases the pool, which may wait: CP.22, CP.43)
+        failOpenCL(err, "the OpenCL program did not build on " + _info.name);
     }
 
     const Functions* _f;
@@ -508,8 +901,10 @@ private:
     cl_context _context;
     cl_device_id _device;
     DeviceInfo _info;
-    std::vector<CLPtr<cl_mem> > _owned;
-    CLPtr<cl_event> _last;
+    std::vector<Buffer> _owned; // the render's buffers, and the parameter blocks of its launches
+    std::vector<std::vector<unsigned char> > _copies; // what the pending writes into pooled buffers read
+    std::size_t _workingSet = 0; // the bytes of _owned
+    CLPtr<cl_event> _last; // the last command's event: a launch's, or a write's
 };
 } // namespace
 
@@ -534,7 +929,8 @@ makeOpenCLBackend(void* queue)
 void
 retireSubmissions(bool all)
 {
-    submissions().retire(done, all);
+    // (the last unload keeps the copies that pending writes read, and waits for no queue)
+    submissions().retire(done, all, [](Submission& s) { s.dropCopies(); });
 }
 
 void
@@ -542,7 +938,7 @@ keepSubmission(void* handle)
 {
     const Functions* f = functions();
     if (f && handle) {
-        submissions().add(own(static_cast<cl_event>(handle), f->releaseEvent), done);
+        submissions().add(Submission( nullptr, nullptr, 0, own(static_cast<cl_event>(handle), f->releaseEvent), {}, {}, 0 ), done);
     }
 }
 
@@ -553,8 +949,41 @@ pendingSubmissions()
 }
 
 void
+purgeOpenCLPool()
+{
+    pool().clear();
+}
+
+OpenCLPoolStats
+openCLPoolStats()
+{
+    Pool& p = pool();
+
+    return OpenCLPoolStats{ p.bytes(), p.evictions(), p.peakKept(), gOutOfMemoryPurges.load(), gAllocations.load() };
+}
+
+void
+failOpenCLAllocations(int n)
+{
+    gFailAllocations = n;
+}
+
+void
+failOpenCLEnqueues(int n)
+{
+    gFailEnqueues = n;
+}
+
+std::size_t
+openCLSizeClass(std::size_t bytes)
+{
+    return Pool::sizeClass(bytes);
+}
+
+void
 releaseOpenCLCache()
 {
+    pool().clear();
     Cache& c = cache();
     std::lock_guard<std::mutex> lock(c.mutex);
 

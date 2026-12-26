@@ -65,14 +65,17 @@ const cl_int CL_OUT_OF_HOST_MEMORY = -6;
 const cl_int CL_BUILD_PROGRAM_FAILURE = -11;
 const cl_int CL_INVALID_BUFFER_SIZE = -61;
 
-const cl_bool CL_TRUE = 1; // Section 6.1.1
+const cl_bool CL_FALSE = 0; // Section 6.1.1
+const cl_bool CL_TRUE = 1;
 
 // platform and device queries (Section 4.1, Table 4.1; Section 4.2, Tables 4.2 and 4.3)
 const cl_uint CL_PLATFORM_NAME = 0x0902;
 const cl_bitfield CL_DEVICE_TYPE_CPU = 1u << 1;
 const cl_bitfield CL_DEVICE_TYPE_GPU = 1u << 2;
 const cl_bitfield CL_DEVICE_TYPE_ALL = 0xFFFFFFFFu;
+const cl_uint CL_DEVICE_TYPE = 0x1000;
 const cl_uint CL_DEVICE_MAX_MEM_ALLOC_SIZE = 0x1010;
+const cl_uint CL_DEVICE_GLOBAL_MEM_SIZE = 0x101F;
 const cl_uint CL_DEVICE_SINGLE_FP_CONFIG = 0x101B;
 const cl_uint CL_DEVICE_NAME = 0x102B;
 const cl_uint CL_DEVICE_PROFILE = 0x102E;
@@ -129,6 +132,7 @@ typedef cl_int (OFXS_CL_API * PFN_clEnqueueWriteBuffer)(cl_command_queue, cl_mem
 typedef cl_int (OFXS_CL_API * PFN_clFinish)(cl_command_queue);
 typedef cl_int (OFXS_CL_API * PFN_clGetEventInfo)(cl_event, cl_uint, std::size_t, void*, std::size_t*);
 typedef cl_int (OFXS_CL_API * PFN_clReleaseEvent)(cl_event);
+typedef cl_int (OFXS_CL_API * PFN_clWaitForEvents)(cl_uint, const cl_event*);
 
 /// The OpenCL functions, looked up in the system's OpenCL library (libOpenCL.so.1, OpenCL.dll): null if it doesn't
 /// load or lacks a function. Loaded once, never unloaded (the host keeps the library loaded too).
@@ -159,6 +163,7 @@ struct Functions
     PFN_clFinish finish;
     PFN_clGetEventInfo getEventInfo; // never clSetEventCallback: no driver callback (doc/gpu-layer.md, Section 7)
     PFN_clReleaseEvent releaseEvent;
+    PFN_clWaitForEvents waitForEvents; // only where host memory that a pending write reads is freed (Section 4.3)
 };
 
 /// The functions of the system's OpenCL library, or null if it can't be loaded or lacks one (ofxsGPUOpenCL.cpp)

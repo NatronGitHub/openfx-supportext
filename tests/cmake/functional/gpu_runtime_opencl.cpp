@@ -85,11 +85,13 @@ public:
     OpenCLDevice(const Functions* f,
                  cl_context context,
                  cl_command_queue queue,
-                 cl_command_queue outOfOrder)
+                 cl_command_queue outOfOrder,
+                 cl_command_queue other)
         : _f(f)
         , _context(context)
         , _queue(queue)
         , _outOfOrder(outOfOrder)
+        , _other(other)
         , _u( userEvents() )
     {
     }
@@ -114,6 +116,10 @@ public:
         if (_outOfOrder) {
             _f->releaseCommandQueue(_outOfOrder);
         }
+        if (_other) {
+            _f->finish(_other);
+            _f->releaseCommandQueue(_other);
+        }
         _f->releaseCommandQueue(_queue);
         _f->releaseContext(_context);
     }
@@ -124,6 +130,17 @@ public:
     OFX::GPUApiEnum api() const override { return OFX::GPUApiEnum::eGPUApiOpenCL; }
     void* queue() override { return _queue; }
     void* outOfOrderQueue() override { return _outOfOrder; }
+    void* otherQueue() override { return _other; }
+
+    bool gpu() override
+    {
+        cl_device_id device = nullptr;
+        cl_bitfield type = 0;
+
+        return (_f->getCommandQueueInfo(_queue, CL_QUEUE_DEVICE, sizeof(device), &device, nullptr) == CL_SUCCESS) &&
+               (_f->getDeviceInfo(device, CL_DEVICE_TYPE, sizeof(type), &type, nullptr) == CL_SUCCESS) &&
+               (type & CL_DEVICE_TYPE_GPU);
+    }
 
     void* newBuffer(std::size_t bytes,
                     const void* init) override
@@ -246,6 +263,7 @@ private:
     cl_context _context;
     cl_command_queue _queue;
     cl_command_queue _outOfOrder;
+    cl_command_queue _other;
     UserEvents _u;
     std::vector<cl_event> _queued; // fakeSubmission()'s queued user events, with a reference each
     cl_program _holdProgram = nullptr; // the busy kernel of holdQueue(), built by calibrate()
@@ -300,8 +318,9 @@ openDevice(std::string* why)
             continue;
         }
         const cl_command_queue outOfOrder = f->createCommandQueue(context, device, CL_QUEUE_OUT_OF_ORDER_EXEC_MODE_ENABLE, &err);
+        const cl_command_queue other = f->createCommandQueue(context, device, 0, &err);
 
-        return std::unique_ptr<Device>( new OpenCLDevice(f, context, queue, outOfOrder) );
+        return std::unique_ptr<Device>( new OpenCLDevice(f, context, queue, outOfOrder, other) );
     }
     *why = wanted ? std::string("no OpenCL device on a platform named like ") + wanted : std::string("no OpenCL device");
 

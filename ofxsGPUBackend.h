@@ -67,7 +67,27 @@ public:
 /// The backends that this build has: OpenCL on platforms other than Apple's, Metal on Apple's
 #ifndef __APPLE__
 std::unique_ptr<Backend> makeOpenCLBackend(void* queue);
-void releaseOpenCLCache();
+void releaseOpenCLCache(); // (the pool, the programs)
+/// releases the buffers kept for reuse (Section 4.3), which may wait on NVIDIA: ofxsGPUPurge()
+void purgeOpenCLPool();
+/// for the tests: the bytes of the buffers kept for reuse, the buffers evicted past the cap, the largest total kept
+/// since the last purge (not counting the buffers in use), the pools released because an allocation or an enqueue
+/// failed for want of memory, and the buffers created
+struct OpenCLPoolStats
+{
+    std::size_t bytes;
+    std::size_t evictions;
+    std::size_t peakKept;
+    std::size_t outOfMemoryPurges;
+    std::size_t allocations;
+};
+OpenCLPoolStats openCLPoolStats();
+/// for the tests: the next n buffer allocations fail with CL_MEM_OBJECT_ALLOCATION_FAILURE
+void failOpenCLAllocations(int n);
+/// for the tests: the next n enqueues (writes and kernel launches) fail with CL_MEM_OBJECT_ALLOCATION_FAILURE
+void failOpenCLEnqueues(int n);
+/// for the tests: the size of the pool's class of bytes (Section 4.3)
+std::size_t openCLSizeClass(std::size_t bytes);
 /// the options of every program build (for the tests: they must name no relaxed-math option)
 const char* openCLBuildOptions();
 #else
@@ -117,21 +137,28 @@ public:
         }
     }
 
-    /// polls each submission, and releases those that are done; with all, releases every one
-    template <class Done>
+    /// polls each submission, and releases those that are done; with all, releases every one, after drop(s) on each
+    /// one that isn't done (after the lock is released)
+    template <class Done, class Drop>
     void retire(Done done,
-                bool all)
+                bool all,
+                Drop drop)
     {
         std::deque<S> released; // destroyed after the lock is released
+        std::size_t finished = 0;
         {
             std::lock_guard<std::mutex> lock(_mutex);
             poll(done, &released);
+            finished = released.size();
             if (all) {
                 for (S& s : _list) {
                     released.push_back( std::move(s) );
                 }
                 _list.clear();
             }
+        }
+        for (std::size_t i = finished; i < released.size(); ++i) {
+            drop(released[i]);
         }
     }
 

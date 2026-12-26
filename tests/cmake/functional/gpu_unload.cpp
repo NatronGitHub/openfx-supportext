@@ -4,11 +4,11 @@
 // which stays queued, and unloads the layer (ofxsGPUUnload()). The test unloads the binary (dlclose), checks that it
 // is unmapped and that the hold still lasts, and only then lets the queue run and waits for it. A driver callback
 // registered by the render (as clSetEventCallback was) would then call unmapped code, and the test would crash.
-// A hold that ended before the dlclose is tried once more, twice as long. On an OpenCL driver whose render or last
-// unload waits until the hold has run (NVIDIA's: its release of a buffer waits until the queue has run its work), the
-// kernel has run before the dlclose: the test then prints "SKIPPED: dlclose with pending work: not exercised on this
-// driver", once nothing has crashed (not a failure with SX_GPU_REQUIRE_DEVICE=1). A hold that ended without a wait (a
-// busy kernel too short on the device), or a Metal render or unload that waits, fails it.
+// A hold that ended before the render returned (a busy kernel too short on the device, or a render that waited for
+// it) is tried once more, twice as long, and then fails. The layer's unload waits for no queue, but on an OpenCL driver
+// whose release of the queued render's buffers waits until the hold has run (NVIDIA's), the kernel has run before the
+// dlclose: the test then prints "SKIPPED: dlclose with pending work: not exercised on this driver", once nothing has
+// crashed (not a failure with SX_GPU_REQUIRE_DEVICE=1). A Metal unload that waits fails it.
 // Prints "SKIPPED: <why>" without a device or on one that the layer refuses (a failure with SX_GPU_REQUIRE_DEVICE=1),
 // or where the system keeps the binary loaded, which makes the check moot.
 #include <chrono>
@@ -58,8 +58,8 @@ main()
         return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
     };
     bool still = false;
-    bool waited = false;
-    double waitedMs = 0.;
+    bool unloadWaited = false;
+    double unloadMs = 0.;
     for (int factor = 1; ; factor *= 2) {
         void* module = dlopen(path, RTLD_NOW | RTLD_LOCAL);
         if (!module) {
@@ -96,8 +96,11 @@ main()
         SxGPU::GateWatchdog watchdog(*dev, gate);
         auto t0 = std::chrono::steady_clock::now();
         const int rendered = render(metal, dev->queue());
+        const double renderMs = since(t0);
+        const bool heldAfterRender = dev->held(gate);
+        t0 = std::chrono::steady_clock::now();
         finish();
-        const double ms = since(t0);
+        unloadMs = since(t0);
         const bool heldAfterUnload = dev->held(gate);
         dlclose(module);
         void* again = dlopen(path, RTLD_NOW | RTLD_LOCAL | RTLD_NOLOAD);
@@ -111,36 +114,35 @@ main()
         if (rendered != 0) {
             return skip("the plug-in binary's render failed (a device that the layer refuses)", true);
         }
-        if (heldAfterUnload && !ended) {
+        if (heldAfterRender && heldAfterUnload && !ended) {
             break; // (exercised)
         }
-        if ( (factor == 2) && !heldAfterUnload && !metal && (ms >= 100.) ) {
-            // twice, the render or the last unload returned only once the hold had run (NVIDIA's release of a buffer
-            // waits until its queue has run its work), so the kernel ran before the dlclose
-            waited = true;
-            waitedMs = ms;
+        if ( (factor == 2) && heldAfterRender && !heldAfterUnload && !metal ) {
+            // twice, the last unload returned only once the hold had run: its release of the queued render's buffers
+            // waits until the queue has run its work (NVIDIA's does, Section 6.3), so the kernel ran before the dlclose
+            unloadWaited = true;
             break;
         }
         if (factor == 2) {
-            std::printf("FAIL: the hold of the queue ended before the plug-in binary was unloaded, twice (the render and the "
-                        "unload took %.1f ms): %s\n", ms,
-                        metal ? "the render or the unload waited for the queue" : "the device ran the busy kernel faster than its calibration");
+            std::printf("FAIL: the hold of the queue ended before the plug-in binary was unloaded, twice (the render took %.1f ms, "
+                        "the unload %.1f ms): the render or the unload waited for the queue%s\n", renderMs, unloadMs,
+                        metal ? "" : ", or the device ran the busy kernel faster than its calibration");
 
             return 1;
         }
-        std::printf("the hold of the queue ended before the plug-in binary was unloaded (the render and the unload took "
-                    "%.1f ms): once more, twice as long\n", ms);
+        std::printf("the hold of the queue ended before the plug-in binary was unloaded (the render took %.1f ms, the unload "
+                    "%.1f ms): once more, twice as long\n", renderMs, unloadMs);
     }
     dev.reset();
     if (still) {
         return skip("the system keeps the plug-in binary loaded after dlclose(): nothing ran after an unload", false);
     }
-    if (waited) {
-        // (nothing crashed; the layer waits for no queue, the driver's release did)
+    if (unloadWaited) {
+        // (nothing crashed; the layer's unload waits for no queue, the driver's release did)
         char why[256];
-        std::snprintf(why, sizeof(why), "dlclose with pending work: not exercised on this driver (the render and the last "
-                      "ofxsGPUUnload() returned only once the hold had run, after %.1f ms: the driver's release of the "
-                      "render's buffers waits until the queue has run its work); nothing crashed", waitedMs);
+        std::snprintf(why, sizeof(why), "dlclose with pending work: not exercised on this driver (the last ofxsGPUUnload() "
+                      "returned only once the hold had run, after %.1f ms: the driver's release of the queued render's "
+                      "buffers waits until the queue has run its work); nothing crashed", unloadMs);
 
         return skip(why, false);
     }
