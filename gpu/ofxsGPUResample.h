@@ -901,6 +901,56 @@ ofxsGPURowsReach(int filter,
     return ofxsGPUFFDiv( ofxsGPUMakeFF(64.f * (float)ofxsGPUFilterRadius(filter) + 0.5f, 0.f), ofxsGPUMakeFF( (float)entries, 0.f ) );
 }
 
+// Feline's constants (ofxsFilter.h), as float-float pairs (hi, lo) of the CPU's doubles: the reconstruction rho of each
+// filter (ofxsFilterFelineRecon, by OFXS_GPU_FILTER_*); the prefilter's standard deviation c
+// (kOfxsFilterFelineGaussianSigma), c^2 and 4 c as the CPU rounds them
+OFXS_GPU_TABLE float kOfxsGPUFelineRecon[26] = {
+    0.763026476f, 2.51818371e-08f, 0.763026476f, 2.51818371e-08f, 1.07540643f, 4.58919907e-08f,
+    0.957623839f, 2.4403489e-08f, 0.832159758f, 1.7062602e-08f, 0.770707965f, 1.10342233e-08f,
+    0.709256172f, 5.00584374e-09f, 1.04724109f, -2.1442716e-08f, 1.51325059f, -4.52662583e-08f,
+    1.94341314f, -3.0676055e-09f, 0.821917832f, -2.36785578e-08f, 0.681090772f, -2.72421685e-09f,
+    0.381513238f, 1.25909185e-08f
+};
+OFXS_GPU_TABLE float kOfxsGPUFelineSigma[6] = { 0.390549988f, 1.244545e-08f, 0.152529299f, 3.24081428e-09f,
+                                                1.56219995f, 4.97818e-08f };
+#define OFXS_GPU_FELINE_MAX_PROBES 16 // kOfxsFilterFelineMaxProbes
+#define OFXS_GPU_FELINE_MAX_WIDTH 16.f // kOfxsFilterFelineMaxWidth
+
+OFXS_GPU_FUNC OfxsGPUFF
+ofxsGPUFelineRecon(int filter)
+{
+    return ofxsGPUMakeFF(kOfxsGPUFelineRecon[2 * filter], kOfxsGPUFelineRecon[2 * filter + 1]);
+}
+
+// ceil(x) of a finite float-float x, as a float
+OFXS_GPU_FUNC float
+ofxsGPUFFCeil(OfxsGPUFF x)
+{
+    return -ofxsGPUFFFloor( ofxsGPUFFNeg(x) );
+}
+
+// How far from its source position Feline reads the source along x, for the clamped widths wx and wy (at most
+// Feline's cap) and a filter of radius R > 0 (ofxsFilterPrefilterFelineReach): max(R wx, wx + rho + R + N), the
+// Gaussian's taps N = ceil(4 c r), r = max(sqrt(min(wx, wy)^2 + rho^2), 2 (sqrt(wx^2 + wy^2) + rho) / 17)
+OFXS_GPU_FUNC OfxsGPUFF
+ofxsGPUFelineReach(int filter,
+                   OfxsGPUFF wx,
+                   OfxsGPUFF wy)
+{
+    const float R = (float)ofxsGPUFilterRadius(filter);
+    const OfxsGPUFF rho = ofxsGPUFelineRecon(filter);
+    const OfxsGPUFF mn = ofxsGPUFFLess(wy, wx) ? wy : wx;
+    const OfxsGPUFF r1 = ofxsGPUFFSqrt( ofxsGPUNorm2(mn, rho) );
+    const OfxsGPUFF r2 = ofxsGPUFFDiv( ofxsGPUFFScale(ofxsGPUFFAdd( ofxsGPUFFSqrt( ofxsGPUNorm2(wx, wy) ), rho ), 2.f),
+                                       ofxsGPUMakeFF( (float)(OFXS_GPU_FELINE_MAX_PROBES + 1), 0.f ) );
+    const OfxsGPUFF r = ofxsGPUFFLess(r1, r2) ? r2 : r1;
+    const float N = ofxsGPUFFCeil( ofxsGPUFFMul(ofxsGPUMakeFF(kOfxsGPUFelineSigma[4], kOfxsGPUFelineSigma[5]), r) );
+    const OfxsGPUFF a = ofxsGPUFFMulF(wx, R);
+    const OfxsGPUFF b = ofxsGPUFFAdd( ofxsGPUFFAdd(wx, rho), ofxsGPUMakeFF(R + N, 0.f) );
+
+    return ofxsGPUFFLess(a, b) ? b : a;
+}
+
 // ofxsFilterScalesDown: a row of J is longer than 1 + kOfxsFilterScalesDownTolerance (compared squared)
 OFXS_GPU_FUNC int
 ofxsGPUScalesDown(OFXS_GPU_CONSTANT const OfxsGPUTransformParams* p,
@@ -943,6 +993,16 @@ ofxsGPUEdgeCovers(OFXS_GPU_CONSTANT const OfxsGPUTransformParams* p,
             const OfxsGPUFF minusHalf = ofxsGPUMakeFF(-0.5f, 0.f);
             hx = ofxsGPUFFAdd( hx, ofxsGPUFFAdd( ofxsGPUFFMulF(ofxsGPUPrefilterWidth(J[0], J[1]), R), minusHalf ) );
             hy = ofxsGPUFFAdd( hy, ofxsGPUFFAdd( ofxsGPUFFMulF(ofxsGPUPrefilterWidth(J[2], J[3]), R), minusHalf ) );
+        } else if ( (p->downscale == OFXS_GPU_DOWNSCALE_FELINE) && (ofxsGPUFilterRadius(p->filter) > 0) ) {
+            // Feline's reach for the widths clamped, and at most its cap, plus a pixel (ofxsFilterEdgeReach)
+            const OfxsGPUFF cap = ofxsGPUMakeFF(OFXS_GPU_FELINE_MAX_WIDTH, 0.f);
+            const OfxsGPUFF one = ofxsGPUMakeFF(1.f, 0.f);
+            OfxsGPUFF wx = ofxsGPUPrefilterWidth(J[0], J[1]);
+            OfxsGPUFF wy = ofxsGPUPrefilterWidth(J[2], J[3]);
+            wx = ofxsGPUFFLess(cap, wx) ? cap : wx;
+            wy = ofxsGPUFFLess(cap, wy) ? cap : wy;
+            hx = ofxsGPUFFAdd( hx, ofxsGPUFFAdd(ofxsGPUFelineReach(p->filter, wx, wy), one) );
+            hy = ofxsGPUFFAdd( hy, ofxsGPUFFAdd(ofxsGPUFelineReach(p->filter, wy, wx), one) );
         } else {
             hx = ofxsGPUFFAdd( hx, ofxsGPUMakeFF(p->reach, 0.f) );
             hy = ofxsGPUFFAdd( hy, ofxsGPUMakeFF(p->reach, 0.f) );
@@ -1748,23 +1808,25 @@ ofxsGPURangeAdd(OFXS_GPU_PRIVATE OfxsGPUFF* lo,
     }
 }
 
-// The prefilter's sum of the source over the taps tx (weights kx, normalized) and ty, the n channels into v
-// (ofxsFilterPrefilterSum): row by row as the CPU's double sum; where a channel's is NaN before its clamp, every channel
-// again on the limits, column by column (row by row with Deringing, which this pass computes along). With clamp, the
-// range clamp: with clampRange, to the range of every tap; else each row to the range of its taps, then the column of
-// row results to theirs. A black tap is a zero sample of the ranges.
+// The prefilter's sum of the source over the taps tx and ty (their float weights kx and ky), the n channels into v
+// (ofxsFilterPrefilterSum, Exact's and aligned Feline's): row by row as the CPU's double sum; where a channel's is NaN
+// before its clamp, every channel again on the limits, column by column (row by row with Deringing, which this pass
+// computes along). With clamp, the range clamp: with clampRange, to the range of every tap; else each row to the range
+// of its taps, then the column of row results to theirs. A black tap is a zero sample of the ranges.
 OFXS_GPU_FUNC void
 ofxsGPUPrefilterSum(OFXS_GPU_CONSTANT const OfxsGPUTransformParams* p,
                     OFXS_GPU_GLOBAL const OFXS_GPU_UINT8* src,
                     OFXS_GPU_PRIVATE const OfxsGPUPrefilterAxis* tx,
                     OFXS_GPU_PRIVATE const OfxsGPUPrefilterAxis* ty,
                     OFXS_GPU_PRIVATE const float* kx,
+                    OFXS_GPU_PRIVATE const float* ky,
                     int clamp,
+                    int clampRange,
                     int n,
                     OFXS_GPU_PRIVATE float* v)
 {
     const float scale = 0.125f;
-    const int perPass = clamp && !p->clampRange;
+    const int perPass = clamp && !clampRange;
     const OfxsGPUFF inf = ofxsGPUMakeFF(OFXS_GPU_INFINITY, 0.f);
     const OfxsGPUFF ninf = ofxsGPUMakeFF(-OFXS_GPU_INFINITY, 0.f);
     const OfxsGPUFF zero = ofxsGPUMakeFF(0.f, 0.f);
@@ -1787,7 +1849,6 @@ ofxsGPUPrefilterSum(OFXS_GPU_CONSTANT const OfxsGPUTransformParams* p,
         if ( !ofxsGPUPrefilterTapPixel(ty->first + j, p->blackOutside, p->bounds.y1, p->bounds.y2, p->rod.y1, p->rod.y2, &ys) ) {
             continue;
         }
-        const float ky = ofxsGPUPrefilterNormWeight(p, ty, j);
         OfxsGPUExactSum row[4];
         OfxsGPUFF rlo[4], rhi[4];
         for (int c = 0; c < n; ++c) {
@@ -1814,12 +1875,12 @@ ofxsGPUPrefilterSum(OFXS_GPU_CONSTANT const OfxsGPUTransformParams* p,
             if (perPass) {
                 const OfxsGPUFF r = ofxsGPUClampToPass(ofxsGPUExactSumDouble(&row[c]), rlo[c], rhi[c]);
                 const OfxsGPUFF rL = ofxsGPUClampToPass(ofxsGPUExactSumLimit(&row[c]), rlo[c], rhi[c]);
-                ofxsGPUExactSumAdd(&acc[c], ky, r);
-                ofxsGPUExactSumAdd(&accL[c], ky, rL);
+                ofxsGPUExactSumAdd(&acc[c], ky[j], r);
+                ofxsGPUExactSumAdd(&accL[c], ky[j], rL);
                 ofxsGPURangeAdd(&lo[c], &hi[c], r);
                 ofxsGPURangeAdd(&loL[c], &hiL[c], rL);
             } else {
-                ofxsGPUExactSumAdd( &acc[c], ky, ofxsGPUExactSumDouble(&row[c]) );
+                ofxsGPUExactSumAdd( &acc[c], ky[j], ofxsGPUExactSumDouble(&row[c]) );
             }
         }
     }
@@ -1854,9 +1915,8 @@ ofxsGPUPrefilterSum(OFXS_GPU_CONSTANT const OfxsGPUTransformParams* p,
                 if ( !ofxsGPUPrefilterTapPixel(ty->first + j, p->blackOutside, p->bounds.y1, p->bounds.y2, p->rod.y1, p->rod.y2, &ys) ) {
                     continue;
                 }
-                const float ky = ofxsGPUPrefilterNormWeight(p, ty, j);
                 for (int c = 0; c < n; ++c) {
-                    ofxsGPUExactSumAdd( &col[c], ky, ofxsGPUExtOfTap(ofxsGPUFetchSample(&p->srcDesc, src, xs, ys, c), scale) );
+                    ofxsGPUExactSumAdd( &col[c], ky[j], ofxsGPUExtOfTap(ofxsGPUFetchSample(&p->srcDesc, src, xs, ys, c), scale) );
                 }
             }
             for (int c = 0; c < n; ++c) {
@@ -1878,7 +1938,8 @@ ofxsGPUPrefilterSum(OFXS_GPU_CONSTANT const OfxsGPUTransformParams* p,
 // Exact at the source position f with the derivatives J (ofxsFilterInterpolate2DPrefilter), the n channels into v:
 // Supersampling for Impulse and Box (ofxsGPUSuper, for the output pixel (x, y) and the case jcase of J); the plain
 // filter where J doesn't scale down or an axis has no taps; else the kernel widened by the clamped width along each
-// axis
+// axis, with Deringing in the clamp mode of clampRange (p->clampRange, or 1 for Feline's fallback, which takes the
+// CPU's default)
 OFXS_GPU_FUNC void
 ofxsGPUExact(OFXS_GPU_CONSTANT const OfxsGPUTransformParams* p,
              OFXS_GPU_GLOBAL const OFXS_GPU_UINT8* src,
@@ -1888,6 +1949,7 @@ ofxsGPUExact(OFXS_GPU_CONSTANT const OfxsGPUTransformParams* p,
              OfxsGPUFF fy,
              OFXS_GPU_PRIVATE const OfxsGPUFF* J,
              int jcase,
+             int clampRange,
              int n,
              OFXS_GPU_PRIVATE float* v)
 {
@@ -1910,10 +1972,14 @@ ofxsGPUExact(OFXS_GPU_CONSTANT const OfxsGPUTransformParams* p,
         return;
     }
     float kx[OFXS_GPU_PREFILTER_MAX_TAPS];
+    float ky[OFXS_GPU_PREFILTER_MAX_TAPS];
     for (int i = 0; i < tx.n; ++i) {
         kx[i] = ofxsGPUPrefilterNormWeight(p, &tx, i);
     }
-    ofxsGPUPrefilterSum(p, src, &tx, &ty, kx, p->deringing && ofxsGPUFilterUsesClamp(filter), n, v);
+    for (int j = 0; j < ty.n; ++j) {
+        ky[j] = ofxsGPUPrefilterNormWeight(p, &ty, j);
+    }
+    ofxsGPUPrefilterSum(p, src, &tx, &ty, kx, ky, p->deringing && ofxsGPUFilterUsesClamp(filter), clampRange, n, v);
 }
 
 // ---- Rows per pixel (doc/gpu-filters.md, Section 5.4) ----
@@ -2228,6 +2294,664 @@ ofxsGPURows(OFXS_GPU_CONSTANT const OfxsGPUTransformParams* p,
     }
 }
 
+// ---- Feline per pixel (doc/gpu-filters.md, Section 5.5) ----
+
+#define OFXS_GPU_FELINE_MAX_N 26 // OfxsFilterFelineGauss::kMaxN
+#define OFXS_GPU_FELINE_LINE_MAX (OFXS_GPU_FELINE_MAX_PROBES + 1) // OfxsFilterFelineLine::kMax
+#define OFXS_GPU_FELINE_PROBE_TAPS (2 * 3 + 2 * OFXS_GPU_FELINE_MAX_N) // OfxsFilterFelineProbeTaps::kMaxTaps
+// The taps of an aligned axis (ofxsFilterFelineTaps): its probes are within T1 < 16.1 of the position
+// (ofxsFilterFelineProbesSum's bound), so their first taps are at most 33 apart, plus 2 R + 2 N of a probe's: at most
+// 91
+#define OFXS_GPU_FELINE_AXIS_TAPS 96
+
+// exp(x) of a float-float x in [-44 ln 2, 0], in float-float: x = k ln 2 + r, e^(r / 16) by its Taylor series to
+// the 8th power (its remainder below 2^-60), squared four times, times 2^k exactly
+OFXS_GPU_FUNC OfxsGPUFF
+ofxsGPUFFExpNeg(OfxsGPUFF x)
+{
+    const OfxsGPUFF ln2 = ofxsGPUMakeFF(0.693147182f, -1.90465421e-09f);
+    const OfxsGPUFF one = ofxsGPUMakeFF(1.f, 0.f);
+    const float k = round(x.hi / 0.693147182f);
+    const OfxsGPUFF s = ofxsGPUFFScale(ofxsGPUFFAdd( x, ofxsGPUFFNeg( ofxsGPUFFMulF(ln2, k) ) ), 0.0625f);
+    OfxsGPUFF e = one;
+
+    for (int i = 8; i >= 1; --i) {
+        e = ofxsGPUFFAdd( one, ofxsGPUFFDiv( ofxsGPUFFMul(s, e), ofxsGPUMakeFF( (float)i, 0.f ) ) );
+    }
+    for (int i = 0; i < 4; ++i) {
+        e = ofxsGPUFFMul(e, e);
+    }
+    for (int i = 0; i < (int)(-k); ++i) {
+        e = ofxsGPUFFScale(e, 0.5f);
+    }
+
+    return e;
+}
+
+// log(x) of a float-float x in (0, 1], in float-float: y0 = log(x.hi), then log(x exp(-y0)) = d - d^2 / 2 for
+// d = x exp(-y0) - 1, about the float logarithm's error
+OFXS_GPU_FUNC OfxsGPUFF
+ofxsGPUFFLogUnit(OfxsGPUFF x)
+{
+    const float y0 = log(x.hi);
+    const OfxsGPUFF d = ofxsGPUFFAdd( ofxsGPUFFDiv( x, ofxsGPUFFExpNeg( ofxsGPUMakeFF(y0, 0.f) ) ), ofxsGPUMakeFF(-1.f, 0.f) );
+
+    return ofxsGPUFFAdd( ofxsGPUMakeFF(y0, 0.f), ofxsGPUFFAdd( d, ofxsGPUMakeFF(-0.5f * d.hi * d.hi, 0.f) ) );
+}
+
+// The sum s0 of q^(n^2) for |n| <= N, and its moments s2 (of n^2) and s4 (of n^4), q = exp(t), the terms into g[N + n]
+// and g[N - n] (ofxsFilterFelineGaussMoments), in float-float
+OFXS_GPU_FUNC void
+ofxsGPUFelineMoments(int N,
+                     OfxsGPUFF t,
+                     OFXS_GPU_PRIVATE OfxsGPUFF* s0,
+                     OFXS_GPU_PRIVATE OfxsGPUFF* s2,
+                     OFXS_GPU_PRIVATE OfxsGPUFF* s4,
+                     OFXS_GPU_PRIVATE OfxsGPUFF* g)
+{
+    const OfxsGPUFF q = ofxsGPUFFExpNeg(t);
+    const OfxsGPUFF q2 = ofxsGPUFFMul(q, q);
+    OfxsGPUFF w = ofxsGPUMakeFF(1.f, 0.f); // q^(n^2)
+    OfxsGPUFF step = q; // q^(2 n + 1)
+    OfxsGPUFF a = w, b = ofxsGPUMakeFF(0.f, 0.f), c = b;
+
+    g[N] = w;
+    for (int n = 1; n <= N; ++n) {
+        w = ofxsGPUFFMul(w, step);
+        step = ofxsGPUFFMul(step, q2);
+        const float n2 = (float)(n * n);
+        const OfxsGPUFF w2 = ofxsGPUFFScale(w, 2.f);
+        a = ofxsGPUFFAdd(a, w2);
+        b = ofxsGPUFFAdd( b, ofxsGPUFFMulF(w2, n2) );
+        c = ofxsGPUFFAdd( c, ofxsGPUFFMulF(w2, n2 * n2) );
+        g[N + n] = w;
+        g[N - n] = w;
+    }
+    *s0 = a;
+    *s2 = b;
+    *s4 = c;
+}
+
+// Feline's discrete Gaussian of variance v (ofxsFilterFelineGaussCompute) in float-float: its taps g[N + n], |n| <= N,
+// normalized; returns N. The identity at v <= 0, the three taps (v / 2, 1 - v, v / 2) for N = 1; else the CPU's
+// Newton iteration on t = log q, from its start and in its bracket, stopped within 2^-36 v of the variance (the CPU's
+// 1e-14 is below the float-float moments' rounding; the weights then differ by a few 2^-34 of theirs)
+OFXS_GPU_FUNC int
+ofxsGPUFelineGauss(OfxsGPUFF v,
+                   OFXS_GPU_PRIVATE OfxsGPUFF* g)
+{
+    const OfxsGPUFF one = ofxsGPUMakeFF(1.f, 0.f);
+
+    if ( !(v.hi > 0.f) ) {
+        g[0] = one;
+
+        return 0;
+    }
+    const float Nf = ofxsGPUFFCeil( ofxsGPUFFScale(ofxsGPUFFSqrt(v), 4.f) );
+    const int N = (Nf > (float)OFXS_GPU_FELINE_MAX_N) ? OFXS_GPU_FELINE_MAX_N : (int)Nf;
+    if (N == 1) {
+        g[0] = ofxsGPUFFScale(v, 0.5f);
+        g[1] = ofxsGPUFFAdd( one, ofxsGPUFFNeg(v) );
+        g[2] = g[0];
+
+        return 1;
+    }
+    OfxsGPUFF lo = ofxsGPUFFNeg( ofxsGPUFFDiv(one, v) );
+    OfxsGPUFF hi = ofxsGPUMakeFF(0.f, 0.f);
+    OfxsGPUFF t = ofxsGPUFFNeg( ofxsGPUFFDiv(ofxsGPUMakeFF(0.5f, 0.f), v) );
+    if (N == 2) {
+        t = hi = ofxsGPUFFLogUnit( ofxsGPUFFDiv( v, ofxsGPUFFScale(ofxsGPUFFAdd( one, ofxsGPUFFNeg(v) ), 2.f) ) );
+    }
+    OfxsGPUFF s0 = one, s2 = hi, s4 = hi;
+    for (int it = 0; it < 64; ++it) {
+        ofxsGPUFelineMoments(N, t, &s0, &s2, &s4, g);
+        const OfxsGPUFF m = ofxsGPUFFDiv(s2, s0);
+        const OfxsGPUFF e = ofxsGPUFFAdd( m, ofxsGPUFFNeg(v) );
+        if ( !(fabs(e.hi) > 1.45519152e-11f * v.hi) ) { // 2^-36
+            break;
+        }
+        if (e.hi < 0.f) {
+            lo = t;
+        } else {
+            hi = t;
+        }
+        OfxsGPUFF next = ofxsGPUFFAdd( t, ofxsGPUFFNeg( ofxsGPUFFDiv( e, ofxsGPUFFAdd( ofxsGPUFFDiv(s4, s0), ofxsGPUFFNeg( ofxsGPUFFMul(m, m) ) ) ) ) );
+        if ( !( ofxsGPUFFLess(lo, next) && ofxsGPUFFLess(next, hi) ) ) {
+            next = ofxsGPUFFScale(ofxsGPUFFAdd(lo, hi), 0.5f);
+        }
+        if ( (next.hi == t.hi) && (next.lo == t.lo) ) {
+            break;
+        }
+        t = next;
+    }
+    const OfxsGPUFF inv = ofxsGPUFFDiv(one, s0);
+    for (int i = 0; i <= 2 * N; ++i) {
+        g[i] = ofxsGPUFFMul(g[i], inv);
+    }
+
+    return N;
+}
+
+// The probes of a footprint of prefilter radii R1 >= R2 >= 0 for the reconstruction rho (ofxsFilterFelineLine), in
+// float-float: their positions t on the major axis, their weights w (normalized), the variance of each probe's Gaussian
+typedef struct OfxsGPUFelineLine
+{
+    OfxsGPUFF variance;
+    int n;
+    OfxsGPUFF t[OFXS_GPU_FELINE_LINE_MAX];
+    OfxsGPUFF w[OFXS_GPU_FELINE_LINE_MAX];
+} OfxsGPUFelineLine;
+
+OFXS_GPU_FUNC void
+ofxsGPUFelineLineOf(OfxsGPUFF R1,
+                    OfxsGPUFF R2,
+                    OfxsGPUFF rho,
+                    OFXS_GPU_PRIVATE OfxsGPUFelineLine* line)
+{
+    const OfxsGPUFF zero = ofxsGPUMakeFF(0.f, 0.f);
+    const OfxsGPUFF one = ofxsGPUMakeFF(1.f, 0.f);
+
+    if ( !(R1.hi > 0.f) ) {
+        line->variance = zero;
+        line->n = 1;
+        line->t[0] = zero;
+        line->w[0] = one;
+
+        return;
+    }
+    const OfxsGPUFF T1 = ofxsGPUFFSqrt( ofxsGPUNorm2(R1, rho) );
+    const OfxsGPUFF Dr = ofxsGPUFFSqrt( ofxsGPUNorm2(R2, rho) );
+    const OfxsGPUFF Dc = ofxsGPUFFDiv( ofxsGPUFFScale(T1, 2.f), ofxsGPUMakeFF( (float)(OFXS_GPU_FELINE_MAX_PROBES + 1), 0.f ) );
+    const int capped = ofxsGPUFFLess(Dr, Dc);
+    const OfxsGPUFF D = capped ? Dc : Dr;
+    const OfxsGPUFF r2a = ofxsGPUFFAdd( ofxsGPUFFMul(D, D), ofxsGPUFFNeg( ofxsGPUFFMul(rho, rho) ) );
+    const OfxsGPUFF r2b = ofxsGPUFFMul(R2, R2);
+    line->variance = ofxsGPUFFMul( ofxsGPUMakeFF(kOfxsGPUFelineSigma[2], kOfxsGPUFelineSigma[3]),
+                                   (capped && ofxsGPUFFLess(r2b, r2a)) ? r2a : r2b );
+    const OfxsGPUFF ca = ofxsGPUFFAdd( ofxsGPUFFDiv(ofxsGPUFFScale(T1, 2.f), D), ofxsGPUMakeFF(-1.f, 0.f) );
+    const OfxsGPUFF count = ofxsGPUFFLess(ca, one) ? one : ca;
+    // the probes k = -m..m, and the fraction f of the two at +-(m + 1)
+    const int m = (int)ofxsGPUFFFloor( ofxsGPUFFScale(ofxsGPUFFAdd( count, ofxsGPUMakeFF(-1.f, 0.f) ), 0.5f) );
+    const OfxsGPUFF f = ofxsGPUFFScale(ofxsGPUFFAdd( count, ofxsGPUMakeFF(-(float)(2 * m + 1), 0.f) ), 0.5f);
+    const int M = (f.hi > 0.f) ? m + 1 : m;
+    // exp(-2 (k D / T1)^2) = q^(k^2), by recurrence from k = 0
+    const OfxsGPUFF DT = ofxsGPUFFDiv(D, T1);
+    const OfxsGPUFF q = ofxsGPUFFExpNeg( ofxsGPUFFScale(ofxsGPUFFMul(DT, DT), -2.f) );
+    OfxsGPUFF wk[OFXS_GPU_FELINE_MAX_PROBES / 2 + 2];
+    OfxsGPUFF w = one;
+    OfxsGPUFF step = q; // q^(2 k + 1)
+    for (int k = 0; k <= M; ++k) {
+        wk[k] = w;
+        w = ofxsGPUFFMul(w, step);
+        step = ofxsGPUFFMul( step, ofxsGPUFFMul(q, q) );
+    }
+    OfxsGPUFF sum = zero;
+    line->n = 0;
+    for (int k = -M; k <= M; ++k) {
+        OfxsGPUFF wp = wk[(k < 0) ? -k : k];
+        if ( (M > m) && ( (k == -M) || (k == M) ) ) {
+            wp = ofxsGPUFFMul(wp, f);
+        }
+        line->t[line->n] = ofxsGPUFFMulF( D, (float)k );
+        line->w[line->n] = wp;
+        sum = ofxsGPUFFAdd(sum, wp);
+        ++line->n;
+    }
+    for (int k = 0; k < line->n; ++k) {
+        line->w[k] = ofxsGPUFFDiv(line->w[k], sum);
+    }
+}
+
+// The prefilter radius sqrt(max(s^2 - 1, 0)) of a singular value or width s, at most Feline's cap
+// (ofxsFilterFelineRadius)
+OFXS_GPU_FUNC OfxsGPUFF
+ofxsGPUFelineRadius(OfxsGPUFF s)
+{
+    const OfxsGPUFF cap = ofxsGPUMakeFF(OFXS_GPU_FELINE_MAX_WIDTH, 0.f);
+    const OfxsGPUFF w = ofxsGPUFFLess(cap, s) ? cap : s;
+
+    return ofxsGPUFFLess(ofxsGPUMakeFF(1.f, 0.f), w) ? ofxsGPUFFSqrt( ofxsGPUFFAdd( ofxsGPUFFMul(w, w), ofxsGPUMakeFF(-1.f, 0.f) ) ) :
+           ofxsGPUMakeFF(0.f, 0.f);
+}
+
+// Feline's footprint for the derivatives J (ofxsFilterFelineFootprint), 0 where it doesn't scale down (both singular
+// values at most 1): whether it is aligned (the rows of J orthogonal, to 1e-12 of their norms), the major axis (ux, uy)
+// and the line of its probes
+typedef struct OfxsGPUFelineFootprint
+{
+    int aligned;
+    OfxsGPUFF ux, uy;
+    OfxsGPUFelineLine line;
+} OfxsGPUFelineFootprint;
+
+OFXS_GPU_FUNC int
+ofxsGPUFelineFootprintOf(int filter,
+                         OFXS_GPU_PRIVATE const OfxsGPUFF* J,
+                         OFXS_GPU_PRIVATE OfxsGPUFelineFootprint* fp)
+{
+    const OfxsGPUFF zero = ofxsGPUMakeFF(0.f, 0.f);
+    const OfxsGPUFF one = ofxsGPUMakeFF(1.f, 0.f);
+    const OfxsGPUFF a = ofxsGPUNorm2(J[0], J[1]);
+    const OfxsGPUFF b = ofxsGPUFFAdd( ofxsGPUFFMul(J[0], J[2]), ofxsGPUFFMul(J[1], J[3]) );
+    const OfxsGPUFF c = ofxsGPUNorm2(J[2], J[3]);
+    const OfxsGPUFF m = ofxsGPUFFScale(ofxsGPUFFAdd(a, c), 0.5f);
+    const OfxsGPUFF amc = ofxsGPUFFAdd( a, ofxsGPUFFNeg(c) );
+    const OfxsGPUFF d = ofxsGPUFFSqrt( ofxsGPUFFAdd( ofxsGPUFFScale(ofxsGPUFFMul(amc, amc), 0.25f), ofxsGPUFFMul(b, b) ) );
+    const OfxsGPUFF l = ofxsGPUFFAdd(m, d);
+
+    if ( !ofxsGPUFFLess(one, l) ) {
+        return 0;
+    }
+    OfxsGPUFF R1, R2;
+    fp->aligned = ofxsGPUFFLessEq( ofxsGPUFFAbs(b), ofxsGPUFFMul( ofxsGPUMakeFF(9.99999996e-13f, 3.99580258e-21f), ofxsGPUFFAdd(a, c) ) );
+    if (fp->aligned) {
+        const OfxsGPUFF wx = ofxsGPUFFSqrt(a);
+        const OfxsGPUFF wy = ofxsGPUFFSqrt(c);
+        R1 = ofxsGPUFelineRadius( ofxsGPUFFLess(wx, wy) ? wy : wx );
+        R2 = ofxsGPUFelineRadius( ofxsGPUFFLess(wy, wx) ? wy : wx );
+        fp->ux = ofxsGPUFFLess(wy, wx) ? one : zero;
+        fp->uy = ofxsGPUFFLess(wy, wx) ? zero : one;
+    } else {
+        const OfxsGPUFF md = ofxsGPUFFAdd( m, ofxsGPUFFNeg(d) );
+        R1 = ofxsGPUFelineRadius( ofxsGPUFFSqrt(l) );
+        R2 = ofxsGPUFelineRadius( ofxsGPUFFSqrt( ofxsGPUFFLess(md, zero) ? zero : md ) );
+        // the eigenvector of J J^T for l: (b, l - a) or (l - c, b), whichever is longer
+        const OfxsGPUFF y1 = ofxsGPUFFAdd( l, ofxsGPUFFNeg(a) );
+        const OfxsGPUFF x2 = ofxsGPUFFAdd( l, ofxsGPUFFNeg(c) );
+        const OfxsGPUFF n1 = ofxsGPUNorm2(b, y1);
+        const OfxsGPUFF n2 = ofxsGPUNorm2(x2, b);
+        const int first = !ofxsGPUFFLess(n1, n2);
+        const OfxsGPUFF inv = ofxsGPUFFDiv( one, ofxsGPUFFSqrt(first ? n1 : n2) );
+        fp->ux = ofxsGPUFFMul(first ? b : x2, inv);
+        fp->uy = ofxsGPUFFMul(first ? y1 : b, inv);
+    }
+    ofxsGPUFelineLineOf(R1, R2, ofxsGPUFelineRecon(filter), &fp->line);
+
+    return 1;
+}
+
+// A source coordinate of the probes, clamped to +-2^30 (ofxsFilterFelineCoordinate; NaN gives -2^30)
+OFXS_GPU_FUNC OfxsGPUFF
+ofxsGPUFelineCoordinate(OfxsGPUFF f)
+{
+    const OfxsGPUFF bound = ofxsGPUMakeFF(1073741824.f, 0.f);
+    const OfxsGPUFF a = ofxsGPUFFLess(bound, f) ? bound : f;
+
+    return ofxsGPUFFLess(ofxsGPUFFNeg(bound), a) ? a : ofxsGPUFFNeg(bound);
+}
+
+// The 2R weights w of the filter's interpolation at the coordinate f (ofxsFilterFelineInterpTaps), from the returned
+// tap: the sinc filters' (ofxsGPUSincWeights, in float), the others' kernel at their distances
+// (ofxsGPUPrefilterKernel), normalized in float-float
+OFXS_GPU_FUNC OFXS_GPU_INT64
+ofxsGPUFelineInterpTaps(OFXS_GPU_CONSTANT const OfxsGPUTransformParams* p,
+                        int filter,
+                        OfxsGPUFF f,
+                        OFXS_GPU_PRIVATE OfxsGPUFF* w)
+{
+    const int R = ofxsGPUFilterRadius(filter);
+    const OfxsGPUFF g = ofxsGPUFFAdd( f, ofxsGPUMakeFF(-0.5f, 0.f) );
+    const OFXS_GPU_INT64 c = ofxsGPUFloorToPixel(g);
+    const OFXS_GPU_INT64 i1 = c - R + 1;
+
+    if ( ofxsGPUFilterIsSinc(filter) ) {
+        const OfxsGPUFF zero = ofxsGPUMakeFF(0.f, 0.f);
+        const OfxsGPUFF one = ofxsGPUMakeFF(1.f, 0.f);
+        OfxsGPUFF d = ofxsGPUFFAdd( g, ofxsGPUFFNeg( ofxsGPUFFOfInt(c) ) );
+        d = ofxsGPUFFLess(one, d) ? one : d;
+        d = ofxsGPUFFLess(zero, d) ? d : zero;
+        float ws[OFXS_GPU_RESAMPLE_MAX_TAPS];
+        ofxsGPUSincWeights( filter, ofxsGPUFFToFloat(d), ws );
+        for (int k = 0; k < 2 * R; ++k) {
+            w[k] = ofxsGPUMakeFF(ws[k], 0.f);
+        }
+
+        return i1;
+    }
+    OfxsGPUFF s = ofxsGPUMakeFF(0.f, 0.f);
+    for (int k = 0; k < 2 * R; ++k) {
+        w[k] = ofxsGPUPrefilterKernel( p, filter, ofxsGPUFFAdd( ofxsGPUFFAdd( ofxsGPUFFOfInt(i1 + k), ofxsGPUMakeFF(0.5f, 0.f) ), ofxsGPUFFNeg(f) ) );
+        s = ofxsGPUFFAdd(s, w[k]);
+    }
+    for (int k = 0; k < 2 * R; ++k) {
+        w[k] = ofxsGPUFFDiv(w[k], s);
+    }
+
+    return i1;
+}
+
+// The taps of an aligned footprint along the source axis x, or y with axisY, of p's filter (its bounds and RoD from p),
+// at the coordinate f, w the prefilter width of this axis and wOther the other's (ofxsFilterFelineAxisTaps,
+// ofxsFilterFelineTaps): the probes of line if this axis is the major one, else one probe at f, each the
+// interpolation's taps merged with the Gaussian g of N; their float weights into k. 0 if there is no tap.
+OFXS_GPU_FUNC int
+ofxsGPUFelineAxisTaps(OFXS_GPU_CONSTANT const OfxsGPUTransformParams* p,
+                      int axisY,
+                      OfxsGPUFF f,
+                      OfxsGPUFF w,
+                      OfxsGPUFF wOther,
+                      OFXS_GPU_PRIVATE const OfxsGPUFelineLine* line,
+                      int N,
+                      OFXS_GPU_PRIVATE const OfxsGPUFF* g,
+                      OFXS_GPU_PRIVATE OfxsGPUPrefilterAxis* a,
+                      OFXS_GPU_PRIVATE float* k)
+{
+    const int filter = p->filter;
+    const int b1 = axisY ? p->bounds.y1 : p->bounds.x1;
+    const int b2 = axisY ? p->bounds.y2 : p->bounds.x2;
+    const int r1 = axisY ? p->rod.y1 : p->rod.x1;
+    const int r2 = axisY ? p->rod.y2 : p->rod.x2;
+    const OfxsGPUFF zero = ofxsGPUMakeFF(0.f, 0.f);
+    const OfxsGPUFF minusHalf = ofxsGPUMakeFF(-0.5f, 0.f);
+    const int R = ofxsGPUFilterRadius(filter);
+    const int single = !ofxsGPUFFLess(wOther, w);
+    const int np = single ? 1 : line->n;
+    const OfxsGPUFF fc = ofxsGPUFelineCoordinate(f);
+    const OFXS_GPU_INT64 i1 = ofxsGPUFloorToPixel( ofxsGPUFFAdd( ofxsGPUFFAdd(fc, single ? zero : line->t[0]), minusHalf ) ) - R + 1 - N;
+    OFXS_GPU_INT64 n = ofxsGPUFloorToPixel( ofxsGPUFFAdd( ofxsGPUFFAdd(fc, single ? zero : line->t[np - 1]), minusHalf ) ) + R + N - i1 + 1;
+
+    n = (n > OFXS_GPU_FELINE_AXIS_TAPS) ? OFXS_GPU_FELINE_AXIS_TAPS : n;
+    a->first = i1;
+    a->n = (int)n;
+    a->black = 0;
+    a->any = 0;
+    a->f = zero;
+    a->w = zero;
+    a->sum = zero;
+    if (n <= 0) {
+        return 0;
+    }
+    OfxsGPUFF kf[OFXS_GPU_FELINE_AXIS_TAPS];
+    for (int i = 0; i < a->n; ++i) {
+        kf[i] = zero;
+    }
+    for (int q = 0; q < np; ++q) {
+        OfxsGPUFF wi[OFXS_GPU_RESAMPLE_MAX_TAPS];
+        const OFXS_GPU_INT64 j1 = ofxsGPUFelineInterpTaps( p, filter, ofxsGPUFFAdd(fc, single ? zero : line->t[q]), wi );
+        for (int j = 0; j < 2 * R; ++j) {
+            const OfxsGPUFF wj = single ? wi[j] : ofxsGPUFFMul(line->w[q], wi[j]);
+            const int o = (int)(j1 + j - N - i1); // the first tap of the Gaussian around the interpolation's tap
+            for (int m = 0; m <= 2 * N; ++m) {
+                if ( (o + m >= 0) && (o + m < a->n) ) {
+                    kf[o + m] = ofxsGPUFFAdd( kf[o + m], ofxsGPUFFMul(wj, g[m]) );
+                }
+            }
+        }
+    }
+    for (int i = 0; i < a->n; ++i) {
+        OFXS_GPU_INT64 xs = 0;
+        const int in = ofxsGPUPrefilterTapPixel(i1 + i, p->blackOutside, b1, b2, r1, r2, &xs);
+        a->black = a->black || !in;
+        a->any = a->any || in;
+        k[i] = kf[i].hi;
+    }
+
+    return 1;
+}
+
+// Feline's sums on the limits of the samples (OfxsFilterLimit), in an OfxsGPUExactSum's nan, m and f (its cls unused):
+// the value v of the exact evaluation as a limit; a limit's own limit (ofxsFilterPassLimit); s += w x for a limit x;
+// and x < y (M first, then the finite part; false with a NaN)
+OFXS_GPU_FUNC OfxsGPUExactSum
+ofxsGPULimitOf(OfxsGPUFF v)
+{
+    OfxsGPUExactSum s = ofxsGPUExactSumInit();
+
+    ofxsGPUExactSumAdd(&s, 1.f, v);
+
+    return s;
+}
+
+OFXS_GPU_FUNC void
+ofxsGPULimitAddScaled(OFXS_GPU_PRIVATE OfxsGPUExactSum* s,
+                      float w,
+                      OfxsGPUExactSum x)
+{
+    s->nan = s->nan || x.nan;
+    s->m = ofxsGPUFFAdd( s->m, ofxsGPUFFMulF(x.m, w) );
+    s->f = ofxsGPUFFAdd( s->f, ofxsGPUFFMulF(x.f, w) );
+}
+
+OFXS_GPU_FUNC int
+ofxsGPULimitLess(OfxsGPUExactSum x,
+                 OfxsGPUExactSum y)
+{
+    if (x.nan || y.nan) {
+        return 0;
+    }
+
+    return ofxsGPUExtLess(x.m, y.m) || ( (x.m.hi == y.m.hi) && (x.m.lo == y.m.lo) && ofxsGPUExtLess(x.f, y.f) );
+}
+
+// std::max(std::min(f0, f1), std::min(I, std::max(f0, f1))) on limits (ofxsFilterFelineInterpolate's clamp)
+OFXS_GPU_FUNC OfxsGPUExactSum
+ofxsGPULimitClamp(OfxsGPUExactSum I,
+                  OfxsGPUFF f0,
+                  OfxsGPUFF f1)
+{
+    const OfxsGPUExactSum l0 = ofxsGPULimitOf(f0);
+    const OfxsGPUExactSum l1 = ofxsGPULimitOf(f1);
+    const OfxsGPUExactSum lo = ofxsGPULimitLess(l1, l0) ? l1 : l0;
+    const OfxsGPUExactSum hi = ofxsGPULimitLess(l0, l1) ? l1 : l0;
+    const OfxsGPUExactSum in = ofxsGPULimitLess(hi, I) ? hi : I;
+
+    return ofxsGPULimitLess(lo, in) ? in : lo;
+}
+
+// The taps of a probe along one axis at the coordinate f (ofxsFilterFelineProbeTaps): the 2 R + 2 N pixels from the
+// returned one, their weights the interpolation's merged with the Gaussian g (float-float sums, rounded) into k
+OFXS_GPU_FUNC OFXS_GPU_INT64
+ofxsGPUFelineProbeTaps(OFXS_GPU_CONSTANT const OfxsGPUTransformParams* p,
+                       int filter,
+                       OfxsGPUFF f,
+                       int N,
+                       OFXS_GPU_PRIVATE const OfxsGPUFF* g,
+                       OFXS_GPU_PRIVATE float* k)
+{
+    const int R = ofxsGPUFilterRadius(filter);
+    OfxsGPUFF w[OFXS_GPU_RESAMPLE_MAX_TAPS];
+    const OFXS_GPU_INT64 first = ofxsGPUFelineInterpTaps(p, filter, ofxsGPUFelineCoordinate(f), w) - N;
+
+    for (int i = 0; i < 2 * R + 2 * N; ++i) {
+        OfxsGPUFF s = ofxsGPUMakeFF(0.f, 0.f);
+        const int j1 = (i - 2 * N > 0) ? i - 2 * N : 0;
+        const int j2 = (2 * R - 1 < i) ? 2 * R - 1 : i;
+        for (int j = j1; j <= j2; ++j) {
+            s = ofxsGPUFFAdd( s, ofxsGPUFFMul(w[j], g[i - j]) );
+        }
+        k[i] = s.hi;
+    }
+
+    return first;
+}
+
+// Feline's probe at (px, py) with Clamp, channel c (ofxsFilterFelineProbeClamped, on limits): the filter's
+// interpolation, clamped, of the source filtered by the Gaussian g, in two passes on the interpolation's 2R x 2R taps
+// (each pass its limit), into *out; 0 if it reads no source row. keepNaN: a NaN interpolation stays NaN
+// (eFilterClampNegative).
+OFXS_GPU_FUNC int
+ofxsGPUFelineProbeClamped(OFXS_GPU_CONSTANT const OfxsGPUTransformParams* p,
+                          OFXS_GPU_GLOBAL const OFXS_GPU_UINT8* src,
+                          int filter,
+                          OfxsGPUFF px,
+                          OfxsGPUFF py,
+                          int N,
+                          OFXS_GPU_PRIVATE const OfxsGPUFF* g,
+                          int keepNaN,
+                          int c,
+                          OFXS_GPU_PRIVATE OfxsGPUExactSum* out)
+{
+    const float scale = 0.125f;
+    const int R = ofxsGPUFilterRadius(filter);
+    const int n = 2 * R;
+    OfxsGPUFF wxf[OFXS_GPU_RESAMPLE_MAX_TAPS], wyf[OFXS_GPU_RESAMPLE_MAX_TAPS];
+    const OFXS_GPU_INT64 x1 = ofxsGPUFelineInterpTaps(p, filter, ofxsGPUFelineCoordinate(px), wxf);
+    const OFXS_GPU_INT64 y1 = ofxsGPUFelineInterpTaps(p, filter, ofxsGPUFelineCoordinate(py), wyf);
+    OFXS_GPU_INT64 xs[OFXS_GPU_FELINE_PROBE_TAPS], ys[OFXS_GPU_FELINE_PROBE_TAPS];
+    int colIn[OFXS_GPU_FELINE_PROBE_TAPS], rowIn[OFXS_GPU_FELINE_PROBE_TAPS];
+    int any = 0;
+
+    for (int i = 0; i < n + 2 * N; ++i) {
+        colIn[i] = ofxsGPUPrefilterTapPixel(x1 - N + i, p->blackOutside, p->bounds.x1, p->bounds.x2, p->rod.x1, p->rod.x2, &xs[i]);
+        rowIn[i] = ofxsGPUPrefilterTapPixel(y1 - N + i, p->blackOutside, p->bounds.y1, p->bounds.y2, p->rod.y1, p->rod.y2, &ys[i]);
+        any = any || rowIn[i];
+    }
+    if (!any) {
+        return 0;
+    }
+    // H(i, j) = sum_m g(m) S(x1 + i - N + m, y1 + j - N), column by column, then F(i, j) = sum_l g(l) H(i, j + l)
+    OfxsGPUFF F[OFXS_GPU_RESAMPLE_MAX_TAPS * OFXS_GPU_RESAMPLE_MAX_TAPS];
+    for (int i = 0; i < n; ++i) {
+        OfxsGPUFF H[OFXS_GPU_FELINE_PROBE_TAPS];
+        for (int j = 0; j < n + 2 * N; ++j) {
+            OfxsGPUExactSum h = ofxsGPUExactSumInit();
+            if (rowIn[j]) {
+                for (int m = 0; m <= 2 * N; ++m) {
+                    if (colIn[i + m]) {
+                        ofxsGPUExactSumAdd( &h, g[m].hi, ofxsGPUExtOfTap(ofxsGPUFetchSample(&p->srcDesc, src, xs[i + m], ys[j], c), scale) );
+                    }
+                }
+            }
+            H[j] = ofxsGPUExactSumLimit(&h);
+        }
+        for (int j = 0; j < n; ++j) {
+            OfxsGPUExactSum s = ofxsGPUExactSumInit();
+            for (int l = 0; l <= 2 * N; ++l) {
+                if (rowIn[j + l]) {
+                    ofxsGPUExactSumAdd(&s, g[l].hi, H[j + l]);
+                }
+            }
+            F[j * n + i] = ofxsGPUExactSumLimit(&s);
+        }
+    }
+    // the interpolation, clamped (ofxsFilterFelineInterpolate): each row to its two nearest values, then the column to
+    // its two nearest rows
+    OfxsGPUFF rows[OFXS_GPU_RESAMPLE_MAX_TAPS];
+    for (int j = 0; j < n; ++j) {
+        OfxsGPUExactSum I = ofxsGPUExactSumInit();
+        for (int i = 0; i < n; ++i) {
+            ofxsGPUExactSumAdd(&I, wxf[i].hi, F[j * n + i]);
+        }
+        if ( !(keepNaN && I.nan) ) {
+            I = ofxsGPULimitClamp(I, F[j * n + R - 1], F[j * n + R]);
+        }
+        rows[j] = ofxsGPUExactSumLimit(&I);
+    }
+    OfxsGPUExactSum I = ofxsGPUExactSumInit();
+    for (int j = 0; j < n; ++j) {
+        ofxsGPUExactSumAdd(&I, wyf[j].hi, rows[j]);
+    }
+    if ( !(keepNaN && I.nan) ) {
+        I = ofxsGPULimitClamp(I, rows[R - 1], rows[R]);
+    }
+    *out = I;
+
+    return 1;
+}
+
+// Feline at the source position f with the derivatives J (ofxsFilterInterpolate2DFeline), the n channels into v:
+// Exact (ofxsGPUExact, with the CPU's default clamp mode) for Impulse and Box and where J doesn't scale down; for an
+// aligned footprint without Clamp or with a nonnegative kernel, the separable product of the taps along each axis
+// (ofxsGPUFelineAxisTaps), summed as Exact's (ofxsGPUPrefilterSum, unclamped); else the probes of the footprint, each
+// the filter's interpolation of the source filtered by the Gaussian (ofxsFilterFelineProbesSum), clamped per probe with
+// Clamp and a kernel with negative weights (ofxsGPUFelineProbeClamped). The probes are summed on the limits of the
+// samples, which are the CPU's double sums where those have no NaN, and its recomputation on the limits where they do.
+OFXS_GPU_FUNC void
+ofxsGPUFeline(OFXS_GPU_CONSTANT const OfxsGPUTransformParams* p,
+              OFXS_GPU_GLOBAL const OFXS_GPU_UINT8* src,
+              int x,
+              int y,
+              OfxsGPUFF fx,
+              OfxsGPUFF fy,
+              OFXS_GPU_PRIVATE const OfxsGPUFF* J,
+              int jcase,
+              int n,
+              OFXS_GPU_PRIVATE float* v)
+{
+    const float scale = 0.125f;
+    const int filter = p->filter;
+    OfxsGPUFelineFootprint fp = OFXS_GPU_ZERO;
+
+    if ( (ofxsGPUFilterRadius(filter) == 0) || !ofxsGPUFelineFootprintOf(filter, J, &fp) ) {
+        ofxsGPUExact(p, src, x, y, fx, fy, J, jcase, 1, n, v);
+
+        return;
+    }
+    const int clampProbes = p->deringing && ofxsGPUFilterUsesClamp(filter);
+    OfxsGPUFF g[2 * OFXS_GPU_FELINE_MAX_N + 1];
+    const int N = ofxsGPUFelineGauss(fp.line.variance, g);
+    if (fp.aligned && !clampProbes) {
+        const OfxsGPUFF wx = ofxsGPUFFSqrt( ofxsGPUNorm2(J[0], J[1]) );
+        const OfxsGPUFF wy = ofxsGPUFFSqrt( ofxsGPUNorm2(J[2], J[3]) );
+        OfxsGPUPrefilterAxis tx = OFXS_GPU_ZERO, ty = OFXS_GPU_ZERO;
+        float kx[OFXS_GPU_FELINE_AXIS_TAPS], ky[OFXS_GPU_FELINE_AXIS_TAPS];
+        if ( !ofxsGPUFelineAxisTaps(p, 0, fx, wx, wy, &fp.line, N, g, &tx, kx) ||
+             !ofxsGPUFelineAxisTaps(p, 1, fy, wy, wx, &fp.line, N, g, &ty, ky) ) {
+            ofxsGPUExact(p, src, x, y, fx, fy, J, jcase, 1, n, v);
+
+            return;
+        }
+        ofxsGPUPrefilterSum(p, src, &tx, &ty, kx, ky, 0, 1, n, v);
+
+        return;
+    }
+    const int R = ofxsGPUFilterRadius(filter);
+    OfxsGPUExactSum acc[4];
+    for (int c = 0; c < n; ++c) {
+        acc[c] = ofxsGPUExactSumInit();
+    }
+    for (int q = 0; q < fp.line.n; ++q) {
+        const OfxsGPUFF px = ofxsGPUFFAdd( fx, ofxsGPUFFMul(fp.line.t[q], fp.ux) );
+        const OfxsGPUFF py = ofxsGPUFFAdd( fy, ofxsGPUFFMul(fp.line.t[q], fp.uy) );
+        const float wq = fp.line.w[q].hi;
+        if (clampProbes) {
+            for (int c = 0; c < n; ++c) {
+                OfxsGPUExactSum pv = ofxsGPUExactSumInit();
+                if ( ofxsGPUFelineProbeClamped(p, src, filter, px, py, N, g, !p->clampRange, c, &pv) ) {
+                    ofxsGPULimitAddScaled(&acc[c], wq, pv);
+                }
+            }
+            continue;
+        }
+        // sum_j ky[j] (sum_i kx[i] S(i, j)), each row its limit (ofxsFilterFelineProbesSum), a black tap a zero sample
+        float kx[OFXS_GPU_FELINE_PROBE_TAPS], ky[OFXS_GPU_FELINE_PROBE_TAPS];
+        const OFXS_GPU_INT64 x0 = ofxsGPUFelineProbeTaps(p, filter, px, N, g, kx);
+        const OFXS_GPU_INT64 y0 = ofxsGPUFelineProbeTaps(p, filter, py, N, g, ky);
+        OfxsGPUExactSum col[4];
+        for (int c = 0; c < n; ++c) {
+            col[c] = ofxsGPUExactSumInit();
+        }
+        for (int j = 0; j < 2 * R + 2 * N; ++j) {
+            OFXS_GPU_INT64 ys = 0;
+            if ( !ofxsGPUPrefilterTapPixel(y0 + j, p->blackOutside, p->bounds.y1, p->bounds.y2, p->rod.y1, p->rod.y2, &ys) ) {
+                continue;
+            }
+            OfxsGPUExactSum row[4];
+            for (int c = 0; c < n; ++c) {
+                row[c] = ofxsGPUExactSumInit();
+            }
+            for (int i = 0; i < 2 * R + 2 * N; ++i) {
+                OFXS_GPU_INT64 xs = 0;
+                if ( !ofxsGPUPrefilterTapPixel(x0 + i, p->blackOutside, p->bounds.x1, p->bounds.x2, p->rod.x1, p->rod.x2, &xs) ) {
+                    continue;
+                }
+                for (int c = 0; c < n; ++c) {
+                    ofxsGPUExactSumAdd( &row[c], kx[i], ofxsGPUExtOfTap(ofxsGPUFetchSample(&p->srcDesc, src, xs, ys, c), scale) );
+                }
+            }
+            for (int c = 0; c < n; ++c) {
+                ofxsGPUExactSumAdd( &col[c], ky[j], ofxsGPUExactSumLimit(&row[c]) );
+            }
+        }
+        for (int c = 0; c < n; ++c) {
+            ofxsGPULimitAddScaled(&acc[c], wq, col[c]);
+        }
+    }
+    for (int c = 0; c < n; ++c) {
+        v[c] = ofxsGPUExtToFloat(ofxsGPUExactSumLimit(&acc[c]), 8.f);
+    }
+}
+
 // The per-pixel downscale paths (p->downscale) at the output pixel (x, y) (transform3x3InterpolateRowOf): the source
 // position f, the derivatives J and their case jcase (ofxsGPUKeepJacobian). With Black Outside's antialiased edge
 // (edgeCut), and always with Rows, the derivatives are kept outside the source; where the edge doesn't cover the pixel,
@@ -2287,8 +3011,9 @@ ofxsGPUDownscaleStore(OFXS_GPU_CONSTANT const OfxsGPUTransformParams* p,
 // The kernels of the per-pixel downscale paths (ofxsGPUDownscaleSetup, then the path, then clipNegative), as
 // transform3x3InterpolateRow renders them. buffers: 1 src, 2 dst (with src's components), and for Rows 3 the filter's
 // table. ofxsGPUTransformSuper: Downscale Filtering Supersampling (ofxsFilterInterpolate2DSuper with Box's corners);
-// ofxsGPUTransformExact: Exact (ofxsFilterInterpolate2DPrefilter); ofxsGPUTransformRows: Rows per pixel
-// (ofxsFilterInterpolate2DRows), Box supersampled. p->downscale says which, for the edge.
+// ofxsGPUTransformExact: Exact (ofxsFilterInterpolate2DPrefilter); ofxsGPUTransformFeline: Feline per pixel
+// (ofxsFilterInterpolate2DFeline); ofxsGPUTransformRows: Rows per pixel (ofxsFilterInterpolate2DRows), Box
+// supersampled. p->downscale says which, for the edge.
 OFXS_GPU_KERNEL(ofxsGPUTransformSuper)(OFXS_GPU_ARG_PARAMS(OfxsGPUTransformParams, p),
                                        OFXS_GPU_ARG_BUFFER(const OFXS_GPU_UINT8, src, 1),
                                        OFXS_GPU_ARG_BUFFER(OFXS_GPU_UINT8, dst, 2) OFXS_GPU_KERNEL_IDS)
@@ -2322,7 +3047,26 @@ OFXS_GPU_KERNEL(ofxsGPUTransformExact)(OFXS_GPU_ARG_PARAMS(OfxsGPUTransformParam
     OfxsGPUFF fx = OFXS_GPU_ZERO, fy = OFXS_GPU_ZERO, J[4] = OFXS_GPU_ZERO;
     int jcase = 0;
     if ( ofxsGPUDownscaleSetup(p, x, y, &fx, &fy, J, &jcase) ) {
-        ofxsGPUExact(p, src, x, y, fx, fy, J, jcase, p->dstDesc.nComponents, v);
+        ofxsGPUExact(p, src, x, y, fx, fy, J, jcase, p->clampRange, p->dstDesc.nComponents, v);
+    }
+    ofxsGPUDownscaleStore(p, dst, x, y, v);
+}
+
+OFXS_GPU_KERNEL(ofxsGPUTransformFeline)(OFXS_GPU_ARG_PARAMS(OfxsGPUTransformParams, p),
+                                        OFXS_GPU_ARG_BUFFER(const OFXS_GPU_UINT8, src, 1),
+                                        OFXS_GPU_ARG_BUFFER(OFXS_GPU_UINT8, dst, 2) OFXS_GPU_KERNEL_IDS)
+{
+    const int x = p->win.x1 + OFXS_GPU_ID_X;
+    const int y = p->win.y1 + OFXS_GPU_ID_Y;
+
+    if ( (x >= p->win.x2) || (y >= p->win.y2) ) {
+        return;
+    }
+    float v[4] = { 0.f, 0.f, 0.f, 0.f };
+    OfxsGPUFF fx = OFXS_GPU_ZERO, fy = OFXS_GPU_ZERO, J[4] = OFXS_GPU_ZERO;
+    int jcase = 0;
+    if ( ofxsGPUDownscaleSetup(p, x, y, &fx, &fy, J, &jcase) ) {
+        ofxsGPUFeline(p, src, x, y, fx, fy, J, jcase, p->dstDesc.nComponents, v);
     }
     ofxsGPUDownscaleStore(p, dst, x, y, v);
 }

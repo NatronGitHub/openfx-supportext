@@ -9,8 +9,9 @@
 // identity, half-pixel translations, a rotation with a scale, a perspective, and at x near 7600. It prints, per
 // arithmetic, the samples past R12 alone (which the path's term accepts) and the largest error in units of R12, and
 // eta, the largest absolute error of the normalized weights, which must stay at most 2^-20 (Section 4.1).
-// Supersampling (ofxsGPUTransformSuper, Box and Black Outside's edge included) against Transform3x3's CPU render of it,
-// on transforms that scale down, with the bound of both float sums and Box's corner ties (Sections 4.3 and 5.2).
+// Supersampling (ofxsGPUTransformSuper, Box and Black Outside's edge included), Exact, Rows and Feline per pixel against
+// Transform3x3's CPU render of them, on transforms that scale down, with each path's term and decision ties (Sections
+// 3.3, 4.3 and 5), and Feline's constants against the CPU's.
 // With --study, the precision study of the design (Section 7.2) on 1920x1080 plates instead, one line per case.
 //
 // Why: the kernel is the GPU's twin of the CPU's per-pixel interpolation, and the reference build runs the same
@@ -48,10 +49,10 @@ using SxCheck::check;
 using namespace SxResample;
 namespace R = OFX::GPUReference;
 
-// the kernel that render() runs: ofxsGPUTransformNone, ofxsGPUTransformSuper, ofxsGPUTransformExact or
-// ofxsGPUTransformRows (with gRowsTable, the filter's table: ofxsGPUTransformRowsTable)
-enum Kernel { eKernelNone = 0, eKernelSuper, eKernelExact, eKernelRows };
-[[maybe_unused]] constexpr int kKernels = 4; // (the device report's)
+// the kernel that render() runs: ofxsGPUTransformNone, ofxsGPUTransformSuper, ofxsGPUTransformExact,
+// ofxsGPUTransformRows (with gRowsTable, the filter's table: ofxsGPUTransformRowsTable) or ofxsGPUTransformFeline
+enum Kernel { eKernelNone = 0, eKernelSuper, eKernelExact, eKernelRows, eKernelFeline };
+[[maybe_unused]] constexpr int kKernels = 5; // (the device report's)
 Kernel gKernel = eKernelNone;
 std::vector<float> gRowsTable( OFX::kOfxsGPURowsTableFloats, 0.f );
 long gSuperTies = 0; // the ties of Box that the Supersampling and Exact checks found: its corners, its float integral's overflow
@@ -72,6 +73,8 @@ referenceRender(const OfxsGPUTransformParams& p,
     } else if (gKernel == eKernelRows) {
         const float* t = gRowsTable.data();
         R::forEachPixel(win, [&](int ix, int iy) { R::ofxsGPUTransformRows(&p, s, d, t, ix, iy); });
+    } else if (gKernel == eKernelFeline) {
+        R::forEachPixel(win, [&](int ix, int iy) { R::ofxsGPUTransformFeline(&p, s, d, ix, iy); });
     } else {
         R::forEachPixel(win, [&](int ix, int iy) { R::ofxsGPUTransformNone(&p, s, d, ix, iy); });
     }
@@ -79,7 +82,7 @@ referenceRender(const OfxsGPUTransformParams& p,
 
 #ifdef SX_RESAMPLE_DEVICE
 const char* const kKernelNames[kKernels] = { "ofxsGPUTransformNone", "ofxsGPUTransformSuper", "ofxsGPUTransformExact",
-                                             "ofxsGPUTransformRows" };
+                                             "ofxsGPUTransformRows", "ofxsGPUTransformFeline" };
 SxGPU::Device* gDev = nullptr;
 OFX::RenderArguments gArgs;
 
@@ -149,8 +152,9 @@ deviceRun(OfxsGPUTransformParams p,
     return ms;
 }
 
-// samples where the device and the reference build differ in class, per kernel (None, Supersampling, Exact, Rows) and
-// content (smooth, noisy, mixed-sign, special), for the device report; only the special plate's overflows should differ
+// samples where the device and the reference build differ in class, per kernel (None, Supersampling, Exact, Rows,
+// Feline) and content (smooth, noisy, mixed-sign, special), for the device report; only the special plate's overflows
+// should differ
 long gDeviceRefDiff[kKernels][4] = {};
 double gDeviceRefMax = 0.; // the largest |device - reference| / R12 of the reference
 
@@ -183,7 +187,7 @@ render(const OfxsGPUTransformParams& p,
 void
 writeReport(const std::string& device)
 {
-    static const char* const kernels[kKernels] = { "None", "Supersampling", "Exact", "Rows" };
+    static const char* const kernels[kKernels] = { "None", "Supersampling", "Exact", "Rows", "Feline" };
     long total = 0;
     std::string j = "{\n  \"device\": \"";
     for (char ch : device) {
@@ -247,13 +251,15 @@ cases()
     return v;
 }
 
-// Supersampling (ofxsGPUTransformSuper) and Exact (ofxsGPUTransformExact) against Transform3x3's CPU render of them
-// (transform3x3InterpolateRow), on transforms that scale down, isotropic, anisotropic, to 1/40 (729 samples, 240 taps
-// per axis for Exact's Lanczos6) and under a perspective, with Black Outside (its antialiased edge) and without, and
-// Clamp: Deringing for Supersampling; for Exact, eFilterClampSourceRange's range clamp and eFilterClampNegative's per
-// pass. The class of every sample, and on the noisy and mixed-sign plates (|v| <= 1) the value within R12 plus the
-// path's term: the bound of both float sums, 2 K u for K terms (Supersampling, Section 5.2), or the weights' term of
-// both passes and the float-float sums' (Exact, Section 6)
+// Supersampling (ofxsGPUTransformSuper), Exact (ofxsGPUTransformExact), Rows (ofxsGPUTransformRows) and Feline
+// (ofxsGPUTransformFeline) against Transform3x3's CPU render of them (transform3x3InterpolateRow), on transforms that
+// scale down, isotropic, anisotropic, to 1/40 (729 samples, 240 taps per axis for Exact's Lanczos6) and under a
+// perspective (and for Rows, which renders every scale with its filters, a rotation and a magnification), with Black
+// Outside (its antialiased edge) and without, and Clamp: Deringing for Supersampling; for Exact and Feline,
+// eFilterClampSourceRange's range clamp and eFilterClampNegative's per pass; for Rows, those and clipNegative. The
+// class of every sample, and on the noisy and mixed-sign plates (|v| <= 1) the value within R12 plus the path's term:
+// the bound of both float sums, 2 K u for K terms (Supersampling, Section 5.2), or the weights' term of both passes
+// and the float-float sums' (Exact, Rows and Feline, Section 6)
 struct DownscaleOptions
 {
     bool exact;
@@ -262,6 +268,7 @@ struct DownscaleOptions
     OFX::FilterClampEnum clampMode;
     bool rows = false; // Rows (ofxsFilterInterpolate2DRows), at every scale
     bool clipNegative = false; // eFilterClampNegative's Clamp (with rows): its first pass and the output clipped
+    bool feline = false; // with exact: Feline (ofxsFilterInterpolate2DFeline)
 };
 
 template <OFX::FilterEnum filter>
@@ -276,6 +283,7 @@ cpuDownscaleRenderOf(const OFX::Matrix3x3& H,
     s.clampMode = o.clampMode;
     s.rows = o.rows;
     s.clipNegative = o.clipNegative;
+    s.feline = o.feline;
     out.assign( (std::size_t)(win.x2 - win.x1) * (win.y2 - win.y1) * 4, 0.f );
     for (int y = win.y1; y < win.y2; ++y) {
         OFX::transform3x3InterpolateRow<float, 4, filter>( s, H, y, win.x1, win.x2, &out[(std::size_t)(y - win.y1) * (win.x2 - win.x1) * 4] );
@@ -377,10 +385,44 @@ exactLimitTie(const OFX::OfxsFilterPrefilterTaps& tx,
     return (absM > 0.) && ( std::fabs(M) <= eps * absM );
 }
 
+// The term of the separable sum of channel c under the taps tx and ty: the weights' error, 2^-20 of
+// sum_j |ky_j| sum_i |p_ij| (the rows) plus 2^-20 of sum_j |r_j| (the column), and the float-float sums', n 2^-44 of
+// sum |kx ky p|, n the taps (Section 6); and that sum, into *sum
+double
+tapsTerm(const OFX::OfxsFilterPrefilterTaps& tx,
+         const OFX::OfxsFilterPrefilterTaps& ty,
+         const Plate& src,
+         int c,
+         double* sum = nullptr)
+{
+    double rows = 0., column = 0., sumWV = 0., a = 0.;
+    for (int j = 0; j < ty.n; ++j) {
+        if (ty.index[j] < 0) {
+            continue;
+        }
+        double r = 0., sumV = 0.;
+        for (int i = 0; i < tx.n; ++i) {
+            if (tx.index[i] < 0) {
+                continue;
+            }
+            const double v = src.data[(std::size_t)ty.index[j] * src.stride + (std::size_t)tx.index[i] * 4 + c];
+            r += tx.k[i] * v;
+            sumV += std::fabs(v);
+            sumWV += std::fabs(tx.k[i] * ty.k[j] * v);
+        }
+        rows += std::fabs(ty.k[j]) * sumV;
+        column += std::fabs(r);
+        a += ty.k[j] * r;
+    }
+    if (sum) {
+        *sum = a;
+    }
+
+    return std::ldexp(rows + column, -20) + std::ldexp( (double)(tx.n * ty.n) * sumWV, -44 );
+}
+
 // Exact's term for channel c of the output pixel (x, y), from the CPU's taps with and without the edge's derivatives (the
-// larger): the weights' error, 2^-20 of sum_j |ky_j| sum_i |p_ij| (the rows) plus 2^-20 of sum_j |r_j| (the column), and
-// the float-float sums', n 2^-44 of sum |kx ky p|, n the taps (Section 6); and whether the limit of its infinite samples
-// is a decision tie (exactLimitTie), into *limitTie
+// larger, tapsTerm); and whether the limit of its infinite samples is a decision tie (exactLimitTie), into *limitTie
 double
 exactTerm(OFX::FilterEnum filter,
           const OFX::Matrix3x3& H,
@@ -407,28 +449,226 @@ exactTerm(OFX::FilterEnum filter,
             continue;
         }
         *limitTie = *limitTie || exactLimitTie(tx, ty, src, c, true) || exactLimitTie(tx, ty, src, c, false);
-        double rows = 0., column = 0., sumWV = 0.;
-        for (int j = 0; j < ty.n; ++j) {
-            if (ty.index[j] < 0) {
-                continue;
-            }
-            double r = 0., sumV = 0.;
-            for (int i = 0; i < tx.n; ++i) {
-                if (tx.index[i] < 0) {
-                    continue;
-                }
-                const double v = src.data[(std::size_t)ty.index[j] * src.stride + (std::size_t)tx.index[i] * 4 + c];
-                r += tx.k[i] * v;
-                sumV += std::fabs(v);
-                sumWV += std::fabs(tx.k[i] * ty.k[j] * v);
-            }
-            rows += std::fabs(ty.k[j]) * sumV;
-            column += std::fabs(r);
-        }
-        T = (std::max)( T, std::ldexp(rows + column, -20) + std::ldexp( (double)(tx.n * ty.n) * sumWV, -44 ) );
+        T = (std::max)( T, tapsTerm(tx, ty, src, c) );
     }
 
     return T;
+}
+
+// The limits of OfxsFilterLimit, with the decision ties of the GPU's (Section 3.3): e bounds what the weights' rounding
+// moves the coefficient m by (sum |k| (|m_x| + e_x) over its terms k x, relative), so that a sign of m, or an order of
+// two limits by their m, within 2^-18 of e may be the other on the GPU. tie marks a limit computed from one: it
+// propagates through the sums, and a comparison marks both operands. Feline's probes on it (ofxsFilterFelineProbes)
+// give, per channel, whether its limit is a decision tie.
+struct TieLimit
+{
+    double f = 0.;
+    double m = 0.;
+    double e = 0.;
+    mutable bool tie = false;
+
+    TieLimit(double v = 0.) // implicit, as OfxsFilterLimit's
+        : f( std::isinf(v) ? 0. : v )
+        , m( std::isinf(v) ? ( (v > 0.) ? 1. : -1. ) : 0. )
+    {
+    }
+
+    TieLimit& operator+=(const TieLimit& y)
+    {
+        f += y.f;
+        m += y.m;
+        e += y.e;
+        tie = tie || y.tie;
+
+        return *this;
+    }
+
+    friend TieLimit operator+(TieLimit x,
+                              const TieLimit& y)
+    {
+        return x += y;
+    }
+
+    friend TieLimit operator*(double k,
+                              const TieLimit& x)
+    {
+        TieLimit r;
+        r.f = k * x.f;
+        r.m = k * x.m;
+        r.e = std::fabs(k) * ( std::fabs(x.m) + x.e );
+        r.tie = x.tie;
+
+        return r;
+    }
+
+    bool isNaN() const
+    {
+        return std::isnan(f) || std::isnan(m);
+    }
+
+    static bool near(double d,
+                     double e)
+    {
+        return (e > 0.) && ( std::fabs(d) <= std::ldexp(e, -18) );
+    }
+
+    friend bool operator<(const TieLimit& x,
+                          const TieLimit& y)
+    {
+        if ( x.isNaN() || y.isNaN() ) {
+            return false;
+        }
+        if ( near(x.m - y.m, x.e + y.e) ) {
+            x.tie = y.tie = true;
+        }
+
+        return (x.m < y.m) || ( (x.m == y.m) && (x.f < y.f) );
+    }
+
+    double value() const
+    {
+        if ( !isNaN() && near(m, e) ) {
+            tie = true;
+        }
+
+        return isNaN() ? (f + m) : (m > 0.) ? HUGE_VAL : (m < 0.) ? -HUGE_VAL : f;
+    }
+};
+
+// the hooks of ofxsFilter.h's sums on TieLimit (found by argument-dependent lookup)
+TieLimit
+ofxsFilterPassLimit(const TieLimit& v)
+{
+    TieLimit r( v.value() );
+    r.tie = v.tie;
+
+    return r;
+}
+
+bool
+ofxsFilterIsNaN(const TieLimit& v)
+{
+    return v.isNaN();
+}
+
+template <int n>
+bool
+ofxsFilterAnyNaN(const TieLimit* v)
+{
+    for (int c = 0; c < n; ++c) {
+        if ( v[c].isNaN() ) {
+            return true;
+        }
+    }
+
+    return false;
+}
+
+template <class A>
+A
+ofxsFilterAcc(const TieLimit& x)
+{
+    return x;
+}
+
+// Feline's terms T of the 4 channels of the output pixel (x, y), from the CPU's footprint with and without the edge's
+// derivatives (the larger), and whether their limits are decision ties, into limitTie: where it doesn't scale down,
+// Exact's (exactTerm, the CPU's fallback); an aligned footprint without Clamp, the taps' term of its axes
+// (ofxsFilterFelineAxisTaps, tapsTerm) and exactLimitTie; else the probes' terms (tapsTerm's on each probe's taps,
+// ofxsFilterFelineProbeTaps, the clamped probes' included, since Clamp is 1-Lipschitz), weighted, plus 2^-20 of
+// sum_p w_p |a_p| for the probes' weights, and the ties of the probes on TieLimit
+template <OFX::FilterEnum filter>
+void
+felineTermsOf(const OFX::Matrix3x3& H,
+              int x,
+              int y,
+              const Plate& src,
+              const DownscaleOptions& o,
+              double* T,
+              bool* limitTie)
+{
+    for (int c = 0; c < 4; ++c) {
+        T[c] = 0.;
+        limitTie[c] = false;
+    }
+    if constexpr ( OFX::ofxsFilterIsKernel(filter) ) {
+        const OfxRectI& b = src.bounds;
+        const bool clampProbes = o.clamp && OFX::ofxsFilterUsesClamp(filter);
+        static OFX::OfxsFilterPrefilterTaps tx, ty;
+        static OFX::OfxsFilterFelineProbeTaps px, py;
+        for (int keep = 0; keep < 2; ++keep) {
+            double fx, fy, J[4];
+            if ( !OFX::ofxsFilterTransformPixel(H, x, y, keep ? OFX::kOfxsFilterAnywhere : b, o.blackOutside && !keep, &fx, &fy, J) ) {
+                continue;
+            }
+            OFX::OfxsFilterFelineFootprint fp;
+            const double wx = OFX::ofxsFilterPrefilterWidth(J[0], J[1]);
+            const double wy = OFX::ofxsFilterPrefilterWidth(J[2], J[3]);
+            const bool aligned = OFX::ofxsFilterFelineFootprint(filter, J[0], J[1], J[2], J[3], &fp) && fp.aligned && !clampProbes;
+            if ( aligned &&
+                 OFX::ofxsFilterFelineAxisTaps(filter, fx, wx, wy, o.blackOutside, b.x1, b.x2, b.x1, b.x2, &tx, nullptr) &&
+                 OFX::ofxsFilterFelineAxisTaps(filter, fy, wy, wx, o.blackOutside, b.y1, b.y2, b.y1, b.y2, &ty, nullptr) ) {
+                for (int c = 0; c < 4; ++c) {
+                    T[c] = (std::max)( T[c], tapsTerm(tx, ty, src, c) );
+                    limitTie[c] = limitTie[c] || exactLimitTie(tx, ty, src, c, true) || exactLimitTie(tx, ty, src, c, false);
+                }
+                continue;
+            }
+            if ( aligned || !OFX::ofxsFilterFelineFootprint(filter, J[0], J[1], J[2], J[3], &fp) ) {
+                for (int c = 0; c < 4; ++c) {
+                    bool tie = false;
+                    T[c] = (std::max)( T[c], exactTerm(filter, H, x, y, src, o.blackOutside, c, &tie) );
+                    limitTie[c] = limitTie[c] || tie;
+                }
+                continue;
+            }
+            OFX::OfxsFilterFelineGauss g;
+            OFX::ofxsFilterFelineGaussCompute(fp.line.variance, &g);
+            OFX::ofxsFilterFelineProbeTaps<filter>(fx, fp.ux, fp.line, g, &px);
+            OFX::ofxsFilterFelineProbeTaps<filter>(fy, fp.uy, fp.line, g, &py);
+            for (int c = 0; c < 4; ++c) {
+                double Tc = 0., probes = 0.;
+                for (int p = 0; p < fp.line.n; ++p) {
+                    tx.n = ty.n = px.n;
+                    for (int i = 0; i < px.n; ++i) {
+                        tx.k[i] = px.k[p][i];
+                        ty.k[i] = py.k[p][i];
+                        tx.index[i] = OFX::ofxsFilterPrefilterTapIndex(px.first[p] + i, o.blackOutside, b.x1, b.x2, b.x1, b.x2);
+                        ty.index[i] = OFX::ofxsFilterPrefilterTapIndex(py.first[p] + i, o.blackOutside, b.y1, b.y2, b.y1, b.y2);
+                    }
+                    double a = 0.;
+                    Tc += fp.line.w[p] * tapsTerm(tx, ty, src, c, &a);
+                    probes += fp.line.w[p] * std::fabs(a);
+                }
+                T[c] = (std::max)( T[c], Tc + std::ldexp(probes, -20) );
+            }
+            TieLimit acc[4];
+            (void)OFX::ofxsFilterFelineProbes<float, 4, filter, TieLimit>(fx, fy, fp, g, src.image.get(), o.blackOutside, clampProbes, o.clampMode, acc);
+            for (int c = 0; c < 4; ++c) {
+                (void)acc[c].value();
+                limitTie[c] = limitTie[c] || acc[c].tie;
+            }
+        }
+    }
+}
+
+void
+felineTerms(OFX::FilterEnum filter,
+            const OFX::Matrix3x3& H,
+            int x,
+            int y,
+            const Plate& src,
+            const DownscaleOptions& o,
+            double* T,
+            bool* limitTie)
+{
+    switch (filter) {
+#define SX_CASE(f) case OFX::f: felineTermsOf<OFX::f>(H, x, y, src, o, T, limitTie); return;
+    SX_CASE(eFilterImpulse) SX_CASE(eFilterBox) SX_CASE(eFilterBilinear) SX_CASE(eFilterCubic) SX_CASE(eFilterKeys)
+    SX_CASE(eFilterSimon) SX_CASE(eFilterRifman) SX_CASE(eFilterMitchell) SX_CASE(eFilterParzen) SX_CASE(eFilterNotch)
+    SX_CASE(eFilterLanczos4) SX_CASE(eFilterLanczos6) SX_CASE(eFilterSinc4)
+#undef SX_CASE
+    }
 }
 
 // Rows' term for channel c of the output pixel (x, y), as exactTerm's but from the CPU's taps of Rows
@@ -577,9 +817,10 @@ runDownscaleChecks(Kernel kernel)
         OfxRectI win;
         OFX::Matrix3x3 H;
     };
-    const bool exact = (kernel == eKernelExact);
+    const bool feline = (kernel == eKernelFeline);
+    const bool exact = (kernel == eKernelExact) || feline;
     const bool rowsPath = (kernel == eKernelRows);
-    const char* const path = exact ? "Exact" : rowsPath ? "Rows" : "Supersampling";
+    const char* const path = feline ? "Feline" : exact ? "Exact" : rowsPath ? "Rows" : "Supersampling";
     const OfxRectI b = { 0, 0, 96, 80 };
     // Rows renders every scale with its filters: also a rotation and a magnification, whose rows slope
     const DownscaleCase cases[] = {
@@ -591,11 +832,23 @@ runDownscaleChecks(Kernel kernel)
         { "rotation 70 degrees, magnified 1.7", OfxRectI{ -6, -5, 50, 40 }, rotation(70., 20.3, 7.7, 48., 40., 1.7) },
     };
     const int nCases = rowsPath ? 6 : 4;
-    // Supersampling: Clamp (Deringing, the plain filter's) off and on; Exact: off, the range clamp, and per pass; Rows:
-    // those, and eFilterClampNegative's Clamp (clipNegative) without Deringing and with it
+    // Supersampling: Clamp (Deringing, the plain filter's) off and on; Exact and Feline: off, the range clamp, and per
+    // pass (Feline: its probes clamped, a NaN interpolation kept); Rows: those, and eFilterClampNegative's Clamp
+    // (clipNegative) without Deringing and with it
     const int nClamps = exact ? 3 : rowsPath ? 5 : 2;
     long ties = 0, limitTies = 0, entryTies = 0;
     gKernel = kernel;
+    if (feline) {
+        // the kernel's constants: the CPU's doubles to the float-float pairs' precision
+        const auto closeFF = [](const float* ff, double d) { return std::fabs( (double)ff[0] + (double)ff[1] - d ) <= std::ldexp(std::fabs(d), -46); };
+        for (OFX::FilterEnum filter : kFilters) {
+            check(closeFF( R::kOfxsGPUFelineRecon + 2 * (int)filter, OFX::ofxsFilterFelineRecon(filter) ),
+                  std::string("Feline's reconstruction of ") + filterName(filter));
+        }
+        const double c = OFX::kOfxsFilterFelineGaussianSigma;
+        check(closeFF(R::kOfxsGPUFelineSigma, c) && closeFF(R::kOfxsGPUFelineSigma + 2, c * c) && closeFF(R::kOfxsGPUFelineSigma + 4, 4. * c),
+              "Feline's c, c^2 and 4 c");
+    }
     for (int ci = 0; ci < nCases; ++ci) {
         const DownscaleCase& cs = cases[ci];
         for (Content content : { Content::eNoisy, Content::eMixedSign, Content::eSpecial }) {
@@ -609,6 +862,7 @@ runDownscaleChecks(Kernel kernel)
                     const int mode = opts / 2; // 0 off, 1 the range clamp, 2 per pass, 3 clipNegative, 4 both
                     DownscaleOptions o;
                     o.exact = exact;
+                    o.feline = feline;
                     o.rows = rowsPath;
                     o.blackOutside = (opts & 1) != 0;
                     o.clamp = (mode == 1) || (mode == 2) || (mode == 4);
@@ -619,7 +873,7 @@ runDownscaleChecks(Kernel kernel)
                     for (int arith = 0; arith < 2; ++arith) {
                         OfxsGPUTransformParams p = paramsFor(filter, cs.H, cs.win, src, o.blackOutside, o.clamp, o.clipNegative, arith);
                         OFX::ofxsGPUTransformDownscaleSet(p, cs.H, src.bounds,
-                                                          exact ? OFX::eFilterDownscaleExact :
+                                                          feline ? OFX::eFilterDownscaleFeline : exact ? OFX::eFilterDownscaleExact :
                                                           rowsPath ? OFX::eFilterDownscaleRows : OFX::eFilterDownscaleSupersampling,
                                                           o.clampMode);
                         std::vector<float> g;
@@ -631,14 +885,21 @@ runDownscaleChecks(Kernel kernel)
                                 const std::size_t k = ( (std::size_t)(y - cs.win.y1) * (cs.win.x2 - cs.win.x1) + (x - cs.win.x1) ) * 4;
                                 const double K = (content == Content::eSpecial) ? 0. : superTerms(filter, cs.H, x, y, src);
                                 bool pixelEntryTie = false;
+                                double felineT[4] = { 0., 0., 0., 0. };
+                                bool felineTie[4] = { false, false, false, false };
+                                if (feline) {
+                                    felineTerms(filter, cs.H, x, y, src, o, felineT, felineTie);
+                                }
                                 for (int c = 0; c < 4; ++c) {
                                     double fpMax = 0.;
                                     bool limitTie = false;
                                     // the centre sample's own term (the plain filter's), and the path's
                                     double T = 0.;
                                     bool exactTie = false, entryTie = false;
-                                    const double TE = exact ? exactTerm(filter, cs.H, x, y, src, o.blackOutside, c, &exactTie) :
+                                    const double TE = feline ? felineT[c] :
+                                                      exact ? exactTerm(filter, cs.H, x, y, src, o.blackOutside, c, &exactTie) :
                                                       rowsPath ? rowsTerm(filter, cs.H, x, y, src, o.blackOutside, c, &exactTie, &entryTie) : 0.;
+                                    exactTie = exactTie || felineTie[c];
                                     if (content != Content::eSpecial) {
                                         T = pathTerm(filter, cs.H, x, y, src, o.blackOutside, c, &fpMax, &limitTie) + TE;
                                         if ( (!exact && !rowsPath) || !OFX::ofxsFilterIsKernel(filter) ) {
@@ -651,8 +912,8 @@ runDownscaleChecks(Kernel kernel)
                                         const double fin = std::isfinite(gv) ? gv : cv;
                                         bad = !( std::isfinite(fin) && std::fabs(fin) >= 0.99 * (double)FLT_MAX ); // a class tie
                                         if (bad && exactTie) {
-                                            // a decision tie of Exact's limit: opposite infinities that cancel on one
-                                            // side only
+                                            // a decision tie of Exact's or Feline's limit: opposite infinities that
+                                            // cancel on one side only
                                             bad = false;
                                             ++caseLimitTies;
                                         }
@@ -823,6 +1084,7 @@ runChecks()
     runDownscaleChecks(eKernelSuper);
     runDownscaleChecks(eKernelExact);
     runDownscaleChecks(eKernelRows);
+    runDownscaleChecks(eKernelFeline);
     // eta, the largest absolute error of the normalized weights (doc/gpu-filters.md, Section 4.1), at most 2^-20: one-pixel
     // vertical lines of 1, 16 pixels apart, under a magnification by 1 - 1/1024 and 8 translations, so that each output
     // next to a line is one weight (times the y weights' sum) at one of 512 offsets; against the CPU's double weights

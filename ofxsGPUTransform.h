@@ -140,12 +140,13 @@ ofxsGPUTransformParamsSet(OfxsGPUTransformParams& p,
     p.arith = arith;
 }
 
-/// The downscale path of ofxsGPUTransformSuper (Supersampling), ofxsGPUTransformExact (Exact) or ofxsGPUTransformRows
-/// (Rows, with its table: ofxsGPUTransformRowsTable), downscale, and what it
-/// needs of the source: its region of definition rod (Exact's taps are black beyond it with Black Outside), Exact's
-/// clamp mode (the plug-in's FilterClampEnum, Transform3x3Processor::setFilterClamp), and Black Outside's antialiased edge
-/// for H as transform3x3EdgeCutOf computes it: none without Black Outside, for Impulse, or where ofxsFilterEdgeBox finds
-/// no box (a corner of the source behind the camera). grows: OfxsFilterEdge::grows. Call after ofxsGPUTransformParamsSet.
+/// The downscale path of ofxsGPUTransformSuper (Supersampling), ofxsGPUTransformExact (Exact), ofxsGPUTransformFeline
+/// (Feline) or ofxsGPUTransformRows (Rows, with its table: ofxsGPUTransformRowsTable), downscale, and what it needs of
+/// the source: its region of definition rod (Exact's and Feline's taps are black beyond it with Black Outside), the
+/// clamp mode of Exact and Feline (the plug-in's FilterClampEnum, Transform3x3Processor::setFilterClamp), and Black
+/// Outside's antialiased edge for H as transform3x3EdgeCutOf computes it: none without Black Outside, for Impulse, or
+/// where ofxsFilterEdgeBox finds no box (a corner of the source behind the camera). grows: OfxsFilterEdge::grows. Call
+/// after ofxsGPUTransformParamsSet.
 inline void
 ofxsGPUTransformDownscaleSet(OfxsGPUTransformParams& p,
                              const Matrix3x3& H,
@@ -155,7 +156,7 @@ ofxsGPUTransformDownscaleSet(OfxsGPUTransformParams& p,
                              bool grows = true)
 {
     assert( (downscale == eFilterDownscaleSupersampling) || (downscale == eFilterDownscaleExact) ||
-            (downscale == eFilterDownscaleRows) );
+            (downscale == eFilterDownscaleRows) || (downscale == eFilterDownscaleFeline) );
     OfxsFilterEdge edge;
     const FilterEnum filter = (FilterEnum)p.filter;
     p.downscale = (int)downscale;
