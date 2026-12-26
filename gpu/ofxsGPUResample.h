@@ -262,20 +262,21 @@ ofxsGPUBCWeightsFF(OFXS_GPU_CONSTANT const float* bc,
     }
 }
 
-// The 2R weights of a sinc filter at d (ofxsFilterSincWeights), in float: at e = min(d, 1 - d), sin(pi e) by R - 1
-// rotations of the window's angle pi e / R (Lanczos), each tap's window sine from the exact constants cos(m pi / R)
-// and sin(m pi / R), the weights divided by their sum
+// The exact cos(m pi / R) and sin(m pi / R) of the sinc filters' windows, R = 2 and 3, for m mod 2R (the CPU's
+// constants, ofxsFilter.h)
+OFXS_GPU_TABLE float kOfxsGPUCosPiOver2[4] = { 1.f, 0.f, -1.f, 0.f };
+OFXS_GPU_TABLE float kOfxsGPUSinPiOver2[4] = { 0.f, 1.f, 0.f, -1.f };
+OFXS_GPU_TABLE float kOfxsGPUCosPiOver3[6] = { 1.f, 0.5f, -0.5f, -1.f, -0.5f, 0.5f };
+OFXS_GPU_TABLE float kOfxsGPUSinPiOver3[6] = { 0.f, 0.866025403784438646763723f, 0.866025403784438646763723f, 0.f,
+                                               -0.866025403784438646763723f, -0.866025403784438646763723f }; // sqrt(3) / 2
+
 OFXS_GPU_FUNC float
 ofxsGPUCosPiOver(int m,
                  int R)
 {
     const int i = ( (m % (2 * R)) + 2 * R ) % (2 * R);
 
-    if (R == 2) {
-        return (i == 0) ? 1.f : ( (i == 2) ? -1.f : 0.f );
-    }
-
-    return (i == 0) ? 1.f : ( (i == 3) ? -1.f : ( (i == 1 || i == 5) ? 0.5f : -0.5f ) );
+    return (R == 2) ? kOfxsGPUCosPiOver2[i] : kOfxsGPUCosPiOver3[i];
 }
 
 OFXS_GPU_FUNC float
@@ -283,15 +284,13 @@ ofxsGPUSinPiOver(int m,
                  int R)
 {
     const int i = ( (m % (2 * R)) + 2 * R ) % (2 * R);
-    const float h = 0.866025403784438646763723f; // sqrt(3) / 2
 
-    if (R == 2) {
-        return (i == 1) ? 1.f : ( (i == 3) ? -1.f : 0.f );
-    }
-
-    return (i == 0 || i == 3) ? 0.f : ( (i < 3) ? h : -h );
+    return (R == 2) ? kOfxsGPUSinPiOver2[i] : kOfxsGPUSinPiOver3[i];
 }
 
+// The 2R weights of a sinc filter at d (ofxsFilterSincWeights), in float: at e = min(d, 1 - d), sin(pi e) by R - 1
+// rotations of the window's angle pi e / R (Lanczos), each tap's window sine from the exact constants cos(m pi / R)
+// and sin(m pi / R), the weights divided by their sum
 OFXS_GPU_FUNC void
 ofxsGPUSincWeights(int filter,
                    float d,
