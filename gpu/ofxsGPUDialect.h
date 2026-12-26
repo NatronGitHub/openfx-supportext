@@ -226,6 +226,67 @@ ofxsGPUFFToFloat(OfxsGPUFF x)
     return x.hi + x.lo;
 }
 
+OFXS_GPU_FUNC OfxsGPUFF
+ofxsGPUFFNeg(OfxsGPUFF x)
+{
+    return ofxsGPUMakeFF(-x.hi, -x.lo);
+}
+
+// x + k h, for a float k and a float-float h: k h.hi exactly, plus k h.lo and the product's error rounded once (the
+// double-word times word product of Joldes, Muller and Popescu 2017), then the accurate double-word addition
+OFXS_GPU_FUNC OfxsGPUFF
+ofxsGPUFFAddScaled(OfxsGPUFF x,
+                   float k,
+                   OfxsGPUFF h)
+{
+    const OfxsGPUFF p = ofxsGPUTwoProd(k, h.hi);
+    const float t = fma(k, h.lo, p.lo);
+
+    return ofxsGPUFFAdd( x, ofxsGPUFastTwoSum(p.hi, t) );
+}
+
+// x y for float-float x and y: the exact product of the high parts plus the cross terms, renormalized (the
+// double-word product of Joldes, Muller and Popescu 2017, Section 6); its relative error is a few u^2
+OFXS_GPU_FUNC OfxsGPUFF
+ofxsGPUFFMul(OfxsGPUFF x,
+             OfxsGPUFF y)
+{
+    const OfxsGPUFF c = ofxsGPUTwoProd(x.hi, y.hi);
+    const float tl0 = x.lo * y.lo;
+    const float tl1 = fma(x.hi, y.lo, tl0);
+    const float cl2 = fma(x.lo, y.hi, tl1);
+    const float cl3 = c.lo + cl2;
+
+    return ofxsGPUFastTwoSum(c.hi, cl3);
+}
+
+// x / y in float-float, by one correction step (doc/gpu-filters.md, Section 3.1): q = x.hi / y.hi, the remainder
+// r = x - q y with an exact product, then q + r.hi / y.hi (the double-word division of Joldes, Muller and Popescu
+// 2017, Section 7); its relative error is a small multiple of u^2. A non-finite float quotient is returned as is
+OFXS_GPU_FUNC OfxsGPUFF
+ofxsGPUFFDiv(OfxsGPUFF x,
+             OfxsGPUFF y)
+{
+    const float q = x.hi / y.hi;
+    if ( !isfinite(q) ) {
+        return ofxsGPUMakeFF(q, 0.f);
+    }
+    const OfxsGPUFF r = ofxsGPUFFAdd( x, ofxsGPUFFNeg( ofxsGPUFFAddScaled(ofxsGPUMakeFF(0.f, 0.f), q, y) ) );
+    const float t = r.hi / y.hi;
+
+    return ofxsGPUFastTwoSum(q, t);
+}
+
+// floor(x) of a float-float x, as a float: floor(hi), less 1 where hi is an integer and lo < 0 (x is then just below
+// it); x.hi is finite
+OFXS_GPU_FUNC float
+ofxsGPUFFFloor(OfxsGPUFF x)
+{
+    const float f = floor(x.hi);
+
+    return ( (f == x.hi) && (x.lo < 0.f) ) ? f - 1.f : f;
+}
+
 // The weighted sum of the filters (doc/gpu-layer.md, Section 8.2), in one pass over the taps: NaN if a tap is NaN;
 // else +-inf by the sign of the limit coefficient m of the infinite taps (the sum of their weights times their
 // signs), where it is not 0; else the finite part f. The weights are scaled by 2^-s on the host (sum |w| <= 1), so

@@ -1088,6 +1088,70 @@ checkAccumulator()
     }
 }
 
+// a float-float pair of a double: its float and the float of the remainder, whose sum is exact in double
+R::OfxsGPUFF
+ffOf(double d)
+{
+    const float hi = (float)d;
+
+    return R::ofxsGPUMakeFF( hi, (float)(d - (double)hi) );
+}
+
+// the float-float helpers of the positions and the exact evaluation, against double (whose rounding, 2^-53, is far
+// below the bounds): products within 2^-45 and quotients within 2^-44 relative, the double-word bounds with margin
+// (Joldes, Muller and Popescu 2017 bound both by a few u^2 = 2^-48); x + k h within 2^-44 of |x| + |k h|; the floor of
+// a pair just below an integer; and the C++ sinpi and cospi within an ulp of the double sine and cosine
+void
+checkFloatFloatOps()
+{
+    Family fam("float-float operations");
+    for (int seed = 0; seed < 400; ++seed) {
+        const double a = ( (seed % 2) ? -1. : 1. ) * std::ldexp( 1. + (double)pick(seed, 0, 0, 13, 1u << 30) * std::ldexp(1., -30), (int)pick(seed, 1, 0, 13, 40u) - 20 );
+        const double b = ( (seed % 3) ? 1. : -1. ) * std::ldexp( 1. + (double)pick(seed, 2, 0, 13, 1u << 30) * std::ldexp(1., -30), (int)pick(seed, 3, 0, 13, 40u) - 20 );
+        const R::OfxsGPUFF x = ffOf(a);
+        const R::OfxsGPUFF y = ffOf(b);
+        const double xe = (double)x.hi + (double)x.lo;
+        const double ye = (double)y.hi + (double)y.lo;
+        const R::OfxsGPUFF m = R::ofxsGPUFFMul(x, y);
+        const double mg = (double)m.hi + (double)m.lo;
+        fam.check( std::fabs(mg - xe * ye) <= std::ldexp(std::fabs(xe * ye), -45),
+                   [&] { return fmt("ofxsGPUFFMul %g: %.17g, expected %.17g", seed, mg, xe * ye); } );
+        const R::OfxsGPUFF q = R::ofxsGPUFFDiv(x, y);
+        const double qg = (double)q.hi + (double)q.lo;
+        fam.check( std::fabs(qg - xe / ye) <= std::ldexp(std::fabs(xe / ye), -44),
+                   [&] { return fmt("ofxsGPUFFDiv %g: %.17g, expected %.17g", seed, qg, xe / ye); } );
+        const float k = (float)(1 + (int)pick(seed, 4, 0, 13, 1000u)) * 0.37f;
+        const R::OfxsGPUFF s = R::ofxsGPUFFAddScaled(x, k, y);
+        const double se = xe + (double)k * ye; // the product of a float and a 48-bit pair is exact in double up to 2^-53
+        const double sg = (double)s.hi + (double)s.lo;
+        fam.check( std::fabs(sg - se) <= std::ldexp(std::fabs(xe) + std::fabs( (double)k * ye ), -44),
+                   [&] { return fmt("ofxsGPUFFAddScaled %g: %.17g, expected %.17g", seed, sg, se); } );
+    }
+    fam.check( R::ofxsGPUFFDiv( R::ofxsGPUMakeFF(1.f, 0.f), R::ofxsGPUMakeFF(0.f, 0.f) ).hi == HUGE_VALF,
+               [] { return std::string("ofxsGPUFFDiv(1, 0) is +inf"); } );
+    const struct { float hi, lo, floor; } floors[] = {
+        { 3.f, -1e-8f, 2.f }, { 3.f, 1e-8f, 3.f }, { 3.f, 0.f, 3.f }, { -2.f, -1e-8f, -3.f }, { 2.5f, -1e-8f, 2.f }, { -0.f, -1e-30f, -1.f },
+    };
+    for (const auto& t : floors) {
+        const float f = R::ofxsGPUFFFloor( R::ofxsGPUMakeFF(t.hi, t.lo) );
+        fam.check( f == t.floor, [&] { return fmt("ofxsGPUFFFloor(%.9g + %.9g): %g", (double)t.hi, (double)t.lo, (double)f) + fmt(", expected %g", (double)t.floor); } );
+    }
+    const double pi = 3.14159265358979323846;
+    for (int i = -4000; i <= 4000; ++i) {
+        const float x = (float)i * 0.00137f;
+        const double se = std::sin( pi * (double)x );
+        const double ce = std::cos( pi * (double)x );
+        const float sg = R::sinpi(x);
+        const float cg = R::cospi(x);
+        fam.check( std::fabs( (double)sg - se ) <= std::ldexp(1., -24) * std::max(std::fabs(se), 0x1p-126),
+                   [&] { return fmt("sinpi(%.9g): %.9g, expected %.17g", (double)x, (double)sg, se); } );
+        fam.check( std::fabs( (double)cg - ce ) <= std::ldexp(1., -24) * std::max(std::fabs(ce), 0x1p-126),
+                   [&] { return fmt("cospi(%.9g): %.9g, expected %.17g", (double)x, (double)cg, ce); } );
+    }
+    fam.check( R::sinpi(1.f) == 0.f && R::cospi(0.5f) == 0.f && R::sinpi(1e7f) == 0.f,
+               [] { return std::string("sinpi and cospi are 0 at their zeros"); } );
+}
+
 // ---- the tables, the blocks, the backend's IEEE semantics and the subnormal probe ----
 
 void
@@ -1244,6 +1308,7 @@ main()
     checkStore<unsigned char>();
     checkStore<unsigned short>();
     checkAccumulator();
+    checkFloatFloatOps();
 
     return SxCheck::summary("gpu reference");
 }

@@ -299,10 +299,10 @@ The 1D pass, the 2D gather and the later steps' gathers all use this accumulator
 
 ### 3.4 Math functions
 
-Kernels call the C99 single-precision names that OpenCL C and MSL share as overloaded built-ins for `float`: `fabs`, `floor`, `ceil`, `round`, `trunc`, `sqrt`, `exp`, `exp2`, `log`, `log2`, `pow`, `sin`, `cos`, `atan2`, `copysign`, `fma`, `fmod`, `isnan`, `isinf`, `isfinite`, `signbit`.
+Kernels call the C99 single-precision names that OpenCL C and MSL share as overloaded built-ins for `float`: `fabs`, `floor`, `ceil`, `round`, `trunc`, `sqrt`, `exp`, `exp2`, `log`, `log2`, `pow`, `sin`, `cos`, `sinpi`, `cospi`, `atan2`, `copysign`, `fma`, `fmod`, `isnan`, `isinf`, `isfinite`, `signbit`.
 
 - **MSL:** the compatibility header includes `<metal_stdlib>`, which declares them, and makes the `metal` namespace visible. MSL 3.0 does not find `isfinite`, `isnan` and the others without that include. Under the compile options of [Section 6.4](#64-metal), the unqualified names resolve to the precise variants.
-- **C++:** the compatibility header defines float-only wrappers in the reference namespace, one per function, such as `float pow(float, float)`. It does not bring in the standard library's overload sets, whose integer overloads promote to double: with `using std::pow`, `pow(v, 2)` computes in double, while OpenCL and MSL convert the 2 to float.
+- **C++:** the compatibility header defines float-only wrappers in the reference namespace, one per function, such as `float pow(float, float)`. It does not bring in the standard library's overload sets, whose integer overloads promote to double: with `using std::pow`, `pow(v, 2)` computes in double, while OpenCL and MSL convert the 2 to float. C++17 has no `sinpi` and `cospi`: the wrappers reduce $x$ exactly in double to $r \in [-1/2, 1/2]$ and round the double sine of $\pi r$ to float, which is within an ulp and exactly 0 at the zeros ([GPU filters and the Transform3x3 path, Section 4.1](gpu-filters.md#41-weights-in-the-kernel)).
 
 No compatibility header replaces a function by a faster, less accurate variant.
 
