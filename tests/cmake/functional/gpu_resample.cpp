@@ -9,6 +9,8 @@
 // identity, half-pixel translations, a rotation with a scale, a perspective, and at x near 7600. It prints, per
 // arithmetic, the samples past R12 alone (which the path's term accepts) and the largest error in units of R12, and
 // eta, the largest absolute error of the normalized weights, which must stay at most 2^-20 (Section 4.1).
+// Supersampling (ofxsGPUTransformSuper, Box and Black Outside's edge included) against Transform3x3's CPU render of it,
+// on transforms that scale down, with the bound of both float sums and Box's corner ties (Sections 4.3 and 5.2).
 // With --study, the precision study of the design (Section 7.2) on 1920x1080 plates instead, one line per case.
 //
 // Why: the kernel is the GPU's twin of the CPU's per-pixel interpolation, and the reference build runs the same
@@ -17,12 +19,14 @@
 // Prints one line per failed check, and exits with 0 if all passed.
 #include <chrono>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <string>
 #include <vector>
 
 #include "SxCheck.h"
 #include "gpu_resample_cases.h"
+#include "ofxsTransform3x3Processor.h"
 
 #include "ofxsGPUReference.h"
 OFXS_GPU_REFERENCE_BEGIN
@@ -44,6 +48,9 @@ using SxCheck::check;
 using namespace SxResample;
 namespace R = OFX::GPUReference;
 
+bool gSuper = false; // the kernel that render() runs: ofxsGPUTransformSuper, else ofxsGPUTransformNone
+long gSuperTies = 0; // the ties of Box that the Supersampling checks found: its corners, its float integral's overflow
+
 void
 referenceRender(const OfxsGPUTransformParams& p,
                 const Plate& src,
@@ -53,7 +60,11 @@ referenceRender(const OfxsGPUTransformParams& p,
     const OfxRectI win = { p.win.x1, p.win.y1, p.win.x2, p.win.y2 };
     const std::uint8_t* s = reinterpret_cast<const std::uint8_t*>( src.data.data() );
     std::uint8_t* d = reinterpret_cast<std::uint8_t*>( out.data() );
-    R::forEachPixel(win, [&](int ix, int iy) { R::ofxsGPUTransformNone(&p, s, d, ix, iy); });
+    if (gSuper) {
+        R::forEachPixel(win, [&](int ix, int iy) { R::ofxsGPUTransformSuper(&p, s, d, ix, iy); });
+    } else {
+        R::forEachPixel(win, [&](int ix, int iy) { R::ofxsGPUTransformNone(&p, s, d, ix, iy); });
+    }
 }
 
 #ifdef SX_RESAMPLE_DEVICE
@@ -106,7 +117,7 @@ deviceRun(OfxsGPUTransformParams p,
     {
         OFX::GPURender r(gDev->api(), gArgs);
         for (int k = 0; k < K; ++k) {
-            r.launch( OFX::GPUKernels::sxGPUResampleKernels, "ofxsGPUTransformNone", p, { s, OFX::ofxsGPUOutput(d) }, win );
+            r.launch( OFX::GPUKernels::sxGPUResampleKernels, gSuper ? "ofxsGPUTransformSuper" : "ofxsGPUTransformNone", p, { s, OFX::ofxsGPUOutput(d) }, win );
         }
     }
     std::vector<float> v(dst.bytes / sizeof(float));
@@ -119,7 +130,9 @@ deviceRun(OfxsGPUTransformParams p,
     return ms;
 }
 
-long gDeviceRefDiff = 0; // samples where the device and the reference build differ in class
+// samples where the device and the reference build differ in class, per kernel (None, Supersampling) and content
+// (smooth, noisy, mixed-sign, special), for the device report; only the special plate's overflows should differ
+long gDeviceRefDiff[2][4] = {};
 double gDeviceRefMax = 0.; // the largest |device - reference| / R12 of the reference
 
 // the device's render, which the checks compare with the CPU, and its comparison with the reference build: of the same
@@ -136,12 +149,49 @@ render(const OfxsGPUTransformParams& p,
     referenceRender(p, src, ref);
     for (std::size_t i = 0; i < out.size(); ++i) {
         if ( classOf(out[i]) != classOf(ref[i]) ) {
-            ++gDeviceRefDiff;
+            ++gDeviceRefDiff[gSuper ? 1 : 0][ (src.content >= 0) ? src.content : 0 ];
         } else if ( std::isfinite(out[i]) ) {
             const double r12 = (std::max)( 1e-5 * std::fabs( (double)ref[i] ), 1e-6 );
             gDeviceRefMax = (std::max)( gDeviceRefMax, std::fabs( (double)out[i] - (double)ref[i] ) / r12 );
         }
     }
+}
+
+// The device's part of the device report (doc/gpu-filters.md, Section 10): its class differences with the reference
+// build, per kernel and content, the largest difference of the others, and the ties, written as JSON (to
+// $SX_GPU_RESAMPLE_REPORT, or gpu_resample_device_report.json in the working directory), so that CI keeps it next to
+// functional_gpu_runtime's report and a change in them shows up as a difference between two runs
+void
+writeReport(const std::string& device)
+{
+    static const char* const kernels[2] = { "None", "Supersampling" };
+    long total = 0;
+    std::string j = "{\n  \"device\": \"";
+    for (char ch : device) {
+        j += ( (ch == '"') || (ch == '\\') || ( (unsigned char)ch < 0x20 ) ) ? ' ' : ch;
+    }
+    j += "\",\n  \"classDifferencesWithReference\": {";
+    for (int k = 0; k < 2; ++k) {
+        j += std::string(k ? ", " : "") + "\"" + kernels[k] + "\": {";
+        for (int c = 0; c < 4; ++c) {
+            j += std::string(c ? ", " : "") + "\"" + contentName( (Content)c ) + "\": " + std::to_string(gDeviceRefDiff[k][c]);
+            total += gDeviceRefDiff[k][c];
+        }
+        j += "}";
+    }
+    char m[64];
+    std::snprintf(m, sizeof(m), "%.3g", gDeviceRefMax);
+    j += "},\n  \"largestDifferenceWithReferenceR12\": " + std::string(m) + ",\n  \"supersamplingTies\": " +
+         std::to_string(gSuperTies) + ",\n  \"failures\": " + std::to_string(SxCheck::gFailures) + "\n}\n";
+    std::printf("device against the reference build: %ld samples of another class, largest difference %s R12\n", total, m);
+    const char* env = std::getenv("SX_GPU_RESAMPLE_REPORT");
+    const std::string path = (env && *env) ? env : "gpu_resample_device_report.json";
+    FILE* out = std::fopen(path.c_str(), "w");
+    if (out) {
+        std::fputs(j.c_str(), out);
+        std::fclose(out);
+    }
+    std::printf("device report: %s\n", path.c_str());
 }
 #else
 void
@@ -176,6 +226,201 @@ cases()
     v.push_back( { "rotation 2 degrees at x ~ 7600", bf, OfxRectI{ 7570, 4, 7630, 50 }, rotation(2., 20.3, 7.7, 7600., 40.) } );
 
     return v;
+}
+
+// Supersampling (ofxsGPUTransformSuper) against Transform3x3's CPU render of it (transform3x3InterpolateRow), on
+// transforms that scale down, isotropic, anisotropic, to 1/40 (729 samples) and under a perspective, with Black Outside
+// (its antialiased edge) and without, and Deringing: the class of every sample, and on the noisy and mixed-sign plates
+// (|v| <= 1) the value within R12 plus the bound of both float sums, 2 K u for K terms (Section 5.2)
+template <OFX::FilterEnum filter>
+void
+cpuSuperRenderOf(const OFX::Matrix3x3& H,
+                 const OfxRectI& win,
+                 const Plate& src,
+                 bool blackOutside,
+                 bool deringing,
+                 std::vector<float>& out)
+{
+    OFX::Transform3x3Sampling s = { src.image.get(), src.bounds, blackOutside, false, deringing };
+    out.assign( (std::size_t)(win.x2 - win.x1) * (win.y2 - win.y1) * 4, 0.f );
+    for (int y = win.y1; y < win.y2; ++y) {
+        OFX::transform3x3InterpolateRow<float, 4, filter>( s, H, y, win.x1, win.x2, &out[(std::size_t)(y - win.y1) * (win.x2 - win.x1) * 4] );
+    }
+}
+
+void
+cpuSuperRender(OFX::FilterEnum filter,
+               const OFX::Matrix3x3& H,
+               const OfxRectI& win,
+               const Plate& src,
+               bool blackOutside,
+               bool deringing,
+               std::vector<float>& out)
+{
+    switch (filter) {
+#define SX_CASE(f) case OFX::f: cpuSuperRenderOf<OFX::f>(H, win, src, blackOutside, deringing, out); break;
+    SX_CASE(eFilterImpulse) SX_CASE(eFilterBox) SX_CASE(eFilterBilinear) SX_CASE(eFilterCubic) SX_CASE(eFilterKeys)
+    SX_CASE(eFilterSimon) SX_CASE(eFilterRifman) SX_CASE(eFilterMitchell) SX_CASE(eFilterParzen) SX_CASE(eFilterNotch)
+    SX_CASE(eFilterLanczos4) SX_CASE(eFilterLanczos6) SX_CASE(eFilterSinc4)
+#undef SX_CASE
+    }
+}
+
+// K, the number of terms of the pixel's float sums: Supersampling's samples, or Box's pixels, from the CPU's derivatives
+// with and without the edge's (the larger)
+double
+superTerms(OFX::FilterEnum filter,
+           const OFX::Matrix3x3& H,
+           int x,
+           int y,
+           const Plate& src)
+{
+    double K = 1.;
+    for (int keep = 0; keep < 2; ++keep) {
+        double fx, fy, J[4];
+        if ( !OFX::ofxsFilterTransformPixel(H, x, y, keep ? OFX::kOfxsFilterAnywhere : src.bounds, false, &fx, &fy, J) ) {
+            continue;
+        }
+        if (filter == OFX::eFilterBox) {
+            // the bounding box, linearized or of the corners (up to twice as wide under these perspectives)
+            K = (std::max)( K, ( 2. * ( std::fabs(J[0]) + std::fabs(J[1]) ) + 2. ) * ( 2. * ( std::fabs(J[2]) + std::fabs(J[3]) ) + 2. ) );
+        } else {
+            const int lx = OFX::ofxsFilterSuperLevel(J[0] * J[0] + J[2] * J[2]);
+            const int ly = OFX::ofxsFilterSuperLevel(J[1] * J[1] + J[3] * J[3]);
+            K = (std::max)( K, std::pow(3., lx + ly) + 1. );
+        }
+    }
+
+    return K;
+}
+
+// the sum of |v| of channel c over the source pixels of the bounding box of the output pixel (x, y)'s projected corners
+// (clamped to the plate), an upper bound of the absolute values of Box's partial sums times its area
+double
+boxAbsSum(const OFX::Matrix3x3& H,
+          int x,
+          int y,
+          const Plate& src,
+          int c)
+{
+    OfxRectD box = { 0., 0., 0., 0. };
+    if ( !OFX::ofxsFilterPixelCornersBox(H, x, y, &box) ) {
+        return HUGE_VAL;
+    }
+    double sum = 0.;
+    for (int j = (int)std::floor(box.y1) - 1; j <= (int)std::ceil(box.y2); ++j) {
+        for (int i = (int)std::floor(box.x1) - 1; i <= (int)std::ceil(box.x2); ++i) {
+            const double v = src.tap(i, j, c, false);
+            sum += std::isfinite(v) ? std::fabs(v) : 0.;
+        }
+    }
+
+    return sum;
+}
+
+void
+runSuperChecks()
+{
+    struct SuperCase
+    {
+        const char* name;
+        OfxRectI win;
+        OFX::Matrix3x3 H;
+    };
+    const OfxRectI b = { 0, 0, 96, 80 };
+    const SuperCase cases[] = {
+        { "rotation 17 degrees, scale 1/5", OfxRectI{ -4, -4, 30, 26 }, rotation(17., 1.3, -2.1, 0., 0., 0.2) },
+        { "scale 1/12 x 1/2", OfxRectI{ -3, -3, 11, 43 }, OFX::Matrix3x3(12., 0., 0.3, 0., 2., -0.2, 0., 0., 1.) },
+        { "scale 1/40", OfxRectI{ -2, -2, 5, 5 }, OFX::Matrix3x3(40., 0., 1.7, 0., 40., 0.9, 0., 0., 1.) },
+        { "perspective, scale 1/3", OfxRectI{ -4, -4, 36, 30 }, OFX::Matrix3x3(3., 0.2, 0., 0.1, 3., 0., 0.002, 0.003, 1.) },
+    };
+    gSuper = true;
+    for (const SuperCase& cs : cases) {
+        for (Content content : { Content::eNoisy, Content::eMixedSign, Content::eSpecial }) {
+            Plate src(b);
+            fill(src, content, 11u);
+            for (OFX::FilterEnum filter : kFilters) {
+                for (int opts = 0; opts < 4; ++opts) {
+                    const bool deringing = (opts & 1) != 0;
+                    const bool blackOutside = (opts & 2) != 0;
+                    std::vector<float> cpu;
+                    cpuSuperRender(filter, cs.H, cs.win, src, blackOutside, deringing, cpu);
+                    for (int arith = 0; arith < 2; ++arith) {
+                        OfxsGPUTransformParams p = paramsFor(filter, cs.H, cs.win, src, blackOutside, deringing, false, arith);
+                        OFX::ofxsGPUTransformEdgeSet(p, cs.H, src.bounds);
+                        std::vector<float> g;
+                        render(p, src, g);
+                        long fails = 0, ties = 0;
+                        std::string first;
+                        for (int y = cs.win.y1; y < cs.win.y2; ++y) {
+                            for (int x = cs.win.x1; x < cs.win.x2; ++x) {
+                                const std::size_t k = ( (std::size_t)(y - cs.win.y1) * (cs.win.x2 - cs.win.x1) + (x - cs.win.x1) ) * 4;
+                                const double K = (content == Content::eSpecial) ? 0. : superTerms(filter, cs.H, x, y, src);
+                                for (int c = 0; c < 4; ++c) {
+                                    double fpMax = 0.;
+                                    bool limitTie = false;
+                                    // the centre sample's own term, and the float sums' bound
+                                    const double T = (content == Content::eSpecial) ? 0. :
+                                                     2. * K * kU + pathTerm(filter, cs.H, x, y, src, blackOutside, c, &fpMax, &limitTie);
+                                    const float gv = g[k + c], cv = cpu[k + c];
+                                    bool bad;
+                                    if ( classOf(gv) != classOf(cv) ) {
+                                        const double fin = std::isfinite(gv) ? gv : cv;
+                                        bad = !( std::isfinite(fin) && std::fabs(fin) >= 0.99 * (double)FLT_MAX ); // a class tie
+                                    } else {
+                                        bad = std::isfinite(cv) && (content != Content::eSpecial) &&
+                                              std::fabs( (double)gv - (double)cv ) > (std::max)( 1e-5 * std::fabs(cv), 1e-6 ) + T;
+                                    }
+                                    if ( bad && (filter == OFX::eFilterBox) && !p.affine ) {
+                                        // a decision tie of Box's corners (Section 3.3): a corner within the
+                                        // positions' error of a pixel edge, which the two sides round to either side;
+                                        // the CPU's integral over the GPU's box must then give the GPU's value
+                                        R::OfxsGPUFF gb[4];
+                                        if ( R::ofxsGPUCornersBox(&p, x, y, gb) ) {
+                                            const OfxRectD box = { (double)gb[0].hi + gb[0].lo, (double)gb[1].hi + gb[1].lo,
+                                                                   (double)gb[2].hi + gb[2].lo, (double)gb[3].hi + gb[3].lo };
+                                            float at[4];
+                                            if ( OFX::ofxsFilterIntegrateBox<float, 4>(box, src.image.get(), blackOutside, at) &&
+                                                 ( classOf(at[c]) == classOf(gv) ) &&
+                                                 ( !std::isfinite(gv) || (content == Content::eSpecial) ||
+                                                   std::fabs( (double)gv - (double)at[c] ) <= (std::max)( 1e-5 * std::fabs(at[c]), 1e-6 ) + T ) ) {
+                                                bad = false;
+                                                ++ties;
+                                            }
+                                        }
+                                    }
+                                    if ( bad && (filter == OFX::eFilterBox) && ( classOf(gv) != classOf(cv) ) &&
+                                         ( std::isinf(gv) || std::isinf(cv) ) && !std::isnan(gv) && !std::isnan(cv) &&
+                                         boxAbsSum(cs.H, x, y, src, c) >= 0.99 * (double)FLT_MAX ) {
+                                        // an overflow tie of Box's float integral: its terms reach FLT_MAX, so a
+                                        // partial sum may overflow on one side only (fused or separate multiply-adds)
+                                        bad = false;
+                                        ++ties;
+                                    }
+                                    if (bad) {
+                                        if ( first.empty() ) {
+                                            char m[160];
+                                            std::snprintf(m, sizeof(m), " (first: (%d, %d) c %d: GPU %.9g, CPU %.9g)", x, y, c, gv, cv);
+                                            first = m;
+                                        }
+                                        ++fails;
+                                    }
+                                }
+                            }
+                        }
+                        check(fails == 0, std::string("Supersampling, ") + cs.name + ", " + contentName(content) + ", " + filterName(filter) +
+                              (deringing ? ", Deringing" : "") + (blackOutside ? ", Black Outside" : "") +
+                              (arith ? ", float-float" : ", mixed") + ": the CPU's class, and its value within R12 + 2 K u" + first);
+                        check(ties <= 4, std::string("Supersampling, ") + cs.name + ", " + contentName(content) + ", " + filterName(filter) +
+                              ": at most 4 ties of Box (its corners, or its float integral's overflow)");
+                        gSuperTies += ties;
+                    }
+                }
+            }
+        }
+    }
+    gSuper = false;
+    std::printf("Supersampling: %ld ties of Box (its corners, or its float integral's overflow)\n", gSuperTies);
 }
 
 void
@@ -256,6 +501,7 @@ runChecks()
         check(s.pastThreshold == 0 && s.classDiff == 0 && *std::min_element( g.begin(), g.end() ) >= 0.f,
               "Clamp: negative results are 0, the others the CPU's");
     }
+    runSuperChecks();
     // eta, the largest absolute error of the normalized weights (doc/gpu-filters.md, Section 4.1), at most 2^-20: one-pixel
     // vertical lines of 1, 16 pixels apart, under a magnification by 1 - 1/1024 and 8 translations, so that each output
     // next to a line is one weight (times the y weights' sum) at one of 512 offsets; against the CPU's double weights
@@ -386,9 +632,11 @@ main(int argc,
     gArgs.isEnabledMetalRender = (dev->api() == OFX::GPUApiEnum::eGPUApiMetal);
     gArgs.pOpenCLCmdQ = gArgs.isEnabledOpenCLRender ? dev->queue() : nullptr;
     gArgs.pMetalCmdQ = gArgs.isEnabledMetalRender ? dev->queue() : nullptr;
+    std::string deviceName;
     try {
         OFX::GPURender r(dev->api(), gArgs);
-        std::printf( "device: %s\n", r.deviceName().c_str() );
+        deviceName = r.deviceName();
+        std::printf( "device: %s\n", deviceName.c_str() );
     } catch (const OFX::GPUError& e) {
         std::printf("SKIPPED: the layer refuses the device: %s\n", e.what());
         OFX::ofxsGPUUnload();
@@ -403,8 +651,7 @@ main(int argc,
     }
 #ifdef SX_RESAMPLE_DEVICE
     if (!study) {
-        std::printf("device against the reference build: %ld samples of another class, largest difference %.3g R12\n",
-                    gDeviceRefDiff, gDeviceRefMax);
+        writeReport(deviceName);
     }
     OFX::ofxsGPUUnload();
 #endif

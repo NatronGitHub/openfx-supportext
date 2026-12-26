@@ -50,7 +50,9 @@ static_assert(eFilterImpulse == OFXS_GPU_FILTER_IMPULSE && eFilterBox == OFXS_GP
               eFilterParzen == OFXS_GPU_FILTER_PARZEN && eFilterNotch == OFXS_GPU_FILTER_NOTCH &&
               eFilterLanczos4 == OFXS_GPU_FILTER_LANCZOS4 && eFilterLanczos6 == OFXS_GPU_FILTER_LANCZOS6 &&
               eFilterSinc4 == OFXS_GPU_FILTER_SINC4, "the kernels' filter codes are FilterEnum's");
-static_assert(sizeof(OfxsGPUTransformParams) == 316 && offsetof(OfxsGPUTransformParams, srcDesc) == 16 &&
+static_assert(sizeof(OfxsGPUTransformParams) == 468 && offsetof(OfxsGPUTransformParams, h2) == 444 && offsetof(OfxsGPUTransformParams, J) == 316 &&
+              offsetof(OfxsGPUTransformParams, edgeBox) == 364 && offsetof(OfxsGPUTransformParams, levels) == 396 &&
+              offsetof(OfxsGPUTransformParams, reach) == 440 && offsetof(OfxsGPUTransformParams, srcDesc) == 16 &&
               offsetof(OfxsGPUTransformParams, dstDesc) == 48 && offsetof(OfxsGPUTransformParams, bounds) == 80 &&
               offsetof(OfxsGPUTransformParams, p0) == 96 && offsetof(OfxsGPUTransformParams, hx) == 120 &&
               offsetof(OfxsGPUTransformParams, hy) == 144 && offsetof(OfxsGPUTransformParams, bc) == 168 &&
@@ -88,6 +90,7 @@ ofxsGPUTransformParamsSet(OfxsGPUTransformParams& p,
         ofxsGPUSplitDouble(r[0] * x0 + r[1] * y0 + r[2], p.p0 + 2 * k);
         ofxsGPUSplitDouble(r[0], p.hx + 2 * k);
         ofxsGPUSplitDouble(r[1], p.hy + 2 * k);
+        ofxsGPUSplitDouble(r[2], p.h2 + 2 * k);
     }
     std::memset( p.bc, 0, sizeof(p.bc) );
     if ( ofxsFilterIsBC(filter) ) {
@@ -99,11 +102,57 @@ ofxsGPUTransformParamsSet(OfxsGPUTransformParams& p,
             }
         }
     }
+    // the derivatives of an affine transform, the same at every pixel (t.z is H(2, 2)), and the supersampling levels
+    // for the derivatives that ofxsFilterTransformPixel keeps
+    p.affine = ( (H(2,0) == 0.) && (H(2,1) == 0.) ) ? 1 : 0;
+    double J[4] = { 0., 0., 0., 0. };
+    if (p.affine) {
+        ofxsFilterHomographyJacobian( H, H * Point3D(x0, y0, 1.), J );
+    }
+    for (int k = 0; k < 4; ++k) {
+        ofxsGPUSplitDouble(J[k], p.J + 2 * k);
+    }
+    for (int c = 0; c < 4; ++c) {
+        const double Jx[2] = { (c & 1) ? J[0] : 0., (c & 1) ? J[1] : 0. }; // fx's derivatives, kept if x is inside
+        const double Jy[2] = { (c & 2) ? J[2] : 0., (c & 2) ? J[3] : 0. };
+        p.levels[2 * c] = ofxsFilterSuperLevel(Jx[0] * Jx[0] + Jy[0] * Jy[0]);
+        p.levels[2 * c + 1] = ofxsFilterSuperLevel(Jx[1] * Jx[1] + Jy[1] * Jy[1]);
+    }
+    ofxsGPUSplitDouble(kOfxsFilterEdgeMargin, p.margin);
+    ofxsGPUSplitDouble( (1. + kOfxsFilterScalesDownTolerance) * (1. + kOfxsFilterScalesDownTolerance), p.scalesDown2 );
+    p.edgeCut = 0;
+    p.edgeGrows = 1;
+    // ofxsFilterEdgeReach: 0 for Impulse and Box (no kernel), else the larger of a bilinear sample's and the support
+    p.reach = (ofxsFilterRadius(filter) == 0) ? 0.f : (float)(std::max)( 0.5, ofxsFilterSupport(filter) );
     p.filter = (int)filter;
     p.blackOutside = blackOutside ? 1 : 0;
     p.deringing = deringing ? 1 : 0;
     p.clipNegative = clipNegative ? 1 : 0;
     p.arith = arith;
+}
+
+/// Black Outside's antialiased edge of Supersampling (ofxsGPUTransformSuper) for H and the source's region of
+/// definition rod, as transform3x3EdgeCutOf computes it: none without Black Outside, for Impulse, or where
+/// ofxsFilterEdgeBox finds no box (a corner of the source behind the camera). Call after ofxsGPUTransformParamsSet.
+inline void
+ofxsGPUTransformEdgeSet(OfxsGPUTransformParams& p,
+                        const Matrix3x3& H,
+                        const OfxRectI& rod,
+                        bool grows = true)
+{
+    OfxsFilterEdge edge;
+    const FilterEnum filter = (FilterEnum)p.filter;
+    p.edgeCut = ( p.blackOutside && (filter != eFilterImpulse) &&
+                  ofxsFilterEdgeBox(H, rod, filter, eFilterDownscaleSupersampling, grows, &edge) ) ? 1 : 0;
+    p.edgeGrows = grows ? 1 : 0;
+    p.edgeBox.x1 = edge.box.x1;
+    p.edgeBox.y1 = edge.box.y1;
+    p.edgeBox.x2 = edge.box.x2;
+    p.edgeBox.y2 = edge.box.y2;
+    p.rod.x1 = rod.x1;
+    p.rod.y1 = rod.y1;
+    p.rod.x2 = rod.x2;
+    p.rod.y2 = rod.y2;
 }
 } // namespace OFX
 

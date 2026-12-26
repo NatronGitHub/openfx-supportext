@@ -52,6 +52,7 @@ struct Plate
     OfxRectI bounds;
     int stride; // in floats
     std::vector<float> data;
+    int content = -1; // the Content that fill() wrote, -1 before
     SxMock::Props props;
     std::unique_ptr<OFX::Image> image;
 
@@ -138,6 +139,7 @@ fill(Plate& p,
 {
     static const float special[] = { 0.f, -0.f, 1e-40f, 0.5f, 1.f, -1.f, 3e38f, FLT_MAX, -FLT_MAX, 2e38f, -3e38f,
                                      HUGE_VALF, -HUGE_VALF, NAN, 0.25f, 1e-38f };
+    p.content = (int)content;
     for (int y = p.bounds.y1; y < p.bounds.y2; ++y) {
         for (int x = p.bounds.x1; x < p.bounds.x2; ++x) {
             for (int c = 0; c < 4; ++c) {

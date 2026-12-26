@@ -187,6 +187,19 @@ typedef struct OfxsGPUTransformParams
                    // nearest taps (eFilterClampNegative's Deringing)
     int clipNegative; // 1: negative results are 0 (eFilterClampNegative's Clamp)
     int arith; // OFXS_GPU_ARITH_*
+    // the downscale paths (doc/gpu-filters.md, Sections 3.2, 4.3 and 5)
+    float J[8]; // an affine transform's derivatives (Jxx, Jxy, Jyx, Jyy) (ofxsFilterHomographyJacobian), each hi then lo
+    float margin[2]; // the edge's margin, kOfxsFilterEdgeMargin, hi then lo
+    float scalesDown2[2]; // the square of the width that scales down, (1 + kOfxsFilterScalesDownTolerance)^2, hi then lo
+    OfxsGPUWindow edgeBox; // the output pixels that may get the filter at the edge (OfxsFilterEdge::box)
+    OfxsGPUWindow rod; // the source's region of definition, which the edge reaches (OfxsFilterEdge::rod)
+    int levels[8]; // an affine transform's supersampling levels (isx, isy) for the derivatives that
+                   // ofxsFilterTransformPixel keeps, at 2 (xin + 2 yin): along x if xin, along y if yin
+    int affine; // 1: the last row of the transform is (0, 0, z): J and the levels are the host's
+    int edgeCut; // 1: Black Outside's antialiased edge (transform3x3EdgeCutOf), with edgeBox and rod
+    int edgeGrows; // OfxsFilterEdge::grows
+    float reach; // how far Supersampling's filter reaches beyond the footprint (ofxsFilterEdgeReach): 0 for Impulse and Box
+    float h2[6]; // H's third column, hi then lo, for the images of the pixels' corners (Box under a perspective)
 } OfxsGPUTransformParams;
 
 // ofxsGPUProbeSubnormals (Section 8.4): a launch of one work item

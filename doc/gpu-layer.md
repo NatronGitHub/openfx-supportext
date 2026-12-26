@@ -199,7 +199,7 @@ A kernel source does not use:
 - the built-in `min`, `max`, `fmin`, `fmax` and `clamp` on floats. OpenCL C 1.2 leaves the NaN behaviour of `min` and `max` undefined, and `fmin` and `fmax` return the non-NaN argument, which differs from SupportExt's CPU code. The dialect's comparison-based helpers replace them ([Section 3.3](#33-dialect-helpers)).
 - reserved words of another backend as identifiers:
   - OpenCL C reserves `global`, `local`, `constant`, `private`, `kernel`, `read_only`, `write_only`, `read_write`, `half` and the vector type names (`float4`, `int2`, …).
-  - MSL reserves `device`, `constant`, `thread`, `threadgroup`, `kernel`, `vertex` and `fragment`.
+  - MSL reserves `device`, `constant`, `thread`, `threadgroup`, `kernel`, `vertex` and `fragment`, and the type names `half` and the vector types, as OpenCL C does.
   - The Windows headers define the macros `near`, `far`, `small`, `min` and `max`.
 
   None of these names may be used for a variable, field or function.
@@ -222,6 +222,7 @@ Each compatibility header defines the same macros. The backend is selected by de
 | `OFXS_GPU_GLOBAL` | A pointer into an image or a buffer | `__global` | `device` | empty |
 | `OFXS_GPU_CONSTANT` | A pointer to the read-only parameter block | `__constant` | `constant` | empty (the pointer is to `const`) |
 | `OFXS_GPU_PRIVATE` | A pointer to a function-local variable or array | empty (private is the default) | `thread` | empty |
+| `OFXS_GPU_ZERO` | The zero initializer of a local struct, written `T v = OFXS_GPU_ZERO;` | `{ 0 }`, C's universal zero initializer | `{}` | `{}` (`{ 0 }` would leave the other members to `-Wmissing-field-initializers`) |
 | `OFXS_GPU_KERNEL(name)`, `OFXS_GPU_KERNEL_IDS` | Declare the kernel entry point `name`, written `OFXS_GPU_KERNEL(name)(arguments OFXS_GPU_KERNEL_IDS)`: the first macro gives the qualifier, the return type and the name, the second, after the last argument, adds the work-item position | `__kernel void name`, and nothing | `kernel void name`, and the grid position as a parameter with the thread-position-in-grid attribute | `inline void name` (inline, so that several sources of one test program can include the same kernels), and `, [[maybe_unused]] int ofxsGPUIdX, [[maybe_unused]] int ofxsGPUIdY`, so that a 1D kernel that reads one index compiles under `-Wextra -Werror` |
 | `OFXS_GPU_ARG_PARAMS(type, name)` | The parameter block, always argument 0 | a `__constant` pointer to `type` | a `constant` pointer to `type`, bound at buffer index 0 | a pointer to `const type` |
 | `OFXS_GPU_ARG_BUFFER(type, name, index)` | A buffer argument at the given index (1, 2, …) | a `__global` pointer to `type` | a `device` pointer to `type`, bound at buffer index `index` | a pointer to `type` |

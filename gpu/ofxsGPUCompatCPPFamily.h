@@ -38,6 +38,9 @@
 #define OFXS_GPU_GLOBAL
 #define OFXS_GPU_CONSTANT
 #define OFXS_GPU_PRIVATE
+// the zero initializer of a struct, T v = OFXS_GPU_ZERO; (C++'s empty one: { 0 } would leave the other members to
+// -Wmissing-field-initializers)
+#define OFXS_GPU_ZERO {}
 #define OFXS_GPU_ARG_PARAMS(type, name) const type* name
 #define OFXS_GPU_ARG_BUFFER(type, name, index) type* name
 #define OFXS_GPU_INT64 long long

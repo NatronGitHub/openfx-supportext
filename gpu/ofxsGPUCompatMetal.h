@@ -38,6 +38,8 @@ using namespace metal;
 #define OFXS_GPU_GLOBAL device
 #define OFXS_GPU_CONSTANT constant
 #define OFXS_GPU_PRIVATE thread
+// the zero initializer of a struct, T v = OFXS_GPU_ZERO;
+#define OFXS_GPU_ZERO {}
 #define OFXS_GPU_KERNEL(name) kernel void name
 #define OFXS_GPU_KERNEL_IDS , uint2 ofxsGPUGridPos [[thread_position_in_grid]]
 #define OFXS_GPU_ARG_PARAMS(type, name) constant type* name [[buffer(0)]]
