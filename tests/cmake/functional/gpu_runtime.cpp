@@ -71,6 +71,7 @@ OFXS_GPU_REFERENCE_BEGIN
 #include "gpu_test_kernels.h"
 OFXS_GPU_REFERENCE_END
 
+#include "gpu_rounding_cases.h"
 #include "gpu_runtime_device.h"
 
 OFXS_GPU_DECLARE_KERNELS(sxGPUTestKernels)
@@ -923,10 +924,17 @@ checkDeviceSemantics(SxGPU::Device& dev,
     cp.mm.mix = 0.5f;
     fp.scaleUp = 1.25f;
     gp.scaleUp = 2.75f;
+    const std::vector<float> pairs = SxGPURounding::pairs();
+    const int nPairs = static_cast<int>(pairs.size() / 2);
+    DeviceImage<float> rounded(dev, { 0, 0, 4 * nPairs, 1 }, 1, -1);
     std::string name;
     {
         OFX::GPURender r = gpuRender(dev.api(), args);
         name = r.deviceName();
+        OFX::GPUBuffer pb = r.upload( pairs.data(), pairs.size() );
+        OFX::GPUImage ro( rounded.image.get() );
+        OfxsGPUProbeParams rp;
+        r.launch( OFX::GPUKernels::sxGPUTestKernels, "sxGPUTestRounding", rp, { pb, ro }, OfxRectI{ 0, 0, nPairs, 1 } );
         OFX::GPUBuffer in = r.upload(probeIn, 4);
         OFX::GPUBuffer vals = r.upload(values, 4);
         OFX::GPUImage po( probeOut.image.get() ), io( ieeeOut.image.get() ), ii( ints.image.get() ), fi( floats.image.get() );
@@ -964,6 +972,8 @@ checkDeviceSemantics(SxGPU::Device& dev,
     for (int i = 0; i < 7; ++i) {
         check(ir[i] == 1, std::string("IEEE semantics on the device (no fast math): ") + what[i]);
     }
+    const std::vector<float> rr = rounded.readBack();
+    check(SxGPURounding::bad( pairs, rr.data() ) == 0, "the device rounds to nearest, ties to even (sxGPUTestRounding)");
     const int nInts[] = { (int)sizeof(cp) / 4 - 1, (int)sizeof(fp) / 4 - 1, (int)sizeof(gp) / 4 - 1 };
     for (int b = 0; b < 3; ++b) {
         bool ok = true;

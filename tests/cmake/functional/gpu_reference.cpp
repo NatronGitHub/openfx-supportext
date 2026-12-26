@@ -18,8 +18,9 @@
 // - ofxsGPUStore against ofxsClampIfInt, exactly, on every half-code boundary; the accumulator's float-float accuracy
 //   on its own, without R12's relative term;
 // - the weight tables (ofxsGPUWeightExponent, ofxsGPUSplitWeight), the parameter blocks read back field by field,
-//   the IEEE semantics of the backend (sxGPUTestIEEE) and the subnormal probe ofxsGPUProbeSubnormals, which reports
-//   whether this backend flushes subnormals (the C++ reference doesn't, in the default floating-point environment).
+//   the IEEE semantics of the backend (sxGPUTestIEEE), its rounding to nearest (sxGPUTestRounding) and the subnormal
+//   probe ofxsGPUProbeSubnormals, which reports whether this backend flushes subnormals (the C++ reference doesn't, in
+//   the default floating-point environment).
 // The comparison is the GPU rule of Section 8 (R12): a float sample within a relative 1e-5 with an absolute floor of
 // 1e-6, with the same NaN, +inf, -inf or finite class in every sample; an 8-bit or 16-bit sample within one code value.
 // Prints one line per failed check (the first few of each family, then a count), and exits with 0 if all passed.
@@ -54,6 +55,8 @@
 OFXS_GPU_REFERENCE_BEGIN
 #include "gpu_test_kernels.h"
 OFXS_GPU_REFERENCE_END
+
+#include "gpu_rounding_cases.h"
 
 namespace {
 namespace R = OFX::GPUReference;
@@ -1176,6 +1179,17 @@ checkIEEEAndProbe()
     for (int i = 0; i < 7; ++i) {
         check(res[i] == 1, std::string("IEEE semantics of the C++ reference: ") + what[i]);
     }
+    const std::vector<float> pairs = SxGPURounding::pairs();
+    const int nPairs = static_cast<int>(pairs.size() / 2);
+    std::vector<float> rounded(4 * pairs.size() / 2);
+    OfxsGPUProbeParams rp;
+    rp.win.x1 = rp.win.y1 = 0;
+    rp.win.x2 = nPairs;
+    rp.win.y2 = 1;
+    for (int i = 0; i < nPairs; ++i) {
+        R::sxGPUTestRounding(&rp, pairs.data(), rounded.data(), i, 0);
+    }
+    check(SxGPURounding::bad( pairs, rounded.data() ) == 0, "the C++ reference rounds to nearest (sxGPUTestRounding)");
     const float probeIn[] = { 1e-40f, 1.f, 1e-20f, 1e-20f };
     int probeOut[3] = { 0, 0, 0 };
     R::ofxsGPUProbeSubnormals(&p, probeIn, probeOut, 0, 0);

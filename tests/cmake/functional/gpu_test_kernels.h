@@ -5,6 +5,8 @@
 //   ofxsPremultMaskMixPix and ofxsMaskMixPix;
 // - sxGPUTestIEEE: isnan, isinf, isfinite, comparisons with NaN, copysign on zeros, fma and division by zero, which
 //   behave as IEEE 754 says only without fast math;
+// - sxGPUTestRounding: the products and sums of pairs through ofxsGPUTwoProd and ofxsGPUTwoSum, which give the exact
+//   rounding errors only when the device rounds to nearest (gpu_rounding_cases.h);
 // - sxGPUTestLayout: reads every field of the parameter blocks back, so that a block laid out differently on a
 //   device than on the host fails;
 // - sxGPUTestTable: reads two program-scope tables, one in each spelling of OFXS_GPU_TABLE, directly and through
@@ -90,6 +92,25 @@ OFXS_GPU_KERNEL(sxGPUTestIEEE)(OFXS_GPU_ARG_PARAMS(OfxsGPUProbeParams, p),
     res[4] = (fma(a, a, -aa) == 5.9604644775390625e-8f) ? 1 : 0; // 2^-24: the rounding error of a a, exactly
     res[5] = ( isfinite(one) && !isfinite(vInf) && !isfinite(vNaN) && !isinf(vNaN) ) ? 1 : 0;
     res[6] = ( (zero * vInf != zero * vInf) && (vInf - vInf != vInf - vInf) ) ? 1 : 0; // 0 vInf and vInf - vInf are NaN
+}
+
+// buffers: 1 the pairs a0 b0 a1 b1 ..., 2 for each pair the high and low parts of its product, then of its sum; the
+// window's x range is the pairs' indices
+OFXS_GPU_KERNEL(sxGPUTestRounding)(OFXS_GPU_ARG_PARAMS(OfxsGPUProbeParams, p),
+                                   OFXS_GPU_ARG_BUFFER(const float, pairs, 1),
+                                   OFXS_GPU_ARG_BUFFER(float, res, 2) OFXS_GPU_KERNEL_IDS)
+{
+    const int i = p->win.x1 + OFXS_GPU_ID_X;
+
+    if ( (OFXS_GPU_ID_Y != 0) || (i >= p->win.x2) ) {
+        return;
+    }
+    const OfxsGPUFF prod = ofxsGPUTwoProd(pairs[2 * i], pairs[2 * i + 1]);
+    const OfxsGPUFF sum = ofxsGPUTwoSum(pairs[2 * i], pairs[2 * i + 1]);
+    res[4 * i] = prod.hi;
+    res[4 * i + 1] = prod.lo;
+    res[4 * i + 2] = sum.hi;
+    res[4 * i + 3] = sum.lo;
 }
 
 // buffers: 1 the int fields of the three blocks, 2 their float fields, in declaration order (a block per launch: the
