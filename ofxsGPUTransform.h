@@ -277,8 +277,10 @@ ofxsGPUTransformPixelTaps(const OfxsGPUTransformParams& p,
         const double R1 = ofxsFilterFelineRadius(s1), R2min = ofxsFilterFelineRadius(s2min), R2max = ofxsFilterFelineRadius(s2max);
         const double T1 = std::sqrt(R1 * R1 + rho * rho), T2 = std::sqrt(R2min * R2min + rho * rho);
         // ofxsFilterFelineLine's count, which grows with 2 T1 / T2 - 1, and its probes: the 2 m + 1 whole ones, and the
-        // two fractional ends
-        const double count = (std::min)( (std::max)(2. * T1 / T2 - 1., 1.), (double)kOfxsFilterFelineMaxProbes );
+        // two fractional ends. The count is an integer in the reals for some footprints (1 where s1 = s2), where the
+        // CPU's rounding and this bound's may fall on either side of it, and floor() and the fractional ends then give
+        // the CPU 2 more probes: the bound takes the count 1e-9 larger, far above both roundings.
+        const double count = (std::min)( (std::max)(2. * T1 / T2 - 1., 1.) * (1. + 1e-9), (double)kOfxsFilterFelineMaxProbes );
         const double m = std::floor( (count - 1.) / 2. );
         const double probes = 2. * m + 1. + ( (count > 2. * m + 1.) ? 2. : 0. );
         const double Dc = 2. * T1 / (kOfxsFilterFelineMaxProbes + 1);

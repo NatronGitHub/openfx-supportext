@@ -1260,6 +1260,38 @@ runBandChecks()
     Plate src(b);
     fill(src, Content::eNoisy, 13u);
     long nBands = 0, nPieces = 0;
+    // Feline's count on the study's frame (a 1920 x 1080 source rotated by 17 degrees and scaled to 1/4), whose
+    // isotropic footprints put the probes' count on an integer, where the CPU's and the bound's roundings differ with
+    // the compiler
+    {
+        const OFX::Matrix3x3 H = rotation(17., 1.3, -2.1, 0., 0., 0.25);
+        const OfxRectI win = { 0, 0, 480, 270 };
+        Plate frame( OfxRectI{ 0, 0, 1920, 1080 } );
+        long fails = 0;
+        for (OFX::FilterEnum filter : { OFX::eFilterCubic, OFX::eFilterLanczos6 }) {
+            OfxsGPUTransformParams p = paramsFor(filter, H, win, frame, false, false, false, OFXS_GPU_FILTER_ARITH);
+            OFX::ofxsGPUTransformDownscaleSet(p, H, frame.bounds, OFX::eFilterDownscaleFeline);
+            const double r = OFX::ofxsFilterRadius(filter);
+            for (int y = win.y1; y < win.y2; ++y) {
+                OFX::OfxsGPUJacobianBound jb;
+                const bool front = OFX::ofxsGPUTransformRowJacobianBound(H, y, win.x1, win.x2, &jb);
+                const double bound = front ? OFX::ofxsGPUTransformPixelTaps(p, OFX::eFilterDownscaleFeline, jb) : 1.;
+                for (int x = win.x1; x < win.x2; ++x) {
+                    const OFX::Point3D t = H * OFX::Point3D(x + 0.5, y + 0.5, 1.);
+                    double J[4];
+                    OFX::ofxsFilterHomographyJacobian(H, t, J);
+                    OFX::OfxsFilterFelineFootprint fp;
+                    if ( OFX::ofxsFilterFelineFootprint(filter, J[0], J[1], J[2], J[3], &fp) ) {
+                        const double N = (std::min)( std::ceil( 4. * std::sqrt(fp.line.variance) ),
+                                                     (double)OFX::OfxsFilterFelineGauss::kMaxN );
+                        const double n = 2. * r + 2. * N + 1.;
+                        fails += (bound < 2. * fp.line.n * n * n) ? 1 : 0;
+                    }
+                }
+            }
+        }
+        check(fails == 0, "bands, the study's frame: Feline's count covers its probes and Gaussians");
+    }
     for (const BandCase& cs : bandCases) {
         // the rows' bounds of |J|, over the whole row and over pieces of it, and Feline's count
         long jFails = 0, felineFails = 0;
