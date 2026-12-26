@@ -28,6 +28,16 @@ OFXS_GPU_REFERENCE_BEGIN
 #include "ofxsGPUResample.h"
 OFXS_GPU_REFERENCE_END
 
+#ifdef SX_RESAMPLE_DEVICE
+#include <algorithm>
+#include <memory>
+
+#include "ofxsGPU.h"
+#include "gpu_runtime_device.h"
+
+OFXS_GPU_DECLARE_KERNELS(sxGPUResampleKernels)
+#endif
+
 namespace {
 using SxCheck::check;
 using namespace SxResample;
@@ -44,6 +54,103 @@ referenceRender(const OfxsGPUTransformParams& p,
     std::uint8_t* d = reinterpret_cast<std::uint8_t*>( out.data() );
     R::forEachPixel(win, [&](int ix, int iy) { R::ofxsGPUTransformNone(&p, s, d, ix, iy); });
 }
+
+#ifdef SX_RESAMPLE_DEVICE
+SxGPU::Device* gDev = nullptr;
+OFX::RenderArguments gArgs;
+
+// a float RGBA image of the fake host whose data is a device buffer
+struct DeviceImage
+{
+    SxGPU::Device& dev;
+    void* buffer;
+    std::size_t bytes;
+    SxMock::Props props;
+    std::unique_ptr<OFX::Image> image;
+
+    DeviceImage(SxGPU::Device& d,
+                const OfxRectI& b,
+                const float* init)
+        : dev(d)
+        , bytes( (std::size_t)(b.x2 - b.x1) * (std::size_t)(b.y2 - b.y1) * 4 * sizeof(float) )
+    {
+        std::vector<float> zero;
+        if (!init) {
+            zero.assign(bytes / sizeof(float), -12345.f);
+            init = zero.data();
+        }
+        buffer = dev.newBuffer(bytes, init);
+        SxMock::setImageProps(props, buffer, b, b, kOfxImageComponentRGBA, kOfxBitDepthFloat, kOfxImageUnPreMultiplied, "img");
+        image.reset( new OFX::Image( props.handle() ) );
+    }
+
+    ~DeviceImage() { dev.release(buffer); }
+    DeviceImage(const DeviceImage&) = delete;
+    DeviceImage& operator=(const DeviceImage&) = delete;
+};
+
+// K launches of the kernel in one render, then the read back of the output: the time in ms
+double
+deviceRun(OfxsGPUTransformParams p,
+          DeviceImage& src,
+          DeviceImage& dst,
+          int K,
+          std::vector<float>* out)
+{
+    OFX::GPUImage s( src.image.get() ), d( dst.image.get() );
+    p.srcDesc = s.desc();
+    p.dstDesc = d.desc();
+    const OfxRectI win = { p.win.x1, p.win.y1, p.win.x2, p.win.y2 };
+    const auto t0 = std::chrono::steady_clock::now();
+    {
+        OFX::GPURender r(gDev->api(), gArgs);
+        for (int k = 0; k < K; ++k) {
+            r.launch( OFX::GPUKernels::sxGPUResampleKernels, "ofxsGPUTransformNone", p, { s, OFX::ofxsGPUOutput(d) }, win );
+        }
+    }
+    std::vector<float> v(dst.bytes / sizeof(float));
+    gDev->read( dst.buffer, dst.bytes, v.data() );
+    const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+    if (out) {
+        out->swap(v);
+    }
+
+    return ms;
+}
+
+long gDeviceRefDiff = 0; // samples where the device and the reference build differ in class
+double gDeviceRefMax = 0.; // the largest |device - reference| / R12 of the reference
+
+// the device's render, which the checks compare with the CPU, and its comparison with the reference build: of the same
+// class (the device's flushed subnormals aside, which are within the absolute floor)
+void
+render(const OfxsGPUTransformParams& p,
+       const Plate& src,
+       std::vector<float>& out)
+{
+    DeviceImage s(*gDev, src.bounds, src.data.data());
+    DeviceImage d( *gDev, OfxRectI{ p.win.x1, p.win.y1, p.win.x2, p.win.y2 }, nullptr );
+    deviceRun(p, s, d, 1, &out);
+    std::vector<float> ref;
+    referenceRender(p, src, ref);
+    for (std::size_t i = 0; i < out.size(); ++i) {
+        if ( classOf(out[i]) != classOf(ref[i]) ) {
+            ++gDeviceRefDiff;
+        } else if ( std::isfinite(out[i]) ) {
+            const double r12 = (std::max)( 1e-5 * std::fabs( (double)ref[i] ), 1e-6 );
+            gDeviceRefMax = (std::max)( gDeviceRefMax, std::fabs( (double)out[i] - (double)ref[i] ) / r12 );
+        }
+    }
+}
+#else
+void
+render(const OfxsGPUTransformParams& p,
+       const Plate& src,
+       std::vector<float>& out)
+{
+    referenceRender(p, src, out);
+}
+#endif
 
 struct Case
 {
@@ -88,7 +195,7 @@ runChecks()
                     for (int arith = 0; arith < 2; ++arith) {
                         const OfxsGPUTransformParams p = paramsFor(filter, cs.H, cs.win, src, blackOutside, deringing, false, arith);
                         std::vector<float> g;
-                        referenceRender(p, src, g);
+                        render(p, src, g);
                         Stats s;
                         compare(filter, cs.H, cs.win, src, blackOutside, g, cpu, s);
                         pastR12[arith] += s.pastR12;
@@ -122,7 +229,7 @@ runChecks()
                 cpuRender(filter, H, win, src, false, deringing != 0, false, cpu);
                 for (int arith = 0; arith < 2; ++arith) {
                     std::vector<float> g;
-                    referenceRender(paramsFor(filter, H, win, src, false, deringing != 0, false, arith), src, g);
+                    render(paramsFor(filter, H, win, src, false, deringing != 0, false, arith), src, g);
                     Stats s;
                     compare(filter, H, win, src, false, g, cpu, s);
                     check(s.pastThreshold == 0 && s.classDiff == 0,
@@ -142,7 +249,7 @@ runChecks()
         std::vector<float> cpu;
         cpuRender(OFX::eFilterLanczos6, H, win, src, false, false, true, cpu);
         std::vector<float> g;
-        referenceRender(paramsFor(OFX::eFilterLanczos6, H, win, src, false, false, true, OFXS_GPU_ARITH_MIXED), src, g);
+        render(paramsFor(OFX::eFilterLanczos6, H, win, src, false, false, true, OFXS_GPU_ARITH_MIXED), src, g);
         Stats s;
         compare(OFX::eFilterLanczos6, H, win, src, false, g, cpu, s);
         check(s.pastThreshold == 0 && s.classDiff == 0 && *std::min_element( g.begin(), g.end() ) >= 0.f,
@@ -177,21 +284,43 @@ runStudy()
           rotation(2., 20.3, 7.7, 7600., 540.) },
     };
     const OFX::FilterEnum filters[] = { OFX::eFilterCubic, OFX::eFilterKeys, OFX::eFilterLanczos4, OFX::eFilterLanczos6, OFX::eFilterSinc4 };
-    std::printf("study | case | filter | arithmetic | past R12 | largest error / R12 | largest relative | past threshold\n");
+    std::printf("study | case | filter | arithmetic | past R12 | largest error / R12 | largest relative | past threshold"
+                " | CPU ms, one thread | kernel ms\n");
     for (const StudyCase& st : studies) {
         Plate src(st.bounds);
         fill(src, st.content, 11u);
+#ifdef SX_RESAMPLE_DEVICE
+        DeviceImage ds(*gDev, src.bounds, src.data.data());
+        DeviceImage dd(*gDev, st.win, nullptr);
+#endif
         for (OFX::FilterEnum filter : filters) {
             std::vector<float> cpu;
+            const auto t0 = std::chrono::steady_clock::now();
             cpuRender(filter, st.H, st.win, src, false, false, false, cpu);
+            const double cpuMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
             for (int arith = 0; arith < 2; ++arith) {
+                const OfxsGPUTransformParams p = paramsFor(filter, st.H, st.win, src, false, false, false, arith);
                 std::vector<float> g;
-                referenceRender(paramsFor(filter, st.H, st.win, src, false, false, false, arith), src, g);
+                double kernelMs = 0.;
+#ifdef SX_RESAMPLE_DEVICE
+                // the time per launch: the median of 5 renders of 10 launches each, after one to warm up
+                deviceRun(p, ds, dd, 1, &g);
+                std::vector<double> t;
+                for (int run = 0; run < 5; ++run) {
+                    t.push_back( deviceRun(p, ds, dd, 10, nullptr) / 10. );
+                }
+                std::sort( t.begin(), t.end() );
+                kernelMs = t[2];
+#else
+                const auto t1 = std::chrono::steady_clock::now();
+                referenceRender(p, src, g);
+                kernelMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t1).count();
+#endif
                 Stats s;
                 compare(filter, st.H, st.win, src, false, g, cpu, s);
-                std::printf("study | %s | %s | %s | %.3g %% | %.3g | %.3g | %ld\n", st.name, filterName(filter),
+                std::printf("study | %s | %s | %s | %.3g %% | %.3g | %.3g | %ld | %.1f | %.2f\n", st.name, filterName(filter),
                             arith ? "float-float" : "mixed", 100. * s.pastR12 / (double)s.samples, s.maxR12Ratio,
-                            s.maxRel, s.pastThreshold + s.classDiff);
+                            s.maxRel, s.pastThreshold + s.classDiff, cpuMs, kernelMs);
             }
         }
     }
@@ -203,12 +332,46 @@ main(int argc,
      char** argv)
 {
     SxMock::install();
-    if ( (argc > 1) && !std::strcmp(argv[1], "--study") ) {
-        runStudy();
+    const bool study = (argc > 1) && !std::strcmp(argv[1], "--study");
+#ifdef SX_RESAMPLE_DEVICE
+    SxMock::Host host;
+    SxMock::currentHost() = &host;
+    std::string why;
+    std::unique_ptr<SxGPU::Device> dev = SxGPU::openDevice(&why);
+    if (!dev) {
+        std::printf("SKIPPED: %s\n", why.c_str());
 
         return 0;
     }
-    runChecks();
+    OFX::ofxsGPULoad();
+    gDev = dev.get();
+    gArgs = OFX::RenderArguments();
+    gArgs.isEnabledOpenCLRender = (dev->api() == OFX::GPUApiEnum::eGPUApiOpenCL);
+    gArgs.isEnabledMetalRender = (dev->api() == OFX::GPUApiEnum::eGPUApiMetal);
+    gArgs.pOpenCLCmdQ = gArgs.isEnabledOpenCLRender ? dev->queue() : nullptr;
+    gArgs.pMetalCmdQ = gArgs.isEnabledMetalRender ? dev->queue() : nullptr;
+    try {
+        OFX::GPURender r(dev->api(), gArgs);
+        std::printf( "device: %s\n", r.deviceName().c_str() );
+    } catch (const OFX::GPUError& e) {
+        std::printf("SKIPPED: the layer refuses the device: %s\n", e.what());
+        OFX::ofxsGPUUnload();
 
-    return SxCheck::summary("gpu resample");
+        return 0;
+    }
+#endif
+    if (study) {
+        runStudy();
+    } else {
+        runChecks();
+    }
+#ifdef SX_RESAMPLE_DEVICE
+    if (!study) {
+        std::printf("device against the reference build: %ld samples of another class, largest difference %.3g R12\n",
+                    gDeviceRefDiff, gDeviceRefMax);
+    }
+    OFX::ofxsGPUUnload();
+#endif
+
+    return study ? 0 : SxCheck::summary("gpu resample");
 }

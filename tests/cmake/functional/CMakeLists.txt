@@ -959,6 +959,17 @@ if(APPLE)
     message(STATUS "functional_gpu_no_objc: no otool, not defined")
   endif()
 endif()
+# functional_gpu_resample_device: the same checks with the kernel on the device (Metal on Apple's platforms, OpenCL
+# elsewhere, as functional_gpu_runtime), and the device's class and distance to the reference build; "SKIPPED: "
+# without a device. Its --study mode adds the kernel's time per launch.
+sx_test_program(functional_gpu_resample_device gpu_resample.cpp ${_sx_gpu_device})
+supportext_add_sources(functional_gpu_resample_device COMPONENTS GPU GPU_REFERENCE)
+supportext_gpu_kernels(functional_gpu_resample_device sxGPUResampleKernels SOURCES "${SX_SUPPORTEXT_DIR}/gpu/ofxsGPUResample.h")
+target_compile_definitions(functional_gpu_resample_device PRIVATE SX_RESAMPLE_DEVICE=1)
+target_include_directories(functional_gpu_resample_device PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+target_link_libraries(functional_gpu_resample_device PRIVATE Threads::Threads) # (GateWatchdog, gpu_runtime_device.h)
+sx_test_optimise(functional_gpu_resample_device)
+set_tests_properties(functional_gpu_resample_device PROPERTIES SKIP_REGULAR_EXPRESSION "SKIPPED: " TIMEOUT 900)
 sx_test_program(functional_choice_by_id choice_by_id.cpp)
 supportext_add_sources(functional_choice_by_id COMPONENTS SHUTTER RAMP TRANSFORM_INTERACT GENERATOR)
 # the threads case runs the fake host's std::thread suite (SxMock::setThreads)
