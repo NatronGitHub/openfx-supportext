@@ -51,6 +51,7 @@
 #include "gpu_compare.h"
 
 #include "ofxsGPU.h"
+#include "ofxsGPUProvisional.h" // the HIP properties (OFXS_GPU_PROVISIONAL_APIS)
 #include "ofxsGPUBackend.h" // GPUDetail::programBuilds(), openCLBuildOptions(), the submissions: internal, for these tests
 #include "ofxsMacros.h" // OVERRIDE
 
@@ -222,22 +223,71 @@ struct DeviceImage
     std::uint8_t* bytes() { return reinterpret_cast<std::uint8_t*>( host.data() ); }
 };
 
-OFX::RenderArguments
+// The render arguments of a test render, and the stream of a HIP render, which RenderArguments can't carry: OFX has
+// no HIP properties yet, and a host that passes the provisional ones (ofxsGPUProvisional.h) would need a change of the
+// Support library to reach the plug-in; the HIP renders take their stream through GPURender(api, queue)
+struct Args
+    : OFX::RenderArguments
+{
+    void* hipStream = nullptr;
+};
+
+// whether api is HIP, whose enumerator exists only with OFXS_GPU_PROVISIONAL_APIS
+constexpr bool
+isHIP(GPUApiEnum api)
+{
+#ifdef OFXS_GPU_PROVISIONAL_APIS
+    return api == GPUApiEnum::eGPUApiHIP;
+#else
+    return (void)api, false;
+#endif
+}
+
+Args
 renderArgs(SxGPU::Device& dev,
            void* queue)
 {
-    OFX::RenderArguments a = OFX::RenderArguments();
+    Args a;
+    static_cast<OFX::RenderArguments&>(a) = OFX::RenderArguments();
     a.isEnabledOpenCLRender = (dev.api() == GPUApiEnum::eGPUApiOpenCL);
     a.isEnabledMetalRender = (dev.api() == GPUApiEnum::eGPUApiMetal);
     a.isEnabledCudaRender = (dev.api() == GPUApiEnum::eGPUApiCUDA);
     a.pOpenCLCmdQ = a.isEnabledOpenCLRender ? queue : nullptr;
     a.pMetalCmdQ = a.isEnabledMetalRender ? queue : nullptr;
     a.pCudaStream = a.isEnabledCudaRender ? queue : nullptr;
+    a.hipStream = isHIP( dev.api() ) ? queue : nullptr;
 
     return a;
 }
 
+// a render with args, as the plug-ins start one (the HIP renders: on args.hipStream)
+OFX::GPURender
+gpuRender(GPUApiEnum api,
+          const Args& args)
+{
+    if ( isHIP(api) ) {
+        return OFX::GPURender(api, args.hipStream);
+    }
+
+    return OFX::GPURender(api, args);
+}
+
+#ifdef OFXS_GPU_PROVISIONAL_APIS
+const GPUApiEnum kAllApis[] = { GPUApiEnum::eGPUApiOpenCL, GPUApiEnum::eGPUApiMetal, GPUApiEnum::eGPUApiCUDA, GPUApiEnum::eGPUApiHIP };
+#else
 const GPUApiEnum kAllApis[] = { GPUApiEnum::eGPUApiOpenCL, GPUApiEnum::eGPUApiMetal, GPUApiEnum::eGPUApiCUDA };
+#endif
+
+OFX::GPUApiSet
+allApis()
+{
+    OFX::GPUApiSet set;
+    for (GPUApiEnum a : kAllApis) {
+        set.insert(a);
+    }
+
+    return set;
+}
 
 const char*
 apiName(GPUApiEnum api)
@@ -255,6 +305,10 @@ supportedProperty(GPUApiEnum api)
         return kOfxImageEffectPropMetalRenderSupported;
     case GPUApiEnum::eGPUApiCUDA:
         return kOfxImageEffectPropCudaRenderSupported;
+#ifdef OFXS_GPU_PROVISIONAL_APIS
+    case GPUApiEnum::eGPUApiHIP:
+        return kOfxImageEffectPropHIPRenderSupported;
+#endif
     default:
         return kOfxImageEffectPropOpenCLRenderSupported;
     }
@@ -363,12 +417,16 @@ checkApis(SxGPU::Device& dev,
     const GPUApiEnum api = dev.api();
     OFX::RenderArguments none = OFX::RenderArguments();
     check(OFX::ofxsGPUApiFromArgs(none) == GPUApiEnum::eGPUApiNone, "a CPU render: no API");
-    OFX::RenderArguments a = renderArgs( dev, dev.queue() );
-    check(statusOf([&] { OFX::ofxsGPUApiFromArgs(a); }) == kOfxStatGPURenderFailed, "an API that no describe declared fails");
+    Args a = renderArgs( dev, dev.queue() );
+    // (HIP: the render arguments carry no HIP API, the plug-in learns it from the provisional properties)
+    const bool inArgs = !isHIP(api);
+    if (inArgs) {
+        check(statusOf([&] { OFX::ofxsGPUApiFromArgs(a); }) == kOfxStatGPURenderFailed, "an API that no describe declared fails");
+    }
     {
         SxMock::Effect d(NULL);
         OFX::ImageEffectDescriptor desc( d.handle() );
-        OFX::ofxsGPUDescribe(desc, OFX::GPUApiSet{GPUApiEnum::eGPUApiOpenCL, GPUApiEnum::eGPUApiMetal, GPUApiEnum::eGPUApiCUDA});
+        OFX::ofxsGPUDescribe(desc, allApis());
         bool ok = true;
         for (GPUApiEnum a : kAllApis) {
             const bool has = OFX::GPUDetail::backendOps(a) != nullptr;
@@ -379,7 +437,7 @@ checkApis(SxGPU::Device& dev,
             check(d.props.s[kOfxImageEffectPropCudaStreamSupported] == std::vector<std::string>{ "true" }, "ofxsGPUDescribe declares CUDA streams");
         }
     }
-    check(OFX::ofxsGPUApiFromArgs(a) == api, "the API that the host enabled");
+    check(OFX::ofxsGPUApiFromArgs(a) == (inArgs ? api : GPUApiEnum::eGPUApiNone), "the API that the host enabled");
     OFX::RenderArguments two = a;
     two.isEnabledOpenCLRender = two.isEnabledMetalRender = two.isEnabledCudaRender = true;
     check(statusOf([&] { OFX::ofxsGPUApiFromArgs(two); }) == kOfxStatGPURenderFailed, "two APIs enabled fail");
@@ -400,7 +458,7 @@ checkApis(SxGPU::Device& dev,
 template <class PIX, int nC>
 void
 checkCopy(SxGPU::Device& dev,
-          const OFX::RenderArguments& args)
+          const Args& args)
 {
     const OfxRectI window = { -3, 2, 61, 37 };
     DeviceImage<PIX> src(dev, { 0, 0, 50, 40 }, nC, 1), orig(dev, { -5, 0, 64, 39 }, nC, 2), dst(dev, window, nC, -1);
@@ -431,7 +489,7 @@ checkCopy(SxGPU::Device& dev,
             p.mm.mixClamp = OFXS_GPU_MIX_CLAMP;
             p.mm.mix = mix;
             {
-                OFX::GPURender render(dev.api(), args);
+                OFX::GPURender render = gpuRender(dev.api(), args);
                 render.launch( OFX::GPUKernels::sxGPUTestKernels, "ofxsGPUCopyMaskMix", p, { s, o, m, OFX::ofxsGPUOutput(d) }, window );
             }
             const std::vector<PIX> g = dst.readBack();
@@ -498,7 +556,7 @@ checkCopy(SxGPU::Device& dev,
 // bit-identical
 void
 checkFilters(SxGPU::Device& dev,
-             const OFX::RenderArguments& args)
+             const Args& args)
 {
     const OfxRectI window = { 0, 0, 70, 45 };
     DeviceImage<float> src(dev, { 3, -2, 66, 40 }, 4, 11), dst(dev, window, 4, -1), dst2(dev, window, 4, -1);
@@ -552,7 +610,7 @@ checkFilters(SxGPU::Device& dev,
         OfxsGPUImageDesc scratchDesc;
         for (int run = 0; run < 2; ++run) {
             {
-            OFX::GPURender render(dev.api(), args); // submits its work when destroyed
+            OFX::GPURender render = gpuRender(dev.api(), args); // submits its work when destroyed
             OFX::GPUImage s( src.image.get() ), d( dst.image.get() ), d2( dst2.image.get() );
             OFX::GPUBuffer scratch = render.scratch(passWindow, 4);
             OFX::GPUBuffer weights = render.upload( table.data(), table.size() );
@@ -644,7 +702,7 @@ checkFilters(SxGPU::Device& dev,
 // reference is counted for the pairing, checkSubnormalPairing())
 void
 checkPixelFunctions(SxGPU::Device& dev,
-                    const OFX::RenderArguments& args)
+                    const Args& args)
 {
     const OfxRectI window = { 0, 0, 40, 30 };
     DeviceImage<float> src(dev, { 0, 0, 38, 30 }, 4, 21), mask(dev, window, 1, 22);
@@ -672,7 +730,7 @@ checkPixelFunctions(SxGPU::Device& dev,
         p.mm.mixClamp = (v / 12) % 3;
         p.mm.mix = 0.3f;
         {
-            OFX::GPURender render(dev.api(), args);
+            OFX::GPURender render = gpuRender(dev.api(), args);
             render.launch( OFX::GPUKernels::sxGPUTestKernels, "sxGPUTestPixel", p,
                            { s, m, OFX::ofxsGPUOutput(u), OFX::ofxsGPUOutput(d), OFX::ofxsGPUOutput(d2) }, window );
         }
@@ -793,7 +851,7 @@ checkFlushToZero()
 // of the test, read back as ints where the kernels write ints
 void
 checkDeviceSemantics(SxGPU::Device& dev,
-                     const OFX::RenderArguments& args)
+                     const Args& args)
 {
     const float probeIn[] = { 1e-40f, 1.f, 1e-20f, 1e-20f };
     const float values[] = { 0.f, 1.f, -1.f, 1.f + std::ldexp(1.f, -12) };
@@ -816,7 +874,7 @@ checkDeviceSemantics(SxGPU::Device& dev,
     gp.scaleUp = 2.75f;
     std::string name;
     {
-        OFX::GPURender r(dev.api(), args);
+        OFX::GPURender r = gpuRender(dev.api(), args);
         name = r.deviceName();
         OFX::GPUBuffer in = r.upload(probeIn, 4);
         OFX::GPUBuffer vals = r.upload(values, 4);
@@ -876,13 +934,13 @@ checkDeviceSemantics(SxGPU::Device& dev,
 
 void
 checkErrors(SxGPU::Device& dev,
-            const OFX::RenderArguments& args)
+            const Args& args)
 {
     DeviceImage<float> src(dev, { 0, 0, 16, 16 }, 4, 31), dst(dev, { 0, 0, 16, 16 }, 4, -1);
     OfxsGPUCopyParams p;
     std::memset( &p, 0, sizeof(p) );
     check(statusOf([&] {
-        OFX::GPURender r(dev.api(), args);
+        OFX::GPURender r = gpuRender(dev.api(), args);
         OFX::GPUImage s( src.image.get() ), d( dst.image.get() );
         r.launch( OFX::GPUKernels::sxGPUTestKernels, "ofxsGPUCopyMaskMix", p, { s, OFX::GPUImage(nullptr), OFX::GPUImage(nullptr), OFX::ofxsGPUOutput(d) },
                   OfxRectI{ 0, 0, 17, 16 } );
@@ -892,7 +950,7 @@ checkErrors(SxGPU::Device& dev,
     big.i[kOfxImagePropBounds] = { 0, 0, 16, 40 };
     OFX::Image bigImage( big.handle() );
     check(statusOf([&] {
-        OFX::GPURender r(dev.api(), args);
+        OFX::GPURender r = gpuRender(dev.api(), args);
         OFX::GPUImage s(&bigImage), d( dst.image.get() );
         r.launch( OFX::GPUKernels::sxGPUTestKernels, "ofxsGPUCopyMaskMix", p, { s, OFX::GPUImage(nullptr), OFX::GPUImage(nullptr), OFX::ofxsGPUOutput(d) },
                   OfxRectI{ 0, 0, 16, 16 } );
@@ -905,18 +963,18 @@ checkErrors(SxGPU::Device& dev,
     const OFX::GPUKernelSource badSource = { bad, sizeof(bad) - 1, "0000000000000000000000000000000000000000000000000000000000000bad", nullptr };
     for (int i = 0; i < 2; ++i) {
         check(statusOf([&] {
-            OFX::GPURender r(dev.api(), args);
+            OFX::GPURender r = gpuRender(dev.api(), args);
             OFX::GPUImage s( src.image.get() ), d( dst.image.get() );
             r.launch( badSource, "ofxsGPUCopyMaskMix", p, { s, OFX::GPUImage(nullptr), OFX::GPUImage(nullptr), OFX::ofxsGPUOutput(d) }, OfxRectI{ 0, 0, 16, 16 } );
         }) == kOfxStatGPURenderFailed, i ? "a build failure is remembered" : "a build failure fails");
     }
     check(statusOf([&] {
-        OFX::GPURender r(dev.api(), args);
+        OFX::GPURender r = gpuRender(dev.api(), args);
         r.scratch(OfxRectI{ 0, 0, 1 << 20, 1 << 20 }, 4);
     }) == kOfxStatGPUOutOfMemory, "a scratch buffer above the allocation limit: out of memory");
     // 4 x 1073758207 x 4294901765 bytes is 2^64 + 589804: the size must not wrap to a small buffer
     check(statusOf([&] {
-        OFX::GPURender r(dev.api(), args);
+        OFX::GPURender r = gpuRender(dev.api(), args);
         r.scratch(OfxRectI{ 0, std::numeric_limits<int>::min(), 1073758207, 2147418117 }, 1);
     }) == kOfxStatGPUOutOfMemory, "a scratch buffer whose size wraps in 64 bits: out of memory");
     for (int rowBytes : { 16 * 4 * 4 + 1, -16 * 4 * 4 }) {
@@ -927,44 +985,44 @@ checkErrors(SxGPU::Device& dev,
               fmt("row bytes %g, not a positive multiple of the sample size, fail", rowBytes));
     }
     check(statusOf([&] {
-        OFX::GPURender r(dev.api(), args);
+        OFX::GPURender r = gpuRender(dev.api(), args);
         OFX::GPUImage s( src.image.get() ), d( dst.image.get() );
         r.launch( OFX::GPUKernels::sxGPUTestKernels, "sxGPUNoSuchKernel", p, { s, OFX::GPUImage(nullptr), OFX::GPUImage(nullptr), OFX::ofxsGPUOutput(d) },
                   OfxRectI{ 0, 0, 16, 16 } );
     }) == kOfxStatGPURenderFailed, "a kernel that the source doesn't have fails");
     check(statusOf([&] {
-        OFX::GPURender r(dev.api(), args);
+        OFX::GPURender r = gpuRender(dev.api(), args);
         const OfxsGPUWeight w = { 1.f, 0.f };
         r.upload(&w, 0);
     }) == kOfxStatGPURenderFailed, "an empty table fails");
     if ( dev.outOfOrderQueue() ) {
-        const OFX::RenderArguments ooo = renderArgs( dev, dev.outOfOrderQueue() );
-        check(statusOf([&] { OFX::GPURender r(dev.api(), ooo); }) == kOfxStatGPURenderFailed, "an out-of-order OpenCL queue fails");
+        const Args ooo = renderArgs( dev, dev.outOfOrderQueue() );
+        check(statusOf([&] { OFX::GPURender r = gpuRender(dev.api(), ooo); }) == kOfxStatGPURenderFailed, "an out-of-order OpenCL queue fails");
     }
-    OFX::RenderArguments noQueue = args;
-    noQueue.pOpenCLCmdQ = noQueue.pMetalCmdQ = noQueue.pCudaStream = nullptr;
+    Args noQueue = args;
+    noQueue.pOpenCLCmdQ = noQueue.pMetalCmdQ = noQueue.pCudaStream = noQueue.hipStream = nullptr;
     if (dev.api() == GPUApiEnum::eGPUApiCUDA) {
         // a host without CUDA streams: the render uses the current context's default stream (checkReturnTime: and
         // completes before it returns)
-        check(statusOf([&] { OFX::GPURender r(dev.api(), noQueue); }) == 0, "a CUDA render without a stream");
+        check(statusOf([&] { OFX::GPURender r = gpuRender(dev.api(), noQueue); }) == 0, "a CUDA render without a stream");
     } else {
-        check(statusOf([&] { OFX::GPURender r(dev.api(), noQueue); }) == kOfxStatGPURenderFailed, "no queue fails");
+        check(statusOf([&] { OFX::GPURender r = gpuRender(dev.api(), noQueue); }) == kOfxStatGPURenderFailed, "no queue fails");
     }
 }
 
 // a render that fails after a first pass: on Metal, nothing of it runs (the command buffer is not committed); on
-// OpenCL the first pass, already enqueued, runs (Section 6.6). And the program cache: one build per device and source,
+// OpenCL the first pass, already enqueued, runs (Section 6.7). And the program cache: one build per device and source,
 // a failed build remembered, a rebuild after the last unload.
 void
 checkFailedRenderAndCache(SxGPU::Device& dev,
-                          const OFX::RenderArguments& args)
+                          const Args& args)
 {
     DeviceImage<float> src(dev, { 0, 0, 16, 16 }, 4, 31), dst(dev, { 0, 0, 16, 16 }, 4, -1), smallImg(dev, { 0, 0, 4, 4 }, 4, -1);
     OfxsGPUCopyParams p;
     std::memset( &p, 0, sizeof(p) );
     for (int how = 0; how < 2; ++how) {
         const OfxStatus st = statusOf([&] {
-            OFX::GPURender r(dev.api(), args);
+            OFX::GPURender r = gpuRender(dev.api(), args);
             OFX::GPUImage s( src.image.get() ), d( dst.image.get() ), sm( smallImg.image.get() );
             p.srcDesc = s.desc();
             p.dstDesc = d.desc();
@@ -986,12 +1044,12 @@ checkFailedRenderAndCache(SxGPU::Device& dev,
         if (dev.api() == GPUApiEnum::eGPUApiMetal) {
             check(!ran, fmt("Metal: nothing of a failed render runs (case %g)", how));
         } else {
-            std::printf("%s: the first pass of a failed render (case %d) %s\n", apiName( dev.api() ), how, ran ? "ran, as Section 6.6 says" : "did not run");
+            std::printf("%s: the first pass of a failed render (case %d) %s\n", apiName( dev.api() ), how, ran ? "ran, as Section 6.7 says" : "did not run");
         }
     }
     const unsigned long b0 = OFX::GPUDetail::programBuilds();
     {
-        OFX::GPURender r(dev.api(), args);
+        OFX::GPURender r = gpuRender(dev.api(), args);
         OFX::GPUImage s( src.image.get() ), d( dst.image.get() );
         r.launch( OFX::GPUKernels::sxGPUTestKernels, "ofxsGPUCopyMaskMix", p, { s, OFX::GPUImage(nullptr), OFX::GPUImage(nullptr), OFX::ofxsGPUOutput(d) },
                   OfxRectI{ 0, 0, 16, 16 } );
@@ -1001,7 +1059,7 @@ checkFailedRenderAndCache(SxGPU::Device& dev,
     const OFX::GPUKernelSource badSource = { bad, sizeof(bad) - 1, "00000000000000000000000000000000000000000000000000000000000bad02", nullptr };
     for (int i = 0; i < 2; ++i) {
         statusOf([&] {
-            OFX::GPURender r(dev.api(), args);
+            OFX::GPURender r = gpuRender(dev.api(), args);
             OFX::GPUImage s( src.image.get() ), d( dst.image.get() );
             r.launch( badSource, "ofxsGPUCopyMaskMix", p, { s, OFX::GPUImage(nullptr), OFX::GPUImage(nullptr), OFX::ofxsGPUOutput(d) }, OfxRectI{ 0, 0, 16, 16 } );
         });
@@ -1011,7 +1069,7 @@ checkFailedRenderAndCache(SxGPU::Device& dev,
     OFX::ofxsGPUUnload();
     OFX::ofxsGPULoad();
     check(statusOf([&] {
-        OFX::GPURender r(dev.api(), args);
+        OFX::GPURender r = gpuRender(dev.api(), args);
         OFX::GPUImage s( src.image.get() ), d( dst.image.get() );
         r.launch( OFX::GPUKernels::sxGPUTestKernels, "ofxsGPUCopyMaskMix", p, { s, OFX::GPUImage(nullptr), OFX::GPUImage(nullptr), OFX::ofxsGPUOutput(d) },
                   OfxRectI{ 0, 0, 16, 16 } );
@@ -1033,7 +1091,7 @@ checkFailedRenderAndCache(SxGPU::Device& dev,
 // (gpu_runtime_device.h)
 void
 checkSubmissions(SxGPU::Device& dev,
-                 const OFX::RenderArguments& args)
+                 const Args& args)
 {
     using OFX::GPUDetail::pendingSubmissions;
     const std::size_t kMax = OFX::GPUDetail::Submissions<int>::kMax;
@@ -1041,7 +1099,7 @@ checkSubmissions(SxGPU::Device& dev,
     OfxsGPUCopyParams p;
     std::memset( &p, 0, sizeof(p) );
     const auto render = [&] {
-        OFX::GPURender r(dev.api(), args);
+        OFX::GPURender r = gpuRender(dev.api(), args);
         OFX::GPUImage s( src.image.get() ), d( dst.image.get() );
         p.srcDesc = s.desc();
         p.dstDesc = d.desc();
@@ -1141,13 +1199,13 @@ checkSubmissions(SxGPU::Device& dev,
 // the slowest render, the evictions and allocations during the slowest, the evictions past the cap and the pool's peak
 void
 checkPool(SxGPU::Device& dev,
-          const OFX::RenderArguments& args)
+          const Args& args)
 {
     using OFX::GPUDetail::openCLPoolStats;
     DeviceImage<float> probe(dev, { 0, 0, 1, 1 }, 1, -1);
-    const auto render = [&](const OFX::RenderArguments& a,
+    const auto render = [&](const Args& a,
                             const OfxRectI& window) {
-        OFX::GPURender r(dev.api(), a);
+        OFX::GPURender r = gpuRender(dev.api(), a);
         OFX::GPUBuffer out = r.scratch(window, 4);
         R::SxGPUBusyParams p;
         p.iterations = 1;
@@ -1192,19 +1250,19 @@ checkPool(SxGPU::Device& dev,
     void* other = dev.otherQueue();
     check(other != nullptr, "a second in-order queue of the context");
     if (other) {
-        const OFX::RenderArguments args2 = renderArgs(dev, other);
+        const Args args2 = renderArgs(dev, other);
         render(args, w);
         probe.readBack();
         OFX::GPUDetail::retireSubmissions(false);
         const std::size_t pooled = openCLPoolStats().bytes;
         {
-            OFX::GPURender r(dev.api(), args2);
+            OFX::GPURender r = gpuRender(dev.api(), args2);
             static_cast<void>( r.scratch(w, 4) ); // (allocated, not used)
             check(openCLPoolStats().bytes == pooled, "a render on another queue takes none of the first queue's buffers");
         }
         const std::size_t both = openCLPoolStats().bytes; // (the second queue's render gave its buffer to the pool)
         {
-            OFX::GPURender r(dev.api(), args);
+            OFX::GPURender r = gpuRender(dev.api(), args);
             static_cast<void>( r.scratch(w, 4) ); // (allocated, not used)
             check(openCLPoolStats().bytes < both, "a render on the first queue reuses its buffers");
         }
@@ -1309,12 +1367,12 @@ checkPool(SxGPU::Device& dev,
 // a copy of 16x16 float RGBA pixels from src to dst, in a render of its own: its status
 int
 renderCopy(SxGPU::Device& dev,
-           const OFX::RenderArguments& a,
+           const Args& a,
            DeviceImage<float>& src,
            DeviceImage<float>& dst)
 {
     return statusOf([&] {
-        OFX::GPURender r(dev.api(), a);
+        OFX::GPURender r = gpuRender(dev.api(), a);
         OFX::GPUImage s( src.image.get() ), d( dst.image.get() );
         OfxsGPUCopyParams p;
         std::memset( &p, 0, sizeof(p) );
@@ -1345,7 +1403,7 @@ settledSubmissions(const DeviceImage<float>& dst)
 // checks the layer's survival; checkResetContext() checks the context-id check.)
 void
 checkHostContexts(SxGPU::Device& dev,
-                  const OFX::RenderArguments& args)
+                  const Args& args)
 {
     void* q = dev.transientQueue();
     if (!q) {
@@ -1353,7 +1411,7 @@ checkHostContexts(SxGPU::Device& dev,
 
         return;
     }
-    const OFX::RenderArguments transient = renderArgs(dev, q);
+    const Args transient = renderArgs(dev, q);
     {
         DeviceImage<float> src(dev, { 0, 0, 16, 16 }, 4, 31), dst(dev, { 0, 0, 16, 16 }, 4, -1);
         check(renderCopy(dev, transient, src, dst) == 0, "a render in a context that the host made (its module loads)");
@@ -1374,7 +1432,7 @@ checkHostContexts(SxGPU::Device& dev,
         check(kept == 0, fmt("the destroyed context's submission is released (%g kept)", (double)kept));
         // a render without a stream, whose kernel's fault (failCUDAPolls(): the wait after the kernel reports one)
         // fails it
-        OFX::RenderArguments noStream = args;
+        Args noStream = args;
         noStream.pCudaStream = nullptr;
         OFX::GPUDetail::failCUDAPolls(1);
         check(renderCopy(dev, noStream, src, dst) == kOfxStatGPURenderFailed,
@@ -1398,7 +1456,7 @@ checkHostContexts(SxGPU::Device& dev,
 // keep nothing of the context. Run at the end, since the reset releases every buffer and stream of the context.
 void
 checkResetContext(SxGPU::Device& dev,
-                  const OFX::RenderArguments& args)
+                  const Args& args)
 {
     {
         DeviceImage<float> src(dev, { 0, 0, 16, 16 }, 4, 31), dst(dev, { 0, 0, 16, 16 }, 4, -1);
@@ -1423,7 +1481,7 @@ checkResetContext(SxGPU::Device& dev,
     if (reset != 1) {
         return;
     }
-    const OFX::RenderArguments after = renderArgs( dev, dev.queue() );
+    const Args after = renderArgs( dev, dev.queue() );
     {
         DeviceImage<float> src(dev, { 0, 0, 16, 16 }, 4, 31), dst(dev, { 0, 0, 16, 16 }, 4, -1);
         check(renderCopy(dev, after, src, dst) == 0,
@@ -1445,15 +1503,15 @@ checkResetContext(SxGPU::Device& dev,
 
 void
 checkReturnTime(SxGPU::Device& dev,
-                const OFX::RenderArguments& args)
+                const Args& args)
 {
     DeviceImage<float> probe(dev, { 0, 0, 1, 1 }, 1, -1);
     // the time of the render's return and of the render and its kernel, in ms
-    const auto timedWith = [&](const OFX::RenderArguments& a,
+    const auto timedWith = [&](const Args& a,
                                int iterations) {
         const auto t0 = std::chrono::steady_clock::now();
         {
-            OFX::GPURender r(dev.api(), a);
+            OFX::GPURender r = gpuRender(dev.api(), a);
             OFX::GPUBuffer out = r.scratch(OfxRectI{ 0, 0, 1920, 1080 }, 1);
             R::SxGPUBusyParams p;
             p.iterations = iterations;
@@ -1507,7 +1565,7 @@ checkReturnTime(SxGPU::Device& dev,
     check(t.first < t.second / 2, fmt("the render returns before its kernel has run (%g ms", t.first) + fmt(" of %g ms)", t.second));
     if (dev.api() == GPUApiEnum::eGPUApiCUDA) {
         // a host without CUDA streams: OFX asks the render to complete its work before it returns
-        OFX::RenderArguments noStream = args;
+        Args noStream = args;
         noStream.pCudaStream = nullptr;
         const std::pair<double, double> u = timedWith(noStream, iterations);
         std::printf("the same render without a stream returned in %.3f ms, its kernel ran until %.3f ms\n", u.first, u.second);
@@ -1540,11 +1598,11 @@ main(int argc,
 
     if ( (argc > 1) && (std::string(argv[1]) == "--disabled") ) {
         // run with OFXS_GPU_DISABLE=1 (or a list of every API that this build has)
-        check(OFX::ofxsGPUAvailable(OFX::GPUApiSet{GPUApiEnum::eGPUApiOpenCL, GPUApiEnum::eGPUApiMetal, GPUApiEnum::eGPUApiCUDA}).empty(),
+        check(OFX::ofxsGPUAvailable(allApis()).empty(),
               "OFXS_GPU_DISABLE: no API available");
         SxMock::Effect d(NULL);
         OFX::ImageEffectDescriptor desc( d.handle() );
-        OFX::ofxsGPUDescribe(desc, OFX::GPUApiSet{GPUApiEnum::eGPUApiOpenCL, GPUApiEnum::eGPUApiMetal, GPUApiEnum::eGPUApiCUDA});
+        OFX::ofxsGPUDescribe(desc, allApis());
         bool none = true;
         for (GPUApiEnum api : kAllApis) {
             none = none && (d.props.s.count( supportedProperty(api) ) == 0);
@@ -1591,11 +1649,11 @@ main(int argc,
         // a device without what the kernels need (Section 6.3: the full profile, OpenCL C 1.2, correctly rounded
         // division and square root; PoCL's aarch64 CPU device has no correctly rounded division): every render fails
         // with kOfxStatGPURenderFailed, and the host renders on the CPU
-        const OFX::RenderArguments probeArgs = renderArgs( *dev, dev->queue() );
+        const Args probeArgs = renderArgs( *dev, dev->queue() );
         std::string refused;
         const OfxStatus st = statusOf([&] {
             try {
-                OFX::GPURender r(dev->api(), probeArgs);
+                OFX::GPURender r = gpuRender(dev->api(), probeArgs);
             } catch (const OFX::GPUError& e) {
                 refused = e.what();
                 throw;
@@ -1619,7 +1677,7 @@ main(int argc,
         TestEffect effect( mock.handle() );
         checkApis(*dev, mock, effect);
     });
-    const OFX::RenderArguments args = renderArgs( *dev, dev->queue() );
+    const Args args = renderArgs( *dev, dev->queue() );
     // the first render builds the program (the time is printed for the design document's record, Section 13)
     const auto t0 = std::chrono::steady_clock::now();
     guarded("the device semantics", [&] { checkDeviceSemantics(*dev, args); });

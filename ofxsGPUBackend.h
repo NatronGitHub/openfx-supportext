@@ -129,6 +129,13 @@ void failCUDAPolls(int n);
 /// had destroyed or reset it (its id changed)
 unsigned long staleCUDAPlaces();
 #endif
+#ifdef OFXS_GPU_HAVE_HIP
+const BackendOps& hipOps();
+/// for the tests: the next n stream-ordered allocations fail with hipErrorOutOfMemory
+void failHIPAllocations(int n);
+/// for the tests: the next n polls of a render's event report hipErrorLaunchFailure
+void failHIPPolls(int n);
+#endif
 
 /// The number of program, module or library builds of this process, failed ones included, over every backend: for
 /// the tests of the caches (one build per device and source, a failure remembered, a rebuild after the last unload)

@@ -20,7 +20,7 @@
 
 /*
  * The base of the compatibility headers of the C++-family backends of the GPU kernel dialect (doc/gpu-layer.md,
- * Section 3.2): the C++ reference build (ofxsGPUCompatCPP.h) now, and CUDA, HIP and SYCL when they come. On these
+ * Section 3.2): the C++ reference build (ofxsGPUCompatCPP.h), CUDA and HIP now, and SYCL when it comes. On these
  * backends a pointer has no address space and a kernel argument is a plain pointer, so the macros that qualify
  * pointers are empty, and the pointer, argument, integer and constant macros have one spelling for all four. The
  * integer types are built-in types and the float constants decimal literals, so that it needs no standard header:

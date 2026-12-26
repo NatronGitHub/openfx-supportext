@@ -18,7 +18,7 @@
  * ***** END LICENSE BLOCK ***** */
 
 /*
- * The backends of SupportExt's GPU layer for the CUDA family (doc/gpu-layer.md, Sections 6.5, 6.6 and 7): CUDA
+ * The backends of SupportExt's GPU layer for the CUDA family (doc/gpu-layer.md, Sections 6.5, 6.7 and 7): CUDA
  * (ofxsGPUCUDA.cpp) and HIP (ofxsGPUHIP.cpp), which share their host flow, written once here over a driver adapter
  * API that each backend defines:
  * - the kernels come compiled ahead of time, a fat binary embedded next to their text (GPUKernelBinaries), which the
@@ -415,7 +415,7 @@ public:
             return reinterpret_cast<void*>( static_cast<std::uintptr_t>(p) );
         }
 
-        // an enqueued launch can't be withdrawn: the earlier passes run (Section 6.6)
+        // an enqueued launch can't be withdrawn: the earlier passes run (Section 6.7)
         void discard() noexcept override {}
 
         void launch(const GPUKernelSource& source,

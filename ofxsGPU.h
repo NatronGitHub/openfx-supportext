@@ -263,7 +263,7 @@ ofxsGPUSeparableFirstPass(const OfxRectI& renderWindow,
     return window;
 }
 /// A device binary of a kernel source, compiled ahead of time by supportext_gpu_kernels() (Section 5): a CUDA fat
-/// binary (PTX and machine code), or null and 0 where the target doesn't build it
+/// binary (PTX and machine code), a HIP code object bundle, or null and 0 where the target doesn't build it
 struct GPUDeviceBinary
 {
     const unsigned char* data;
@@ -274,6 +274,7 @@ struct GPUDeviceBinary
 struct GPUKernelBinaries
 {
     GPUDeviceBinary cuda; ///< the component GPU_CUDA: nvcc's fat binary
+    GPUDeviceBinary hip; ///< the component GPU_HIP: hipcc's code object bundle (AMD), or nvcc's fat binary (NVIDIA)
 };
 
 /// A kernel source embedded by supportext_gpu_kernels() (Section 5): the text with its includes inlined, its length
@@ -291,13 +292,17 @@ struct GPUKernelSource
 #define OFXS_GPU_DECLARE_KERNELS(name) \
     namespace OFX { namespace GPUKernels { extern const ::OFX::GPUKernelSource name; } }
 
-/// The GPU APIs (Section 6.1)
+/// The GPU APIs (Section 6.1). The provisional ones exist only where OFXS_GPU_PROVISIONAL_APIS is defined, which a
+/// target defines on all its sources (cmake/SupportExt.cmake, GPU_HIP)
 enum class GPUApiEnum
 {
     eGPUApiNone,
     eGPUApiOpenCL,
     eGPUApiMetal,
-    eGPUApiCUDA
+    eGPUApiCUDA,
+#ifdef OFXS_GPU_PROVISIONAL_APIS
+    eGPUApiHIP ///< provisional: OFX has no HIP properties yet (ofxsGPUProvisional.h, Section 6.6)
+#endif
 };
 
 /// A set of GPU APIs: GPUApiSet{GPUApiEnum::eGPUApiOpenCL, GPUApiEnum::eGPUApiMetal}
@@ -472,7 +477,7 @@ class Backend;
 /// One per GPU render action (Section 6.1): the host's queue, the device found from it, the render's scratch and
 /// uploaded buffers, and the launches. Every method throws a GPUError on failure; the destructor releases the
 /// buffers and submits the launched work without waiting for it, unless an exception is unwinding the render, where
-/// it submits nothing that the API lets it withdraw (Section 6.6). Not copyable.
+/// it submits nothing that the API lets it withdraw (Section 6.7). Not copyable.
 class GPURender
 {
 public:

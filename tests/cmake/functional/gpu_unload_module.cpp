@@ -17,14 +17,7 @@ render(int api,
 {
     try {
         const OFX::GPUApiEnum e = static_cast<OFX::GPUApiEnum>(api);
-        OFX::RenderArguments a = OFX::RenderArguments();
-        a.isEnabledOpenCLRender = (e == OFX::GPUApiEnum::eGPUApiOpenCL);
-        a.isEnabledMetalRender = (e == OFX::GPUApiEnum::eGPUApiMetal);
-        a.isEnabledCudaRender = (e == OFX::GPUApiEnum::eGPUApiCUDA);
-        a.pOpenCLCmdQ = a.isEnabledOpenCLRender ? queue : nullptr;
-        a.pMetalCmdQ = a.isEnabledMetalRender ? queue : nullptr;
-        a.pCudaStream = a.isEnabledCudaRender ? queue : nullptr;
-        OFX::GPURender r(e, a);
+        OFX::GPURender r(e, queue); // (the queue as the host passes it, for every API)
         const float values[4] = { 0.f, 1.f, -1.f, 1.f + 1.f / 4096 };
         OFX::GPUBuffer in = r.upload(values, 4);
         OFX::GPUBuffer out = r.scratch(OfxRectI{ 0, 0, 8, 1 }, 1);
