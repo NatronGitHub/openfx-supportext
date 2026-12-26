@@ -44,6 +44,7 @@
 #include "ofxGPURender.h"
 
 #include "ofxsGPUBackend.h"
+#include "ofxsGPUPool.h"
 
 // LoadLibraryExW, GetProcAddress (<windows.h> may already have come in through ofxsImageEffect.h's ofxsHWNDInteract.h)
 #ifdef _WIN32
@@ -316,157 +317,9 @@ struct Buffer
     std::size_t bytes = 0; // its size class (Pool::sizeClass())
 };
 
-// The buffers of the finished renders, per context, for the later renders on the same queue to reuse instead of
-// allocating (Section 4.3): NVIDIA's clReleaseMemObject of a buffer that a command has used waits until the commands
-// queued on its queue have run, the host's included, so a buffer that the layer released at a later render's start
-// would make that render wait for the host's work (Section 6.3). The sizes are rounded up to classes 2^(1/2) apart, so
-// that renders whose windows vary reuse the same buffers. A context's pool keeps at most the larger of 256 MB and twice
-// the largest working set of a render seen on it, and at most 1/8 of the device's memory; past that, the oldest buffers
-// are released, which may wait. ofxsGPUPurge(), the last ofxsGPUUnload() and an allocation, a write or a launch that
-// fails for want of memory release them all. The releases happen after the mutex is unlocked, as for the submissions.
-class Pool
-{
-public:
-    static constexpr std::size_t kFloor = std::size_t(256) << 20;
-
-    /// the size of the class of bytes: the smallest of 2^n and 2^n * 2^(1/2) (rounded up to 256 bytes) that holds it
-    static std::size_t sizeClass(std::size_t bytes)
-    {
-        std::size_t p = 256;
-        while ( p < bytes && p <= (std::numeric_limits<std::size_t>::max() >> 1) ) {
-            p <<= 1;
-        }
-        if (p < bytes) {
-            return bytes;
-        }
-        // (between p/2 and p: p/2 * 2^(1/2), 181/128 = 1.4140625 being 2^(1/2) rounded down to 1/128, then up to 256 bytes)
-        const std::size_t mid = ( (p / 256 * 181 + 255) / 256 ) * 256;
-
-        return (p > 256 && mid >= bytes) ? mid : p;
-    }
-
-    /// moves to *out a buffer of the context and queue, of flags and exactly bytes (a size class): false if there is none
-    bool take(cl_context context,
-              cl_command_queue queue,
-              cl_bitfield flags,
-              std::size_t bytes,
-              Buffer* out)
-    {
-        std::lock_guard<std::mutex> lock(_mutex);
-        const auto c = _free.find(context);
-        if ( c == _free.end() ) {
-            return false;
-        }
-        std::deque<Buffer>& list = c->second.buffers;
-        for (auto it = list.rbegin(); it != list.rend(); ++it) { // (the newest first)
-            if ( (it->queue == queue) && (it->flags == flags) && (it->bytes == bytes) ) {
-                *out = std::move(*it);
-                list.erase(std::next(it).base());
-                c->second.total -= out->bytes;
-
-                return true;
-            }
-        }
-
-        return false;
-    }
-
-    /// keeps the buffers of a render whose commands have all completed, and whose working set was workingSet bytes, on
-    /// a device whose memory is deviceMemory bytes
-    void give(cl_context context,
-              std::vector<Buffer> buffers,
-              std::size_t workingSet,
-              std::uint64_t deviceMemory)
-    {
-        std::vector<Buffer> evicted; // destroyed after the lock is released
-        {
-            std::lock_guard<std::mutex> lock(_mutex);
-            Free& f = _free[context];
-            f.largestSet = std::max(f.largestSet, workingSet);
-            for (Buffer& b : buffers) {
-                f.total += b.bytes;
-                f.buffers.push_back( std::move(b) );
-            }
-            const std::uint64_t cap = std::min<std::uint64_t>(std::max(kFloor, 2 * f.largestSet), deviceMemory / 8);
-            while ( (f.total > cap) && !f.buffers.empty() ) {
-                f.total -= f.buffers.front().bytes;
-                evicted.push_back( std::move( f.buffers.front() ) );
-                f.buffers.pop_front();
-            }
-            _evictions += evicted.size();
-            _peakKept = std::max(_peakKept, f.total + bytesLocked(context));
-        }
-    }
-
-    /// releases every buffer of the context (an allocation, a write or a launch that failed for want of memory), or of all
-    /// with null
-    void clear(cl_context context = nullptr)
-    {
-        std::map<cl_context, Free> released; // destroyed after the lock is released
-        {
-            std::lock_guard<std::mutex> lock(_mutex);
-            if (!context) {
-                released.swap(_free);
-                _peakKept = 0;
-            } else {
-                const auto c = _free.find(context);
-                if ( c != _free.end() ) {
-                    released.insert( std::move(*c) );
-                    _free.erase(c);
-                }
-            }
-        }
-    }
-
-    /// the bytes kept, the evictions past the cap, and the largest total kept since the last clear() of every context
-    /// (for the tests)
-    std::size_t bytes() const
-    {
-        std::lock_guard<std::mutex> lock(_mutex);
-
-        return bytesLocked(nullptr);
-    }
-
-    std::size_t evictions() const
-    {
-        std::lock_guard<std::mutex> lock(_mutex);
-
-        return _evictions;
-    }
-
-    std::size_t peakKept() const
-    {
-        std::lock_guard<std::mutex> lock(_mutex);
-
-        return _peakKept;
-    }
-
-private:
-    struct Free
-    {
-        std::deque<Buffer> buffers; // the oldest first
-        std::size_t total = 0;
-        std::size_t largestSet = 0;
-    };
-
-    // the bytes of every context but except (with _mutex held)
-    std::size_t bytesLocked(cl_context except) const
-    {
-        std::size_t n = 0;
-        for (const auto& c : _free) {
-            if (c.first != except) {
-                n += c.second.total;
-            }
-        }
-
-        return n;
-    }
-
-    mutable std::mutex _mutex;
-    std::map<cl_context, Free> _free;
-    std::size_t _evictions = 0;
-    std::size_t _peakKept = 0; // (the buffers in use are not counted)
-};
+// the pool of the finished renders' buffers (ofxsGPUPool.h, Section 4.3): NVIDIA's clReleaseMemObject of a buffer that a
+// command has used waits until the commands queued on its queue have run, the host's included (Section 6.3)
+using Pool = BufferPool<cl_context, Buffer>;
 
 Pool&
 pool()
