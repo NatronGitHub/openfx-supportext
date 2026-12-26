@@ -349,7 +349,8 @@ ofxsGPUSincWeights(int filter,
 }
 
 // The taps of one axis of the separable filters: the first tap and their number n, and the weights, float (w) and
-// float-float (wf, filled for OFXS_GPU_ARITH_FF only: the float ones serve the CPU's limit rule on non-finite taps)
+// float-float (wf, filled for OFXS_GPU_ARITH_FF only; the recomputation of non-finite samples computes them in both
+// arithmetics)
 typedef struct OfxsGPUTaps
 {
     OFXS_GPU_INT64 first;
@@ -504,12 +505,20 @@ ofxsGPUInterpolateExt(OFXS_GPU_CONSTANT const OfxsGPUTransformParams* p,
         return ofxsGPUExtToFloat(ofxsGPULinearCubicExt(cubic, r[0], r[1], ay.d, clamp), 8.f);
     }
     const int clamp = p->deringing && ofxsGPUFilterUsesClamp(filter);
-    const int ff = (p->arith == OFXS_GPU_ARITH_FF);
+    // The weights in float-float in both arithmetics: the limit rule depends on which weights are 0 and on their
+    // signs, and a float BC weight next to a zero of the kernel cancels (Parzen's (1 - d)^3 / 6 near d = 1 rounds to 0
+    // where the CPU's double weight is 1e-13), which would drop or flip an infinite tap. The sinc filters' weights
+    // are float in both.
     OfxsGPUFF wx[OFXS_GPU_RESAMPLE_MAX_TAPS];
     OfxsGPUFF wy[OFXS_GPU_RESAMPLE_MAX_TAPS];
-    for (int k = 0; k < tx->n; ++k) {
-        wx[k] = ff ? tx->wf[k] : ofxsGPUMakeFF(tx->w[k], 0.f);
-        wy[k] = ff ? ty->wf[k] : ofxsGPUMakeFF(ty->w[k], 0.f);
+    if ( ofxsGPUFilterIsBC(filter) ) {
+        ofxsGPUBCWeightsFF(p->bc, ax.d, wx);
+        ofxsGPUBCWeightsFF(p->bc, ay.d, wy);
+    } else {
+        for (int k = 0; k < tx->n; ++k) {
+            wx[k] = ofxsGPUMakeFF(tx->w[k], 0.f);
+            wy[k] = ofxsGPUMakeFF(ty->w[k], 0.f);
+        }
     }
     OfxsGPUFF rows[OFXS_GPU_RESAMPLE_MAX_TAPS];
     for (int j = 0; j < ty->n; ++j) {
