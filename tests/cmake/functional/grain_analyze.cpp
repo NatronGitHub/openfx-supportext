@@ -35,7 +35,7 @@
 // - the errors, by their messages: an empty rectangle, an invalid render scale, a frame range outside the clip's or
 //   of more than kMaxSampleFrames (fetching nothing), no image, no clean image, a half-float or an Alpha sample, an
 //   Alpha source, a rectangle outside the image or only touching its edge, a rectangle too small or of more than
-//   kMaxSamplePixels (sampleWindow(), on an image of 4096 x 2049), frames or a source with another pixel aspect ratio,
+//   kMaxSamplePixels (sampleWindow(), on an image of 4096 x 4097), frames or a source with another pixel aspect ratio,
 //   a sample where no level has enough pixels, and a sample without grain (fit()'s SampleError, the same message as a
 //   direct fit's); each says what to do, and names no clean input (each plug-in labels its own, and the shared code
 //   says "the clean plate"); the errors
@@ -857,8 +857,8 @@ checkErrors()
         }
     }
     {
-        // a window of more than kMaxSamplePixels pixels is refused (an image of 4096 x 2049: its bounds only, no pixels)
-        for (int rows : { 2048, 2049 }) {
+        // a window of more than kMaxSamplePixels pixels is refused (an image of 4096 x 4097: its bounds only, no pixels)
+        for (int rows : { 4096, 4097 }) {
             SxMock::Props props;
             float pixel = 0.f;
             const OfxRectI bounds = { 0, 0, 4096, rows };
@@ -873,8 +873,8 @@ checkErrors()
             } catch (const GF::SampleError& e) {
                 error = e.what();
             }
-            check(error == ( (rows == 2048) ? std::string() : std::string("the sample rectangle is too large (4096 x 2049 pixels at "
-                                                                            "the current render scale, and at most 8388608 are "
+            check(error == ( (rows == 4096) ? std::string() : std::string("the sample rectangle is too large (4096 x 4097 pixels at "
+                                                                            "the current render scale, and at most 16777216 are "
                                                                             "allowed): draw a smaller rectangle") ),
                   "too large", ("the window of 4096 x " + std::to_string(rows) + ": \"" + error + "\"").c_str());
         }
