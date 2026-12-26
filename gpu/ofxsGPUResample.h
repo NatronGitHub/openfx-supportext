@@ -882,6 +882,25 @@ ofxsGPUPrefilterWidth(OfxsGPUFF Ja,
     return !ofxsGPUFFLess(one, w) ? one : ofxsGPUFFLess(cap, w) ? cap : w;
 }
 
+// Rows' table entries per pixel for a filter widened by w (clamped to [1, 64]): round(64 / w), in [1, 64]
+// (ofxsFilterRowsEntries)
+OFXS_GPU_FUNC int
+ofxsGPURowsEntries(OfxsGPUFF w)
+{
+    const float e = ofxsGPUFFFloor( ofxsGPUFFAdd( ofxsGPUFFDiv(ofxsGPUMakeFF(64.f, 0.f), w), ofxsGPUMakeFF(0.5f, 0.f) ) );
+
+    return (e < 1.f) ? 1 : (e > 64.f) ? 64 : (int)e;
+}
+
+// How far from the position Rows' taps have a weight, at entries per pixel: (64 R + 1/2) / entries
+// (ofxsFilterRowsReach)
+OFXS_GPU_FUNC OfxsGPUFF
+ofxsGPURowsReach(int filter,
+                 int entries)
+{
+    return ofxsGPUFFDiv( ofxsGPUMakeFF(64.f * (float)ofxsGPUFilterRadius(filter) + 0.5f, 0.f), ofxsGPUMakeFF( (float)entries, 0.f ) );
+}
+
 // ofxsFilterScalesDown: a row of J is longer than 1 + kOfxsFilterScalesDownTolerance (compared squared)
 OFXS_GPU_FUNC int
 ofxsGPUScalesDown(OFXS_GPU_CONSTANT const OfxsGPUTransformParams* p,
@@ -911,7 +930,14 @@ ofxsGPUEdgeCovers(OFXS_GPU_CONSTANT const OfxsGPUTransformParams* p,
     OfxsGPUFF hx = ofxsGPUFFMul( halfMargin, ofxsGPUFFAdd( ofxsGPUFFAbs(J[0]), ofxsGPUFFAbs(J[1]) ) );
     OfxsGPUFF hy = ofxsGPUFFMul( halfMargin, ofxsGPUFFAdd( ofxsGPUFFAbs(J[2]), ofxsGPUFFAbs(J[3]) ) );
     if ( p->edgeGrows && ofxsGPUScalesDown(p, J) ) {
-        if ( (p->downscale == OFXS_GPU_DOWNSCALE_EXACT) && (ofxsGPUFilterRadius(p->filter) > 0) ) {
+        if ( (p->downscale == OFXS_GPU_DOWNSCALE_ROWS) && (ofxsGPUFilterRadius(p->filter) > 0) ) {
+            // reach(wx) + reach(wy) - 0.5 on both axes (ofxsFilterEdgeReach, ofxsFilterRowsReach)
+            const OfxsGPUFF r = ofxsGPUFFAdd( ofxsGPUFFAdd( ofxsGPURowsReach( p->filter, ofxsGPURowsEntries(ofxsGPUPrefilterWidth(J[0], J[1])) ),
+                                                            ofxsGPURowsReach( p->filter, ofxsGPURowsEntries(ofxsGPUPrefilterWidth(J[2], J[3])) ) ),
+                                              ofxsGPUMakeFF(-0.5f, 0.f) );
+            hx = ofxsGPUFFAdd(hx, r);
+            hy = ofxsGPUFFAdd(hy, r);
+        } else if ( (p->downscale == OFXS_GPU_DOWNSCALE_EXACT) && (ofxsGPUFilterRadius(p->filter) > 0) ) {
             // R w - 0.5 on each axis, for the widths clamped (ofxsFilterEdgeReach)
             const float R = (float)ofxsGPUFilterRadius(p->filter);
             const OfxsGPUFF minusHalf = ofxsGPUMakeFF(-0.5f, 0.f);
@@ -1890,61 +1916,366 @@ ofxsGPUExact(OFXS_GPU_CONSTANT const OfxsGPUTransformParams* p,
     ofxsGPUPrefilterSum(p, src, &tx, &ty, kx, p->deringing && ofxsGPUFilterUsesClamp(filter), n, v);
 }
 
-// The per-pixel downscale paths, Supersampling and Exact (p->downscale), at the output pixel (x, y), the n channels into
-// v (transform3x3InterpolateRowOf): with Black Outside's antialiased edge (edgeCut), the derivatives are kept outside
-// the source where the output pixel's footprint, grown by the filter's reach, meets the source; beyond it, black where
-// it scales down, else the plain filter
-OFXS_GPU_FUNC void
-ofxsGPUDownscalePixel(OFXS_GPU_CONSTANT const OfxsGPUTransformParams* p,
-                      OFXS_GPU_GLOBAL const OFXS_GPU_UINT8* src,
-                      int x,
-                      int y,
-                      int n,
-                      OFXS_GPU_PRIVATE float* v)
-{
-    OfxsGPUFF fx;
-    OfxsGPUFF fy;
-    OfxsGPUFF t[3];
+// ---- Rows per pixel (doc/gpu-filters.md, Section 5.4) ----
 
-    if ( !ofxsGPUSourcePosition(p, x - p->win.x1, y - p->win.y1, &fx, &fy, t) ) {
+// kOfxsFilterRowsTableRadius * kOfxsFilterRowsTable: the table's entries run from -192 to 192
+#define OFXS_GPU_ROWS_TABLE_RN 192
+// ofxsFilterRowsMaxTaps of Lanczos6: 2 R 64 + 3
+#define OFXS_GPU_ROWS_MAX_TAPS 387
+
+// The taps of Rows along one axis (ofxsFilterRowsTaps): the n pixels from first within the reach of the position f,
+// the tap i reading the table entry e0 + i entries, the inverse of the entries' sum (float-float), and whether one of
+// the taps is black or inside the bounds
+typedef struct OfxsGPURowsAxis
+{
+    OFXS_GPU_INT64 first;
+    int n;
+    int black;
+    int any;
+    int entries;
+    int e0;
+    OfxsGPUFF inv;
+} OfxsGPURowsAxis;
+
+// the table's entry e (its double as hi then lo), 0 beyond the table
+OFXS_GPU_FUNC OfxsGPUFF
+ofxsGPURowsEntry(OFXS_GPU_GLOBAL const float* table,
+                 int e)
+{
+    if ( (e < -OFXS_GPU_ROWS_TABLE_RN) || (e > OFXS_GPU_ROWS_TABLE_RN) ) {
+        return ofxsGPUMakeFF(0.f, 0.f);
+    }
+    const int k = 2 * (e + OFXS_GPU_ROWS_TABLE_RN);
+
+    return ofxsGPUMakeFF(table[k], table[k + 1]);
+}
+
+// the normalized weight of the tap i, rounded to float (its sign and its zeros are the table's)
+OFXS_GPU_FUNC float
+ofxsGPURowsWeight(OFXS_GPU_GLOBAL const float* table,
+                  OFXS_GPU_PRIVATE const OfxsGPURowsAxis* a,
+                  int i)
+{
+    return ofxsGPUFFMul( ofxsGPURowsEntry(table, a->e0 + i * a->entries), a->inv ).hi;
+}
+
+// 0 if there is no tap or the weights sum to 0. The entry of the pixel i is the nearest to its distance
+// (i + 0.5 - f) entries, a tie going to the lower one: i entries + ceil(entries / 2 - 1/2 - f entries)
+// (ofxsFilterRowsEntryOffset)
+OFXS_GPU_FUNC int
+ofxsGPURowsAxisOf(OFXS_GPU_CONSTANT const OfxsGPUTransformParams* p,
+                  OFXS_GPU_GLOBAL const float* table,
+                  OfxsGPUFF f,
+                  OfxsGPUFF w,
+                  int b1,
+                  int b2,
+                  int r1,
+                  int r2,
+                  OFXS_GPU_PRIVATE OfxsGPURowsAxis* a)
+{
+    const int entries = ofxsGPURowsEntries(w);
+    const OfxsGPUFF reach = ofxsGPURowsReach(p->filter, entries);
+    const OfxsGPUFF g = ofxsGPUFFAdd( f, ofxsGPUMakeFF(-0.5f, 0.f) );
+    const OFXS_GPU_INT64 i1 = ofxsGPUFloorToPixel( ofxsGPUFFAdd( g, ofxsGPUFFNeg(reach) ) ) + 1;
+    const OFXS_GPU_INT64 n = ofxsGPUFloorToPixel( ofxsGPUFFAdd(g, reach) ) - i1 + 1;
+    // e0 = ceil(i1 entries + t), t = entries / 2 - 1/2 - f entries: i1 entries and f entries cancel, so the sum is in
+    // float-float and the ceil taken on it, within 2 RN of 0
+    const OfxsGPUFF t = ofxsGPUFFAdd( ofxsGPUMakeFF(0.5f * (float)entries - 0.5f, 0.f), ofxsGPUFFNeg( ofxsGPUFFMulF(f, (float)entries) ) );
+    const OfxsGPUFF E = ofxsGPUFFAdd( ofxsGPUFFOfInt( i1 * (OFXS_GPU_INT64)entries ), t );
+
+    a->first = i1;
+    a->n = (n > OFXS_GPU_ROWS_MAX_TAPS) ? OFXS_GPU_ROWS_MAX_TAPS : (int)n;
+    a->entries = entries;
+    a->black = 0;
+    a->any = 0;
+    a->e0 = 0;
+    a->inv = ofxsGPUMakeFF(0.f, 0.f);
+    if ( !(fabs(E.hi) <= 4.f * OFXS_GPU_ROWS_TABLE_RN) ) {
+        return 0; // f too large or NaN: no tap
+    }
+    const float e0 = -ofxsGPUFFFloor( ofxsGPUFFNeg(E) );
+    if ( !(fabs(e0) <= 2.f * OFXS_GPU_ROWS_TABLE_RN) || (a->n <= 0) ) {
+        return 0;
+    }
+    a->e0 = (int)e0;
+    OfxsGPUFF sum = ofxsGPUMakeFF(0.f, 0.f);
+    for (int i = 0; i < a->n; ++i) {
+        OFXS_GPU_INT64 xs = 0;
+        const int in = ofxsGPUPrefilterTapPixel(i1 + i, p->blackOutside, b1, b2, r1, r2, &xs);
+        a->black = a->black || !in;
+        a->any = a->any || in;
+        sum = ofxsGPUFFAdd( sum, ofxsGPURowsEntry(table, a->e0 + i * entries) );
+    }
+    if (sum.hi == 0.f) {
+        return 0;
+    }
+    a->inv = ofxsGPUFFDiv(ofxsGPUMakeFF(1.f, 0.f), sum);
+
+    return 1;
+}
+
+// the sample of channel c at the tap a along the row (the pixel xa of that axis) and the tap b across it (yb), the
+// axes exchanged where the row follows the source columns
+OFXS_GPU_FUNC float
+ofxsGPURowsSample(OFXS_GPU_CONSTANT const OfxsGPUTransformParams* p,
+                  OFXS_GPU_GLOBAL const OFXS_GPU_UINT8* src,
+                  int rows,
+                  OFXS_GPU_INT64 xa,
+                  OFXS_GPU_INT64 yb,
+                  int c)
+{
+    return rows ? ofxsGPUFetchSample(&p->srcDesc, src, xa, yb, c) : ofxsGPUFetchSample(&p->srcDesc, src, yb, xa, c);
+}
+
+// v clipped at 0 (ofxsFilterClipNegative): a NaN stays
+OFXS_GPU_FUNC OfxsGPUFF
+ofxsGPUExtClipNegative(OfxsGPUFF v)
+{
+    return (v.hi < 0.f) ? ofxsGPUMakeFF(0.f, 0.f) : v;
+}
+
+// Rows at the source position f with the derivatives J (ofxsFilterInterpolate2DRows), the n channels into v, with the
+// filter's table (2 * 385 floats, ofxsGPUTransformRowsTable): Impulse the nearest pixel along the row, then the
+// nearest on the row's line; else the filter along the row, widened by |Jxx| (or |Jyx| where the row follows the
+// source columns), and in each of its columns the filter across, widened by |Jyy| (|Jxy|), centred on the line. Without
+// passes, one sum of every tap with Clamp's range of the pixels read (with 0 where a black tap has a weight); with
+// Deringing (per pass) or eFilterClampNegative's Clamp (clipNegative), each column as a pass of its own, clamped and
+// clipped, then the row of column results. As in Exact, the CPU's double sums with their limits (OfxsGPUExactSum): on
+// the limits, each column's limit before the row's.
+OFXS_GPU_FUNC void
+ofxsGPURows(OFXS_GPU_CONSTANT const OfxsGPUTransformParams* p,
+            OFXS_GPU_GLOBAL const OFXS_GPU_UINT8* src,
+            OFXS_GPU_GLOBAL const float* table,
+            OfxsGPUFF fx,
+            OfxsGPUFF fy,
+            OFXS_GPU_PRIVATE const OfxsGPUFF* J,
+            int n,
+            OFXS_GPU_PRIVATE float* v)
+{
+    const int filter = p->filter;
+    const int rows = !ofxsGPUFFLess( ofxsGPUFFAbs(J[0]), ofxsGPUFFAbs(J[2]) );
+    const OfxsGPUFF along = rows ? J[0] : J[2];
+    OfxsGPUFF slope = ofxsGPUMakeFF(0.f, 0.f);
+    if (along.hi != 0.f) {
+        slope = ofxsGPUFFDiv(rows ? J[2] : J[0], along);
+        if ( !isfinite(slope.hi) || !isfinite(slope.lo) ) {
+            slope = ofxsGPUMakeFF(0.f, 0.f);
+        }
+    }
+    const OfxsGPUFF fa = rows ? fx : fy;
+    const OfxsGPUFF fc = rows ? fy : fx;
+    const OfxsGPUFF halfPixel = ofxsGPUMakeFF(0.5f, 0.f);
+
+    if (filter == OFXS_GPU_FILTER_IMPULSE) {
+        const OFXS_GPU_INT64 ia = ofxsGPUNearestPixel(fa);
+        const OfxsGPUFF d = ofxsGPUFFAdd( ofxsGPUFFAdd( ofxsGPUFFOfInt(ia), halfPixel ), ofxsGPUFFNeg(fa) );
+        const OFXS_GPU_INT64 ic = ofxsGPUNearestPixel( ofxsGPUFFAdd( fc, ofxsGPUFFMul(slope, d) ) );
+        for (int c = 0; c < n; ++c) {
+            v[c] = ofxsGPUResampleTap(p, src, rows ? ia : ic, rows ? ic : ia, c);
+        }
+
         return;
     }
-    OfxsGPUFF J[4];
-    ofxsGPUJacobian(p, t, fx, fy, J);
-    const OFXS_GPU_INT64 lo = -2147483647 - 1, hi = 2147483647; // kOfxsFilterAnywhere
-    int jcase = p->edgeCut ? ofxsGPUKeepJacobian(fx, fy, lo, lo, hi, hi, 0, J) :
-                ofxsGPUKeepJacobian(fx, fy, p->bounds.x1, p->bounds.y1, p->bounds.x2, p->bounds.y2, p->blackOutside, J);
-    if ( p->edgeCut && !ofxsGPUEdgeCovers(p, x, y, fx, fy, J) ) {
-        if ( p->edgeGrows && ofxsGPUScalesDown(p, J) ) {
-            return;
+    const OfxsGPUFF one = ofxsGPUMakeFF(1.f, 0.f);
+    const OfxsGPUFF cap = ofxsGPUMakeFF(64.f, 0.f);
+    const OfxsGPUFF aa = ofxsGPUFFAbs(along);
+    const OfxsGPUFF ac = ofxsGPUFFAbs(rows ? J[3] : J[1]);
+    const OfxsGPUFF wa = !ofxsGPUFFLess(one, aa) ? one : ofxsGPUFFLess(cap, aa) ? cap : aa;
+    const OfxsGPUFF wc = !ofxsGPUFFLess(one, ac) ? one : ofxsGPUFFLess(cap, ac) ? cap : ac;
+    const int ab1 = rows ? p->bounds.x1 : p->bounds.y1, ab2 = rows ? p->bounds.x2 : p->bounds.y2;
+    const int ar1 = rows ? p->rod.x1 : p->rod.y1, ar2 = rows ? p->rod.x2 : p->rod.y2;
+    const int cb1 = rows ? p->bounds.y1 : p->bounds.x1, cb2 = rows ? p->bounds.y2 : p->bounds.x2;
+    const int cr1 = rows ? p->rod.y1 : p->rod.x1, cr2 = rows ? p->rod.y2 : p->rod.x2;
+    OfxsGPURowsAxis ta;
+    if ( !ofxsGPURowsAxisOf(p, table, fa, wa, ab1, ab2, ar1, ar2, &ta) ) {
+        const OfxsGPUFootprint fp = ofxsGPUFootprintOf(p, filter, fx, fy);
+        for (int c = 0; c < n; ++c) {
+            v[c] = ofxsGPUInterpolate(p, src, filter, &fp, c);
         }
-        ofxsGPUJacobian(p, t, fx, fy, J);
-        jcase = ofxsGPUKeepJacobian(fx, fy, p->bounds.x1, p->bounds.y1, p->bounds.x2, p->bounds.y2, p->blackOutside, J);
+
+        return;
     }
-    if (p->downscale == OFXS_GPU_DOWNSCALE_EXACT) {
-        ofxsGPUExact(p, src, x, y, fx, fy, J, jcase, n, v);
-    } else {
-        ofxsGPUSuper(p, src, x, y, fx, fy, J, jcase, n, v);
+    float ka[OFXS_GPU_ROWS_MAX_TAPS];
+    for (int i = 0; i < ta.n; ++i) {
+        ka[i] = ofxsGPURowsWeight(table, &ta, i);
+    }
+    const float scale = 0.125f;
+    const int clamp = p->deringing && ofxsGPUFilterUsesClamp(filter);
+    const int perPass = clamp && !p->clampRange;
+    const int passes = perPass || p->clipNegative;
+    const OfxsGPUFF zero = ofxsGPUMakeFF(0.f, 0.f);
+    const OfxsGPUFF inf = ofxsGPUMakeFF(OFXS_GPU_INFINITY, 0.f);
+    const OfxsGPUFF ninf = ofxsGPUMakeFF(-OFXS_GPU_INFINITY, 0.f);
+    OfxsGPUExactSum acc[4]; // the CPU's double sum
+    OfxsGPUExactSum accL[4]; // its limit, column by column
+    OfxsGPUFF lo[4], hi[4], loL[4], hiL[4]; // Clamp's range (with passes, of the column results)
+    int any = 0;
+    int black = 0;
+    for (int c = 0; c < n; ++c) {
+        acc[c] = ofxsGPUExactSumInit();
+        accL[c] = ofxsGPUExactSumInit();
+        lo[c] = loL[c] = inf;
+        hi[c] = hiL[c] = ninf;
+    }
+    for (int i = 0; i < ta.n; ++i) {
+        if (ka[i] == 0.f) {
+            continue;
+        }
+        const OFXS_GPU_INT64 ci = ta.first + i;
+        // the column's taps across the row, centred on the line
+        const OfxsGPUFF d = ofxsGPUFFAdd( ofxsGPUFFAdd( ofxsGPUFFOfInt(ci), halfPixel ), ofxsGPUFFNeg(fa) );
+        OfxsGPURowsAxis tc;
+        if ( !ofxsGPURowsAxisOf(p, table, ofxsGPUFFAdd( fc, ofxsGPUFFMul(slope, d) ), wc, cb1, cb2, cr1, cr2, &tc) ) {
+            continue;
+        }
+        OFXS_GPU_INT64 xa;
+        const int inA = ofxsGPUPrefilterTapPixel(ci, p->blackOutside, ab1, ab2, ar1, ar2, &xa);
+        if (!inA && !passes) {
+            black = 1; // a black column: a zero sample (its weights sum to 1, so one of them is not 0)
+            continue;
+        }
+        OfxsGPUExactSum col[4];
+        OfxsGPUFF clo[4], chi[4];
+        int read = 0;
+        int zeroSample = 0;
+        for (int c = 0; c < n; ++c) {
+            col[c] = ofxsGPUExactSumInit();
+            clo[c] = inf;
+            chi[c] = ninf;
+        }
+        for (int j = 0; j < tc.n; ++j) {
+            const float kc = ofxsGPURowsWeight(table, &tc, j);
+            if (kc == 0.f) {
+                continue;
+            }
+            OFXS_GPU_INT64 yb;
+            if ( !inA || !ofxsGPUPrefilterTapPixel(tc.first + j, p->blackOutside, cb1, cb2, cr1, cr2, &yb) ) {
+                zeroSample = 1; // a zero sample, in the range of a pass
+                continue;
+            }
+            read = 1;
+            for (int c = 0; c < n; ++c) {
+                const OfxsGPUFF s = ofxsGPUExtOfTap(ofxsGPURowsSample(p, src, rows, xa, yb, c), scale);
+                ofxsGPUExactSumAdd(&col[c], kc, s);
+                if (clamp) {
+                    ofxsGPURangeAdd(&clo[c], &chi[c], s);
+                }
+            }
+        }
+        any = any || read;
+        if (passes) {
+            if (perPass && zeroSample) {
+                for (int c = 0; c < n; ++c) {
+                    ofxsGPURangeAdd(&clo[c], &chi[c], zero);
+                }
+            }
+            for (int c = 0; c < n; ++c) {
+                OfxsGPUFF r = ofxsGPUExactSumDouble(&col[c]);
+                OfxsGPUFF rL = ofxsGPUExactSumLimit(&col[c]);
+                if (perPass) {
+                    r = ofxsGPUClampToPass(r, clo[c], chi[c]);
+                    rL = ofxsGPUClampToPass(rL, clo[c], chi[c]);
+                }
+                if (p->clipNegative) {
+                    r = ofxsGPUExtClipNegative(r);
+                    rL = ofxsGPUExtClipNegative(rL);
+                }
+                ofxsGPUExactSumAdd(&acc[c], ka[i], r);
+                ofxsGPUExactSumAdd(&accL[c], ka[i], rL);
+                if ( clamp && (read || zeroSample) ) {
+                    ofxsGPURangeAdd(&lo[c], &hi[c], r);
+                    ofxsGPURangeAdd(&loL[c], &hiL[c], rL);
+                }
+            }
+        } else {
+            black = black || zeroSample;
+            for (int c = 0; c < n; ++c) {
+                // the double sum of the terms ka kc v: the column's class, its signs those of ka kc v
+                const int cls = col[c].cls;
+                acc[c].cls |= (ka[i] > 0.f) ? cls : ( (cls & 4) | ( (cls & 1) << 1 ) | ( (cls & 2) >> 1 ) );
+                acc[c].f = ofxsGPUFFAdd( acc[c].f, ofxsGPUFFMulF(col[c].f, ka[i]) );
+                ofxsGPUExactSumAdd( &accL[c], ka[i], ofxsGPUExactSumLimit(&col[c]) );
+                if (clamp) {
+                    // the range of the samples read (empty in a channel whose samples are all NaN)
+                    lo[c] = ofxsGPUExtLess(clo[c], lo[c]) ? clo[c] : lo[c];
+                    hi[c] = ofxsGPUExtLess(hi[c], chi[c]) ? chi[c] : hi[c];
+                }
+            }
+        }
+    }
+    int nan = 0;
+    for (int c = 0; c < n; ++c) {
+        nan = nan || isnan(ofxsGPUExactSumDouble(&acc[c]).hi);
+    }
+    nan = nan && any;
+    for (int c = 0; c < n; ++c) {
+        OfxsGPUFF I = nan ? ofxsGPUExactSumLimit(&accL[c]) : ofxsGPUExactSumDouble(&acc[c]);
+        if (clamp && any) {
+            if (passes) {
+                I = nan ? ofxsGPUClampToPass(I, loL[c], hiL[c]) : ofxsGPUClampToPass(I, lo[c], hi[c]);
+            } else {
+                OfxsGPUFF l = lo[c], h = hi[c];
+                if (black) {
+                    l = ofxsGPUExtLess(zero, l) ? zero : l;
+                    h = ofxsGPUExtLess(h, zero) ? zero : h;
+                }
+                // std::max(l, std::min(I, h)): a NaN gives l
+                I = ofxsGPUExtLess(h, I) ? h : I;
+                I = ofxsGPUExtLess(l, I) ? I : l;
+            }
+        }
+        v[c] = any ? ofxsGPUExtToFloat(I, 8.f) : 0.f;
     }
 }
 
-// The kernels of the per-pixel downscale paths (ofxsGPUDownscalePixel), then clipNegative. buffers: 1 src, 2 dst; dst
-// has src's components. ofxsGPUTransformSuper renders Downscale Filtering Supersampling (ofxsFilterInterpolate2DSuper
-// with Box's corners, as transform3x3InterpolateRow renders it), ofxsGPUTransformExact Exact
-// (ofxsFilterInterpolate2DPrefilter); p->downscale says which, for the edge
+// The per-pixel downscale paths (p->downscale) at the output pixel (x, y) (transform3x3InterpolateRowOf): the source
+// position f, the derivatives J and their case jcase (ofxsGPUKeepJacobian). With Black Outside's antialiased edge
+// (edgeCut), and always with Rows, the derivatives are kept outside the source; where the edge doesn't cover the pixel,
+// it is black where J scales down, else it gets the plain filter (J recomputed with the source's bounds) or, with Rows,
+// its own filter with J. 0 where the pixel is black (behind the camera, or beyond the edge).
+OFXS_GPU_FUNC int
+ofxsGPUDownscaleSetup(OFXS_GPU_CONSTANT const OfxsGPUTransformParams* p,
+                      int x,
+                      int y,
+                      OFXS_GPU_PRIVATE OfxsGPUFF* fx,
+                      OFXS_GPU_PRIVATE OfxsGPUFF* fy,
+                      OFXS_GPU_PRIVATE OfxsGPUFF* J,
+                      OFXS_GPU_PRIVATE int* jcase)
+{
+    OfxsGPUFF t[3];
+
+    if ( !ofxsGPUSourcePosition(p, x - p->win.x1, y - p->win.y1, fx, fy, t) ) {
+        return 0;
+    }
+    ofxsGPUJacobian(p, t, *fx, *fy, J);
+    const int rows = (p->downscale == OFXS_GPU_DOWNSCALE_ROWS);
+    const OFXS_GPU_INT64 lo = -2147483647 - 1, hi = 2147483647; // kOfxsFilterAnywhere
+    *jcase = (p->edgeCut || rows) ? ofxsGPUKeepJacobian(*fx, *fy, lo, lo, hi, hi, 0, J) :
+             ofxsGPUKeepJacobian(*fx, *fy, p->bounds.x1, p->bounds.y1, p->bounds.x2, p->bounds.y2, p->blackOutside, J);
+    if ( p->edgeCut && !ofxsGPUEdgeCovers(p, x, y, *fx, *fy, J) ) {
+        if ( p->edgeGrows && ofxsGPUScalesDown(p, J) ) {
+            return 0;
+        }
+        if (!rows) {
+            ofxsGPUJacobian(p, t, *fx, *fy, J);
+            *jcase = ofxsGPUKeepJacobian(*fx, *fy, p->bounds.x1, p->bounds.y1, p->bounds.x2, p->bounds.y2, p->blackOutside, J);
+        }
+    }
+
+    return 1;
+}
+
+// the n channels v of the output pixel (x, y), after clipNegative
 OFXS_GPU_FUNC void
 ofxsGPUDownscaleStore(OFXS_GPU_CONSTANT const OfxsGPUTransformParams* p,
-                      OFXS_GPU_GLOBAL const OFXS_GPU_UINT8* src,
                       OFXS_GPU_GLOBAL OFXS_GPU_UINT8* dst,
                       int x,
-                      int y)
+                      int y,
+                      OFXS_GPU_PRIVATE const float* v)
 {
-    const int n = p->dstDesc.nComponents;
     const float dstMax = ofxsGPUMaxValue(p->dstDesc.depth);
-    float v[4] = { 0.f, 0.f, 0.f, 0.f };
 
-    ofxsGPUDownscalePixel(p, src, x, y, n, v);
-    for (int c = 0; c < n; ++c) {
+    for (int c = 0; c < p->dstDesc.nComponents; ++c) {
         float w = v[c];
         if ( p->clipNegative && (w < 0.f) ) {
             w = 0.f;
@@ -1953,6 +2284,11 @@ ofxsGPUDownscaleStore(OFXS_GPU_CONSTANT const OfxsGPUTransformParams* p,
     }
 }
 
+// The kernels of the per-pixel downscale paths (ofxsGPUDownscaleSetup, then the path, then clipNegative), as
+// transform3x3InterpolateRow renders them. buffers: 1 src, 2 dst (with src's components), and for Rows 3 the filter's
+// table. ofxsGPUTransformSuper: Downscale Filtering Supersampling (ofxsFilterInterpolate2DSuper with Box's corners);
+// ofxsGPUTransformExact: Exact (ofxsFilterInterpolate2DPrefilter); ofxsGPUTransformRows: Rows per pixel
+// (ofxsFilterInterpolate2DRows), Box supersampled. p->downscale says which, for the edge.
 OFXS_GPU_KERNEL(ofxsGPUTransformSuper)(OFXS_GPU_ARG_PARAMS(OfxsGPUTransformParams, p),
                                        OFXS_GPU_ARG_BUFFER(const OFXS_GPU_UINT8, src, 1),
                                        OFXS_GPU_ARG_BUFFER(OFXS_GPU_UINT8, dst, 2) OFXS_GPU_KERNEL_IDS)
@@ -1960,9 +2296,16 @@ OFXS_GPU_KERNEL(ofxsGPUTransformSuper)(OFXS_GPU_ARG_PARAMS(OfxsGPUTransformParam
     const int x = p->win.x1 + OFXS_GPU_ID_X;
     const int y = p->win.y1 + OFXS_GPU_ID_Y;
 
-    if ( (x < p->win.x2) && (y < p->win.y2) ) {
-        ofxsGPUDownscaleStore(p, src, dst, x, y);
+    if ( (x >= p->win.x2) || (y >= p->win.y2) ) {
+        return;
     }
+    float v[4] = { 0.f, 0.f, 0.f, 0.f };
+    OfxsGPUFF fx = OFXS_GPU_ZERO, fy = OFXS_GPU_ZERO, J[4] = OFXS_GPU_ZERO;
+    int jcase = 0;
+    if ( ofxsGPUDownscaleSetup(p, x, y, &fx, &fy, J, &jcase) ) {
+        ofxsGPUSuper(p, src, x, y, fx, fy, J, jcase, p->dstDesc.nComponents, v);
+    }
+    ofxsGPUDownscaleStore(p, dst, x, y, v);
 }
 
 OFXS_GPU_KERNEL(ofxsGPUTransformExact)(OFXS_GPU_ARG_PARAMS(OfxsGPUTransformParams, p),
@@ -1972,9 +2315,40 @@ OFXS_GPU_KERNEL(ofxsGPUTransformExact)(OFXS_GPU_ARG_PARAMS(OfxsGPUTransformParam
     const int x = p->win.x1 + OFXS_GPU_ID_X;
     const int y = p->win.y1 + OFXS_GPU_ID_Y;
 
-    if ( (x < p->win.x2) && (y < p->win.y2) ) {
-        ofxsGPUDownscaleStore(p, src, dst, x, y);
+    if ( (x >= p->win.x2) || (y >= p->win.y2) ) {
+        return;
     }
+    float v[4] = { 0.f, 0.f, 0.f, 0.f };
+    OfxsGPUFF fx = OFXS_GPU_ZERO, fy = OFXS_GPU_ZERO, J[4] = OFXS_GPU_ZERO;
+    int jcase = 0;
+    if ( ofxsGPUDownscaleSetup(p, x, y, &fx, &fy, J, &jcase) ) {
+        ofxsGPUExact(p, src, x, y, fx, fy, J, jcase, p->dstDesc.nComponents, v);
+    }
+    ofxsGPUDownscaleStore(p, dst, x, y, v);
+}
+
+OFXS_GPU_KERNEL(ofxsGPUTransformRows)(OFXS_GPU_ARG_PARAMS(OfxsGPUTransformParams, p),
+                                      OFXS_GPU_ARG_BUFFER(const OFXS_GPU_UINT8, src, 1),
+                                      OFXS_GPU_ARG_BUFFER(OFXS_GPU_UINT8, dst, 2),
+                                      OFXS_GPU_ARG_BUFFER(const float, table, 3) OFXS_GPU_KERNEL_IDS)
+{
+    const int x = p->win.x1 + OFXS_GPU_ID_X;
+    const int y = p->win.y1 + OFXS_GPU_ID_Y;
+
+    if ( (x >= p->win.x2) || (y >= p->win.y2) ) {
+        return;
+    }
+    float v[4] = { 0.f, 0.f, 0.f, 0.f };
+    OfxsGPUFF fx = OFXS_GPU_ZERO, fy = OFXS_GPU_ZERO, J[4] = OFXS_GPU_ZERO;
+    int jcase = 0;
+    if ( ofxsGPUDownscaleSetup(p, x, y, &fx, &fy, J, &jcase) ) {
+        if (p->filter == OFXS_GPU_FILTER_BOX) {
+            ofxsGPUSuper(p, src, x, y, fx, fy, J, jcase, p->dstDesc.nComponents, v);
+        } else {
+            ofxsGPURows(p, src, table, fx, fy, J, p->dstDesc.nComponents, v);
+        }
+    }
+    ofxsGPUDownscaleStore(p, dst, x, y, v);
 }
 
 #endif // openfx_supportext_gpu_ofxsGPUResample_h

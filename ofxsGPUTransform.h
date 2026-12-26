@@ -140,7 +140,8 @@ ofxsGPUTransformParamsSet(OfxsGPUTransformParams& p,
     p.arith = arith;
 }
 
-/// The downscale path of ofxsGPUTransformSuper (Supersampling) or ofxsGPUTransformExact (Exact), downscale, and what it
+/// The downscale path of ofxsGPUTransformSuper (Supersampling), ofxsGPUTransformExact (Exact) or ofxsGPUTransformRows
+/// (Rows, with its table: ofxsGPUTransformRowsTable), downscale, and what it
 /// needs of the source: its region of definition rod (Exact's taps are black beyond it with Black Outside), Exact's
 /// clamp mode (the plug-in's FilterClampEnum, Transform3x3Processor::setFilterClamp), and Black Outside's antialiased edge
 /// for H as transform3x3EdgeCutOf computes it: none without Black Outside, for Impulse, or where ofxsFilterEdgeBox finds
@@ -153,7 +154,8 @@ ofxsGPUTransformDownscaleSet(OfxsGPUTransformParams& p,
                              FilterClampEnum clampMode = FilterClampEnum::eFilterClampSourceRange,
                              bool grows = true)
 {
-    assert( (downscale == eFilterDownscaleSupersampling) || (downscale == eFilterDownscaleExact) );
+    assert( (downscale == eFilterDownscaleSupersampling) || (downscale == eFilterDownscaleExact) ||
+            (downscale == eFilterDownscaleRows) );
     OfxsFilterEdge edge;
     const FilterEnum filter = (FilterEnum)p.filter;
     p.downscale = (int)downscale;
@@ -169,6 +171,26 @@ ofxsGPUTransformDownscaleSet(OfxsGPUTransformParams& p,
     p.rod.y1 = rod.y1;
     p.rod.x2 = rod.x2;
     p.rod.y2 = rod.y2;
+}
+
+/// The size of Rows' table buffer, in floats (ofxsGPUTransformRowsTable)
+constexpr int kOfxsGPURowsTableFloats = 2 * (2 * kOfxsFilterRowsTableRadius * kOfxsFilterRowsTable + 1);
+
+/// Rows' table of the filter (ofxsFilterRowsTable) as ofxsGPUTransformRows reads it, its buffer 3: the
+/// kOfxsGPURowsTableFloats / 2 entries from -3 * 64 to 3 * 64, each a float-float pair (hi, lo). False for a filter
+/// outside FilterEnum. Impulse and Box read no table (any content).
+inline bool
+ofxsGPUTransformRowsTable(FilterEnum filter,
+                          float* table)
+{
+    constexpr int RN = kOfxsFilterRowsTableRadius * kOfxsFilterRowsTable;
+
+    return ofxsFilterDispatch<eFilterSetSinc>(filter, false, [&](auto f, auto) {
+        const double* k = ofxsFilterRowsTable<decltype(f)::value>();
+        for (int e = -RN; e <= RN; ++e) {
+            ofxsGPUSplitDouble(k[e], table + 2 * (e + RN));
+        }
+    });
 }
 } // namespace OFX
 
