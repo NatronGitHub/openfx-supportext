@@ -270,11 +270,28 @@ struct GPUDeviceBinary
     std::size_t size;
 };
 
-/// The binaries of a kernel source for the backends that compile ahead of time (Sections 5 and 6.5)
+/// A SYCL kernel of a kernel source (the component GPU_SYCL, Section 6.7): its name, and the function that submits it
+/// on an in-order sycl::queue* over width by height, with args the device copy of the parameter block and the
+/// buffers, writing its sycl::event to *event; it returns 0, or 1 if nArgs is not the kernel's number of pointers
+struct GPUSYCLKernel
+{
+    const char* name;
+    int (*submit)(void* queue, void* const* args, unsigned int nArgs, int width, int height, void* event);
+};
+
+/// The SYCL kernels of a kernel source, compiled with the plug-in by the SYCL compiler (Section 6.7)
+struct GPUSYCLKernels
+{
+    const GPUSYCLKernel* kernels;
+    unsigned int count;
+};
+
+/// The binaries of a kernel source for the backends that compile ahead of time (Sections 5, 6.5 to 6.7)
 struct GPUKernelBinaries
 {
     GPUDeviceBinary cuda; ///< the component GPU_CUDA: nvcc's fat binary
     GPUDeviceBinary hip; ///< the component GPU_HIP: hipcc's code object bundle (AMD), or nvcc's fat binary (NVIDIA)
+    const GPUSYCLKernels* sycl; ///< the component GPU_SYCL: the kernels' submissions, or null
 };
 
 /// A kernel source embedded by supportext_gpu_kernels() (Section 5): the text with its includes inlined, its length
@@ -301,7 +318,8 @@ enum class GPUApiEnum
     eGPUApiMetal,
     eGPUApiCUDA,
 #ifdef OFXS_GPU_PROVISIONAL_APIS
-    eGPUApiHIP ///< provisional: OFX has no HIP properties yet (ofxsGPUProvisional.h, Section 6.6)
+    eGPUApiHIP, ///< provisional: OFX has no HIP properties yet (ofxsGPUProvisional.h, Section 6.6)
+    eGPUApiSYCL ///< provisional: OFX has no SYCL properties yet (ofxsGPUProvisional.h, Section 6.7)
 #endif
 };
 
@@ -477,14 +495,14 @@ class Backend;
 /// One per GPU render action (Section 6.1): the host's queue, the device found from it, the render's scratch and
 /// uploaded buffers, and the launches. Every method throws a GPUError on failure; the destructor releases the
 /// buffers and submits the launched work without waiting for it, unless an exception is unwinding the render, where
-/// it submits nothing that the API lets it withdraw (Section 6.7). Not copyable.
+/// it submits nothing that the API lets it withdraw (Section 6.8). Not copyable.
 class GPURender
 {
 public:
     GPURender(GPUApiEnum api, const RenderArguments& args);
     /// For the APIs whose queue the render arguments don't carry (the provisional HIP and SYCL APIs,
     /// ofxsGPUProvisional.h): the queue or stream that the host passed for api, as GPURender(api, args) takes it from
-    /// args (a cl_command_queue, an id<MTLCommandQueue>, a cudaStream_t or null)
+    /// args (a cl_command_queue, an id<MTLCommandQueue>, a cudaStream_t or null), or a hipStream_t, or a sycl::queue*
     GPURender(GPUApiEnum api, void* queue);
     ~GPURender();
     GPURender(const GPURender&) = delete;

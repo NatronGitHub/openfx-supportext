@@ -136,6 +136,13 @@ void failHIPAllocations(int n);
 /// for the tests: the next n polls of a render's event report hipErrorLaunchFailure
 void failHIPPolls(int n);
 #endif
+#ifdef OFXS_GPU_HAVE_SYCL
+const BackendOps& syclOps();
+/// for the tests: the next n device allocations fail as malloc_device does for want of memory (a null pointer)
+void failSYCLAllocations(int n);
+/// for the tests: the bytes of the buffers kept for reuse (Section 4.3)
+std::size_t syclPoolBytes();
+#endif
 
 /// The number of program, module or library builds of this process, failed ones included, over every backend: for
 /// the tests of the caches (one build per device and source, a failure remembered, a rebuild after the last unload)

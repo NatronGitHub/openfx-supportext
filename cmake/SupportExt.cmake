@@ -76,6 +76,13 @@
 #                       no HIP properties yet: the target must define OFXS_GPU_PROVISIONAL_APIS, the draft names of
 #                       ofxsGPUProvisional.h, which only hosts that use them answer; on platforms other than Apple's; call
 #                       supportext_add_sources() with it before supportext_gpu_kernels(); not in ALL
+#   GPU_SYCL            ofxsGPUSYCL.cpp, the SYCL backend (+ GPU), and the kernels of supportext_gpu_kernels() compiled
+#                       into the plug-in as SYCL kernels, single source: needs AdaptiveCpp (find_package(AdaptiveCpp
+#                       CONFIG), AdaptiveCpp_DIR; its targets from ACPP_TARGETS, e.g. generic), whose acpp then compiles
+#                       every source of the target (add_sycl_to_target()), and the host's SYCL implementation at run
+#                       time; OFX has no SYCL properties yet: the target must define OFXS_GPU_PROVISIONAL_APIS
+#                       (ofxsGPUProvisional.h); on platforms other than Apple's; call supportext_add_sources() with it
+#                       before supportext_gpu_kernels(); not in ALL
 # Options:
 #   ALL     every component above but GPU and GPU_REFERENCE, plus OPENGL (not OSMESA); GRAINFIT downloads pocketfft
 #           unless -DSUPPORTEXT_POCKETFFT=<path> gives it (offline builds)
@@ -348,7 +355,7 @@ function(supportext_add_sources TARGET)
       OGL_FUNCTIONS EGL OPENMP GRAINFIT)
   set(_internal GLAD OPENGL OSMESA)
   # components that ALL leaves out
-  set(_optional GPU GPU_REFERENCE GPU_CUDA GPU_HIP)
+  set(_optional GPU GPU_REFERENCE GPU_CUDA GPU_HIP GPU_SYCL)
   set(_THREADS_SOURCES            ofxsThreadSuite.cpp)
   set(_FILEOPEN_SOURCES           ofxsFileOpen.cpp)
   set(_LUT_SOURCES                ofxsLut.cpp)
@@ -388,6 +395,8 @@ function(supportext_add_sources TARGET)
   set(_GPU_CUDA_DEPENDS           GPU)
   set(_GPU_HIP_SOURCES            ofxsGPUHIP.cpp)
   set(_GPU_HIP_DEPENDS            GPU)
+  set(_GPU_SYCL_SOURCES           ofxsGPUSYCL.cpp)
+  set(_GPU_SYCL_DEPENDS           GPU)
   # components that call OpenGL, or use dlopen (glad, EGL)
   set(_gl_components TEXT OVERLAY POSITION_INTERACT TRANSFORM_INTERACT RECTANGLE_INTERACT
       GENERATOR RAMP TRACKING GLAD OGL_FUNCTIONS OPENGL)
@@ -489,6 +498,25 @@ function(supportext_add_sources TARGET)
     # HIP has no OFX properties yet: the backend uses the draft names of ofxsGPUProvisional.h (doc/gpu-layer.md,
     # Section 6.6), which the consumer enables itself with OFXS_GPU_PROVISIONAL_APIS (no SupportExt option sets it)
     target_compile_definitions(${TARGET} PRIVATE OFXS_GPU_HAVE_HIP=1)
+  endif()
+
+  if("GPU_SYCL" IN_LIST _done AND NOT "GPU_SYCL" IN_LIST _added)
+    if(APPLE)
+      message(FATAL_ERROR "supportext_add_sources(${TARGET} GPU_SYCL): SYCL is not built on Apple's platforms")
+    endif()
+    get_property(_embedded TARGET ${TARGET} PROPERTY SUPPORTEXT_GPU_KERNELS)
+    if(_embedded)
+      message(FATAL_ERROR "supportext_add_sources(${TARGET} GPU_SYCL): call it before supportext_gpu_kernels(), "
+        "which then compiles the kernels for SYCL (already embedded: ${_embedded})")
+    endif()
+    find_package(AdaptiveCpp CONFIG REQUIRED)
+    # acpp compiles and links the whole target (AdaptiveCpp sets the launch rules per target): once per target; the
+    # kernels' sources, added later by supportext_gpu_kernels(), get the dependency on acpp's options there
+    add_sycl_to_target(TARGET ${TARGET} SOURCES "${_dir}/ofxsGPUSYCL.cpp")
+    set_property(GLOBAL PROPERTY SUPPORTEXT_SYCL_OBJECT_DEPENDS "${ACPP_EXTRA_OBJECT_DEPENDS}")
+    # SYCL has no OFX properties yet: the backend uses the draft names of ofxsGPUProvisional.h (doc/gpu-layer.md,
+    # Section 6.7), which the consumer enables itself with OFXS_GPU_PROVISIONAL_APIS (no SupportExt option sets it)
+    target_compile_definitions(${TARGET} PRIVATE OFXS_GPU_HAVE_SYCL=1)
   endif()
 
   if("GPU_REFERENCE" IN_LIST _done AND NOT "GPU_REFERENCE" IN_LIST _added)
@@ -766,8 +794,14 @@ function(supportext_gpu_kernels TARGET NAME)
     list(APPEND _binaries "-DHIP_BINARY=${_hipbin}")
     list(APPEND _depends "${_hipbin}")
   endif()
+  set(_sycl_out "")
+  if("GPU_SYCL" IN_LIST _components)
+    # the SYCL source of the kernels (SupportExtGPUKernels.cmake), which acpp compiles with the target
+    set(_sycl_out "${CMAKE_CURRENT_BINARY_DIR}/supportext_gpu_kernels/${TARGET}_${NAME}_sycl.cpp")
+    list(APPEND _binaries "-DSYCL_OUTPUT=${_sycl_out}")
+  endif()
   set_property(TARGET ${TARGET} APPEND PROPERTY SUPPORTEXT_GPU_KERNELS ${NAME})
-  add_custom_command(OUTPUT "${_out}"
+  add_custom_command(OUTPUT "${_out}" ${_sycl_out}
     COMMAND "${CMAKE_COMMAND}" "-DOUTPUT=${_out}" "-DDEPFILE=${_out}.d" "-DNAME=${NAME}" "-DSOURCES=${_sources_arg}"
             "-DINCLUDE_DIRECTORIES=${_dirs_arg}" "-DGPU_DIR=${_dir}/gpu" ${_binaries} -P "${_dir}/cmake/SupportExtGPUKernels.cmake"
     DEPENDS ${_depends}
@@ -775,6 +809,12 @@ function(supportext_gpu_kernels TARGET NAME)
     COMMENT "Embedding the GPU kernels ${NAME}"
     VERBATIM)
   target_sources(${TARGET} PRIVATE "${_out}")
+  if(_sycl_out)
+    target_sources(${TARGET} PRIVATE "${_sycl_out}")
+    target_include_directories(${TARGET} PRIVATE "${_dir}/gpu" ${_dirs})
+    get_property(_sycl_depends GLOBAL PROPERTY SUPPORTEXT_SYCL_OBJECT_DEPENDS)
+    set_source_files_properties("${_sycl_out}" PROPERTIES OBJECT_DEPENDS "${_sycl_depends}")
+  endif()
 endfunction()
 
 cmake_policy(POP)

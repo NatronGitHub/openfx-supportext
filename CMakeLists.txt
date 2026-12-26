@@ -87,7 +87,7 @@ if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
   file(GLOB _sx_gpu_headers RELATIVE "${CMAKE_CURRENT_LIST_DIR}" CONFIGURE_DEPENDS "${CMAKE_CURRENT_LIST_DIR}/gpu/*.h")
   foreach(_h IN LISTS _sx_gpu_headers)
     get_filename_component(_n "${_h}" NAME_WE)
-    if(NOT _n MATCHES "^ofxsGPUCompat(OpenCL|Metal|CUDA|HIP)$")
+    if(NOT _n MATCHES "^ofxsGPUCompat(OpenCL|Metal|CUDA|HIP|SYCL)$")
       file(GENERATE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/headers/gpu_${_n}.cpp" CONTENT
            "#include \"ofxsGPUReference.h\"\nOFXS_GPU_REFERENCE_BEGIN\n#include \"${_h}\"\nOFXS_GPU_REFERENCE_END\n")
       target_sources(SupportExtGPUReferenceCheck PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/headers/gpu_${_n}.cpp")
@@ -102,10 +102,12 @@ if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
   target_include_directories(SupportExtCUDAHostCheck PRIVATE "${CMAKE_CURRENT_LIST_DIR}" "${OPENFX_DIR}/include" "${OPENFX_DIR}/Support/include")
   target_compile_definitions(SupportExtCUDAHostCheck PRIVATE OFXS_GPU_HAVE_CUDA=1)
   # the same for the HIP backend's (GPU_HIP), with the provisional HIP properties that it needs, and ofxsGPU.cpp with
-  # every backend of the CUDA family
+  # every backend of the CUDA family and SYCL's (ofxsGPUSYCL.cpp, compiled by AdaptiveCpp, only in tests/cmake where
+  # SX_GPU_SYCL is on)
   add_library(SupportExtHIPHostCheck OBJECT "${CMAKE_CURRENT_LIST_DIR}/ofxsGPUHIP.cpp" "${CMAKE_CURRENT_LIST_DIR}/ofxsGPU.cpp")
   target_include_directories(SupportExtHIPHostCheck PRIVATE "${CMAKE_CURRENT_LIST_DIR}" "${OPENFX_DIR}/include" "${OPENFX_DIR}/Support/include")
-  target_compile_definitions(SupportExtHIPHostCheck PRIVATE OFXS_GPU_HAVE_CUDA=1 OFXS_GPU_HAVE_HIP=1 OFXS_GPU_PROVISIONAL_APIS=1)
+  target_compile_definitions(SupportExtHIPHostCheck PRIVATE OFXS_GPU_HAVE_CUDA=1 OFXS_GPU_HAVE_HIP=1 OFXS_GPU_HAVE_SYCL=1
+                             OFXS_GPU_PROVISIONAL_APIS=1)
   # ofxsOGLFunctions_mesa.cpp (the OSMESA option) needs an OSMesa::OSMesa target:
   # compile it without HAVE_OSMESA, which at least checks it is a valid file
   target_sources(SupportExtCheck PRIVATE "${CMAKE_CURRENT_LIST_DIR}/ofxsOGLFunctions_mesa.cpp")

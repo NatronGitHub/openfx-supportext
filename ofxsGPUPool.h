@@ -19,7 +19,8 @@
 
 /*
  * The buffer pool of the GPU layer's backends whose release of a buffer may wait for the device (doc/gpu-layer.md,
- * Section 4.3): OpenCL's (NVIDIA's clReleaseMemObject). Internal to the component GPU, not for plug-ins.
+ * Section 4.3): OpenCL's (NVIDIA's clReleaseMemObject) and SYCL's (sycl::free). Internal to the components GPU and
+ * GPU_SYCL, not for plug-ins.
  */
 
 #ifndef openfx_supportext_ofxsGPUPool_h

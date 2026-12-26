@@ -223,21 +223,33 @@ struct DeviceImage
     std::uint8_t* bytes() { return reinterpret_cast<std::uint8_t*>( host.data() ); }
 };
 
-// The render arguments of a test render, and the stream of a HIP render, which RenderArguments can't carry: OFX has
-// no HIP properties yet, and a host that passes the provisional ones (ofxsGPUProvisional.h) would need a change of the
-// Support library to reach the plug-in; the HIP renders take their stream through GPURender(api, queue)
+// The render arguments of a test render, and the stream of a HIP render or the queue of a SYCL render, which
+// RenderArguments can't carry: OFX has no HIP or SYCL properties yet, and a host that passes the provisional ones
+// (ofxsGPUProvisional.h) would need a change of the Support library to reach the plug-in; the HIP and SYCL renders
+// take their stream or queue through GPURender(api, queue)
 struct Args
     : OFX::RenderArguments
 {
     void* hipStream = nullptr;
+    void* syclQueue = nullptr; // (a sycl::queue*)
 };
 
-// whether api is HIP, whose enumerator exists only with OFXS_GPU_PROVISIONAL_APIS
+// whether api is HIP, or SYCL, whose enumerators exist only with OFXS_GPU_PROVISIONAL_APIS
 constexpr bool
 isHIP(GPUApiEnum api)
 {
 #ifdef OFXS_GPU_PROVISIONAL_APIS
     return api == GPUApiEnum::eGPUApiHIP;
+#else
+    return (void)api, false;
+#endif
+}
+
+constexpr bool
+isSYCL(GPUApiEnum api)
+{
+#ifdef OFXS_GPU_PROVISIONAL_APIS
+    return api == GPUApiEnum::eGPUApiSYCL;
 #else
     return (void)api, false;
 #endif
@@ -256,11 +268,12 @@ renderArgs(SxGPU::Device& dev,
     a.pMetalCmdQ = a.isEnabledMetalRender ? queue : nullptr;
     a.pCudaStream = a.isEnabledCudaRender ? queue : nullptr;
     a.hipStream = isHIP( dev.api() ) ? queue : nullptr;
+    a.syclQueue = isSYCL( dev.api() ) ? queue : nullptr;
 
     return a;
 }
 
-// a render with args, as the plug-ins start one (the HIP renders: on args.hipStream)
+// a render with args, as the plug-ins start one (the HIP renders: on args.hipStream; SYCL: on args.syclQueue)
 OFX::GPURender
 gpuRender(GPUApiEnum api,
           const Args& args)
@@ -268,12 +281,16 @@ gpuRender(GPUApiEnum api,
     if ( isHIP(api) ) {
         return OFX::GPURender(api, args.hipStream);
     }
+    if ( isSYCL(api) ) {
+        return OFX::GPURender(api, args.syclQueue);
+    }
 
     return OFX::GPURender(api, args);
 }
 
 #ifdef OFXS_GPU_PROVISIONAL_APIS
-const GPUApiEnum kAllApis[] = { GPUApiEnum::eGPUApiOpenCL, GPUApiEnum::eGPUApiMetal, GPUApiEnum::eGPUApiCUDA, GPUApiEnum::eGPUApiHIP };
+const GPUApiEnum kAllApis[] = { GPUApiEnum::eGPUApiOpenCL, GPUApiEnum::eGPUApiMetal, GPUApiEnum::eGPUApiCUDA, GPUApiEnum::eGPUApiHIP,
+                                GPUApiEnum::eGPUApiSYCL };
 #else
 const GPUApiEnum kAllApis[] = { GPUApiEnum::eGPUApiOpenCL, GPUApiEnum::eGPUApiMetal, GPUApiEnum::eGPUApiCUDA };
 #endif
@@ -308,6 +325,8 @@ supportedProperty(GPUApiEnum api)
 #ifdef OFXS_GPU_PROVISIONAL_APIS
     case GPUApiEnum::eGPUApiHIP:
         return kOfxImageEffectPropHIPRenderSupported;
+    case GPUApiEnum::eGPUApiSYCL:
+        return kOfxImageEffectPropSYCLRenderSupported;
 #endif
     default:
         return kOfxImageEffectPropOpenCLRenderSupported;
@@ -418,8 +437,8 @@ checkApis(SxGPU::Device& dev,
     OFX::RenderArguments none = OFX::RenderArguments();
     check(OFX::ofxsGPUApiFromArgs(none) == GPUApiEnum::eGPUApiNone, "a CPU render: no API");
     Args a = renderArgs( dev, dev.queue() );
-    // (HIP: the render arguments carry no HIP API, the plug-in learns it from the provisional properties)
-    const bool inArgs = !isHIP(api);
+    // (HIP and SYCL: the render arguments carry neither API, the plug-in learns it from the provisional properties)
+    const bool inArgs = !isHIP(api) && !isSYCL(api);
     if (inArgs) {
         check(statusOf([&] { OFX::ofxsGPUApiFromArgs(a); }) == kOfxStatGPURenderFailed, "an API that no describe declared fails");
     }
@@ -945,16 +964,34 @@ checkErrors(SxGPU::Device& dev,
         r.launch( OFX::GPUKernels::sxGPUTestKernels, "ofxsGPUCopyMaskMix", p, { s, OFX::GPUImage(nullptr), OFX::GPUImage(nullptr), OFX::ofxsGPUOutput(d) },
                   OfxRectI{ 0, 0, 17, 16 } );
     }) == kOfxStatGPURenderFailed, "an output whose bounds don't contain the window fails");
-    // an image whose bounds need more than its buffer holds
+    // an image whose bounds need more than its buffer holds (SYCL 2020 has no query of a USM allocation's size: there,
+    // a buffer that isn't device memory of the queue's context fails instead)
     SxMock::Props big = src.props;
     big.i[kOfxImagePropBounds] = { 0, 0, 16, 40 };
     OFX::Image bigImage( big.handle() );
-    check(statusOf([&] {
-        OFX::GPURender r = gpuRender(dev.api(), args);
-        OFX::GPUImage s(&bigImage), d( dst.image.get() );
-        r.launch( OFX::GPUKernels::sxGPUTestKernels, "ofxsGPUCopyMaskMix", p, { s, OFX::GPUImage(nullptr), OFX::GPUImage(nullptr), OFX::ofxsGPUOutput(d) },
-                  OfxRectI{ 0, 0, 16, 16 } );
-    }) == kOfxStatGPURenderFailed, "a buffer smaller than its image's bounds fails");
+    if (!isSYCL( dev.api() )) {
+        check(statusOf([&] {
+            OFX::GPURender r = gpuRender(dev.api(), args);
+            OFX::GPUImage s(&bigImage), d( dst.image.get() );
+            r.launch( OFX::GPUKernels::sxGPUTestKernels, "ofxsGPUCopyMaskMix", p, { s, OFX::GPUImage(nullptr), OFX::GPUImage(nullptr), OFX::ofxsGPUOutput(d) },
+                      OfxRectI{ 0, 0, 16, 16 } );
+        }) == kOfxStatGPURenderFailed, "a buffer smaller than its image's bounds fails");
+    } else if ( !dev.gpu() ) {
+        std::printf("not checked on a SYCL CPU device: a buffer smaller than its image's bounds, or not USM device memory "
+                    "(no allocation-size query, and every pointer is host memory there)\n");
+    } else {
+        std::printf("not checked on SYCL: a buffer smaller than its image's bounds (no allocation-size query)\n");
+        float host[16 * 16 * 4] = {};
+        SxMock::Props hostProps = src.props;
+        hostProps.p[kOfxImagePropData] = { static_cast<void*>(host) };
+        OFX::Image hostImage( hostProps.handle() );
+        check(statusOf([&] {
+            OFX::GPURender r = gpuRender(dev.api(), args);
+            OFX::GPUImage s(&hostImage), d( dst.image.get() );
+            r.launch( OFX::GPUKernels::sxGPUTestKernels, "ofxsGPUCopyMaskMix", p, { s, OFX::GPUImage(nullptr), OFX::GPUImage(nullptr), OFX::ofxsGPUOutput(d) },
+                      OfxRectI{ 0, 0, 16, 16 } );
+        }) == kOfxStatGPURenderFailed, "a buffer that isn't USM device memory of the queue's context fails");
+    }
     SxMock::Props half = src.props;
     half.s[kOfxImageEffectPropPixelDepth] = { kOfxBitDepthHalf };
     OFX::Image halfImage( half.handle() );
@@ -1000,7 +1037,7 @@ checkErrors(SxGPU::Device& dev,
         check(statusOf([&] { OFX::GPURender r = gpuRender(dev.api(), ooo); }) == kOfxStatGPURenderFailed, "an out-of-order OpenCL queue fails");
     }
     Args noQueue = args;
-    noQueue.pOpenCLCmdQ = noQueue.pMetalCmdQ = noQueue.pCudaStream = noQueue.hipStream = nullptr;
+    noQueue.pOpenCLCmdQ = noQueue.pMetalCmdQ = noQueue.pCudaStream = noQueue.hipStream = noQueue.syclQueue = nullptr;
     if (dev.api() == GPUApiEnum::eGPUApiCUDA) {
         // a host without CUDA streams: the render uses the current context's default stream (checkReturnTime: and
         // completes before it returns)
@@ -1011,7 +1048,7 @@ checkErrors(SxGPU::Device& dev,
 }
 
 // a render that fails after a first pass: on Metal, nothing of it runs (the command buffer is not committed); on
-// OpenCL the first pass, already enqueued, runs (Section 6.7). And the program cache: one build per device and source,
+// OpenCL the first pass, already enqueued, runs (Section 6.8). And the program cache: one build per device and source,
 // a failed build remembered, a rebuild after the last unload.
 void
 checkFailedRenderAndCache(SxGPU::Device& dev,
@@ -1044,7 +1081,7 @@ checkFailedRenderAndCache(SxGPU::Device& dev,
         if (dev.api() == GPUApiEnum::eGPUApiMetal) {
             check(!ran, fmt("Metal: nothing of a failed render runs (case %g)", how));
         } else {
-            std::printf("%s: the first pass of a failed render (case %d) %s\n", apiName( dev.api() ), how, ran ? "ran, as Section 6.7 says" : "did not run");
+            std::printf("%s: the first pass of a failed render (case %d) %s\n", apiName( dev.api() ), how, ran ? "ran, as Section 6.8 says" : "did not run");
         }
     }
     const unsigned long b0 = OFX::GPUDetail::programBuilds();
@@ -1159,6 +1196,11 @@ checkSubmissions(SxGPU::Device& dev,
         check(OFX::GPUDetail::openCLPoolStats().bytes > 0, "the finished renders' buffers are kept for reuse");
     }
 #endif
+#ifdef OFXS_GPU_HAVE_SYCL
+    if (isSYCL( dev.api() )) {
+        check(OFX::GPUDetail::syclPoolBytes() > 0, "the finished renders' buffers are kept for reuse");
+    }
+#endif
     render();
     dst.readBack();
     OFX::ofxsGPUPurge();
@@ -1168,6 +1210,11 @@ checkSubmissions(SxGPU::Device& dev,
         check(OFX::GPUDetail::openCLPoolStats().bytes == 0, "ofxsGPUPurge() releases the buffers kept for reuse");
     }
 #endif
+#ifdef OFXS_GPU_HAVE_SYCL
+    if (isSYCL( dev.api() )) {
+        check(OFX::GPUDetail::syclPoolBytes() == 0, "ofxsGPUPurge() releases the buffers kept for reuse");
+    }
+#endif
 
     // at most Submissions::kMax are kept: past it, the oldest are released (submissions that stay queued)
     for (std::size_t i = 0; i < kMax + 6; ++i) {
@@ -1175,12 +1222,23 @@ checkSubmissions(SxGPU::Device& dev,
     }
     check(pendingSubmissions() == kMax, fmt("at most Submissions::kMax submissions are kept (%g)", kept()));
     // the last unload releases every submission, the queued ones too, and waits for no queue (no command waits on
-    // these stand-ins, OpenCL user events: releasing them is defined)
+    // these stand-ins, OpenCL user events: releasing them is defined); on SYCL, it waits for them, since AdaptiveCpp's
+    // runtime calls the plug-in's kernel launchers until they have run (Section 6.7): the stand-ins run first
+    if (isSYCL( dev.api() )) {
+        std::printf("SYCL: the last unload waits for the queued submissions: the stand-ins run first\n");
+        dst.readBack();
+    }
     OFX::ofxsGPUUnload();
     check(pendingSubmissions() == 0, fmt("the last ofxsGPUUnload() releases every submission, queued ones too (%g kept)", kept()));
     OFX::ofxsGPULoad();
 
-    // a failed submission is logged at the next render, once, and released
+    // a failed submission is logged at the next render, once, and released (SYCL events carry no error status: a
+    // kernel's fault reaches the host's asynchronous handler only)
+    if (isSYCL( dev.api() )) {
+        std::printf("not checked on SYCL: a failed submission (SYCL events carry no error)\n");
+
+        return;
+    }
     std::string key;
     void* failed = dev.fakeSubmission(true, &key);
     check(failed != nullptr && !OFX::GPUDetail::loggedOnce(key), "a failed submission, not logged yet: " + key);
@@ -1190,6 +1248,50 @@ checkSubmissions(SxGPU::Device& dev,
     check(pendingSubmissions() <= 1, fmt("the failed submission is released (%g kept)", kept()));
     dst.readBack();
 }
+
+#ifdef OFXS_GPU_HAVE_SYCL
+// the SYCL buffer pool (Section 6.7, the pool of Section 4.3): a render whose buffers are of a size class that the
+// pool has takes them; an allocation that fails releases the pool and is tried once more, then fails with
+// kOfxStatGPUOutOfMemory
+void
+checkSYCLPool(SxGPU::Device& dev,
+              const Args& args)
+{
+    using OFX::GPUDetail::syclPoolBytes;
+    DeviceImage<float> probe(dev, { 0, 0, 1, 1 }, 1, -1);
+    const auto render = [&](const OfxRectI& window) {
+        OFX::GPURender r = gpuRender(dev.api(), args);
+        OFX::GPUBuffer out = r.scratch(window, 4);
+        R::SxGPUBusyParams p;
+        p.iterations = 1;
+        r.launch( OFX::GPUKernels::sxGPUTestKernels, "sxGPUTestBusy", p, { OFX::ofxsGPUOutput(out) }, window );
+    };
+    OFX::ofxsGPUPurge();
+    render( OfxRectI{ 0, 0, 1000, 700 } );
+    probe.readBack();
+    OFX::GPUDetail::retireSubmissions(false);
+    const std::size_t pooled = syclPoolBytes();
+    {
+        OFX::GPURender r = gpuRender(dev.api(), args);
+        static_cast<void>( r.scratch(OfxRectI{ 0, 0, 990, 690 }, 4) ); // (allocated, not used)
+        check(pooled > 0 && syclPoolBytes() < pooled, "a render takes the pool's buffers of its size classes");
+    }
+    probe.readBack();
+    OFX::GPUDetail::retireSubmissions(false);
+    OFX::GPUDetail::failSYCLAllocations(1);
+    check(statusOf([&] { render( OfxRectI{ 0, 0, 300, 200 } ); }) == 0 && syclPoolBytes() == 0,
+          "an allocation that fails releases the pool, and succeeds when tried once more");
+    probe.readBack();
+    OFX::GPUDetail::retireSubmissions(false);
+    OFX::ofxsGPUPurge();
+    OFX::GPUDetail::failSYCLAllocations(2);
+    check(statusOf([&] { render( OfxRectI{ 0, 0, 300, 200 } ); }) == kOfxStatGPUOutOfMemory,
+          "an allocation that fails twice: kOfxStatGPUOutOfMemory");
+    OFX::GPUDetail::failSYCLAllocations(0);
+    probe.readBack();
+    OFX::ofxsGPUPurge();
+}
+#endif
 
 #ifndef __APPLE__
 // the OpenCL buffer pool (Section 4.3): the size classes are at most 2^(1/2) apart; a render reuses a buffer of its
@@ -1705,6 +1807,11 @@ main(int argc,
         // reset, whose check fails without the layer's context-id check, which the destroyed context can then crash)
         guarded("a reset of the host's context", [&] { checkResetContext(*dev, args); });
         guarded("the host's contexts", [&] { checkHostContexts( *dev, renderArgs( *dev, dev->queue() ) ); });
+    }
+#endif
+#ifdef OFXS_GPU_HAVE_SYCL
+    if (isSYCL( dev->api() )) {
+        guarded("the SYCL buffer pool", [&] { checkSYCLPool(*dev, args); });
     }
 #endif
     OFX::ofxsGPUUnload();

@@ -71,6 +71,7 @@ disabledApis()
             disabled = GPUApiSet{GPUApiEnum::eGPUApiOpenCL, GPUApiEnum::eGPUApiMetal, GPUApiEnum::eGPUApiCUDA};
 #ifdef OFXS_GPU_PROVISIONAL_APIS
             disabled.insert(GPUApiEnum::eGPUApiHIP);
+            disabled.insert(GPUApiEnum::eGPUApiSYCL);
 #endif
 
             return;
@@ -95,8 +96,12 @@ disabledApis()
 #ifdef OFXS_GPU_PROVISIONAL_APIS
                 disabled.insert(GPUApiEnum::eGPUApiHIP);
 #endif
+            } else if (name == "sycl") {
+#ifdef OFXS_GPU_PROVISIONAL_APIS
+                disabled.insert(GPUApiEnum::eGPUApiSYCL);
+#endif
             } else if ( !name.empty() ) {
-                GPUDetail::logOnce("disable " + name, "OFXS_GPU_DISABLE: unknown API \"" + name + "\" (1, all, or a list of opencl, metal, cuda and hip)");
+                GPUDetail::logOnce("disable " + name, "OFXS_GPU_DISABLE: unknown API \"" + name + "\" (1, all, or a list of opencl, metal, cuda, hip and sycl)");
             }
             begin = end + 1;
         }
@@ -120,7 +125,7 @@ compiledApis()
 
 const GPUApiEnum kApis[] = { GPUApiEnum::eGPUApiOpenCL, GPUApiEnum::eGPUApiMetal, GPUApiEnum::eGPUApiCUDA,
 #ifdef OFXS_GPU_PROVISIONAL_APIS
-                             GPUApiEnum::eGPUApiHIP
+                             GPUApiEnum::eGPUApiHIP, GPUApiEnum::eGPUApiSYCL
 #endif
 };
 
@@ -137,6 +142,8 @@ supportedProperty(GPUApiEnum api)
 #ifdef OFXS_GPU_PROVISIONAL_APIS
     case GPUApiEnum::eGPUApiHIP:
         return kOfxImageEffectPropHIPRenderSupported; // (provisional, ofxsGPUProvisional.h)
+    case GPUApiEnum::eGPUApiSYCL:
+        return kOfxImageEffectPropSYCLRenderSupported; // (provisional, ofxsGPUProvisional.h)
 #endif
     case GPUApiEnum::eGPUApiNone:
         break;
@@ -208,6 +215,9 @@ backends()
 #endif
 #ifdef OFXS_GPU_HAVE_HIP
         &hipOps(),
+#endif
+#ifdef OFXS_GPU_HAVE_SYCL
+        &syclOps(),
 #endif
     };
 
@@ -352,6 +362,9 @@ ofxsGPUDescribe(ImageEffectDescriptor& desc,
     if ( available.contains(GPUApiEnum::eGPUApiHIP) ) {
         // OFX 1.4 and 1.5 hosts don't know it: no throw
         desc.getPropertySet().propSetString(kOfxImageEffectPropHIPRenderSupported, "true", 0, false);
+    }
+    if ( available.contains(GPUApiEnum::eGPUApiSYCL) ) {
+        desc.getPropertySet().propSetString(kOfxImageEffectPropSYCLRenderSupported, "true", 0, false);
     }
 #endif
     std::lock_guard<std::mutex> lock(gMutex);
@@ -498,6 +511,9 @@ queueOf(GPUApiEnum api,
     case GPUApiEnum::eGPUApiHIP:
         // (the Support library's RenderArguments has no HIP stream: the plug-in passes it to GPURender(api, queue))
         fail("no HIP stream in the render arguments: OFX has no HIP properties yet");
+    case GPUApiEnum::eGPUApiSYCL:
+        // (the same for the SYCL queue)
+        fail("no SYCL queue in the render arguments: OFX has no SYCL properties yet");
 #endif
     default:
         fail("a GPU API that the render arguments don't carry");
@@ -527,7 +543,7 @@ GPURender::GPURender(GPUApiEnum api,
 GPURender::~GPURender()
 {
     if ( _backend && (std::uncaught_exceptions() > _uncaught) ) {
-        _backend->discard(); // a failure (a later launch, scratch() or upload(), or the plug-in's own): see Section 6.7
+        _backend->discard(); // a failure (a later launch, scratch() or upload(), or the plug-in's own): see Section 6.8
     }
 }
 

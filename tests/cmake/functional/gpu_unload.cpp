@@ -9,7 +9,10 @@
 // it) is tried once more, twice as long, and then fails. The layer's unload waits for no queue, but on an OpenCL driver
 // whose release of the queued render's buffers waits until the hold has run (NVIDIA's), the kernel has run before the
 // dlclose: the test then prints "SKIPPED: dlclose with pending work: not exercised on this driver", once nothing has
-// crashed (not a failure with SX_GPU_REQUIRE_DEVICE=1). A Metal or CUDA unload that waits fails it.
+// crashed (not a failure with SX_GPU_REQUIRE_DEVICE=1). A Metal or CUDA unload that waits fails it. On SYCL, the last
+// unload waits for the queued render by design (doc/gpu-layer.md, Section 6.7: AdaptiveCpp's runtime calls the
+// plug-in's kernel launchers until they have run): the watchdog opens the queue after 2 s, the unload must have waited
+// for it, and the test then unloads the binary and runs more work on the queue, which must not call into it.
 // Prints "SKIPPED: <why>" without a device or on one that the layer refuses (a failure with SX_GPU_REQUIRE_DEVICE=1),
 // or where the system keeps the binary loaded, which makes the check moot.
 #include <chrono>
@@ -49,6 +52,11 @@ main()
     typedef void (*Finish)();
     const int api = static_cast<int>( dev->api() );
     const bool opencl = (dev->api() == OFX::GPUApiEnum::eGPUApiOpenCL);
+#ifdef OFXS_GPU_PROVISIONAL_APIS
+    const bool sycl = (dev->api() == OFX::GPUApiEnum::eGPUApiSYCL);
+#else
+    const bool sycl = false;
+#endif
     // waits for the queue
     const auto wait = [&] {
         void* probe = dev->newBuffer(4, nullptr);
@@ -95,7 +103,7 @@ main()
         }
         // the watchdog opens a Metal or CUDA queue after 20 s if the render or the unload waits for it: the test then fails
         // instead of hanging
-        SxGPU::GateWatchdog watchdog(*dev, gate);
+        SxGPU::GateWatchdog watchdog( *dev, gate, std::chrono::seconds(sycl ? 2 : 20) );
         auto t0 = std::chrono::steady_clock::now();
         const int rendered = render(api, dev->queue());
         const double renderMs = since(t0);
@@ -115,6 +123,15 @@ main()
         wait();
         if (rendered != 0) {
             return skip("the plug-in binary's render failed (a device that the layer refuses)", true);
+        }
+        if (sycl) {
+            if (heldAfterRender && !heldAfterUnload && ended && (unloadMs > 1000.)) {
+                break; // (the unload waited for the hold, which the watchdog ended: exercised)
+            }
+            std::printf("FAIL: the SYCL unload didn't wait for the queued render (the render took %.1f ms, held after it: %d; "
+                        "the unload %.1f ms)\n", renderMs, heldAfterRender ? 1 : 0, unloadMs);
+
+            return 1;
         }
         if (heldAfterRender && heldAfterUnload && !ended) {
             break; // (exercised)
@@ -147,6 +164,12 @@ main()
                       "buffers waits until the queue has run its work); nothing crashed", unloadMs);
 
         return skip(why, false);
+    }
+    if (sycl) {
+        std::printf("the SYCL unload waited %.1f ms for the queued render; the plug-in binary was then unloaded, more work "
+                    "ran on the queue, and nothing called into it: passed\n", unloadMs);
+
+        return 0;
     }
     std::printf("the plug-in binary was unloaded while its kernel was queued, and nothing called into it: passed\n");
 

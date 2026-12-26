@@ -18,8 +18,8 @@
  * ***** END LICENSE BLOCK ***** */
 
 /*
- * Provisional OFX properties for the GPU APIs that OFX doesn't define yet (doc/gpu-layer.md, Section 6.6):
- * HIP. DRAFT: these names and their values are SupportExt's proposal, not part of any OFX release; a host
+ * Provisional OFX properties for the GPU APIs that OFX doesn't define yet (doc/gpu-layer.md, Sections 6.6 and 6.7):
+ * HIP and SYCL. DRAFT: these names and their values are SupportExt's proposal, not part of any OFX release; a host
  * that doesn't know them ignores them. They are defined only where OFXS_GPU_PROVISIONAL_APIS is defined, which no
  * build option of SupportExt or of its consumers does: the tests define it. They are modelled on the CUDA properties
  * of ofxGPURender.h:
@@ -28,9 +28,12 @@
  * - kOfxImageEffectPropHIPEnabled: an int of the render actions' inArgs, 1 when the host renders the action with
  *   HIP, its images then being HIP device pointers;
  * - kOfxImageEffectPropHIPStream: a pointer of the render actions' inArgs, the hipStream_t that the plug-in enqueues
- *   its work on, always set when kOfxImageEffectPropHIPEnabled is 1; the plug-in doesn't wait for its work.
+ *   its work on, always set when kOfxImageEffectPropHIPEnabled is 1; the plug-in doesn't wait for its work;
+ * - kOfxImageEffectPropSYCLRenderSupported, kOfxImageEffectPropSYCLEnabled and kOfxImageEffectPropSYCLQueue: the same
+ *   for SYCL 2020, the queue a sycl::queue* of an in-order queue, its images USM device pointers of the queue's
+ *   context; the host and the plug-in must use the same SYCL implementation, since a sycl::queue is a C++ object.
  * The Support library's RenderArguments carries none of them: a plug-in reads them only where its host library does,
- * and passes the stream to OFX::GPURender(api, queue).
+ * and passes the stream or queue to OFX::GPURender(api, queue).
  */
 
 #ifndef openfx_supportext_ofxsGPUProvisional_h
@@ -40,6 +43,9 @@
 #define kOfxImageEffectPropHIPRenderSupported "OfxImageEffectPropHIPRenderSupported"
 #define kOfxImageEffectPropHIPEnabled "OfxImageEffectPropHIPEnabled"
 #define kOfxImageEffectPropHIPStream "OfxImageEffectPropHIPStream"
+#define kOfxImageEffectPropSYCLRenderSupported "OfxImageEffectPropSYCLRenderSupported"
+#define kOfxImageEffectPropSYCLEnabled "OfxImageEffectPropSYCLEnabled"
+#define kOfxImageEffectPropSYCLQueue "OfxImageEffectPropSYCLQueue"
 #endif
 
 #endif // openfx_supportext_ofxsGPUProvisional_h

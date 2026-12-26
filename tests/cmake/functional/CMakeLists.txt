@@ -809,6 +809,49 @@ if(SX_GPU_HIP AND NOT APPLE AND NOT WIN32)
     add_dependencies(functional_gpu_unload_hip sx_hip_nvidia_shim)
   endif()
 endif()
+# functional_gpu_runtime_sycl and functional_gpu_unload_sycl: the same programs with the component GPU_SYCL, on a
+# SYCL GPU (gpu_runtime_sycl.cpp), and functional_gpu_runtime_sycl_cpu on a SYCL CPU device (SX_SYCL_DEVICE=cpu),
+# with the provisional SYCL properties (OFXS_GPU_PROVISIONAL_APIS, which only tests define); defined with
+# -DSX_GPU_SYCL=ON, in a build whose C++ compiler is the clang that AdaptiveCpp was built with (acpp compiles every
+# source of these targets). "SKIPPED: " without a SYCL device
+option(SX_GPU_SYCL "the SYCL tests (functional_gpu_runtime_sycl, functional_gpu_unload_sycl)" OFF)
+if(SX_GPU_SYCL AND NOT APPLE AND NOT WIN32)
+  sx_test_program(functional_gpu_runtime_sycl gpu_runtime.cpp gpu_runtime_sycl.cpp)
+  supportext_add_sources(functional_gpu_runtime_sycl COMPONENTS GPU GPU_SYCL GPU_REFERENCE)
+  supportext_gpu_kernels(functional_gpu_runtime_sycl sxGPUTestKernels SOURCES gpu_test_kernels.h
+                         INCLUDE_DIRECTORIES "${CMAKE_CURRENT_SOURCE_DIR}")
+  target_compile_definitions(functional_gpu_runtime_sycl PRIVATE OFXS_GPU_PROVISIONAL_APIS=1)
+  target_include_directories(functional_gpu_runtime_sycl PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+  target_link_libraries(functional_gpu_runtime_sycl PRIVATE Threads::Threads ${CMAKE_DL_LIBS})
+  sx_test_optimise(functional_gpu_runtime_sycl)
+  set_tests_properties(functional_gpu_runtime_sycl PROPERTIES SKIP_REGULAR_EXPRESSION "SKIPPED: " TIMEOUT 900
+                       ENVIRONMENT "SX_GPU_DEVICE_REPORT=gpu_device_report_sycl.json")
+  add_test(NAME functional_gpu_runtime_sycl_cpu COMMAND functional_gpu_runtime_sycl)
+  set_tests_properties(functional_gpu_runtime_sycl_cpu PROPERTIES SKIP_REGULAR_EXPRESSION "SKIPPED: " TIMEOUT 900
+                       ENVIRONMENT "SX_SYCL_DEVICE=cpu;SX_GPU_DEVICE_REPORT=gpu_device_report_sycl_cpu.json")
+  add_test(NAME functional_gpu_runtime_sycl_disabled COMMAND functional_gpu_runtime_sycl --disabled)
+  set_tests_properties(functional_gpu_runtime_sycl_disabled PROPERTIES ENVIRONMENT "OFXS_GPU_DISABLE=OpenCL, SYCL"
+                       FIXTURES_REQUIRED functional_gpu_runtime_sycl)
+  sx_test_module(functional_gpu_unload_sycl_module gpu_unload_module.cpp)
+  supportext_add_sources(functional_gpu_unload_sycl_module COMPONENTS GPU GPU_SYCL)
+  supportext_gpu_kernels(functional_gpu_unload_sycl_module sxGPUTestKernels SOURCES gpu_test_kernels.h
+                         INCLUDE_DIRECTORIES "${CMAKE_CURRENT_SOURCE_DIR}")
+  target_compile_definitions(functional_gpu_unload_sycl_module PRIVATE OFXS_GPU_PROVISIONAL_APIS=1)
+  set_target_properties(functional_gpu_unload_sycl_module PROPERTIES CXX_VISIBILITY_PRESET hidden VISIBILITY_INLINES_HIDDEN ON)
+  target_link_options(functional_gpu_unload_sycl_module PRIVATE "LINKER:--version-script=${_sx_gpu_unload_exports}")
+  set_property(TARGET functional_gpu_unload_sycl_module APPEND PROPERTY LINK_DEPENDS "${_sx_gpu_unload_exports}")
+  sx_test_program(functional_gpu_unload_sycl gpu_unload.cpp gpu_runtime_sycl.cpp)
+  supportext_add_sources(functional_gpu_unload_sycl COMPONENTS GPU GPU_SYCL)
+  target_compile_definitions(functional_gpu_unload_sycl PRIVATE OFXS_GPU_PROVISIONAL_APIS=1
+                             "SX_GPU_UNLOAD_MODULE=\"$<TARGET_FILE:functional_gpu_unload_sycl_module>\"")
+  target_include_directories(functional_gpu_unload_sycl PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+  target_link_libraries(functional_gpu_unload_sycl PRIVATE ${CMAKE_DL_LIBS} Threads::Threads)
+  add_dependencies(functional_gpu_unload_sycl functional_gpu_unload_sycl_module)
+  set_tests_properties(functional_gpu_unload_sycl PROPERTIES SKIP_REGULAR_EXPRESSION "SKIPPED: " TIMEOUT 900)
+  add_test(NAME functional_gpu_unload_sycl_cpu COMMAND functional_gpu_unload_sycl)
+  set_tests_properties(functional_gpu_unload_sycl_cpu PROPERTIES SKIP_REGULAR_EXPRESSION "SKIPPED: " TIMEOUT 900
+                       ENVIRONMENT "SX_SYCL_DEVICE=cpu")
+endif()
 sx_test_program(functional_choice_by_id choice_by_id.cpp)
 supportext_add_sources(functional_choice_by_id COMPONENTS SHUTTER RAMP TRANSFORM_INTERACT GENERATOR)
 # the threads case runs the fake host's std::thread suite (SxMock::setThreads)
