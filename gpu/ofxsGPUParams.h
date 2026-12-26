@@ -53,6 +53,26 @@
 #define OFXS_GPU_REDUCE_MIN 1
 #define OFXS_GPU_REDUCE_MAX 2
 
+// OfxsGPUTransformParams::filter, the values of FilterEnum (ofxsFilter.h, checked in ofxsGPUTransform.h)
+#define OFXS_GPU_FILTER_IMPULSE 0
+#define OFXS_GPU_FILTER_BOX 1
+#define OFXS_GPU_FILTER_BILINEAR 2
+#define OFXS_GPU_FILTER_CUBIC 3
+#define OFXS_GPU_FILTER_KEYS 4
+#define OFXS_GPU_FILTER_SIMON 5
+#define OFXS_GPU_FILTER_RIFMAN 6
+#define OFXS_GPU_FILTER_MITCHELL 7
+#define OFXS_GPU_FILTER_PARZEN 8
+#define OFXS_GPU_FILTER_NOTCH 9
+#define OFXS_GPU_FILTER_LANCZOS4 10
+#define OFXS_GPU_FILTER_LANCZOS6 11
+#define OFXS_GPU_FILTER_SINC4 12
+
+// OfxsGPUTransformParams::arith, the arithmetic of the per-pixel interpolation (doc/gpu-filters.md, Sections 4 and
+// 7.2): float weights and float sums of the taps, or float-float weights (but the sinc filters') and sums
+#define OFXS_GPU_ARITH_MIXED 0
+#define OFXS_GPU_ARITH_FF 1
+
 // A rectangle in pixels, x1 <= x < x2 and y1 <= y < y2: the launch window of a kernel, or an edge rectangle
 typedef struct OfxsGPUWindow
 {
@@ -146,6 +166,28 @@ typedef struct OfxsGPUGather2DParams
     int nTaps;
     float scaleUp;
 } OfxsGPUGather2DParams;
+
+// ofxsGPUTransformNone (doc/gpu-filters.md, Sections 3 to 5.1): one interpolated sample per output pixel, at the source
+// position of its centre. The inverse transform H (output to source pixel coordinates) is given by the homogeneous
+// image p0 of the centre of the window's first pixel and H's first two columns hx and hy, each component a float-float
+// pair (hi, lo) that the host computes in double (Section 3.1).
+typedef struct OfxsGPUTransformParams
+{
+    OfxsGPUWindow win;
+    OfxsGPUImageDesc srcDesc;
+    OfxsGPUImageDesc dstDesc;
+    OfxsGPUWindow bounds; // the source's bounds, the rectangle of the edge mode of the taps
+    float p0[6]; // x, y, z, each hi then lo
+    float hx[6];
+    float hy[6];
+    float bc[32]; // the (B, C) filters' weight polynomials (ofxsFilterBCPolynomialsOf), [t][k] as hi then lo
+    int filter; // OFXS_GPU_FILTER_*
+    int blackOutside; // 1: taps outside the bounds are black; 0: they repeat the edge pixels
+    int deringing; // 1: each 1D interpolation of the filters with negative lobes (and Cubic) is clamped to its two
+                   // nearest taps (eFilterClampNegative's Deringing)
+    int clipNegative; // 1: negative results are 0 (eFilterClampNegative's Clamp)
+    int arith; // OFXS_GPU_ARITH_*
+} OfxsGPUTransformParams;
 
 // ofxsGPUProbeSubnormals (Section 8.4): a launch of one work item
 typedef struct OfxsGPUProbeParams

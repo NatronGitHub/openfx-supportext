@@ -679,6 +679,13 @@ endif()
 # that varies keeps them, and the render's check refuses a GPU render at such a time or of an undeclared API
 sx_test_program(functional_gpu_decision gpu_decision.cpp)
 supportext_add_sources(functional_gpu_decision COMPONENTS GPU_DECISION)
+# functional_gpu_resample: the C++ reference build of the GPU resampling kernel ofxsGPUTransformNone against the CPU's
+# Downscale Filtering None, for the 13 filters, both arithmetics, Deringing, Black Outside and Clamp, on noisy,
+# mixed-sign and special-float plates (gpu_resample.cpp); built with -O2
+sx_test_program(functional_gpu_resample gpu_resample.cpp)
+supportext_add_sources(functional_gpu_resample COMPONENTS GPU_REFERENCE)
+target_include_directories(functional_gpu_resample PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+sx_test_optimise(functional_gpu_resample)
 # functional_gpu_one_writer: no SupportExt source writes or names the GPU "supported" properties outside ofxsGPU and
 # ofxsGPUDecision (gpu_one_writer.cmake, doc/gpu-filters.md Section 9.4); functional_gpu_one_writer_planted: the
 # same scan stops on a copy of a source with one use planted
