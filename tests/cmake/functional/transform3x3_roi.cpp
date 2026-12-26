@@ -88,6 +88,7 @@
 #include "MockHost.h"
 #include "SxCheck.h"
 
+#include "ofxGPURender.h"
 #include "ofxsFilter.h"
 #include "ofxsMaskMix.h"
 #include "ofxsTransform3x3.h"
@@ -3939,6 +3940,46 @@ testFoldedBlackOutside()
 
 } // namespace
 
+// The GPU decision (doc/gpu-filters.md Section 9, testGPUDecision): Rows (compat) has no GPU path, so an instance whose
+// descriptor declared OpenCL writes "false" while Downscale Filtering is constant on Rows (compat), "true" on another
+// option, and its render refuses a GPU render on Rows (compat) before any work; without a declared API, nothing is
+// written and every GPU render is refused.
+void
+testGPUDecision()
+{
+    const char* const prop = kOfxImageEffectPropOpenCLRenderSupported;
+    for (int declared = 0; declared < 2; ++declared) {
+        Instance in(false);
+        SxMock::Param& down = *in.mock.params.params[kParamFilterDownscale];
+        down.props.i[kOfxParamPropIsAnimating] = { 0 };
+        if (declared) {
+            in.mock.props.s[prop] = { "true" };
+        }
+        in.setDownscale(OFX::eFilterDownscaleRowsCompat);
+        in.construct(false);
+        const auto value = [&] {
+            const auto it = in.mock.props.s.find(prop);
+
+            return ( it == in.mock.props.s.end() || it->second.empty() ) ? std::string("none") : it->second[0];
+        };
+        SxCheck::check(value() == (declared ? "false" : "none"), "GPU decision: Rows (compat) turns the declared OpenCL off");
+        OFX::RenderArguments a = OFX::RenderArguments();
+        a.isEnabledOpenCLRender = true;
+        int status = 0;
+        try {
+            in.plugin->render(a);
+        } catch (const OFX::Exception::Suite& e) {
+            status = e.status();
+        }
+        SxCheck::check(status == kOfxStatGPURenderFailed, "GPU decision: a GPU render on Rows (compat) fails before any work");
+        in.setDownscale(OFX::eFilterDownscaleRows);
+        OFX::InstanceChangedArgs c = OFX::InstanceChangedArgs();
+        c.reason = OFX::eChangeUserEdit;
+        in.plugin->changedParam(c, kParamFilterDownscale);
+        SxCheck::check(value() == (declared ? "true" : "none"), "GPU decision: Rows turns the declared OpenCL on again");
+    }
+}
+
 int
 main()
 {
@@ -3969,5 +4010,6 @@ main()
 #endif
     testFieldedSupportRoI();
     testBoxRoICoversCorners();
+    testGPUDecision();
     return SxCheck::summary("transform3x3 roi");
 }

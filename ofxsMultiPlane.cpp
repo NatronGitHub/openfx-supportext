@@ -1613,7 +1613,7 @@ static void refreshHostFlags()
 }
 
 #if defined(OFX_EXTENSIONS_NATRON) && !defined(kNatronOfxParamPropChoiceKeepsMissingOption)
-#error "SupportExt needs NatronGitHub openfx 48851891 (2026-12-23) or later; this one predates 5c745438, whose Support library has ChoiceParamDescriptor::setKeepsMissingOption()"
+#error "SupportExt needs NatronGitHub openfx 74a419e9 (2026-12-26) or later; this one predates 5c745438, whose Support library has ChoiceParamDescriptor::setKeepsMissingOption()"
 #endif
 
 namespace Factory {

@@ -121,7 +121,7 @@
  * the spec discourages), or draw nothing on hosts that pass no draw context to
  * V1 overlays.
  *
- * Requirements: SupportExt needs NatronGitHub openfx 48851891 (2026-12-23) or
+ * Requirements: SupportExt needs NatronGitHub openfx 74a419e9 (2026-12-26) or
  * later. This header checks the OFXS_SUPPORT_HAS_DRAWCONTEXT,
  * OFXS_SUPPORT_HAS_OVERLAY_INTERACT_V1_ENTRY, OFXS_SUPPORT_HAS_OVERLAY_HAS_OPENGL_DRAW,
  * OFXS_SUPPORT_HAS_OPENGL_CONTEXT_CHECK, OFXS_SUPPORT_HAS_PARAM_USE_HOST_OVERLAY_HANDLE
@@ -198,7 +198,7 @@
 // OFXS_KEY_MODIFIER_SHIFT and OFXS_KEY_MODIFIER_CONTROL are the bits of getKeyModifiers(): the
 // consumers' own overlays use them too.
 #if !defined(kOfxInteractPropKeyModifiers)
-#error "SupportExt needs NatronGitHub openfx 48851891 (2026-12-23) or later, whose ofxInteract.h has kOfxInteractPropKeyModifiers"
+#error "SupportExt needs NatronGitHub openfx 74a419e9 (2026-12-26) or later, whose ofxInteract.h has kOfxInteractPropKeyModifiers"
 #endif
 #define OFXS_KEY_MODIFIER_SHIFT kOfxKeyModifierShift
 #define OFXS_KEY_MODIFIER_CONTROL kOfxKeyModifierControl
@@ -219,7 +219,7 @@
 #if !defined(OFXS_SUPPORT_HAS_DRAWCONTEXT) || !defined(OFXS_SUPPORT_HAS_OVERLAY_INTERACT_V1_ENTRY) || \
     !defined(OFXS_SUPPORT_HAS_OVERLAY_HAS_OPENGL_DRAW) || !defined(OFXS_SUPPORT_HAS_OPENGL_CONTEXT_CHECK) || \
     !defined(OFXS_SUPPORT_HAS_PARAM_USE_HOST_OVERLAY_HANDLE) || !defined(OFXS_SUPPORT_HAS_THREAD_SCOPE)
-#error "SupportExt needs NatronGitHub openfx 48851891 (2026-12-23) or later; this one predates 0b19e90e, whose Support library has OFX::MultiThread::ThreadScope"
+#error "SupportExt needs NatronGitHub openfx 74a419e9 (2026-12-26) or later; this one predates 0b19e90e, whose Support library has OFX::MultiThread::ThreadScope"
 #endif
 
 /*

@@ -63,9 +63,9 @@ Requirements
   "C++ standard" row of the guide's
   [Differences between the repositories](https://natron.readthedocs.io/en/rb-2.6/maintainers/guidelines.html#differences-between-the-repositories)).
 - The [NatronGitHub fork of openfx](https://github.com/NatronGitHub/openfx)
-  (the Natron extensions), at its `master` as CI uses: 48851891 or later.
+  (the Natron extensions), at its `master` as CI uses: 74a419e9 or later.
   Without one of these features, a build stops at a compile error whose
-  message names 48851891:
+  message names 74a419e9:
   - `OFX::MultiThread::ThreadScope` (0b19e90e), for ofxsOverlayDraw.h;
   - the keyboard modifiers `kOfxInteractPropKeyModifiers` and
     `kOfxKeyModifier*` (48851891), for the overlays, checked in
@@ -78,7 +78,10 @@ Requirements
   - `ParamSetDescriptor::defineChoiceParamByID()` (a5d55f0a), for the shared
     choice params (Filter, Downscale Filtering, Shutter Offset, By, Ramp Type,
     Skew Order, Extent, Output Components and Output Bit Depth), checked in
-    ofxsParamHelpers.h.
+    ofxsParamHelpers.h;
+  - the instance setters of the GPU "supported" properties,
+    `ImageEffect::setSupportsOpenCLRender()` and the others (74a419e9), for
+    `GPU_DECISION` and so for ofxsTransform3x3, checked in ofxsGPUDecision.h.
 - OFX 1.4 hosts must keep working (the guide's
   [OpenFX specification and ABI](https://natron.readthedocs.io/en/rb-2.6/maintainers/guidelines.html#openfx-specification-and-abi)):
   here, the overlays keep an OpenGL V1 path.
