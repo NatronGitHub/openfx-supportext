@@ -255,7 +255,7 @@ struct Cache
 {
     std::mutex mutex; // guards the maps only, never held through a build
     std::map<cl_device_id, DeviceInfo> devices;
-    std::map<std::tuple<cl_context, cl_device_id, std::string>, std::shared_ptr<ProgramEntry> > programs;
+    std::map<std::tuple<cl_context, cl_device_id, std::string>, std::shared_ptr<ProgramEntry> > programs; // source hash and build options
 };
 
 Cache&
@@ -842,7 +842,7 @@ private:
         std::shared_ptr<ProgramEntry> e;
         {
             std::lock_guard<std::mutex> lock(c.mutex);
-            std::shared_ptr<ProgramEntry>& slot = c.programs[std::make_tuple( _context, _device, std::string(source.sha256) )];
+            std::shared_ptr<ProgramEntry>& slot = c.programs[std::make_tuple( _context, _device, std::string(source.sha256) + " " + kBuildOptions )];
             if (!slot) {
                 slot = std::make_shared<ProgramEntry>();
             }
