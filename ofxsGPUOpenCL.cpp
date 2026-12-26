@@ -906,35 +906,16 @@ private:
     std::size_t _workingSet = 0; // the bytes of _owned
     CLPtr<cl_event> _last; // the last command's event: a launch's, or a write's
 };
-} // namespace
 
-const char*
-openCLBuildOptions()
-{
-    return kBuildOptions;
-}
-
-unsigned long
-programBuilds()
-{
-    return gBuilds;
-}
-
-std::unique_ptr<Backend>
-makeOpenCLBackend(void* queue)
-{
-    return std::unique_ptr<Backend>( new OpenCLBackend(queue) );
-}
-
+// (the last unload keeps the copies that pending writes read, and waits for no queue)
 void
-retireSubmissions(bool all)
+retire(bool all)
 {
-    // (the last unload keeps the copies that pending writes read, and waits for no queue)
     submissions().retire(done, all, [](Submission& s) { s.dropCopies(); });
 }
 
 void
-keepSubmission(void* handle)
+keep(void* handle)
 {
     const Functions* f = functions();
     if (f && handle) {
@@ -943,15 +924,53 @@ keepSubmission(void* handle)
 }
 
 std::size_t
-pendingSubmissions()
+pending()
 {
     return submissions().size();
 }
 
+std::unique_ptr<Backend>
+openBackend(void* queue)
+{
+    return std::unique_ptr<Backend>( new OpenCLBackend(queue) );
+}
+
 void
-purgeOpenCLPool()
+purge()
 {
     pool().clear();
+}
+
+void
+release()
+{
+    pool().clear();
+    Cache& c = cache();
+    std::lock_guard<std::mutex> lock(c.mutex);
+
+    c.programs.clear(); // releases the programs
+    c.devices.clear();
+}
+
+unsigned long
+builds()
+{
+    return gBuilds;
+}
+} // namespace
+
+const BackendOps&
+openCLOps()
+{
+    static const BackendOps ops = { GPUApiEnum::eGPUApiOpenCL, "OpenCL", openBackend, retire, purge, release, pending, keep, builds };
+
+    return ops;
+}
+
+const char*
+openCLBuildOptions()
+{
+    return kBuildOptions;
 }
 
 OpenCLPoolStats
@@ -978,17 +997,6 @@ std::size_t
 openCLSizeClass(std::size_t bytes)
 {
     return Pool::sizeClass(bytes);
-}
-
-void
-releaseOpenCLCache()
-{
-    pool().clear();
-    Cache& c = cache();
-    std::lock_guard<std::mutex> lock(c.mutex);
-
-    c.programs.clear(); // releases the programs
-    c.devices.clear();
 }
 } // namespace GPUDetail
 } // namespace OFX

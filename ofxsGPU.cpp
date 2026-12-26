@@ -101,11 +101,13 @@ disabledApis()
 GPUApiSet
 compiledApis()
 {
-#ifdef __APPLE__
-    return GPUApiSet{GPUApiEnum::eGPUApiMetal};
-#else
-    return GPUApiSet{GPUApiEnum::eGPUApiOpenCL};
-#endif
+    GPUApiSet r;
+
+    for (const GPUDetail::BackendOps* b : GPUDetail::backends()) {
+        r.insert(b->api);
+    }
+
+    return r;
 }
 
 const GPUApiEnum kApis[] = { GPUApiEnum::eGPUApiOpenCL, GPUApiEnum::eGPUApiMetal, GPUApiEnum::eGPUApiCUDA };
@@ -176,6 +178,73 @@ loggedOnce(const std::string& key)
     return log.seen.count(key) != 0;
 }
 
+const std::vector<const BackendOps*>&
+backends()
+{
+    static const std::vector<const BackendOps*> b = {
+#ifndef __APPLE__
+        &openCLOps(),
+#else
+        &metalOps(),
+#endif
+    };
+
+    return b;
+}
+
+const BackendOps*
+backendOps(GPUApiEnum api)
+{
+    for (const BackendOps* b : backends()) {
+        if (b->api == api) {
+            return b;
+        }
+    }
+
+    return nullptr;
+}
+
+void
+retireSubmissions(bool all)
+{
+    for (const BackendOps* b : backends()) {
+        b->retire(all);
+    }
+}
+
+void
+keepSubmission(GPUApiEnum api,
+               void* handle)
+{
+    if ( const BackendOps* b = backendOps(api) ) {
+        b->keep(handle);
+    }
+}
+
+std::size_t
+pendingSubmissions()
+{
+    std::size_t n = 0;
+
+    for (const BackendOps* b : backends()) {
+        n += b->pending();
+    }
+
+    return n;
+}
+
+unsigned long
+programBuilds()
+{
+    unsigned long n = 0;
+
+    for (const BackendOps* b : backends()) {
+        n += b->builds();
+    }
+
+    return n;
+}
+
 std::string
 sourceWithBackend(const GPUKernelSource& source,
                   const char* backend)
@@ -208,11 +277,9 @@ ofxsGPUUnload()
         // logs the faults it finds and waits for no queue; NVIDIA's release of a buffer may wait until its queue's queued
         // work has run, which runs no plug-in code (Section 6.3)
         GPUDetail::retireSubmissions(true);
-#ifdef __APPLE__
-        GPUDetail::releaseMetalCache();
-#else
-        GPUDetail::releaseOpenCLCache();
-#endif
+        for (const GPUDetail::BackendOps* b : GPUDetail::backends()) {
+            b->release();
+        }
     }
 }
 
@@ -220,9 +287,9 @@ void
 ofxsGPUPurge()
 {
     GPUDetail::retireSubmissions(false); // (the finished ones: their buffers go to the pool)
-#ifndef __APPLE__
-    GPUDetail::purgeOpenCLPool();
-#endif
+    for (const GPUDetail::BackendOps* b : GPUDetail::backends()) {
+        b->purge();
+    }
 }
 
 GPUApiSet
@@ -369,31 +436,50 @@ GPUImage::GPUImage(const Image* image)
     _bytes = static_cast<std::uint64_t>( (height - 1) * rowBytes + width * nComponents * sampleBytes );
 }
 
-GPURender::GPURender(GPUApiEnum api,
-                     const RenderArguments& args)
-    : _api(api)
-    , _uncaught( std::uncaught_exceptions() )
+namespace {
+// the queue or stream that the host passed for api in args (null: a CUDA render without a stream, Section 6.5)
+void*
+queueOf(GPUApiEnum api,
+        const RenderArguments& args)
 {
-    GPUDetail::retireSubmissions(false); // logs the faults of the past renders (Section 7), without waiting
     switch (api) {
-#ifndef __APPLE__
     case GPUApiEnum::eGPUApiOpenCL:
         if (!args.pOpenCLCmdQ) {
             fail("no OpenCL command queue in the render arguments");
         }
-        _backend = GPUDetail::makeOpenCLBackend(args.pOpenCLCmdQ);
-        break;
-#else
+
+        return args.pOpenCLCmdQ;
     case GPUApiEnum::eGPUApiMetal:
         if (!args.pMetalCmdQ) {
             fail("no Metal command queue in the render arguments");
         }
-        _backend = GPUDetail::makeMetalBackend(args.pMetalCmdQ);
-        break;
-#endif
+
+        return args.pMetalCmdQ;
+    case GPUApiEnum::eGPUApiCUDA:
+        return args.pCudaStream; // (optional: kOfxImageEffectPropCudaStream)
     default:
+        fail("a GPU API that the render arguments don't carry");
+    }
+}
+} // namespace
+
+GPURender::GPURender(GPUApiEnum api,
+                     const RenderArguments& args)
+    : GPURender( api, queueOf(api, args) )
+{
+}
+
+GPURender::GPURender(GPUApiEnum api,
+                     void* queue)
+    : _api(api)
+    , _uncaught( std::uncaught_exceptions() )
+{
+    GPUDetail::retireSubmissions(false); // logs the faults of the past renders (Section 7), without waiting
+    const GPUDetail::BackendOps* b = GPUDetail::backendOps(api);
+    if (!b) {
         fail("a GPU API that this build does not have");
     }
+    _backend = b->open(queue);
 }
 
 GPURender::~GPURender()

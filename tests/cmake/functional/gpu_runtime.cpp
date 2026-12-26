@@ -1072,7 +1072,7 @@ checkSubmissions(SxGPU::Device& dev,
 
     // at most Submissions::kMax are kept: past it, the oldest are released (submissions that stay queued)
     for (std::size_t i = 0; i < kMax + 6; ++i) {
-        OFX::GPUDetail::keepSubmission( dev.fakeSubmission(false, nullptr) );
+        OFX::GPUDetail::keepSubmission( dev.api(), dev.fakeSubmission(false, nullptr) );
     }
     check(pendingSubmissions() == kMax, fmt("at most Submissions::kMax submissions are kept (%g)", kept()));
     // the last unload releases every submission, the queued ones too, and waits for no queue (no command waits on
@@ -1085,7 +1085,7 @@ checkSubmissions(SxGPU::Device& dev,
     std::string key;
     void* failed = dev.fakeSubmission(true, &key);
     check(failed != nullptr && !OFX::GPUDetail::loggedOnce(key), "a failed submission, not logged yet: " + key);
-    OFX::GPUDetail::keepSubmission(failed);
+    OFX::GPUDetail::keepSubmission(dev.api(), failed);
     render();
     check(OFX::GPUDetail::loggedOnce(key), "a failed submission is logged at the next render: " + key);
     check(pendingSubmissions() <= 1, fmt("the failed submission is released (%g kept)", kept()));

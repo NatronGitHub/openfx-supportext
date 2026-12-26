@@ -462,6 +462,10 @@ class GPURender
 {
 public:
     GPURender(GPUApiEnum api, const RenderArguments& args);
+    /// For the APIs whose queue the render arguments don't carry (the provisional HIP and SYCL APIs,
+    /// ofxsGPUProvisional.h): the queue or stream that the host passed for api, as GPURender(api, args) takes it from
+    /// args (a cl_command_queue, an id<MTLCommandQueue>, a cudaStream_t or null)
+    GPURender(GPUApiEnum api, void* queue);
     ~GPURender();
     GPURender(const GPURender&) = delete;
     GPURender& operator=(const GPURender&) = delete;
