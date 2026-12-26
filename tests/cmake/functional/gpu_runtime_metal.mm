@@ -1,11 +1,33 @@
 // The Metal device of functional_gpu_runtime (gpu_runtime_device.h): the system's default device, a new queue,
-// and shared buffers that the test reads back once a later command buffer of the queue has completed.
+// and shared buffers that the test reads back once a later command buffer of the queue has completed; a shared event
+// that a command buffer waits for holds the queue, and an object that answers a command buffer's status and error
+// stands for a failed or a queued one.
 #import <Foundation/Foundation.h>
 #import <Metal/Metal.h>
 
 #include <cstring>
+#include <string>
 
 #include "gpu_runtime_device.h"
+
+// a command buffer as the layer sees it, its status and its error: failed, or committed and not yet run
+@interface SxFakeCommandBuffer : NSObject
+@property (readonly) MTLCommandBufferStatus status;
+@property (readonly, strong) NSError* error;
+- (instancetype)initFailed:(BOOL)failed;
+@end
+
+@implementation SxFakeCommandBuffer
+- (instancetype)initFailed:(BOOL)failed
+{
+    if ( (self = [super init]) ) {
+        _status = failed ? MTLCommandBufferStatusError : MTLCommandBufferStatusCommitted;
+        _error = failed ? [NSError errorWithDomain:MTLCommandBufferErrorDomain code:MTLCommandBufferErrorInternal userInfo:nil] : nil;
+    }
+
+    return self;
+}
+@end
 
 namespace SxGPU {
 namespace {
@@ -47,6 +69,38 @@ public:
     void release(void* buffer) override
     {
         CFRelease(buffer); // the reference that newBuffer() retained
+    }
+
+    // a command buffer that waits for a shared event: the queue's later command buffers start after it (Metal has no
+    // rule against releasing objects while a command buffer waits, so the hold lasts until openGate(); factor unused)
+    void* holdQueue(int /*factor*/) override
+    {
+        id<MTLSharedEvent> gate = [_device newSharedEvent];
+        id<MTLCommandBuffer> cb = [_queue commandBuffer];
+        [cb encodeWaitForEvent:gate value:1];
+        [cb commit];
+
+        return (__bridge_retained void*)gate;
+    }
+
+    bool held(void* gate) override { return ( (__bridge id<MTLSharedEvent>)gate ).signaledValue < 1; }
+
+    void openGate(void* gate) override
+    {
+        id<MTLSharedEvent> e = (__bridge_transfer id<MTLSharedEvent>)gate;
+        e.signaledValue = 1;
+    }
+
+    void* fakeSubmission(bool failed,
+                         std::string* logKey) override
+    {
+        SxFakeCommandBuffer* cb = [[SxFakeCommandBuffer alloc] initFailed:failed];
+        if (failed) {
+            // the key of the layer's log, from the error's full description (ofxsGPUMetal.mm, describe())
+            *logKey = std::string("metal-exec ") + [[cb.error description] UTF8String];
+        }
+
+        return (__bridge_retained void*)cb;
     }
 
 private:

@@ -28,8 +28,11 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <deque>
 #include <memory>
+#include <mutex>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "ofxsGPU.h"
@@ -78,6 +81,96 @@ unsigned long programBuilds();
 
 /// Writes message to the plug-ins' log (stderr) the first time that key is seen: once per device and status
 void logOnce(const std::string& key, const std::string& message);
+/// Whether logOnce() has seen key (for the tests)
+bool loggedOnce(const std::string& key);
+
+/// The submissions of the past renders (an OpenCL render's last event, a Metal command buffer), each holding a
+/// reference, under a mutex: the driver never gets a callback, which would be code of the plug-in's binary that it
+/// could run after the host unloaded the binary (Section 7). Each GPU render, and the last ofxsGPUUnload(), polls them
+/// without waiting: done(s) returns true for a submission that has completed or failed, after logging a failure, and
+/// that submission is then released. Every render polls before it adds, so finished submissions never pile up; kMax
+/// bounds those that don't finish (a queue that the host never flushes or holds, a hung device) and the renders in
+/// flight: past it, add() releases the oldest after a poll. Releasing runs no plug-in code, but may wait in the driver
+/// (NVIDIA's clReleaseMemObject waits until the buffer's queue has run its queued work, Section 6.3), so the releases
+/// happen after the mutex is unlocked, never holding up the other renders.
+template <class S>
+class Submissions
+{
+public:
+    static constexpr std::size_t kMax = 64;
+
+    template <class Done>
+    void add(S s,
+             Done done)
+    {
+        std::deque<S> released; // destroyed after the lock is released
+        {
+            std::lock_guard<std::mutex> lock(_mutex);
+            _list.push_back( std::move(s) );
+            if (_list.size() > kMax) {
+                poll(done, &released);
+                while (_list.size() > kMax) {
+                    released.push_back( std::move( _list.front() ) );
+                    _list.pop_front();
+                }
+            }
+        }
+    }
+
+    /// polls each submission, and releases those that are done; with all, releases every one
+    template <class Done>
+    void retire(Done done,
+                bool all)
+    {
+        std::deque<S> released; // destroyed after the lock is released
+        {
+            std::lock_guard<std::mutex> lock(_mutex);
+            poll(done, &released);
+            if (all) {
+                for (S& s : _list) {
+                    released.push_back( std::move(s) );
+                }
+                _list.clear();
+            }
+        }
+    }
+
+    std::size_t size() const
+    {
+        std::lock_guard<std::mutex> lock(_mutex);
+
+        return _list.size();
+    }
+
+private:
+    // moves the submissions that are done to *released (with _mutex held)
+    template <class Done>
+    void poll(Done& done,
+              std::deque<S>* released)
+    {
+        for (auto it = _list.begin(); it != _list.end();) {
+            if ( done(*it) ) {
+                released->push_back( std::move(*it) );
+                it = _list.erase(it);
+            } else {
+                ++it;
+            }
+        }
+    }
+
+    mutable std::mutex _mutex;
+    std::deque<S> _list;
+};
+
+/// The backend's submissions (Submissions above): polled without waiting at the start of each GPU render, and also
+/// all released at the last ofxsGPUUnload() (all), which waits for no queue, though the driver may wait in a release
+void retireSubmissions(bool all);
+/// Keeps a submission that the caller hands over: a cl_event whose reference it gives, or an object that answers
+/// Metal's status and error (an id<MTLCommandBuffer>) turned to void* by __bridge_retained. The backends' destructors
+/// keep their last submission; the tests also hand over one that failed
+void keepSubmission(void* handle);
+/// The number of submissions kept (for the tests)
+std::size_t pendingSubmissions();
 
 /// "#define OFXS_GPU_BACKEND_<backend> 1" followed by the embedded text, for the run-time compilers
 std::string sourceWithBackend(const GPUKernelSource& source, const char* backend);

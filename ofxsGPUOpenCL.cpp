@@ -107,7 +107,7 @@ load()
         lookUp(lib, "clEnqueueNDRangeKernel", &f.enqueueNDRangeKernel) &&
         lookUp(lib, "clEnqueueReadBuffer", &f.enqueueReadBuffer) &&
         lookUp(lib, "clEnqueueWriteBuffer", &f.enqueueWriteBuffer) && lookUp(lib, "clFinish", &f.finish) &&
-        lookUp(lib, "clSetEventCallback", &f.setEventCallback) && lookUp(lib, "clReleaseEvent", &f.releaseEvent);
+        lookUp(lib, "clGetEventInfo", &f.getEventInfo) && lookUp(lib, "clReleaseEvent", &f.releaseEvent);
 
     return ok ? &f : nullptr; // the library stays loaded
 }
@@ -284,13 +284,40 @@ checkDevice(const Functions* f,
     return d;
 }
 
-void OFXS_CL_API
-onComplete(cl_event,
-           cl_int status,
-           void*)
+// the last events of the past renders (Section 7): a kernel's fault is logged at a later render or at the last unload,
+// and the driver never gets a callback
+Submissions<CLPtr<cl_event> >&
+submissions()
 {
+    static auto* s = new Submissions<CLPtr<cl_event> >; // never destroyed: released at the last ofxsGPUUnload()
+
+    return *s;
+}
+
+// polls an event without waiting: true if its command has completed or failed, after logging a failure; an event whose
+// status can't be queried is released too
+bool
+done(const CLPtr<cl_event>& event)
+{
+    const Functions* f = functions(); // (not null: an event comes from a backend, which needs the functions)
+    cl_int status = CL_COMPLETE;
+    if (f->getEventInfo(event.get(), CL_EVENT_COMMAND_EXECUTION_STATUS, sizeof(status), &status, nullptr) != CL_SUCCESS) {
+        return true;
+    }
     if (status < 0) {
         logOnce( "opencl-exec" + std::to_string(status), "an OpenCL kernel failed after the render returned, error " + std::to_string(status) );
+    }
+
+    return status <= CL_COMPLETE;
+}
+
+// a destructor that couldn't keep its submission (out of memory): logged once, never throws (C.36)
+void
+logFailedKeep() noexcept
+{
+    try {
+        logOnce("opencl-keep", "out of memory: an OpenCL render's fault, if any, is not logged");
+    } catch (...) {
     }
 }
 
@@ -333,9 +360,14 @@ public:
 
     ~OpenCLBackend() override
     {
-        if (_last) {
-            // logs a fault of the last kernel, without waiting for it (Section 6.3); _last is released after
-            _f->setEventCallback(_last.get(), CL_COMPLETE, onComplete, nullptr);
+        // the last kernel, if it has already completed, is released now; else a fault of it is logged at a later render or
+        // at the last unload, without waiting (Section 6.3)
+        try {
+            if ( _last && !done(_last) ) {
+                submissions().add(std::move(_last), done);
+            }
+        } catch (...) { // (out of memory: the event is released now, and a fault of it isn't logged)
+            logFailedKeep();
         }
         // the buffers of _owned are released after this: the objects are deleted once the commands that use them
         // complete (OpenCL 1.2, Section 5.4.1). An enqueued command can't be withdrawn, so discard() has nothing to do.
@@ -497,6 +529,27 @@ std::unique_ptr<Backend>
 makeOpenCLBackend(void* queue)
 {
     return std::unique_ptr<Backend>( new OpenCLBackend(queue) );
+}
+
+void
+retireSubmissions(bool all)
+{
+    submissions().retire(done, all);
+}
+
+void
+keepSubmission(void* handle)
+{
+    const Functions* f = functions();
+    if (f && handle) {
+        submissions().add(own(static_cast<cl_event>(handle), f->releaseEvent), done);
+    }
+}
+
+std::size_t
+pendingSubmissions()
+{
+    return submissions().size();
 }
 
 void

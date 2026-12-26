@@ -92,8 +92,9 @@ const cl_bitfield CL_MEM_READ_ONLY = 1u << 2;
 const cl_bitfield CL_MEM_COPY_HOST_PTR = 1u << 5;
 const cl_uint CL_MEM_SIZE = 0x1102;
 
-// programs (Section 5.6.7, Table 5.15) and events (Section 5.9, Table 5.21)
+// programs (Section 5.6.7, Table 5.15) and events (Section 5.9, Table 5.21: a negative execution status is an error)
 const cl_uint CL_PROGRAM_BUILD_LOG = 0x1183;
+const cl_uint CL_EVENT_COMMAND_EXECUTION_STATUS = 0x11D3;
 const cl_int CL_COMPLETE = 0x0;
 
 // the functions, as pointer types (Sections 4.1 to 5.10)
@@ -126,7 +127,7 @@ typedef cl_int (OFXS_CL_API * PFN_clEnqueueReadBuffer)(cl_command_queue, cl_mem,
 typedef cl_int (OFXS_CL_API * PFN_clEnqueueWriteBuffer)(cl_command_queue, cl_mem, cl_bool, std::size_t, std::size_t, const void*,
                                                         cl_uint, const cl_event*, cl_event*);
 typedef cl_int (OFXS_CL_API * PFN_clFinish)(cl_command_queue);
-typedef cl_int (OFXS_CL_API * PFN_clSetEventCallback)(cl_event, cl_int, void (OFXS_CL_API*)(cl_event, cl_int, void*), void*);
+typedef cl_int (OFXS_CL_API * PFN_clGetEventInfo)(cl_event, cl_uint, std::size_t, void*, std::size_t*);
 typedef cl_int (OFXS_CL_API * PFN_clReleaseEvent)(cl_event);
 
 /// The OpenCL functions, looked up in the system's OpenCL library (libOpenCL.so.1, OpenCL.dll): null if it doesn't
@@ -156,7 +157,7 @@ struct Functions
     PFN_clEnqueueReadBuffer enqueueReadBuffer;
     PFN_clEnqueueWriteBuffer enqueueWriteBuffer;
     PFN_clFinish finish;
-    PFN_clSetEventCallback setEventCallback;
+    PFN_clGetEventInfo getEventInfo; // never clSetEventCallback: no driver callback (doc/gpu-layer.md, Section 7)
     PFN_clReleaseEvent releaseEvent;
 };
 

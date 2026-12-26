@@ -13,7 +13,9 @@
 //   build failure, an unknown kernel, an empty table, a scratch buffer above the allocation limit or whose size wraps,
 //   an out-of-order OpenCL queue, a half-float image, a Metal texture render;
 // - a render that fails after its first pass (nothing runs on Metal), and the program cache (one build per device
-//   and source, a failed build remembered, a rebuild after the last unload); the OpenCL build options.
+//   and source, a failed build remembered, a rebuild after the last unload); the OpenCL build options;
+// - the submissions of the past renders, which the layer polls instead of registering a driver callback: kept,
+//   released once finished, bounded, a failure logged at the next render, all released at the last unload.
 // With --disabled (run with OFXS_GPU_DISABLE set), it checks that the layer declares and accepts no API instead.
 // Without a device, or on a device that the layer refuses, it prints "SKIPPED: <why>", which ctest reports as
 // skipped, or fails with SX_GPU_REQUIRE_DEVICE=1.
@@ -36,7 +38,7 @@
 #include "SxCheck.h"
 
 #include "ofxsGPU.h"
-#include "ofxsGPUBackend.h" // GPUDetail::programBuilds(), openCLBuildOptions(): internal, for these tests
+#include "ofxsGPUBackend.h" // GPUDetail::programBuilds(), openCLBuildOptions(), the submissions: internal, for these tests
 #include "ofxsMacros.h" // OVERRIDE
 
 #include "ofxsGPUReference.h"
@@ -730,6 +732,59 @@ checkFailedRenderAndCache(SxGPU::Device& dev,
 #endif
 }
 
+// the submissions of the past renders, which replace a driver callback (doc/gpu-layer.md, Section 7): a render keeps
+// its submission, and the next render polls them without waiting for those still queued, releases the finished ones
+// and logs a failed one; at most Submissions::kMax are kept; the last ofxsGPUUnload() releases them all without
+// waiting. The failed and the queued submissions are the device's stand-ins (gpu_runtime_device.h)
+void
+checkSubmissions(SxGPU::Device& dev,
+                 const OFX::RenderArguments& args)
+{
+    using OFX::GPUDetail::pendingSubmissions;
+    const std::size_t kMax = OFX::GPUDetail::Submissions<int>::kMax;
+    DeviceImage<float> src(dev, { 0, 0, 16, 16 }, 4, 31), dst(dev, { 0, 0, 16, 16 }, 4, -1);
+    OfxsGPUCopyParams p;
+    std::memset( &p, 0, sizeof(p) );
+    const auto render = [&] {
+        OFX::GPURender r(dev.api(), args);
+        OFX::GPUImage s( src.image.get() ), d( dst.image.get() );
+        p.srcDesc = s.desc();
+        p.dstDesc = d.desc();
+        p.mm.mix = 1.f;
+        p.mm.mixClamp = OFXS_GPU_MIX_CLAMP;
+        r.launch( OFX::GPUKernels::sxGPUTestKernels, "ofxsGPUCopyMaskMix", p, { s, OFX::GPUImage(nullptr), OFX::GPUImage(nullptr), OFX::ofxsGPUOutput(d) },
+                  OfxRectI{ 0, 0, 16, 16 } );
+    };
+    const auto kept = [] { return static_cast<double>( pendingSubmissions() ); };
+    render();
+    dst.readBack(); // (waits for the render)
+    render();
+    // (a render's own submission is released at once if its kernel has already completed)
+    check(pendingSubmissions() <= 1, fmt("a render releases the finished submissions (%g kept)", kept()));
+    dst.readBack();
+
+    // at most Submissions::kMax are kept: past it, the oldest are released (submissions that stay queued)
+    for (std::size_t i = 0; i < kMax + 6; ++i) {
+        OFX::GPUDetail::keepSubmission( dev.fakeSubmission(false, nullptr) );
+    }
+    check(pendingSubmissions() == kMax, fmt("at most Submissions::kMax submissions are kept (%g)", kept()));
+    // the last unload releases every submission, the queued ones too, and waits for no queue (no command waits on
+    // these stand-ins, OpenCL user events: releasing them is defined)
+    OFX::ofxsGPUUnload();
+    check(pendingSubmissions() == 0, fmt("the last ofxsGPUUnload() releases every submission, queued ones too (%g kept)", kept()));
+    OFX::ofxsGPULoad();
+
+    // a failed submission is logged at the next render, once, and released
+    std::string key;
+    void* failed = dev.fakeSubmission(true, &key);
+    check(failed != nullptr && !OFX::GPUDetail::loggedOnce(key), "a failed submission, not logged yet: " + key);
+    OFX::GPUDetail::keepSubmission(failed);
+    render();
+    check(OFX::GPUDetail::loggedOnce(key), "a failed submission is logged at the next render: " + key);
+    check(pendingSubmissions() <= 1, fmt("the failed submission is released (%g kept)", kept()));
+    dst.readBack();
+}
+
 class TestEffect
     : public OFX::ImageEffect
 {
@@ -748,6 +803,7 @@ int
 main(int argc,
      char** argv)
 {
+    std::setvbuf(stdout, nullptr, _IONBF, 0); // (a crash keeps the checks before it in the log)
     SxMock::install();
     SxMock::Host host;
     SxMock::currentHost() = &host;
@@ -839,6 +895,7 @@ main(int argc,
     guarded("the pixel functions", [&] { checkPixelFunctions(*dev, args); });
     guarded("the errors", [&] { checkErrors(*dev, args); });
     guarded("a failed render and the program cache", [&] { checkFailedRenderAndCache(*dev, args); });
+    guarded("the submissions of the past renders", [&] { checkSubmissions(*dev, args); });
     OFX::ofxsGPUUnload();
 
     return SxCheck::summary("gpu runtime");
