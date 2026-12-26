@@ -529,6 +529,8 @@ checkDeviceSemantics(SxGPU::Device& dev,
     const float values[] = { 0.f, 1.f, -1.f, 1.f + std::ldexp(1.f, -12) };
     DeviceImage<float> probeOut(dev, { 0, 0, 3, 1 }, 1, -1), ieeeOut(dev, { 0, 0, 7, 1 }, 1, -1);
     DeviceImage<float> ints(dev, { 0, 0, 192, 1 }, 1, -1), floats(dev, { 0, 0, 12, 1 }, 1, -1);
+    DeviceImage<float> tableOut(dev, { 0, 0, 8, 1 }, 1, -1);
+    const int tableStart = 1;
     std::vector<int> fields(64);
     for (int i = 0; i < 64; ++i) {
         fields[i] = 1000 + i;
@@ -552,6 +554,9 @@ checkDeviceSemantics(SxGPU::Device& dev,
         OfxsGPUProbeParams pp;
         r.launch( OFX::GPUKernels::sxGPUTestKernels, "ofxsGPUProbeSubnormals", pp, { in, po }, OfxRectI{ 0, 0, 1, 1 } );
         r.launch( OFX::GPUKernels::sxGPUTestKernels, "sxGPUTestIEEE", pp, { vals, io }, OfxRectI{ 0, 0, 1, 1 } );
+        OFX::GPUBuffer ts = r.upload(&tableStart, 1);
+        OFX::GPUImage to( tableOut.image.get() );
+        r.launch( OFX::GPUKernels::sxGPUTestKernels, "sxGPUTestTable", pp, { ts, to }, OfxRectI{ 0, 0, 1, 1 } );
         // the launch writes the window: fields 0 to 3 are 1000 to 1003
         const OfxRectI w = { 1000, 1001, 1002, 1003 };
         r.launch( OFX::GPUKernels::sxGPUTestKernels, "sxGPUTestLayoutCopy", cp, { ii, fi }, w );
@@ -584,6 +589,14 @@ checkDeviceSemantics(SxGPU::Device& dev,
         check(ok, fmt("parameter block %g on the device: its int fields read back in order", b));
     }
     check(fb[0] == 0.5f && fb[4] == 1.25f && fb[8] == 2.75f, "parameter blocks on the device: the float fields read back");
+    const std::vector<float> tb = tableOut.readBack();
+    bool tableOk = true;
+    for (int k = 0; k < 4; ++k) {
+        const int i = (tableStart + k) & 3;
+        tableOk = tableOk && (std::memcmp(&tb[k], &R::kSxGPUTestTable[i], sizeof(float)) == 0) &&
+                  (std::memcmp(&tb[4 + k], &R::kSxGPUTestConstTable[i], sizeof(float)) == 0);
+    }
+    check(tableOk, "OFXS_GPU_TABLE on the device: both spellings, read directly and through a pointer, equal the host's");
 }
 
 void

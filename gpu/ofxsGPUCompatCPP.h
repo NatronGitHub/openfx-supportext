@@ -19,8 +19,10 @@
 
 /*
  * The C++17 compatibility header of the GPU kernel dialect (doc/gpu-layer.md, Section 3.2): the macros with which
- * a kernel source compiles as C++, for the C++ reference build (ofxsGPUReference.h, Section 10). Included at global
- * scope, before the kernel sources, which are then included inside namespace OFX::GPUReference.
+ * a kernel source compiles as C++, for the C++ reference build (ofxsGPUReference.h, Section 10), over the base of the
+ * C++-family backends (ofxsGPUCompatCPPFamily.h). Included at global scope, before the kernel sources, which are then
+ * included inside namespace OFX::GPUReference: each kernel is an inline function whose last two parameters are its
+ * work-item indices.
  *
  * The math functions of Section 3.4 are float-only wrappers in OFX::GPUReference, one per name: the standard
  * overload sets would compute an integer argument in double (pow(v, 2)), where OpenCL C and MSL convert it to float.
@@ -29,26 +31,24 @@
 #ifndef openfx_supportext_gpu_ofxsGPUCompatCPP_h
 #define openfx_supportext_gpu_ofxsGPUCompatCPP_h
 
-#include <cfloat>
+#include <cfloat> // the static_assert only
+#include <climits> // the static_assert only
 #include <cmath>
-#include <cstdint>
+
+#include "ofxsGPUCompatCPPFamily.h"
+
+static_assert(CHAR_BIT == 8 && sizeof(OFXS_GPU_UINT16) == 2 && sizeof(OFXS_GPU_INT64) == 8 &&
+              OFXS_GPU_FLT_MAX == FLT_MAX && OFXS_GPU_FLT_MIN == FLT_MIN && OFXS_GPU_FLT_EPSILON == FLT_EPSILON,
+              "the C++-family base's types and constants");
 
 #define OFXS_GPU_FUNC inline
-#define OFXS_GPU_GLOBAL
-#define OFXS_GPU_CONSTANT
-#define OFXS_GPU_PRIVATE
 #define OFXS_GPU_KERNEL(name) inline void name
 #define OFXS_GPU_KERNEL_IDS , [[maybe_unused]] int ofxsGPUIdX, [[maybe_unused]] int ofxsGPUIdY
-#define OFXS_GPU_ARG_PARAMS(type, name) const type* name
-#define OFXS_GPU_ARG_BUFFER(type, name, index) type* name
 #define OFXS_GPU_ID_X ofxsGPUIdX
 #define OFXS_GPU_ID_Y ofxsGPUIdY
-#define OFXS_GPU_INT64 std::int64_t
-#define OFXS_GPU_UINT8 std::uint8_t
-#define OFXS_GPU_UINT16 std::uint16_t
-#define OFXS_GPU_FLT_MAX FLT_MAX
-#define OFXS_GPU_FLT_MIN FLT_MIN
-#define OFXS_GPU_FLT_EPSILON FLT_EPSILON
+// a program-scope read-only table, OFXS_GPU_TABLE float name[n] = { ... }; constexpr, not const, so that the
+// spelling OFXS_GPU_TABLE const float is well-formed too (constexpr const is, const const is not)
+#define OFXS_GPU_TABLE static constexpr
 #define OFXS_GPU_INFINITY HUGE_VALF
 #define OFXS_GPU_NAN NAN
 

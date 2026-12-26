@@ -37,6 +37,8 @@
 #define OFXS_GPU_ARG_BUFFER(type, name, index) __global type* name
 #define OFXS_GPU_ID_X ( (int)get_global_id(0) )
 #define OFXS_GPU_ID_Y ( (int)get_global_id(1) )
+// a program-scope read-only table, OFXS_GPU_TABLE float name[n] = { ... };
+#define OFXS_GPU_TABLE __constant
 #define OFXS_GPU_INT64 long
 #define OFXS_GPU_UINT8 uchar
 #define OFXS_GPU_UINT16 ushort

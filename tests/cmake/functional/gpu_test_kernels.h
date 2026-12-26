@@ -7,6 +7,8 @@
 //   behave as IEEE 754 says only without fast math;
 // - sxGPUTestLayout: reads every field of the parameter blocks back, so that a block laid out differently on a
 //   device than on the host fails;
+// - sxGPUTestTable: reads two program-scope tables, one in each spelling of OFXS_GPU_TABLE, directly and through
+//   an OFXS_GPU_CONSTANT pointer, so that a table that a backend stores or reads wrongly fails;
 // - sxGPUTestBusy: a loop of a given length per pixel, for the time of a render's return against its kernel's.
 #ifndef SX_TEST_GPU_TEST_KERNELS_H
 #define SX_TEST_GPU_TEST_KERNELS_H
@@ -178,6 +180,35 @@ OFXS_GPU_KERNEL(sxGPUTestLayoutGather2D)(OFXS_GPU_ARG_PARAMS(OfxsGPUGather2DPara
     ints[i] = p->edge;
     ints[i + 1] = p->nTaps;
     floats[8] = p->scaleUp;
+}
+
+// the two spellings of OFXS_GPU_TABLE (doc/gpu-layer.md, Section 3.2), with values whose every bit matters, compared
+// bit for bit; none is +0, the value of the zero-filled output, so an unwritten result fails
+OFXS_GPU_TABLE float kSxGPUTestTable[4] = { 0.1f, -0.333333343f, 3.40282347e+38f, 1.17549435e-38f };
+OFXS_GPU_TABLE const float kSxGPUTestConstTable[4] = { 16777215.f, -2.5f, 1e-30f, -0.f };
+
+OFXS_GPU_FUNC float
+sxGPUTableAt(OFXS_GPU_CONSTANT const float* t,
+             int i)
+{
+    return t[i];
+}
+
+// buffers: 1 the start index s, read at run time so that nothing is folded at compile time; 2 eight results: for k
+// from 0 to 3, kSxGPUTestTable[(s + k) & 3] read directly, then kSxGPUTestConstTable[(s + k) & 3] through
+// sxGPUTableAt
+OFXS_GPU_KERNEL(sxGPUTestTable)(OFXS_GPU_ARG_PARAMS(OfxsGPUProbeParams, p),
+                                OFXS_GPU_ARG_BUFFER(const int, start, 1),
+                                OFXS_GPU_ARG_BUFFER(float, out, 2) OFXS_GPU_KERNEL_IDS)
+{
+    if ( (OFXS_GPU_ID_X != 0) || (OFXS_GPU_ID_Y != 0) || (p->win.x1 >= p->win.x2) ) {
+        return;
+    }
+    for (int k = 0; k < 4; ++k) {
+        const int i = (start[0] + k) & 3;
+        out[k] = kSxGPUTestTable[i];
+        out[4 + k] = sxGPUTableAt(kSxGPUTestConstTable, i);
+    }
 }
 
 typedef struct SxGPUBusyParams

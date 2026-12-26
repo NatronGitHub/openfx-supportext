@@ -44,6 +44,8 @@ using namespace metal;
 #define OFXS_GPU_ARG_BUFFER(type, name, index) device type* name [[buffer(index)]]
 #define OFXS_GPU_ID_X ( (int)ofxsGPUGridPos.x )
 #define OFXS_GPU_ID_Y ( (int)ofxsGPUGridPos.y )
+// a program-scope read-only table, OFXS_GPU_TABLE float name[n] = { ... };
+#define OFXS_GPU_TABLE constant
 #define OFXS_GPU_INT64 long
 #define OFXS_GPU_UINT8 uchar
 #define OFXS_GPU_UINT16 ushort

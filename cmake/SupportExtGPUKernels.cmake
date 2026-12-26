@@ -3,7 +3,8 @@
 #         -DINCLUDE_DIRECTORIES=<dir|dir|...> -DGPU_DIR=<SupportExt>/gpu -P SupportExtGPUKernels.cmake
 # It concatenates the sources, replaces each #include "file" by that file (looked up in the include directories,
 # then in GPU_DIR; each file once; nested includes too), except ofxsGPUCompatCPP.h and ofxsGPUCompatCUDA.h, which
-# no run-time compiler reads, surrounds each inlined file with #line directives naming it relative to its directory,
+# no run-time compiler reads (a run-time CUDA or HIP compile would lift that exclusion, and inline the C++-family
+# base too), surrounds each inlined file with #line directives naming it relative to its directory,
 # and writes a C++ source that defines OFX::GPUKernels::<NAME>, an OFX::GPUKernelSource with the text as bytes
 # ending in a NUL, its length and its SHA-256, and a depfile that lists every file read.
 cmake_minimum_required(VERSION 3.16)
