@@ -187,6 +187,9 @@ backends()
 #else
         &metalOps(),
 #endif
+#ifdef OFXS_GPU_HAVE_CUDA
+        &cudaOps(),
+#endif
     };
 
     return b;
@@ -320,6 +323,12 @@ ofxsGPUDescribe(ImageEffectDescriptor& desc,
     if ( available.contains(GPUApiEnum::eGPUApiMetal) ) {
         desc.setSupportsMetalRender(true);
     }
+    if ( available.contains(GPUApiEnum::eGPUApiCUDA) ) {
+        // a render with the host's stream returns without waiting; a host without streams gets renders that wait at
+        // their end, as OFX asks (Section 6.5)
+        desc.setSupportsCudaRender(true);
+        desc.setSupportsCudaStream(true);
+    }
     std::lock_guard<std::mutex> lock(gMutex);
     for (GPUApiEnum a : kApis) {
         if ( available.contains(a) ) {
@@ -339,6 +348,9 @@ ofxsGPUSetInstanceSupport(ImageEffect& effect,
         if ( compiled.contains(a) ) {
             // OFX 1.4 hosts don't know these properties: no throw
             effect.getPropertySet().propSetString(supportedProperty(a), available.contains(a) ? "true" : "false", false);
+            if (a == GPUApiEnum::eGPUApiCUDA) {
+                effect.getPropertySet().propSetString(kOfxImageEffectPropCudaStreamSupported, available.contains(a) ? "true" : "false", false);
+            }
         }
     }
 }

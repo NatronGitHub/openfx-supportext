@@ -96,6 +96,11 @@ if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
   add_library(SupportExtGPUStandardCheck OBJECT "${CMAKE_CURRENT_BINARY_DIR}/headers/ofxsGPU.cpp")
   target_include_directories(SupportExtGPUStandardCheck PRIVATE "${OPENFX_DIR}/include" "${OPENFX_DIR}/Support/include")
   supportext_add_sources(SupportExtGPUStandardCheck COMPONENTS GPU)
+  # the CUDA backend's host code (GPU_CUDA), which needs no CUDA SDK: compiled on every platform, the kernels'
+  # nvcc build only in tests/cmake where nvcc is found
+  add_library(SupportExtCUDAHostCheck OBJECT "${CMAKE_CURRENT_LIST_DIR}/ofxsGPUCUDA.cpp")
+  target_include_directories(SupportExtCUDAHostCheck PRIVATE "${CMAKE_CURRENT_LIST_DIR}" "${OPENFX_DIR}/include" "${OPENFX_DIR}/Support/include")
+  target_compile_definitions(SupportExtCUDAHostCheck PRIVATE OFXS_GPU_HAVE_CUDA=1)
   # ofxsOGLFunctions_mesa.cpp (the OSMESA option) needs an OSMesa::OSMesa target:
   # compile it without HAVE_OSMESA, which at least checks it is a valid file
   target_sources(SupportExtCheck PRIVATE "${CMAKE_CURRENT_LIST_DIR}/ofxsOGLFunctions_mesa.cpp")

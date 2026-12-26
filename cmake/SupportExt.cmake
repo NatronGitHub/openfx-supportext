@@ -59,6 +59,15 @@
 #                       for test targets: the include directory gpu/ (the kernel dialect and the basic kernels),
 #                       and OFXS_GPU_BACKEND_CPP; the compiler's default contraction (no -ffp-contract option, as
 #                       for the plug-ins); not in ALL
+#   GPU_CUDA            ofxsGPUCUDA.cpp, the CUDA backend (+ GPU; the CUDA driver loaded at run time), and the kernels
+#                       of supportext_gpu_kernels() compiled ahead of time by nvcc into a fat binary (PTX and machine
+#                       code for SUPPORTEXT_CUDA_ARCHITECTURES), embedded next to their text: needs nvcc at build time
+#                       (SUPPORTEXT_NVCC, found on the PATH, in $CUDA_PATH/bin or $CUDA_HOME/bin), and
+#                       -DSUPPORTEXT_USE_NVCC=ON, only for private builds: nvcc links NVIDIA's device library
+#                       (libdevice) into the kernels, and binaries built so must not be redistributed
+#                       (doc/gpu-layer.md, Section 6.5); none at run time; on
+#                       platforms other than Apple's; call supportext_add_sources() with it before
+#                       supportext_gpu_kernels(); not in ALL
 # Options:
 #   ALL     every component above but GPU and GPU_REFERENCE, plus OPENGL (not OSMESA); GRAINFIT downloads pocketfft
 #           unless -DSUPPORTEXT_POCKETFFT=<path> gives it (offline builds)
@@ -77,7 +86,9 @@
 # sources, concatenated in order, in <target> as the OFX::GPUKernelSource OFX::GPUKernels::<name> (a C++ identifier;
 # declare it with OFXS_GPU_DECLARE_KERNELS(<name>) of ofxsGPU.h): their #include "file" lines are inlined at build
 # time from the include directories, then SupportExt's gpu/ (cmake/SupportExtGPUKernels.cmake, doc/gpu-layer.md
-# Section 5). <target> also needs the component GPU.
+# Section 5). <target> also needs the component GPU. With the component GPU_CUDA, nvcc also compiles them into a fat
+# binary (SUPPORTEXT_CUDA_ARCHITECTURES, a list of compute capabilities such as 75;86: machine code for each, and
+# PTX for the last; its default depends on nvcc's version; SUPPORTEXT_NVCC_FLAGS adds options, never fast math).
 #
 # Linking:
 # - the components that call OpenGL (TEXT, the overlays and interacts, OPENGL,
@@ -329,7 +340,7 @@ function(supportext_add_sources TARGET)
       OGL_FUNCTIONS EGL OPENMP GRAINFIT)
   set(_internal GLAD OPENGL OSMESA)
   # components that ALL leaves out
-  set(_optional GPU GPU_REFERENCE)
+  set(_optional GPU GPU_REFERENCE GPU_CUDA)
   set(_THREADS_SOURCES            ofxsThreadSuite.cpp)
   set(_FILEOPEN_SOURCES           ofxsFileOpen.cpp)
   set(_LUT_SOURCES                ofxsLut.cpp)
@@ -365,10 +376,12 @@ function(supportext_add_sources TARGET)
   else()
     set(_GPU_SOURCES              ofxsGPU.cpp ofxsGPUOpenCL.cpp)
   endif()
+  set(_GPU_CUDA_SOURCES           ofxsGPUCUDA.cpp)
+  set(_GPU_CUDA_DEPENDS           GPU)
   # components that call OpenGL, or use dlopen (glad, EGL)
   set(_gl_components TEXT OVERLAY POSITION_INTERACT TRANSFORM_INTERACT RECTANGLE_INTERACT
       GENERATOR RAMP TRACKING GLAD OGL_FUNCTIONS OPENGL)
-  set(_dl_components GLAD EGL OPENMP GPU)
+  set(_dl_components GLAD EGL OPENMP GPU GPU_CUDA)
 
   if(SX_ALL)
     list(APPEND _todo ${_components} OPENGL)
@@ -440,6 +453,19 @@ function(supportext_add_sources TARGET)
     _supportext_link(${TARGET} "-framework Foundation")
   endif()
 
+  if("GPU_CUDA" IN_LIST _done AND NOT "GPU_CUDA" IN_LIST _added)
+    if(APPLE)
+      message(FATAL_ERROR "supportext_add_sources(${TARGET} GPU_CUDA): CUDA is not built on Apple's platforms")
+    endif()
+    get_property(_embedded TARGET ${TARGET} PROPERTY SUPPORTEXT_GPU_KERNELS)
+    if(_embedded)
+      message(FATAL_ERROR "supportext_add_sources(${TARGET} GPU_CUDA): call it before supportext_gpu_kernels(), "
+        "which then compiles the kernels with nvcc (already embedded: ${_embedded})")
+    endif()
+    _supportext_nvcc()
+    target_compile_definitions(${TARGET} PRIVATE OFXS_GPU_HAVE_CUDA=1)
+  endif()
+
   if("GPU_REFERENCE" IN_LIST _done AND NOT "GPU_REFERENCE" IN_LIST _added)
     target_include_directories(${TARGET} PRIVATE "${_dir}/gpu")
     target_compile_definitions(${TARGET} PRIVATE OFXS_GPU_BACKEND_CPP=1)
@@ -478,6 +504,102 @@ function(supportext_add_sources TARGET)
     _supportext_find_global(Threads Threads::Threads)
     _supportext_link(${TARGET} Threads::Threads)
   endif()
+endfunction()
+
+# nvcc and the architectures of the component GPU_CUDA (see above): SUPPORTEXT_NVCC, SUPPORTEXT_NVCC_VERSION and
+# SUPPORTEXT_CUDA_ARCHITECTURES in the cache
+function(_supportext_nvcc)
+  set(SUPPORTEXT_USE_NVCC OFF CACHE BOOL
+      "compile SupportExt's CUDA kernels with nvcc: for private builds only, whose binaries carry NVIDIA's libdevice \
+and must not be redistributed")
+  if(NOT SUPPORTEXT_USE_NVCC)
+    message(FATAL_ERROR "SupportExt compiles CUDA kernels with nvcc only with -DSUPPORTEXT_USE_NVCC=ON, for private "
+      "builds (doc/gpu-layer.md, Section 6.5)")
+  endif()
+  get_property(_said GLOBAL PROPERTY SUPPORTEXT_NVCC_SAID)
+  if(NOT _said)
+    set_property(GLOBAL PROPERTY SUPPORTEXT_NVCC_SAID TRUE)
+    message(WARNING "SUPPORTEXT_USE_NVCC: nvcc links NVIDIA's CUDA device library (libdevice), code of the CUDA "
+      "Toolkit under NVIDIA's licence, into SupportExt's GPU kernels: binaries built so are for private use and must "
+      "not be redistributed (doc/gpu-layer.md, Section 6.5).")
+  endif()
+  if(NOT SUPPORTEXT_NVCC)
+    find_program(SUPPORTEXT_NVCC nvcc HINTS "$ENV{CUDA_PATH}/bin" "$ENV{CUDA_HOME}/bin" /usr/local/cuda/bin
+                 DOC "nvcc, for the component GPU_CUDA of SupportExt")
+  endif()
+  if(NOT SUPPORTEXT_NVCC)
+    message(FATAL_ERROR "the component GPU_CUDA of SupportExt needs nvcc: set SUPPORTEXT_NVCC, CUDA_PATH or the PATH")
+  endif()
+  if(NOT SUPPORTEXT_NVCC_VERSION)
+    execute_process(COMMAND "${SUPPORTEXT_NVCC}" --version OUTPUT_VARIABLE _out RESULT_VARIABLE _rc)
+    if(NOT _rc EQUAL 0 OR NOT _out MATCHES "release ([0-9]+\\.[0-9]+)")
+      message(FATAL_ERROR "${SUPPORTEXT_NVCC} --version: no release number (${_rc}): ${_out}")
+    endif()
+    set(SUPPORTEXT_NVCC_VERSION "${CMAKE_MATCH_1}" CACHE INTERNAL "the release of SUPPORTEXT_NVCC")
+  endif()
+  if(NOT SUPPORTEXT_CUDA_ARCHITECTURES)
+    # machine code for the GPU generations that the toolkit builds (CUDA 13 dropped those before Turing, 7.5), and PTX
+    # of the last, which newer GPUs compile at load time; releases use nvcc 12.9, 13.x is a local option
+    # (doc/gpu-layer.md, Section 6.5)
+    if(SUPPORTEXT_NVCC_VERSION VERSION_GREATER_EQUAL 13.0)
+      set(_archs 75 80 86 89 90 100 120)
+    elseif(SUPPORTEXT_NVCC_VERSION VERSION_GREATER_EQUAL 12.9) # (12.9 lists compute_120 in --list-gpu-arch; 12.8 is unchecked)
+      set(_archs 50 60 70 75 80 86 89 90 100 120)
+    else()
+      set(_archs 50 60 70 75 80 86 89 90)
+    endif()
+    set(SUPPORTEXT_CUDA_ARCHITECTURES "${_archs}" CACHE STRING
+        "the compute capabilities of the CUDA fat binaries of SupportExt's GPU kernels (machine code for each, PTX for the last)")
+  endif()
+  set(SUPPORTEXT_NVCC_FLAGS "" CACHE STRING "more nvcc options for SupportExt's CUDA kernels (never fast math)")
+endfunction()
+
+# the nvcc command that compiles the kernel sources _sources of supportext_gpu_kernels() into the fat binary FATBIN,
+# through a wrapper WRAPPER that includes them in namespace OFX::GPUDevice, as the C++ reference includes them in
+# OFX::GPUReference (doc/gpu-layer.md, Sections 3.2 and 5)
+function(_supportext_cuda_fatbin NAME FATBIN WRAPPER SOURCES DIRS GPU_DIR)
+  set(_w "// Generated by supportext_gpu_kernels() (cmake/SupportExt.cmake): ${NAME} for nvcc. Do not edit.\n")
+  string(APPEND _w "#define OFXS_GPU_BACKEND_CUDA 1\n#include \"ofxsGPUCompatCUDA.h\"\n#include \"ofxsGPUParams.h\"\n")
+  string(APPEND _w "namespace OFX {\nnamespace GPUDevice {\n")
+  foreach(_s ${SOURCES})
+    string(APPEND _w "#include \"${_s}\"\n")
+  endforeach()
+  string(APPEND _w "} // namespace GPUDevice\n} // namespace OFX\n")
+  file(GENERATE OUTPUT "${WRAPPER}" CONTENT "${_w}")
+  set(_gencode "")
+  set(_last "")
+  foreach(_a ${SUPPORTEXT_CUDA_ARCHITECTURES})
+    list(APPEND _gencode "-gencode=arch=compute_${_a},code=sm_${_a}")
+    set(_last "${_a}")
+  endforeach()
+  list(APPEND _gencode "-gencode=arch=compute_${_last},code=compute_${_last}")
+  set(_inc "")
+  foreach(_d ${DIRS} "${GPU_DIR}")
+    list(APPEND _inc "-I${_d}")
+  endforeach()
+  separate_arguments(_extra NATIVE_COMMAND "${SUPPORTEXT_NVCC_FLAGS}")
+  set(_depfile "")
+  set(_depargs "")
+  set(_depends ${SOURCES})
+  if(CMAKE_GENERATOR MATCHES "Ninja")
+    set(_depfile DEPFILE "${FATBIN}.d")
+    set(_depargs -MD -MF "${FATBIN}.d")
+  else()
+    foreach(_d ${DIRS} "${GPU_DIR}")
+      file(GLOB_RECURSE _files CONFIGURE_DEPENDS "${_d}/*")
+      list(APPEND _depends ${_files})
+    endforeach()
+  endif()
+  # precise math, each option at its documented default but spelled out (doc/gpu-layer.md, Section 6.5): subnormals
+  # kept, IEEE round-to-nearest division and square root, and contraction into fma, which the float-float helpers
+  # don't depend on (Section 3.3); never --use_fast_math
+  add_custom_command(OUTPUT "${FATBIN}"
+    COMMAND "${SUPPORTEXT_NVCC}" -fatbin -std=c++17 -x cu -ftz=false -prec-div=true -prec-sqrt=true -fmad=true
+            ${_gencode} ${_inc} ${_extra} ${_depargs} -o "${FATBIN}" "${WRAPPER}"
+    DEPENDS ${_depends} "${WRAPPER}"
+    ${_depfile}
+    COMMENT "Compiling the GPU kernels ${NAME} for CUDA"
+    VERBATIM)
 endfunction()
 
 # supportext_gpu_kernels(<target> <name> SOURCES <source>... [INCLUDE_DIRECTORIES <dir>...]) (see above)
@@ -519,9 +641,19 @@ function(supportext_gpu_kernels TARGET NAME)
       list(APPEND _depends ${_files})
     endforeach()
   endif()
+  set(_binaries "")
+  get_property(_components TARGET ${TARGET} PROPERTY SUPPORTEXT_COMPONENTS)
+  if("GPU_CUDA" IN_LIST _components)
+    set(_fatbin "${CMAKE_CURRENT_BINARY_DIR}/supportext_gpu_kernels/${TARGET}_${NAME}.fatbin")
+    _supportext_cuda_fatbin(${NAME} "${_fatbin}" "${CMAKE_CURRENT_BINARY_DIR}/supportext_gpu_kernels/${TARGET}_${NAME}.cu"
+                            "${_sources}" "${_dirs}" "${_dir}/gpu")
+    list(APPEND _binaries "-DCUDA_FATBIN=${_fatbin}")
+    list(APPEND _depends "${_fatbin}")
+  endif()
+  set_property(TARGET ${TARGET} APPEND PROPERTY SUPPORTEXT_GPU_KERNELS ${NAME})
   add_custom_command(OUTPUT "${_out}"
     COMMAND "${CMAKE_COMMAND}" "-DOUTPUT=${_out}" "-DDEPFILE=${_out}.d" "-DNAME=${NAME}" "-DSOURCES=${_sources_arg}"
-            "-DINCLUDE_DIRECTORIES=${_dirs_arg}" "-DGPU_DIR=${_dir}/gpu" -P "${_dir}/cmake/SupportExtGPUKernels.cmake"
+            "-DINCLUDE_DIRECTORIES=${_dirs_arg}" "-DGPU_DIR=${_dir}/gpu" ${_binaries} -P "${_dir}/cmake/SupportExtGPUKernels.cmake"
     DEPENDS ${_depends}
     ${_depfile}
     COMMENT "Embedding the GPU kernels ${NAME}"

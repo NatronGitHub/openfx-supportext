@@ -9,18 +9,22 @@
 OFXS_GPU_DECLARE_KERNELS(sxGPUTestKernels)
 
 namespace {
-// one render of sxGPUTestIEEE: 0, or 1 if it failed (a device that the layer refuses)
+// one render of sxGPUTestIEEE on api's queue (an OFX::GPUApiEnum): 0, or 1 if it failed (a device that the layer
+// refuses)
 int
-render(int metal,
+render(int api,
        void* queue)
 {
     try {
+        const OFX::GPUApiEnum e = static_cast<OFX::GPUApiEnum>(api);
         OFX::RenderArguments a = OFX::RenderArguments();
-        a.isEnabledOpenCLRender = !metal;
-        a.isEnabledMetalRender = (metal != 0);
-        a.pOpenCLCmdQ = metal ? nullptr : queue;
-        a.pMetalCmdQ = metal ? queue : nullptr;
-        OFX::GPURender r(metal ? OFX::GPUApiEnum::eGPUApiMetal : OFX::GPUApiEnum::eGPUApiOpenCL, a);
+        a.isEnabledOpenCLRender = (e == OFX::GPUApiEnum::eGPUApiOpenCL);
+        a.isEnabledMetalRender = (e == OFX::GPUApiEnum::eGPUApiMetal);
+        a.isEnabledCudaRender = (e == OFX::GPUApiEnum::eGPUApiCUDA);
+        a.pOpenCLCmdQ = a.isEnabledOpenCLRender ? queue : nullptr;
+        a.pMetalCmdQ = a.isEnabledMetalRender ? queue : nullptr;
+        a.pCudaStream = a.isEnabledCudaRender ? queue : nullptr;
+        OFX::GPURender r(e, a);
         const float values[4] = { 0.f, 1.f, -1.f, 1.f + 1.f / 4096 };
         OFX::GPUBuffer in = r.upload(values, 4);
         OFX::GPUBuffer out = r.scratch(OfxRectI{ 0, 0, 8, 1 }, 1);
@@ -38,11 +42,11 @@ render(int metal,
 
 // loads the layer and renders once (the layer stays loaded): 0, or 1 if the render failed, the layer then unloaded
 extern "C" __attribute__((visibility("default"))) int
-sxGPUUnloadPrepare(int metal,
+sxGPUUnloadPrepare(int api,
                    void* queue)
 {
     OFX::ofxsGPULoad();
-    const int status = render(metal, queue);
+    const int status = render(api, queue);
     if (status != 0) {
         OFX::ofxsGPUUnload();
     }
@@ -52,10 +56,10 @@ sxGPUUnloadPrepare(int metal,
 
 // after sxGPUUnloadPrepare(): renders; 0, or 1 if the render failed
 extern "C" __attribute__((visibility("default"))) int
-sxGPUUnloadRender(int metal,
+sxGPUUnloadRender(int api,
                   void* queue)
 {
-    return render(metal, queue);
+    return render(api, queue);
 }
 
 // the last ofxsGPUUnload()

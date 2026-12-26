@@ -20,7 +20,7 @@
 /*
  * The GPU kernel dialect (doc/gpu-layer.md, Section 3): one kernel source compiles as OpenCL C 1.2, as MSL 3.0 and
  * as C++17 to C++23, with the macros of the compatibility header that the backend macro selects (exactly one of
- * OFXS_GPU_BACKEND_OPENCL, OFXS_GPU_BACKEND_METAL, OFXS_GPU_BACKEND_CPP and, later, OFXS_GPU_BACKEND_CUDA), and the
+ * OFXS_GPU_BACKEND_OPENCL, OFXS_GPU_BACKEND_METAL, OFXS_GPU_BACKEND_CPP and OFXS_GPU_BACKEND_CUDA), and the
  * helpers below, which are the same on every backend (Section 3.3):
  * - comparison-based min, max and clamps, which give the results of std::min, std::max and ofxsNonFinite.h's clamps,
  *   NaN included (the built-in min, max, fmin, fmax and clamp differ on NaN, and are not used);

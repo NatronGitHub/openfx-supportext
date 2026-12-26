@@ -262,14 +262,29 @@ ofxsGPUSeparableFirstPass(const OfxRectI& renderWindow,
 
     return window;
 }
+/// A device binary of a kernel source, compiled ahead of time by supportext_gpu_kernels() (Section 5): a CUDA fat
+/// binary (PTX and machine code), or null and 0 where the target doesn't build it
+struct GPUDeviceBinary
+{
+    const unsigned char* data;
+    std::size_t size;
+};
+
+/// The binaries of a kernel source for the backends that compile ahead of time (Sections 5 and 6.5)
+struct GPUKernelBinaries
+{
+    GPUDeviceBinary cuda; ///< the component GPU_CUDA: nvcc's fat binary
+};
 
 /// A kernel source embedded by supportext_gpu_kernels() (Section 5): the text with its includes inlined, its length
-/// without the final NUL, and the SHA-256 of the text in hexadecimal, which keys the program caches
+/// without the final NUL, the SHA-256 of the text in hexadecimal, which keys the program caches, and the binaries
+/// built from it ahead of time (null: none)
 struct GPUKernelSource
 {
     const char* text;
     std::size_t length;
     const char* sha256;
+    const GPUKernelBinaries* binaries;
 };
 
 /// Declares OFX::GPUKernels::name, embedded by supportext_gpu_kernels(<target> name SOURCES ...); at global scope

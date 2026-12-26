@@ -712,6 +712,40 @@ if(NOT WIN32)
   target_link_libraries(functional_gpu_unload PRIVATE Threads::Threads) # (GateWatchdog, gpu_runtime_device.h)
   set_tests_properties(functional_gpu_unload PROPERTIES SKIP_REGULAR_EXPRESSION "SKIPPED: " TIMEOUT 900) # (as functional_gpu_runtime: the program builds)
 endif()
+# functional_gpu_runtime_cuda and functional_gpu_unload_cuda: the same programs with the component GPU_CUDA, on a
+# CUDA device (gpu_runtime_cuda.cpp: the primary context of device 0, or of SX_CUDA_DEVICE, and a stream standing in
+# for the host's), the kernels compiled by nvcc and checked against the C++ reference build as on the other devices;
+# defined with -DSX_GPU_CUDA=ON, which needs nvcc and -DSUPPORTEXT_USE_NVCC=ON (cmake/SupportExt.cmake, GPU_CUDA),
+# never on Apple's platforms or Windows; "SKIPPED: " without a CUDA driver or device
+option(SX_GPU_CUDA "the CUDA tests (functional_gpu_runtime_cuda, functional_gpu_unload_cuda)" OFF)
+if(SX_GPU_CUDA AND NOT APPLE AND NOT WIN32)
+  sx_test_program(functional_gpu_runtime_cuda gpu_runtime.cpp gpu_runtime_cuda.cpp)
+  supportext_add_sources(functional_gpu_runtime_cuda COMPONENTS GPU GPU_CUDA GPU_REFERENCE)
+  supportext_gpu_kernels(functional_gpu_runtime_cuda sxGPUTestKernels SOURCES gpu_test_kernels.h
+                         INCLUDE_DIRECTORIES "${CMAKE_CURRENT_SOURCE_DIR}")
+  target_include_directories(functional_gpu_runtime_cuda PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+  target_link_libraries(functional_gpu_runtime_cuda PRIVATE Threads::Threads ${CMAKE_DL_LIBS})
+  sx_test_optimise(functional_gpu_runtime_cuda)
+  set_tests_properties(functional_gpu_runtime_cuda PROPERTIES SKIP_REGULAR_EXPRESSION "SKIPPED: " TIMEOUT 900
+                       ENVIRONMENT "SX_GPU_DEVICE_REPORT=gpu_device_report_cuda.json")
+  add_test(NAME functional_gpu_runtime_cuda_disabled COMMAND functional_gpu_runtime_cuda --disabled)
+  set_tests_properties(functional_gpu_runtime_cuda_disabled PROPERTIES ENVIRONMENT "OFXS_GPU_DISABLE=OpenCL, CUDA"
+                       FIXTURES_REQUIRED functional_gpu_runtime_cuda)
+  sx_test_module(functional_gpu_unload_cuda_module gpu_unload_module.cpp)
+  supportext_add_sources(functional_gpu_unload_cuda_module COMPONENTS GPU GPU_CUDA)
+  supportext_gpu_kernels(functional_gpu_unload_cuda_module sxGPUTestKernels SOURCES gpu_test_kernels.h
+                         INCLUDE_DIRECTORIES "${CMAKE_CURRENT_SOURCE_DIR}")
+  set_target_properties(functional_gpu_unload_cuda_module PROPERTIES CXX_VISIBILITY_PRESET hidden VISIBILITY_INLINES_HIDDEN ON)
+  target_link_options(functional_gpu_unload_cuda_module PRIVATE "LINKER:--version-script=${_sx_gpu_unload_exports}")
+  set_property(TARGET functional_gpu_unload_cuda_module APPEND PROPERTY LINK_DEPENDS "${_sx_gpu_unload_exports}")
+  sx_test_program(functional_gpu_unload_cuda gpu_unload.cpp gpu_runtime_cuda.cpp)
+  supportext_add_sources(functional_gpu_unload_cuda COMPONENTS GPU GPU_CUDA)
+  target_include_directories(functional_gpu_unload_cuda PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+  target_compile_definitions(functional_gpu_unload_cuda PRIVATE "SX_GPU_UNLOAD_MODULE=\"$<TARGET_FILE:functional_gpu_unload_cuda_module>\"")
+  target_link_libraries(functional_gpu_unload_cuda PRIVATE ${CMAKE_DL_LIBS} Threads::Threads)
+  add_dependencies(functional_gpu_unload_cuda functional_gpu_unload_cuda_module)
+  set_tests_properties(functional_gpu_unload_cuda PROPERTIES SKIP_REGULAR_EXPRESSION "SKIPPED: " TIMEOUT 900)
+endif()
 sx_test_program(functional_choice_by_id choice_by_id.cpp)
 supportext_add_sources(functional_choice_by_id COMPONENTS SHUTTER RAMP TRANSFORM_INTERACT GENERATOR)
 # the threads case runs the fake host's std::thread suite (SxMock::setThreads)

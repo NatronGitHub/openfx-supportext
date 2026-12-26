@@ -1,6 +1,7 @@
 // functional_gpu_unload: the GPU layer runs none of the plug-in's code after the plug-in's binary is unloaded
 // (doc/gpu-layer.md, Section 7). The plug-in binary (gpu_unload_module.cpp) renders once, which builds its program;
-// then, on a held queue (gpu_runtime_device.h: a busy kernel on OpenCL, a shared event on Metal), it renders a kernel,
+// then, on a held queue (gpu_runtime_device.h: a busy kernel on OpenCL, a shared event on Metal, a stream that waits
+// for a value in host memory on CUDA), it renders a kernel,
 // which stays queued, and unloads the layer (ofxsGPUUnload()). The test unloads the binary (dlclose), checks that it
 // is unmapped and that the hold still lasts, and only then lets the queue run and waits for it. A driver callback
 // registered by the render (as clSetEventCallback was) would then call unmapped code, and the test would crash.
@@ -8,7 +9,7 @@
 // it) is tried once more, twice as long, and then fails. The layer's unload waits for no queue, but on an OpenCL driver
 // whose release of the queued render's buffers waits until the hold has run (NVIDIA's), the kernel has run before the
 // dlclose: the test then prints "SKIPPED: dlclose with pending work: not exercised on this driver", once nothing has
-// crashed (not a failure with SX_GPU_REQUIRE_DEVICE=1). A Metal unload that waits fails it.
+// crashed (not a failure with SX_GPU_REQUIRE_DEVICE=1). A Metal or CUDA unload that waits fails it.
 // Prints "SKIPPED: <why>" without a device or on one that the layer refuses (a failure with SX_GPU_REQUIRE_DEVICE=1),
 // or where the system keeps the binary loaded, which makes the check moot.
 #include <chrono>
@@ -46,7 +47,8 @@ main()
     }
     typedef int (*Entry)(int, void*);
     typedef void (*Finish)();
-    const int metal = (dev->api() == OFX::GPUApiEnum::eGPUApiMetal);
+    const int api = static_cast<int>( dev->api() );
+    const bool opencl = (dev->api() == OFX::GPUApiEnum::eGPUApiOpenCL);
     // waits for the queue
     const auto wait = [&] {
         void* probe = dev->newBuffer(4, nullptr);
@@ -76,7 +78,7 @@ main()
 
             return 1;
         }
-        if (prepare(metal, dev->queue()) != 0) {
+        if (prepare(api, dev->queue()) != 0) {
             dlclose(module);
             wait();
 
@@ -91,11 +93,11 @@ main()
 
             return 1;
         }
-        // the watchdog opens a Metal queue after 20 s if the render or the unload waits for it: the test then fails
+        // the watchdog opens a Metal or CUDA queue after 20 s if the render or the unload waits for it: the test then fails
         // instead of hanging
         SxGPU::GateWatchdog watchdog(*dev, gate);
         auto t0 = std::chrono::steady_clock::now();
-        const int rendered = render(metal, dev->queue());
+        const int rendered = render(api, dev->queue());
         const double renderMs = since(t0);
         const bool heldAfterRender = dev->held(gate);
         t0 = std::chrono::steady_clock::now();
@@ -117,7 +119,7 @@ main()
         if (heldAfterRender && heldAfterUnload && !ended) {
             break; // (exercised)
         }
-        if ( (factor == 2) && heldAfterRender && !heldAfterUnload && !metal ) {
+        if ( (factor == 2) && heldAfterRender && !heldAfterUnload && opencl ) {
             // twice, the last unload returned only once the hold had run: its release of the queued render's buffers
             // waits until the queue has run its work (NVIDIA's does, Section 6.3), so the kernel ran before the dlclose
             unloadWaited = true;
@@ -126,7 +128,7 @@ main()
         if (factor == 2) {
             std::printf("FAIL: the hold of the queue ended before the plug-in binary was unloaded, twice (the render took %.1f ms, "
                         "the unload %.1f ms): the render or the unload waited for the queue%s\n", renderMs, unloadMs,
-                        metal ? "" : ", or the device ran the busy kernel faster than its calibration");
+                        opencl ? ", or the device ran the busy kernel faster than its calibration" : "");
 
             return 1;
         }

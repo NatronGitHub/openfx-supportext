@@ -118,6 +118,17 @@ const char* openCLBuildOptions();
 #else
 const BackendOps& metalOps();
 #endif
+#ifdef OFXS_GPU_HAVE_CUDA
+const BackendOps& cudaOps();
+/// for the tests: the next n stream-ordered allocations fail with CUDA_ERROR_OUT_OF_MEMORY
+void failCUDAAllocations(int n);
+/// for the tests: the next n polls of a render's event, or waits after a kernel of a render without a stream,
+/// report CUDA_ERROR_LAUNCH_FAILED
+void failCUDAPolls(int n);
+/// for the tests: how many events the layer dropped without calling into their context, having found that the host
+/// had destroyed or reset it (its id changed)
+unsigned long staleCUDAPlaces();
+#endif
 
 /// The number of program, module or library builds of this process, failed ones included, over every backend: for
 /// the tests of the caches (one build per device and source, a failure remembered, a rebuild after the last unload)
@@ -134,7 +145,8 @@ bool loggedOnce(const std::string& key);
 /// without waiting: done(s) returns true for a submission that has completed or failed, after logging a failure, and
 /// that submission is then released. Every render polls before it adds, so finished submissions never pile up; kMax
 /// bounds those that don't finish (a queue that the host never flushes or holds, a hung device) and the renders in
-/// flight: past it, add() releases the oldest after a poll. Releasing runs no plug-in code, but may wait in the driver
+/// flight: past it, add() releases the oldest after a poll, after drop(s) on each (as retire() does with all).
+/// Releasing runs no plug-in code, but may wait in the driver
 /// (NVIDIA's clReleaseMemObject waits until the buffer's queue has run its queued work, Section 6.3), so the releases
 /// happen after the mutex is unlocked, never holding up the other renders.
 template <class S>
@@ -147,17 +159,30 @@ public:
     void add(S s,
              Done done)
     {
+        add(std::move(s), done, [](S&) {});
+    }
+
+    template <class Done, class Drop>
+    void add(S s,
+             Done done,
+             Drop drop)
+    {
         std::deque<S> released; // destroyed after the lock is released
+        std::size_t finished = 0;
         {
             std::lock_guard<std::mutex> lock(_mutex);
             _list.push_back( std::move(s) );
             if (_list.size() > kMax) {
                 poll(done, &released);
+                finished = released.size();
                 while (_list.size() > kMax) {
                     released.push_back( std::move( _list.front() ) );
                     _list.pop_front();
                 }
             }
+        }
+        for (std::size_t i = finished; i < released.size(); ++i) {
+            drop(released[i]);
         }
     }
 
