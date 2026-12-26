@@ -7,7 +7,8 @@
 // (NaN, +-inf, finite) but for class ties at the overflow threshold; on noisy, mixed-sign and special-float plates
 // (+-inf, NaN, values near FLT_MAX whose float sums overflow where the CPU's double doesn't, subnormals); under the
 // identity, half-pixel translations, a rotation with a scale, a perspective, and at x near 7600. It prints, per
-// arithmetic, the samples past R12 alone (which the path's term accepts) and the largest error in units of R12.
+// arithmetic, the samples past R12 alone (which the path's term accepts) and the largest error in units of R12, and
+// eta, the largest absolute error of the normalized weights, which must stay at most 2^-20 (Section 4.1).
 // With --study, the precision study of the design (Section 7.2) on 1920x1080 plates instead, one line per case.
 //
 // Why: the kernel is the GPU's twin of the CPU's per-pixel interpolation, and the reference build runs the same
@@ -254,6 +255,41 @@ runChecks()
         compare(OFX::eFilterLanczos6, H, win, src, false, g, cpu, s);
         check(s.pastThreshold == 0 && s.classDiff == 0 && *std::min_element( g.begin(), g.end() ) >= 0.f,
               "Clamp: negative results are 0, the others the CPU's");
+    }
+    // eta, the largest absolute error of the normalized weights (doc/gpu-filters.md, Section 4.1), at most 2^-20: one-pixel
+    // vertical lines of 1, 16 pixels apart, under a magnification by 1 - 1/1024 and 8 translations, so that each output
+    // next to a line is one weight (times the y weights' sum) at one of 512 offsets; against the CPU's double weights
+    {
+        Plate src( OfxRectI{ 0, 0, 1040, 4 } );
+        for (int y = 0; y < 4; ++y) {
+            for (int x = 0; x < 1040; ++x) {
+                for (int c = 0; c < 4; ++c) {
+                    src.at(x, y, c) = (x % 16 == 8) ? 1.f : 0.f;
+                }
+            }
+        }
+        const OfxRectI win = { 8, 2, 1032, 3 };
+        for (int arith = 0; arith < 2; ++arith) {
+            std::string etas;
+            for (OFX::FilterEnum filter : kFilters) {
+                double eta = 0.;
+                for (int k = 0; k < 8; ++k) {
+                    const OFX::Matrix3x3 H(1. - 1. / 1024., 0., k / 8. / 64., 0., 1., 0., 0., 0., 1.);
+                    std::vector<float> cpu, g;
+                    cpuRender(filter, H, win, src, false, false, false, cpu);
+                    render(paramsFor(filter, H, win, src, false, false, false, arith), src, g);
+                    for (std::size_t i = 0; i < g.size(); ++i) {
+                        eta = (std::max)( eta, std::fabs( (double)g[i] - (double)cpu[i] ) );
+                    }
+                }
+                check(eta <= std::ldexp(1., -20), std::string("weights of ") + filterName(filter) +
+                      (arith ? ", float-float" : ", mixed") + ": eta at most 2^-20");
+                char b[64];
+                std::snprintf( b, sizeof(b), "%s%s %.2fu", etas.empty() ? "" : ", ", filterName(filter), eta / std::ldexp(1., -24) );
+                etas += b;
+            }
+            std::printf("%s weights, eta: %s\n", arith ? "float-float" : "mixed", etas.c_str());
+        }
     }
     for (int arith = 0; arith < 2; ++arith) {
         std::printf("%s: %ld samples past R12 alone (accepted by the path's term), largest error %.3g R12\n",
