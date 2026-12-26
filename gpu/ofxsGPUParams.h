@@ -177,8 +177,8 @@ typedef struct OfxsGPUGather2DParams
 
 // ofxsGPUTransformNone (doc/gpu-filters.md, Sections 3 to 5.1): one interpolated sample per output pixel, at the source
 // position of its centre. The inverse transform H (output to source pixel coordinates) is given by the homogeneous
-// image p0 of the centre of the window's first pixel and H's first two columns hx and hy, each component a float-float
-// pair (hi, lo) that the host computes in double (Section 3.1).
+// image p0 of the centre of the pixel origin (the window's first) and H's first two columns hx and hy, each component a
+// float-float pair (hi, lo) that the host computes in double (Section 3.1).
 typedef struct OfxsGPUTransformParams
 {
     OfxsGPUWindow win;
@@ -212,6 +212,8 @@ typedef struct OfxsGPUTransformParams
     int downscale; // OFXS_GPU_DOWNSCALE_*: the path whose edge (edgeBox, the reach) and kernel these are
     int clampRange; // Exact with deringing: 1, the range of every tap (eFilterClampSourceRange's Clamp); 0, each pass
                     // to its taps' range (eFilterClampNegative's Deringing)
+    int origin[2]; // the output pixel (x, y) whose centre's image is p0: the kernels' offsets are from it, so that a
+                   // launch over a band of the window computes the positions of the whole window's launch (Section 7.3)
 } OfxsGPUTransformParams;
 
 // ofxsGPUProbeSubnormals (Section 8.4): a launch of one work item

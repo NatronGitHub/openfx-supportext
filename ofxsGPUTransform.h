@@ -30,9 +30,12 @@
 #ifndef openfx_supportext_ofxsGPUTransform_h
 #define openfx_supportext_ofxsGPUTransform_h
 
+#include <algorithm>
 #include <cassert>
+#include <cmath>
 #include <cstddef> // offsetof
 #include <cstring>
+#include <vector>
 
 #include "ofxCore.h"
 #include "ofxsFilter.h"
@@ -55,8 +58,9 @@ static_assert(eFilterImpulse == OFXS_GPU_FILTER_IMPULSE && eFilterBox == OFXS_GP
               eFilterParzen == OFXS_GPU_FILTER_PARZEN && eFilterNotch == OFXS_GPU_FILTER_NOTCH &&
               eFilterLanczos4 == OFXS_GPU_FILTER_LANCZOS4 && eFilterLanczos6 == OFXS_GPU_FILTER_LANCZOS6 &&
               eFilterSinc4 == OFXS_GPU_FILTER_SINC4, "the kernels' filter codes are FilterEnum's");
-static_assert(sizeof(OfxsGPUTransformParams) == 476 && offsetof(OfxsGPUTransformParams, h2) == 444 &&
-              offsetof(OfxsGPUTransformParams, downscale) == 468 && offsetof(OfxsGPUTransformParams, clampRange) == 472 && offsetof(OfxsGPUTransformParams, J) == 316 &&
+static_assert(sizeof(OfxsGPUTransformParams) == 484 && offsetof(OfxsGPUTransformParams, origin) == 476 &&
+              offsetof(OfxsGPUTransformParams, h2) == 444 && offsetof(OfxsGPUTransformParams, downscale) == 468 &&
+              offsetof(OfxsGPUTransformParams, clampRange) == 472 && offsetof(OfxsGPUTransformParams, J) == 316 &&
               offsetof(OfxsGPUTransformParams, edgeBox) == 364 && offsetof(OfxsGPUTransformParams, levels) == 396 &&
               offsetof(OfxsGPUTransformParams, reach) == 440 && offsetof(OfxsGPUTransformParams, srcDesc) == 16 &&
               offsetof(OfxsGPUTransformParams, dstDesc) == 48 && offsetof(OfxsGPUTransformParams, bounds) == 80 &&
@@ -76,8 +80,8 @@ ofxsGPUSplitDouble(double v,
 }
 
 /// The transform and filter fields of p (not its window, images and bounds): the homogeneous image of the centre of
-/// window's first pixel by H (output to source, pixel coordinates), H's first two columns, the filter, its (B, C)
-/// polynomials, and the options
+/// window's first pixel by H (output to source, pixel coordinates), that pixel as the origin of the kernels' offsets,
+/// H's first two columns, the filter, its (B, C) polynomials, and the options
 inline void
 ofxsGPUTransformParamsSet(OfxsGPUTransformParams& p,
                           const Matrix3x3& H,
@@ -91,6 +95,8 @@ ofxsGPUTransformParamsSet(OfxsGPUTransformParams& p,
     const double x0 = (double)window.x1 + 0.5;
     const double y0 = (double)window.y1 + 0.5;
 
+    p.origin[0] = window.x1;
+    p.origin[1] = window.y1;
     for (int k = 0; k < 3; ++k) {
         const double* r = H.m + 3 * k;
         ofxsGPUSplitDouble(r[0] * x0 + r[1] * y0 + r[2], p.p0 + 2 * k);
@@ -192,6 +198,217 @@ ofxsGPUTransformRowsTable(FilterEnum filter,
             ofxsGPUSplitDouble(k[e], table + 2 * (e + RN));
         }
     });
+}
+
+/// The taps (source pixels read, all channels at once) that one launch, or one Metal command buffer, may read, as
+/// ofxsGPUTransformPixelTaps counts them (doc/gpu-filters.md, Section 7.3)
+constexpr double kOfxsGPULaunchTapBudget = 67108864.; // 2^26
+
+/// Bounds of the derivatives of the source position (fx, fy) by the output's (x, y) over some output pixels: |J|'s
+/// entries at most J (fx by x, fx by y, fy by x, fy by y; +inf where unbounded, near the horizon of a perspective), and
+/// |det J| in [det[0], det[1]]
+struct OfxsGPUJacobianBound
+{
+    double J[4];
+    double det[2];
+};
+
+/// An upper bound of the taps that one output pixel of a kernel reads, the second pass of a NaN's limits included,
+/// where its derivatives are within b. path is the kernel: eFilterDownscaleNone for ofxsGPUTransformNone, else
+/// p.downscale's. Each axis of a filter of radius r (at least 1) widened by w reads at most 2 r w + 2 taps, with
+/// Exact's and Rows' widths clamped as on the CPU; Supersampling adds 3^(kx + ky) bilinear samples, and with Box
+/// integrates the footprint's box, at most the source's bounds. Feline reads its probes (ofxsFilterFelineLine), whose
+/// count, at most 16 plus the two fractional ends, grows with 2 T1 / T2 - 1, from bounds of the singular values s1 and
+/// s2 of J (from its norm and det J); each reads its Gaussian, of N <= 4 sqrt(v) taps on each side for its variance v
+/// <= c^2 (s2^2 or the cap's widening; s2^2 <= |det J|), merged with the filter's, or with Clamp, per channel, filters
+/// its 2r x 2r neighbourhood by it in two passes; its aligned footprints read Exact's taps at most.
+inline double
+ofxsGPUTransformPixelTaps(const OfxsGPUTransformParams& p,
+                          FilterDownscaleEnum path,
+                          const OfxsGPUJacobianBound& b)
+{
+    const double* Jb = b.J;
+    const FilterEnum filter = (FilterEnum)p.filter;
+    const bool kernel = (ofxsFilterRadius(filter) > 0);
+    const double r = (std::max)(ofxsFilterRadius(filter), 1);
+    const auto axis = [r](double w) { return 2. * r * w + 2.; };
+    const auto big = [](double v) { return (v < HUGE_VAL) ? v : HUGE_VAL; }; // NaN as +inf
+    // a width, clamped to [1, cap] (cap where NaN)
+    const auto width = [](double w, double cap) { return (w < cap) ? (std::max)(w, 1.) : cap; };
+    const double plain = axis(1.) * axis(1.); // the plain filter, or Supersampling's centre sample
+    double super;
+    if (filter == eFilterBox) {
+        // the footprint's bounding box, clipped to the source's bounds, and its partial pixels
+        const double sw = (double)p.bounds.x2 - p.bounds.x1, sh = (double)p.bounds.y2 - p.bounds.y1;
+        super = ( width(Jb[0] + Jb[1], sw) + 2. ) * ( width(Jb[2] + Jb[3], sh) + 2. );
+    } else {
+        const int kx = ofxsFilterSuperLevel( big(Jb[0] * Jb[0] + Jb[2] * Jb[2]) );
+        const int ky = ofxsFilterSuperLevel( big(Jb[1] * Jb[1] + Jb[3] * Jb[3]) );
+        super = 4. * std::pow(3., kx + ky) + plain;
+    }
+    const double wx = std::sqrt(Jb[0] * Jb[0] + Jb[1] * Jb[1]), wy = std::sqrt(Jb[2] * Jb[2] + Jb[3] * Jb[3]);
+    const double exact = (std::max)( plain, axis( width(wx, kOfxsFilterPrefilterMaxWidth) ) *
+                                     axis( width(wy, kOfxsFilterPrefilterMaxWidth) ) );
+    double taps = plain;
+    switch (path) {
+    case eFilterDownscaleNone:
+        break;
+    case eFilterDownscaleExact:
+        taps = kernel ? exact : super;
+        break;
+    case eFilterDownscaleRows: {
+        // the row's taps along both axes, at the larger width
+        const double w = axis( width(std::sqrt(wx * wx + wy * wy), kOfxsFilterPrefilterMaxWidth) ) + 1.;
+        taps = kernel ? (std::max)(plain, w * w) : super;
+        break;
+    }
+    case eFilterDownscaleFeline: {
+        if (!kernel) {
+            taps = super;
+            break;
+        }
+        // the singular values: s1^2 = (F^2 + sqrt(F^4 - 4 det^2)) / 2 for the squared norm F^2, at most at the largest
+        // F and the smallest det; s2 = det / s1
+        const double rho = ofxsFilterFelineRecon(filter);
+        const double F2 = big(wx * wx + wy * wy);
+        const double s1 = big( std::sqrt( 0.5 * ( F2 + std::sqrt( (std::max)(F2 * F2 - 4. * b.det[0] * b.det[0], 0.) ) ) ) );
+        const double s2min = (b.det[0] / s1 > 0.) ? b.det[0] / s1 : 0.;
+        const double s2max = (std::min)( s1, big( std::sqrt(b.det[1]) ) );
+        const double R1 = ofxsFilterFelineRadius(s1), R2min = ofxsFilterFelineRadius(s2min), R2max = ofxsFilterFelineRadius(s2max);
+        const double T1 = std::sqrt(R1 * R1 + rho * rho), T2 = std::sqrt(R2min * R2min + rho * rho);
+        // ofxsFilterFelineLine's count, which grows with 2 T1 / T2 - 1, and its probes: the 2 m + 1 whole ones, and the
+        // two fractional ends
+        const double count = (std::min)( (std::max)(2. * T1 / T2 - 1., 1.), (double)kOfxsFilterFelineMaxProbes );
+        const double m = std::floor( (count - 1.) / 2. );
+        const double probes = 2. * m + 1. + ( (count > 2. * m + 1.) ? 2. : 0. );
+        const double Dc = 2. * T1 / (kOfxsFilterFelineMaxProbes + 1);
+        const double v = kOfxsFilterFelineGaussianSigma * kOfxsFilterFelineGaussianSigma *
+                         (std::max)(R2max * R2max, Dc * Dc - rho * rho);
+        const double N = (std::min)( std::ceil( 4. * std::sqrt(v) ), (double)OfxsFilterFelineGauss::kMaxN );
+        const double n = 2. * r + 2. * N + 2.; // a probe's taps along an axis
+        // with Clamp, each channel of a probe filters the 2r x 2r neighbourhood: its rows, then the column
+        const double probe = p.deringing ? (std::max)( n * n, 4. * (2. * N + 1.) * (2. * r + 2.) * (n + 2. * r + 2.) ) : n * n;
+        taps = (std::max)(exact, probes * probe);
+        break;
+    }
+    default:
+        taps = super;
+        break;
+    }
+
+    return 2. * taps;
+}
+
+/// The bounds b (as ofxsGPUTransformPixelTaps takes them) over the pixels [xa, xb) of the output row y, for H from
+/// output to source pixel coordinates: each derivative is a linear function of x over the square of the third
+/// homogeneous component w, which is linear too, so it is at most the larger of its numerators at the row's ends over
+/// the smaller of their w^2; det J is det H / w^3. Unbounded where w is not positive at one end (the row crosses the
+/// horizon). False where w is not positive at both ends: the row is behind the camera, black.
+inline bool
+ofxsGPUTransformRowJacobianBound(const Matrix3x3& H,
+                                 int y,
+                                 int xa,
+                                 int xb,
+                                 OfxsGPUJacobianBound* b)
+{
+    const double yc = (double)y + 0.5;
+    double n[4] = { 0., 0., 0., 0. };
+    double wMin = HUGE_VAL, wMax = 0.;
+    int front = 0;
+    for (double x : { (double)xa + 0.5, (double)xb - 0.5 }) {
+        const double u = H(0,0) * x + H(0,1) * yc + H(0,2);
+        const double v = H(1,0) * x + H(1,1) * yc + H(1,2);
+        const double w = H(2,0) * x + H(2,1) * yc + H(2,2);
+        front += (w > 0.) ? 1 : 0;
+        const double e[4] = { H(0,0) * w - H(2,0) * u, H(0,1) * w - H(2,1) * u, H(1,0) * w - H(2,0) * v, H(1,1) * w - H(2,1) * v };
+        for (int k = 0; k < 4; ++k) {
+            n[k] = (std::max)( n[k], std::fabs(e[k]) );
+        }
+        wMin = (std::min)(wMin, w);
+        wMax = (std::max)(wMax, w);
+    }
+    const double det = std::fabs( H.determinant() );
+    for (int k = 0; k < 4; ++k) {
+        b->J[k] = (front == 2) ? n[k] / (wMin * wMin) : HUGE_VAL;
+    }
+    b->det[0] = (front == 2) ? det / (wMax * wMax * wMax) : 0.;
+    b->det[1] = (front == 2) ? det / (wMin * wMin * wMin) : HUGE_VAL;
+
+    return front > 0;
+}
+
+/// The taps of one pixel of the row y over [xa, xb), at most: ofxsGPUTransformPixelTaps at the row's bounds, 1 behind
+/// the camera
+inline double
+ofxsGPUTransformRowPixelTaps(const OfxsGPUTransformParams& p,
+                             FilterDownscaleEnum path,
+                             const Matrix3x3& H,
+                             int y,
+                             int xa,
+                             int xb)
+{
+    OfxsGPUJacobianBound b;
+
+    return ofxsGPUTransformRowJacobianBound(H, y, xa, xb, &b) ? ofxsGPUTransformPixelTaps(p, path, b) : 1.;
+}
+
+/// Splits window into the bands that the kernel path (as ofxsGPUTransformPixelTaps takes it) is launched over, one by
+/// one, each followed by GPURender::endGroup() (doc/gpu-filters.md, Section 7.3), so that each reads at most budget
+/// taps at the rows' bounds of ofxsGPUTransformRowPixelTaps: runs of whole rows, from the bottom, and a row that alone
+/// exceeds budget in pieces from the left. The bands cover window once, in that order, each launched with p as it is:
+/// its origin keeps the positions of the whole window's launch, so that the output doesn't depend on the split. False,
+/// the cost cap, where one pixel alone exceeds budget: the render then returns kOfxStatGPURenderFailed before any GPU
+/// work, for the CPU to render it.
+inline bool
+ofxsGPUTransformBands(const OfxsGPUTransformParams& p,
+                      FilterDownscaleEnum path,
+                      const Matrix3x3& H,
+                      const OfxRectI& window,
+                      double budget,
+                      std::vector<OfxRectI>* bands)
+{
+    assert( (path == eFilterDownscaleNone) || ( (int)path == p.downscale ) );
+    bands->clear();
+    if ( (window.x2 <= window.x1) || (window.y2 <= window.y1) ) {
+        return true;
+    }
+    const double width = (double)window.x2 - window.x1;
+    OfxRectI band = { window.x1, window.y1, window.x2, window.y1 }; // the rows not launched yet
+    double bandTaps = 0.;
+    for (int y = window.y1; y < window.y2; ++y) {
+        const double pixel = ofxsGPUTransformRowPixelTaps(p, path, H, y, window.x1, window.x2);
+        if ( !(pixel <= budget) ) {
+            bands->clear();
+
+            return false;
+        }
+        const double row = pixel * width;
+        if ( (row <= budget) && (bandTaps + row <= budget) ) {
+            band.y2 = y + 1;
+            bandTaps += row;
+            continue;
+        }
+        if (band.y2 > band.y1) {
+            bands->push_back(band);
+        }
+        if (row <= budget) {
+            band = { window.x1, y, window.x2, y + 1 };
+            bandTaps = row;
+            continue;
+        }
+        // as many pixels per piece as fit at the row's bound, at least one
+        const int n = (int)(std::max)( 1., std::floor(budget / pixel) );
+        for (int x = window.x1; x < window.x2; x += n) {
+            bands->push_back( { x, y, (std::min)(x + n, window.x2), y + 1 } );
+        }
+        band = { window.x1, y + 1, window.x2, y + 1 };
+        bandTaps = 0.;
+    }
+    if (band.y2 > band.y1) {
+        bands->push_back(band);
+    }
+
+    return true;
 }
 } // namespace OFX
 

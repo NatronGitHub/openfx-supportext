@@ -18,7 +18,9 @@
 // source on every platform, without a GPU, so that its arithmetic is checked in CI.
 //
 // Prints one line per failed check, and exits with 0 if all passed.
+#include <algorithm>
 #include <chrono>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -57,15 +59,14 @@ Kernel gKernel = eKernelNone;
 std::vector<float> gRowsTable( OFX::kOfxsGPURowsTableFloats, 0.f );
 long gSuperTies = 0; // the ties of Box that the Supersampling and Exact checks found: its corners, its float integral's overflow
 
+// one launch of the reference build over p.win, into d, the output image of p.dstDesc
 void
-referenceRender(const OfxsGPUTransformParams& p,
+referenceLaunch(const OfxsGPUTransformParams& p,
                 const Plate& src,
-                std::vector<float>& out)
+                std::uint8_t* d)
 {
-    out.assign( (std::size_t)(p.win.x2 - p.win.x1) * (p.win.y2 - p.win.y1) * 4, -12345.f );
     const OfxRectI win = { p.win.x1, p.win.y1, p.win.x2, p.win.y2 };
     const std::uint8_t* s = reinterpret_cast<const std::uint8_t*>( src.data.data() );
-    std::uint8_t* d = reinterpret_cast<std::uint8_t*>( out.data() );
     if (gKernel == eKernelSuper) {
         R::forEachPixel(win, [&](int ix, int iy) { R::ofxsGPUTransformSuper(&p, s, d, ix, iy); });
     } else if (gKernel == eKernelExact) {
@@ -78,6 +79,15 @@ referenceRender(const OfxsGPUTransformParams& p,
     } else {
         R::forEachPixel(win, [&](int ix, int iy) { R::ofxsGPUTransformNone(&p, s, d, ix, iy); });
     }
+}
+
+void
+referenceRender(const OfxsGPUTransformParams& p,
+                const Plate& src,
+                std::vector<float>& out)
+{
+    out.assign( (std::size_t)(p.win.x2 - p.win.x1) * (p.win.y2 - p.win.y1) * 4, -12345.f );
+    referenceLaunch( p, src, reinterpret_cast<std::uint8_t*>( out.data() ) );
 }
 
 #ifdef SX_RESAMPLE_DEVICE
@@ -150,6 +160,35 @@ deviceRun(OfxsGPUTransformParams p,
     }
 
     return ms;
+}
+
+// one render of p's window launched over bands, each followed by endGroup(), into out
+void
+deviceBandedRun(const OfxsGPUTransformParams& p,
+                const std::vector<OfxRectI>& bands,
+                const Plate& src,
+                std::vector<float>& out)
+{
+    DeviceImage si(*gDev, src.bounds, src.data.data());
+    DeviceImage di( *gDev, OfxRectI{ p.win.x1, p.win.y1, p.win.x2, p.win.y2 }, nullptr );
+    OFX::GPUImage s( si.image.get() ), d( di.image.get() );
+    OfxsGPUTransformParams q = p;
+    q.srcDesc = s.desc();
+    q.dstDesc = d.desc();
+    {
+        OFX::GPURender r(gDev->api(), gArgs);
+        const OFX::GPUBuffer table = r.upload( gRowsTable.data(), gRowsTable.size() );
+        for (const OfxRectI& b : bands) {
+            if (gKernel == eKernelRows) {
+                r.launch( OFX::GPUKernels::sxGPUResampleKernels, kKernelNames[gKernel], q, { s, OFX::ofxsGPUOutput(d), table }, b );
+            } else {
+                r.launch( OFX::GPUKernels::sxGPUResampleKernels, kKernelNames[gKernel], q, { s, OFX::ofxsGPUOutput(d) }, b );
+            }
+            r.endGroup();
+        }
+    }
+    out.resize(di.bytes / sizeof(float));
+    gDev->read( di.buffer, di.bytes, out.data() );
 }
 
 // samples where the device and the reference build differ in class, per kernel (None, Supersampling, Exact, Rows,
@@ -225,6 +264,28 @@ render(const OfxsGPUTransformParams& p,
     referenceRender(p, src, out);
 }
 #endif
+
+// p's window rendered by one launch per band
+void
+bandedRender(const OfxsGPUTransformParams& p,
+             const std::vector<OfxRectI>& bands,
+             const Plate& src,
+             std::vector<float>& out)
+{
+#ifdef SX_RESAMPLE_DEVICE
+    deviceBandedRun(p, bands, src, out);
+#else
+    out.assign( (std::size_t)(p.win.x2 - p.win.x1) * (p.win.y2 - p.win.y1) * 4, -12345.f );
+    for (const OfxRectI& b : bands) {
+        OfxsGPUTransformParams q = p;
+        q.win.x1 = b.x1;
+        q.win.y1 = b.y1;
+        q.win.x2 = b.x2;
+        q.win.y2 = b.y2;
+        referenceLaunch( q, src, reinterpret_cast<std::uint8_t*>( out.data() ) );
+    }
+#endif
+}
 
 struct Case
 {
@@ -1168,6 +1229,151 @@ runChecks()
     }
 }
 
+// The bands and the cost cap (doc/gpu-filters.md, Section 7.3, ofxsGPUTransformBands): the rows' bounds of |J| and
+// |det J| hold at every pixel in front of the camera, and a row reported behind it has no such pixel; Feline's count
+// covers the CPU's probes and Gaussian taps at every pixel; the bands cover the window once, from the bottom row and each row from the left, and each reads at most the budget by its own rows' bounds;
+// a budget under one pixel's bound is the cost cap; and a render launched over bands, each in its own group, gives
+// the one launch's output bit for bit (the kernels' positions are from p's origin, whatever the band)
+void
+runBandChecks()
+{
+    const OfxRectI b = { 0, 0, 96, 80 };
+    struct BandCase
+    {
+        const char* name;
+        OfxRectI win;
+        OFX::Matrix3x3 H;
+    };
+    const BandCase bandCases[] = {
+        { "rotation 17 degrees, scale 1/5", OfxRectI{ -4, -4, 30, 26 }, rotation(17., 1.3, -2.1, 0., 0., 0.2) },
+        { "perspective, scale 1/3", OfxRectI{ -4, -4, 36, 30 }, OFX::Matrix3x3(3., 0.2, 0., 0.1, 3., 0., 0.002, 0.003, 1.) },
+        { "perspective", OfxRectI{ -6, -5, 50, 40 }, perspective(48., 40.) },
+        // a horizon that crosses the rows: w = 0.3 + 0.01 x + 0.02 y
+        { "horizon", OfxRectI{ -40, -30, 40, 30 }, OFX::Matrix3x3(1., 0., 0., 0., 1., 0., 0.01, 0.02, 0.3) },
+    };
+    const Kernel kernels[] = { eKernelNone, eKernelSuper, eKernelExact, eKernelRows, eKernelFeline };
+    const OFX::FilterDownscaleEnum paths[] = { OFX::eFilterDownscaleNone, OFX::eFilterDownscaleSupersampling,
+                                               OFX::eFilterDownscaleExact, OFX::eFilterDownscaleRows,
+                                               OFX::eFilterDownscaleFeline };
+    const char* const kKernelLabels[] = { "None", "Supersampling", "Exact", "Rows", "Feline" };
+    const OFX::FilterEnum filters[] = { OFX::eFilterImpulse, OFX::eFilterBox, OFX::eFilterCubic, OFX::eFilterLanczos6 };
+    Plate src(b);
+    fill(src, Content::eNoisy, 13u);
+    long nBands = 0, nPieces = 0;
+    for (const BandCase& cs : bandCases) {
+        // the rows' bounds of |J|, over the whole row and over pieces of it, and Feline's count
+        long jFails = 0, felineFails = 0;
+        OfxsGPUTransformParams pf[2];
+        const OFX::FilterEnum felineFilters[2] = { OFX::eFilterCubic, OFX::eFilterLanczos6 };
+        for (int fi = 0; fi < 2; ++fi) {
+            pf[fi] = paramsFor(felineFilters[fi], cs.H, cs.win, src, false, false, false, OFXS_GPU_FILTER_ARITH);
+            OFX::ofxsGPUTransformDownscaleSet(pf[fi], cs.H, src.bounds, OFX::eFilterDownscaleFeline);
+        }
+        for (int y = cs.win.y1; y < cs.win.y2; ++y) {
+            for (int xa = cs.win.x1; xa < cs.win.x2; xa += 7) {
+                for (int xb : { xa + 1, xa + 9, cs.win.x2 }) {
+                    if (xb > cs.win.x2) {
+                        continue;
+                    }
+                    OFX::OfxsGPUJacobianBound jb;
+                    const bool front = OFX::ofxsGPUTransformRowJacobianBound(cs.H, y, xa, xb, &jb);
+                    for (int x = xa; x < xb; ++x) {
+                        const OFX::Point3D t = cs.H * OFX::Point3D(x + 0.5, y + 0.5, 1.);
+                        if ( !(t.z > 0.) ) {
+                            continue;
+                        }
+                        double J[4];
+                        OFX::ofxsFilterHomographyJacobian(cs.H, t, J);
+                        for (int k = 0; k < 4; ++k) {
+                            jFails += ( !front || !( std::fabs(J[k]) <= jb.J[k] * (1. + 1e-12) ) ) ? 1 : 0;
+                        }
+                        const double det = std::fabs(J[0] * J[3] - J[1] * J[2]);
+                        jFails += ( !( det >= jb.det[0] * (1. - 1e-9) ) || !( det <= jb.det[1] * (1. + 1e-9) ) ) ? 1 : 0;
+                        for (int fi = 0; fi < 2; ++fi) {
+                            OFX::OfxsFilterFelineFootprint fp;
+                            if ( OFX::ofxsFilterFelineFootprint(felineFilters[fi], J[0], J[1], J[2], J[3], &fp) ) {
+                                const double r = OFX::ofxsFilterRadius(felineFilters[fi]);
+                                const double N = (std::min)( std::ceil( 4. * std::sqrt(fp.line.variance) ),
+                                                             (double)OFX::OfxsFilterFelineGauss::kMaxN );
+                                const double n = 2. * r + 2. * N + 1.;
+                                felineFails += ( OFX::ofxsGPUTransformPixelTaps(pf[fi], OFX::eFilterDownscaleFeline, jb) <
+                                                 2. * fp.line.n * n * n ) ? 1 : 0;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        check(jFails == 0, std::string("bands, ") + cs.name + ": the rows' bounds of |J| and |det J| hold");
+        check(felineFails == 0, std::string("bands, ") + cs.name + ": Feline's count covers its probes and Gaussians");
+        for (int ki = 0; ki < 5; ++ki) {
+            gKernel = kernels[ki];
+            for (OFX::FilterEnum filter : filters) {
+                const std::string what = std::string("bands, ") + cs.name + ", " + kKernelLabels[ki] + ", " + filterName(filter);
+                OfxsGPUTransformParams p = paramsFor(filter, cs.H, cs.win, src, false, false, false, OFXS_GPU_FILTER_ARITH);
+                if (ki >= 2) {
+                    OFX::ofxsGPUTransformDownscaleSet(p, cs.H, src.bounds, paths[ki]);
+                }
+                if (gKernel == eKernelRows) {
+                    check(OFX::ofxsGPUTransformRowsTable( filter, gRowsTable.data() ), std::string("Rows' table of ") + filterName(filter));
+                }
+                double pixelMax = 0.;
+                for (int y = cs.win.y1; y < cs.win.y2; ++y) {
+                    pixelMax = (std::max)( pixelMax, OFX::ofxsGPUTransformRowPixelTaps(p, paths[ki], cs.H, y, cs.win.x1, cs.win.x2) );
+                }
+                const double width = (double)cs.win.x2 - cs.win.x1;
+                std::vector<OfxRectI> bands;
+                // one band where the budget allows; the cost cap just under one pixel's bound
+                check(OFX::ofxsGPUTransformBands(p, paths[ki], cs.H, cs.win, HUGE_VAL, &bands) && (bands.size() == 1) &&
+                      (bands[0].x1 == cs.win.x1) && (bands[0].y1 == cs.win.y1) && (bands[0].x2 == cs.win.x2) && (bands[0].y2 == cs.win.y2),
+                      what + ": one band without a limit");
+                check(!OFX::ofxsGPUTransformBands(p, paths[ki], cs.H, cs.win, pixelMax * (1. - 1e-9), &bands) && bands.empty(),
+                      what + ": the cost cap");
+                // bands of a few rows, and pieces of rows
+                std::vector<float> one;
+                render(p, src, one);
+                for (double budget : { 3.5 * pixelMax * width, 7.5 * pixelMax }) {
+                    const bool ok = OFX::ofxsGPUTransformBands(p, paths[ki], cs.H, cs.win, budget, &bands);
+                    bool order = ok && !bands.empty(), within = true;
+                    std::vector<int> cover( (std::size_t)( width * (cs.win.y2 - cs.win.y1) ), 0 );
+                    int ny = cs.win.y1, nx = cs.win.x1; // the next pixel, in launch order
+                    for (const OfxRectI& bd : bands) {
+                        // a band starts at the next pixel: whole rows from the row's start, or a piece of the next row
+                        order = order && (bd.y1 == ny) && (bd.x1 == nx) && (bd.x2 > bd.x1) && (bd.y2 > bd.y1) &&
+                                ( (bd.y2 == bd.y1 + 1) || ( (bd.x1 == cs.win.x1) && (bd.x2 == cs.win.x2) ) );
+                        if (bd.x2 == cs.win.x2) {
+                            ny = bd.y2;
+                            nx = cs.win.x1;
+                        } else {
+                            nx = bd.x2;
+                        }
+                        double taps = 0.;
+                        for (int y = bd.y1; y < bd.y2; ++y) {
+                            taps += OFX::ofxsGPUTransformRowPixelTaps(p, paths[ki], cs.H, y, bd.x1, bd.x2) * (bd.x2 - bd.x1);
+                            for (int x = bd.x1; x < bd.x2; ++x) {
+                                ++cover[ (std::size_t)( (y - cs.win.y1) * width + (x - cs.win.x1) ) ];
+                            }
+                        }
+                        within = within && (taps <= budget);
+                        nPieces += (bd.x2 - bd.x1 < cs.win.x2 - cs.win.x1) ? 1 : 0;
+                    }
+                    order = order && (ny == cs.win.y2);
+                    nBands += (long)bands.size();
+                    check(order && std::all_of( cover.begin(), cover.end(), [](int c) { return c == 1; } ),
+                          what + ": the bands cover the window once, in order");
+                    check(within, what + ": each band within the budget");
+                    std::vector<float> g;
+                    bandedRender(p, bands, src, g);
+                    check( (g.size() == one.size()) && !std::memcmp( g.data(), one.data(), g.size() * sizeof(float) ),
+                           what + ": the banded render is the one launch's, bit for bit" );
+                }
+            }
+        }
+    }
+    gKernel = eKernelNone;
+    std::printf("bands: %ld bands, %ld of them pieces of rows\n", nBands, nPieces);
+}
+
 // --study: the precision of both arithmetics against the CPU on 1920 x 1080 plates (Section 7.2)
 void
 runStudy()
@@ -1231,6 +1437,49 @@ runStudy()
             }
         }
     }
+#ifdef SX_RESAMPLE_DEVICE
+    // the launch budget (Section 7.3): each path's kernel time on a noisy 1920 x 1080 source rotated by 17 degrees and
+    // scaled to 1/4 (None at scale 1), against its taps as ofxsGPUTransformBands counts them, and the time of one
+    // budget's worth of those taps
+    {
+        Plate src(frame);
+        fill(src, Content::eNoisy, 11u);
+        DeviceImage ds(*gDev, src.bounds, src.data.data());
+        const char* const labels[] = { "None", "Supersampling", "Exact", "Rows", "Feline" };
+        const OFX::FilterDownscaleEnum paths[] = { OFX::eFilterDownscaleNone, OFX::eFilterDownscaleSupersampling,
+                                                   OFX::eFilterDownscaleExact, OFX::eFilterDownscaleRows,
+                                                   OFX::eFilterDownscaleFeline };
+        std::printf("budget | path | filter | counted taps | kernel ms | ms per budget (%.3g taps)\n", OFX::kOfxsGPULaunchTapBudget);
+        for (int ki = 0; ki < 5; ++ki) {
+            const OFX::Matrix3x3 H = (ki == 0) ? rotation(17., 1.3, -2.1, 960., 540.) : rotation(17., 1.3, -2.1, 0., 0., 0.25);
+            const OfxRectI win = (ki == 0) ? frame : OfxRectI{ 0, 0, 480, 270 };
+            DeviceImage dd(*gDev, win, nullptr);
+            gKernel = (Kernel)ki;
+            for (OFX::FilterEnum filter : { OFX::eFilterCubic, OFX::eFilterLanczos6 }) {
+                OfxsGPUTransformParams p = paramsFor(filter, H, win, src, false, false, false, OFXS_GPU_FILTER_ARITH);
+                if (ki >= 2) {
+                    OFX::ofxsGPUTransformDownscaleSet(p, H, src.bounds, paths[ki]);
+                }
+                if (gKernel == eKernelRows) {
+                    OFX::ofxsGPUTransformRowsTable( filter, gRowsTable.data() );
+                }
+                double taps = 0.;
+                for (int y = win.y1; y < win.y2; ++y) {
+                    taps += OFX::ofxsGPUTransformRowPixelTaps(p, paths[ki], H, y, win.x1, win.x2) * (win.x2 - win.x1);
+                }
+                deviceRun(p, ds, dd, 1, nullptr);
+                std::vector<double> t;
+                for (int run = 0; run < 5; ++run) {
+                    t.push_back( deviceRun(p, ds, dd, 10, nullptr) / 10. );
+                }
+                std::sort( t.begin(), t.end() );
+                std::printf("budget | %s | %s | %.3g | %.2f | %.2f\n", labels[ki], filterName(filter), taps, t[2],
+                            t[2] * OFX::kOfxsGPULaunchTapBudget / taps);
+            }
+        }
+        gKernel = eKernelNone;
+    }
+#endif
 }
 } // namespace
 
@@ -1273,6 +1522,7 @@ main(int argc,
         runStudy();
     } else {
         runChecks();
+        runBandChecks();
     }
 #ifdef SX_RESAMPLE_DEVICE
     if (!study) {

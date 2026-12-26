@@ -664,7 +664,7 @@ ofxsGPUInterpolate(OFXS_GPU_CONSTANT const OfxsGPUTransformParams* p,
     return finite ? I : ofxsGPUInterpolateExt(p, src, filter, fp->ax, fp->ay, &fp->tx, &fp->ty, c);
 }
 
-// The homogeneous image t of the output point at offset (u, v) from the centre of the window's first pixel: p0 + u hx +
+// The homogeneous image t of the output point at offset (u, v) from the centre of the pixel p->origin: p0 + u hx +
 // v hy in float-float (u and v are exact floats: integers, or the half-integers of a pixel's corners)
 OFXS_GPU_FUNC void
 ofxsGPUHomogeneous(OFXS_GPU_CONSTANT const OfxsGPUTransformParams* p,
@@ -680,7 +680,7 @@ ofxsGPUHomogeneous(OFXS_GPU_CONSTANT const OfxsGPUTransformParams* p,
     }
 }
 
-// The source position of the centre of the output pixel at offset (i, j) from the window's first one, and its
+// The source position of the centre of the output pixel at offset (i, j) from p->origin, and its
 // homogeneous image t: the division by t's third component; 0 where that component is not positive (behind the
 // camera: the pixel is black)
 OFXS_GPU_FUNC int
@@ -719,7 +719,7 @@ OFXS_GPU_KERNEL(ofxsGPUTransformNone)(OFXS_GPU_ARG_PARAMS(OfxsGPUTransformParams
     OfxsGPUFF fx;
     OfxsGPUFF fy;
     OfxsGPUFF t[3];
-    const int front = ofxsGPUSourcePosition(p, OFXS_GPU_ID_X, OFXS_GPU_ID_Y, &fx, &fy, t);
+    const int front = ofxsGPUSourcePosition(p, x - p->origin[0], y - p->origin[1], &fx, &fy, t);
     const OfxsGPUFootprint fp = ofxsGPUFootprintOf(p, p->filter, fx, fy); // (at 0, 0 behind the camera, unused)
     for (int c = 0; c < n; ++c) {
         float v = front ? ofxsGPUInterpolate(p, src, p->filter, &fp, c) : 0.f;
@@ -2968,7 +2968,7 @@ ofxsGPUDownscaleSetup(OFXS_GPU_CONSTANT const OfxsGPUTransformParams* p,
 {
     OfxsGPUFF t[3];
 
-    if ( !ofxsGPUSourcePosition(p, x - p->win.x1, y - p->win.y1, fx, fy, t) ) {
+    if ( !ofxsGPUSourcePosition(p, x - p->origin[0], y - p->origin[1], fx, fy, t) ) {
         return 0;
     }
     ofxsGPUJacobian(p, t, *fx, *fy, J);
