@@ -24,10 +24,8 @@
  * sums of the taps, the clamps, and the CPU's limit rule and overflow recomputation for non-finite results. The
  * kernel ofxsGPUTransformNone renders Downscale Filtering None: one sample per output pixel.
  *
- * Two arithmetics (OfxsGPUTransformParams::arith): OFXS_GPU_ARITH_MIXED, float weights and float sums of the taps in
- * the CPU's order (Section 4.2); OFXS_GPU_ARITH_FF, the fraction of the position, the weights of the polynomial
- * filters and the sums in float-float (the sinc filters' weights stay float: no backend has a float-float sinpi).
- * The positions are float-float in both.
+ * The arithmetic is mixed (Sections 4 and 7.2): float-float positions, float weights and float sums of the taps in the
+ * CPU's order (Section 4.2), and the exact evaluation in float-float where a float sum isn't finite.
  */
 
 #ifndef openfx_supportext_gpu_ofxsGPUResample_h
@@ -360,9 +358,8 @@ ofxsGPUSincWeights(int filter,
     }
 }
 
-// The taps of one axis of the separable filters: the first tap and their number n, and the weights, float (w) and
-// float-float (wf: the sinc filters' float weights in both arithmetics; the BC filters' for OFXS_GPU_ARITH_FF only,
-// which ofxsGPUInterpolateExt computes for the non-finite samples of the other)
+// The taps of one axis of the separable filters: the first tap and their number n, and the weights, float (w) and,
+// for the sinc filters, the same as float-float (wf; ofxsGPUInterpolateExt computes the BC filters' own)
 typedef struct OfxsGPUTaps
 {
     OFXS_GPU_INT64 first;
@@ -377,22 +374,18 @@ ofxsGPUTapsOf(OFXS_GPU_CONSTANT const OfxsGPUTransformParams* p,
               OfxsGPUAxis a)
 {
     OfxsGPUTaps t;
-    const int ff = (p->arith == OFXS_GPU_ARITH_FF);
     const float d = ofxsGPUFFToFloat(a.d);
 
     if ( ofxsGPUFilterIsBC(filter) ) {
         t.n = 4;
         t.first = a.c - 1;
-        ofxsGPUBCWeights(p->bc, d, t.w); // also for the float evaluation of non-finite taps
-        if (ff) {
-            ofxsGPUBCWeightsFF(p->bc, a.d, t.wf);
-        }
+        ofxsGPUBCWeights(p->bc, d, t.w);
     } else {
         const int R = ofxsGPUFilterSincRadius(filter);
         t.n = 2 * R;
         t.first = a.c - R + 1;
         ofxsGPUSincWeights(filter, d, t.w);
-        // in both arithmetics: the float weights as float-float, for ofxsGPUInterpolateExt
+        // the float weights as float-float, for ofxsGPUInterpolateExt
         for (int k = 0; k < t.n; ++k) {
             t.wf[k] = ofxsGPUMakeFF(t.w[k], 0.f);
         }
@@ -490,8 +483,7 @@ ofxsGPUPassExt(OFXS_GPU_PRIVATE const OfxsGPUFF* w,
 
 // The interpolation of channel c on values of the exact evaluation, the finite taps scaled by 2^-3 (Section 4.2:
 // float-float sums, the CPU's limit rule for infinite taps, and room for the rows' and the sums' exact values beyond
-// the float range): the float-float arithmetic, and the recomputation of the mixed one where its float evaluation
-// isn't finite
+// the float range): the recomputation of ofxsGPUInterpolate where its float evaluation isn't finite
 OFXS_GPU_FUNC float
 ofxsGPUInterpolateExt(OFXS_GPU_CONSTANT const OfxsGPUTransformParams* p,
                       OFXS_GPU_GLOBAL const OFXS_GPU_UINT8* src,
@@ -517,16 +509,15 @@ ofxsGPUInterpolateExt(OFXS_GPU_CONSTANT const OfxsGPUTransformParams* p,
         return ofxsGPUExtToFloat(ofxsGPULinearCubicExt(cubic, r[0], r[1], ay.d, clamp), 8.f);
     }
     const int clamp = p->deringing && ofxsGPUFilterUsesClamp(filter);
-    // The weights in float-float in both arithmetics: the limit rule depends on which weights are 0 and on their
-    // signs, and a float BC weight next to a zero of the kernel cancels (Parzen's (1 - d)^3 / 6 near d = 1 rounds to 0
-    // where the CPU's double weight is 1e-13), which would drop or flip an infinite tap. The sinc filters' weights
-    // are float in both.
-    // (the taps' wf: ofxsGPUTapsOf computes the BC ones in float-float only)
+    // The BC filters' weights in float-float: the limit rule depends on which weights are 0 and on their signs, and a
+    // float BC weight next to a zero of the kernel cancels (Parzen's (1 - d)^3 / 6 near d = 1 rounds to 0 where the
+    // CPU's double weight is 1e-13), which would drop or flip an infinite tap. The sinc filters' weights are float
+    // (the taps' wf).
     OfxsGPUFF wx[OFXS_GPU_RESAMPLE_MAX_TAPS];
     OfxsGPUFF wy[OFXS_GPU_RESAMPLE_MAX_TAPS];
     OFXS_GPU_PRIVATE const OfxsGPUFF* kx = tx->wf;
     OFXS_GPU_PRIVATE const OfxsGPUFF* ky = ty->wf;
-    if ( ofxsGPUFilterIsBC(filter) && (p->arith != OFXS_GPU_ARITH_FF) ) {
+    if ( ofxsGPUFilterIsBC(filter) ) {
         ofxsGPUBCWeightsFF(p->bc, ax.d, wx);
         ofxsGPUBCWeightsFF(p->bc, ay.d, wy);
         kx = wx;
@@ -612,10 +603,9 @@ ofxsGPUFootprintOf(OFXS_GPU_CONSTANT const OfxsGPUTransformParams* p,
 }
 
 // The per-pixel interpolation of channel c over the footprint fp (ofxsFilterInterpolate2D): Impulse and Box the
-// nearest pixel; Bilinear and Cubic per row, then along the column; the (B, C) and sinc filters separable. The mixed
-// arithmetic evaluates in float; where a pass's raw result isn't finite (an infinite or NaN tap, or an overflow where
-// the CPU's double doesn't overflow), the sample is evaluated again exactly (ofxsGPUInterpolateExt), which the
-// float-float arithmetic always does
+// nearest pixel; Bilinear and Cubic per row, then along the column; the (B, C) and sinc filters separable. It
+// evaluates in float; where a pass's raw result isn't finite (an infinite or NaN tap, or an overflow where the CPU's
+// double doesn't overflow), the sample is evaluated again exactly (ofxsGPUInterpolateExt)
 OFXS_GPU_FUNC float
 ofxsGPUInterpolate(OFXS_GPU_CONSTANT const OfxsGPUTransformParams* p,
                    OFXS_GPU_GLOBAL const OFXS_GPU_UINT8* src,
@@ -626,9 +616,6 @@ ofxsGPUInterpolate(OFXS_GPU_CONSTANT const OfxsGPUTransformParams* p,
 
     if ( (filter == OFXS_GPU_FILTER_IMPULSE) || (filter == OFXS_GPU_FILTER_BOX) ) {
         return ofxsGPUResampleTap(p, src, fp->ax.c, fp->ay.c, c);
-    }
-    if (p->arith == OFXS_GPU_ARITH_FF) {
-        return ofxsGPUInterpolateExt(p, src, filter, fp->ax, fp->ay, &fp->tx, &fp->ty, c);
     }
     int finite = 1;
     float I = 0.f;

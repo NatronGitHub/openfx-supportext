@@ -680,7 +680,7 @@ endif()
 sx_test_program(functional_gpu_decision gpu_decision.cpp)
 supportext_add_sources(functional_gpu_decision COMPONENTS GPU_DECISION)
 # functional_gpu_resample: the C++ reference build of the GPU resampling kernel ofxsGPUTransformNone against the CPU's
-# Downscale Filtering None, for the 13 filters, both arithmetics, Deringing, Black Outside and Clamp, on noisy,
+# Downscale Filtering None, for the 13 filters, Deringing, Black Outside and Clamp, on noisy,
 # mixed-sign and special-float plates (gpu_resample.cpp); built with -O2
 sx_test_program(functional_gpu_resample gpu_resample.cpp)
 supportext_add_sources(functional_gpu_resample COMPONENTS GPU_REFERENCE)

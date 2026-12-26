@@ -68,11 +68,6 @@
 #define OFXS_GPU_FILTER_LANCZOS6 11
 #define OFXS_GPU_FILTER_SINC4 12
 
-// OfxsGPUTransformParams::arith, the arithmetic of the per-pixel interpolation (doc/gpu-filters.md, Sections 4 and
-// 7.2): float weights and float sums of the taps, or float-float weights (but the sinc filters') and sums
-#define OFXS_GPU_ARITH_MIXED 0
-#define OFXS_GPU_ARITH_FF 1
-
 // OfxsGPUTransformParams::downscale, the values of FilterDownscaleEnum (ofxsFilter.h, checked in ofxsGPUTransform.h)
 #define OFXS_GPU_DOWNSCALE_EXACT 0
 #define OFXS_GPU_DOWNSCALE_ROWS 1
@@ -194,7 +189,6 @@ typedef struct OfxsGPUTransformParams
     int deringing; // 1: each 1D interpolation of the filters with negative lobes (and Cubic) is clamped to its two
                    // nearest taps (eFilterClampNegative's Deringing)
     int clipNegative; // 1: negative results are 0 (eFilterClampNegative's Clamp)
-    int arith; // OFXS_GPU_ARITH_*
     // the downscale paths (doc/gpu-filters.md, Sections 3.2, 4.3 and 5)
     float J[8]; // an affine transform's derivatives (Jxx, Jxy, Jyx, Jyy) (ofxsFilterHomographyJacobian), each hi then lo
     float margin[2]; // the edge's margin, kOfxsFilterEdgeMargin, hi then lo

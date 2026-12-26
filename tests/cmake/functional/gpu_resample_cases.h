@@ -486,8 +486,7 @@ paramsFor(OFX::FilterEnum filter,
           const Plate& src,
           bool blackOutside,
           bool deringing,
-          bool clipNegative,
-          int arith)
+          bool clipNegative)
 {
     OfxsGPUTransformParams p;
     std::memset( &p, 0, sizeof(p) );
@@ -508,7 +507,7 @@ paramsFor(OFX::FilterEnum filter,
     p.bounds.y1 = src.bounds.y1;
     p.bounds.x2 = src.bounds.x2;
     p.bounds.y2 = src.bounds.y2;
-    OFX::ofxsGPUTransformParamsSet(p, H, win, filter, blackOutside, deringing, clipNegative, arith);
+    OFX::ofxsGPUTransformParamsSet(p, H, win, filter, blackOutside, deringing, clipNegative);
 
     return p;
 }

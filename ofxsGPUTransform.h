@@ -22,9 +22,6 @@
  * The host side of the GPU resampling kernels (gpu/ofxsGPUResample.h, doc/gpu-filters.md): the parameter block of
  * ofxsGPUTransformNone from the inverse transform H in double, the filter and its options. Header-only; needs
  * ofxsFilter.h, not the GPU backends.
- *
- * OFXS_GPU_FILTER_ARITH, the build-time choice of the kernels' arithmetic (Section 7.2), is OFXS_GPU_ARITH_MIXED
- * unless the build defines it to OFXS_GPU_ARITH_FF (float-float weights and sums), until the maintainer picks one.
  */
 
 #ifndef openfx_supportext_ofxsGPUTransform_h
@@ -42,10 +39,6 @@
 #include "ofxsMatrix2D.h"
 #include "gpu/ofxsGPUParams.h"
 
-#ifndef OFXS_GPU_FILTER_ARITH
-#define OFXS_GPU_FILTER_ARITH OFXS_GPU_ARITH_MIXED
-#endif
-
 namespace OFX {
 static_assert(eFilterDownscaleExact == OFXS_GPU_DOWNSCALE_EXACT && eFilterDownscaleRows == OFXS_GPU_DOWNSCALE_ROWS &&
               eFilterDownscaleRowsCompat == OFXS_GPU_DOWNSCALE_ROWS_COMPAT && eFilterDownscaleFeline == OFXS_GPU_DOWNSCALE_FELINE &&
@@ -58,17 +51,17 @@ static_assert(eFilterImpulse == OFXS_GPU_FILTER_IMPULSE && eFilterBox == OFXS_GP
               eFilterParzen == OFXS_GPU_FILTER_PARZEN && eFilterNotch == OFXS_GPU_FILTER_NOTCH &&
               eFilterLanczos4 == OFXS_GPU_FILTER_LANCZOS4 && eFilterLanczos6 == OFXS_GPU_FILTER_LANCZOS6 &&
               eFilterSinc4 == OFXS_GPU_FILTER_SINC4, "the kernels' filter codes are FilterEnum's");
-static_assert(sizeof(OfxsGPUTransformParams) == 484 && offsetof(OfxsGPUTransformParams, origin) == 476 &&
-              offsetof(OfxsGPUTransformParams, h2) == 444 && offsetof(OfxsGPUTransformParams, downscale) == 468 &&
-              offsetof(OfxsGPUTransformParams, clampRange) == 472 && offsetof(OfxsGPUTransformParams, J) == 316 &&
-              offsetof(OfxsGPUTransformParams, edgeBox) == 364 && offsetof(OfxsGPUTransformParams, levels) == 396 &&
-              offsetof(OfxsGPUTransformParams, reach) == 440 && offsetof(OfxsGPUTransformParams, srcDesc) == 16 &&
+static_assert(sizeof(OfxsGPUTransformParams) == 480 && offsetof(OfxsGPUTransformParams, origin) == 472 &&
+              offsetof(OfxsGPUTransformParams, h2) == 440 && offsetof(OfxsGPUTransformParams, downscale) == 464 &&
+              offsetof(OfxsGPUTransformParams, clampRange) == 468 && offsetof(OfxsGPUTransformParams, J) == 312 &&
+              offsetof(OfxsGPUTransformParams, edgeBox) == 360 && offsetof(OfxsGPUTransformParams, levels) == 392 &&
+              offsetof(OfxsGPUTransformParams, reach) == 436 && offsetof(OfxsGPUTransformParams, srcDesc) == 16 &&
               offsetof(OfxsGPUTransformParams, dstDesc) == 48 && offsetof(OfxsGPUTransformParams, bounds) == 80 &&
               offsetof(OfxsGPUTransformParams, p0) == 96 && offsetof(OfxsGPUTransformParams, hx) == 120 &&
               offsetof(OfxsGPUTransformParams, hy) == 144 && offsetof(OfxsGPUTransformParams, bc) == 168 &&
               offsetof(OfxsGPUTransformParams, filter) == 296 && offsetof(OfxsGPUTransformParams, blackOutside) == 300 &&
-              offsetof(OfxsGPUTransformParams, deringing) == 304 && offsetof(OfxsGPUTransformParams, clipNegative) == 308 &&
-              offsetof(OfxsGPUTransformParams, arith) == 312, "OfxsGPUTransformParams layout");
+              offsetof(OfxsGPUTransformParams, deringing) == 304 && offsetof(OfxsGPUTransformParams, clipNegative) == 308,
+              "OfxsGPUTransformParams layout");
 
 /// v as the float pair hi + lo: hi = v rounded to float, lo = the remainder rounded to float (Section 3.1)
 inline void
@@ -89,8 +82,7 @@ ofxsGPUTransformParamsSet(OfxsGPUTransformParams& p,
                           FilterEnum filter,
                           bool blackOutside,
                           bool deringing,
-                          bool clipNegative,
-                          int arith = OFXS_GPU_FILTER_ARITH)
+                          bool clipNegative)
 {
     const double x0 = (double)window.x1 + 0.5;
     const double y0 = (double)window.y1 + 0.5;
@@ -143,7 +135,6 @@ ofxsGPUTransformParamsSet(OfxsGPUTransformParams& p,
     p.blackOutside = blackOutside ? 1 : 0;
     p.deringing = deringing ? 1 : 0;
     p.clipNegative = clipNegative ? 1 : 0;
-    p.arith = arith;
 }
 
 /// The downscale path of ofxsGPUTransformSuper (Supersampling), ofxsGPUTransformExact (Exact), ofxsGPUTransformFeline
