@@ -139,17 +139,41 @@ fail(const std::string& message)
 } // namespace
 
 namespace GPUDetail {
+namespace {
+struct Log
+{
+    std::mutex mutex;
+    std::set<std::string> seen;
+};
+
+Log&
+theLog()
+{
+    static Log* log = new Log; // never destroyed: logs may come at exit
+
+    return *log;
+}
+} // namespace
+
 void
 logOnce(const std::string& key,
         const std::string& message)
 {
-    static std::mutex m;
-    static std::set<std::string>* seen = new std::set<std::string>; // never destroyed: logs may come at exit
-    std::lock_guard<std::mutex> lock(m);
+    Log& log = theLog();
+    std::lock_guard<std::mutex> lock(log.mutex);
 
-    if ( seen->insert(key).second ) {
+    if ( log.seen.insert(key).second ) {
         std::fprintf( stderr, "openfx-supportext: GPU: %s\n", message.c_str() );
     }
+}
+
+bool
+loggedOnce(const std::string& key)
+{
+    Log& log = theLog();
+    std::lock_guard<std::mutex> lock(log.mutex);
+
+    return log.seen.count(key) != 0;
 }
 
 std::string
@@ -181,12 +205,24 @@ ofxsGPUUnload()
         return; // an unload after a failed load
     }
     if (--gLoadCount == 0) {
+        // logs the faults it finds and waits for no queue; NVIDIA's release of a buffer may wait until its queue's queued
+        // work has run, which runs no plug-in code (Section 6.3)
+        GPUDetail::retireSubmissions(true);
 #ifdef __APPLE__
         GPUDetail::releaseMetalCache();
 #else
         GPUDetail::releaseOpenCLCache();
 #endif
     }
+}
+
+void
+ofxsGPUPurge()
+{
+    GPUDetail::retireSubmissions(false); // (the finished ones: their buffers go to the pool)
+#ifndef __APPLE__
+    GPUDetail::purgeOpenCLPool();
+#endif
 }
 
 GPUApiSet
@@ -338,6 +374,7 @@ GPURender::GPURender(GPUApiEnum api,
     : _api(api)
     , _uncaught( std::uncaught_exceptions() )
 {
+    GPUDetail::retireSubmissions(false); // logs the faults of the past renders (Section 7), without waiting
     switch (api) {
 #ifndef __APPLE__
     case GPUApiEnum::eGPUApiOpenCL:

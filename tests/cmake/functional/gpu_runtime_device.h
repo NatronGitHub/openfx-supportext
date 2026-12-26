@@ -4,9 +4,13 @@
 #ifndef SX_GPU_RUNTIME_DEVICE_H
 #define SX_GPU_RUNTIME_DEVICE_H
 
+#include <chrono>
+#include <condition_variable>
 #include <cstddef>
 #include <memory>
+#include <mutex>
 #include <string>
+#include <thread>
 
 #include "ofxsGPU.h"
 
@@ -21,11 +25,87 @@ public:
     virtual void* queue() = 0;
     /// an out-of-order queue of the same device, which the layer must refuse; null where the API has none
     virtual void* outOfOrderQueue() = 0;
+    /// another in-order queue of the same context (OpenCL: the buffer pool's tests); null on Metal
+    virtual void* otherQueue() = 0;
+    /// true for a GPU (OpenCL's CL_DEVICE_TYPE_GPU; every Metal device), false for a CPU device such as PoCL's
+    virtual bool gpu() = 0;
     /// a buffer of bytes, a copy of init if not null, that the test reads back
     virtual void* newBuffer(std::size_t bytes, const void* init) = 0;
     /// waits for the work queued so far, and copies the buffer into out
     virtual void read(void* buffer, std::size_t bytes, void* out) = 0;
     virtual void release(void* buffer) = 0;
+    /// holds the queue: the work queued after this call waits until the hold ends. On OpenCL, busy kernels hold it,
+    /// factor launches calibrated to about 1.5 s each on the device, and the hold ends when they have run (on a GPU
+    /// that drives a display, 1.5 s is close to Windows' 2 s TDR and to X's watchdog; the tests' devices drive none):
+    /// never a user event, since releasing an OpenCL object other than an event while a command waits on an unset user
+    /// event is undefined behaviour (OpenCL 1.2, clSetUserEventStatus). On Metal, a command buffer waits for a shared
+    /// event, and the hold ends at openGate(). Null if the queue can't be held
+    virtual void* holdQueue(int factor) = 0;
+    /// true while the hold lasts
+    virtual bool held(void* gate) = 0;
+    /// ends the hold (Metal) and releases the gate
+    virtual void openGate(void* gate) = 0;
+    /// a stand-in for a submission, to hand over to OFX::GPUDetail::keepSubmission(): one that has failed, with in
+    /// *logKey the key of logOnce() that the layer logs its failure with, or one that stays queued (logKey unused)
+    virtual void* fakeSubmission(bool failed, std::string* logKey) = 0;
+};
+
+/// Opens a held queue's gate (Device::holdQueue()) after a delay, unless open() comes first: a test whose work under
+/// the gate waits for the held commands (a driver whose release waits for them, a layer that waits) then fails instead
+/// of hanging on a gate that only openGate() ends (Metal's). One open() per watchdog; the destructor opens the gate if
+/// open() wasn't called.
+class GateWatchdog
+{
+public:
+    GateWatchdog(Device& dev,
+                 void* gate,
+                 std::chrono::seconds delay = std::chrono::seconds(20))
+        : _dev(dev)
+        , _gate(gate)
+        , _thread([this, delay] {
+            std::unique_lock<std::mutex> lock(_mutex);
+            if ( !_cv.wait_for(lock, delay, [this] { return _opened; }) ) {
+                _opened = true;
+                _ended = true;
+                _dev.openGate(_gate);
+            }
+        })
+    {
+    }
+
+    ~GateWatchdog() { open(); }
+
+    GateWatchdog(const GateWatchdog&) = delete;
+    GateWatchdog& operator=(const GateWatchdog&) = delete;
+
+    /// opens the gate now, unless the watchdog already did; true if the hold had already ended: the watchdog opened
+    /// it, or a busy kernel that holds it has run (the work under the gate waited for it, or the hold was too short)
+    bool open()
+    {
+        {
+            std::lock_guard<std::mutex> lock(_mutex);
+            if (!_opened) {
+                _opened = true;
+                _ended = !_dev.held(_gate);
+                _dev.openGate(_gate);
+            }
+        }
+        _cv.notify_all();
+        if ( _thread.joinable() ) {
+            _thread.join();
+        }
+
+        return _ended;
+    }
+
+private:
+    Device& _dev;
+    void* _gate;
+    std::mutex _mutex;
+    std::condition_variable _cv;
+    bool _opened = false;
+    bool _ended = false;
+    std::thread _thread; // (last: it starts once the members above are constructed)
 };
 
 /// the device, or null with the reason in *why

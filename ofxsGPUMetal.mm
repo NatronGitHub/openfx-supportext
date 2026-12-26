@@ -127,6 +127,41 @@ compileOptions()
     return options;
 }
 
+// the command buffers of the past renders (Section 7): an error is logged at a later render or at the last unload, and
+// Metal gets no completed handler, a block whose code is in the plug-in's binary
+Submissions<id<MTLCommandBuffer> >&
+submissions()
+{
+    static auto* s = new Submissions<id<MTLCommandBuffer> >; // never destroyed: released at the last ofxsGPUUnload()
+
+    return *s;
+}
+
+// polls a command buffer without waiting: true if it has completed or failed, after logging its error, or if it is nil
+bool
+done(id<MTLCommandBuffer> cb)
+{
+    if (!cb) {
+        return true; // (nothing to wait for, nor to release)
+    }
+    const MTLCommandBufferStatus status = cb.status;
+    if ( (status == MTLCommandBufferStatusError) || cb.error ) {
+        logOnce( "metal-exec " + describe(cb.error), "a Metal command buffer failed after the render returned: " + describe(cb.error) );
+    }
+
+    return status >= MTLCommandBufferStatusCompleted;
+}
+
+// a destructor that couldn't keep its submission (out of memory): logged once, never throws (C.36)
+void
+logFailedKeep() noexcept
+{
+    try {
+        logOnce("metal-keep", "out of memory: a Metal command buffer's error, if any, is not logged");
+    } catch (...) {
+    }
+}
+
 class MetalBackend
     : public Backend
 {
@@ -145,12 +180,15 @@ public:
         if (_encoder) {
             [_encoder endEncoding];
             if (_committable && !_discarded) {
-                [_commandBuffer addCompletedHandler:^(id<MTLCommandBuffer> cb) {
-                    if (cb.error) {
-                        logOnce( "metal-exec " + describe(cb.error), "a Metal command buffer failed after the render returned: " + describe(cb.error) );
-                    }
-                }];
                 [_commandBuffer commit]; // no wait; the command buffer keeps the buffers it uses
+                // its error is logged later, without waiting (Section 6.4), unless it has already completed
+                try {
+                    if ( !done(_commandBuffer) ) {
+                        submissions().add(_commandBuffer, done);
+                    }
+                } catch (...) { // (out of memory: an error of it isn't logged)
+                    logFailedKeep();
+                }
             }
         }
     }
@@ -288,6 +326,26 @@ std::unique_ptr<Backend>
 makeMetalBackend(void* queue)
 {
     return std::unique_ptr<Backend>( new MetalBackend(queue) );
+}
+
+void
+retireSubmissions(bool all)
+{
+    submissions().retire(done, all, [](auto&) {}); // (a command buffer keeps what it uses)
+}
+
+void
+keepSubmission(void* handle)
+{
+    if (handle) {
+        submissions().add( (__bridge_transfer id<MTLCommandBuffer>)handle, done );
+    }
+}
+
+std::size_t
+pendingSubmissions()
+{
+    return submissions().size();
 }
 
 void

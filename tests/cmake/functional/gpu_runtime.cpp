@@ -13,7 +13,10 @@
 //   build failure, an unknown kernel, an empty table, a scratch buffer above the allocation limit or whose size wraps,
 //   an out-of-order OpenCL queue, a half-float image, a Metal texture render;
 // - a render that fails after its first pass (nothing runs on Metal), and the program cache (one build per device
-//   and source, a failed build remembered, a rebuild after the last unload); the OpenCL build options.
+//   and source, a failed build remembered, a rebuild after the last unload); the OpenCL build options;
+// - the submissions of the past renders, which the layer polls instead of registering a driver callback: kept,
+//   released once finished, bounded, a failure logged at the next render, all released at the last unload;
+// - a render that returns before its kernel has run, timed on a busy kernel.
 // With --disabled (run with OFXS_GPU_DISABLE set), it checks that the layer declares and accepts no API instead.
 // Without a device, or on a device that the layer refuses, it prints "SKIPPED: <why>", which ctest reports as
 // skipped, or fails with SX_GPU_REQUIRE_DEVICE=1.
@@ -30,13 +33,14 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "MockHost.h"
 #include "SxCheck.h"
 
 #include "ofxsGPU.h"
-#include "ofxsGPUBackend.h" // GPUDetail::programBuilds(), openCLBuildOptions(): internal, for these tests
+#include "ofxsGPUBackend.h" // GPUDetail::programBuilds(), openCLBuildOptions(), the submissions: internal, for these tests
 #include "ofxsMacros.h" // OVERRIDE
 
 #include "ofxsGPUReference.h"
@@ -730,6 +734,325 @@ checkFailedRenderAndCache(SxGPU::Device& dev,
 #endif
 }
 
+// the submissions of the past renders, which replace a driver callback (doc/gpu-layer.md, Section 7): a render keeps
+// its submission, and the next render polls them without waiting for those still queued (a held queue), releases the
+// finished ones and logs a failed one; at most Submissions::kMax are kept; the last ofxsGPUUnload() releases them all
+// without waiting. The failed and the kept-queued submissions beyond a held queue's are the device's stand-ins
+// (gpu_runtime_device.h)
+void
+checkSubmissions(SxGPU::Device& dev,
+                 const OFX::RenderArguments& args)
+{
+    using OFX::GPUDetail::pendingSubmissions;
+    const std::size_t kMax = OFX::GPUDetail::Submissions<int>::kMax;
+    DeviceImage<float> src(dev, { 0, 0, 16, 16 }, 4, 31), dst(dev, { 0, 0, 16, 16 }, 4, -1);
+    OfxsGPUCopyParams p;
+    std::memset( &p, 0, sizeof(p) );
+    const auto render = [&] {
+        OFX::GPURender r(dev.api(), args);
+        OFX::GPUImage s( src.image.get() ), d( dst.image.get() );
+        p.srcDesc = s.desc();
+        p.dstDesc = d.desc();
+        p.mm.mix = 1.f;
+        p.mm.mixClamp = OFXS_GPU_MIX_CLAMP;
+        r.launch( OFX::GPUKernels::sxGPUTestKernels, "ofxsGPUCopyMaskMix", p, { s, OFX::GPUImage(nullptr), OFX::GPUImage(nullptr), OFX::ofxsGPUOutput(d) },
+                  OfxRectI{ 0, 0, 16, 16 } );
+    };
+    const auto kept = [] { return static_cast<double>( pendingSubmissions() ); };
+    render();
+    dst.readBack(); // (waits for the render)
+    render();
+    // (a render's own submission is released at once if its kernel has already completed)
+    check(pendingSubmissions() <= 1, fmt("a render releases the finished submissions (%g kept)", kept()));
+    dst.readBack();
+
+    // a held queue (Device::holdQueue()): the renders return, keep their queued submissions, and each polls them
+    // without waiting (a few: a Metal queue blocks a new command buffer while 64 are uncompleted, its default
+    // maxCommandBufferCount). A hold that ends before the renders have returned (OpenCL's busy kernel, too short on the
+    // device, or renders that waited for it) is tried once more, twice as long; Metal's watchdog opens the queue after
+    // 20 s if a render waits for it. No render waits, even the first, whose start releases the previous render's
+    // submission: on OpenCL its buffers go to the pool, whereas NVIDIA's release of a buffer used on the queue would
+    // wait until the hold has run (Sections 4.3 and 6.3; without the pool, that first render took the whole hold).
+    bool held = false;
+    double slowest = 0.;
+    for (int factor = 1; (factor <= 2) && !held; factor *= 2) {
+        void* gate = dev.holdQueue(factor);
+        check(gate != nullptr, "the test holds the queue");
+        if (!gate) {
+            break;
+        }
+        SxGPU::GateWatchdog watchdog(dev, gate);
+        slowest = 0.;
+        for (int i = 0; i < 8; ++i) {
+            const auto t0 = std::chrono::steady_clock::now();
+            render();
+            slowest = std::max( slowest, std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count() );
+        }
+        const double n = kept();
+        held = !watchdog.open();
+        if (held) {
+            check(n == 8, fmt("the renders on a held queue keep their queued submissions (%g kept)", n));
+        } else if (factor == 1) {
+            std::printf("the hold ended before the renders on it returned: once more, twice as long\n");
+        }
+        dst.readBack();
+    }
+    check(held, "the renders on a held queue return without waiting for it (the hold outlasted them)");
+    std::printf("renders on a held queue: the slowest returned in %.3f ms\n", slowest);
+    check(slowest < 100., fmt("no render on a held queue waits, the first included (the slowest took %g ms)", slowest));
+
+    // the finished renders' buffers are kept for reuse (OpenCL), and ofxsGPUPurge() releases them and the finished
+    // submissions
+    OFX::GPUDetail::retireSubmissions(false);
+#ifndef __APPLE__
+    check(OFX::GPUDetail::openCLPoolStats().bytes > 0, "the finished renders' buffers are kept for reuse");
+#endif
+    render();
+    dst.readBack();
+    OFX::ofxsGPUPurge();
+    check(pendingSubmissions() == 0, fmt("ofxsGPUPurge() releases the finished submissions (%g kept)", kept()));
+#ifndef __APPLE__
+    check(OFX::GPUDetail::openCLPoolStats().bytes == 0, "ofxsGPUPurge() releases the buffers kept for reuse");
+#endif
+
+    // at most Submissions::kMax are kept: past it, the oldest are released (submissions that stay queued)
+    for (std::size_t i = 0; i < kMax + 6; ++i) {
+        OFX::GPUDetail::keepSubmission( dev.fakeSubmission(false, nullptr) );
+    }
+    check(pendingSubmissions() == kMax, fmt("at most Submissions::kMax submissions are kept (%g)", kept()));
+    // the last unload releases every submission, the queued ones too, and waits for no queue (no command waits on
+    // these stand-ins, OpenCL user events: releasing them is defined)
+    OFX::ofxsGPUUnload();
+    check(pendingSubmissions() == 0, fmt("the last ofxsGPUUnload() releases every submission, queued ones too (%g kept)", kept()));
+    OFX::ofxsGPULoad();
+
+    // a failed submission is logged at the next render, once, and released
+    std::string key;
+    void* failed = dev.fakeSubmission(true, &key);
+    check(failed != nullptr && !OFX::GPUDetail::loggedOnce(key), "a failed submission, not logged yet: " + key);
+    OFX::GPUDetail::keepSubmission(failed);
+    render();
+    check(OFX::GPUDetail::loggedOnce(key), "a failed submission is logged at the next render: " + key);
+    check(pendingSubmissions() <= 1, fmt("the failed submission is released (%g kept)", kept()));
+    dst.readBack();
+}
+
+#ifndef __APPLE__
+// the OpenCL buffer pool (Section 4.3): the size classes are at most 2^(1/2) apart; a render reuses a buffer of its
+// class, and takes only the buffers of its own queue; an allocation that fails for want of memory releases the
+// context's pool and is tried once more, then fails with kOfxStatGPUOutOfMemory; an enqueue that fails so releases
+// the pool. On a GPU, or with SX_GPU_POOL_STUDY=1, renders whose windows vary are measured (no check): the median and
+// the slowest render, the evictions and allocations during the slowest, the evictions past the cap and the pool's peak
+void
+checkPool(SxGPU::Device& dev,
+          const OFX::RenderArguments& args)
+{
+    using OFX::GPUDetail::openCLPoolStats;
+    DeviceImage<float> probe(dev, { 0, 0, 1, 1 }, 1, -1);
+    const auto render = [&](const OFX::RenderArguments& a,
+                            const OfxRectI& window) {
+        OFX::GPURender r(dev.api(), a);
+        OFX::GPUBuffer out = r.scratch(window, 4);
+        R::SxGPUBusyParams p;
+        p.iterations = 1;
+        r.launch( OFX::GPUKernels::sxGPUTestKernels, "sxGPUTestBusy", p, { OFX::ofxsGPUOutput(out) }, window );
+    };
+    const OfxRectI w{ 0, 0, 300, 200 };
+    OFX::ofxsGPUPurge();
+
+    // the size classes: at least the size asked for, at most 2^(1/2) larger past the rounding to 256 bytes, and both
+    // 2^n and 2^(n+1/2) classes
+    {
+        using OFX::GPUDetail::openCLSizeClass;
+        bool bounded = true;
+        std::size_t halfSteps = 0, powers = 0;
+        unsigned int seed = 777;
+        for (int i = 0; i < 100000; ++i) {
+            seed = seed * 1664525u + 1013904223u;
+            // sizes from 1 byte to 2^31, spread over the exponents
+            const std::size_t bytes = std::max<std::size_t>( 1, static_cast<std::size_t>( std::ldexp( 1. + (seed >> 8) / 16777216., (seed >> 3) % 31 ) ) );
+            const std::size_t c = openCLSizeClass(bytes);
+            bounded = bounded && (c >= bytes) && (c <= 1.415 * bytes + 256) && ( (bytes < (1u << 20)) || (c <= 1.415 * bytes) );
+            ( (c & (c - 1)) == 0 ? powers : halfSteps ) += 1;
+        }
+        check(bounded, "a size class holds its size, and is at most 2^(1/2) larger (past the rounding to 256 bytes)");
+        check(halfSteps > 0 && powers > 0, fmt("both 2^n and 2^(n+1/2) classes occur (%g half steps)", static_cast<double>(halfSteps)));
+        check(openCLSizeClass(700) == 768 && openCLSizeClass(1048577) == 1482752, "the classes of 700 and of 2^20 + 1 bytes");
+    }
+
+    // two windows of one class (1000x700 and 990x690, float RGBA): the second render allocates nothing
+    render(args, OfxRectI{ 0, 0, 1000, 700 });
+    probe.readBack();
+    OFX::GPUDetail::retireSubmissions(false);
+    {
+        const std::size_t allocations = openCLPoolStats().allocations;
+        render(args, OfxRectI{ 0, 0, 990, 690 });
+        check(openCLPoolStats().allocations == allocations, "a render reuses the pool's buffers of its size classes");
+    }
+    probe.readBack();
+    OFX::ofxsGPUPurge();
+
+    // two queues of one context: a render on the second takes none of the first's buffers
+    void* other = dev.otherQueue();
+    check(other != nullptr, "a second in-order queue of the context");
+    if (other) {
+        const OFX::RenderArguments args2 = renderArgs(dev, other);
+        render(args, w);
+        probe.readBack();
+        OFX::GPUDetail::retireSubmissions(false);
+        const std::size_t pooled = openCLPoolStats().bytes;
+        {
+            OFX::GPURender r(dev.api(), args2);
+            static_cast<void>( r.scratch(w, 4) ); // (allocated, not used)
+            check(openCLPoolStats().bytes == pooled, "a render on another queue takes none of the first queue's buffers");
+        }
+        const std::size_t both = openCLPoolStats().bytes; // (the second queue's render gave its buffer to the pool)
+        {
+            OFX::GPURender r(dev.api(), args);
+            static_cast<void>( r.scratch(w, 4) ); // (allocated, not used)
+            check(openCLPoolStats().bytes < both, "a render on the first queue reuses its buffers");
+        }
+        OFX::ofxsGPUPurge();
+    }
+
+    // out of memory: the pool is released and the allocation tried once more
+    render(args, w);
+    probe.readBack();
+    OFX::GPUDetail::retireSubmissions(false);
+    const std::size_t purges = openCLPoolStats().outOfMemoryPurges;
+    const OfxRectI w2{ 0, 0, 1000, 700 }; // (a size class that the pool doesn't have)
+    OFX::GPUDetail::failOpenCLAllocations(1);
+    check(statusOf([&] { render(args, w2); }) == 0 && openCLPoolStats().outOfMemoryPurges == purges + 1,
+          "an allocation that fails for want of memory releases the pool, and succeeds when tried once more");
+    probe.readBack();
+    OFX::GPUDetail::retireSubmissions(false);
+    OFX::ofxsGPUPurge(); // (else the render could take the previous one's buffer from the pool, and allocate nothing)
+    OFX::GPUDetail::failOpenCLAllocations(2);
+    check(statusOf([&] { render(args, w2); }) == kOfxStatGPUOutOfMemory,
+          "an allocation that fails twice for want of memory: kOfxStatGPUOutOfMemory");
+    OFX::GPUDetail::failOpenCLAllocations(0);
+    probe.readBack();
+
+    // an enqueue that fails for want of memory (NVIDIA reports a shortage at the first write or launch that uses a
+    // buffer): kOfxStatGPUOutOfMemory, and the context's pool is released for the host's retry. The pool keeps the
+    // scratch of a 1000x700 render, which the failed 300x200 render doesn't use: only the failed render's own buffers
+    // are kept after it
+    OFX::ofxsGPUPurge();
+    render(args, w2);
+    probe.readBack();
+    OFX::GPUDetail::retireSubmissions(false);
+    {
+        const std::size_t large = OFX::GPUDetail::openCLSizeClass(std::size_t(1000) * 700 * 4 * sizeof(float));
+        const std::size_t before = openCLPoolStats().outOfMemoryPurges;
+        const bool kept = openCLPoolStats().bytes >= large;
+        OFX::GPUDetail::failOpenCLEnqueues(1);
+        const OfxStatus st = statusOf([&] { render(args, w); });
+        OFX::GPUDetail::failOpenCLEnqueues(0);
+        check(kept && st == kOfxStatGPUOutOfMemory && openCLPoolStats().outOfMemoryPurges == before + 1 &&
+              openCLPoolStats().bytes < large,
+              "an enqueue that fails for want of memory: kOfxStatGPUOutOfMemory, and the pool is released");
+    }
+    probe.readBack();
+    const char* studyEnv = std::getenv("SX_GPU_POOL_STUDY");
+    if ( !dev.gpu() && !( studyEnv && (std::string(studyEnv) == "1") ) ) {
+        std::printf("renders of varying windows: not measured on a CPU device (SX_GPU_POOL_STUDY=1 measures them)\n");
+        OFX::ofxsGPUPurge();
+
+        return;
+    }
+
+    // renders whose windows vary: random windows over the whole range, and a viewer's pans and zooms (windows from
+    // 960x540 to 1920x1080)
+    const auto study = [&](const char* what,
+                           int w0,
+                           int w1,
+                           int h0,
+                           int h1) {
+        OFX::ofxsGPUPurge();
+        const std::size_t evictions = openCLPoolStats().evictions;
+        unsigned int seed = 12345;
+        const auto next = [&seed](int lo, int hi) {
+            seed = seed * 1664525u + 1013904223u;
+
+            return lo + static_cast<int>( (seed >> 8) % static_cast<unsigned int>(hi - lo + 1) );
+        };
+        std::vector<double> times;
+        double slowest = -1.;
+        std::size_t slowEvictions = 0, slowAllocations = 0; // (during the slowest render)
+        for (int i = 0; i < 200; ++i) {
+            const OfxRectI win{ 0, 0, next(w0, w1), next(h0, h1) };
+            const OFX::GPUDetail::OpenCLPoolStats s0 = openCLPoolStats();
+            const auto t0 = std::chrono::steady_clock::now();
+            render(args, win);
+            times.push_back( std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count() );
+            const OFX::GPUDetail::OpenCLPoolStats s1 = openCLPoolStats();
+            if (times.back() > slowest) {
+                slowest = times.back();
+                slowEvictions = s1.evictions - s0.evictions;
+                slowAllocations = s1.allocations - s0.allocations;
+            }
+        }
+        probe.readBack();
+        std::sort( times.begin(), times.end() );
+        const OFX::GPUDetail::OpenCLPoolStats st = openCLPoolStats();
+        std::printf("200 renders of %s (float RGBA): the median returned in %.3f ms, the slowest in %.3f ms (%zu buffers "
+                    "evicted and %zu created during it), %zu buffers evicted past the cap, a peak of %.1f MB kept\n",
+                    what, times[100], slowest, slowEvictions, slowAllocations, st.evictions - evictions, st.peakKept / 1048576.);
+    };
+    study("random windows from 64x64 to 3840x2160", 64, 3840, 64, 2160);
+    study("a viewer's windows from 960x540 to 1920x1080", 960, 1920, 540, 1080);
+    OFX::ofxsGPUPurge();
+}
+#endif
+
+// a render returns without waiting for its kernels (Sections 6.3 and 6.4): a busy kernel over 1920x1080, longer until
+// the render and the wait after it take 40 ms or more; then three more renders of that kernel, the best of which must
+// return in less than half of its time (a render that waits always does; one stalled by another process using the
+// device only sometimes). On NVIDIA's OpenCL, releasing a buffer that a queued kernel uses waits for the kernel.
+void
+checkReturnTime(SxGPU::Device& dev,
+                const OFX::RenderArguments& args)
+{
+    DeviceImage<float> probe(dev, { 0, 0, 1, 1 }, 1, -1);
+    // the time of the render's return and of the render and its kernel, in ms
+    const auto timed = [&](int iterations) {
+        const auto t0 = std::chrono::steady_clock::now();
+        {
+            OFX::GPURender r(dev.api(), args);
+            OFX::GPUBuffer out = r.scratch(OfxRectI{ 0, 0, 1920, 1080 }, 1);
+            R::SxGPUBusyParams p;
+            p.iterations = iterations;
+            r.launch( OFX::GPUKernels::sxGPUTestKernels, "sxGPUTestBusy", p, { OFX::ofxsGPUOutput(out) }, OfxRectI{ 0, 0, 1920, 1080 } );
+        }
+        const auto t1 = std::chrono::steady_clock::now();
+        probe.readBack(); // waits for the queue
+
+        return std::make_pair( std::chrono::duration<double, std::milli>(t1 - t0).count(),
+                               std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count() );
+    };
+    int iterations = 16;
+    std::pair<double, double> t = timed(iterations);
+    while ( (t.second < 40.) && (iterations < (1 << 20)) ) {
+        iterations *= 4;
+        t = timed(iterations);
+    }
+    if (t.second < 40.) {
+        // (a device so fast that 2^20 iterations per pixel take under 40 ms: nothing to compare)
+        std::printf("the return of a render: not measured, the longest busy kernel took %.3f ms in all\n", t.second);
+
+        return;
+    }
+    for (int i = 0; i < 3; ++i) {
+        const std::pair<double, double> u = timed(iterations);
+        if (u.first / u.second < t.first / t.second) {
+            t = u;
+        }
+    }
+    std::printf("a render of %d iterations per pixel over 1920x1080 returned in %.3f ms, its kernel ran until %.3f ms (the best of 4)\n",
+                iterations, t.first, t.second);
+    check(t.first < t.second / 2, fmt("the render returns before its kernel has run (%g ms", t.first) + fmt(" of %g ms)", t.second));
+}
+
 class TestEffect
     : public OFX::ImageEffect
 {
@@ -748,6 +1071,7 @@ int
 main(int argc,
      char** argv)
 {
+    std::setvbuf(stdout, nullptr, _IONBF, 0); // (a crash keeps the checks before it in the log)
     SxMock::install();
     SxMock::Host host;
     SxMock::currentHost() = &host;
@@ -839,6 +1163,11 @@ main(int argc,
     guarded("the pixel functions", [&] { checkPixelFunctions(*dev, args); });
     guarded("the errors", [&] { checkErrors(*dev, args); });
     guarded("a failed render and the program cache", [&] { checkFailedRenderAndCache(*dev, args); });
+    guarded("the submissions of the past renders", [&] { checkSubmissions(*dev, args); });
+    guarded("the return of a render", [&] { checkReturnTime(*dev, args); });
+#ifndef __APPLE__
+    guarded("the buffer pool", [&] { checkPool(*dev, args); });
+#endif
     OFX::ofxsGPUUnload();
 
     return SxCheck::summary("gpu runtime");
