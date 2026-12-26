@@ -553,6 +553,12 @@ GPURender::deviceName() const
     return _backend->deviceName();
 }
 
+void
+GPURender::endGroup()
+{
+    _backend->endGroup();
+}
+
 GPUBuffer
 GPURender::scratch(const OfxRectI& bounds,
                    int nComponents)

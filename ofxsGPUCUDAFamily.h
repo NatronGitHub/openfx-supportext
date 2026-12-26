@@ -415,6 +415,9 @@ public:
             return reinterpret_cast<void*>( static_cast<std::uintptr_t>(p) );
         }
 
+        // each launch is a command of the in-order stream, which the watchdogs see alone
+        void endGroup() override {}
+
         // an enqueued launch can't be withdrawn: the earlier passes run (Section 6.8)
         void discard() noexcept override {}
 

@@ -394,24 +394,9 @@ public:
     {
         Pool pool;
 
-        if (_encoder) {
-            msg().endEncoding( _encoder.get() );
-            if (_committable && !_discarded) {
-                msg().commit( _commandBuffer.get() ); // no wait; the command buffer keeps the buffers it uses
-                // its error is logged later, without waiting (Section 6.4), unless it has already completed
-                try {
-                    if ( !done(_commandBuffer) ) {
-                        submissions().add(std::move(_commandBuffer), done);
-                    }
-                } catch (...) { // (out of memory: an error of it isn't logged)
-                    logFailedKeep();
-                }
-            }
-        }
+        commit();
         // released here, in the pool, rather than after this body
         _owned.clear();
-        _encoder = Ref();
-        _commandBuffer = Ref();
         _device = Ref();
         _queue = Ref();
     }
@@ -455,7 +440,16 @@ public:
         return keep( Ref::adopt( msg().newBufferWithBytes(_device.get(), data, bytes, kResourceStorageModeShared) ) );
     }
 
-    void discard() noexcept override { _discarded = true; } // the render is unwinding: nothing of it runs
+    void discard() noexcept override { _discarded = true; } // the render is unwinding: nothing more of it runs
+
+    // Metal's watchdog measures a command buffer (Section 6.4): the next launch starts a new one, which the queue
+    // executes after this one
+    void endGroup() override
+    {
+        Pool pool;
+
+        commit();
+    }
 
     void launch(const GPUKernelSource& source,
                 const char* kernelName,
@@ -493,6 +487,31 @@ public:
     }
 
 private:
+    // ends the encoder and commits the current command buffer, without waiting, unless a launch failed or the render is
+    // unwinding; the next launch starts a new one. Each committed command buffer is kept in the submissions, unless it
+    // has already completed, so that its error is logged later, without waiting (Section 6.4); the command buffer
+    // keeps the buffers it uses
+    void commit() noexcept
+    {
+        if (!_encoder) {
+            return;
+        }
+        msg().endEncoding( _encoder.get() );
+        if (_committable && !_discarded) {
+            msg().commit( _commandBuffer.get() );
+            try {
+                if ( !done(_commandBuffer) ) {
+                    submissions().add(std::move(_commandBuffer), done);
+                }
+            } catch (...) { // (out of memory: an error of it isn't logged)
+                logFailedKeep();
+            }
+        }
+        _encoder = Ref();
+        _commandBuffer = Ref();
+        _committable = false;
+    }
+
     void* keep(Ref b)
     {
         if (!b) {

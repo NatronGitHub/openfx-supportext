@@ -578,6 +578,8 @@ public:
         return obtain(CL_MEM_READ_ONLY, bytes, data);
     }
 
+    void endGroup() override {} // each launch is a command of the in-order queue, which the watchdogs see alone
+
     void discard() noexcept override {}
 
     void launch(const GPUKernelSource& source,

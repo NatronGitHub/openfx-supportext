@@ -682,7 +682,13 @@ checkFilters(SxGPU::Device& dev,
             vp.edgeRect = { passWindow.x1, passWindow.y1, passWindow.x2, passWindow.y2 };
             vp.axis = 1;
             render.launch( OFX::GPUKernels::sxGPUTestKernels, "ofxsGPUFilter1D", h, { s, weights, OFX::ofxsGPUOutput(scratch) }, passWindow );
+            if (run == 1) {
+                render.endGroup(); // the second run: one group per pass (on Metal, one command buffer each)
+            }
             render.launch( OFX::GPUKernels::sxGPUTestKernels, "ofxsGPUFilter1D", vp, { scratch, weights, OFX::ofxsGPUOutput(d) }, window );
+            if (run == 1) {
+                render.endGroup();
+            }
             gp.srcDesc = s.desc();
             gp.dstDesc = d2.desc();
             gp.edgeRect = h.edgeRect;
@@ -696,7 +702,7 @@ checkFilters(SxGPU::Device& dev,
         }
         check(std::memcmp( results[0].data(), results[2].data(), results[0].size() * sizeof(float) ) == 0 &&
               std::memcmp( results[1].data(), results[3].data(), results[1].size() * sizeof(float) ) == 0,
-              fmt("the filters are deterministic on the device (edge %g, edge rectangle +%g)", edge, edgeRect.x2 - b.x2));
+              fmt("the filters are deterministic on the device, in one group of launches or one per pass (edge %g, edge rectangle +%g)", edge, edgeRect.x2 - b.x2));
         // the reference: the same passes in host memory
         std::vector<float> scratchHost( (std::size_t)(std::max)(1, scratchDesc.rowStride * (scratchDesc.y2 - scratchDesc.y1)) );
         std::vector<float> ref( dst.host.size() ), ref2( dst2.host.size() );
@@ -1271,8 +1277,9 @@ checkErrors(SxGPU::Device& dev,
     }
 }
 
-// a render that fails after a first pass: on Metal, nothing of it runs (the command buffer is not committed); on
-// OpenCL the first pass, already enqueued, runs (Section 6.8). And the program cache: one build per device and source,
+// a render that fails after a first pass: on Metal, nothing of it runs (the command buffer is not committed), unless
+// the first pass ended a group of launches (GPURender::endGroup), which then runs; on OpenCL the first pass, already
+// enqueued, runs (Section 6.8). And the program cache: one build per device and source,
 // a failed build remembered, a rebuild after the last unload.
 void
 checkFailedRenderAndCache(SxGPU::Device& dev,
@@ -1281,17 +1288,21 @@ checkFailedRenderAndCache(SxGPU::Device& dev,
     DeviceImage<float> src(dev, { 0, 0, 16, 16 }, 4, 31), dst(dev, { 0, 0, 16, 16 }, 4, -1), smallImg(dev, { 0, 0, 4, 4 }, 4, -1);
     OfxsGPUCopyParams p;
     std::memset( &p, 0, sizeof(p) );
-    for (int how = 0; how < 2; ++how) {
+    for (int how = 0; how < 3; ++how) {
+        DeviceImage<float> out(dev, { 0, 0, 16, 16 }, 4, -1); // zeros: a pass that ran leaves non-zero values
         const OfxStatus st = statusOf([&] {
             OFX::GPURender r = gpuRender(dev.api(), args);
-            OFX::GPUImage s( src.image.get() ), d( dst.image.get() ), sm( smallImg.image.get() );
+            OFX::GPUImage s( src.image.get() ), d( out.image.get() ), sm( smallImg.image.get() );
             p.srcDesc = s.desc();
             p.dstDesc = d.desc();
             p.mm.mix = 1.f;
             p.mm.mixClamp = OFXS_GPU_MIX_CLAMP;
             r.launch( OFX::GPUKernels::sxGPUTestKernels, "ofxsGPUCopyMaskMix", p, { s, OFX::GPUImage(nullptr), OFX::GPUImage(nullptr), OFX::ofxsGPUOutput(d) },
                       OfxRectI{ 0, 0, 16, 16 } );
-            if (how == 0) {
+            if (how == 2) {
+                r.endGroup(); // committed on Metal: it runs although the render fails
+            }
+            if (how != 1) {
                 // the second pass fails in the layer: its output doesn't contain the window
                 r.launch( OFX::GPUKernels::sxGPUTestKernels, "ofxsGPUCopyMaskMix", p, { s, OFX::GPUImage(nullptr), OFX::GPUImage(nullptr), OFX::ofxsGPUOutput(sm) },
                           OfxRectI{ 0, 0, 16, 16 } );
@@ -1300,10 +1311,10 @@ checkFailedRenderAndCache(SxGPU::Device& dev,
             }
         });
         check(st != 0, fmt("a render that fails after its first pass (case %g) fails", how));
-        const std::vector<float> g = dst.readBack();
+        const std::vector<float> g = out.readBack();
         const bool ran = std::any_of(g.begin(), g.end(), [](float v) { return v != 0.f; });
         if (dev.api() == GPUApiEnum::eGPUApiMetal) {
-            check(!ran, fmt("Metal: nothing of a failed render runs (case %g)", how));
+            check(ran == (how == 2), fmt("Metal: nothing of a failed render runs but the groups it ended (case %g)", how));
         } else {
             std::printf("%s: the first pass of a failed render (case %d) %s\n", apiName( dev.api() ), how, ran ? "ran, as Section 6.8 says" : "did not run");
         }

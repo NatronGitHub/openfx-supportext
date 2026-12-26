@@ -546,6 +546,12 @@ public:
         launchBytes(source, kernelName, &params, sizeof(P), args, window);
     }
 
+    /// Ends a group of launches that fits one launch budget (Section 6.4): on Metal, the launches so far are committed
+    /// in one command buffer, and the next ones go into another, which the queue executes after it; on OpenCL, CUDA,
+    /// HIP and SYCL, nothing to do. A later group may read the scratch buffers that an earlier one wrote, but no host
+    /// image that it wrote.
+    void endGroup();
+
 private:
     GPUBuffer uploadBytes(const void* data, std::size_t bytes);
     void launchBytes(const GPUKernelSource& source, const char* kernelName, const void* params, std::size_t paramBytes,

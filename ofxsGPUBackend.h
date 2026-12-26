@@ -59,8 +59,12 @@ public:
     /// the buffers at 1, 2... (null for an absent image)
     virtual void launch(const GPUKernelSource& source, const char* kernelName, const void* params, std::size_t paramBytes,
                         const std::vector<void*>& buffers, int width, int height) = 0;
+    /// ends a group of launches that fits one launch budget: Metal commits its command buffer, and the next launch
+    /// encodes into a new one; on the in-order queues and streams of OpenCL, CUDA, HIP and SYCL, each launch is
+    /// already its own command
+    virtual void endGroup() = 0;
     /// the render is unwinding (an exception): submit nothing of it where the API allows (Metal, which then commits
-    /// nothing; an enqueued OpenCL command can't be withdrawn)
+    /// nothing of the current group; an enqueued OpenCL command can't be withdrawn)
     virtual void discard() noexcept = 0;
 };
 
