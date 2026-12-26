@@ -496,7 +496,7 @@ The environment variable `OFXS_GPU_DISABLE` turns the layer off ([R14](#1-requir
 **A backend's operations.** Each backend, behind the internal interface of `ofxsGPUBackend.h`, does the following, and a new backend fills in the same list:
 
 1. open from the host's queue or stream, and check the device and the queue;
-2. check, and report in its errors and logs, the device's capabilities: correctly rounded division and square root, round to nearest, the single-allocation limit, the largest parameter block, the device's name;
+2. check, and report in its errors and logs, the device's capabilities: correctly rounded division and square root, round to nearest, the single-allocation limit, the largest parameter block, the device's name (the device test also reports the driver's version, [Section 11](#11-test-plan));
 3. get from the cache, or build, a program from an embedded source (later, a binary) and its hash, with the backend's build options in the key;
 4. allocate scratch buffers, and upload the tables and the parameter block;
 5. launch a kernel by name over a two-dimensional window, with argument 0 the parameter block and arguments 1 to N buffers;
@@ -986,6 +986,22 @@ Two more tests run the rows that need a device, through `ofxsGPU.h` and the back
 - on OpenCL, the buffer pool of [Section 4.3](#43-scratch-and-uploaded-buffers): every size class holds its size and is at most $2^{1/2}$ times larger (past the rounding to 256 bytes), over 100,000 sizes from 1 byte to 2 GB, and both kinds of classes occur; a render of a window of the same classes as a finished one creates no buffer; a render on a second queue of the context takes none of the first queue's buffers, while a render on the first queue reuses them; an allocation that fails for want of memory once (an internal switch makes the layer's next allocations fail) releases the pool and succeeds on its retry, and one that fails twice fails the render with `kOfxStatGPUOutOfMemory`; a write that fails so (another switch) fails the render with `kOfxStatGPUOutOfMemory` and releases the pool. On a GPU, or with `SX_GPU_POOL_STUDY=1`, the test also renders 200 random windows from 64x64 to 3840x2160 and 200 of a viewer's windows from 960x540 to 1920x1080, and prints the median and the slowest render's time, the buffers evicted and created during the slowest, the buffers evicted past the cap and the most the pool kept (the numbers of [Section 4.3](#43-scratch-and-uploaded-buffers) on an NVIDIA A10G); it checks nothing there, and a CPU device (PoCL) skips it, which would hold gigabytes of host memory.
 
 Two things are not tested, because no test device can be made to produce them on demand: the statuses of the backends' own allocation failures (a nil Metal buffer; OpenCL's allocation error codes only through the layer's switches above), which map to `kOfxStatGPUOutOfMemory` as [Section 7](#7-errors-and-fallback) lists, and leaks of the backends' objects.
+
+At the end, the test writes a device report, `gpu_device_report.json` in its working directory (or the file that `SX_GPU_DEVICE_REPORT` names). The jobs of `build-one.yml` keep it as an artifact, so that a driver or runner-image update that changes results shows up as a difference between two runs, not only as a failure; the Ubuntu arm64 job of `ci.yml` keeps none. It is a JSON object with these keys:
+
+| Key | Type | Meaning |
+|---|---|---|
+| `backend` | string | `"OpenCL"` or `"Metal"` |
+| `device` | string | the device's name, as the layer reports it; empty when the layer refuses the device |
+| `driver` | string | on OpenCL, `CL_DRIVER_VERSION` and `CL_DEVICE_VERSION`, joined by a comma; on Metal, `"macOS "` and the OS version, major.minor.patch |
+| `subnormalProbe` | array of 3 integers | the three results of `ofxsGPUProbeSubnormals` ([Section 8.4](#84-division-subnormals-and-devices-that-flush)), 1 where the device keeps the subnormal; -1 when the probe didn't run |
+| `flushesSubnormals` | boolean | whether any probe result is 0 (false when the probe didn't run) |
+| `firstRenderMs` | number | the time of the first render, with the program's build, in milliseconds; -1 when no render ran. It varies from run to run: it is informative, and a comparison of two reports leaves it out |
+| `cancellationOnly` | object of integers | for every family of checks that ran, named as the test's groups are (such as `"ofxsGPUCopyMaskMix, 8 bits"`), the number of samples accepted only by a cancellation bound, 0 included; renaming a group renames its key |
+| `refused` | string | the layer's reason when it refuses the device, empty otherwise |
+| `failures` | integer | the number of failed checks of the run |
+
+The counts are exact for a passing run only: a check that fails can skip the checks after it in the same expression. When no device opens, no report is written; when the layer refuses the device, the report has the backend, the driver, the reason and the checks so far, and nothing else. A report that can't be written is said in the test's output, without failing it.
 
 The test prints the time of its first render, which builds the program, for the record of [Section 13](#13-decisions), and CI prints that line, the device's name and its subnormal probe (or why the test skipped) in a step of its own, from ctest's log of the run (`Testing/Temporary/LastTest.log`): a second run would find the drivers' caches warm. Its ctest timeout is 15 minutes, since run-time Metal compilation can take minutes on the macOS runners. The two-pass filter and the gather are rendered with the source's bounds as the edge rectangle and with a larger one.
 

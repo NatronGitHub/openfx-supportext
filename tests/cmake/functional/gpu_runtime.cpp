@@ -23,6 +23,7 @@
 #include <algorithm>
 #include <cfloat>
 #include <chrono>
+#include <cerrno>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -30,6 +31,7 @@
 #include <cstring>
 #include <limits>
 #include <initializer_list>
+#include <map>
 #include <memory>
 #include <optional>
 #include <string>
@@ -72,8 +74,27 @@ fmt(const char* f,
     return s;
 }
 
+// The device report (doc/gpu-layer.md, Section 11, which lists its keys): what the run measured about the device,
+// written as JSON at the end (to $SX_GPU_DEVICE_REPORT, or gpu_device_report.json in the working directory), also
+// when the layer refuses the device, so that CI keeps it and a driver update that changes the results shows up as a
+// difference
+struct DeviceReport
+{
+    std::string backend, device, driver, refused;
+    int probe[3] = { -1, -1, -1 };
+    bool flushes = false;
+    double firstRenderMs = -1.;
+    std::string family; // the family of checks running now (guarded())
+    std::map<std::string, long> cancellationOnly; // per family that ran, the samples within the cancellation bound only
+} gReport;
+
+// the standard tolerance of R12 (doc/gpu-layer.md, Section 1): relative, with an absolute floor
+constexpr double kR12Relative = 1e-5;
+constexpr double kR12Absolute = 1e-6;
+
 // R12, or within bound of each other where a result cancels (both not NaN; infinite ones too where the bound is
-// beyond the float range): the bound is a few ulp of the terms' size, which the caller gives
+// beyond the float range): the bound is a few ulp of the terms' size, which the caller gives. A sample within the
+// bound only is counted in the device report
 bool
 close(float g,
       float c,
@@ -82,12 +103,18 @@ close(float g,
     if ( std::isnan(c) || std::isnan(g) ) {
         return std::isnan(c) && std::isnan(g);
     }
-    const double tol = (std::max)( 1e-5 * std::fabs( (double)c ), 1e-6 ) + bound;
+    const double standard = (std::max)(kR12Relative * std::fabs( (double)c ), kR12Absolute);
+    const double tol = standard + bound;
     if ( std::isinf(c) || std::isinf(g) ) {
         return (g == c) || (tol >= FLT_MAX);
     }
 
-    return std::fabs( (double)g - (double)c ) <= tol;
+    const double d = std::fabs( (double)g - (double)c );
+    if ( (d <= tol) && (d > standard) ) {
+        ++gReport.cancellationOnly[gReport.family];
+    }
+
+    return d <= tol;
 }
 
 template <class PIX>
@@ -238,11 +265,61 @@ void
 guarded(const char* group,
         F f)
 {
+    gReport.family = group;
+    gReport.cancellationOnly.emplace(group, 0); // every family that ran, 0 included
     try {
         f();
     } catch (const OFX::GPUError& e) {
         check(false, std::string(group) + ": unexpected GPU error: " + e.what());
     }
+}
+
+// a JSON string
+std::string
+quoted(const std::string& s)
+{
+    std::string q = "\"";
+    for (char ch : s) {
+        if ( (ch == '"') || (ch == '\\') ) {
+            q += '\\';
+        }
+        q += ( (unsigned char)ch < 0x20 ) ? ' ' : ch;
+    }
+
+    return q + "\"";
+}
+
+void
+writeReport()
+{
+    const char* env = std::getenv("SX_GPU_DEVICE_REPORT");
+    const std::string path = (env && *env) ? env : "gpu_device_report.json";
+    std::string j = "{\n  \"backend\": " + quoted(gReport.backend) + ",\n  \"device\": " + quoted(gReport.device) +
+                    ",\n  \"driver\": " + quoted(gReport.driver) + ",\n  \"subnormalProbe\": [" +
+                    std::to_string(gReport.probe[0]) + ", " + std::to_string(gReport.probe[1]) + ", " + std::to_string(gReport.probe[2]) +
+                    "],\n  \"flushesSubnormals\": " + (gReport.flushes ? "true" : "false") +
+                    ",\n  \"firstRenderMs\": " + fmt("%.0f", gReport.firstRenderMs) + ",\n  \"cancellationOnly\": {";
+    const char* sep = "";
+    for (const auto& f : gReport.cancellationOnly) {
+        j += sep + quoted(f.first) + ": " + std::to_string(f.second);
+        sep = ", ";
+    }
+    j += "},\n  \"refused\": " + quoted(gReport.refused) + ",\n  \"failures\": " + std::to_string(SxCheck::gFailures) +
+         "\n}\n";
+    // informative: a report that can't be written is said, not a failed check
+    errno = 0;
+    FILE* out = std::fopen(path.c_str(), "w");
+    bool written = false;
+    if (out) {
+        written = std::fputs(j.c_str(), out) >= 0;
+        written = (std::fclose(out) == 0) && written;
+    }
+    if (!written) {
+        std::printf( "device report: not written to %s (%s)\n", path.c_str(), errno ? std::strerror(errno) : "write error" );
+
+        return;
+    }
+    std::printf("device report: %s\n", path.c_str());
 }
 
 void
@@ -571,8 +648,13 @@ checkDeviceSemantics(SxGPU::Device& dev,
     std::memcpy( ib.data(), ints.readBack().data(), ib.size() * sizeof(int) );
     const std::vector<float> fb = floats.readBack();
     gFlushes = !pr[0] || !pr[1] || !pr[2];
-    std::printf( "device: %s (%s), subnormal probe %d %d %d: %s\n", name.c_str(), (dev.api() == GPUApiEnum::eGPUApiMetal) ? "Metal" : "OpenCL",
-                 pr[0], pr[1], pr[2], gFlushes ? "flushes subnormals" : "keeps subnormals" );
+    for (int i = 0; i < 3; ++i) {
+        gReport.probe[i] = pr[i];
+    }
+    gReport.flushes = gFlushes;
+    gReport.device = name;
+    std::printf( "device: %s (%s), subnormal probe %d %d %d: %s\n", name.c_str(), gReport.backend.c_str(), pr[0], pr[1], pr[2],
+                 gFlushes ? "flushes subnormals" : "keeps subnormals" );
     static const char* what[] = {
         "0 / 0 is NaN", "1 / 0 and -1 / 0 are +inf and -inf", "comparisons with NaN", "copysign on zeros",
         "fma is exact", "isfinite and isinf", "0 inf and inf - inf are NaN",
@@ -1131,6 +1213,8 @@ main(int argc,
 
         return noDevice(why);
     }
+    gReport.backend = (dev->api() == GPUApiEnum::eGPUApiMetal) ? "Metal" : "OpenCL";
+    gReport.driver = dev->driverVersion();
     OFX::ofxsGPULoad();
     {
         // a device without what the kernels need (Section 6.3: the full profile, OpenCL C 1.2, correctly rounded
@@ -1151,6 +1235,8 @@ main(int argc,
             check(refused.find(expectRefusal) != std::string::npos, "SX_GPU_EXPECT_REFUSAL: the reason contains " + expectRefusal);
             dev.reset();
             OFX::ofxsGPUUnload();
+            gReport.refused = refused;
+            writeReport();
 
             return noDevice("the layer refuses the device: " + refused);
         }
@@ -1166,8 +1252,8 @@ main(int argc,
     // the first render builds the program (the time is printed for the design document's record, Section 13)
     const auto t0 = std::chrono::steady_clock::now();
     guarded("the device semantics", [&] { checkDeviceSemantics(*dev, args); });
-    std::printf( "first render, with the program build: %.0f ms\n",
-                 std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count() );
+    gReport.firstRenderMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+    std::printf("first render, with the program build: %.0f ms\n", gReport.firstRenderMs);
     guarded("ofxsGPUCopyMaskMix, 8 bits", [&] { checkCopy<unsigned char, 4>(*dev, args); });
     guarded("ofxsGPUCopyMaskMix, 16 bits", [&] { checkCopy<unsigned short, 1>(*dev, args); });
     guarded("ofxsGPUCopyMaskMix, float RGBA", [&] { checkCopy<float, 4>(*dev, args); });
@@ -1182,6 +1268,7 @@ main(int argc,
     guarded("the buffer pool", [&] { checkPool(*dev, args); });
 #endif
     OFX::ofxsGPUUnload();
+    writeReport();
 
     return SxCheck::summary("gpu runtime");
 }
