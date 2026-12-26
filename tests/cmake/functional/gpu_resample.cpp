@@ -57,6 +57,10 @@ enum Kernel { eKernelNone = 0, eKernelSuper, eKernelExact, eKernelRows, eKernelF
 [[maybe_unused]] constexpr int kKernels = 5; // (the device report's)
 Kernel gKernel = eKernelNone;
 std::vector<float> gRowsTable( OFX::kOfxsGPURowsTableFloats, 0.f );
+// a Box corner within this much (relative, at least 1 pixel's worth) of a source pixel edge may round to either side
+// on the two sides: about 2^8 times the float-float positions' error of Section 3.1, which includes the device's
+// contraction of their products
+constexpr double kBoxCornerEta = 1.4210854715202004e-14; // 2^-46
 long gSuperTies = 0; // the ties of Box that the Supersampling and Exact checks found: its corners, its float integral's overflow
 
 // one launch of the reference build over p.win, into d, the output image of p.dstDesc
@@ -898,6 +902,14 @@ runDownscaleChecks(Kernel kernel)
     // (clipNegative) without Deringing and with it
     const int nClamps = exact ? 3 : rowsPath ? 5 : 2;
     long ties = 0, limitTies = 0, entryTies = 0;
+    long boxCornerTies = 0, boxOverflowTies = 0, boxCornerCandidates = 0, boxOverflowCandidates = 0, boxSuperDiffs = 0, superDiffBad = 0;
+    // SX_GPU_RESAMPLE_DUMP: each tie of Box, for the diagnosis of a device's counts
+    const bool dump = std::getenv("SX_GPU_RESAMPLE_DUMP") != nullptr;
+    const auto dumpTie = [&](const char* kind, int x, int y, int c, float gv, float cv) {
+        if (dump) {
+            std::printf("box tie | %s | %d %d c %d | GPU %.9g | CPU %.9g\n", kind, x, y, c, gv, cv);
+        }
+    };
     gKernel = kernel;
     if (feline) {
         // the kernel's constants: the CPU's doubles to the float-float pairs' precision
@@ -939,11 +951,56 @@ runDownscaleChecks(Kernel kernel)
                                                           o.clampMode);
                         std::vector<float> g;
                         render(p, src, g);
+                        // Exact and Feline render Box as Supersampling, with its setup: the same functions, which the
+                        // device's compiler may still contract differently in each kernel (Rows keeps J as its own
+                        // filters do, so its Box differs from Supersampling's near the edges)
+                        std::vector<float> gs;
+                        if ( (filter == OFX::eFilterBox) && exact ) {
+                            OfxsGPUTransformParams ps = p;
+                            ps.downscale = OFXS_GPU_DOWNSCALE_SUPERSAMPLING;
+                            // (a plain launch, outside the device report's counts)
+                            const Kernel kk = gKernel;
+                            gKernel = eKernelSuper;
+#ifdef SX_RESAMPLE_DEVICE
+                            DeviceImage si(*gDev, src.bounds, src.data.data());
+                            DeviceImage di( *gDev, OfxRectI{ ps.win.x1, ps.win.y1, ps.win.x2, ps.win.y2 }, nullptr );
+                            deviceRun(ps, si, di, 1, &gs);
+#else
+                            referenceRender(ps, src, gs);
+#endif
+                            gKernel = kk;
+                        }
                         long fails = 0, caseTies = 0, caseLimitTies = 0, caseEntryTies = 0;
+                        long cornerTies = 0, overflowTies = 0, cornerCandidates = 0, overflowCandidates = 0, superDiffs = 0;
                         std::string first;
                         for (int y = cs.win.y1; y < cs.win.y2; ++y) {
                             for (int x = cs.win.x1; x < cs.win.x2; ++x) {
                                 const std::size_t k = ( (std::size_t)(y - cs.win.y1) * (cs.win.x2 - cs.win.x1) + (x - cs.win.x1) ) * 4;
+                                // the candidates of Box's ties, from the geometry and the data: a pixel whose box
+                                // corner lies within the positions' error of a source pixel edge (under a perspective;
+                                // Section 5.2), a sample whose integral's terms reach FLT_MAX
+                                bool cornerCandidate = false;
+                                bool overflowCandidate[4] = { false, false, false, false };
+                                if (filter == OFX::eFilterBox) {
+                                    R::OfxsGPUFF gb[4];
+                                    if ( !p.affine && R::ofxsGPUCornersBox(&p, x, y, gb) ) {
+                                        for (int e = 0; e < 4; ++e) {
+                                            const double v = (double)gb[e].hi + (double)gb[e].lo;
+                                            cornerCandidate = cornerCandidate ||
+                                                              ( std::fabs( v - std::nearbyint(v) ) <= kBoxCornerEta * (std::max)(std::fabs(v), 1.) );
+                                        }
+                                    }
+                                    for (int c = 0; c < 4; ++c) {
+                                        overflowCandidate[c] = (content == Content::eSpecial) &&
+                                                               (boxAbsSum(cs.H, x, y, src, c) >= 0.99 * (double)FLT_MAX);
+                                        overflowCandidates += overflowCandidate[c] ? 1 : 0;
+                                        if ( !gs.empty() && std::memcmp(&gs[k + c], &g[k + c], sizeof(float)) ) {
+                                            ++superDiffs;
+                                            superDiffBad += (overflowCandidate[c] || cornerCandidate) ? 0 : 1;
+                                        }
+                                    }
+                                    cornerCandidates += cornerCandidate ? 4 : 0;
+                                }
                                 const double K = (content == Content::eSpecial) ? 0. : superTerms(filter, cs.H, x, y, src);
                                 bool pixelEntryTie = false;
                                 double felineT[4] = { 0., 0., 0., 0. };
@@ -997,6 +1054,8 @@ runDownscaleChecks(Kernel kernel)
                                                    std::fabs( (double)gv - (double)at[c] ) <= (std::max)( 1e-5 * std::fabs(at[c]), 1e-6 ) + T ) ) {
                                                 bad = false;
                                                 ++caseTies;
+                                                ++cornerTies;
+                                                dumpTie("corner", x, y, c, gv, cv);
                                             }
                                         }
                                     }
@@ -1029,6 +1088,8 @@ runDownscaleChecks(Kernel kernel)
                                         // partial sum may overflow on one side only (fused or separate multiply-adds)
                                         bad = false;
                                         ++caseTies;
+                                        ++overflowTies;
+                                        dumpTie("overflow", x, y, c, gv, cv);
                                     }
                                     if (bad) {
                                         if ( first.empty() ) {
@@ -1048,7 +1109,14 @@ runDownscaleChecks(Kernel kernel)
                                                  (o.clipNegative ? ", clip negative" : "") +
                                                  (o.blackOutside ? ", Black Outside" : "") + (arith ? ", float-float" : ", mixed");
                         check(fails == 0, what + ": the CPU's class, and its value within R12 and the path's term" + first);
-                        check(caseTies <= 4, what + ": at most 4 ties of Box (its corners, or its float integral's overflow)");
+                        check(cornerTies <= cornerCandidates, what + ": Box's corner ties, at most the samples of the pixels whose corner is"
+                                                                     " within the positions' error of an edge");
+                        check(overflowTies <= overflowCandidates, what + ": Box's overflow ties, at most the samples whose terms reach FLT_MAX");
+                        boxCornerTies += cornerTies;
+                        boxOverflowTies += overflowTies;
+                        boxCornerCandidates += cornerCandidates;
+                        boxOverflowCandidates += overflowCandidates;
+                        boxSuperDiffs += superDiffs;
                         check(caseEntryTies <= 4, what + ": at most 4 pixels on ties of Rows' entries");
                         check(caseLimitTies <= 4, what + ": at most 4 ties of the limit of opposite infinities");
                         ties += caseTies;
@@ -1061,6 +1129,11 @@ runDownscaleChecks(Kernel kernel)
     }
     gKernel = eKernelNone;
     gSuperTies += ties;
+    check(superDiffBad == 0, std::string(path) + ": Box's render is Supersampling's, except where its corners or its integral's"
+                             " overflow tie");
+    std::printf("%s, Box: %ld corner ties (of %ld candidate samples), %ld overflow ties (of %ld), %ld samples that differ from"
+                " the Supersampling kernel's\n", path, boxCornerTies, boxCornerCandidates, boxOverflowTies, boxOverflowCandidates,
+                boxSuperDiffs);
     std::printf("%s: %ld ties of Box (its corners, or its float integral's overflow), %ld ties of the limit of opposite infinities, "
                 "%ld pixels on ties of Rows' entries\n", path, ties, limitTies, entryTies);
 }
