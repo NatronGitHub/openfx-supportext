@@ -276,7 +276,7 @@ The second group is float-float arithmetic. A float-float value is an `OfxsGPUFF
 
 On top of them, three helpers give the sums of [Section 8](#8-precision-nan-and-determinism):
 
-- `ofxsGPUFFAdd` adds two float-float values with the accurate double-word addition, which renormalizes both parts and whose relative error is at most $3u^2/(1 - 4u)$, less than $3u^2 + 13u^3$, with $u = 2^{-24}$ [(Joldes, Muller and Popescu 2017, Algorithm 6 and Theorem 3.1)](#ref-joldes). That bound has since been proven formally, and shown to be asymptotically optimal [(Muller and Rideau 2022, Section 2.2 and Property 2.1)](#ref-muller-rideau). The simpler (sloppy) addition has no relative bound when the two values have opposite signs, so it is not used.
+- `ofxsGPUFFAdd` adds two float-float values with the accurate double-word addition, which renormalizes both parts and whose relative error is at most $3u^2/(1 - 4u)$, less than $3u^2 + 13u^3$, with $u = 2^{-24}$ [(Joldes, Muller and Popescu 2017, Algorithm 6 and Theorem 3.1)](#ref-joldes). That bound has since been proven formally, and shown to be asymptotically optimal [(Muller and Rideau 2022, Section 2.2 and Property 2.2, p. 9:5)](#ref-muller-rideau). The simpler (sloppy) addition has no relative bound when the two values have opposite signs, so it is not used.
 - `ofxsGPUFFAddProd` adds an error-free product.
 - `ofxsGPUFFToFloat` rounds $h + l$ once to float.
 
@@ -1255,7 +1255,7 @@ The NatronGitHub fork, https://github.com/NatronGitHub/openfx at 0da426945cb8ff6
 
 <a id="ref-joldes"></a>**[Joldes, Muller and Popescu 2017]** M. Joldes, J.-M. Muller and V. Popescu, "Tight and rigorous error bounds for basic building blocks of double-word arithmetic", *ACM Transactions on Mathematical Software* 44(2), 2017, pp. 1-27, https://doi.org/10.1145/3121432, open-access copy https://hal.science/hal-01351529: the accurate double-word addition (Algorithm 6) and its error bound (Theorem 3.1). ↩ [§3.3](#33-dialect-helpers)
 
-<a id="ref-muller-rideau"></a>**[Muller and Rideau 2022]** J.-M. Muller and L. Rideau, "Formalization of double-word arithmetic, and comments on 'Tight and rigorous error bounds for basic building blocks of double-word arithmetic'", *ACM Transactions on Mathematical Software* 48(1), 2022, pp. 1-24, https://doi.org/10.1145/3484514, open-access copy https://hal.science/hal-02972245: a Coq proof of the bound $3u^2 + 13u^3$ of the accurate addition (their Algorithm 4), and an example whose error approaches $3u^2$ (Property 2.1). ↩ [§3.3](#33-dialect-helpers)
+<a id="ref-muller-rideau"></a>**[Muller and Rideau 2022]** J.-M. Muller and L. Rideau, "Formalization of double-word arithmetic, and comments on 'Tight and rigorous error bounds for basic building blocks of double-word arithmetic'", *ACM Transactions on Mathematical Software* 48(1), February 2022, article 9, pp. 9:1-9:24, https://doi.org/10.1145/3484514, open-access copy https://hal.science/hal-02972245 (pages as in the journal, 9:N): a Coq proof of the bound $3u^2 + 13u^3$ of the accurate addition (their Algorithm 4), and an example whose error approaches $3u^2$ (Property 2.2, p. 9:5). ↩ [§3.3](#33-dialect-helpers)
 
 <a id="ref-gcc"></a>**[GCC manual]** GNU Project, *Using the GNU Compiler Collection*, Optimize Options, `-ffp-contract`, https://gcc.gnu.org/onlinedocs/gcc/Optimize-Options.html. ↩ [§10](#10-the-c-reference-build)
 

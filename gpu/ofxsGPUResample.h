@@ -440,7 +440,7 @@ ofxsGPULinearCubicExt(int cubic,
         m = mc + df * (mn - mc);
     } else {
         // (-3 Ic + 3 In) + d (2 Ic - 2 In) = 3 diff - 2 d diff, then Ic + d^2 times it
-        const OfxsGPUFF three = ofxsGPUFFAddScaled(ofxsGPUMakeFF(0.f, 0.f), 3.f, diff);
+        const OfxsGPUFF three = ofxsGPUFFMulF(diff, 3.f);
         const OfxsGPUFF inner = ofxsGPUFFAdd( three, ofxsGPUFFMul( d, ofxsGPUMakeFF(-2.f * diff.hi, -2.f * diff.lo) ) );
         f = ofxsGPUFFAdd( fc, ofxsGPUFFMul( ofxsGPUFFMul(d, d), inner ) );
         m = mc + df * df * ( (-3.f * mc + 3.f * mn) + df * (2.f * mc - 2.f * mn) );

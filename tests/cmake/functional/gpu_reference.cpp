@@ -1097,10 +1097,45 @@ ffOf(double d)
     return R::ofxsGPUMakeFF( hi, (float)(d - (double)hi) );
 }
 
+// ofxsGPUFFDiv against its proven bound, 3u^2 + 79u^3 relative (doc/gpu-filters.md, Section 3.1), over random pairs
+// whose exponents span 2^+-20 and adversarial ones: low parts at their extremes +-ulp(hi) / 2, high parts near 1 and
+// 2, and the worst inputs that a search of 10^8 cases found (2.149u^2 here, 6.621u^2 for one correction step). The
+// reference is the double quotient corrected by its residual (exact by fma), within about 2^-100
+void
+checkDivision(Family& fam)
+{
+    const double bound = 3. * std::ldexp(1., -48) + 79. * std::ldexp(1., -72);
+    double worst = 0.;
+    const auto one = [&](R::OfxsGPUFF x, R::OfxsGPUFF y) {
+        const double xe = (double)x.hi + (double)x.lo, ye = (double)y.hi + (double)y.lo;
+        const double Q = xe / ye;
+        const double Qc = std::fma(-Q, ye, xe) / ye;
+        const R::OfxsGPUFF z = R::ofxsGPUFFDiv(x, y);
+        const double rel = std::fabs( ( ( (double)z.hi - Q ) + (double)z.lo - Qc ) / Q );
+        worst = (std::max)(worst, rel);
+        fam.check( rel <= bound, [&] { return fmt("ofxsGPUFFDiv(%a + %a, ", (double)x.hi, (double)x.lo) + fmt("%a + %a): ", (double)y.hi, (double)y.lo) + fmt("%.3g u^2", rel / std::ldexp(1., -48)); } );
+    };
+    const auto ulpHalf = [](float h) { return 0.5f * ( std::nextafter(std::fabs(h), HUGE_VALF) - std::fabs(h) ); };
+    for (int seed = 0; seed < 100000; ++seed) {
+        const float xh = (float)( ( (seed % 2) ? -1. : 1. ) * std::ldexp( 1. + (double)pick(seed, 0, 0, 17, 1u << 30) * std::ldexp(1., -30), (int)pick(seed, 1, 0, 17, 41u) - 20 ) );
+        const float yh = (float)std::ldexp( 1. + (double)pick(seed, 2, 0, 17, 1u << 30) * std::ldexp(1., -30), (int)pick(seed, 3, 0, 17, 41u) - 20 );
+        const double fx = (double)pick(seed, 4, 0, 17, 2001u) / 1000. - 1., fy = (double)pick(seed, 5, 0, 17, 2001u) / 1000. - 1.;
+        one( R::ofxsGPUFastTwoSum( xh, (float)(fx * ulpHalf(xh)) ), R::ofxsGPUFastTwoSum( yh, (float)(fy * ulpHalf(yh)) ) );
+        // the extremes: high parts near 1 and 2, low parts +-ulp / 2
+        const float a = 1.f + (float)pick(seed, 6, 0, 17, 4096u) * 0x1p-23f, b = 2.f - (float)(1 + pick(seed, 7, 0, 17, 4096u)) * 0x1p-23f;
+        const float sx = (seed & 1) ? 1.f : -1.f, sy = (seed & 2) ? 1.f : -1.f;
+        one( R::ofxsGPUFastTwoSum( a, sx * ulpHalf(a) ), R::ofxsGPUFastTwoSum( b, sy * ulpHalf(b) ) );
+        one( R::ofxsGPUFastTwoSum( b, sx * ulpHalf(b) ), R::ofxsGPUFastTwoSum( a, sy * ulpHalf(a) ) );
+    }
+    one( R::ofxsGPUMakeFF(-0x1.13b07cp-14f, -0x1.a98bccp-39f), R::ofxsGPUMakeFF(0x1.04def6p+7f, 0x1.f5071ap-18f) );
+    one( R::ofxsGPUMakeFF(-0x1.0ce63cp+0f, 0x1.ee03ecp-25f), R::ofxsGPUMakeFF(0x1.0ca4ap-7f, 0x1.ff9fcap-32f) );
+    std::printf( "ofxsGPUFFDiv: largest relative error %.3f u^2 (bound 3u^2 + 79u^3)\n", worst / std::ldexp(1., -48) );
+}
+
 // the float-float helpers of the positions and the exact evaluation, against double (whose rounding, 2^-53, is far
-// below the bounds): products within 2^-45 and quotients within 2^-44 relative, the double-word bounds with margin
-// (Joldes, Muller and Popescu 2017 bound both by a few u^2 = 2^-48); x + k h within 2^-44 of |x| + |k h|; the floor of
-// a pair just below an integer; and the C++ sinpi and cospi within an ulp of the double sine and cosine
+// below the bounds): products within 2^-45 relative (Joldes, Muller and Popescu 2017 bound them by a few
+// u^2 = 2^-48), the division against its proven bound (checkDivision), x + k h within 2^-44 of |x| + |k h|, the floor
+// of a pair just below an integer, and the C++ sinpi and cospi within an ulp of the double sine and cosine
 void
 checkFloatFloatOps()
 {
@@ -1116,10 +1151,6 @@ checkFloatFloatOps()
         const double mg = (double)m.hi + (double)m.lo;
         fam.check( std::fabs(mg - xe * ye) <= std::ldexp(std::fabs(xe * ye), -45),
                    [&] { return fmt("ofxsGPUFFMul %g: %.17g, expected %.17g", seed, mg, xe * ye); } );
-        const R::OfxsGPUFF q = R::ofxsGPUFFDiv(x, y);
-        const double qg = (double)q.hi + (double)q.lo;
-        fam.check( std::fabs(qg - xe / ye) <= std::ldexp(std::fabs(xe / ye), -44),
-                   [&] { return fmt("ofxsGPUFFDiv %g: %.17g, expected %.17g", seed, qg, xe / ye); } );
         const float k = (float)(1 + (int)pick(seed, 4, 0, 13, 1000u)) * 0.37f;
         const R::OfxsGPUFF s = R::ofxsGPUFFAddScaled(x, k, y);
         const double se = xe + (double)k * ye; // the product of a float and a 48-bit pair is exact in double up to 2^-53
@@ -1127,6 +1158,7 @@ checkFloatFloatOps()
         fam.check( std::fabs(sg - se) <= std::ldexp(std::fabs(xe) + std::fabs( (double)k * ye ), -44),
                    [&] { return fmt("ofxsGPUFFAddScaled %g: %.17g, expected %.17g", seed, sg, se); } );
     }
+    checkDivision(fam);
     fam.check( R::ofxsGPUFFDiv( R::ofxsGPUMakeFF(1.f, 0.f), R::ofxsGPUMakeFF(0.f, 0.f) ).hi == HUGE_VALF,
                [] { return std::string("ofxsGPUFFDiv(1, 0) is +inf"); } );
     const struct { float hi, lo, floor; } floors[] = {
