@@ -112,6 +112,7 @@ enum RowsCompatInfSource
     kRowsCompatInfOpposite, // R = +inf at (13, 13), -inf at (14, 13), 0 elsewhere
     kRowsCompatInfNaN, // R = NaN at (13, 13), 0 elsewhere
     kRowsCompatInfLarge, // R = 1e30 at (13, 13), 0 elsewhere
+    kRowsCompatInfIndex, // R = x + 32 y, the pixel's index (which pixel Impulse reads)
 };
 
 struct RowsCompatInfScene
@@ -120,6 +121,7 @@ struct RowsCompatInfScene
     RowsCompatInfSource source;
     OFX::FilterEnum filter;
     bool clamp; // the reference's Clamp: negative outputs clipped to 0
+    bool blackOutside;
     double H[9]; // the inverse transform in pixels, output to source
     int window[4]; // the output pixels compared: x1, y1, x2, y2
     int first; // the window's first value in kRowsCompatInfRed
@@ -251,6 +253,9 @@ struct Source
                 case kRowsCompatInfLarge:
                     p[0] = at ? 1e30f : 0.f;
                     break;
+                case kRowsCompatInfIndex:
+                    p[0] = (float)(x + 32 * y);
+                    break;
                 }
                 p[1] = (float)( (y + 0.5) / 32 );
                 p[2] = 0.5f;
@@ -268,7 +273,8 @@ struct Result
     int past = 0;
 };
 
-// The window (x1, y1, x2, y2) of src transformed by the inverse transform Hm, Black Outside, on a format of fw x fh,
+// The window (x1, y1, x2, y2) of src transformed by the inverse transform Hm, with Black Outside (unless blackOutside is
+// false), on a format of fw x fh,
 // with Rows (compat) or Rows, per pixel or through the row buffer: RGBA, row by row; empty if the filter is unknown
 std::vector<float>
 renderWindow(const Source& src,
@@ -279,10 +285,11 @@ renderWindow(const Source& src,
              int fh,
              const int (&window)[4],
              bool compat,
-             bool buffer)
+             bool buffer,
+             bool blackOutside = true)
 {
     const OFX::Matrix3x3 H(Hm[0], Hm[1], Hm[2], Hm[3], Hm[4], Hm[5], Hm[6], Hm[7], Hm[8]);
-    OFX::Transform3x3Sampling s = { src.image.get(), src.image->getBounds(), true, false, false, false };
+    OFX::Transform3x3Sampling s = { src.image.get(), src.image->getBounds(), blackOutside, false, false, false };
     if (clamp) {
         s.clampMode = OFX::FilterClampEnum::eFilterClampNegative;
         s.clipNegative = true;
@@ -409,7 +416,7 @@ testInfinite()
         const int n = (x2 - x1) * (y2 - y1);
         // the pixels past it
         auto compare = [&](bool compat, bool buffer) {
-            const std::vector<float> out = renderWindow(src, sc.filter, sc.clamp, sc.H, 32, 32, sc.window, compat, buffer);
+            const std::vector<float> out = renderWindow(src, sc.filter, sc.clamp, sc.H, 32, 32, sc.window, compat, buffer, sc.blackOutside);
             int past = out.empty() ? n : 0;
             for (int i = 0; !out.empty() && i < n; ++i) {
                 past += !sameValue(out[(size_t)i * 4], kRowsCompatInfRed[sc.first + i]);

@@ -3181,14 +3181,14 @@ firstTileDifference(const std::vector<float>& whole,
 // Rows (compat) on a source with an infinity and a NaN (transform3x3RowsFootprint): each render window, and each tile of
 // it, tests the source pixels that it may read, the samples of weight 0 included, and renders per pixel with them
 // where one is not finite (Transform3x3Sampling::rowsFinite), through the row buffer (a rotation scaled down by 2, and a
-// skew), the aligned path (scales by 1/2 and 1.7, compatRow.finite)
+// skew, Impulse's ties on a translation by half pixels), the aligned path (scales by 1/2 and 1.7, compatRow.finite)
 // and the pixel maps (a flip and a quarter turn whose step along the row is -1 source pixel, which read the samples of
 // weight 0 and so are not copied, transform3x3PixelMapCopiesRowsCompat, and a quarter turn whose step is +1, copied),
-// with Bilinear, Cubic, Mitchell and Lanczos4: each render is the per-pixel reference's, which reads them at
+// with Impulse, Bilinear, Cubic, Mitchell and Lanczos4: each render is the per-pixel reference's, which reads them at
 // every pixel (the same class, within a few ulp), on the whole window and on 4 x 4 tiles. The non-finite samples are
 // where only the samples of weight 0 of some tiles reach them, so that a footprint too small gives a finite pixel where
 // the reference is NaN. With Bilinear and Cubic, the render gives NaN where Rows gives a finite value (0 x inf), but
-// where a step along the row is one source pixel forward (the second quarter turn).
+// where a step along the row is one source pixel forward (the translation, the second quarter turn).
 // Then:
 // - the pixel maps on a source with infinities and no NaN, against the interpolating reference: copied where a step
 //   along the row is one source pixel forward, with no NaN, and NaN beside the infinity with Bilinear and Cubic where
@@ -3208,6 +3208,8 @@ testRowsCompatNonFinite(Instance& in)
         { "Rows (compat), skew", affine(1.3, 0.4, -1., 0.2, 1.1, 1.5), false },
         { "Rows (compat), downscale by 2 (aligned)", affine(2., 0., -10.3, 0., 2., -8.6), false },
         { "Rows (compat), upscale by 1.7 (aligned)", affine(1. / 1.7, 0., 3.2, 0., 1. / 1.7, 2.4), false },
+        // Impulse's ties on a translation (ofxsFilterRowsImpulseCompat)
+        { "Rows (compat), translation by half pixels", affine(1., 0., -0.5, 0., 1., 1.5), false },
         // pixel maps: the rows along -x, along -y, and along +y
         { "Rows (compat), flip", affine(-1., 0., 40., 0., 1., 0.), false },
         { "Rows (compat), quarter turn, rows along -y", affine(0., 1., 0., -1., 0., 30.), false },
@@ -3244,7 +3246,8 @@ testRowsCompatNonFinite(Instance& in)
     };
     int nanOverRows = 0;
     for (const Transform& t : transforms) {
-        for (const OFX::FilterEnum f : { OFX::eFilterBilinear, OFX::eFilterCubic, OFX::eFilterMitchell, OFX::eFilterLanczos4 }) {
+        for (const OFX::FilterEnum f : { OFX::eFilterImpulse, OFX::eFilterBilinear, OFX::eFilterCubic, OFX::eFilterMitchell,
+                                         OFX::eFilterLanczos4 }) {
             Render r = {};
             r.filter = f;
             r.rowsCompat = true;

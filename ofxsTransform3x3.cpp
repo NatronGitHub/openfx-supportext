@@ -1296,6 +1296,24 @@ Transform3x3Plugin::getRegionsOfInterest(const RegionsOfInterestArguments &args,
     const OfxPointD supportScale = { args.renderScale.x, args.renderScale.y * 0.5 };
     ofxsFilterExpandRoI(roi, _srcClip->getPixelAspectRatio(), supportScale, filter, doMasking || someChannelsOnly, mix, &srcRoI);
 
+    // Rows (compat)'s Impulse without Black Outside: where an output pixel's position is more than one source pixel
+    // beyond the source across its row, the reference reads the edge pixel where the row's line leaves the source grown
+    // by one pixel (ofxsFilterRowsImpulseCompat), which may be any distance along the row from the position (the
+    // distance over the slope): where srcRoI reaches beyond the source by more than one source pixel (it holds every
+    // position), it holds the whole source too. This comes before the clamp to the edge below, which may move srcRoI
+    // into the source.
+    if ( (downscale == eFilterDownscaleRowsCompat) && (filter == eFilterImpulse) && !blackOutside ) {
+        const OfxRectD srcRoD = _srcClip->getRegionOfDefinition(time);
+        if ( !Coords::rectIsEmpty(srcRoD) && !Coords::rectIsInfinite(srcRoD) ) {
+            // one source pixel in canonical coordinates (in y the frame's line, the smaller of a line and a field line)
+            const double px = _srcClip->getPixelAspectRatio() / args.renderScale.x, py = 1. / args.renderScale.y;
+            if ( (srcRoI.x1 < srcRoD.x1 - px) || (srcRoI.x2 > srcRoD.x2 + px) || (srcRoI.y1 < srcRoD.y1 - py) ||
+                 (srcRoI.y2 > srcRoD.y2 + py) ) {
+                Coords::rectBoundingBox(srcRoI, srcRoD, &srcRoI);
+            }
+        }
+    }
+
     // with Black Outside off (or a folded Extend Edges, which repeats the edge too), the RoI reaches the source edge
     // (see ofxsTransformRoIToNearestEdge), before the union with the masking RoI below, which could otherwise give an
     // image whose bounds are not the edge, and before an infinite RoI (an output region across the horizon of a

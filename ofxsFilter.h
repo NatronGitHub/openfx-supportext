@@ -3604,6 +3604,10 @@ struct OfxsFilterRowsTraits
     // has a slope, across it, so that one that is not finite makes the pixel NaN (0 x inf, 0 x NaN), as the reference
     // does (ofxsFilterRowsZeroTapsPixel)
     static constexpr bool zeroTaps = false;
+    // Impulse: on a translation, a tie goes to the lower pixel; with Black Outside, where the taps along the row repeat
+    // the edge (repeatEdgeX), the edge column is read beyond the source; without it, the row's line stops where it leaves
+    // the source grown by one pixel across the row (ofxsFilterRowsImpulseCompat)
+    static constexpr bool impulseEdges = false;
 };
 
 // Rows (compat): Rows with the reference host's defects
@@ -3617,6 +3621,7 @@ struct OfxsFilterRowsCompatTraits
     static constexpr bool repeatEdgeX = true;
     static constexpr bool plainSums = true;
     static constexpr bool zeroTaps = true;
+    static constexpr bool impulseEdges = true;
 };
 
 // The B = C of the Mitchell table of Rows (compat): measured, the reference's kernel is 0.89 at 0 and 0.055 at one
@@ -4399,6 +4404,63 @@ ofxsFilterRowsZeroTapsPixel(const OfxsFilterRowsZeroArgs& z,
     }
 }
 
+// Rows (compat)'s Impulse (OfxsFilterRowsCompatTraits::impulseEdges) in ofxsFilterInterpolate2DRows: the source pixel
+// (along the row and across it) that the reference reads at fa along the row and fc across it, on the row's line of the
+// given slope, [b1, b2) being the source bounds along the row and [c1, c2) its RoD across it, where Rows reads the
+// nearest pixel along the row, then the nearest one on the line. Measured on black-box renders of a source whose
+// pixels hold their index, with and without Black Outside: translations, skews, flips, scales and a quarter turn, at
+// ties and off them:
+// - on a translation (the derivatives those of the identity, within 1e-9), a tie (a position on a pixel edge) goes to
+//   the lower pixel, on both axes (by half pixels: 0.5, -0.5, 1.5 and 2.5, along x and y), not to the upper one as
+//   elsewhere (scales by 2 and 1/2, skews, flips, a rotation by 180 degrees, a scale by 1.001);
+// - with Black Outside, where the taps along the row repeat the edge (repeatAlong: a skew along x), the edge pixel along
+//   the row up to half a pixel beyond the source, its line crossed there (black further out);
+// - without it, where the line leaves the source grown by one pixel across the row (a skew along y), the pixel of the
+//   last column (or row) inside it: the edge pixels that the line meets there, not those of the column beyond.
+struct OfxsFilterRowsPixelIndex
+{
+    int a; // along the row
+    int c; // across it
+};
+
+inline OfxsFilterRowsPixelIndex
+ofxsFilterRowsImpulseCompat(double fa,
+                            double fc,
+                            double slope,
+                            bool translation,
+                            bool blackOutside,
+                            bool repeatAlong,
+                            int b1,
+                            int b2,
+                            int c1,
+                            int c2)
+{
+    const auto nearest = [translation](double v) {
+        const double r = std::round(v);
+        // a tie: the lower pixel on a translation
+        return (translation && std::abs(v - r) < 1e-9) ? ofxsFloorToPixel(r) - 1 : ofxsNearestPixel(v);
+    };
+    int a = nearest(fa);
+    if ( blackOutside && repeatAlong && (b1 < b2) && (fa >= b1 - 0.5) && (fa < b2 + 0.5) ) {
+        // up to half a pixel beyond the source, its edge pixel (at -0.25 and 32.25, not at -0.75 and 32.75)
+        a = (std::max)( b1, (std::min)(a, b2 - 1) );
+    } else if ( !blackOutside && (slope != 0.) && (c1 < c2) ) {
+        // the positions along the row where the line is in [c1 - 1, c2 + 1]
+        double lo = fa + (c1 - 1 - fc) / slope;
+        double hi = fa + (c2 + 1 - fc) / slope;
+        if (hi < lo) {
+            std::swap(lo, hi);
+        }
+        if ( (fa > hi) && std::isfinite(hi) ) {
+            a = ofxsFloorToPixel( std::ceil(hi) ) - 1;
+        } else if ( (fa < lo) && std::isfinite(lo) ) {
+            a = ofxsFloorToPixel( std::floor(lo) );
+        }
+    }
+
+    return { a, nearest( fc + slope * (a + 0.5 - fa) ) };
+}
+
 // Interpolation along the rows of the output, as the reference's Transform and Card3D do it (measured with
 // the image of one white pixel through 70 affine transforms: the weights below are its, to 5 decimals; in
 // perspective Rows sizes the filter of the other axis from its own Jacobian, and Rows (compat) reproduces the
@@ -4470,8 +4532,20 @@ ofxsFilterInterpolate2DRows(double fx,
         // the nearest pixel along the row, then, in its column (or row), the nearest pixel on the line, as the
         // reference does (measured: a rotation by 30 degrees, every pixel)
         const double fa = rows ? fx : fy;
-        const int ia = ofxsNearestPixel(fa);
-        const int ic = ofxsNearestPixel( (rows ? fy : fx) + slope * (ia + 0.5 - fa) );
+        int ia = ofxsNearestPixel(fa);
+        int ic = ofxsNearestPixel( (rows ? fy : fx) + slope * (ia + 0.5 - fa) );
+        if constexpr (Traits::impulseEdges) {
+            if (srcImg) {
+                const OfxsFilterRowsAxes ax = ofxsFilterRowsAxesOf(srcImg, rows);
+                const bool translation = (std::abs(Jxx - 1.) <= 1e-9) && (std::abs(Jyy - 1.) <= 1e-9) && (std::abs(Jxy) <= 1e-9) &&
+                                         (std::abs(Jyx) <= 1e-9);
+                const OfxsFilterRowsPixelIndex p =
+                    ofxsFilterRowsImpulseCompat(fa, rows ? fy : fx, slope, translation, blackOutside, compat && compat->repeatAlong,
+                                                ax.ab1, ax.ab2, ax.cr1, ax.cr2);
+                ia = p.a;
+                ic = p.c;
+            }
+        }
         ofxsFilterInterpolate2D<PIX, nComponents, filter, clamp>( (rows ? ia : ic) + 0.5, (rows ? ic : ia) + 0.5, srcImg, blackOutside, tmpPix );
 
         return;

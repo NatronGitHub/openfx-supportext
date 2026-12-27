@@ -264,11 +264,13 @@ def inf_scenes():
     return out
 
 
-# the sources of the job reach: an infinite sample (as pinf0 of INF_SOURCES)
-# and a large finite one, 1e30, at (13, 13); G, B and A as in the job inf
+# the sources of the job reach: an infinite sample (as pinf0 of INF_SOURCES),
+# a large finite one, 1e30, at (13, 13), and each pixel's index x + 32 y (the
+# pixel that Impulse reads); G, B and A as in the job inf
 REACH_SOURCES = {
     'pinf0': dict(INF_SOURCES)['pinf0'],
-    'big0': '(x == 13 && y == 13) ? 1e30 : 0'}
+    'big0': '(x == 13 && y == 13) ? 1e30 : 0',
+    'code': 'x + 32 * y'}
 # the cases of the job reach, which pin where the reference reads samples of
 # weight 0 (doc/filtering.md, "Rows (compat)", infinite samples): (source,
 # name, knobs, filters). Along the row, a downscale by 2 about a centre that
@@ -279,7 +281,12 @@ REACH_SOURCES = {
 # entry later on the side after the sample), a flip, an upscale; a step of
 # exactly one pixel (no sample of weight 0 read along the row); a slope (the
 # samples of weight 0 across the row are read): rotations, a skew of y, and a
-# skew of x, which has none
+# skew of x, which has none. Then Impulse (OfxsFilterRowsCompatTraits::
+# impulseEdges): ties on translations by half pixels (the lower pixel) and on
+# a downscale (the upper one), the edge repeated up to half a pixel beyond the
+# source on a skew of x, and, without Black Outside (black_outside False), the
+# line of a skew of y stopped one pixel beyond the source; each with its window
+# where it is not REACH_WINDOW (source, name, knobs, filters, window)
 REACH_CASES = (
     ('pinf0', 's2cx15.49', {'scale': .5, 'center': [15.49, 16]},
      ('cubic', 'Mitchell', 'Lanczos6')),
@@ -304,7 +311,15 @@ REACH_CASES = (
                            'center': [16, 16]}, ('cubic',)),
     ('pinf0', 'r90', {'rotate': 90, 'center': [16, 16]}, ('cubic',)),
     ('pinf0', 'ky0.3', {'skewY': .3, 'center': [16, 16]}, ('cubic',)),
-    ('pinf0', 'kx0.3', {'skewX': .3, 'center': [16, 16]}, ('cubic',)))
+    ('pinf0', 'kx0.3', {'skewX': .3, 'center': [16, 16]}, ('cubic',)),
+    ('code', 't0.5x0', {'translate': [.5, 0.]}, ('impulse',)),
+    ('code', 't0x-0.5', {'translate': [0., -.5]}, ('impulse',)),
+    ('code', 't1.5x0', {'translate': [1.5, 0.]}, ('impulse',)),
+    ('code', 's0.5', {'scale': .5, 'center': [16, 16]}, ('impulse',)),
+    ('code', 'kx0.5', {'skewX': .5, 'center': [16, 16]}, ('impulse',),
+     (20, 2, 30, 12)),
+    ('code', 'ky0.5', {'skewY': .5, 'center': [16, 16],
+                       'black_outside': False}, ('impulse',), (20, 2, 30, 8)))
 # the window of the job reach: the pixels that read the sample, in every case
 REACH_WINDOW = (10, 10, 22, 22)
 
@@ -314,14 +329,16 @@ def reach_scenes():
 
     Returns:
         For each of REACH_CASES, a scene per filter, named
-        <source>/<name>/<filter>, with no OpenEXR render.
+        <source>/<name>/<filter>, with no OpenEXR render, on its window.
     """
     out = []
-    for sname, name, k, filters in REACH_CASES:
+    for sname, name, knobs, filters, *window in REACH_CASES:
         src = [REACH_SOURCES[sname], '(y + 0.5) / 32', '0.5', '1']
+        k = {n: v for n, v in knobs.items() if n != 'black_outside'}
         for nf in filters:
             sc = _tr('%s/%s/%s' % (sname, name, nf), k, nf, src=src,
-                     sample=REACH_WINDOW)
+                     sample=window[0] if window else REACH_WINDOW)
+            sc['knobs']['black_outside'] = knobs.get('black_outside', True)
             sc['noexr'] = True
             out.append(sc)
     return out
@@ -1231,7 +1248,7 @@ def write_inc(d, out):
 INF_KINDS = {'pinf0': 'kRowsCompatInfPlus', 'pinf2': 'kRowsCompatInfPair',
              'pinframp': 'kRowsCompatInfRamp', 'ninf25': 'kRowsCompatInfMinus',
              'pninf': 'kRowsCompatInfOpposite', 'nan0': 'kRowsCompatInfNaN',
-             'big0': 'kRowsCompatInfLarge'}
+             'big0': 'kRowsCompatInfLarge', 'code': 'kRowsCompatInfIndex'}
 
 # the comment at the top of rows_compat_inf.inc
 INF_HEADER = (
@@ -1241,7 +1258,7 @@ INF_HEADER = (
     " black-box renders of the reference host (the jobs\n"
     "// inf and reach), sampled at pixel centres: per scene its name, the"
     " source, the filter, the Clamp (negatives\n"
-    "// clipped), the inverse transform in pixels (output to source), the"
+    "// clipped), Black Outside, the inverse transform in pixels (output to source), the"
     " window compared and its first value in\n"
     "// kRowsCompatInfRed, the reference's red channel over the window, row"
     " by row from the bottom (the other channels are\n"
@@ -1308,11 +1325,12 @@ def write_infinc(d, out):
                                      % (name, x1 + i, y1 + j, v))
             k = sc['knobs']
             scenes.append(
-                '    { "%s", %s, OFX::eFilter%s, %s, { %s },'
+                '    { "%s", %s, OFX::eFilter%s, %s, %s, { %s },'
                 ' { %d, %d, %d, %d }, %d },' % (
                     name, INF_KINDS[name.split('/')[0]],
                     FILTER_ENUMS[k['filter']],
                     'true' if k['clamp'] else 'false',
+                    'true' if k.get('black_outside', True) else 'false',
                     ', '.join(repr(float(v)) for v in metas[name]['H']),
                     x1, y1, x2, y2, sum(len(row) for row in red)))
             red += r.tolist()

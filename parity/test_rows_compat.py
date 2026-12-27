@@ -188,8 +188,14 @@ class ExpressionTest(unittest.TestCase):
         sc = rc.reach_scenes()
         self.assertEqual(len(sc), sum(len(c[3]) for c in rc.REACH_CASES))
         self.assertEqual(len({s['name'] for s in sc}), len(sc))
-        self.assertTrue(all(s['noexr'] and s['sample'] == list(rc.REACH_WINDOW)
-                            for s in sc))
+        windows = [list(c[4]) if len(c) > 4 else list(rc.REACH_WINDOW)
+                   for c in rc.REACH_CASES for _ in c[3]]
+        self.assertEqual([s['sample'] for s in sc], windows)
+        self.assertTrue(all(s['noexr'] for s in sc))
+        # Black Outside, unless the case turns it off
+        self.assertEqual([s['name'] for s in sc
+                          if not s['knobs']['black_outside']],
+                         ['code/ky0.5/impulse'])
         # every source has its kind in rows_compat_inf.inc
         self.assertLessEqual(set(rc.REACH_SOURCES), set(rc.INF_KINDS))
 

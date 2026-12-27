@@ -1125,6 +1125,7 @@ and of Rows (compat) from them, over the compared pixels.
 | The cut of the edge | with Black Outside, only the output pixels that overlap the image of the source's RoD grown by one source pixel on each side (by more than an edge) are rendered, the others are black | Black Outside, every filter but Box | 4.8e-2 | 3.6e-7 |
 | The width across a row in perspective | in each source column, the width of a line between the widths at the row's two ends, as the reference sizes it | perspective, rows that follow the source rows | 5.4e-2 | 3.1e-2 (below) |
 | Samples of weight 0 | the source pixels near the filter that the reference reads at a weight of 0 are read too, so that an infinity or a NaN there makes the pixel NaN (0 × inf); Mitchell's and Parzen's weights at −2 are −3 · 2⁻⁵² and 2⁻⁵², not 0 | a source with an infinity or a NaN, every kernel filter (the weights at −2 also on a source with a sample of 2²⁴ or more) | not NaN where the reference is | exact |
+| Impulse | on a translation, a tie goes to the lower pixel; with Black Outside, where the edge repeats along the row, the edge pixel up to half a pixel beyond the source; without it, the row's line stops one pixel beyond the source | Impulse: translations by half pixels, skews | 1 pixel (0.031 on a ramp of 1/32 per pixel) | exact |
 | The edge repeated along the row | with Black Outside, the taps along the row beyond the source read its edge column, and the line is crossed at that column; across the row, black | Black Outside, affine with one source pixel per step along the row (∂fx/∂x = 1, \|∂fy/∂x\| ≤ 1): translations and skews, not translations by whole pixels | 1.2 | 3.6e-7 |
 
 - **Mitchell's table.** The reference's Mitchell–Netravali cubic has
@@ -1230,6 +1231,26 @@ and of Rows (compat) from them, over the compared pixels.
   of these taps, and skip the scan. The source RoI that Rows (compat) asks
   for holds the same reach (`ofxsFilterRowsZeroReachPixels`), so that a
   tile reads the samples that the whole render reads.
+- **Impulse.** Rows takes the nearest pixel along the row, then the
+  nearest one on the row's line, and at a tie (a position on a pixel edge)
+  the upper one. The reference does the same, but for three cases
+  (`ofxsFilterRowsImpulseCompat`). On a translation (the derivatives those
+  of the identity), a tie goes to the lower pixel, on both axes; scales by 2
+  and ½, skews, flips, a rotation by 180° and a scale by 1.001 keep the upper
+  one. With Black Outside, where the taps along the row repeat the edge (see
+  below), the edge pixel is read up to half a pixel beyond the source along
+  the row (at 32.25 and −0.25, not at 32.75 and −0.75), black further out.
+  Without Black Outside, where the row has a slope, the row's line stops
+  where it leaves the source grown by one pixel across the row: the pixels
+  beyond read the last column (or row) inside it, not the edge pixel of
+  their own column; that column may be any distance along the row from
+  the pixel's position, so a tile whose source RoI reaches more than one
+  source pixel beyond the source asks for the whole source too. Measured
+  on a source whose pixels hold their index
+  x + 32 y, with and without Black Outside: translations by ±0.5, 1.5 and
+  2.5 pixels along x and y, and by 0.4999, 0.5001 and 0.25, a downscale and
+  an upscale by 2 on ties, skews along x and y by 0.5, flips, rotations by
+  90° and 180°, scales by 1.001.
 - **The edge repeated along the row.** With Black Outside, where one step
   along the output row is one source pixel along x and the row follows the
   source rows (a sub-pixel translation along either axis, or a skew), the
@@ -1284,6 +1305,25 @@ found explains. Rows (compat) differs from it there, as Rows does:
 - **Card3D, skewed by 20° and rotated by 30°.** Eleven pixels near ties of
   the table differ by 1e-3 to 2.7e-3, and one pixel at the edge by 6.4e-2, in
   both modes, for a reason not found.
+- **Impulse on a quarter turn.** A rotation by 90° with a translation by
+  half a pixel puts every pixel on a tie across the row: the reference reads
+  the lower pixel in regions that follow no rule found (836 compared values
+  differ) (the rounding of its
+  matrix, whose cosine is 6e-17, is a candidate that a render can't
+  confirm); Rows (compat) reads the upper one, as on the other rotations.
+- **The edge of a picture rotated or skewed and scaled down.** With Black
+  Outside, a card rotated by 1° and scaled by ½ differs at 27 to 44 compared
+  pixels along its edges, by up to 4.1e-3 (Bilinear, Cubic, Keys, Mitchell,
+  Lanczos4), where the filters reach the source from beyond the cut; skewed
+  by 0.3 along x or y and scaled by ½, at 6 corner pixels that the cut
+  renders in one and leaves black in the other, by up to 0.042 (0.069 with
+  Lanczos6, scaled by ½ along y only); on a source of larger values the same
+  pixels differ more (up to 7.9 on the pixel index). Neither the overlap of
+  the pixel's image with the source grown by one pixel nor that of its
+  bounding box separates them. Without Black Outside, the same rotations
+  differ beyond the source (24 to 234 values, up to 0.7 relative to the
+  pixel index), where the reference extends the edge along the row's line, as
+  its Impulse does (above), in a way not found for the kernel filters.
 - **The edge repeated along the row, beyond those measured.** Only
   translations, skews, scales and a small rotation were measured. Other
   transforms with ∂fx/∂x = 1 (a flip of y, a skew with a perspective) follow
@@ -1362,8 +1402,9 @@ above the deviation measured with Apple clang on arm64 and GCC on x86-64 (CI
 prints the deviations of every platform). It also checks the rules on their
 own: the entries at 48 and beyond, on ties and off them, the pixels that the
 cut renders, and the transforms that repeat the edge. On the 126 scenes of
-infinite and NaN samples and the 24 scenes that pin the reach of the samples
-of weight 0 (`rows_compat_inf.inc`), it compares the red channel, which
+infinite and NaN samples, the 24 scenes that pin the reach of the samples
+of weight 0, and 6 scenes of Impulse on the index of each pixel (its ties
+and edges, one of them without Black Outside; `rows_compat_inf.inc`), it compares the red channel, which
 holds them, per pixel and through the row buffer, at every pixel: the same
 NaN or infinity, or within 1e-5 (relative beyond 1). `parity/rows_compat.py`
 writes its tables (`rows_compat.inc`, and `rows_compat_inf.inc` from its
