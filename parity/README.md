@@ -241,8 +241,9 @@ skips. `pair_correlation(first, second)` is the correlation of two grains, two
 frames or two seeds, both minus their means (0 if either is flat), and with
 `lag=(dx, dy)` that of `first(x, y)` and `second(x + dx, y + dy)` where both
 exist, such as a grain and its shifted repeat; a lag or a mask that leaves no
-pair of pixels raises a `ValueError`. `compare_repeat(correlation)` checks that
-a pair that must repeat correlates at least `REPEAT`; a NaN correlation fails it.
+pair of pixels, or a NaN or an infinity among the paired values, raises a
+`ValueError`. `compare_repeat(correlation)` checks that a pair that must repeat
+correlates at least `REPEAT`; a NaN correlation fails it.
 `channel_correlation(grain)` gives the matrix of the correlations between the
 channels of an `(h, w, channels)` grain.
 

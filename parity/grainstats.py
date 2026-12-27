@@ -36,7 +36,8 @@ at a time:
   pixel count divided by that area.
 pair_correlation() correlates two grains: two channels of one render
 (channel_correlation() gives the matrix), two frames, or two seeds,
-optionally with the second shifted by a pixel lag.
+optionally with the second shifted by a pixel lag; like grain_statistics(),
+it refuses NaN and infinite values.
 
 The input is numpy arrays: the grain of one channel, (h, w), or of several
 frames, (frames, h, w), and optionally a mask of the pixels to measure (the
@@ -384,7 +385,10 @@ def pair_correlation(first, second, mask=None, lag=(0, 0)):
         The correlation of the two grains minus their means.
 
     Raises:
-        ValueError: the lag or the mask leaves no pair of measured pixels.
+        ValueError: the lag or the mask leaves no pair of measured pixels,
+            or a paired value is a NaN or an infinity (the correlation
+            would be NaN, which compares as neither larger nor smaller
+            than a bound), as grain_statistics() refuses them.
     """
     first, second = np.asarray(first), np.asarray(second)
     dx, dy = lag
@@ -400,6 +404,11 @@ def pair_correlation(first, second, mask=None, lag=(0, 0)):
         first, second = first[mask], second[mask]
     if not first.size:
         raise ValueError(no_pair)
+    not_finite = (int(np.count_nonzero(~np.isfinite(first)))
+                  + int(np.count_nonzero(~np.isfinite(second))))
+    if not_finite:
+        raise ValueError("%d paired %s NaN or infinite" % (
+            not_finite, "value is" if not_finite == 1 else "values are"))
     a, b = first - first.mean(), second - second.mean()
     norm = math.sqrt(float((a * a).sum()) * float((b * b).sum()))
     return float((a * b).sum()) / norm if norm else 0.
