@@ -941,6 +941,7 @@ class ParametersKeptTest(unittest.TestCase):
             ('rgba', 'rgba.alpha', '0.5'))
         self.assertIn('version 3: the reference\'s own unpremult', rows[1])
         self.assertTrue(rows[-1].startswith('exact (measured on Nuke 17.1'))
+        self.assertIn('edges of the (un)premult rule', rows[-1])
         self.assertIn('not measured', rows[-1])
         # Invert is refused with (Un)premult on, premultChannel is ignored
         for version in (3, 2):

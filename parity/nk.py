@@ -1800,16 +1800,14 @@ def conv_multiply(ctx, node):
 
     Major 3 processes A by default, and with (Un)premult on it leaves the
     alpha out of the operation and re-multiplies the colour by the input's
-    alpha: the reference's Multiply with unpremult by alpha does the same
-    for alpha in (FLT_EPSILON, 1], which was measured on Nuke 17.1, so the
-    node converts as it is. Major 2 leaves A unchecked by default, and with
-    (Un)premult on it processes the alpha when A is checked and premultiplies
-    by the new alpha, which the reference's own unpremult never does:
-    premult_group() rebuilds it. Both majors use SupportExt's legacy
-    (un)premult rule (PremultRuleEnum::ePremultRuleLegacy), whose edges
-    (alpha <= FLT_EPSILON, above 1, infinite or NaN) differ from the
-    reference's; Multiply 3 gets the reference's edges once openfx-misc
-    switches it to ePremultRuleReference.
+    alpha, with the reference's (un)premult rule
+    (PremultRuleEnum::ePremultRuleReference in ofxsMaskMix.h, measured on
+    Nuke 17.1's Multiply with unpremult by alpha, its edges included: alpha
+    <= 0, subnormal, above 1, infinite or NaN), so the node converts as it
+    is. Major 2 leaves A unchecked by default, and with (Un)premult on it
+    processes the alpha when A is checked and premultiplies by the new alpha,
+    with the legacy rule (PremultRuleEnum::ePremultRuleLegacy), which the
+    reference's own unpremult never does: premult_group() rebuilds it.
 
     Args:
         ctx: the conversion context.
@@ -1823,13 +1821,13 @@ def conv_multiply(ctx, node):
     """
     major = ctx.version(node)
     premult = bool(ctx.v(node, 'premult'))
-    # The plug-in applies Invert (Multiply.cpp:245, 259: ofxsUnPremult and
-    # ofxsPremult by 1 - alpha), which no unpremult knob does.
+    # The plug-in applies Invert (MultiplyProcessor's ofxsUnPremult and
+    # ofxsPremultMaskMixPix by 1 - alpha), which no unpremult knob does.
     if premult and ctx.v(node, 'premultInvert'):
         raise ValueError('Multiply premult on inverted: %s' % node)
     # premultChannel is ignored: it is a secret parameter that Multiply passes
-    # (Multiply.cpp:245, 259) to ofxsUnPremult and ofxsPremult
-    # (ofxsMaskMix.h), which leave it unused, so they always use the alpha.
+    # to ofxsUnPremult and ofxsPremultMaskMixPix (ofxsMaskMix.h), which leave
+    # it unused, so they always use the alpha.
     # Multiply.cpp: A (Process A) is on by default from version 3
     default = 'rgba' if major >= 3 else 'rgb'
     knobs = {
@@ -1855,9 +1853,9 @@ def conv_multiply(ctx, node):
                 ' the input\'s alpha, as the plug-in does',
             )
             rows[-1] = (
-                'exact (measured on Nuke 17.1 for alpha in (FLT_EPSILON, 1]'
-                ' without mix or mask; alpha <= FLT_EPSILON, below 0 or above'
-                ' 1, and mix and mask, were not measured)'
+                'exact (measured on Nuke 17.1 at the edges of the'
+                ' (un)premult rule too: alpha <= 0, subnormal, above 1,'
+                ' infinite and NaN; mix and mask were not measured)'
             )
         return res
     return premult_group(ctx, node, res)
