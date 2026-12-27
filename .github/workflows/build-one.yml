@@ -36,7 +36,7 @@ jobs:
     # openfx-misc's build and renders take about 16 and 17 minutes on 4 cores, about 41 minutes for the job, and a
     # slow runner takes up to 1.4 times as long (58 minutes); 90 minutes leave a margin. A hung test ends earlier,
     # at the ctest calls' --timeout 900 (15 minutes; 30 for functional_transform3x3_paths, the slowest, which takes
-    # up to 451 s with MSVC: tests/cmake/functional/CMakeLists.txt)
+    # up to 793 s with MSVC: tests/cmake/functional/CMakeLists.txt)
     timeout-minutes: 90
     defaults:
       run:

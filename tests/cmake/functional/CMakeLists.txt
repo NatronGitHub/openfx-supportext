@@ -571,7 +571,8 @@ target_compile_definitions(functional_mask_from_input PRIVATE NDEBUG)
 sx_test_program(functional_transform3x3_paths transform3x3_paths.cpp)
 supportext_add_sources(functional_transform3x3_paths COMPONENTS TRANSFORM3X3)
 sx_test_optimise(functional_transform3x3_paths)
-# the slowest test: 451 s with MSVC on a hosted runner (Release), above a third of the CI jobs' ctest --timeout 900
+# the slowest test: 793 s with MSVC on a hosted runner (Release, under ctest -j, at cb6f380, before its infinite-sample
+# case rendered one filter per code path), close to the CI jobs' ctest --timeout 900
 set_tests_properties(functional_transform3x3_paths PROPERTIES TIMEOUT 1800)
 # The maintainer tools of ../tools, not built by default (cmake --build <dir> --target <tool>; CI's Linux job
 # builds them, build-one.yml): rows_bench, the speed of

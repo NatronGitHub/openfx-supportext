@@ -466,14 +466,14 @@ constexpr double kLazyUlps = 2.;
 double gLazyMax = 0.; // the largest difference measured (relative beyond 1), in float
 // The values of Feline's lazy render whose class (+inf, -inf, finite) differs from the per-pixel reference's, from
 // infinite samples (see check()), and their bound, just above the count measured in the builds that fuse
-// multiply-adds and in those that don't, told apart by the FMA instructions the compiler may use: 99,128 and 99,124 in
-// Apple clang's plain and contracted builds (arm64), 99,124 in GCC 13's contracted build (x86-64 with -mfma), 64,834
+// multiply-adds and in those that don't, told apart by the FMA instructions the compiler may use: 76,892 and 76,896 in
+// Apple clang's plain and contracted builds (arm64), 76,892 in GCC 13's contracted build (x86-64 with -mfma), 56,082
 // in GCC 13's plain build (x86-64, no FMA instructions)
 long gLazyClassDiffer = 0;
 #if defined(__FMA__) || defined(__aarch64__) || defined(__ARM_FEATURE_FMA)
-constexpr long kLazyClassDifferMax = 100000;
+constexpr long kLazyClassDifferMax = 77000;
 #else
-constexpr long kLazyClassDifferMax = 65000;
+constexpr long kLazyClassDifferMax = 56500;
 #endif
 long gLazyDiffer = 0; // the float values that differ
 Instance* gNegative[2] = { NULL, NULL }; // the instances with Deringing (eFilterClampNegative), unmasked and masked
@@ -3111,17 +3111,27 @@ testBoxNonFinite()
 
 } // namespace
 
+// The filters of testInfiniteLimits: one per code path of the limits. Impulse and Box (no kernel; Box integrates in
+// Supersampling); Bilinear and Cubic (ofxsFilterLinearCubic2D, each its formula); Keys, a (B,C) cubic with negative
+// weights, which Clamp clips (ofxsFilterUsesClamp), and Parzen, whose weights are not negative and which Clamp
+// leaves (Simon, Rifman and Mitchell take Keys' path, Notch Parzen's, with other weights); Lanczos6, a windowed sinc of
+// radius 3, and Sinc4, the sinc of radius 2 without a window (Lanczos4 is a windowed sinc of radius 2). The limits
+// are taken in the sums, whatever the weights.
+const OFX::FilterEnum kInfiniteFilters[] = { OFX::eFilterImpulse, OFX::eFilterBox,     OFX::eFilterBilinear,
+                                             OFX::eFilterCubic,   OFX::eFilterKeys,    OFX::eFilterParzen,
+                                             OFX::eFilterLanczos6, OFX::eFilterSinc4 };
+
 // Infinite samples never make a NaN (the operation that would make 0 x inf or inf - inf takes its limit,
 // OfxsFilterLimit), and every path takes the limits of the per-pixel render: float RGBA sources with infinite pixels
 // and no NaN (pairs of pixels +inf, -inf side by side, eSamplesInfinite, and blocks of +inf and -inf,
-// eSamplesInfiniteBlocks), rendered with every filter, Clamp and Deringing, Black Outside, and Downscale Filtering
-// (Supersampling, Exact, Feline, Rows, None), on transforms that take every path (per pixel, two passes, the
-// prefilter's two passes, Rows' row buffer and its aligned path, Feline's lazy render, with anisotropic rotations
-// whose probes meet both infinities, the pixel copy), and with motion blur over a transform that moves (whose
-// samples meet both infinities), and ofxsFilterResize2d: no output value is NaN, and each render but the motion blur's
-// is the per-pixel reference's (check(): the same class and within a few ulp; Feline's lazy render, whose passes are
-// not the reference's, within its counted differences of class). Rows (compat) keeps its plain sums and is not
-// rendered here.
+// eSamplesInfiniteBlocks), rendered with one filter of each code path (kInfiniteFilters), Clamp and Deringing, Black
+// Outside, and Downscale Filtering (Supersampling, Exact, Feline, Rows, None), on transforms that take every path (per
+// pixel, two passes, the prefilter's two passes, Rows' row buffer and its aligned path, Feline's lazy render, with
+// anisotropic rotations whose probes meet both infinities, the pixel copy), and with motion blur over a transform that
+// moves (whose samples meet both infinities), and ofxsFilterResize2d: no output value is NaN, and each render but the
+// motion blur's is the per-pixel reference's (check(): the same class and within a few ulp; Feline's lazy render, whose
+// passes are not the reference's, within its counted differences of class). Rows (compat) keeps its plain sums and is
+// not rendered here.
 void
 testInfiniteLimits(Instance* inst[2])
 {
@@ -3150,11 +3160,11 @@ testInfiniteLimits(Instance* inst[2])
         TestImage<float> src(kSrcB, 4, samples);
         const char* const name = (samples == eSamplesInfinite) ? "infinite pairs" : "infinite blocks";
         for (const Transform& t : transforms) {
-            for (int filter = OFX::eFilterImpulse; filter <= OFX::eFilterSinc4; ++filter) {
+            for (const OFX::FilterEnum filter : kInfiniteFilters) {
                 for (int d = 0; d < 5; ++d) {
                     for (int k = 0; k < 6; ++k) {
                         Render r;
-                        r.filter = (OFX::FilterEnum)filter;
+                        r.filter = filter;
                         r.nonFinite = true;
                         r.prefilter = (d == 1) || (d == 2); r.feline = d == 2; r.rows = d == 3; r.none = d == 4;
                         r.masked = false;
