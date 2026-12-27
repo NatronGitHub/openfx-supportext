@@ -457,7 +457,9 @@ checkAligned(const char* fname,
     } aligned[] = {
         { "1/3.5 along the rows, 1/0.7 across", Matrix3x3(3.5, 0., 1.25, 0., 0.7, 0.5, 0., 0., 1.), { -3, -2, 80, 30 }, false },
         { "1/8, 310 pixels wide", Matrix3x3(8., 0., -20., 0., 8., -12., 0., 0., 1.), { -10, -4, 300, 40 }, false },
-        { "1/32, 310 pixels wide", Matrix3x3(32., 0., 3., 0., 32., -5., 0., 0., 1.), { -10, -3, 300, 12 }, false },
+        // (11 rows: one centred below the source's row 0, eight inside it, and two centred beyond its last row,
+        // which their filters still reach)
+        { "1/32, 310 pixels wide", Matrix3x3(32., 0., 3., 0., 32., -5., 0., 0., 1.), { -10, -1, 300, 10 }, false },
         { "1/50, 310 pixels wide", Matrix3x3(50., 0., 3., 0., 50., -5., 0., 0., 1.), { -10, -3, 300, 8 }, true },
         { "upscale 2, flipped", Matrix3x3(-0.5, 0., 200.25, 0., 0.5, 3., 0., 0., 1.), { 0, 0, 300, 20 }, false },
         { "translation 0.3, -0.4", Matrix3x3(1., 0., 0.3, 0., 1., -0.4, 0., 0., 1.), { -4, 200, 270, 262 }, false },

@@ -60,7 +60,8 @@ lookUp(const char* name,
 {
 #ifdef _WIN32
     HMODULE lib = LoadLibraryExW(L"OpenCL.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
-    *f = lib ? reinterpret_cast<F>( GetProcAddress(lib, name) ) : nullptr;
+    // Through void (*)(), which -Wcast-function-type exempts: MinGW GCC rejects the direct cast from FARPROC.
+    *f = lib ? reinterpret_cast<F>( reinterpret_cast<void (*)()>( GetProcAddress(lib, name) ) ) : nullptr;
 #else
     void* lib = dlopen("libOpenCL.so.1", RTLD_NOW | RTLD_LOCAL); // (the layer's, already loaded)
     *f = lib ? reinterpret_cast<F>( dlsym(lib, name) ) : nullptr;

@@ -132,10 +132,11 @@ last place, except where the copy says otherwise.
 
 1. **Copy**: an integer translation, quarter turn or flip at scale 1,
    with an interpolating filter. The output is a pixel copy, which is the
-   interpolation's result where every sample is finite, except that -0
-   stays -0 (the interpolation gives +0). NaN and ±inf samples are copied
-   as they are, where the interpolation would spread them to the
-   neighbouring pixels.
+   interpolation's result where no sample is NaN, except that -0 stays -0
+   (the interpolation gives +0). An infinite sample is copied, as the
+   interpolation's limit gives it (its neighbours' weights are exactly 0, and
+   a zero weight ignores its sample). A NaN sample is copied as it is, where
+   the interpolation would spread it to the neighbouring pixels.
 2. **Two passes**: an axis-aligned or axis-swapping transform. The
    vertical pass sums the source rows into one line, and the horizontal pass
    samples that line.

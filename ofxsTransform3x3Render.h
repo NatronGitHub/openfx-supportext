@@ -37,12 +37,12 @@
 namespace OFX {
 // The Shutter Offset at time, or eShutterOffsetStart (the param's default) if its value is not one of its options (a
 // corrupt project, a buggy host or a script): casting an int outside ShutterOffsetEnum is undefined (#327). *known
-// (if not NULL) says which. The render fails on an unknown value where it is used, with motion blur
+// (if not null) says which. The render fails on an unknown value where it is used, with motion blur
 // (renderInternalForBitDepth); the RoD and RoI actions, which can't fail, use the default.
 inline ShutterOffsetEnum
 ofxsTransform3x3ShutterOffset(ChoiceParam* shutteroffset,
                               double time,
-                              bool* known = NULL)
+                              bool* known = nullptr)
 {
     const std::optional<ShutterOffsetEnum> offset =
         ofxsChoiceToEnum(shutteroffset->getValueAtTime(time), eShutterOffsetCustom);
@@ -79,7 +79,7 @@ Transform3x3Plugin::renderInternalForBitDepth(const RenderArguments &args)
     // (Clamp false): the processor takes the plug-in's Clamp, and each of its stages folds it as
     // ofxsFilterUsesClamp says
     typedef Transform3x3Processor<PIX, nComponents, maxValue> Processor;
-    typename Processor::InterpolateRow interpolateRow = NULL;
+    typename Processor::InterpolateRow interpolateRow = nullptr;
     typename Processor::InterpolateRow sampleRow = nullptr;
     typename Processor::TwoPassRows twoPassRows = transform3x3TwoPassRowsOf<PIX, nComponents, eFilterImpulse>();
     const bool known = knownFilter && ofxsFilterDispatch<eFilterSetSinc>(filter, /*clamp=*/ false, [&](auto f, auto /*c*/) {
@@ -94,11 +94,11 @@ Transform3x3Plugin::renderInternalForBitDepth(const RenderArguments &args)
     // a Filter value outside FilterEnum (a corrupt project, a buggy host) fails the render, rather than leave the
     // output unwritten (#306), and so do the Downscale Filtering and Shutter Offset values below: one
     // ofxsRenderFailsUnless call at the end, so that a render clears the persistent message once
+    // the same for a Downscale Filtering value that is not one of its options (draft renders are Supersampling)
     bool knownDownscale = true;
     if (!args.renderQualityDraft) {
         getDownscale(time, &knownDownscale);
     }
-    // the same for a Downscale Filtering value that is not one of its options (draft renders are Supersampling)
     // the Shutter Offset is read only with a shutter and motion blur, without directional blur (the condition of
     // getRenderInverseTransforms()): an unknown value fails the render only then, so that a value that isn't
     // used doesn't stop a render that was well defined (#327)

@@ -1924,8 +1924,8 @@ main(int argc,
     }
 
     // no device, or one that the layer refuses: a skip, or a failure with SX_GPU_REQUIRE_DEVICE=1 (the Linux x86-64
-    // CI job, which installs PoCL). A check that failed before (the embedding's, the refusal's) fails the test: ctest
-    // reports a test whose output matches "SKIPPED: " as skipped whatever its exit status
+    // and Windows MSYS2 CI jobs, which install PoCL). A check that failed before (the embedding's, the refusal's)
+    // fails the test: ctest reports a test whose output matches "SKIPPED: " as skipped whatever its exit status
     const auto noDevice = [](const std::string& why) {
         const char* require = std::getenv("SX_GPU_REQUIRE_DEVICE");
         if ( require && (std::string(require) == "1") ) {

@@ -524,6 +524,8 @@ if(Python3_Interpreter_FOUND)
   add_test(NAME functional_sector_star_twin COMMAND "${Python3_EXECUTABLE}" -I "${SX_SUPPORTEXT_DIR}/tools/test_sectorstar.py" -v)
   set_tests_properties(functional_sector_star_twin PROPERTIES FIXTURES_REQUIRED functional_sector_star
                        ENVIRONMENT "SECTORSTAR_CPP=$<TARGET_FILE:functional_sector_star>")
+elseif(SX_REQUIRE_TWINS)
+  message(FATAL_ERROR "SX_REQUIRE_TWINS is set, but there is no Python 3 (Python3_EXECUTABLE): functional_sector_star_twin can't be defined")
 else()
   message(STATUS "functional_sector_star_twin: no Python 3, not defined")
 endif()
@@ -569,7 +571,8 @@ target_compile_definitions(functional_mask_from_input PRIVATE NDEBUG)
 sx_test_program(functional_transform3x3_paths transform3x3_paths.cpp)
 supportext_add_sources(functional_transform3x3_paths COMPONENTS TRANSFORM3X3)
 sx_test_optimise(functional_transform3x3_paths)
-# the slowest test: 451 s with MSVC on a hosted runner (Release), above a third of the CI jobs' ctest --timeout 900
+# the slowest test: 793 s with MSVC on a hosted runner (Release, under ctest -j, at cb6f380, before its infinite-sample
+# case rendered one filter per code path), close to the CI jobs' ctest --timeout 900
 set_tests_properties(functional_transform3x3_paths PROPERTIES TIMEOUT 1800)
 # The maintainer tools of ../tools, not built by default (cmake --build <dir> --target <tool>; CI's Linux job
 # builds them, build-one.yml): rows_bench, the speed of
@@ -611,8 +614,8 @@ if(NOT _sx_threads STREQUAL "OFF" OR _sx_other)
                       "set ${_sx_other} on a target without pocketfft (expected 0)")
 endif()
 # functional_grain_fit_twin: the numpy twin (parity/grainfit.py) gives the C++ results on the samples that
-# functional_grain_fit --dump writes (parity/test_grainfit.py runs it), with a Python 3 that has numpy (the CI's
-# Linux jobs install it); without one, the test is not defined
+# functional_grain_fit --dump writes (parity/test_grainfit.py runs it), with a Python 3 that has numpy (every CI job
+# but the CUDA one installs it, and sets SX_REQUIRE_TWINS); without one, the test is not defined
 if(Python3_Interpreter_FOUND)
   execute_process(COMMAND "${Python3_EXECUTABLE}" -c "import numpy" RESULT_VARIABLE _sx_numpy OUTPUT_QUIET ERROR_QUIET)
 endif()
@@ -620,6 +623,8 @@ if(Python3_Interpreter_FOUND AND _sx_numpy EQUAL 0)
   add_test(NAME functional_grain_fit_twin COMMAND "${Python3_EXECUTABLE}" -I "${SX_SUPPORTEXT_DIR}/parity/test_grainfit.py" -v)
   set_tests_properties(functional_grain_fit_twin PROPERTIES FIXTURES_REQUIRED functional_grain_fit
                        ENVIRONMENT "GRAINFIT_CPP=$<TARGET_FILE:functional_grain_fit>")
+elseif(SX_REQUIRE_TWINS)
+  message(FATAL_ERROR "SX_REQUIRE_TWINS is set, but the Python 3 (Python3_EXECUTABLE) has no numpy: functional_grain_fit_twin can't be defined")
 else()
   message(STATUS "functional_grain_fit_twin: no Python 3 with numpy, not defined")
 endif()
@@ -660,7 +665,8 @@ endforeach()
 # and OpenCL elsewhere (see gpu_runtime.cpp): the embedded kernels, the API of a render and the "supported"
 # properties, ofxsGPUCopyMaskMix, the two passes of a separable filter, the 2D gather and the pixel functions against
 # the C++ reference build, the parameter blocks, IEEE semantics, the subnormal probe, determinism and the errors;
-# "SKIPPED: " without a device (a failure with SX_GPU_REQUIRE_DEVICE=1, which the Linux CI jobs set).
+# "SKIPPED: " without a device (a failure with SX_GPU_REQUIRE_DEVICE=1, which the Linux x86-64 and Windows MSYS2 CI
+# jobs set).
 # functional_gpu_runtime_disabled and _disabled_list: the same program with OFXS_GPU_DISABLE=1 and with a list of
 # names, which declares and accepts no API.
 if(APPLE)
@@ -718,8 +724,8 @@ endif()
 # SUPPORTEXT_USE_NVCC) and checked against the C++ reference build as on the other devices, LLVM libc's float math
 # included; defined with -DSX_GPU_CUDA=ON (an error without that compiler: cmake/SupportExt.cmake, GPU_CUDA), never
 # on Apple's platforms or Windows; "SKIPPED: " without a CUDA driver or device (a failure with
-# SX_GPU_REQUIRE_DEVICE=1, which the Linux CI jobs set; the cuda CI job sets SX_GPU_CUDA but not SX_GPU_REQUIRE_DEVICE,
-# so these tests skip there, and it checks that they skip for want of a driver)
+# SX_GPU_REQUIRE_DEVICE=1, which the Linux x86-64 and MSYS2 CI jobs set; the cuda CI job sets SX_GPU_CUDA but not
+# SX_GPU_REQUIRE_DEVICE, so these tests skip there, and it checks that they skip for want of a driver)
 option(SX_GPU_CUDA "the CUDA tests (functional_gpu_runtime_cuda, functional_gpu_unload_cuda)" OFF)
 if(SX_GPU_CUDA AND NOT APPLE AND NOT WIN32)
   sx_test_program(functional_gpu_runtime_cuda gpu_runtime.cpp gpu_runtime_cuda.cpp)

@@ -1305,14 +1305,14 @@ private:
         double fx, fy, J[4];
         ofxsFilterTransformPixel(H, procWindow.x1, procWindow.y1, kOfxsFilterAnywhere, false, &fx, &fy, J);
         // None is one sample per pixel at every scale: in two passes when axis-aligned, which read T source rows per
-        // output row (T taps). With the axes swapped, the second pass reads every source row of the window's
-        // columns: about d W rows per output row, for W the window's width and d = |Jx| the source pixels per
-        // output pixel along the output rows, against T^2 W taps per output row rendered per pixel. So two passes up
-        // to d = T, per pixel beyond it (the same bytes). T is a conservative bound: per pixel also computes the T^2
-        // weights at every pixel, so the sinc filters stay faster in two passes up to about d = 2T. Measured with
-        // Cubic (T = 2) and Lanczos6 (T = 6): at 1/2, Lanczos6 in two passes is 7x faster than per pixel; at 1/32,
-        // per pixel is 6x (Lanczos6) to 21x (Cubic) faster than two passes. Supersampling whose grid is its centre
-        // sample alone renders as None (rendersAsNone).
+        // output row (T taps). With the axes swapped, the second pass reads every source row of the window's columns:
+        // about d W rows per output row, for W the window's width and d = |Jx| the source pixels per output pixel along
+        // the output rows, against T^2 W taps per output row rendered per pixel. So two passes up to d = T, per pixel
+        // beyond it (the same output within a few ulp). T is a conservative bound: per pixel also computes the T^2
+        // weights at every pixel, so the sinc filters stay faster in two passes up to about d = 2T. Measured with Cubic
+        // (T = 2) and Lanczos6 (T = 6): at 1/2, Lanczos6 in two passes is 7x faster than per pixel; at 1/32, per pixel
+        // is 6x (Lanczos6) to 21x (Cubic) faster than two passes. Supersampling whose grid is its centre sample alone
+        // renders as None (rendersAsNone).
         const Transform3x3Sampling sH = sampling(&H);
         const bool none = sH.none &&
                           ( ofxsFilterIsAxisAligned(H) ||
@@ -1343,12 +1343,13 @@ private:
         return _twoPassRows.rowsAligned(s, H, procWindow, *this);
     }
 
-    // A pixel map (Transform3x3PixelMap) with a filter that interpolates the pixels
-    // (transform3x3FilterCopiesPixels): the render copies the source pixels, at scale 1 (#313), the output of
-    // renderPrefiltered() and renderRows() where the samples are finite. NaN and infinite samples are copied as they
-    // are, where the interpolation would spread a NaN (0 x inf) over its neighbours' taps: a copy copies. False if
-    // not rendered. anyFilter (passesThrough): the identity map, whatever the filter (the inverse transform may then
-    // differ from the identity by rounding, e.g. once the PAR is applied).
+    // A pixel map (Transform3x3PixelMap) with a filter that interpolates the pixels (transform3x3FilterCopiesPixels):
+    // the render copies the source pixels, at scale 1 (#313), the output of renderPrefiltered() and renderRows() where
+    // no sample is NaN or -0: infinite samples are copied, as the interpolation's limits give them (a zero weight
+    // ignores its sample, OfxsFilterLimit). NaN and -0 samples are copied as they are, where the interpolation would
+    // spread a NaN (0 x NaN) over its neighbours' taps and give +0 for -0: a copy copies. False if not rendered.
+    // anyFilter (passesThrough): the identity map, whatever the filter (the inverse transform may then differ from the
+    // identity by rounding, e.g. once the PAR is applied).
     bool renderPixelCopy(const OfxRectI& procWindow,
                          bool anyFilter = false)
     {

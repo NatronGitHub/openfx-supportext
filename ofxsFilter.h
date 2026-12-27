@@ -2117,9 +2117,9 @@ template <class PIX, int nComponents, int N, bool clamp, bool limit>
 ALWAYS_INLINE
 void
 ofxsFilterSeparable2DSums(const PIX* const (&P)[N][N],
-                      const double (&wx)[N],
-                      const double (&wy)[N],
-                      float* tmpPix)
+                          const double (&wx)[N],
+                          const double (&wy)[N],
+                          float* tmpPix)
 {
 #ifdef OFXS_FILTER_HAS_D4
     if constexpr ( std::is_same<PIX, float>::value && (nComponents == 4) ) {
