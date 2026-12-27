@@ -1,6 +1,6 @@
 # functional_gpu_no_objc (CMakeLists.txt): fails if a binary of BINARIES (a list) has an Objective-C section
 # (__objc_imageinfo, __objc_classrefs...: Objective-C metadata), which can keep an image loaded after dlclose (a dylib,
-# on macOS 27.3) and which openfx's plugin-unload-test doesn't check ("unload not checked").
+# on macOS 27.3), whose unload openfx's plugin-unload-test then doesn't check ("unload not checked").
 # cmake -DOTOOL=<otool> -DBINARIES=<binary>[;<binary>...] -P no_objc.cmake
 set(_failed "")
 foreach(_binary IN LISTS BINARIES)
