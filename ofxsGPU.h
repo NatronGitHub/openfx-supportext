@@ -185,29 +185,30 @@ struct GPUTapTable
     float scaleUp;
 };
 
-/// The table of ofxsGPUGather2D for the taps, or none if their weights can't be scaled (as ofxsGPUWeightTable)
+/// The table of ofxsGPUGather2D for the taps, or none if their weights can't be scaled: the weights of
+/// ofxsGPUWeightTable, with the taps' offsets
 inline std::optional<GPUTapTable>
 ofxsGPUTapTable(const std::vector<GPUTapWeight>& taps)
 {
-    double sumAbs = 0.;
+    std::vector<double> w;
+    w.reserve( taps.size() );
     for (const GPUTapWeight& t : taps) {
-        sumAbs += std::fabs(t.w);
+        w.push_back(t.w);
     }
-    const std::optional<int> s = ofxsGPUWeightExponent(sumAbs);
-    if (!s) {
+    const std::optional<GPUWeightTable> weights = ofxsGPUWeightTable(w);
+    if (!weights) {
         return std::nullopt;
     }
     GPUTapTable table;
-    for (const GPUTapWeight& t : taps) {
-        const OfxsGPUWeight w = ofxsGPUSplitWeight(t.w, *s);
+    for (std::size_t i = 0; i < taps.size(); ++i) {
         OfxsGPUTap tap;
-        tap.dx = t.dx;
-        tap.dy = t.dy;
-        tap.hi = w.hi;
-        tap.lo = w.lo;
+        tap.dx = taps[i].dx;
+        tap.dy = taps[i].dy;
+        tap.hi = weights->weights[i].hi;
+        tap.lo = weights->weights[i].lo;
         table.taps.push_back(tap);
     }
-    table.scaleUp = std::ldexp(1.f, *s);
+    table.scaleUp = weights->scaleUp;
 
     return table;
 }
@@ -261,6 +262,7 @@ ofxsGPUSeparableFirstPass(const OfxRectI& renderWindow,
 
     return window;
 }
+
 /// A kernel source embedded by supportext_gpu_kernels() (Section 5): the text with its includes inlined, its length
 /// without the final NUL, and the SHA-256 of the text in hexadecimal, which keys the program caches
 struct GPUKernelSource

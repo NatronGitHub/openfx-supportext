@@ -6,8 +6,12 @@
 // - ofxsGPUCopyMaskMix, the two passes of a separable filter through a scratch buffer, the 2D gather and the pixel
 //   functions, rendered through GPURender on the device and compared with the C++ reference build of the same
 //   kernels (R12: relative 1e-5, absolute 1e-6, the same NaN and infinity class, one code value for 8 and 16 bits;
-//   where a result cancels, within a bound of its terms' size, as in functional_gpu_reference); on a device that
-//   flushes subnormals (ofxsGPUProbeSubnormals), the inputs leave subnormals out (R13);
+//   where a result cancels, within a bound of the size of its terms at that sample, as in functional_gpu_reference
+//   (gpu_compare.h), with the samples so accepted printed); on a device that flushes subnormals
+//   (ofxsGPUProbeSubnormals), R13's model: the float copy and the pixel functions are compared with that build run
+//   with the CPU's flush-to-zero mode (gpu_compare.h's FlushToZero), the twin of the strict comparison with the C++
+//   reference, which is an expected failure there (checkSubnormalPairing()); a platform without that mode prints that
+//   it has no twin; the mode itself is checked on the CPU (checkFlushToZero());
 // - the parameter blocks' layout and IEEE semantics on the device, and determinism (two renders, bit-identical);
 // - the errors: an output that doesn't contain the window, a buffer smaller than its image's bounds, bad row bytes, a
 //   build failure, an unknown kernel, an empty table, a scratch buffer above the allocation limit or whose size wraps,
@@ -34,12 +38,14 @@
 #include <map>
 #include <memory>
 #include <optional>
+#include <stdexcept>
 #include <string>
 #include <utility>
 #include <vector>
 
 #include "MockHost.h"
 #include "SxCheck.h"
+#include "gpu_compare.h"
 
 #include "ofxsGPU.h"
 #include "ofxsGPUBackend.h" // GPUDetail::programBuilds(), openCLBuildOptions(), the submissions: internal, for these tests
@@ -74,6 +80,11 @@ fmt(const char* f,
     return s;
 }
 
+using SxGPUCompare::closeFloat;
+using SxGPUCompare::closeMix;
+using SxGPUCompare::closeSum;
+using SxGPUCompare::mixScale;
+
 // The device report (doc/gpu-layer.md, Section 11, which lists its keys): what the run measured about the device,
 // written as JSON at the end (to $SX_GPU_DEVICE_REPORT, or gpu_device_report.json in the working directory), also
 // when the layer refuses the device, so that CI keeps it and a driver update that changes the results shows up as a
@@ -87,48 +98,6 @@ struct DeviceReport
     std::string family; // the family of checks running now (guarded())
     std::map<std::string, long> cancellationOnly; // per family that ran, the samples within the cancellation bound only
 } gReport;
-
-// the standard tolerance of R12 (doc/gpu-layer.md, Section 1): relative, with an absolute floor
-constexpr double kR12Relative = 1e-5;
-constexpr double kR12Absolute = 1e-6;
-
-// R12, or within bound of each other where a result cancels (both not NaN; infinite ones too where the bound is
-// beyond the float range): the bound is a few ulp of the terms' size, which the caller gives. A sample within the
-// bound only is counted in the device report
-bool
-close(float g,
-      float c,
-      double bound = 0.)
-{
-    if ( std::isnan(c) || std::isnan(g) ) {
-        return std::isnan(c) && std::isnan(g);
-    }
-    const double standard = (std::max)(kR12Relative * std::fabs( (double)c ), kR12Absolute);
-    const double tol = standard + bound;
-    if ( std::isinf(c) || std::isinf(g) ) {
-        return (g == c) || (tol >= FLT_MAX);
-    }
-
-    const double d = std::fabs( (double)g - (double)c );
-    if ( (d <= tol) && (d > standard) ) {
-        ++gReport.cancellationOnly[gReport.family];
-    }
-
-    return d <= tol;
-}
-
-template <class PIX>
-bool
-closeSample(PIX g,
-            PIX c,
-            double bound)
-{
-    if constexpr (std::is_same<PIX, float>::value) {
-        return close(g, c, bound);
-    } else {
-        return std::abs( (int)g - (int)c ) <= 1;
-    }
-}
 
 template <class PIX> constexpr int kMaxValue = std::is_same<PIX, float>::value ? 1 : (int)std::numeric_limits<PIX>::max();
 template <class PIX> const char* depthName() { return sizeof(PIX) == 1 ? kOfxBitDepthByte : (sizeof(PIX) == 2 ? kOfxBitDepthShort : kOfxBitDepthFloat); }
@@ -148,7 +117,30 @@ pick(int x,
     return h;
 }
 
-bool gFlushes = false; // the device flushes subnormals: the inputs leave them out (R13)
+bool gFlushes = false; // the device flushes subnormals (ofxsGPUProbeSubnormals): R13's model, the reference with flush-to-zero
+
+// the float samples of the copy and of the pixel functions that differ from the C++ reference on a device that flushes
+// subnormals: the strict comparison of R13's pairing (checkSubnormalPairing())
+struct Pairing
+{
+    int copy = 0;
+    int pixel = 0;
+};
+Pairing gPairing;
+
+template <class PIX>
+const std::uint8_t*
+bytesOf(const std::vector<PIX>& v)
+{
+    return reinterpret_cast<const std::uint8_t*>( v.data() );
+}
+
+template <class PIX>
+std::uint8_t*
+bytesOf(std::vector<PIX>& v)
+{
+    return reinterpret_cast<std::uint8_t*>( v.data() );
+}
 
 template <class PIX>
 PIX
@@ -159,7 +151,7 @@ poolSample(unsigned k)
                                       -FLT_MAX, kInf, -kInf, kNaN, 0.3f, 1000.f, -7.5f };
         const float v = pool[k % std::size(pool)];
 
-        return (gFlushes && v == 1e-40f) ? 0.125f : v;
+        return v;
     } else {
         const int m = kMaxValue<PIX>;
         const int pool[] = { 0, 1, 2, m / 3, m / 2, m - 1, m, m, 0, m / 5 };
@@ -216,19 +208,15 @@ struct DeviceImage
     }
 
     PIX at(const std::vector<PIX>& v, int x, int y, int c) const { return v[(std::size_t)(y - bounds.y1) * stride + (std::size_t)(x - bounds.x1) * n + c]; }
+    // the samples of pixel (x, y) in v, laid out as host, or nullptr outside the bounds
+    const PIX* pixel(const std::vector<PIX>& v, int x, int y) const
+    {
+        const bool inside = (x >= bounds.x1) && (x < bounds.x2) && (y >= bounds.y1) && (y < bounds.y2);
+
+        return inside ? &v[(std::size_t)(y - bounds.y1) * stride + (std::size_t)(x - bounds.x1) * n] : nullptr;
+    }
     const std::uint8_t* bytes() const { return reinterpret_cast<const std::uint8_t*>( host.data() ); }
     std::uint8_t* bytes() { return reinterpret_cast<std::uint8_t*>( host.data() ); }
-    double maxAbs() const
-    {
-        double m = 0.;
-        for (PIX v : host) {
-            if ( std::isfinite( (double)v ) ) {
-                m = (std::max)( m, std::fabs( (double)v ) );
-            }
-        }
-
-        return m;
-    }
 };
 
 OFX::RenderArguments
@@ -373,7 +361,9 @@ checkApis(SxGPU::Device& dev,
     check(mock.props.s[prop] == std::vector<std::string>{ "true" }, "ofxsGPUSetInstanceSupport: a GPU instance again");
 }
 
-// ofxsGPUCopyMaskMix on the device against the reference
+// ofxsGPUCopyMaskMix on the device against the reference: the C++ reference build, or, for float on a device that
+// flushes subnormals, that build run with flush-to-zero (R13's model; the strict comparison with the C++ reference is
+// counted for the pairing, checkSubnormalPairing())
 template <class PIX, int nC>
 void
 checkCopy(SxGPU::Device& dev,
@@ -382,8 +372,13 @@ checkCopy(SxGPU::Device& dev,
     const OfxRectI window = { -3, 2, 61, 37 };
     DeviceImage<PIX> src(dev, { 0, 0, 50, 40 }, nC, 1), orig(dev, { -5, 0, 64, 39 }, nC, 2), dst(dev, window, nC, -1);
     DeviceImage<float> mask(dev, window, 1, 3);
-    int bad = 0;
+    const bool flushing = gFlushes && std::is_same<PIX, float>::value;
+    const bool model = flushing && SxGPUCompare::kHaveFlushToZero;
+    int bad = 0; // the samples that differ from the model's reference
+    int strict = 0; // those that differ from the C++ reference
     int cases = 0;
+    int cancelled = 0; // the samples accepted by the cancellation term (closeMix)
+    int cancelledStrict = 0; // those of the strict comparison on a flushing device (not printed)
     for (int v = 0; v < 2 * 2 * 2 * 3 * 2; ++v) {
         const int boundary = v % 2, premult = (v / 2) % 2, domask = (v / 4) % 2, maskClamp = (v / 8) % 3, reference = (v / 24) % 2;
         for (float mix : { 1.f, 0.3f, 2.f }) {
@@ -407,21 +402,42 @@ checkCopy(SxGPU::Device& dev,
                 render.launch( OFX::GPUKernels::sxGPUTestKernels, "ofxsGPUCopyMaskMix", p, { s, o, m, OFX::ofxsGPUOutput(d) }, window );
             }
             const std::vector<PIX> g = dst.readBack();
-            std::vector<PIX> ref( dst.host.size(), PIX() );
-            R::forEachPixel(window, [&](int ix, int iy) {
-                R::ofxsGPUCopyMaskMix( &p, src.bytes(), orig.bytes(), domask ? mask.bytes() : nullptr, reinterpret_cast<std::uint8_t*>( ref.data() ), ix, iy );
-            });
-            // the terms of the mix: M (2 |alpha| + 1), alpha at most |mix| (1 + FLT_MAX) with the mask's samples
-            const double scale = (std::max)( src.maxAbs(), orig.maxAbs() ) * ( 2. * std::fabs(mix) * ( 1. + (std::min)( mask.maxAbs(), (double)FLT_MAX ) ) + 1. );
+            auto run = [&](std::vector<PIX>& out) {
+                out.assign( dst.host.size(), PIX() );
+                R::forEachPixel(window, [&](int ix, int iy) {
+                    R::ofxsGPUCopyMaskMix( &p, src.bytes(), orig.bytes(), domask ? mask.bytes() : nullptr, bytesOf(out), ix, iy );
+                });
+            };
+            std::vector<PIX> ref, refFtz;
+            run(ref);
+            if (model) {
+                const SxGPUCompare::FlushToZero ftz;
+                run(refFtz);
+            }
             for (int y = window.y1; y < window.y2; ++y) {
                 for (int x = window.x1; x < window.x2; ++x) {
+                    // the pixels that feed the mix: the source's as fetched (black outside its bounds, or the nearest
+                    // pixel) and the original's (its bounds contain the window); and the mask sample
+                    const OfxRectI& sb = src.bounds;
+                    const bool inside = (x >= sb.x1) && (x < sb.x2) && (y >= sb.y1) && (y < sb.y2);
+                    const int cx = (std::min)( (std::max)(x, sb.x1), sb.x2 - 1 ), cy = (std::min)( (std::max)(y, sb.y1), sb.y2 - 1 );
+                    const PIX* srcPix = (inside || boundary) ? src.pixel(src.host, cx, cy) : nullptr;
+                    const PIX* origPix = orig.pixel(orig.host, x, y);
+                    const float mk = mask.at(mask.host, x, y, 0);
                     for (int c = 0; c < nC; ++c) {
                         const PIX gv = dst.at(g, x, y, c), rv = dst.at(ref, x, y, c);
-                        if ( !closeSample( gv, rv, std::ldexp(scale, -22) ) ) {
-                            if (++bad <= 5) {
-                                std::printf( "FAIL copy %s %d: case %d mix %g (%d, %d) c %d: %.9g, reference %.9g\n", depthName<PIX>(), nC, v, mix, x, y, c,
-                                             (double)gv, (double)rv );
-                            }
+                        // the terms of the mix at this sample (mixScale)
+                        double scale = 0.;
+                        if constexpr (std::is_same<PIX, float>::value) {
+                            scale = mixScale( { srcPix, origPix }, c, mix, domask ? (double)mk : 1. );
+                        }
+                        const bool strictOk = closeMix(gv, rv, scale, flushing ? &cancelledStrict : &cancelled);
+                        strict += !strictOk;
+                        const PIX mv = model ? dst.at(refFtz, x, y, c) : rv;
+                        const bool ok = !flushing ? strictOk : ( !model || closeMix(gv, mv, scale, &cancelled) );
+                        if ( !ok && (++bad <= 5) ) {
+                            std::printf( "FAIL copy %s %d: case %d mix %g (%d, %d) c %d: %.9g, reference %.9g%s\n", depthName<PIX>(), nC, v, mix, x, y, c,
+                                         (double)gv, (double)mv, model ? " (with flush-to-zero)" : "" );
                         }
                     }
                 }
@@ -429,7 +445,20 @@ checkCopy(SxGPU::Device& dev,
             ++cases;
         }
     }
-    check(bad == 0, fmt("ofxsGPUCopyMaskMix on the device, %g components, %g cases: ", nC, cases) + depthName<PIX>() + fmt(" (%g samples differ)", bad));
+    const std::string what = fmt("ofxsGPUCopyMaskMix on the device, %g components, %g cases: ", nC, cases) + depthName<PIX>();
+    if (std::is_same<PIX, float>::value) {
+        std::printf("%s: %d samples accepted by the cancellation term\n", what.c_str(), cancelled);
+    }
+    gReport.cancellationOnly[gReport.family] += cancelled;
+    if (flushing) {
+        gPairing.copy += strict;
+    }
+    if (flushing && !model) {
+        std::printf("subnormal pairing: no flush-to-zero reference on this platform: %s not compared (%d samples differ from the C++ "
+                    "reference)\n", what.c_str(), strict);
+    } else {
+        check(bad == 0, what + (model ? ", against the reference with flush-to-zero" : "") + fmt(" (%g samples differ)", bad));
+    }
 }
 
 // the two passes of a separable filter, through a scratch buffer, and the 2D gather, against the reference; twice,
@@ -457,11 +486,25 @@ checkFilters(SxGPU::Device& dev,
     check(tt.has_value(), "ofxsGPUTapTable");
     const std::vector<OfxsGPUTap> tapTable = tt ? tt->taps : std::vector<OfxsGPUTap>();
     const float tapScale = tt ? tt->scaleUp : 1.f;
-    double sumW = 0.;
+    // the scale of the sums' rounding errors at each output sample (closeSum): the same filters, with |w|, on the
+    // source's finite samples as |v| 2^-64 (non-finite ones as 0), which keeps the sums of FLT_MAX in the float range
+    std::vector<double> wAbs;
     for (double v : w) {
-        sumW += std::fabs(v);
+        wAbs.push_back( std::fabs(v) );
     }
-    const double bound = 2. * table.size() * std::ldexp(src.maxAbs() * sumW * sumW, -40);
+    std::vector<OFX::GPUTapWeight> tapsAbs = taps;
+    for (OFX::GPUTapWeight& t : tapsAbs) {
+        t.w = std::fabs(t.w);
+    }
+    const std::optional<OFX::GPUWeightTable> wtAbs = OFX::ofxsGPUWeightTable(wAbs);
+    const std::optional<OFX::GPUTapTable> ttAbs = OFX::ofxsGPUTapTable(tapsAbs);
+    check(wtAbs.has_value() && ttAbs.has_value(), "ofxsGPUWeightTable and ofxsGPUTapTable of |w|");
+    const std::vector<OfxsGPUWeight> tableAbs = wtAbs ? wtAbs->weights : std::vector<OfxsGPUWeight>();
+    const std::vector<OfxsGPUTap> tapTableAbs = ttAbs ? ttAbs->taps : std::vector<OfxsGPUTap>();
+    std::vector<float> srcAbs( src.host.size() );
+    for (std::size_t i = 0; i < srcAbs.size(); ++i) {
+        srcAbs[i] = std::isfinite(src.host[i]) ? std::ldexp(std::fabs(src.host[i]), -64) : 0.f;
+    }
 
     // the source's bounds as the edge rectangle, and a larger one, whose rows outside the bounds are black
     for (const OfxRectI& edgeRect : { b, OfxRectI{ b.x1 - 2, b.y1 - 1, b.x2 + 3, b.y2 + 2 } })
@@ -521,13 +564,31 @@ checkFilters(SxGPU::Device& dev,
             R::ofxsGPUFilter1D( &vp, reinterpret_cast<const std::uint8_t*>( scratchHost.data() ), table.data(), reinterpret_cast<std::uint8_t*>( ref.data() ), ix, iy );
             R::ofxsGPUGather2D( &gp, src.bytes(), tapTable.data(), reinterpret_cast<std::uint8_t*>( ref2.data() ), ix, iy );
         });
+        // the sums of |w v| 2^-64: two passes, whose bound is that of functional_gpu_reference's two passes, the first
+        // pass's terms weighted by the second's plus the second's own (at most as large), and the gather
+        OfxsGPUFilter1DParams hAbs = h, vpAbs = vp;
+        hAbs.scaleUp = vpAbs.scaleUp = wtAbs ? wtAbs->scaleUp : 1.f;
+        OfxsGPUGather2DParams gpAbs = gp;
+        gpAbs.nTaps = (int)tapTableAbs.size();
+        gpAbs.scaleUp = ttAbs ? ttAbs->scaleUp : 1.f;
+        std::vector<float> scratchAbs( scratchHost.size() ), refAbs( dst.host.size() ), ref2Abs( dst2.host.size() );
+        R::forEachPixel(passWindow, [&](int ix, int iy) {
+            R::ofxsGPUFilter1D( &hAbs, bytesOf(srcAbs), tableAbs.data(), bytesOf(scratchAbs), ix, iy );
+        });
+        R::forEachPixel(window, [&](int ix, int iy) {
+            R::ofxsGPUFilter1D( &vpAbs, bytesOf(scratchAbs), tableAbs.data(), bytesOf(refAbs), ix, iy );
+            R::ofxsGPUGather2D( &gpAbs, bytesOf(srcAbs), tapTableAbs.data(), bytesOf(ref2Abs), ix, iy );
+        });
         int bad = 0;
         int bad2 = 0;
+        int cancelled = 0, cancelled2 = 0; // the samples accepted by the cancellation term (closeSum)
         for (int y = window.y1; y < window.y2; ++y) {
             for (int x = window.x1; x < window.x2; ++x) {
                 for (int c = 0; c < 4; ++c) {
-                    const bool ok1 = close(dst.at(results[0], x, y, c), dst.at(ref, x, y, c), bound);
-                    const bool ok2 = close(dst2.at(results[1], x, y, c), dst2.at(ref2, x, y, c), bound);
+                    const bool ok1 = closeSum(dst.at(results[0], x, y, c), dst.at(ref, x, y, c), 2. * std::ldexp( (double)dst.at(refAbs, x, y, c), 64 ),
+                                              2 * table.size(), &cancelled);
+                    const bool ok2 = closeSum(dst2.at(results[1], x, y, c), dst2.at(ref2, x, y, c), std::ldexp( (double)dst2.at(ref2Abs, x, y, c), 64 ),
+                                              tapTable.size(), &cancelled2);
                     bad += !ok1;
                     bad2 += !ok2;
                     if ( (!ok1 || !ok2) && (bad + bad2 <= 3) ) {
@@ -539,10 +600,15 @@ checkFilters(SxGPU::Device& dev,
         }
         check(bad == 0, fmt("ofxsGPUFilter1D, two passes through a scratch buffer, on the device (edge %g, edge rectangle +%g, %g samples differ)", edge, edgeRect.x2 - b.x2, bad));
         check(bad2 == 0, fmt("ofxsGPUGather2D on the device (edge %g, edge rectangle +%g, %g samples differ)", edge, edgeRect.x2 - b.x2, bad2));
+        std::printf("the filters on the device, edge %d, edge rectangle +%d: %d two-pass and %d gather samples accepted by the cancellation term\n",
+                    edge, edgeRect.x2 - b.x2, cancelled, cancelled2);
+        gReport.cancellationOnly[gReport.family] += cancelled + cancelled2;
     }
 }
 
-// the pixel functions (sxGPUTestPixel) on the device against the reference
+// the pixel functions (sxGPUTestPixel) on the device against the reference: the C++ reference build, or, on a device
+// that flushes subnormals, that build run with flush-to-zero (R13's model; the strict comparison with the C++
+// reference is counted for the pairing, checkSubnormalPairing())
 void
 checkPixelFunctions(SxGPU::Device& dev,
                     const OFX::RenderArguments& args)
@@ -550,7 +616,12 @@ checkPixelFunctions(SxGPU::Device& dev,
     const OfxRectI window = { 0, 0, 40, 30 };
     DeviceImage<float> src(dev, { 0, 0, 38, 30 }, 4, 21), mask(dev, window, 1, 22);
     DeviceImage<float> unp(dev, window, 4, -1), dst(dev, window, 4, -1), dst2(dev, window, 4, -1);
-    int bad = 0;
+    const bool flushing = gFlushes;
+    const bool model = flushing && SxGPUCompare::kHaveFlushToZero;
+    int bad = 0; // the samples that differ from the model's reference
+    int strict = 0; // those that differ from the C++ reference
+    int cancelled = 0; // the samples accepted by the cancellation term (closeMix)
+    int cancelledStrict = 0; // those of the strict comparison on a flushing device (not printed)
     for (int v = 0; v < 2 * 3 * 2 * 3; ++v) {
         R::SxGPUPixelParams p;
         std::memset( &p, 0, sizeof(p) );
@@ -572,28 +643,117 @@ checkPixelFunctions(SxGPU::Device& dev,
             render.launch( OFX::GPUKernels::sxGPUTestKernels, "sxGPUTestPixel", p,
                            { s, m, OFX::ofxsGPUOutput(u), OFX::ofxsGPUOutput(d), OFX::ofxsGPUOutput(d2) }, window );
         }
-        std::vector<float> ru( unp.host.size() ), rd( dst.host.size() ), rd2( dst2.host.size() );
-        R::forEachPixel(window, [&](int ix, int iy) {
-            R::sxGPUTestPixel( &p, src.bytes(), mask.bytes(), reinterpret_cast<std::uint8_t*>( ru.data() ), reinterpret_cast<std::uint8_t*>( rd.data() ),
-                               reinterpret_cast<std::uint8_t*>( rd2.data() ), ix, iy );
-        });
         const std::vector<float> gu = unp.readBack(), gd = dst.readBack(), gd2 = dst2.readBack();
-        // the unpremultiplied values reach |x| / FLT_EPSILON; the mix's terms that size times 2 |mix| (1 + FLT_MAX) + 1
-        const double scale = src.maxAbs() / FLT_EPSILON * (2. * 0.3 * (1. + FLT_MAX) + 1.);
+        // the reference's unpremultiplied values and its two outputs
+        struct Outputs
+        {
+            std::vector<float> u, d, d2;
+        };
+        auto run = [&](Outputs& o) {
+            o.u.assign(unp.host.size(), 0.f);
+            o.d.assign(dst.host.size(), 0.f);
+            o.d2.assign(dst2.host.size(), 0.f);
+            R::forEachPixel(window, [&](int ix, int iy) {
+                R::sxGPUTestPixel( &p, src.bytes(), mask.bytes(), bytesOf(o.u), bytesOf(o.d), bytesOf(o.d2), ix, iy );
+            });
+        };
+        Outputs ref, refFtz;
+        run(ref);
+        if (model) {
+            const SxGPUCompare::FlushToZero ftz;
+            run(refFtz);
+        }
+        const Outputs& mref = model ? refFtz : ref;
         for (int y = window.y1; y < window.y2; ++y) {
             for (int x = window.x1; x < window.x2; ++x) {
+                // the pixels that feed the mix: the source's (black outside its bounds) and the reference's
+                // unpremultiplied one; and the mask sample
+                const float* srcPix = src.pixel(src.host, x, y);
+                const float mk = mask.at(mask.host, x, y, 0);
                 for (int c = 0; c < 4; ++c) {
-                    const bool ok = close( unp.at(gu, x, y, c), unp.at(ru, x, y, c) ) && close( dst.at(gd, x, y, c), dst.at(rd, x, y, c), std::ldexp(scale, -22) ) &&
-                                    close( dst2.at(gd2, x, y, c), dst2.at(rd2, x, y, c), std::ldexp(scale, -22) );
+                    // R12 for the unpremultiplied value, and the mix's terms at this sample (mixScale) for the outputs
+                    auto same = [&](const Outputs& o, int* n) {
+                        const double scale = mixScale( { srcPix, unp.pixel(o.u, x, y) }, c, p.mm.mix, p.mm.domask ? (double)mk : 1. );
+
+                        return closeFloat( unp.at(gu, x, y, c), unp.at(o.u, x, y, c) ) && closeMix(dst.at(gd, x, y, c), dst.at(o.d, x, y, c), scale, n) &&
+                               closeMix(dst2.at(gd2, x, y, c), dst2.at(o.d2, x, y, c), scale, n);
+                    };
+                    const bool strictOk = same(ref, flushing ? &cancelledStrict : &cancelled);
+                    strict += !strictOk;
+                    const bool ok = !flushing ? strictOk : ( !model || same(refFtz, &cancelled) );
                     if ( !ok && (++bad <= 5) ) {
-                        std::printf("FAIL pixel functions case %d (%d, %d) c %d: unp %.9g/%.9g dst %.9g/%.9g dst2 %.9g/%.9g\n", v, x, y, c,
-                                    unp.at(gu, x, y, c), unp.at(ru, x, y, c), dst.at(gd, x, y, c), dst.at(rd, x, y, c), dst2.at(gd2, x, y, c), dst2.at(rd2, x, y, c));
+                        std::printf("FAIL pixel functions case %d (%d, %d) c %d: unp %.9g/%.9g dst %.9g/%.9g dst2 %.9g/%.9g%s\n", v, x, y, c,
+                                    unp.at(gu, x, y, c), unp.at(mref.u, x, y, c), dst.at(gd, x, y, c), dst.at(mref.d, x, y, c), dst2.at(gd2, x, y, c),
+                                    dst2.at(mref.d2, x, y, c), model ? " (reference with flush-to-zero)" : "");
                     }
                 }
             }
         }
     }
-    check(bad == 0, fmt("the pixel functions on the device (%g samples differ)", bad));
+    std::printf("the pixel functions on the device: %d samples accepted by the cancellation term\n", cancelled);
+    gReport.cancellationOnly[gReport.family] += cancelled;
+    if (flushing) {
+        gPairing.pixel += strict;
+    }
+    if (flushing && !model) {
+        std::printf("subnormal pairing: no flush-to-zero reference on this platform: the pixel functions not compared (%d samples "
+                    "differ from the C++ reference)\n", strict);
+    } else {
+        check(bad == 0, std::string("the pixel functions on the device") + (model ? ", against the reference with flush-to-zero" : "") +
+              fmt(" (%g samples differ)", bad));
+    }
+}
+
+// R13's pairing, on a device that flushes subnormals: the strict comparison of the float copy and of the pixel
+// functions with the C++ reference is an expected failure there (it must fail, so that a device or kernel change
+// that removes the difference is seen). Its twin is the comparison of every sample with the reference run with
+// flush-to-zero, at R12 and with the same class, which checkCopy() and checkPixelFunctions() make (doc/gpu-layer.md,
+// Section 8.4). On a device that keeps subnormals, the C++ reference is the only one, and it is compared strictly.
+void
+checkSubnormalPairing()
+{
+    if (!gFlushes) {
+        std::printf("subnormal pairing: the device keeps subnormals, compared strictly with the C++ reference\n");
+
+        return;
+    }
+    std::printf("XFAIL: strict comparison on a device that flushes subnormals: %d copy samples and %d pixel-function samples "
+                "differ from the C++ reference\n", gPairing.copy, gPairing.pixel);
+    check(gPairing.copy > 0 && gPairing.pixel > 0, "strict comparison fails on a device that flushes subnormals (expected failure; "
+                                                   "a pass means the difference is gone: update doc/gpu-layer.md, Section 8.4)");
+    std::printf(SxGPUCompare::kHaveFlushToZero ? "subnormal pairing: twin, the device against the reference with flush-to-zero: "
+                                                 "compared by the copy and pixel-function checks\n"
+                                               : "subnormal pairing: no flush-to-zero reference on this platform: no twin\n");
+}
+
+// The flush-to-zero mode (SxGPUCompare::FlushToZero) on the CPU, without a device: subnormals become 0 in it, as
+// inputs and as results, and are subnormals again after it, also when an exception ends it
+void
+checkFlushToZero()
+{
+    if (!SxGPUCompare::kHaveFlushToZero) {
+        std::printf("subnormal pairing: no flush-to-zero reference on this platform\n");
+
+        return;
+    }
+    volatile float s = 1e-40f, one = 1.f, tiny = 1e-20f;
+    // results (FTZ) and a compare with no result, which only reads its input (DAZ)
+    auto flushes = [&] { return (s * one == 0.f) && (tiny * tiny == 0.f) && !(s + 0.f > 0.f) && !(s > 0.f); };
+    auto keeps = [&] { return (s * one == 1e-40f) && (tiny * tiny > 0.f) && (s + 0.f > 0.f) && (s > 0.f); };
+    const bool before = keeps();
+    bool inside = false;
+    {
+        const SxGPUCompare::FlushToZero ftz;
+        inside = flushes();
+    }
+    const bool after = keeps();
+    try {
+        const SxGPUCompare::FlushToZero ftz;
+        throw std::runtime_error("a check that throws");
+    } catch (const std::runtime_error&) {
+    }
+    check(before && inside && after && keeps(), "flush-to-zero on the CPU: subnormals are 0 inside the scope, kept before, after it and after an "
+                                                "exception ended it");
 }
 
 // the subnormal probe, IEEE semantics and the parameter blocks' layout on the device; the results go to float images
@@ -1206,6 +1366,7 @@ main(int argc,
     const char* expectEnv = std::getenv("SX_GPU_EXPECT_REFUSAL");
     const std::string expectRefusal = expectEnv ? expectEnv : "";
     checkEmbedding();
+    checkFlushToZero();
     std::string why;
     std::unique_ptr<SxGPU::Device> dev = SxGPU::openDevice(&why);
     if (!dev) {
@@ -1260,6 +1421,7 @@ main(int argc,
     guarded("ofxsGPUCopyMaskMix, float RGB", [&] { checkCopy<float, 3>(*dev, args); });
     guarded("the filters", [&] { checkFilters(*dev, args); });
     guarded("the pixel functions", [&] { checkPixelFunctions(*dev, args); });
+    guarded("the strict comparison on a device that flushes subnormals", [&] { checkSubnormalPairing(); });
     guarded("the errors", [&] { checkErrors(*dev, args); });
     guarded("a failed render and the program cache", [&] { checkFailedRenderAndCache(*dev, args); });
     guarded("the submissions of the past renders", [&] { checkSubmissions(*dev, args); });
