@@ -196,12 +196,10 @@
 // keyUp (OFX 1.4 hosts). SupportExt's overlays take Shift and Control from it, which also gives the
 // modifiers pressed before the overlay got the focus when the host passes them.
 // OFXS_KEY_MODIFIER_SHIFT and OFXS_KEY_MODIFIER_CONTROL are the bits of getKeyModifiers(): the
-// consumers' own overlays use them too. OFXS_HAVE_KEY_MODIFIERS is always defined, for the
-// consumers that test it.
+// consumers' own overlays use them too.
 #if !defined(kOfxInteractPropKeyModifiers)
 #error "SupportExt needs NatronGitHub openfx 48851891 (2026-12-23) or later, whose ofxInteract.h has kOfxInteractPropKeyModifiers"
 #endif
-#define OFXS_HAVE_KEY_MODIFIERS 1
 #define OFXS_KEY_MODIFIER_SHIFT kOfxKeyModifierShift
 #define OFXS_KEY_MODIFIER_CONTROL kOfxKeyModifierControl
 
