@@ -69,7 +69,9 @@ jobs:
         run: command -v ninja >/dev/null || brew install ninja
       - name: Setup MSYS2 UCRT64
         # python and python-numpy: the Python of the twin tests (functional_grain_fit_twin needs numpy,
-        # functional_sector_star_twin only Python)
+        # functional_sector_star_twin only Python); pocl: a CPU OpenCL device for functional_gpu_runtime (registered
+        # below)
+        id: msys2
         if: runner.os == 'Windows'
         uses: msys2/setup-msys2@v2
         with:
@@ -79,7 +81,25 @@ jobs:
           install: >-
             git base-devel mingw-w64-ucrt-x86_64-cc mingw-w64-ucrt-x86_64-cmake mingw-w64-ucrt-x86_64-ninja
             mingw-w64-ucrt-x86_64-expat mingw-w64-ucrt-x86_64-ccache mingw-w64-ucrt-x86_64-python
-            mingw-w64-ucrt-x86_64-python-numpy
+            mingw-w64-ucrt-x86_64-python-numpy mingw-w64-ucrt-x86_64-pocl
+      - name: PoCL as an OpenCL device (Windows)
+        # ofxsGPUOpenCL.cpp loads OpenCL.dll from System32 only (doc/gpu-layer.md, Section 6.2): the runner's Khronos ICD
+        # loader, which finds its devices in the registry (HKLM\SOFTWARE\Khronos\OpenCL\Vendors, a DWORD 0 named by
+        # the ICD's full path), not in MSYS2's etc/OpenCL/vendors. MSYS2's PoCL is registered there; its DLLs are found
+        # on the Path of the MSYS2 shell that runs the tests. Without the loader, the step warns, and
+        # functional_gpu_runtime skips ("no OpenCL platform")
+        if: runner.os == 'Windows'
+        shell: pwsh
+        env:
+          MSYS2_LOCATION: ${{ steps.msys2.outputs.msys2-location }}
+        run: |
+          $dll = Join-Path $env:MSYS2_LOCATION 'ucrt64\bin\pocl.dll'
+          if (-not (Test-Path $dll)) { echo "::error::no $dll"; exit 1 }
+          if (-not (Test-Path "$env:SystemRoot\System32\OpenCL.dll")) { echo "::warning::no System32 OpenCL.dll: functional_gpu_runtime will skip" }
+          $key = 'HKLM:\SOFTWARE\Khronos\OpenCL\Vendors'
+          New-Item -Path $key -Force | Out-Null
+          New-ItemProperty -Path $key -Name $dll -PropertyType DWord -Value 0 -Force | Out-Null
+          echo "OpenCL ICD registered: $dll"
       - name: Compiler version
         run: |
           set -eo pipefail
