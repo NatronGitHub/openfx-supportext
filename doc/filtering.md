@@ -1363,13 +1363,15 @@ thread), Rows (compat) takes, against Rows, with Cubic and with Lanczos4:
 
 | Scene | Apple clang, arm64 | GCC 13, x86-64 |
 |---|---|---|
-| downscale by 3 | −4 %, −2.5 % | −12.5 %, −9.5 % |
-| perspective that shrinks the picture by about 3 | +14 %, +10.5 % | +27 %, +18 % |
-| keystone with Black Outside | +29 %, +27 % | +39 %, +37 % |
-| rotation by 20°, scaled by ½ | +10.5 %, +5 % | +3.5 %, +1 % |
-| the same with motion blur | +18 %, +13 % | +7.5 %, +3.5 % |
-| upscale by 2 | 0 %, −2.5 % | −18.5 %, −14.5 % |
-| translation by a fraction of a pixel with Black Outside | −14.5 %, −9 % | −17 %, −15.5 % |
+| downscale by 3 | +9.5 %, +9 % | +11 %, +5.5 % |
+| downscale by 8 | +30.5 %, +14.5 % | +25 %, +10 % |
+| perspective that shrinks the picture by about 3 | +20.5 %, +16.5 % | +41 %, +28.5 % |
+| keystone with Black Outside | +34 %, +30.5 % | +43.5 %, +37 % |
+| rotation by 20°, scaled by ½ | +19 %, +8 % | +13 %, +11.5 % |
+| the same with motion blur | +13 %, +13.5 % | +5.5 %, +2 % |
+| upscale by 2 | +1 %, +2 % | −15.5 %, −3 % |
+| translation by a fraction of a pixel with Black Outside | −10.5 %, −3 % | −10 %, −4.5 % |
+| rotation by 20°, in 16 tiles of 256 × 256 pixels | −10.5 %, −2 % | +3.5 %, +9 % |
 
 Rows' renders are bit-identical to those of Rows built without Rows (compat),
 with both compilers (`rows_bench hash`). The row buffer skips the taps of the
