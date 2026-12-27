@@ -27,6 +27,9 @@
 #ifndef openfx_supportext_ofxsAnalysisScope_h
 #define openfx_supportext_ofxsAnalysisScope_h
 
+#include <algorithm>
+#include <climits> // INT_MIN, INT_MAX
+#include <cmath>
 #include <string>
 
 #include "ofxOld.h" // kOfxImageEffectPropInAnalysis
@@ -93,6 +96,30 @@ public:
 private:
     ImageEffect& _effect;
 };
+
+// The whole frames of range, for an analysis that loops over them: *first = ceil(range.min) and
+// *last = floor(range.max), each clamped to [INT_MIN, INT_MAX] before the conversion to int, so that an
+// unbounded range does not overflow. A range with no whole frame in it gives *first > *last; so does a range
+// with a NaN bound, or one that lies wholly above INT_MAX or wholly below INT_MIN (*first = 1, *last = 0). A
+// loop up to *last == INT_MAX needs a counter wider than int.
+inline void
+ofxsFrameRangeToInts(const OfxRangeD& range,
+                     int* first,
+                     int* last)
+{
+    const double lo = std::ceil(range.min);
+    const double hi = std::floor(range.max);
+
+    // NaN fails every comparison, so the negated tests also catch it
+    if ( !(lo <= (double)INT_MAX) || !(hi >= (double)INT_MIN) ) {
+        *first = 1;
+        *last = 0;
+
+        return;
+    }
+    *first = (int)(std::max)( (double)INT_MIN, lo );
+    *last = (int)(std::min)( (double)INT_MAX, hi );
+}
 
 } // namespace OFX
 

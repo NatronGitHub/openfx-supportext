@@ -12,12 +12,17 @@
 // - MergeComponents::setClipOwnComponents asks for a connected clip's unmapped components when they are RGBA, RGB or
 //   Alpha, and for nothing otherwise (XY, None, or an unconnected clip);
 // - MergeComponents::inputComponentsDifferFromOutput is true only for a connected clip whose components are not the
-//   Output's.
+//   Output's;
+// - ofxsFrameRangeToInts (ofxsAnalysisScope.h) gives ceil(min) and floor(max), clamped to the int range, and
+//   first > last for a range without a whole frame;
+// - kOfxsCurveColourRed, Green, Blue and Alpha (ofxsParamHelpers.h) are the curve colours of the plug-ins.
 // Why: openfx-misc's Saturation, ColorCorrect, Anaglyph and SoftClip (rec709Luminance), Merge, AddMix and KeyMix
-// (the components helpers), Grain and Noise (mul0) each had a copy; their renders stay the same bit for bit with
+// (the components helpers), Grain and Noise (mul0), MinColor and ImageStatistics (ofxsFrameRangeToInts),
+// ColorLookup, Crosstalk and Sampler (the curve colours) each had a copy; their renders stay the same bit for bit with
 // the SupportExt one, which is the same code.
 //
 // Prints one line per failed check, and exits with 0 if all passed.
+#include <climits>
 #include <cmath>
 #include <cstdio>
 #include <limits>
@@ -27,10 +32,12 @@
 #include "MockHost.h"
 #include "SxCheck.h"
 
+#include "ofxsAnalysisScope.h"
 #include "ofxsLut.h"
 #include "ofxsMacros.h" // OVERRIDE
 #include "ofxsMerging.h"
 #include "ofxsNonFinite.h"
+#include "ofxsParamHelpers.h"
 
 using SxCheck::check;
 using SxCheck::sameBits;
@@ -196,6 +203,53 @@ checkClipHelpers()
         checkClipCase(c);
     }
 }
+void
+checkFrameRangeToInts()
+{
+    const double inf = std::numeric_limits<double>::infinity();
+    const double nan = std::numeric_limits<double>::quiet_NaN();
+    struct Case
+    {
+        double min, max;
+        int first, last;
+    };
+    const Case cases[] = {
+        { 1., 10., 1, 10 },
+        { 0.5, 9.5, 1, 9 },
+        { -2.25, -0.75, -2, -1 },
+        { -inf, inf, INT_MIN, INT_MAX },
+        { -1e30, 1e30, INT_MIN, INT_MAX },
+        { 3.25, 3.75, 4, 3 }, // no whole frame: first > last
+        // the empty ranges: a NaN bound, or wholly outside int
+        { 1., nan, 1, 0 },
+        { nan, 5., 1, 0 },
+        { 3e9, 4e9, 1, 0 },
+        { -4e9, -3e9, 1, 0 },
+        { 3e9, inf, 1, 0 },
+        { 2e9, 3e9, 2000000000, INT_MAX }, // partly above: clamped
+    };
+    for (const Case& c : cases) {
+        int first = 0, last = 0;
+        OFX::ofxsFrameRangeToInts(OfxRangeD{c.min, c.max}, &first, &last);
+        char what[128];
+        std::snprintf(what, sizeof(what), "ofxsFrameRangeToInts(%g, %g) = %d, %d, expected %d, %d",
+                      c.min, c.max, first, last, c.first, c.last);
+        check(first == c.first && last == c.last, what);
+    }
+}
+
+void
+checkCurveColours()
+{
+    check(OFX::kOfxsCurveColourRed.r == 0.711519527404004 && OFX::kOfxsCurveColourRed.g == 0.164533420851110 &&
+          OFX::kOfxsCurveColourRed.b == 0.164533420851110, "the red curve colour");
+    check(OFX::kOfxsCurveColourGreen.r == 0. && OFX::kOfxsCurveColourGreen.g == 0.546986106552894 &&
+          OFX::kOfxsCurveColourGreen.b == 0., "the green curve colour");
+    check(OFX::kOfxsCurveColourBlue.r == 0.288480472595996 && OFX::kOfxsCurveColourBlue.g == 0.288480472595996 &&
+          OFX::kOfxsCurveColourBlue.b == 0.835466579148890, "the blue curve colour");
+    check(OFX::kOfxsCurveColourAlpha.r == 0.398979 && OFX::kOfxsCurveColourAlpha.g == 0.398979 &&
+          OFX::kOfxsCurveColourAlpha.b == 0.398979, "the alpha curve colour");
+}
 } // namespace
 
 int
@@ -206,6 +260,8 @@ main()
     checkMul0();
     checkPixelInComponents();
     checkClipHelpers();
+    checkFrameRangeToInts();
+    checkCurveColours();
 
     return SxCheck::summary("shared helpers");
 }
