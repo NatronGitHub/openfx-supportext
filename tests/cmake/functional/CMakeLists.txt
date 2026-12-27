@@ -155,8 +155,9 @@ add_subdirectory(otherdir)
 #      within 1e-5;
 #    - rows_compat: Rows (compat) renders as the reference host's Transform and CornerPin2D, and openfx-misc's Card3D
 #      on it, defects included, on its 32-bit float renders (rows_compat.inc), per pixel and through the row buffer, within 1e-5; the scenes it
-#      does not reproduce are strict expected failures at 1e-5, each with a twin bound (see rows_compat.cpp); and the
-#      rules of its defects on their own;
+#      does not reproduce are strict expected failures at 1e-5, each with a twin bound (see rows_compat.cpp); its
+#      infinite and NaN samples (rows_compat_inf.inc), the same NaN or infinity as the reference or within 1e-5, the
+#      NaNs that it does not reproduce strict expected failures with a twin; and the rules of its defects on their own;
 #    - rows_buffer: Rows' row buffer (OfxsFilterRowsRow) renders as Rows per pixel, through
 #      transform3x3InterpolateRow: within a few float ulps for affine transforms (the column sums come first), within
 #      the rounding of the row's line in perspective, in tiles as in whole rows, and with threads as without;

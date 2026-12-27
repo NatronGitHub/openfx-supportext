@@ -145,8 +145,10 @@ class ExpressionTest(unittest.TestCase):
     def test_expressions(self):
         ys, xs = np.mgrid[0:24, 0:20].astype(float)
         env = {'fmod': np.fmod, 'floor': np.floor, 'x': xs, 'y': ys,
-               'np': np}
+               'inf': np.inf, 'nan': np.nan, 'np': np}
         check = np.fmod(np.floor(xs / 4) + np.floor(ys / 4), 2)
+        at = (xs == 13) & (ys == 13)
+        nxt = (xs == 14) & (ys == 13)
         cases = [
             ('(x + 0.5) / 32', (xs + .5) / 32),
             ('x == 7 ? 1 : 0', (xs == 7).astype(float)),
@@ -155,12 +157,29 @@ class ExpressionTest(unittest.TestCase):
             (rc.CHECK, check),
             ('-0.25 + 1.75 * ' + rc.CHECK, -.25 + 1.75 * check),
             ('0.5', np.full(xs.shape, .5)),
+            # the job inf's sources: inf and nan, three operands of &&, a
+            # ternary in parentheses
+            (rc.INF_SOURCES[0][1], np.where(at, np.inf, 0.)),
+            (rc.INF_SOURCES[1][1], np.where(at | nxt, np.inf, 0.)),
+            (rc.INF_SOURCES[4][1],
+             np.where(at, np.inf, np.where(nxt, -np.inf, 0.))),
+            (rc.INF_SOURCES[5][1], np.where(at, np.nan, 0.)),
         ]
         for e, want in cases:
             with self.subTest(e=e):
                 # pylint: disable-next=eval-used
                 got = np.broadcast_to(eval(rc._npexpr(e), env), xs.shape)
                 np.testing.assert_array_equal(got, want)
+
+    def test_inf_job(self):
+        sc = rc.inf_scenes()
+        self.assertEqual(len(sc), len(rc.INF_SOURCES)
+                         * (len(rc.INF_TRANSFORMS) * len(rc.INF_FILTERS) + 1))
+        self.assertEqual(len({s['name'] for s in sc}), len(sc))
+        self.assertTrue(all(s['noexr'] and s['sample'] == list(rc.INF_WINDOW)
+                            for s in sc))
+        self.assertEqual([s['name'] for s in sc if s['knobs']['clamp']],
+                         [n + '/s2/cubic/clamp' for n, _ in rc.INF_SOURCES])
 
 
 class RenderTest(unittest.TestCase):

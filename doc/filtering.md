@@ -102,7 +102,8 @@ Transform3x3 list the last three only with `eFilterSetSinc`.
     meet, the two can give opposite infinities, or an infinity against a
     finite value (with Deringing, +inf against 0), in either direction. Only a
     NaN sample gives NaN. Rows (compat) keeps its plain sums, unguarded, where
-    infinities of both signs give NaN.
+    infinities of both signs give NaN, as the reference host's Rows does
+    (measured, see "Rows (compat)").
   - **Both:** each pass is clamped to its range, then (Rows' first pass)
     clipped, and the output is clipped last.
   - **At the identity** (where the plug-in sees one: no transform, or a
@@ -1092,10 +1093,22 @@ type (`OfxsFilterRowsTraits` for Rows, `OfxsFilterRowsCompatTraits` for Rows
 each row. Rows' renders do not change, bit for bit (on Apple clang and GCC),
 and neither does its speed (see the cost, below).
 
-**Infinite samples.** Rows (compat) keeps its plain sums: where infinities
-of both signs meet in a sum, or an infinite sample has a weight of 0, it
-gives NaN, as plain float arithmetic does. Rows takes their limit instead
-(see Clamp, above); that difference is not measured on the reference.
+**Infinite samples.** Rows (compat) keeps its plain sums, as the reference
+does: where infinities of both signs meet in a sum, it gives NaN, as plain
+float arithmetic does, and a negative lobe turns an infinite sample into the
+infinity of the other sign. Rows takes their limit instead (see Clamp,
+above): where the two signs meet, it gives the infinity of the larger weight.
+Measured on black-box renders of a source whose red channel holds +inf, −inf
+or NaN at one pixel, or two infinities side by side, of the same sign or of
+opposite signs, on backgrounds of 0, 0.25 and a ramp, scaled down by 2, 3
+and 8, and rotated by 30° and scaled down by 3, with Impulse, Bilinear,
+Cubic, Mitchell and Lanczos4, and with Clamp (126 scenes, 8 × 8 output pixels
+each around the samples, 1238 of them not finite in the reference): wherever
+the reference gives a finite value or an infinity, Rows (compat) gives the
+same, the finite values within 4.2e-7, and it gives NaN only where the
+reference does. Rows gives an infinity at 140 of those NaN pixels, where
+infinities of both signs meet. The reference gives NaN at 286 more pixels,
+which neither reproduces (see "What remains").
 
 **The differences from Rows.** Each one is the reference's, measured on its
 renders (black-box renders of 32-bit float pictures, sampled at pixel
@@ -1214,6 +1227,22 @@ found explains. Rows (compat) differs from it there, as Rows does:
 - **Card3D, skewed by 20° and rotated by 30°.** Eleven pixels near ties of
   the table differ by 1e-3 to 2.7e-3, and one pixel at the edge by 6.4e-2, in
   both modes, for a reason not found.
+- **Non-finite samples at a weight of 0.** On the renders of infinite and
+  NaN samples (see "Infinite samples", above), the reference gives NaN at
+  286 pixels where Rows (compat) gives a finite value (270) or an infinity
+  (16), always next to the pixels that read the sample. Scaled down, with
+  Bilinear and Cubic, these are the two output pixels on either side of
+  them along the row: along the row, the reference reads the source pixels
+  at a distance of up to 2 from the sample in the filter's coordinates (2
+  pixels times the downscale), where the kernels of Bilinear and Cubic end
+  at 1, and a weight of 0 times an infinity or a NaN is NaN; across the row
+  it does not read them.
+  Rows (compat), like Rows, skips the taps of weight 0. Mitchell and
+  Lanczos4, of radius 2, show no such pixel when scaled down, but rotated by
+  30° and scaled down by 3 (where the rows of the source and of the output
+  differ) one pixel with Lanczos4, and 7 to 13 with Bilinear and Cubic,
+  differ in the same way. Only non-finite samples show it: a weight of 0
+  changes no finite sum.
 - **The edge repeated along the row, beyond those measured.** Only
   translations, skews, scales and a small rotation were measured. Other
   transforms with ∂fx/∂x = 1 (a flip of y, a skew with a perspective) follow
@@ -1281,9 +1310,15 @@ each with a twin that allows its pixels past 1e-5 up to a bound, set just
 above the deviation measured with Apple clang on arm64 and GCC on x86-64 (CI
 prints the deviations of every platform). It also checks the rules on their
 own: the entries at 48 and beyond, on ties and off them, the pixels that the
-cut renders, and the transforms that repeat the edge. `parity/rows_compat.py`
-writes its table (`rows_compat.inc`) from the reference's renders and
-`tests/cmake/tools/rows_compat_measure.cpp`. `functional_rows_buffer` renders
+cut renders, and the transforms that repeat the edge. On the 126 scenes of
+infinite and NaN samples (`rows_compat_inf.inc`), it compares the red
+channel, which holds them, per pixel and through the row buffer: the same
+NaN or infinity, or within 1e-5. The 59 scenes where the reference reads a
+non-finite sample at a weight of 0 are strict expected failures, each with
+a twin that allows exactly the pixels measured, all of them NaN in the
+reference. `parity/rows_compat.py` writes its tables (`rows_compat.inc`,
+and `rows_compat_inf.inc` from its job `inf`) from the reference's renders
+and `tests/cmake/tools/rows_compat_measure.cpp`. `functional_rows_buffer` renders
 Rows (compat) through the row buffer against its per-pixel render, in every
 mode, in tiles and with threads, translations and skews included;
 `functional_prefilter_rows` checks the widths in perspective against the

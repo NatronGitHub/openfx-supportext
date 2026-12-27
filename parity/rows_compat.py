@@ -57,8 +57,16 @@ nodes and its Python API):
       on the implementation at the time: regenerate after a change to
       Rows (compat), and check the twins on every CI platform.
 
-jobs, scenes and inc need numpy; render needs the reference host, through
-$REFHOST_RUN (refhost.py). Inside the host, rows_compat.py capture
+  rows_compat.py infinc DIR OUT
+      writes OUT (rows_compat_inf.inc) from DIR/inf.json and
+      DIR/measure/inf.out (the scenes and rows_compat_measure steps of the
+      job inf): the scenes of non-finite samples, the reference's red
+      channel over their window (the only channel that holds them), and the
+      twins of the scenes where Rows (compat) still differs (kInfResiduals:
+      the pixels where the reference is NaN and Rows (compat) is not).
+
+jobs, scenes, inc and infinc need numpy; render needs the reference host,
+through $REFHOST_RUN (refhost.py). Inside the host, rows_compat.py capture
 DIR/jobs/<job>.json runs one job's capture by hand.
 """
 import json
@@ -208,6 +216,52 @@ def _line(name, n, k, nf, sample=(256 - 9, 256, 256 + 10, 257)):
     return s
 
 
+# the sources of the job inf: the red channel holds non-finite samples about
+# (13, 13), isolated or side by side, on backgrounds of 0, 0.25 and a ramp
+# (the reference's Expression node takes inf and nan); G a ramp, B 0.5, A 1
+INF_SOURCES = (
+    ('pinf0', '(x == 13 && y == 13) ? inf : 0'),
+    ('pinf2', '(x >= 13 && x <= 14 && y == 13) ? inf : 0'),
+    ('pinframp', '(x == 13 && y == 13) ? inf : (x + 0.5) / 32'),
+    ('ninf25', '(x == 13 && y == 13) ? -(inf) : 0.25'),
+    ('pninf',
+     '(x == 13 && y == 13) ? inf : ((x == 14 && y == 13) ? -(inf) : 0)'),
+    ('nan0', '(x == 13 && y == 13) ? nan : 0'))
+# the downscales of the job inf, about the centre of the 32 x 32 format
+INF_TRANSFORMS = (
+    ('s2', {'scale': .5, 'center': [16, 16]}),
+    ('s3', {'scale': 1. / 3, 'center': [16, 16]}),
+    ('s8', {'scale': .125, 'center': [16, 16]}),
+    ('r30s3', {'rotate': 30, 'scale': 1. / 3, 'center': [16, 16]}))
+INF_FILTERS = ('cubic', 'impulse', 'linear', 'Mitchell', 'Lanczos4')
+# the window of the job inf: every non-finite pixel of the reference's
+# renders, and their finite neighbours
+INF_WINDOW = (12, 12, 20, 20)
+
+
+def inf_scenes():
+    """The scenes of the job inf.
+
+    Returns:
+        For each of INF_SOURCES, its downscales (INF_TRANSFORMS) with each of
+        INF_FILTERS, then its downscale by 2 with Cubic and Clamp; named
+        <source>/<downscale>/<filter>[/clamp], with no OpenEXR render.
+    """
+    out = []
+    for sname, expr in INF_SOURCES:
+        src = [expr, '(y + 0.5) / 32', '0.5', '1']
+        cases = [(tn, k, nf, False) for tn, k in INF_TRANSFORMS
+                 for nf in INF_FILTERS]
+        cases.append(INF_TRANSFORMS[0] + ('cubic', True))
+        for tn, k, nf, clamp in cases:
+            sc = _tr('%s/%s/%s%s' % (sname, tn, nf, '/clamp' if clamp else ''),
+                     k, nf, src=src, sample=INF_WINDOW)
+            sc['knobs']['clamp'] = clamp
+            sc['noexr'] = True
+            out.append(sc)
+    return out
+
+
 def make_jobs(misc_cases=None):
     """The capture jobs.
 
@@ -345,6 +399,9 @@ def make_jobs(misc_cases=None):
                 s['noexr'] = True
                 d3d.append(s)
     jobs['d3d'] = d3d
+    # inf: non-finite samples (doc/filtering.md, "Rows (compat)", infinite
+    # samples)
+    jobs['inf'] = inf_scenes()
     # misc: openfx-misc's tests/nuke cases of Transform, CornerPin2D and
     # Card3D (no masks, twins, motion blur)
     if misc_cases:
@@ -682,19 +739,36 @@ def scene_h(sc):
     return None, sc['node']
 
 
+def _enclosed(e):
+    """Whether e is one parenthesised expression, (...)."""
+    if not (e.startswith('(') and e.endswith(')')):
+        return False
+    depth = 0
+    for i, c in enumerate(e):
+        depth += (c == '(') - (c == ')')
+        if depth == 0 and i < len(e) - 1:
+            return False
+    return True
+
+
 def _npexpr(e):
     """A source expression as a Python expression on numpy arrays.
 
     Rewrites the C forms that the jobs' expressions use: a ternary
-    c ? a : b, as np.where(c, a, b), and a && b, as (a) & (b). The rest
-    (comparisons, arithmetic, fmod, floor) is already valid Python.
+    c ? a : b, as np.where(c, a, b) (a ternary in parentheses too), and
+    a && b && ..., as ((a) & (b) & ...), each operand a comparison. The rest
+    (comparisons, arithmetic, fmod, floor, inf and nan) is already valid
+    Python.
 
     Args:
         e: the expression, as the reference's Expression node takes it.
 
     Returns:
-        The Python expression, of x, y, fmod, floor and np.
+        The Python expression, of x, y, fmod, floor, inf, nan and np.
     """
+    e = e.strip()
+    if '?' in e and _enclosed(e):
+        return '(%s)' % _npexpr(e[1:-1])
     m = re.match(r'^\s*(.*?)\s*\?\s*(.*?)\s*:\s*(.*)$', e)
     if m:
         return 'np.where(%s, %s, %s)' % (_npexpr(m.group(1)),
@@ -702,8 +776,8 @@ def _npexpr(e):
                                          _npexpr(m.group(3)))
     if '&&' not in e:
         return e
-    return re.sub(r'\(?([^()&]+?)\)?\s*&&\s*\(?([^()&]+?)\)?$',
-                  r'(\1) & (\2)', e)
+    inner = e[1:-1] if _enclosed(e) else e
+    return '(%s)' % ' & '.join('(%s)' % a.strip() for a in inner.split('&&'))
 
 
 def _run_lengths(vals):
@@ -747,7 +821,7 @@ def write_scenes(d, jobs):
                 box = sc['crop'] or [0, 0, fw, fh]
                 ys, xs = np.mgrid[box[1]:box[3], box[0]:box[2]].astype(float)
                 env = {'fmod': np.fmod, 'floor': np.floor, 'x': xs, 'y': ys,
-                       'np': np}
+                       'inf': np.inf, 'nan': np.nan, 'np': np}
                 # The expressions come from this script's own job files
                 # (make_jobs(), or openfx-misc's cases), never from a user.
                 # pylint: disable-next=eval-used
@@ -1085,6 +1159,108 @@ def write_inc(d, out):
           'residuals')
 
 
+# the RowsCompatInfSource of functional_rows_compat of each of INF_SOURCES
+INF_KINDS = {'pinf0': 'kRowsCompatInfPlus', 'pinf2': 'kRowsCompatInfPair',
+             'pinframp': 'kRowsCompatInfRamp', 'ninf25': 'kRowsCompatInfMinus',
+             'pninf': 'kRowsCompatInfOpposite', 'nan0': 'kRowsCompatInfNaN'}
+
+# the comment at the top of rows_compat_inf.inc
+INF_HEADER = (
+    "// rows_compat_inf.inc: the reference host's Transform renders of"
+    " non-finite samples for functional_rows_compat,\n"
+    "// 32-bit float, written by parity/rows_compat.py (infinc) from"
+    " black-box renders of the reference host (the job\n"
+    "// inf), sampled at pixel centres: per scene its name, the source, the"
+    " filter, the Clamp (negatives clipped), the\n"
+    "// inverse transform in pixels (output to source), the window compared"
+    " and its first value in kRowsCompatInfRed,\n"
+    "// the reference's red channel over the window, row by row from the"
+    " bottom (the other channels are finite); then\n"
+    "// the twins of the scenes where Rows (compat) still differs"
+    " (kInfResiduals): the pixels where the reference is NaN\n"
+    "// and Rows (compat) is not, where the reference reads a non-finite"
+    " sample at a weight of 0 (doc/filtering.md,\n"
+    "// \"Rows (compat)\", infinite samples).\n")
+
+
+def _same(a, b):
+    """Whether two values agree: both NaN, the same infinity, or finite
+    within TOLERANCE."""
+    if math.isnan(a) or math.isnan(b):
+        return math.isnan(a) and math.isnan(b)
+    if math.isinf(a) or math.isinf(b):
+        return a == b
+    return abs(a - b) <= TOLERANCE
+
+
+def _inf_float(c):
+    """c as a C++ float of rows_compat_inf.inc: kInf, -kInf, kNaN, or a
+    literal."""
+    if math.isnan(c):
+        return 'kNaN'
+    if math.isinf(c):
+        return 'kInf' if c > 0 else '-kInf'
+    return _float(c)
+
+
+def write_infinc(d, out):
+    """Writes rows_compat_inf.inc from the job inf's capture and measurement.
+
+    Args:
+        d: the work directory, with d/inf.json, d/measure/inf.out and
+            d/measure/inf.meta.json.
+        out: the file to write.
+
+    Raises:
+        ValueError: Rows (compat) differs from the reference at a pixel where
+            the reference is not NaN (a difference that no residual covers).
+    """
+    with open(os.path.join(d, 'measure', 'inf.meta.json'),
+              encoding='utf-8') as f:
+        metas = {m['name']: m for m in json.load(f)}
+    scenes, red, residuals = [], [], []
+    for name, sc in _ref(d, 'inf').items():
+        r = np.array(sc['values'], float)[..., 0]
+        rr = _renders(d, 'inf', name)
+        modes = [np.array(rr[m]).reshape(r.shape + (4,))[..., 0]
+                 for m in ('compat/pixel', 'compat/buffer')]
+        x1, y1, x2, y2 = sc['sample']
+        past = 0
+        for (j, i), v in np.ndenumerate(r):
+            bad = [not _same(m[j, i], v) for m in modes]
+            if any(bad) and not math.isnan(v):
+                raise ValueError('%s: Rows (compat) differs at (%d, %d),'
+                                 ' where the reference is %r'
+                                 % (name, x1 + i, y1 + j, v))
+            past += any(bad)
+        k = sc['knobs']
+        scenes.append(
+            '    { "%s", %s, OFX::eFilter%s, %s, { %s }, { %d, %d, %d, %d },'
+            ' %d },' % (
+                name, INF_KINDS[name.split('/')[0]],
+                FILTER_ENUMS[k['filter']], 'true' if k['clamp'] else 'false',
+                ', '.join(repr(float(v)) for v in metas[name]['H']),
+                x1, y1, x2, y2, len(red)))
+        red += r.flatten().tolist()
+        if past:
+            residuals.append(
+                '    { "%s", %d }, // %d pixel%s where only the reference is'
+                ' NaN' % (name, past, past, 's' if past > 1 else ''))
+    with open(out, 'w', encoding='utf-8') as f:
+        f.write(INF_HEADER)
+        f.write('const RowsCompatInfScene kRowsCompatInfScenes[] = {\n'
+                + '\n'.join(scenes) + '\n};\n\n')
+        f.write('const float kRowsCompatInfRed[] = {\n')
+        w = INF_WINDOW[2] - INF_WINDOW[0]
+        for i in range(0, len(red), w):
+            f.write('    %s,\n' % ', '.join(_inf_float(c)
+                                            for c in red[i:i + w]))
+        f.write('};\n\n')
+        f.write('const InfResidual kInfResiduals[] = {\n'
+                + '\n'.join(residuals) + '\n};\n')
+    print(len(scenes), 'scenes', len(residuals), 'residuals')
+
+
 def main(argv):
     """Runs the step that argv names (see the module's docstring).
 
@@ -1104,6 +1280,8 @@ def main(argv):
         write_scenes(argv[1], argv[2:])
     elif len(argv) == 3 and argv[0] == 'inc':
         write_inc(argv[1], argv[2])
+    elif len(argv) == 3 and argv[0] == 'infinc':
+        write_infinc(argv[1], argv[2])
     else:
         sys.stderr.write(__doc__)
         return 2

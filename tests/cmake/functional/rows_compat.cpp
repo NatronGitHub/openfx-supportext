@@ -17,6 +17,12 @@
 //   failures at 1e-5, each with a passing twin, the pixels allowed past 1e-5 and a bound on them, set just above the
 //   deviation measured on macOS arm64 (Apple clang) and Linux x86-64 (GCC);
 // - Rows itself on the same scenes, for information (it differs where the defects are);
+// - non-finite samples (+inf, -inf, NaN, alone or side by side, rows_compat_inf.inc): Rows (compat) keeps its plain
+//   sums, as the reference does (inf - inf is NaN, a negative lobe makes -inf), on the reference's red channel, per
+//   pixel and through the row buffer, the same NaN or infinity or within 1e-5; where the reference reads a non-finite
+//   sample at a weight of 0 (along the row with Bilinear and Cubic), it is NaN and Rows (compat) is not: those
+//   scenes (kInfResiduals) are strict expected failures, each with a twin, exactly those pixels, all of them NaN in
+//   the reference;
 // - the rules on their own:
 //   - Mitchell's table;
 //   - the taps near a tie, in single precision;
@@ -34,6 +40,7 @@
 #include <cstddef>
 #include <cstdio>
 #include <cstring>
+#include <limits>
 #include <memory>
 #include <vector>
 
@@ -95,6 +102,42 @@ struct Residual
 
 #include "rows_compat.inc"
 
+// The sources of the scenes of non-finite samples (the job inf of parity/rows_compat.py), on 32 x 32: R holds them
+// about (13, 13), G = (y + 0.5) / 32, B = 0.5, A = 1
+enum RowsCompatInfSource
+{
+    kRowsCompatInfPlus, // R = +inf at (13, 13), 0 elsewhere
+    kRowsCompatInfPair, // R = +inf at (13, 13) and (14, 13), 0 elsewhere
+    kRowsCompatInfRamp, // R = +inf at (13, 13), (x + 0.5) / 32 elsewhere
+    kRowsCompatInfMinus, // R = -inf at (13, 13), 0.25 elsewhere
+    kRowsCompatInfOpposite, // R = +inf at (13, 13), -inf at (14, 13), 0 elsewhere
+    kRowsCompatInfNaN, // R = NaN at (13, 13), 0 elsewhere
+};
+
+struct RowsCompatInfScene
+{
+    const char* name;
+    RowsCompatInfSource source;
+    OFX::FilterEnum filter;
+    bool clamp; // the reference's Clamp: negative outputs clipped to 0
+    double H[9]; // the inverse transform in pixels, output to source
+    int window[4]; // the output pixels compared: x1, y1, x2, y2
+    int first; // the window's first value in kRowsCompatInfRed
+};
+
+// The scenes of non-finite samples that Rows (compat) does not reproduce: strict expected failures, each with its
+// twin, exactly `pixels` pixels where the reference is NaN and Rows (compat) is not (and none other)
+struct InfResidual
+{
+    const char* name;
+    int pixels;
+};
+
+constexpr float kInf = std::numeric_limits<float>::infinity();
+constexpr float kNaN = std::numeric_limits<float>::quiet_NaN();
+
+#include "rows_compat_inf.inc"
+
 constexpr double kTolerance = 1e-5;
 
 void
@@ -113,14 +156,37 @@ struct Source
     SxMock::Props props;
     std::unique_ptr<OFX::Image> image;
 
-    explicit Source(const RowsCompatScene& sc)
+    // the source on rod, of pixel aspect ratio par, each pixel's RGBA from fill(x, y, p)
+    template <class Fill>
+    Source(const int (&rod)[4],
+           double par,
+           const Fill& fill)
     {
-        const int x1 = sc.rod[0], y1 = sc.rod[1], x2 = sc.rod[2], y2 = sc.rod[3];
+        const int x1 = rod[0], y1 = rod[1], x2 = rod[2], y2 = rod[3];
         const int w = x2 - x1;
         data.resize( (size_t)w * (y2 - y1) * 4 );
         for (int y = y1; y < y2; ++y) {
             for (int x = x1; x < x2; ++x) {
-                float* p = &data[( (size_t)(y - y1) * w + (x - x1) ) * 4];
+                fill( x, y, &data[( (size_t)(y - y1) * w + (x - x1) ) * 4] );
+            }
+        }
+        props.p[kOfxImagePropData] = { (void*)&data[0] };
+        props.i[kOfxImagePropRowBytes] = { (int)(w * 4 * sizeof(float)) };
+        props.d[kOfxImagePropPixelAspectRatio] = { par };
+        props.s[kOfxImageEffectPropComponents] = { kOfxImageComponentRGBA };
+        props.s[kOfxImageEffectPropPixelDepth] = { kOfxBitDepthFloat };
+        props.s[kOfxImageEffectPropPreMultiplication] = { kOfxImagePreMultiplied };
+        props.i[kOfxImagePropRegionOfDefinition] = { x1, y1, x2, y2 };
+        props.i[kOfxImagePropBounds] = { x1, y1, x2, y2 };
+        props.s[kOfxImagePropField] = { kOfxImageFieldNone };
+        props.s[kOfxImagePropUniqueIdentifier] = { "source" };
+        props.d[kOfxImageEffectPropRenderScale] = { 1., 1. };
+        image.reset( new OFX::Image( props.handle() ) );
+    }
+
+    // the source of a scene of rows_compat.inc
+    explicit Source(const RowsCompatScene& sc)
+        : Source(sc.rod, sc.par, [&sc](int x, int y, float* p) {
                 const float checker = (float)std::fmod(std::floor(x / 4.) + std::floor(y / 4.), 2.);
                 switch (sc.source) {
                 case kRowsCompatRamps:
@@ -163,20 +229,39 @@ struct Source
                     p[3] = 1.f;
                     break;
                 }
-            }
-        }
-        props.p[kOfxImagePropData] = { (void*)&data[0] };
-        props.i[kOfxImagePropRowBytes] = { (int)(w * 4 * sizeof(float)) };
-        props.d[kOfxImagePropPixelAspectRatio] = { sc.par };
-        props.s[kOfxImageEffectPropComponents] = { kOfxImageComponentRGBA };
-        props.s[kOfxImageEffectPropPixelDepth] = { kOfxBitDepthFloat };
-        props.s[kOfxImageEffectPropPreMultiplication] = { kOfxImagePreMultiplied };
-        props.i[kOfxImagePropRegionOfDefinition] = { x1, y1, x2, y2 };
-        props.i[kOfxImagePropBounds] = { x1, y1, x2, y2 };
-        props.s[kOfxImagePropField] = { kOfxImageFieldNone };
-        props.s[kOfxImagePropUniqueIdentifier] = { "source" };
-        props.d[kOfxImageEffectPropRenderScale] = { 1., 1. };
-        image.reset( new OFX::Image( props.handle() ) );
+            })
+    {
+    }
+
+    // the source of a scene of rows_compat_inf.inc
+    explicit Source(RowsCompatInfSource kind)
+        : Source({ 0, 0, 32, 32 }, 1., [kind](int x, int y, float* p) {
+                const bool at = (x == 13 && y == 13), next = (x == 14 && y == 13);
+                switch (kind) {
+                case kRowsCompatInfPlus:
+                    p[0] = at ? kInf : 0.f;
+                    break;
+                case kRowsCompatInfPair:
+                    p[0] = (at || next) ? kInf : 0.f;
+                    break;
+                case kRowsCompatInfRamp:
+                    p[0] = at ? kInf : (float)( (x + 0.5) / 32 );
+                    break;
+                case kRowsCompatInfMinus:
+                    p[0] = at ? -kInf : 0.25f;
+                    break;
+                case kRowsCompatInfOpposite:
+                    p[0] = at ? kInf : (next ? -kInf : 0.f);
+                    break;
+                case kRowsCompatInfNaN:
+                    p[0] = at ? kNaN : 0.f;
+                    break;
+                }
+                p[1] = (float)( (y + 0.5) / 32 );
+                p[2] = 0.5f;
+                p[3] = 1.f;
+            })
+    {
     }
 };
 
@@ -188,40 +273,64 @@ struct Result
     int past = 0;
 };
 
-Result
-render(const RowsCompatScene& sc,
-       const Source& src,
-       bool compat,
-       bool buffer)
+// The window (x1, y1, x2, y2) of src transformed by the inverse transform Hm, Black Outside, on a format of fw x fh,
+// with Rows (compat) or Rows, per pixel or through the row buffer: RGBA, row by row; empty if the filter is unknown
+std::vector<float>
+renderWindow(const Source& src,
+             OFX::FilterEnum filter,
+             bool clamp,
+             const double (&Hm)[9],
+             int fw,
+             int fh,
+             const int (&window)[4],
+             bool compat,
+             bool buffer)
 {
-    const OFX::Matrix3x3 H(sc.H[0], sc.H[1], sc.H[2], sc.H[3], sc.H[4], sc.H[5], sc.H[6], sc.H[7], sc.H[8]);
+    const OFX::Matrix3x3 H(Hm[0], Hm[1], Hm[2], Hm[3], Hm[4], Hm[5], Hm[6], Hm[7], Hm[8]);
     OFX::Transform3x3Sampling s = { src.image.get(), src.image->getBounds(), true, false, false, false };
-    if (sc.clamp) {
+    if (clamp) {
         s.clampMode = OFX::FilterClampEnum::eFilterClampNegative;
         s.clipNegative = true;
     }
     s.rows = true;
     s.rowsCompat = compat;
     s.rowsFormat = true;
-    s.format = { 0, 0, sc.w, sc.h };
+    s.format = { 0, 0, fw, fh };
     OFX::OfxsFilterRowsScratch scratch;
     s.rowsScratch = buffer ? &scratch : nullptr;
     void (*interpolateRow)(const OFX::Transform3x3Sampling&, const OFX::Matrix3x3&, int, int, int, float*) = nullptr;
-    const bool known = OFX::ofxsFilterDispatch<OFX::eFilterSetSinc>(sc.filter, false, [&](auto f, auto /*c*/) {
+    const bool known = OFX::ofxsFilterDispatch<OFX::eFilterSetSinc>(filter, false, [&](auto f, auto /*c*/) {
         interpolateRow = &OFX::transform3x3InterpolateRow<float, 4, decltype(f)::value>;
     });
-    Result r;
+    std::vector<float> out;
     if (!known || !interpolateRow) {
+        return out;
+    }
+    const int x1 = window[0], y1 = window[1], x2 = window[2], y2 = window[3];
+    const int w = x2 - x1;
+    out.resize( (size_t)w * (y2 - y1) * 4 );
+    for (int y = y1; y < y2; ++y) {
+        interpolateRow(s, H, y, x1, x2, &out[(size_t)(y - y1) * w * 4]);
+    }
+
+    return out;
+}
+
+Result
+render(const RowsCompatScene& sc,
+       const Source& src,
+       bool compat,
+       bool buffer)
+{
+    const std::vector<float> out = renderWindow(src, sc.filter, sc.clamp, sc.H, sc.w, sc.h, sc.window, compat, buffer);
+    Result r;
+    if ( out.empty() ) {
         r.worst = HUGE_VAL;
 
         return r;
     }
-    const int x1 = sc.window[0], y1 = sc.window[1], x2 = sc.window[2], y2 = sc.window[3];
-    const int w = x2 - x1;
-    std::vector<float> out( (size_t)w * (y2 - y1) * 4 );
-    for (int y = y1; y < y2; ++y) {
-        interpolateRow(s, H, y, x1, x2, &out[(size_t)(y - y1) * w * 4]);
-    }
+    const int x1 = sc.window[0], y1 = sc.window[1];
+    const int w = sc.window[2] - x1;
     for (int i = sc.first; i < sc.first + sc.n; ++i) {
         const RowsCompatSample& t = kRowsCompatSamples[i];
         const float* p = &out[( (size_t)(t.y - y1) * w + (t.x - x1) ) * 4];
@@ -270,6 +379,79 @@ testScenes()
     for (const Residual& k : kResiduals) {
         bool found = false;
         for (const RowsCompatScene& sc : kRowsCompatScenes) {
+            found = found || (std::strcmp(k.name, sc.name) == 0);
+        }
+        check(found, k.name, 0.);
+    }
+}
+
+// Whether a value of Rows (compat) agrees with the reference's: both NaN, the same infinity, or within kTolerance
+bool
+sameValue(float ours,
+          float ref)
+{
+    if ( std::isnan(ours) || std::isnan(ref) ) {
+        return std::isnan(ours) && std::isnan(ref);
+    }
+    if ( std::isinf(ours) || std::isinf(ref) ) {
+        return ours == ref;
+    }
+
+    return std::abs( (double)ours - ref ) <= kTolerance;
+}
+
+// The scenes of non-finite samples (rows_compat_inf.inc): the red channel of Rows (compat), per pixel and through the
+// row buffer, against the reference's
+void
+testInfinite()
+{
+    for (const RowsCompatInfScene& sc : kRowsCompatInfScenes) {
+        const Source src(sc.source);
+        const InfResidual* residual = nullptr;
+        for (const InfResidual& k : kInfResiduals) {
+            residual = (std::strcmp(k.name, sc.name) == 0) ? &k : residual;
+        }
+        const int x1 = sc.window[0], y1 = sc.window[1], x2 = sc.window[2], y2 = sc.window[3];
+        const int n = (x2 - x1) * (y2 - y1);
+        // the pixels past it: all of them, and those where the reference is not NaN
+        auto compare = [&](bool compat, bool buffer, int* past, int* pastNotNaN) {
+            const std::vector<float> out = renderWindow(src, sc.filter, sc.clamp, sc.H, 32, 32, sc.window, compat, buffer);
+            *past = *pastNotNaN = out.empty() ? n : 0;
+            for (int i = 0; !out.empty() && i < n; ++i) {
+                const float ref = kRowsCompatInfRed[sc.first + i];
+                if ( !sameValue(out[(size_t)i * 4], ref) ) {
+                    ++*past;
+                    *pastNotNaN += !std::isnan(ref);
+                }
+            }
+        };
+        int rows, rowsNotNaN;
+        compare(false, true, &rows, &rowsNotNaN);
+        for (const bool buffer : { false, true }) {
+            int past, pastNotNaN;
+            compare(true, buffer, &past, &pastNotNaN);
+            const char* const path = buffer ? "row buffer" : "per pixel";
+            std::printf("rows compat, non-finite samples: %s, %s: %d of %d pixels differ, %d where the reference is not NaN (Rows: %d, %d)\n",
+                        sc.name, path, past, n, pastNotNaN, rows, rowsNotNaN);
+            char what[256];
+            if (!residual) {
+                std::snprintf(what, sizeof(what), "%s (non-finite samples), %s: the reference's values", sc.name, path);
+                check(past == 0, what, past);
+                continue;
+            }
+            // the expected failure, strict, and its twin
+            std::snprintf(what, sizeof(what), "%s (non-finite samples), %s: expected to differ from the reference, but the same", sc.name,
+                          path);
+            check(past > 0, what, past);
+            std::snprintf(what, sizeof(what), "%s (non-finite samples), %s: %d pixels differ, all NaN in the reference (%d, %d not NaN)",
+                          sc.name, path, residual->pixels, past, pastNotNaN);
+            check( (past == residual->pixels) && (pastNotNaN == 0), what, past );
+        }
+    }
+    // every residual is a scene
+    for (const InfResidual& k : kInfResiduals) {
+        bool found = false;
+        for (const RowsCompatInfScene& sc : kRowsCompatInfScenes) {
             found = found || (std::strcmp(k.name, sc.name) == 0);
         }
         check(found, k.name, 0.);
@@ -498,6 +680,7 @@ main()
     SxMock::currentHost() = &host;
 
     testScenes();
+    testInfinite();
     testMitchell();
     testFloatTaps();
     testTie();
