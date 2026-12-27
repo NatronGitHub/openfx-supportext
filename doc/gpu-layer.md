@@ -110,12 +110,14 @@ flowchart LR
     C1["compat: OpenCL C"]
     C2["compat: MSL"]
     C3["compat: C++"]
-    C4["compat: CUDA (later)"]
+    C4["compat: CUDA, HIP, SYCL (later)"]
+    C0["compat: C++-family base"]
     B["basic kernels: fetch, mask/mix, 1D pass, 2D gather"]
   end
   K --> D
   K --> B
   D --> C1 & C2 & C3 & C4
+  C3 & C4 --> C0
   K -- "build time: quoted includes inlined, hashed" --> E["embedded source string"]
   E -- "run time: clBuildProgram" --> OCL["OpenCL program"]
   E -- "run time: newLibraryWithSource" --> MTL["Metal library"]
@@ -130,7 +132,8 @@ The files are all new, and named in SupportExt's style. The device-side headers 
 | File | Content |
 |---|---|
 | `gpu/ofxsGPUDialect.h` | Selects the compatibility header from the backend macro. Defines the dialect-level helpers that are the same on every backend: comparison-based min, max and clamp, float-float arithmetic and the summation accumulator ([Section 3.3](#33-dialect-helpers)). |
-| `gpu/ofxsGPUCompatOpenCL.h`, `gpu/ofxsGPUCompatMetal.h`, `gpu/ofxsGPUCompatCPP.h`, later `gpu/ofxsGPUCompatCUDA.h` | One per backend: the macros of [Section 3.2](#32-the-macros-of-the-compatibility-headers). |
+| `gpu/ofxsGPUCompatOpenCL.h`, `gpu/ofxsGPUCompatMetal.h`, `gpu/ofxsGPUCompatCPP.h`, later `gpu/ofxsGPUCompatCUDA.h` and others | One per backend: the macros of [Section 3.2](#32-the-macros-of-the-compatibility-headers). |
+| `gpu/ofxsGPUCompatCPPFamily.h` | The base of the headers of the C++-family backends, the C++ reference now and CUDA, HIP and SYCL later: the pointer and argument macros, which are empty or plain pointers there, the integer types as built-in types and the float constants as decimal literals, so that it includes no standard header. Macros only. |
 | `gpu/ofxsGPUParams.h` | The parameter blocks, image descriptors, window and tap-table layouts ([Section 4](#4-parameters-images-and-buffers)). Shared by the kernels and the host code; includes nothing. |
 | `gpu/ofxsGPUPixel.h` | Pixel fetch and store, with edge modes and depth conversion ([Section 9.1](#91-pixel-fetch-and-store)). |
 | `gpu/ofxsGPUMaskMix.h` | The (un)premultiply, mask and mix stage ([Section 9.3](#93-the-unpremultiply-mask-mix-and-premultiply-stage)). |
@@ -150,7 +153,7 @@ Neither component is part of `ALL` until a plug-in uses it: on Apple, `GPU` brin
 
 ## 3. The kernel dialect
 
-The dialect is the subset of C that OpenCL C 1.2, MSL and C++17 share, plus a handful of macros for the places where they differ. A kernel author writes ordinary scalar C, and each compatibility header supplies the words that its backend needs. This section lists what the dialect allows, what it forbids, its macros and helpers, and the math functions.
+The dialect is the subset of C that OpenCL C 1.2, MSL and C++17 share, plus a handful of macros for the places where they differ. The same subset is CUDA, HIP and SYCL 2020 device code too, under the rules below, so that each of those backends would need a compatibility header, not another kernel source. A kernel author writes ordinary scalar C, and each compatibility header supplies the words that its backend needs. This section lists what the dialect allows, what it forbids, its macros and helpers, and the math functions.
 
 ### 3.1 The language subset
 
@@ -170,6 +173,8 @@ The literal rule matters because the three languages read an unsuffixed literal 
 
 So `v * 0.5`, or `v + 0.5` in a store, would make the C++ reference compute something other than the GPUs. The tests build the reference with the double-promotion warning as an error, and the OpenCL kernels with `-Werror` ([Section 11](#11-test-plan)), so that a slip fails CI.
 
+Floating literals are also decimal. Hexadecimal floating literals are C99, OpenCL C and C++17, but not C++14, on which MSL 3.0, the version the layer compiles, is based: "Prior language versions of Metal [before Metal 4] are a C++14-based specification" ([MSL](#ref-msl), Section 1.5). Nine significant decimal digits identify every float, so nothing is lost.
+
 A kernel source does not use:
 
 - templates, references, overloaded functions, classes with methods, lambdas, namespaces, exceptions or C++ casts, none of which OpenCL C 1.2 has. The pointer casts of the fetch and store helpers are C-style casts. These are the one deliberate exception to the C++ Core Guidelines' [ES.48](https://isocpp.github.io/CppCoreGuidelines/CppCoreGuidelines#res-casts) and [ES.49](https://isocpp.github.io/CppCoreGuidelines/CppCoreGuidelines#res-casts-named), forced by OpenCL C and confined to those helpers.
@@ -179,7 +184,7 @@ A kernel source does not use:
 - vector types in shared code: their construction syntax differs (OpenCL C writes a vector literal as a cast of a parenthesised list, MSL as a constructor call).
 - `size_t` or `long`: `long` is 32-bit on Windows C++.
 - pointers to pointers, recursion, variable-length arrays, `goto` and function pointers.
-- atomic operations, work-group barriers, local (shared) memory, and sub-group or SIMD-group operations. None of the basic kernels needs them, and atomic sums are forbidden ([R10](#1-requirements)).
+- atomic operations, work-group barriers, local (shared) memory, and sub-group or SIMD-group operations. None of the basic kernels needs them, and atomic sums are forbidden ([R10](#1-requirements)). [Section 3.5](#35-local-memory-barriers-and-sub-groups) says how the kernels that need the others will use them.
 - the built-in `min`, `max`, `fmin`, `fmax` and `clamp` on floats. OpenCL C 1.2 leaves the NaN behaviour of `min` and `max` undefined, and `fmin` and `fmax` return the non-NaN argument, which differs from SupportExt's CPU code. The dialect's comparison-based helpers replace them ([Section 3.3](#33-dialect-helpers)).
 - reserved words of another backend as identifiers:
   - OpenCL C reserves `global`, `local`, `constant`, `private`, `kernel`, `read_only`, `write_only`, `read_write`, `half` and the vector type names (`float4`, `int2`, …).
@@ -187,6 +192,12 @@ A kernel source does not use:
   - The Windows headers define the macros `near`, `far`, `small`, `min` and `max`.
 
   None of these names may be used for a variable, field or function.
+
+SYCL 2020 device code accepts everything above, and adds rules that OpenCL C 1.2 doesn't enforce itself ([SYCL](#ref-sycl), §5.4, "Language restrictions for device functions"). A kernel source therefore also has:
+
+- no function-local `static` variable. SYCL allows a variable of static storage duration only if it is `const` or `constexpr` and constant-initialized; the dialect has no use for even those;
+- no program-scope variable but a read-only table, declared with `OFXS_GPU_TABLE` ([Section 3.2](#32-the-macros-of-the-compatibility-headers)), such as the exact window constants of the sinc filters;
+- no virtual call, function pointer, recursion, exception or run-time type information, which OpenCL C 1.2 lacks anyway.
 
 Since OpenCL C 1.2 has no generic address space, every pointer carries its address space through the dialect macros, both in kernel arguments and in helper function parameters. A helper that may receive pointers to different address spaces needs one variant per address space. The basic helpers take only global (buffer) and constant (parameter) pointers, and private arrays.
 
@@ -204,8 +215,9 @@ Each compatibility header defines the same macros. The backend is selected by de
 | `OFXS_GPU_ARG_PARAMS(type, name)` | The parameter block, always argument 0 | a `__constant` pointer to `type` | a `constant` pointer to `type`, bound at buffer index 0 | a pointer to `const type` |
 | `OFXS_GPU_ARG_BUFFER(type, name, index)` | A buffer argument at the given index (1, 2, …) | a `__global` pointer to `type` | a `device` pointer to `type`, bound at buffer index `index` | a pointer to `type` |
 | `OFXS_GPU_ID_X`, `OFXS_GPU_ID_Y` | The work item's position in the launch grid, as `int`, from 0 | from the global id of dimensions 0 and 1 | from the grid position parameter | `ofxsGPUIdX`, `ofxsGPUIdY` |
-| `OFXS_GPU_INT64`, `OFXS_GPU_UINT8`, `OFXS_GPU_UINT16` | Integer types of fixed width | `long`, `uchar`, `ushort` | `long`, `uchar`, `ushort` | `std::int64_t`, `std::uint8_t`, `std::uint16_t` |
-| `OFXS_GPU_FLT_MAX`, `OFXS_GPU_FLT_MIN`, `OFXS_GPU_FLT_EPSILON`, `OFXS_GPU_INFINITY` | Float constants | the built-in constants | the MSL constants | `FLT_MAX`, `FLT_MIN`, `FLT_EPSILON`, `HUGE_VALF` |
+| `OFXS_GPU_INT64`, `OFXS_GPU_UINT8`, `OFXS_GPU_UINT16` | Integer types of fixed width | `long`, `uchar`, `ushort` | `long`, `uchar`, `ushort` | `long long`, `unsigned char`, `unsigned short`, which the header checks are 8, 1 and 2 bytes |
+| `OFXS_GPU_FLT_MAX`, `OFXS_GPU_FLT_MIN`, `OFXS_GPU_FLT_EPSILON`, `OFXS_GPU_INFINITY` | Float constants | the built-in constants | the MSL constants | the first three as decimal literals of nine significant digits, which the header checks against `<cfloat>`, and `HUGE_VALF` |
+| `OFXS_GPU_TABLE` | The storage of a program-scope read-only table, written `OFXS_GPU_TABLE float name[n] = { … };` (`OFXS_GPU_TABLE const float` is also well-formed on every backend). Helpers read it directly or through an `OFXS_GPU_CONSTANT` pointer. | `__constant` (OpenCL C 1.2's program-scope variables are in the constant address space) | `constant` | `static constexpr` (not `static const`, which would make `const const` of the second spelling) |
 | `OFXS_GPU_NAN` | A quiet NaN, for the results that the CPU code makes NaN | `NAN` | `NAN` | `NAN` |
 
 Example: `OFXS_GPU_KERNEL(ofxsGPUCopyMaskMix)(OFXS_GPU_ARG_PARAMS(OfxsGPUCopyParams, p), OFXS_GPU_ARG_BUFFER(const OFXS_GPU_UINT8, src, 1), OFXS_GPU_ARG_BUFFER(const OFXS_GPU_UINT8, orig, 2), OFXS_GPU_ARG_BUFFER(const OFXS_GPU_UINT8, mask, 3), OFXS_GPU_ARG_BUFFER(OFXS_GPU_UINT8, dst, 4) OFXS_GPU_KERNEL_IDS)`, the kernel of [Section 9.3](#93-the-unpremultiply-mask-mix-and-premultiply-stage).
@@ -213,6 +225,18 @@ Example: `OFXS_GPU_KERNEL(ofxsGPUCopyMaskMix)(OFXS_GPU_ARG_PARAMS(OfxsGPUCopyPar
 Every backend uses explicit buffer indices, rather than argument order alone, so that the host code binds arguments the same way on all of them: index 0 is the parameter block, and the other buffers follow. On Metal, the index is the buffer-index attribute. On OpenCL and CUDA, it is the argument position, which the macro order must match: a kernel's buffer arguments have the indices 1, 2, 3… in order.
 
 `OFXS_GPU_ID_X` and `OFXS_GPU_ID_Y` may be used only in a kernel body; helpers receive coordinates as arguments.
+
+**The C++-family backends.** The C++ reference, CUDA, HIP and SYCL share a base header, `gpu/ofxsGPUCompatCPPFamily.h`: pointers have no address space there, so `OFXS_GPU_GLOBAL`, `OFXS_GPU_CONSTANT` and `OFXS_GPU_PRIVATE` are empty, and the arguments are plain pointers. These macros qualify pointers only, never the storage of a variable, which matters on CUDA, whose `__constant__` is a storage class. The pointer, argument, integer and constant macros thus have one spelling for the four backends. The integer types are built-in types and the float constants decimal literals, so that the base includes no standard header: the layer compiles CUDA, HIP and SYCL ahead of time, and the inliner leaves their headers out ([Section 5](#5-embedding-the-kernels-with-cmake)), but a run-time CUDA or HIP compile (NVRTC, hiprtc) would have to inline the backend's header and this base, and its compiler might have no `<cstdint>` or `<cfloat>`. Each backend's header adds the rest. Only the C++ reference's exists; the others are specified here so that a backend added later costs a header and a device-layer source:
+
+| Macro | CUDA | HIP | SYCL 2020 |
+|---|---|---|---|
+| `OFXS_GPU_FUNC` | `__device__ inline` | `__device__ inline` | `inline` |
+| `OFXS_GPU_KERNEL(name)`, `OFXS_GPU_KERNEL_IDS` | `extern "C" __global__ void name`, so that `cuModuleGetFunction` finds the kernel by its plain name, and nothing | as CUDA, for `hipModuleGetFunction` | as the C++ reference: an inline function with the two indices last. For each kernel of a program, the build generates a host function that submits a `parallel_for` over a two-dimensional range and calls the kernel from a lambda |
+| `OFXS_GPU_ID_X`, `OFXS_GPU_ID_Y` | `blockIdx.x * blockDim.x + threadIdx.x`, and the same in y, as `int` | as CUDA | dimension 1 of the work item's id for x, dimension 0 for y (below) |
+| `OFXS_GPU_TABLE` | `static __device__ constexpr` | as CUDA | `static constexpr` |
+| Math | float wrappers of the `f`-suffixed device functions (`sqrtf`, `fmaf`, …), as the C++ reference's wrap `std::` | as CUDA | float wrappers of the precise `sycl::` functions, never `sycl::native::` or `sycl::half_precision::` |
+
+**SYCL's dimension order.** In SYCL, the right-most term of a multi-dimensional range varies fastest in its linearization: an element `id{id0, id1}` of a `range{r0, r1}` is at `id1 + id0 · r1` ([SYCL](#ref-sycl), §3.11.1, "Linearization"). So x, which varies fastest in an image's rows, is dimension 1 and y dimension 0, or adjacent work items would read samples a row apart.
 
 The dialect's macros are not variadic, and kernel sources must not define variadic macros either: OpenCL C 1.2 does not support them (Section 6.9 of the OpenCL C 1.2 specification, Restrictions). Some compilers reject them, while clang accepts them as an extension and warns only with `-pedantic`, which the dialect test therefore uses ([Section 11](#11-test-plan)). This is why the kernel's arguments follow `OFXS_GPU_KERNEL(name)` instead of being its arguments.
 
@@ -279,9 +303,25 @@ No compatibility header replaces a function by a faster, less accurate variant.
 
 `isnan` and `isinf` return an `int` in OpenCL C and a `bool` in MSL and C++; kernels use them only as conditions. A test kernel checks on every backend that `isnan`, `isinf`, comparisons with NaN, `copysign` on zeros, `fma`, and the division of a finite value by zero behave as IEEE 754 says ([Section 11](#11-test-plan)).
 
+### 3.5 Local memory, barriers and sub-groups
+
+The basic kernels use no local memory, barrier or sub-group operation, and the dialect forbids them for now. The kernels that will need them, such as reductions and tiled filters, follow this design, so that adding them changes no rule above.
+
+- **Local memory** is declared as arrays of a compile-time size at kernel scope, which every backend allows, and passed to helpers as pointer arguments, qualified by a new macro for its address space: `__local` in OpenCL C, `threadgroup` in MSL, empty in the C++ family (CUDA declares the array `__shared__`, SYCL obtains it from the group). OpenCL C 1.2 requires its `__local` variables at kernel function scope ([OpenCL 1.2](#ref-opencl12), OpenCL C §6.5.2), so a helper never declares one. Apple's GPUs allow at most 32 KB of it per threadgroup ([Section 6.4](#64-metal)).
+- **Barriers** go through one macro too, at the points where every work item of the group reaches them. The C++ reference runs one work item at a time, so the first kernel with a barrier also brings a reference that runs a group's work items phase by phase, between barriers.
+- **Sub-groups.** The first kernel that uses sub-group operations brings three macros, defined on every backend at once: the width `OFXS_GPU_SUBGROUP_WIDTH` ($W$), never a literal 32; `OFXS_GPU_LANE_MASK`, the type of a mask of the lanes, an unsigned type at least as wide as `unsigned int`, so that `~` doesn't promote it to `int`; and `OFXS_GPU_LANE_MASK_BITS`, the width of that type in bits (32 or 64), a literal, since the preprocessor can't evaluate `sizeof`. An array sized by the number of sub-groups in a group needs $W$ at compile time, so it is a constant of each build, not a run-time query. A kernel whose layout depends on the width refuses the others with an `#error`. The width differs by device: 32 on CUDA; on AMD GPUs 64 for gfx9 and 32 for gfx10 and later, so that HIP's `warpSize` "should not be assumed" and, since ROCm 7.0, is not a compile-time constant on the host ([ROCm](#ref-rocm), built-in constants, `warpSize`), and each HIP code object, built for one GPU architecture, fixes its own; on Intel GPUs 8, 16 or 32, which the compiler chooses unless the kernel requires one ([Intel sub-groups](#ref-intel-sg)); on SYCL, the size that the kernel requires with `[[sycl::reqd_sub_group_size(N)]]`; on OpenCL C 1.2, which has no sub-groups, and in the C++ reference, which runs one work item at a time, 1. On Metal the SIMD-group width is known only from a built pipeline (`MTLComputePipelineState.threadExecutionWidth`; `MTLDevice` has no such property), so the device layer would build a first pipeline, read the width, and prepend the macro to the source of the real build, as it prepends the backend macro. Since `threadExecutionWidth` belongs to each pipeline, not to the device, the layer will then check that every pipeline of the real build has the prepended width, and refuse the device otherwise (`kOfxStatGPURenderFailed`, so that the render falls back to the CPU). Lane masks are 64-bit on HIP on every device, the high bits unused on 32-lane ones ([ROCm](#ref-rocm), warp cross-lane functions), and 32-bit on CUDA. Kernels follow four rules:
+  - **Partial sub-groups.** The last sub-group of a work-group can be partial when $W$ doesn't divide the work-group size $G$ (OpenCL's `get_sub_group_size` can be less than `get_max_sub_group_size`, SYCL's `sub_group::get_local_range()` likewise, and a CUDA block whose size isn't a multiple of 32 ends with a partial warp). An array indexed by sub-group therefore has $\lceil G / W \rceil$ entries, and a kernel never assumes that every lane is present, unless its launch uses a work-group size that is a multiple of $W$.
+  - **Any width.** A kernel doesn't assume that $W$ is a power of two: no API above promises it.
+  - **The full mask.** The mask of all $W$ lanes is `~(OFXS_GPU_LANE_MASK)0 >> (OFXS_GPU_LANE_MASK_BITS - W)`, never `((OFXS_GPU_LANE_MASK)1 << W) - 1`, which is undefined when $W$ is the mask's width (32 on CUDA, 64 on AMD's wave64).
+  - **The width fits the mask.** The dialect header will check `#if OFXS_GPU_SUBGROUP_WIDTH > OFXS_GPU_LANE_MASK_BITS` with an `#error`, since a device whose sub-groups are wider than the mask can't be described by it. The check is in the preprocessor because OpenCL C 1.2 has no `static_assert`, and MSL needs it too.
+
+Atomic sums stay forbidden ([R10](#1-requirements)): a reduction combines its partial sums in a fixed order, through local memory and barriers.
+
 ## 4. Parameters, images and buffers
 
 A kernel needs its numeric parameters, the descriptions of its images, and the buffers that hold the samples and the tables. A layer that compiles for many devices needs one way to reach parameters that works on all of them. Some devices hold parameters in a special constant memory, some in an argument structure, and the CPU in an ordinary structure. Here OpenCL C 1.2 decides, because it has no writable program-scope variables, so the parameters cannot be a global of the program. They are therefore one parameter block, passed as argument 0 of every kernel and as an explicit argument to every helper that needs it. The pointer to it carries the address space that the dialect macro gives. The same `p->field` syntax then reads it on every backend, with no accessor macro.
+
+The explicit pointer is chosen over the two other ways in which multi-backend kernels reach their parameters. Module-level constant variables, written before each launch (CUDA's constant memory), are not reentrant when two renders share a context, and OpenCL C 1.2 can't write them. Wrapping the whole kernel source in a class whose members are the parameters, which MSL and SYCL would accept, doesn't compile as OpenCL C 1.2, which has no classes. The pointer costs one argument, which every helper that needs parameters takes anyway.
 
 ### 4.1 Parameter blocks and tables
 
@@ -367,7 +407,7 @@ OpenCL and Metal compile kernels from source at run time, and the plug-in must n
 `cmake/SupportExt.cmake` gets the function `supportext_gpu_kernels(<target> <name> SOURCES <kernel source>... [INCLUDE_DIRECTORIES <dir>...])`. One call makes one embedded object, named `<name>` (a C++ identifier), from all the listed sources concatenated in order: one program, possibly with several kernels. For each call, the function adds a custom command. The command runs a CMake script at build time (`cmake -P`, so that no tool beyond CMake is needed), and the script does the following:
 
 1. **Inlining.** It reads each source and replaces each line `#include "file"` by the content of that file. The file is looked up in the listed include directories and then in SupportExt's `gpu/` directory, recursively. A file is inlined only once per program: the dialect headers use include guards, and the inliner also skips a file it has already inlined. Lines `#include <…>` are left as they are. The MSL compatibility header needs `#include <metal_stdlib>`, which the Metal compiler resolves, and the OpenCL compiler never sees that line, because it sits inside the Metal-only `#if` block. A stray angle include elsewhere fails the PoCL or Metal build in CI.
-2. **What is not inlined.** It does not inline `ofxsGPUCompatCPP.h` and `ofxsGPUCompatCUDA.h`, which no run-time compiler uses: their include lines, inside inactive `#if` blocks, are left in place. The inliner evaluates no `#if`, so this is a fixed list of file names.
+2. **What is not inlined.** It does not inline `ofxsGPUCompatCPP.h` and `ofxsGPUCompatCUDA.h`, which no run-time compiler uses: their include lines, inside inactive `#if` blocks, are left in place. A run-time CUDA or HIP compile would lift that exclusion, and also inline the C++-family base, which is why the base includes nothing. The inliner evaluates no `#if`, so this is a fixed list of file names.
 3. **Line directives.** It surrounds each inlined file with `#line` directives that give the original file name and line number, so that a run-time compiler's error messages point at the real source. The names are relative to the include directory they were found in, never absolute build paths, so that builds stay reproducible and paths do not leak into the binary.
 4. **The generated source.** It writes a C++ source file in the build tree. That file defines an object `OFX::GPUKernels::<name>` of type `OFX::GPUKernelSource`, which the plug-in's sources declare with `OFXS_GPU_DECLARE_KERNELS(<name>)` from `ofxsGPU.h`, with:
    - the text as an array of bytes ending in a NUL, rather than as a string literal, which MSVC limits in length;
@@ -453,6 +493,20 @@ Here `blurKernels` is the plug-in's source, embedded with `supportext_gpu_kernel
 
 The environment variable `OFXS_GPU_DISABLE` turns the layer off ([R14](#1-requirements)). Set to `1` or `all`, it makes the plug-ins declare no GPU API. Set to a comma-separated list of `opencl`, `metal` and `cuda`, in any case and with blanks around the names, it makes them leave out those APIs; an unknown name is reported once on the standard error. It is read once, at its first use, whether in `ofxsGPUDescribe`, `ofxsGPUSetInstanceSupport` or `ofxsGPUApiFromArgs`, under a `std::call_once`, since a host may render with a description cached by an earlier process.
 
+**A backend's operations.** Each backend, behind the internal interface of `ofxsGPUBackend.h`, does the following, and a new backend fills in the same list:
+
+1. open from the host's queue or stream, and check the device and the queue;
+2. check, and report in its errors and logs, the device's capabilities: correctly rounded division and square root, round to nearest, the single-allocation limit, the largest parameter block, the device's name (the device test also reports the driver's version, [Section 11](#11-test-plan));
+3. get from the cache, or build, a program from an embedded source (later, a binary) and its hash, with the backend's build options in the key;
+4. allocate scratch buffers, and upload the tables and the parameter block;
+5. launch a kernel by name over a two-dimensional window, with argument 0 the parameter block and arguments 1 to N buffers;
+6. submit without waiting;
+7. abandon the work on an exception;
+8. log the faults that complete after the render;
+9. release its cache at the last unload.
+
+The common code marshals the arguments once, as the block's bytes and then the buffer handles with their role, written or read-only, and each backend translates that list into its API's form: `clSetKernelArg` per index on OpenCL, `setBytes` and `setBuffer` at explicit indices on Metal, and, when they come, an array of pointers for `cuLaunchKernel` and `hipModuleLaunchKernel`, or the captured values of a SYCL lambda. Each backend also maps its error codes into the two statuses of [Section 7](#7-errors-and-fallback).
+
 ### 6.2 Run-time loading
 
 OpenCL and the CUDA driver are loaded the first time a GPU render of that API happens, and their functions are looked up by name ([R4](#1-requirements)). The library names are those that the host has already loaded, so that the plug-in gets the same library and its handles are valid:
@@ -479,7 +533,7 @@ The host gives a `cl_command_queue` (`pOpenCLCmdQ`). The layer finds the context
 
 The layer never passes any of the math options that relax IEEE semantics ([OpenCL 1.2](#ref-opencl12), §5.6.4.2 and §5.6.4.3): `-cl-fast-relaxed-math`, `-cl-finite-math-only`, `-cl-unsafe-math-optimizations`, `-cl-no-signed-zeros`, `-cl-mad-enable` and `-cl-denorms-are-zero` ([R3](#1-requirements)). With `-cl-no-signed-zeros`, for one, a compiler could turn `ofxsGPUTwoProd`'s `fma(a, b, 0)` back into a product and contract it ([Section 3.3](#33-dialect-helpers)). The options are one constant, which `functional_gpu_runtime` checks. On a build failure, it reads the build log (`CL_PROGRAM_BUILD_LOG`) and writes it once to the standard error, prefixed with `openfx-supportext: GPU:`.
 
-**Cache.** OFX asks for "a separate set of kernels per OpenCL content", and also says "Do not retain OpenCL objects without a matching release within the render action". The layer follows the first: programs are cached in memory, keyed by the context, the device and the source's SHA-256. The build options are fixed per device, so they need not be part of the key. A cached program holds a reference to its context, so a context that the host releases stays alive until the last `ofxsGPUUnload()`. This departs from the second sentence, as do the event and the buffers that a render keeps (see "Objects kept past the render action" below).
+**Cache.** OFX asks for "a separate set of kernels per OpenCL content", and also says "Do not retain OpenCL objects without a matching release within the render action". The layer follows the first: programs are cached in memory, keyed by the context, the device, the source's SHA-256 and the build options, so that a program built with other options is never reused. A cached program holds a reference to its context, so a context that the host releases stays alive until the last `ofxsGPUUnload()`. This departs from the second sentence, as do the event and the buffers that a render keeps (see "Objects kept past the render action" below).
 
 Each program of the cache has its own mutex, held through a lock guard while it builds ([C++ Core Guidelines CP.20](https://isocpp.github.io/CppCoreGuidelines/CppCoreGuidelines#rconc-raii)): the first render that needs a program on a device builds it, the concurrent renders that need the same program wait for it, and the others go on; the cache's own mutex guards only its maps, and is never held through a build, which runs the driver's compiler for a second or more ([CP.43](https://isocpp.github.io/CppCoreGuidelines/CppCoreGuidelines#rconc-time)). A failed build is remembered, so that every later render fails at once instead of rebuilding, except one that failed for a shortage of memory (`CL_OUT_OF_RESOURCES`, `CL_OUT_OF_HOST_MEMORY`, `CL_MEM_OBJECT_ALLOCATION_FAILURE`), which a later render builds again: the host's retry after `kOfxStatGPUOutOfMemory`, after a device shortage (`CL_OUT_OF_RESOURCES`, `CL_MEM_OBJECT_ALLOCATION_FAILURE`) once it has released the buffer pool of [Section 4.3](#43-scratch-and-uploaded-buffers), which the layer does after leaving the program's mutex; a shortage of host memory (`CL_OUT_OF_HOST_MEMORY`) leaves the pool, whose release would free no host memory. Programs, kernels, events and memory objects are held by owning handles (`std::unique_ptr` with the library's release function as deleter) that release them in their destructors ([C++ Core Guidelines R.1](https://isocpp.github.io/CppCoreGuidelines/CppCoreGuidelines#rr-raii), [R.12](https://isocpp.github.io/CppCoreGuidelines/CppCoreGuidelines#rr-immediate-alloc)).
 
@@ -517,7 +571,9 @@ The SDK's header documents that `fastMathEnabled` defaults to YES and is depreca
 
 So `mathMode` takes effect with MSL 3.0, and leaving it unset is a bug. Each kernel's `MTLComputePipelineState` is created from the library with `newComputePipelineStateWithFunction:error:`.
 
-**Cache.** Libraries and pipelines are cached in memory, keyed by the device's `registryID`, the source hash and the kernel name. As on OpenCL, each entry has its own mutex, held while it builds, and the cache's mutex guards only the maps; failures are remembered, and the entries are released at the last `ofxsGPUUnload()`. There is no disk cache in the first step ([Section 13](#13-decisions)).
+**Cache.** Libraries and pipelines are cached in memory, keyed by the device's `registryID`, the source hash, the compile options (which differ between macOS 14 and later versions) and the kernel name. As on OpenCL, each entry has its own mutex, held while it builds, and the cache's mutex guards only the maps; failures are remembered, and the entries are released at the last `ofxsGPUUnload()`. There is no disk cache in the first step ([Section 13](#13-decisions)).
+
+**Threadgroup memory.** No kernel uses threadgroup (local) memory yet ([Section 3.5](#35-local-memory-barriers-and-sub-groups)). When one does, it stays within 32 KB per threadgroup, the limit of the Apple4 to Apple11 GPU families, which include every M-series chip; Apple3 has 16 KB ([Metal feature set tables](#ref-metal-fst), GPU implementation limits, "Maximum total threadgroup memory allocation"). A device's own limit is `maxThreadgroupMemoryLength`.
 
 **Errors.** A library or pipeline that fails to build is logged once with the error's full description (`[error description]`: its domain, code and user info, which holds the compiler's log), not its `localizedDescription`, which can be only "Compilation failed".
 
@@ -931,6 +987,22 @@ Two more tests run the rows that need a device, through `ofxsGPU.h` and the back
 
 Two things are not tested, because no test device can be made to produce them on demand: the statuses of the backends' own allocation failures (a nil Metal buffer; OpenCL's allocation error codes only through the layer's switches above), which map to `kOfxStatGPUOutOfMemory` as [Section 7](#7-errors-and-fallback) lists, and leaks of the backends' objects.
 
+At the end, the test writes a device report, `gpu_device_report.json` in its working directory (or the file that `SX_GPU_DEVICE_REPORT` names). The jobs of `build-one.yml` keep it as an artifact, so that a driver or runner-image update that changes results shows up as a difference between two runs, not only as a failure; the Ubuntu arm64 job of `ci.yml` keeps none. It is a JSON object with these keys:
+
+| Key | Type | Meaning |
+|---|---|---|
+| `backend` | string | `"OpenCL"` or `"Metal"` |
+| `device` | string | the device's name, as the layer reports it; empty when the layer refuses the device |
+| `driver` | string | on OpenCL, `CL_DRIVER_VERSION` and `CL_DEVICE_VERSION`, joined by a comma; on Metal, `"macOS "` and the OS version, major.minor.patch |
+| `subnormalProbe` | array of 3 integers | the three results of `ofxsGPUProbeSubnormals` ([Section 8.4](#84-division-subnormals-and-devices-that-flush)), 1 where the device keeps the subnormal; -1 when the probe didn't run |
+| `flushesSubnormals` | boolean | whether any probe result is 0 (false when the probe didn't run) |
+| `firstRenderMs` | number | the time of the first render, with the program's build, in milliseconds; -1 when no render ran. It varies from run to run: it is informative, and a comparison of two reports leaves it out |
+| `cancellationOnly` | object of integers | for every family of checks that ran, named as the test's groups are (such as `"ofxsGPUCopyMaskMix, 8 bits"`), the number of samples accepted only by a cancellation bound, 0 included; renaming a group renames its key |
+| `refused` | string | the layer's reason when it refuses the device, empty otherwise |
+| `failures` | integer | the number of failed checks of the run |
+
+The counts are exact for a passing run only: a check that fails can skip the checks after it in the same expression. When no device opens, no report is written; when the layer refuses the device, the report has the backend, the driver, the reason and the checks so far, and nothing else. A report that can't be written is said in the test's output, without failing it.
+
 The test prints the time of its first render, which builds the program, for the record of [Section 13](#13-decisions), and CI prints that line, the device's name and its subnormal probe (or why the test skipped) in a step of its own, from ctest's log of the run (`Testing/Temporary/LastTest.log`): a second run would find the drivers' caches warm. Its ctest timeout is 15 minutes, since run-time Metal compilation can take minutes on the macOS runners. The two-pass filter and the gather are rendered with the source's bounds as the edge rectangle and with a larger one.
 
 `functional_gpu_runtime_disabled` and `functional_gpu_runtime_disabled_list` check that `OFXS_GPU_DISABLE=1`, and a list of the APIs' names as they are written (` Metal, OpenCL `), leave every API out. The runtime test skips, and prints why, where no device opens or the layer refuses the device, unless `SX_GPU_REQUIRE_DEVICE=1`, where it fails.
@@ -1001,7 +1073,7 @@ The NatronGitHub fork, https://github.com/NatronGitHub/openfx at 0da426945cb8ff6
 
 <a id="ref-metal-headers"></a>**[Metal headers]** Apple, Metal framework, `MTLLibrary.h`, macOS SDK 27.3 (`MTLCompileOptions`: `fastMathEnabled`, `mathMode`, `mathFloatingPointFunctions`, `languageVersion`; `MTLMathMode`; `MTLLanguageVersion3_0`, available from macOS 13), and `MTLCommandBuffer.h` (`MTLCommandBufferErrorTimeout`), with the framework reference at https://developer.apple.com/documentation/metal/mtlcompileoptions and the Metal Shading Language Specification at https://developer.apple.com/metal/Metal-Shading-Language-Specification.pdf. ↩ [§6.4](#64-metal)
 
-<a id="ref-msl"></a>**[MSL]** Apple, *Metal Shading Language Specification*, version 4.1 (2026-06-04), Section 8.2, "Rounding Mode", https://developer.apple.com/metal/Metal-Shading-Language-Specification.pdf. ↩ [§8.1](#81-float-arithmetic-on-every-device)
+<a id="ref-msl"></a>**[MSL]** Apple, *Metal Shading Language Specification*, version 4.1 (2026-06-04), Section 1.5, and Section 8.2, "Rounding Mode", https://developer.apple.com/metal/Metal-Shading-Language-Specification.pdf. ↩ [§3.1](#31-the-language-subset), [§8.1](#81-float-arithmetic-on-every-device)
 
 <a id="ref-cuda"></a>**[CUDA]** NVIDIA, *CUDA Driver API*, https://docs.nvidia.com/cuda/cuda-driver-api/: module management (`cuModuleLoadDataEx`), execution control (`cuLaunchKernel`), the stream-ordered memory allocator, and interoperability between the runtime and driver APIs. ↩ [§6.2](#62-run-time-loading), [§6.5](#65-cuda-later)
 
@@ -1014,6 +1086,14 @@ The NatronGitHub fork, https://github.com/NatronGitHub/openfx at 0da426945cb8ff6
 <a id="ref-gcc"></a>**[GCC manual]** GNU Project, *Using the GNU Compiler Collection*, Optimize Options, `-ffp-contract`, https://gcc.gnu.org/onlinedocs/gcc/Optimize-Options.html. ↩ [§10](#10-the-c-reference-build)
 
 <a id="ref-supportext"></a>**[SupportExt]** NatronGitHub, openfx-supportext, `master` at commit 4cfc5a9f81761f2d0f40c352138bcd33130a6e7e (2026-12-24), https://github.com/NatronGitHub/openfx-supportext/tree/4cfc5a9f81761f2d0f40c352138bcd33130a6e7e: `ofxsMaskMix.h`, `ofxsCopier.h`, `ofxsNonFinite.h`, `ofxsFilter.h`, `ofxsPixelProcessor.h`, `ofxsThreadSuite.cpp`, `cmake/SupportExt.cmake` and `CMakeLists.txt`. Line ranges in the text are at this commit. ↩ [§2](#2-architecture), [§4.2](#42-image-descriptors), [§8](#8-precision-nan-and-determinism), [§9](#9-the-basic-kernels)
+
+<a id="ref-sycl"></a>**[SYCL]** Khronos Group, *SYCL 2020 Specification*, §3.11.1 "Linearization" and §5.4 "Language restrictions for device functions", https://registry.khronos.org/SYCL/specs/sycl-2020/html/sycl-2020.html; its source, https://github.com/KhronosGroup/SYCL-Docs (`adoc/chapters/architecture.adoc` and `device_compiler.adoc`, branch `main`, read 2026-12-26). ↩ [§3.1](#31-the-language-subset), [§3.2](#32-the-macros-of-the-compatibility-headers)
+
+<a id="ref-rocm"></a>**[ROCm]** AMD, *HIP C++ language extensions*, "Built-in constants" (`warpSize`) and "Warp cross-lane functions" (64-bit masks), https://rocm.docs.amd.com/projects/HIP/en/latest/how-to/hip_cpp_language_extensions.html, read 2026-12-26. ↩ [§3.5](#35-local-memory-barriers-and-sub-groups)
+
+<a id="ref-intel-sg"></a>**[Intel sub-groups]** Intel, *oneAPI GPU Optimization Guide* 2024.2, "Sub-Groups and SIMD Vectorization", https://www.intel.com/content/www/us/en/docs/oneapi/optimization-guide-gpu/2024-2/sub-groups-and-simd-vectorization.html, read 2026-12-26. ↩ [§3.5](#35-local-memory-barriers-and-sub-groups)
+
+<a id="ref-metal-fst"></a>**[Metal feature set tables]** Apple, *Metal Feature Set Tables*, 2026-10-23, "GPU implementation limits by family", https://developer.apple.com/metal/Metal-Feature-Set-Tables.pdf. ↩ [§6.4](#64-metal)
 
 <a id="ref-measurements"></a>**[Measurements]** Black-box tests of Metal on an Apple M5 Pro, macOS 27.3, Xcode SDK 27.3, run for this document, 2026-12-24:
 

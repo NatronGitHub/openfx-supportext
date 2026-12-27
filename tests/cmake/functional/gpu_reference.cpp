@@ -1228,6 +1228,25 @@ checkLayout()
     check(floats[0] == 0.5f && floats[4] == 1.25f && floats[8] == 2.75f, "parameter blocks: the float fields read back");
 }
 
+// the program-scope tables of OFXS_GPU_TABLE, in both spellings, read directly and through a pointer
+void
+checkTable()
+{
+    OfxsGPUProbeParams p;
+    p.win.x1 = p.win.y1 = 0;
+    p.win.x2 = p.win.y2 = 1;
+    const int start = 1;
+    float out[8] = { 0.f };
+    R::sxGPUTestTable(&p, &start, out, 0, 0);
+    bool ok = true;
+    for (int k = 0; k < 4; ++k) {
+        const int i = (start + k) & 3;
+        ok = ok && (std::memcmp(&out[k], &R::kSxGPUTestTable[i], sizeof(float)) == 0) &&
+             (std::memcmp(&out[4 + k], &R::kSxGPUTestConstTable[i], sizeof(float)) == 0);
+    }
+    check(ok, "OFXS_GPU_TABLE in the C++ reference: both spellings, read directly and through a pointer");
+}
+
 void
 checkIEEEAndProbe()
 {
@@ -1267,6 +1286,7 @@ main()
 
     checkWeightTables();
     checkLayout();
+    checkTable();
     checkIEEEAndProbe();
     {
         SxMock::Effect mock(NULL);

@@ -29,8 +29,10 @@
  * The float-float helpers are independent of contraction: every product that feeds a sum is an explicit fma, which
  * no compiler contracts further, and the other steps are sums, which contraction leaves alone.
  * The language subset (Section 3.1): C99 statements, typedef'd structs, int, unsigned int, float and the dialect's
- * integer types, float literals with the f suffix only; no templates, references, overloading, double, bool in
- * arguments or blocks, vector types, atomics, barriers or local memory.
+ * integer types, decimal float literals with the f suffix only; no templates, references, overloading, double, bool
+ * in arguments or blocks, vector types, atomics, barriers, local memory or sub-group operations; and, for SYCL, no
+ * function-local static variables and no program-scope variables but the read-only tables of OFXS_GPU_TABLE.
+ * Section 3.5 says how later kernels will use local memory, barriers and sub-groups.
  */
 
 #ifndef openfx_supportext_gpu_ofxsGPUDialect_h

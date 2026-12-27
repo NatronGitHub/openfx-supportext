@@ -48,6 +48,9 @@ public:
     /// a stand-in for a submission, to hand over to OFX::GPUDetail::keepSubmission(): one that has failed, with in
     /// *logKey the key of logOnce() that the layer logs its failure with, or one that stays queued (logKey unused)
     virtual void* fakeSubmission(bool failed, std::string* logKey) = 0;
+    /// the driver's version and the API version (OpenCL: CL_DRIVER_VERSION and CL_DEVICE_VERSION; Metal: the OS
+    /// version, whose release carries the driver), for the device report
+    virtual std::string driverVersion() = 0;
 };
 
 /// Opens a held queue's gate (Device::holdQueue()) after a delay, unless open() comes first: a test whose work under

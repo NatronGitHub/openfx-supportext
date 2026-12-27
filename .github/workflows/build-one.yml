@@ -233,6 +233,28 @@ jobs:
           set -eo pipefail
           tmp=$(cygpath -u "$RUNNER_TEMP" 2>/dev/null || echo "$RUNNER_TEMP")
           grep -E "^device: |^first render|^gpu runtime: |^SKIPPED: |^FAIL: no GPU device|^renders of varying windows|^the plug-in binary was unloaded" "$tmp/supportext-cmake-tests/Testing/Temporary/LastTest.log"
+      - name: GPU device report name
+        # the artifact's name, from the job's name as a slug (as the ccache step's), since an artifact name may not
+        # contain / (the weekly macOS job's name does), \ : < > | * ? " or line breaks
+        id: report
+        if: ${{ !cancelled() && steps.functional.outcome != 'skipped' }}
+        env:
+          JOB_NAME: ${{ inputs.name }}
+        run: |
+          set -eo pipefail
+          echo "name=gpu-device-report-$(printf '%s' "$JOB_NAME" | tr -c 'A-Za-z0-9.' -)" >> "$GITHUB_OUTPUT"
+      - name: GPU device report
+        # functional_gpu_runtime's machine-readable report of its device (doc/gpu-layer.md Section 11), kept so that a
+        # driver or runner-image update that changes the results shows up as a difference; absent when no device
+        # opens or the layer refuses it. Informative: an upload failure never fails the job
+        if: ${{ !cancelled() && steps.report.outcome == 'success' }}
+        continue-on-error: true
+        uses: actions/upload-artifact@v7
+        with:
+          name: ${{ steps.report.outputs.name }}
+          path: ${{ runner.temp }}/supportext-cmake-tests/functional/gpu_device_report.json
+          if-no-files-found: ignore
+          retention-days: 30
       - name: Maintainer tools (build only)
         # rows_bench and rows_compat_measure (tests/cmake, built on demand) and filtering_table (its own project,
         # tests/cmake/tools/filtering_table) are not run here, but they must keep compiling: rows_compat_measure

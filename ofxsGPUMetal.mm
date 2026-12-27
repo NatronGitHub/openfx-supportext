@@ -76,7 +76,7 @@ struct Entry
 struct Cache
 {
     std::mutex mutex; // guards the maps only, never held through a build
-    std::map<std::pair<std::uint64_t, std::string>, std::shared_ptr<Entry<id<MTLLibrary> > > > libraries; // device, source hash
+    std::map<std::pair<std::uint64_t, std::string>, std::shared_ptr<Entry<id<MTLLibrary> > > > libraries; // device, source hash and options
     std::map<std::pair<std::uint64_t, std::string>, std::shared_ptr<Entry<id<MTLComputePipelineState> > > > pipelines; // + kernel
 };
 
@@ -104,27 +104,38 @@ entryOf(Map& map,
     return slot;
 }
 
-// the compile options of Section 6.4: MSL 3.0, and no fast math (R3)
-MTLCompileOptions*
+// the compile options of Section 6.4: MSL 3.0, and no fast math (R3), and the key that names them in the cache
+struct CompileOptions
+{
+    MTLCompileOptions* options;
+    std::string key;
+};
+
+// built once (the SDK and the OS fix them for the process's life; thread-safe initialization), read-only afterwards
+const CompileOptions&
 compileOptions()
 {
-    MTLCompileOptions* options = [MTLCompileOptions new];
+    static const CompileOptions o = [] {
+        MTLCompileOptions* options = [MTLCompileOptions new];
 
-    options.languageVersion = MTLLanguageVersion3_0;
+        options.languageVersion = MTLLanguageVersion3_0;
 #if defined(__MAC_15_0) || defined(__IPHONE_18_0) // an SDK that has mathMode (Xcode 16 or later)
-    if (@available(macOS 15.0, iOS 18.0, *)) {
-        options.mathMode = MTLMathModeSafe;
-        options.mathFloatingPointFunctions = MTLMathFloatingPointFunctionsPrecise;
+        if (@available(macOS 15.0, iOS 18.0, *)) {
+            options.mathMode = MTLMathModeSafe;
+            options.mathFloatingPointFunctions = MTLMathFloatingPointFunctionsPrecise;
 
-        return options;
-    }
+            return CompileOptions{ options, "msl3.0 safe precise" };
+        }
 #endif
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wdeprecated-declarations" // deprecated from macOS 15, where mathMode replaces it
-    options.fastMathEnabled = NO;
+        options.fastMathEnabled = NO;
 #pragma clang diagnostic pop
 
-    return options;
+        return CompileOptions{ options, "msl3.0 nofast" };
+    }();
+
+    return o;
 }
 
 // the command buffers of the past renders (Section 7): an error is logged at a later render or at the last unload, and
@@ -268,7 +279,8 @@ private:
     {
         Cache& c = cache();
         const std::uint64_t device = _device.registryID;
-        const std::string hash(source.sha256);
+        const CompileOptions& options = compileOptions();
+        const std::string hash = std::string(source.sha256) + " " + options.key; // the source and the options (Section 6.4)
         const auto library = entryOf( c.libraries, std::make_pair(device, hash) );
         {
             std::lock_guard<std::mutex> lock(library->mutex);
@@ -278,7 +290,7 @@ private:
                 const std::string text = sourceWithBackend(source, "METAL");
                 NSString* s = [[NSString alloc] initWithBytes:text.data() length:text.size() encoding:NSUTF8StringEncoding];
                 NSError* error = nil;
-                library->object = s ? [_device newLibraryWithSource:s options:compileOptions() error:&error] : nil;
+                library->object = s ? [_device newLibraryWithSource:s options:options.options error:&error] : nil;
                 if (!library->object) {
                     logOnce( "metal-build " + deviceName() + hash, "the Metal library did not build on " + deviceName() + ":\n" + describe(error) );
                 }

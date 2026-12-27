@@ -210,7 +210,24 @@ public:
         return e;
     }
 
+    std::string driverVersion() override
+    {
+        cl_device_id device = nullptr;
+        _f->getCommandQueueInfo(_queue, CL_QUEUE_DEVICE, sizeof(device), &device, nullptr);
+
+        return info(device, CL_DRIVER_VERSION) + ", " + info(device, CL_DEVICE_VERSION);
+    }
+
 private:
+    std::string info(cl_device_id device,
+                     cl_uint what) const
+    {
+        char s[512] = { 0 };
+        _f->getDeviceInfo(device, what, sizeof(s) - 1, s, nullptr);
+
+        return s;
+    }
+
     // builds the busy kernel, and finds the number of steps that it runs in about 1.5 s: false if it can't
     bool calibrate()
     {

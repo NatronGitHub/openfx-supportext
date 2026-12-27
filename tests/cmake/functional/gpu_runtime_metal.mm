@@ -73,6 +73,16 @@ public:
         CFRelease(buffer); // the reference that newBuffer() retained
     }
 
+    std::string driverVersion() override
+    {
+        // operatingSystemVersion, not operatingSystemVersionString, which Apple documents as human-readable and
+        // localized, "not appropriate for parsing"
+        const NSOperatingSystemVersion v = [[NSProcessInfo processInfo] operatingSystemVersion];
+
+        return "macOS " + std::to_string(v.majorVersion) + "." + std::to_string(v.minorVersion) + "." +
+               std::to_string(v.patchVersion);
+    }
+
     // a command buffer that waits for a shared event: the queue's later command buffers start after it (Metal has no
     // rule against releasing objects while a command buffer waits, so the hold lasts until openGate(); factor unused)
     void* holdQueue(int /*factor*/) override
