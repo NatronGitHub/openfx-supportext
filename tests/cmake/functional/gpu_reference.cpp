@@ -166,9 +166,11 @@ struct Family
 // -march=x86-64-v3, so that a loss of accuracy that still fits in the cancellation bound fails
 // (measured 2026-12-25: the mix 0 with clang and GCC, up to 256 per family with GCC x86-64-v3; the 1D sum 96 with
 // clang, 36 with GCC; two passes 18 and 0; the gather 0, and 12 with GCC x86-64-v3)
+// (measured in CI at cb6f380, 2026-12-26: MSVC and MinGW 0 for the mix, 36 for the 1D sum, 0 for two passes and 0 for
+// the gather; GCC 14 on arm64 256, 36, 0 and 12, as GCC x86-64-v3)
 // One ceiling for every platform: the counts depend on whether the compiler contracts the CPU side's products into
 // fused multiply-adds (GCC does by default where the target has FMA; Apple clang doesn't across statements), which no
-// macro reports, and MSVC, MinGW and GCC on arm64 are measured only by CI's first run
+// macro reports
 constexpr int kMaxMixCancelled = 320; // per family of the mix
 constexpr int kMaxFilter1DCancelled = 120;
 constexpr int kMaxTwoPassCancelled = 30;
