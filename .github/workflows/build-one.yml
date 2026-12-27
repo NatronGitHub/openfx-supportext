@@ -225,14 +225,15 @@ jobs:
           "$tmp/supportext-cmake-tests/functional/functional_gpu_reference" | grep -E "cancellation bound only|checks,"
       - name: GPU device, subnormal probe and first-render time
         # functional_gpu_runtime's device (PoCL on Linux, the paravirtual Metal device on macOS), its subnormal probe,
-        # the time of its first render (the program build, doc/gpu-layer.md Section 13), or why it skipped, from ctest's
-        # log of the run above: a second run would find the drivers' caches warm
+        # the samples that its cancellation terms accept, the time of its first render (the program build,
+        # doc/gpu-layer.md Section 13), or why it skipped, from ctest's log of the run above: a second run would find the
+        # drivers' caches warm
         if: ${{ !cancelled() && steps.functional.outcome != 'skipped' }}
         timeout-minutes: 2
         run: |
           set -eo pipefail
           tmp=$(cygpath -u "$RUNNER_TEMP" 2>/dev/null || echo "$RUNNER_TEMP")
-          grep -E "^device: |^first render|^gpu runtime: |^SKIPPED: |^FAIL: no GPU device|^renders of varying windows|^the plug-in binary was unloaded" "$tmp/supportext-cmake-tests/Testing/Temporary/LastTest.log"
+          grep -E "^device: |^first render|cancellation term$|^gpu runtime: |^SKIPPED: |^FAIL: no GPU device|^renders of varying windows|^the plug-in binary was unloaded" "$tmp/supportext-cmake-tests/Testing/Temporary/LastTest.log"
       - name: GPU device report name
         # the artifact's name, from the job's name as a slug (as the ccache step's), since an artifact name may not
         # contain / (the weekly macOS job's name does), \ : < > | * ? " or line breaks

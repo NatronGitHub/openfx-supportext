@@ -6,8 +6,9 @@
 // - ofxsGPUCopyMaskMix, the two passes of a separable filter through a scratch buffer, the 2D gather and the pixel
 //   functions, rendered through GPURender on the device and compared with the C++ reference build of the same
 //   kernels (R12: relative 1e-5, absolute 1e-6, the same NaN and infinity class, one code value for 8 and 16 bits;
-//   where a result cancels, within a bound of its terms' size, as in functional_gpu_reference); on a device that
-//   flushes subnormals (ofxsGPUProbeSubnormals), the inputs leave subnormals out (R13);
+//   where a result cancels, within a bound of its terms' size: for the mix, that of its terms at that sample, as in
+//   functional_gpu_reference (gpu_compare.h), with the samples so accepted printed); on a device that flushes
+//   subnormals (ofxsGPUProbeSubnormals), the inputs leave subnormals out (R13);
 // - the parameter blocks' layout and IEEE semantics on the device, and determinism (two renders, bit-identical);
 // - the errors: an output that doesn't contain the window, a buffer smaller than its image's bounds, bad row bytes, a
 //   build failure, an unknown kernel, an empty table, a scratch buffer above the allocation limit or whose size wraps,
@@ -40,6 +41,7 @@
 
 #include "MockHost.h"
 #include "SxCheck.h"
+#include "gpu_compare.h"
 
 #include "ofxsGPU.h"
 #include "ofxsGPUBackend.h" // GPUDetail::programBuilds(), openCLBuildOptions(), the submissions: internal, for these tests
@@ -73,6 +75,10 @@ fmt(const char* f,
 
     return s;
 }
+
+using SxGPUCompare::closeFloat;
+using SxGPUCompare::closeMix;
+using SxGPUCompare::mixScale;
 
 // The device report (doc/gpu-layer.md, Section 11, which lists its keys): what the run measured about the device,
 // written as JSON at the end (to $SX_GPU_DEVICE_REPORT, or gpu_device_report.json in the working directory), also
@@ -115,19 +121,6 @@ close(float g,
     }
 
     return d <= tol;
-}
-
-template <class PIX>
-bool
-closeSample(PIX g,
-            PIX c,
-            double bound)
-{
-    if constexpr (std::is_same<PIX, float>::value) {
-        return close(g, c, bound);
-    } else {
-        return std::abs( (int)g - (int)c ) <= 1;
-    }
 }
 
 template <class PIX> constexpr int kMaxValue = std::is_same<PIX, float>::value ? 1 : (int)std::numeric_limits<PIX>::max();
@@ -216,6 +209,13 @@ struct DeviceImage
     }
 
     PIX at(const std::vector<PIX>& v, int x, int y, int c) const { return v[(std::size_t)(y - bounds.y1) * stride + (std::size_t)(x - bounds.x1) * n + c]; }
+    // the samples of pixel (x, y) in v, laid out as host, or nullptr outside the bounds
+    const PIX* pixel(const std::vector<PIX>& v, int x, int y) const
+    {
+        const bool inside = (x >= bounds.x1) && (x < bounds.x2) && (y >= bounds.y1) && (y < bounds.y2);
+
+        return inside ? &v[(std::size_t)(y - bounds.y1) * stride + (std::size_t)(x - bounds.x1) * n] : nullptr;
+    }
     const std::uint8_t* bytes() const { return reinterpret_cast<const std::uint8_t*>( host.data() ); }
     std::uint8_t* bytes() { return reinterpret_cast<std::uint8_t*>( host.data() ); }
     double maxAbs() const
@@ -384,6 +384,7 @@ checkCopy(SxGPU::Device& dev,
     DeviceImage<float> mask(dev, window, 1, 3);
     int bad = 0;
     int cases = 0;
+    int cancelled = 0; // the samples accepted by the cancellation term (closeMix)
     for (int v = 0; v < 2 * 2 * 2 * 3 * 2; ++v) {
         const int boundary = v % 2, premult = (v / 2) % 2, domask = (v / 4) % 2, maskClamp = (v / 8) % 3, reference = (v / 24) % 2;
         for (float mix : { 1.f, 0.3f, 2.f }) {
@@ -411,13 +412,24 @@ checkCopy(SxGPU::Device& dev,
             R::forEachPixel(window, [&](int ix, int iy) {
                 R::ofxsGPUCopyMaskMix( &p, src.bytes(), orig.bytes(), domask ? mask.bytes() : nullptr, reinterpret_cast<std::uint8_t*>( ref.data() ), ix, iy );
             });
-            // the terms of the mix: M (2 |alpha| + 1), alpha at most |mix| (1 + FLT_MAX) with the mask's samples
-            const double scale = (std::max)( src.maxAbs(), orig.maxAbs() ) * ( 2. * std::fabs(mix) * ( 1. + (std::min)( mask.maxAbs(), (double)FLT_MAX ) ) + 1. );
             for (int y = window.y1; y < window.y2; ++y) {
                 for (int x = window.x1; x < window.x2; ++x) {
+                    // the pixels that feed the mix: the source's as fetched (black outside its bounds, or the nearest
+                    // pixel) and the original's (its bounds contain the window); and the mask sample
+                    const OfxRectI& sb = src.bounds;
+                    const bool inside = (x >= sb.x1) && (x < sb.x2) && (y >= sb.y1) && (y < sb.y2);
+                    const int cx = (std::min)( (std::max)(x, sb.x1), sb.x2 - 1 ), cy = (std::min)( (std::max)(y, sb.y1), sb.y2 - 1 );
+                    const PIX* srcPix = (inside || boundary) ? src.pixel(src.host, cx, cy) : nullptr;
+                    const PIX* origPix = orig.pixel(orig.host, x, y);
+                    const float mk = mask.at(mask.host, x, y, 0);
                     for (int c = 0; c < nC; ++c) {
                         const PIX gv = dst.at(g, x, y, c), rv = dst.at(ref, x, y, c);
-                        if ( !closeSample( gv, rv, std::ldexp(scale, -22) ) ) {
+                        // the terms of the mix at this sample (mixScale)
+                        double scale = 0.;
+                        if constexpr (std::is_same<PIX, float>::value) {
+                            scale = mixScale( { srcPix, origPix }, c, mix, domask ? (double)mk : 1. );
+                        }
+                        if ( !closeMix(gv, rv, scale, &cancelled) ) {
                             if (++bad <= 5) {
                                 std::printf( "FAIL copy %s %d: case %d mix %g (%d, %d) c %d: %.9g, reference %.9g\n", depthName<PIX>(), nC, v, mix, x, y, c,
                                              (double)gv, (double)rv );
@@ -429,7 +441,12 @@ checkCopy(SxGPU::Device& dev,
             ++cases;
         }
     }
-    check(bad == 0, fmt("ofxsGPUCopyMaskMix on the device, %g components, %g cases: ", nC, cases) + depthName<PIX>() + fmt(" (%g samples differ)", bad));
+    const std::string what = fmt("ofxsGPUCopyMaskMix on the device, %g components, %g cases: ", nC, cases) + depthName<PIX>();
+    if (std::is_same<PIX, float>::value) {
+        std::printf("%s: %d samples accepted by the cancellation term\n", what.c_str(), cancelled);
+    }
+    gReport.cancellationOnly[gReport.family] += cancelled;
+    check(bad == 0, what + fmt(" (%g samples differ)", bad));
 }
 
 // the two passes of a separable filter, through a scratch buffer, and the 2D gather, against the reference; twice,
@@ -551,6 +568,7 @@ checkPixelFunctions(SxGPU::Device& dev,
     DeviceImage<float> src(dev, { 0, 0, 38, 30 }, 4, 21), mask(dev, window, 1, 22);
     DeviceImage<float> unp(dev, window, 4, -1), dst(dev, window, 4, -1), dst2(dev, window, 4, -1);
     int bad = 0;
+    int cancelled = 0; // the samples accepted by the cancellation term (closeMix)
     for (int v = 0; v < 2 * 3 * 2 * 3; ++v) {
         R::SxGPUPixelParams p;
         std::memset( &p, 0, sizeof(p) );
@@ -578,13 +596,19 @@ checkPixelFunctions(SxGPU::Device& dev,
                                reinterpret_cast<std::uint8_t*>( rd2.data() ), ix, iy );
         });
         const std::vector<float> gu = unp.readBack(), gd = dst.readBack(), gd2 = dst2.readBack();
-        // the unpremultiplied values reach |x| / FLT_EPSILON; the mix's terms that size times 2 |mix| (1 + FLT_MAX) + 1
-        const double scale = src.maxAbs() / FLT_EPSILON * (2. * 0.3 * (1. + FLT_MAX) + 1.);
         for (int y = window.y1; y < window.y2; ++y) {
             for (int x = window.x1; x < window.x2; ++x) {
+                // the pixels that feed the mix: the source's (black outside its bounds) and the reference's
+                // unpremultiplied one; and the mask sample
+                const float* srcPix = src.pixel(src.host, x, y);
+                const float* unpPix = unp.pixel(ru, x, y);
+                const float mk = mask.at(mask.host, x, y, 0);
                 for (int c = 0; c < 4; ++c) {
-                    const bool ok = close( unp.at(gu, x, y, c), unp.at(ru, x, y, c) ) && close( dst.at(gd, x, y, c), dst.at(rd, x, y, c), std::ldexp(scale, -22) ) &&
-                                    close( dst2.at(gd2, x, y, c), dst2.at(rd2, x, y, c), std::ldexp(scale, -22) );
+                    // R12 for the unpremultiplied value, and the mix's terms at this sample (mixScale) for the outputs
+                    const double scale = mixScale( { srcPix, unpPix }, c, p.mm.mix, p.mm.domask ? (double)mk : 1. );
+                    const bool ok = closeFloat( unp.at(gu, x, y, c), unp.at(ru, x, y, c) ) &&
+                                    closeMix(dst.at(gd, x, y, c), dst.at(rd, x, y, c), scale, &cancelled) &&
+                                    closeMix(dst2.at(gd2, x, y, c), dst2.at(rd2, x, y, c), scale, &cancelled);
                     if ( !ok && (++bad <= 5) ) {
                         std::printf("FAIL pixel functions case %d (%d, %d) c %d: unp %.9g/%.9g dst %.9g/%.9g dst2 %.9g/%.9g\n", v, x, y, c,
                                     unp.at(gu, x, y, c), unp.at(ru, x, y, c), dst.at(gd, x, y, c), dst.at(rd, x, y, c), dst2.at(gd2, x, y, c), dst2.at(rd2, x, y, c));
@@ -593,6 +617,8 @@ checkPixelFunctions(SxGPU::Device& dev,
             }
         }
     }
+    std::printf("the pixel functions on the device: %d samples accepted by the cancellation term\n", cancelled);
+    gReport.cancellationOnly[gReport.family] += cancelled;
     check(bad == 0, fmt("the pixel functions on the device (%g samples differ)", bad));
 }
 
