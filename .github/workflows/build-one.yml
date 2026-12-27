@@ -265,7 +265,7 @@ jobs:
         run: |
           set -eo pipefail
           tmp=$(cygpath -u "$RUNNER_TEMP" 2>/dev/null || echo "$RUNNER_TEMP")
-          grep -E "^device: |^first render|^subnormal pairing: |^XFAIL: |cancellation term$|^gpu runtime: |^SKIPPED: |^FAIL: no GPU device|^renders of varying windows|^the plug-in binary was unloaded" "$tmp/supportext-cmake-tests/Testing/Temporary/LastTest.log"
+          grep -E "^device: |^first render|^subnormal pairing: |^XFAIL: |cancellation term$|^gpu runtime: |^SKIPPED: |^FAIL: no GPU device|^renders of varying windows|^the plug-in binary was unloaded|^the plug-in binary was loaded again" "$tmp/supportext-cmake-tests/Testing/Temporary/LastTest.log"
       - name: GPU device report name
         # the artifact's name, from the job's name as a slug (as the ccache step's), since an artifact name may not
         # contain / (the weekly macOS job's name does), \ : < > | * ? " or line breaks

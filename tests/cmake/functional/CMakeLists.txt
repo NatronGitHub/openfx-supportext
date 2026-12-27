@@ -54,6 +54,10 @@ endif()
 #      call that adds new components and repeats one already added (EGL, through OPENGL)
 #      (#46).
 #    - openmp: ofxsOpenMP.cpp (a no-op without OpenMP) is added (#222).
+#    - gpu_plugin: GPU, which ALL leaves out, alone in a plug-in, whose unload is checked
+#      below (section 8): on macOS, its Metal backend must leave no Objective-C metadata,
+#      with which plugin-unload-test reports "unload not checked" (functional_gpu_no_objc
+#      checks the sections too).
 #    <name>|<sources>|<calls>|<expected>
 set(_cases
   "position_interact_brings_text|position.cpp|COMPONENTS POSITION_INTERACT|POSITION_INTERACT OVERLAY TEXT"
@@ -64,7 +68,8 @@ set(_cases
   "all_with_opengl|opengl.cpp|ALL|THREADS FILEOPEN LUT MULTIPLANE SHUTTER TRANSFORM3X3 TEXT OVERLAY POSITION_INTERACT TRANSFORM_INTERACT RECTANGLE_INTERACT GENERATOR RAMP TRACKING OGL_FUNCTIONS EGL OPENMP GRAINFIT OPENGL GLAD"
   "options_inside_components|opengl.cpp text.cpp|COMPONENTS THREADS OPENGL EGL TEXT FILEOPEN|THREADS OPENGL EGL TEXT FILEOPEN GLAD"
   "option_before_components_two_calls|opengl.cpp|OPENGL COMPONENTS LUT,COMPONENTS MULTIPLANE EGL|OPENGL GLAD EGL LUT MULTIPLANE"
-  "openmp|openmp.cpp|COMPONENTS OPENMP|OPENMP")
+  "openmp|openmp.cpp|COMPONENTS OPENMP|OPENMP"
+  "gpu_plugin|component_only.cpp|COMPONENTS GPU|GPU")
 foreach(_case IN LISTS _cases)
   string(REPLACE "|" ";" _fields "${_case}")
   list(GET _fields 0 _name)
@@ -670,7 +675,10 @@ endforeach()
 # functional_gpu_runtime_disabled and _disabled_list: the same program with OFXS_GPU_DISABLE=1 and with a list of
 # names, which declares and accepts no API.
 if(APPLE)
+  # the test's stand-in for the host's device, Objective-C++ under automatic reference counting (the project enables
+  # OBJCXX for it; the component GPU itself is C++ and sets no Objective-C option)
   set(_sx_gpu_device gpu_runtime_metal.mm)
+  set_source_files_properties(gpu_runtime_metal.mm PROPERTIES COMPILE_OPTIONS -fobjc-arc)
 else()
   set(_sx_gpu_device gpu_runtime_opencl.cpp)
 endif()
@@ -690,21 +698,31 @@ set_tests_properties(functional_gpu_runtime_disabled PROPERTIES ENVIRONMENT "OFX
 add_test(NAME functional_gpu_runtime_disabled_list COMMAND functional_gpu_runtime --disabled)
 set_tests_properties(functional_gpu_runtime_disabled_list PROPERTIES ENVIRONMENT "OFXS_GPU_DISABLE= Metal, OpenCL "
                      FIXTURES_REQUIRED functional_gpu_runtime)
+# functional_gpu_runtime_pools: on Apple's platforms, the same program with OBJC_DEBUG_MISSING_POOLS=YES: the layer
+# leaves no object autoreleased on its render thread, which has no autorelease pool, as a host's may not
+# (missing_pools.cmake)
+if(APPLE)
+  add_test(NAME functional_gpu_runtime_pools
+           COMMAND "${CMAKE_COMMAND}" "-DPROGRAM=$<TARGET_FILE:functional_gpu_runtime>" -P "${CMAKE_CURRENT_SOURCE_DIR}/missing_pools.cmake")
+  set_tests_properties(functional_gpu_runtime_pools PROPERTIES FIXTURES_REQUIRED functional_gpu_runtime
+                       SKIP_REGULAR_EXPRESSION "SKIPPED: " TIMEOUT 900)
+endif()
 # functional_gpu_unload: the GPU layer runs no code of a plug-in's binary after the host unloads it (see gpu_unload.cpp):
-# the binary renders on a held queue and unloads the layer, and the test unloads the binary before the queue runs.
-# Not on Windows (no dlclose); "SKIPPED: " without a device or on one that the layer refuses (a failure with
-# SX_GPU_REQUIRE_DEVICE=1), and on a system that keeps the binary loaded after dlclose (Linux and macOS 27 unload it).
+# the binary renders on a held queue and unloads the layer, and the test unloads the binary before the queue runs; then
+# it loads the binary again, renders and unloads it again, as a host's plug-in rescan does. Not on Windows (no dlclose);
+# "SKIPPED: " without a device or on one that the layer refuses (a failure with SX_GPU_REQUIRE_DEVICE=1), and on a
+# system that keeps the binary loaded after dlclose (Linux unloads it); on macOS, whose dyld unloads a plug-in bundle,
+# a binary kept loaded fails.
 # The module is exported as a plug-in is (sx_test_unload), with its own entry points.
 if(NOT WIN32)
   sx_test_module(functional_gpu_unload_module gpu_unload_module.cpp)
   supportext_add_sources(functional_gpu_unload_module COMPONENTS GPU)
   supportext_gpu_kernels(functional_gpu_unload_module sxGPUTestKernels SOURCES gpu_test_kernels.h
                          INCLUDE_DIRECTORIES "${CMAKE_CURRENT_SOURCE_DIR}")
-  set_target_properties(functional_gpu_unload_module PROPERTIES CXX_VISIBILITY_PRESET hidden VISIBILITY_INLINES_HIDDEN ON
-                        OBJCXX_VISIBILITY_PRESET hidden)
+  set_target_properties(functional_gpu_unload_module PROPERTIES CXX_VISIBILITY_PRESET hidden VISIBILITY_INLINES_HIDDEN ON)
   if(CMAKE_SYSTEM_NAME MATCHES "Linux|FreeBSD")
     set(_sx_gpu_unload_exports "${CMAKE_CURRENT_BINARY_DIR}/gpu_unload.exports")
-    file(WRITE "${_sx_gpu_unload_exports}.new" "{\n  global:\n    sxGPUUnloadPrepare;\n    sxGPUUnloadRender;\n    sxGPUUnloadFinish;\n  local:\n    *;\n};\n")
+    file(WRITE "${_sx_gpu_unload_exports}.new" "{\n  global:\n    sxGPUUnloadPrepare;\n    sxGPUUnloadRender;\n    sxGPUUnloadFinish;\n    sxGPUUnloadPrepared;\n  local:\n    *;\n};\n")
     configure_file("${_sx_gpu_unload_exports}.new" "${_sx_gpu_unload_exports}" COPYONLY)
     target_link_options(functional_gpu_unload_module PRIVATE "LINKER:--version-script=${_sx_gpu_unload_exports}")
     set_property(TARGET functional_gpu_unload_module APPEND PROPERTY LINK_DEPENDS "${_sx_gpu_unload_exports}")
@@ -861,6 +879,21 @@ if(SX_GPU_SYCL AND NOT APPLE AND NOT WIN32)
   set_tests_properties(functional_gpu_unload_sycl_cpu PROPERTIES SKIP_REGULAR_EXPRESSION "SKIPPED: " TIMEOUT 900
                        ENVIRONMENT "SX_SYCL_DEVICE=cpu")
 endif()
+# functional_gpu_no_objc: on macOS, the binaries that link the component GPU have no Objective-C metadata (no __objc_*
+# section in otool -l), which can keep an image loaded and which openfx's plugin-unload-test doesn't check: the Metal
+# backend is C++ over the Objective-C runtime's C API
+if(APPLE)
+  find_program(SX_OTOOL NAMES otool DOC "otool, for functional_gpu_no_objc")
+  if(SX_OTOOL)
+    add_test(NAME functional_gpu_no_objc
+             COMMAND "${CMAKE_COMMAND}" "-DOTOOL=${SX_OTOOL}"
+                     "-DBINARIES=$<TARGET_FILE:functional_gpu_unload_module>;$<TARGET_FILE:functional_gpu_plugin>"
+                     -P "${CMAKE_CURRENT_SOURCE_DIR}/no_objc.cmake")
+    set_tests_properties(functional_gpu_no_objc PROPERTIES FIXTURES_REQUIRED "functional_gpu_unload_module;functional_gpu_plugin")
+  else()
+    message(STATUS "functional_gpu_no_objc: no otool, not defined")
+  endif()
+endif()
 sx_test_program(functional_choice_by_id choice_by_id.cpp)
 supportext_add_sources(functional_choice_by_id COMPONENTS SHUTTER RAMP TRANSFORM_INTERACT GENERATOR)
 # the threads case runs the fake host's std::thread suite (SxMock::setThreads)
@@ -875,4 +908,4 @@ target_link_libraries(functional_transform3x3_paths PRIVATE Threads::Threads)
 #    alone, no OFX::ImageEffect code: no entry points), and are left out.
 sx_test_unload(functional_parent functional_position_interact_brings_text functional_transform_interact_brings_text
                functional_all_with_opengl functional_options_inside_components
-               functional_option_before_components_two_calls functional_sibling_b)
+               functional_option_before_components_two_calls functional_sibling_b functional_gpu_plugin)

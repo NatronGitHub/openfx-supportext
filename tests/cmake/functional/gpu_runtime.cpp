@@ -26,6 +26,10 @@
 //   released once finished, bounded, a failure logged at the next render, all released at the last unload;
 // - a render that returns before its kernel has run, timed on a busy kernel.
 // With --disabled (run with OFXS_GPU_DISABLE set), it checks that the layer declares and accepts no API instead.
+// On Apple's platforms, it prints its main thread, on which it renders, as "main thread: <pthread_self()>", for
+// functional_gpu_runtime_pools (missing_pools.cmake), which fails if the Objective-C runtime reports an object
+// autoreleased with no pool on that thread, other than the one NSObject that it autoreleases there at startup to show
+// that the runtime's reports are seen: a host's render thread may have no autorelease pool.
 // Without a device, or on a device that the layer refuses, it prints "SKIPPED: <why>", which ctest reports as
 // skipped, or fails with SX_GPU_REQUIRE_DEVICE=1.
 #include <algorithm>
@@ -48,6 +52,10 @@
 #include <string>
 #include <utility>
 #include <vector>
+
+#ifdef __APPLE__
+#include <pthread.h>
+#endif
 
 #include "MockHost.h"
 #include "SxCheck.h"
@@ -1900,6 +1908,10 @@ main(int argc,
      char** argv)
 {
     std::setvbuf(stdout, nullptr, _IONBF, 0); // (a crash keeps the checks before it in the log)
+#ifdef __APPLE__
+    std::printf( "main thread: %p\n", static_cast<void*>( pthread_self() ) ); // (the runtime's own format, %p)
+    SxGPU::autoreleaseCanary(); // (the one object that functional_gpu_runtime_pools expects on this thread)
+#endif
     SxMock::install();
     SxMock::Host host;
     SxMock::currentHost() = &host;

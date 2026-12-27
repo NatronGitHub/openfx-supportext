@@ -1,7 +1,8 @@
 // The plug-in binary of functional_gpu_unload (gpu_unload.cpp): a module with its own copy of the GPU layer, as a
 // plug-in has. sxGPUUnloadPrepare() loads the layer and renders once, which builds the program, so that the
 // test's hold covers no compile; sxGPUUnloadRender() then renders one kernel on the queue it is given, without
-// waiting for it, and sxGPUUnloadFinish() unloads the layer (the last ofxsGPUUnload()).
+// waiting for it, and sxGPUUnloadFinish() unloads the layer (the last ofxsGPUUnload()). sxGPUUnloadPrepared() counts
+// the sxGPUUnloadPrepare() calls since the binary was loaded: 1 after a reload, if the unload discarded its state.
 #include <cstdio>
 
 #include "ofxsGPU.h"
@@ -9,6 +10,8 @@
 OFXS_GPU_DECLARE_KERNELS(sxGPUTestKernels)
 
 namespace {
+int gPrepared = 0; // the sxGPUUnloadPrepare() calls of this load of the binary
+
 // one render of sxGPUTestIEEE on api's queue (an OFX::GPUApiEnum): 0, or 1 if it failed (a device that the layer
 // refuses)
 int
@@ -38,6 +41,7 @@ extern "C" __attribute__((visibility("default"))) int
 sxGPUUnloadPrepare(int api,
                    void* queue)
 {
+    ++gPrepared;
     OFX::ofxsGPULoad();
     const int status = render(api, queue);
     if (status != 0) {
@@ -60,4 +64,11 @@ extern "C" __attribute__((visibility("default"))) void
 sxGPUUnloadFinish()
 {
     OFX::ofxsGPUUnload();
+}
+
+// the sxGPUUnloadPrepare() calls since the binary was loaded
+extern "C" __attribute__((visibility("default"))) int
+sxGPUUnloadPrepared()
+{
+    return gPrepared;
 }
