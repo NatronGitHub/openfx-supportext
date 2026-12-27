@@ -967,7 +967,7 @@ In `tests/cmake/functional`, three tests run the rows that need no device:
 - `functional_gpu_dialect_opencl` compiles the basic kernels and the test kernels as OpenCL C 1.2 with clang's OpenCL front end (`-x cl -cl-std=CL1.2 -Wall -pedantic -Werror`, so that clang's extensions, such as variadic macros, fail as they do on other OpenCL compilers), which needs no OpenCL runtime;
 - `functional_gpu_dialect_metal`, defined on macOS only, compiles them as MSL 3.0 with Xcode's `metal` compiler (`-std=metal3.0 -Wall -Werror`).
 
-The two dialect tests first compile a trivial kernel, and skip, printing why, where that fails: no compiler, or, for Metal, an Xcode without its Metal toolchain component.
+Each dialect test is defined only where CMake finds its compiler (the Windows MSYS2 job has no clang, so it has neither; the Windows MSVC job finds the runner's LLVM clang and runs the OpenCL one). It first compiles a trivial kernel, and skips, printing why, where that fails: for Metal, an Xcode without its Metal toolchain component.
 
 Two more tests run the rows that need a device, through `ofxsGPU.h` and the backend of the platform: Metal on macOS, OpenCL elsewhere. `functional_gpu_runtime` opens a device and a queue that stand in for the host's: Metal's system default device and a new queue, or, with an in-order queue, the first device of the first platform (of the platforms whose name contains `SX_OPENCL_PLATFORM`, if that variable is set) whose first device gives a context and a queue. It then checks:
 
