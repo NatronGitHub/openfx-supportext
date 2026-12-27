@@ -956,6 +956,42 @@ ofxsMixNoSourceValue(float tmp,
     return std::isnan(v) ? 0.f : v;
 }
 
+namespace detail {
+// The mix of ofxsMixPix and ofxsMaskMixPix with the weight alpha of the effect: the processed pixel tmpPix where it is
+// 1, the source srcPix (black without one) where it is 0, and ofxsMixValue (ofxsMixNoSourceValue without a source) in
+// between. tmpPix is not normalized, it is within [0,maxValue] (but is allowed to be outside of this range) (a helper
+// of those two, not for the consumers)
+template <class PIX, int nComponents, int maxValue>
+void
+ofxsMixPixByWeight(const float *tmpPix, //!< interpolated pixel
+                   const PIX *srcPix, //!< the background image (the output is srcPix where alpha is 0)
+                   float alpha, //!< the weight of the effect
+                   PIX *dstPix) //!< destination pixel
+{
+    if (alpha == 1.) {
+        ofxsPix<PIX, nComponents, maxValue>(tmpPix, dstPix);
+    } else if (alpha == 0.) {
+        if (srcPix) {
+            for (int c = 0; c < nComponents; ++c) {
+                dstPix[c] = ofxsClampIfInt<PIX, maxValue>(srcPix[c], 0, maxValue);
+            }
+        } else {
+            for (int c = 0; c < nComponents; ++c) {
+                dstPix[c] = 0;
+            }
+        }
+    } else if (srcPix) {
+        for (int c = 0; c < nComponents; ++c) {
+            dstPix[c] = ofxsClampIfInt<PIX, maxValue>(ofxsMixValue(tmpPix[c], srcPix[c], alpha), 0, maxValue);
+        }
+    } else {
+        for (int c = 0; c < nComponents; ++c) {
+            dstPix[c] = ofxsClampIfInt<PIX, maxValue>(ofxsMixNoSourceValue(tmpPix[c], alpha), 0, maxValue);
+        }
+    }
+} // ofxsMixPixByWeight
+} // namespace detail
+
 // tmpPix is not normalized, it is within [0,maxValue] (but is allowed to be outside of this range)
 template <class PIX, int nComponents, int maxValue>
 void
@@ -965,40 +1001,7 @@ ofxsMixPix(const float *tmpPix, //!< interpolated pixel
            PIX *dstPix, //!< destination pixel
            MixClampEnum mixClamp = MixClampEnum::eMixClamp) //!< what a Mix outside [0, 1] does
 {
-    mix = ofxsMixClamped(mix, mixClamp);
-    if (mix == 1.) {
-        ofxsPix<PIX, nComponents, maxValue>(tmpPix, dstPix);
-    } else {
-        // just mix
-        float alpha = mix;
-        if (alpha == 0.) {
-            if (srcPix) {
-                for (int c = 0; c < nComponents; ++c) {
-                    dstPix[c] = ofxsClampIfInt<PIX, maxValue>(srcPix[c], 0, maxValue);
-                }
-            } else {
-                for (int c = 0; c < nComponents; ++c) {
-                    dstPix[c] = 0;
-                }
-            }
-        } else if (alpha == 1) {
-            for (int c = 0; c < nComponents; ++c) {
-                dstPix[c] = ofxsClampIfInt<PIX, maxValue>(tmpPix[c], 0, maxValue);
-            }
-        } else {
-            if (srcPix) {
-                for (int c = 0; c < nComponents; ++c) {
-                    float v = ofxsMixValue(tmpPix[c], srcPix[c], alpha);
-                    dstPix[c] = ofxsClampIfInt<PIX, maxValue>(v, 0, maxValue);
-                }
-            } else {
-                for (int c = 0; c < nComponents; ++c) {
-                    float v = ofxsMixNoSourceValue(tmpPix[c], alpha);
-                    dstPix[c] = ofxsClampIfInt<PIX, maxValue>(v, 0, maxValue);
-                }
-            }
-        }
-    }
+    detail::ofxsMixPixByWeight<PIX, nComponents, maxValue>(tmpPix, srcPix, ofxsMixClamped(mix, mixClamp), dstPix);
 } // ofxsMixPix
 
 /// The weight of the effect that ofxsMaskMixPix (with masked true; for masked false, pass domask false) gives the
@@ -1071,33 +1074,7 @@ ofxsMaskMixPix(const float *tmpPix, //!< interpolated pixel
         ofxsMixPix<PIX, nComponents, maxValue>(tmpPix, srcPix, mix, dstPix, mixClamp);
     } else {
         const float alpha = ofxsMaskMixWeight<PIX, maxValue>(x, y, domask, maskImg, mix, maskInvert, maskFringe, maskClamp, mixClamp);
-        if (alpha == 0.) {
-            if (srcPix) {
-                for (int c = 0; c < nComponents; ++c) {
-                    dstPix[c] = ofxsClampIfInt<PIX, maxValue>(srcPix[c], 0, maxValue);
-                }
-            } else {
-                for (int c = 0; c < nComponents; ++c) {
-                    dstPix[c] = 0;
-                }
-            }
-        } else if (alpha == 1.) {
-            for (int c = 0; c < nComponents; ++c) {
-                dstPix[c] = ofxsClampIfInt<PIX, maxValue>(tmpPix[c], 0, maxValue);
-            }
-        } else {
-            if (srcPix) {
-                for (int c = 0; c < nComponents; ++c) {
-                    float v = ofxsMixValue(tmpPix[c], srcPix[c], alpha);
-                    dstPix[c] = ofxsClampIfInt<PIX, maxValue>(v, 0, maxValue);
-                }
-            } else {
-                for (int c = 0; c < nComponents; ++c) {
-                    float v = ofxsMixNoSourceValue(tmpPix[c], alpha);
-                    dstPix[c] = ofxsClampIfInt<PIX, maxValue>(v, 0, maxValue);
-                }
-            }
-        }
+        detail::ofxsMixPixByWeight<PIX, nComponents, maxValue>(tmpPix, srcPix, alpha, dstPix);
     }
 } // ofxsMaskMixPix
 
