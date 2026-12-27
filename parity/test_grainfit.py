@@ -811,6 +811,11 @@ class ErrorTest(unittest.TestCase):
             gf.plane_stats(lambda x, y: np.full(x.shape, .25), 4, .25)
         sizes = (3., 3., 3.)
         stats = gf.measure(*render(sizes, sizes, 0., .6, 64, levels=(.5,)))
+        # a max_lag below 1 is the default, a quarter of the side, as in C++
+        negative = gf.measure(*render(sizes, sizes, 0., .6, 64,
+                                      levels=(.5,)),
+                              gf.MeasureOptions(max_lag=-1))
+        self.assertEqual(negative.levels[0].acov_x.shape, (3, 16))
         m = gf.Model([gf.plane_stats(field(.6, k), 256) for k in range(3)])
         gf.fit(stats, m)
         for scale in (0., -1., math.nan):
