@@ -289,7 +289,7 @@ struct GPUSYCLKernels
 /// The binaries of a kernel source for the backends that compile ahead of time (Sections 5, 6.5 to 6.7)
 struct GPUKernelBinaries
 {
-    GPUDeviceBinary cuda; ///< the component GPU_CUDA: nvcc's fat binary
+    GPUDeviceBinary cuda; ///< the component GPU_CUDA: clang's PTX, or nvcc's fat binary with SUPPORTEXT_USE_NVCC
     GPUDeviceBinary hip; ///< the component GPU_HIP: hipcc's code object bundle (AMD), or nvcc's fat binary (NVIDIA)
     const GPUSYCLKernels* sycl; ///< the component GPU_SYCL: the kernels' submissions, or null
 };
@@ -374,9 +374,9 @@ void ofxsGPUUnload();
 /// its queue's queued work), and runs no code of the plug-in after it returns
 void ofxsGPUPurge();
 
-/// The APIs of apis that this build has (OpenCL on platforms other than Apple's, Metal on Apple's) and that the
-/// environment variable OFXS_GPU_DISABLE doesn't turn off (1 or all: every API; else a comma-separated list of
-/// opencl, metal and cuda)
+/// The APIs of apis that this build has (OpenCL on platforms other than Apple's, Metal on Apple's, and the components
+/// GPU_CUDA, GPU_HIP and GPU_SYCL) and that the environment variable OFXS_GPU_DISABLE doesn't turn off (1 or all:
+/// every API; else a comma-separated list of opencl, metal, cuda, hip and sycl)
 GPUApiSet ofxsGPUAvailable(const GPUApiSet& apis);
 
 /// In describe: declares the APIs of ofxsGPUAvailable(apis) "supported" (kOfxImageEffectPropOpenCLRenderSupported,

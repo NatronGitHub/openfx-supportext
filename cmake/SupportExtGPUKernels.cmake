@@ -1,6 +1,6 @@
 # The build-time step of supportext_gpu_kernels() (cmake/SupportExt.cmake, doc/gpu-layer.md Section 5), run as
 #   cmake -DOUTPUT=<file.cpp> -DDEPFILE=<file.d> -DNAME=<identifier> -DSOURCES=<a|b|...>
-#         -DINCLUDE_DIRECTORIES=<dir|dir|...> -DGPU_DIR=<SupportExt>/gpu [-DCUDA_BINARY=<file.fatbin>] [-DHIP_BINARY=<file>]
+#         -DINCLUDE_DIRECTORIES=<dir|dir|...> -DGPU_DIR=<SupportExt>/gpu [-DCUDA_BINARY=<file.ptx|file.fatbin>] [-DHIP_BINARY=<file>]
 #         [-DSYCL_OUTPUT=<file.cpp>] -P SupportExtGPUKernels.cmake
 # It concatenates the sources, replaces each #include "file" by that file (looked up in the include directories,
 # then in GPU_DIR; each file once; nested includes too), except ofxsGPUCompatCPP.h, ofxsGPUCompatCUDA.h,
@@ -8,8 +8,9 @@
 # lift that exclusion, and inline the C++-family base too), surrounds each inlined file with #line directives naming it
 # relative to its directory,
 # and writes a C++ source that defines OFX::GPUKernels::<NAME>, an OFX::GPUKernelSource with the text as bytes
-# ending in a NUL, its length and its SHA-256, the device binaries that were built ahead of time (CUDA_BINARY: nvcc's
-# fat binary, for the component GPU_CUDA; HIP_BINARY, for GPU_HIP), and a depfile that lists every file read. With
+# ending in a NUL, its length and its SHA-256, the device binaries that were built ahead of time (CUDA_BINARY: clang's
+# PTX or nvcc's fat binary, for the component GPU_CUDA; HIP_BINARY, for GPU_HIP), each followed by a NUL, which PTX
+# text needs and the size leaves out, and a depfile that lists every file read. With
 # SYCL_OUTPUT (the component GPU_SYCL), it also writes the SYCL source of the kernels, which the SYCL compiler builds:
 # the text after ofxsGPUCompatSYCL.h, inside namespace OFX::GPUDevice, and the table of the submissions of its
 # kernels, OFX::GPUSYCLTables::<NAME>, one for each line that begins with OFXS_GPU_KERNEL(name), indented or not
@@ -145,7 +146,7 @@ foreach(_api CUDA HIP)
   if(DEFINED ${_api}_BINARY AND NOT ${_api}_BINARY STREQUAL "")
     file(SIZE "${${_api}_BINARY}" _size)
     _sx_bytes("${${_api}_BINARY}" _b)
-    string(APPEND _cpp "alignas(64) const unsigned char k${_api}[] = {\n${_b}\n};\n")
+    string(APPEND _cpp "alignas(64) const unsigned char k${_api}[] = {\n${_b}\n0x00\n};\n")
     list(APPEND _entries "{ k${_api}, ${_size}u }")
     set(_binaries "&kBinaries")
   else()

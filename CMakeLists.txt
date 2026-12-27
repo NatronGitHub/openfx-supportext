@@ -82,12 +82,12 @@ if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
   # the GPU kernel headers (gpu/, doc/gpu-layer.md), which are not ordinary headers, each on its own as the C++ reference
   # build compiles them (ofxsGPUReference.h): inside namespace OFX::GPUReference, unsuffixed float literals as errors
   # (-Wdouble-promotion); the OpenCL and Metal compatibility headers are compiled by tests/cmake's
-  # functional_gpu_dialect instead. ofxsGPU.h and the component GPU also without the OFX extensions, since the GPU API is
+  # functional_gpu_dialect instead, and those of the CUDA family with the kernels of their backends. ofxsGPU.h and the component GPU also without the OFX extensions, since the GPU API is
   # standard OFX 1.5.
   file(GLOB _sx_gpu_headers RELATIVE "${CMAKE_CURRENT_LIST_DIR}" CONFIGURE_DEPENDS "${CMAKE_CURRENT_LIST_DIR}/gpu/*.h")
   foreach(_h IN LISTS _sx_gpu_headers)
     get_filename_component(_n "${_h}" NAME_WE)
-    if(NOT _n MATCHES "^ofxsGPUCompat(OpenCL|Metal|CUDA|HIP|SYCL)$")
+    if(NOT _n MATCHES "^ofxsGPU(Compat(OpenCL|Metal|CUDA|HIP|SYCL)|CUDAClang)$")
       file(GENERATE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/headers/gpu_${_n}.cpp" CONTENT
            "#include \"ofxsGPUReference.h\"\nOFXS_GPU_REFERENCE_BEGIN\n#include \"${_h}\"\nOFXS_GPU_REFERENCE_END\n")
       target_sources(SupportExtGPUReferenceCheck PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/headers/gpu_${_n}.cpp")
@@ -96,8 +96,8 @@ if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
   add_library(SupportExtGPUStandardCheck OBJECT "${CMAKE_CURRENT_BINARY_DIR}/headers/ofxsGPU.cpp")
   target_include_directories(SupportExtGPUStandardCheck PRIVATE "${OPENFX_DIR}/include" "${OPENFX_DIR}/Support/include")
   supportext_add_sources(SupportExtGPUStandardCheck COMPONENTS GPU)
-  # the CUDA backend's host code (GPU_CUDA), which needs no CUDA SDK: compiled on every platform, the kernels'
-  # nvcc build only in tests/cmake where nvcc is found
+  # the CUDA backend's host code (GPU_CUDA), which needs no CUDA SDK: compiled on every platform, the kernels only in
+  # tests/cmake where their compiler is found
   add_library(SupportExtCUDAHostCheck OBJECT "${CMAKE_CURRENT_LIST_DIR}/ofxsGPUCUDA.cpp")
   target_include_directories(SupportExtCUDAHostCheck PRIVATE "${CMAKE_CURRENT_LIST_DIR}" "${OPENFX_DIR}/include" "${OPENFX_DIR}/Support/include")
   target_compile_definitions(SupportExtCUDAHostCheck PRIVATE OFXS_GPU_HAVE_CUDA=1)

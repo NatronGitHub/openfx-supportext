@@ -19,8 +19,9 @@
 
 /*
  * The CUDA backend of SupportExt's GPU layer (doc/gpu-layer.md, Section 6.5): the component GPU_CUDA. The driver is
- * loaded at run time (ofxsGPUCUDAAPI.h), the kernels come compiled by nvcc ahead of time, and the host flow is the
- * CUDA family's (ofxsGPUCUDAFamily.h), over the adapter below. Not for plug-ins.
+ * loaded at run time (ofxsGPUCUDAAPI.h), the kernels come compiled ahead of time (PTX by clang, which the driver
+ * compiles at the first load, or, in private builds, a fat binary by nvcc), and the host flow is the CUDA family's
+ * (ofxsGPUCUDAFamily.h), over the adapter below. Not for plug-ins.
  */
 
 #include "ofxsGPUCUDAAPI.h"

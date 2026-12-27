@@ -14,6 +14,8 @@
 //   reference, which is an expected failure there (checkSubnormalPairing()); a platform without that mode prints that
 //   it has no twin; the mode itself is checked on the CPU (checkFlushToZero());
 // - the parameter blocks' layout and IEEE semantics on the device, and determinism (two renders, bit-identical);
+// - the math functions of the dialect that aren't exact, and sqrt, on 2^20 inputs each, against the CPU's in double
+//   (R12, the same NaN and infinity class);
 // - the errors: an output that doesn't contain the window, a buffer smaller than its image's bounds, bad row bytes, a
 //   build failure, an unknown kernel, an empty table, a scratch buffer above the allocation limit or whose size wraps,
 //   an out-of-order OpenCL queue, a half-float image, a Metal texture render; a CUDA render without a stream, which
@@ -41,6 +43,7 @@
 #include <map>
 #include <memory>
 #include <optional>
+#include <random>
 #include <stdexcept>
 #include <string>
 #include <utility>
@@ -177,9 +180,31 @@ struct DeviceImage
     SxMock::Props props;
     std::unique_ptr<OFX::Image> image;
 
+    // samples of the pool (seed >= 0), or zeros
     DeviceImage(SxGPU::Device& d,
                 const OfxRectI& b,
                 int nComponents,
+                int seed)
+        : DeviceImage(d, b, nComponents, std::vector<PIX>(), seed)
+    {
+    }
+
+    // a row of the given values, one component each
+    DeviceImage(SxGPU::Device& d,
+                const std::vector<PIX>& values)
+        : DeviceImage(d, OfxRectI{ 0, 0, (int)values.size(), 1 }, 1, values, -1)
+    {
+    }
+
+    ~DeviceImage() { dev.release(buffer); }
+    DeviceImage(const DeviceImage&) = delete;
+    DeviceImage& operator=(const DeviceImage&) = delete;
+
+private:
+    DeviceImage(SxGPU::Device& d,
+                const OfxRectI& b,
+                int nComponents,
+                const std::vector<PIX>& values,
                 int seed)
         : dev(d)
         , bounds(b)
@@ -188,7 +213,8 @@ struct DeviceImage
         , host( (std::size_t)stride * (std::size_t)(std::max)(1, b.y2 - b.y1), PIX() )
         , buffer(nullptr)
     {
-        for (std::size_t i = 0; i < host.size(); ++i) {
+        std::copy( values.begin(), values.end(), host.begin() );
+        for (std::size_t i = values.size(); i < host.size(); ++i) {
             host[i] = (seed < 0) ? PIX() : poolSample<PIX>( pick( (int)i, 7, n, seed ) );
         }
         buffer = dev.newBuffer( host.size() * sizeof(PIX), host.data() );
@@ -199,9 +225,7 @@ struct DeviceImage
         image.reset( new OFX::Image( props.handle() ) );
     }
 
-    ~DeviceImage() { dev.release(buffer); }
-    DeviceImage(const DeviceImage&) = delete;
-    DeviceImage& operator=(const DeviceImage&) = delete;
+public:
 
     std::vector<PIX> readBack() const
     {
@@ -949,6 +973,188 @@ checkDeviceSemantics(SxGPU::Device& dev,
                   (std::memcmp(&tb[4 + k], &R::kSxGPUTestConstTable[i], sizeof(float)) == 0);
     }
     check(tableOk, "OFXS_GPU_TABLE on the device: both spellings, read directly and through a pointer, equal the host's");
+}
+
+// the ulps between two finite floats (+0 and -0 are 0 apart)
+std::int64_t
+ulpsBetween(float a,
+            float b)
+{
+    const auto ordered = [](float v) {
+        std::int32_t i = 0;
+        std::memcpy( &i, &v, sizeof(i) );
+
+        return (i < 0) ? -(std::int64_t)(i & 0x7fffffff) : (std::int64_t)i;
+    };
+    const std::int64_t d = ordered(a) - ordered(b);
+
+    return (d < 0) ? -d : d;
+}
+
+// the CPU's result of function k of sxGPUTestMath, in double
+double
+mathCPU(int k,
+        double a,
+        double b)
+{
+    switch (k) {
+    case 0: return std::exp(a);
+    case 1: return std::exp2(a);
+    case 2: return std::log(a);
+    case 3: return std::log2(a);
+    case 4: return std::pow(a, b);
+    case 5: return std::sin(a);
+    case 6: return std::cos(a);
+    case 7: return std::atan2(a, b);
+    case 8: return std::fmod(a, b);
+    case 9: return std::sqrt(a);
+    default: return a / b; // (in double, then rounded to float: correctly rounded)
+    }
+}
+
+float
+flushedFloat(float v)
+{
+    return (std::fabs(v) < FLT_MIN) ? std::copysign(0.f, v) : v;
+}
+
+// checkMath()'s verdict on the device's result g of function k at (x, y): R12 against the CPU's rounded result, or, on
+// a device that flushes subnormals, against R13's model (the CPU's on the flushed inputs, its result flushed); and the
+// distance in ulps (-1: not checked) to the reference, which is the model where an input is subnormal on such a
+// device: only a reference below FLT_MIN there leaves the result to R12, never the device's own result, so that a
+// device that underflows early fails
+struct MathVerdict
+{
+    bool r12 = false;
+    std::int64_t ulps = -1;
+};
+
+MathVerdict
+mathVerdict(int k,
+            float x,
+            float y,
+            float g,
+            bool flushes)
+{
+    MathVerdict v;
+    const float c = (float)mathCPU(k, x, y);
+    const bool subnormalInput = flushes && ( (flushedFloat(x) != x) || (flushedFloat(y) != y) );
+    const float ref = subnormalInput ? flushedFloat( (float)mathCPU( k, flushedFloat(x), flushedFloat(y) ) ) : c;
+    v.r12 = closeFloat(g, c) || ( subnormalInput && closeFloat(g, ref) );
+    if ( v.r12 && std::isfinite(ref) && std::isfinite(g) && !( flushes && (std::fabs(ref) < FLT_MIN) ) ) {
+        v.ulps = ulpsBetween(g, ref);
+    }
+
+    return v;
+}
+
+// mathVerdict() on the CPU, without a device: on a device that flushes subnormals, a result flushed to 0 where the
+// reference is a small normal float (an exp that underflows early) fails the ulp bound, and the model's 0 for a
+// subnormal input passes
+void
+checkMathVerdict()
+{
+    const float x = -50.f; // exp(-50) = 1.9e-22: normal, well below R12's absolute floor
+    const MathVerdict early = mathVerdict(0, x, 0.f, 0.f, true);
+    check(early.r12 && early.ulps > 4,
+          fmt("mathVerdict: exp(-50) returned as 0 on a flushing device is %g ulp away", (double)early.ulps));
+    const MathVerdict right = mathVerdict(0, x, 0.f, (float)std::exp( (double)x ), true);
+    check(right.r12 && right.ulps == 0, "mathVerdict: the correctly rounded exp(-50) on a flushing device is 0 ulp away");
+    const MathVerdict model = mathVerdict(4, 1e-40f, 0.5f, 0.f, true); // pow(1e-40, 0.5) = 1e-20 on the CPU, 0 flushed
+    check(model.r12 && model.ulps == -1, "mathVerdict: pow of a subnormal input, 0 on a flushing device: R13's model, left to R12");
+    const MathVerdict log0 = mathVerdict(2, 1e-40f, 0.f, -kInf, true); // log(0) on the device
+    check(log0.r12 && log0.ulps == -1, "mathVerdict: log of a subnormal input, -inf on a flushing device, is R13's model");
+}
+
+// the math functions of sxGPUTestMath on the device against the CPU's in double, rounded to float (R12, the same NaN
+// and infinity class), and within a bound in ulps of each function: those of OpenCL 1.2's full profile (OpenCL 1.2,
+// Section 7.4, Table 7.1), which the CUDA, HIP and SYCL backends are held to too, and on Metal those of MSL's precise
+// math ([MSL] Section 8.4, Table 8.1), which allows 4 ulp, not 3, for exp, exp2, log and log2; the square root
+// correctly rounded everywhere but on SYCL (below), and the division correctly rounded everywhere, as the kernels'
+// unpremultiply rules need (doc/gpu-layer.md, Section 8.4). A result counts against the correctly rounded float of the
+// CPU's, so a bound of b ulp holds it within b of that float (and within b + 0.5 of the exact result); on a device that
+// flushes subnormals, only results whose reference is below FLT_MIN are left to R12 (mathVerdict()). 2^20 inputs, a
+// quarter each in [-100, 100] (y in [-10, 10]), of magnitude 2^-20 to 2^20 with both signs, in [0, 10] (y in [-8, 8],
+// positive bases of pow), and pairs of 16 special values (zeros, infinities, NaN, subnormals, FLT_MAX, 1, 0.5, 2, the
+// limits of exp, 1e4 and pi); on a device that flushes subnormals, a result may also be R13's model, the CPU's with the
+// float inputs and the float result flushed to zero (explicitly: the CPU computes in double, where gpu_compare.h's
+// FlushToZero would keep a float subnormal, which is a normal double)
+void
+checkMath(SxGPU::Device& dev,
+          const Args& args)
+{
+    const int n = 1 << 20;
+    const float special[16] = { 0.f, -0.f, kInf, -kInf, kNaN, 1e-40f, -1e-40f, FLT_MAX, 1.f, -1.f, 0.5f, 2.f, 88.7f,
+                                -103.f, 1e4f, 3.14159265f };
+    std::vector<float> xs(n), ys(n);
+    std::mt19937 rng(12345);
+    auto uniform = [&rng] { return (float)(std::int32_t)rng() * 0x1p-31f; }; // [-1, 1), the same on every platform
+    for (int i = 0; i < n; ++i) {
+        switch (i % 4) {
+        case 0:
+            xs[i] = 100.f * uniform();
+            ys[i] = 10.f * uniform();
+            break;
+        case 1:
+            xs[i] = std::copysign(std::exp2(20.f * uniform()), uniform());
+            ys[i] = std::copysign(std::exp2(20.f * uniform()), uniform());
+            break;
+        case 2:
+            xs[i] = std::fabs(10.f * uniform());
+            ys[i] = 8.f * uniform();
+            break;
+        default:
+            xs[i] = special[(i / 4) % 16];
+            ys[i] = special[(i / 64) % 16];
+            break;
+        }
+    }
+    DeviceImage<float> x(dev, xs), y(dev, ys), out(dev, OfxRectI{ 0, 0, SX_GPU_TEST_MATH_RESULTS * n, 1 }, 1, -1);
+    {
+        OFX::GPURender r = gpuRender(dev.api(), args);
+        OFX::GPUImage xi( x.image.get() ), yi( y.image.get() ), oi( out.image.get() );
+        OfxsGPUProbeParams pp;
+        r.launch( OFX::GPUKernels::sxGPUTestKernels, "sxGPUTestMath", pp, { xi, yi, OFX::ofxsGPUOutput(oi) },
+                  OfxRectI{ 0, 0, n, 1 } ); // (a window that the output's bounds contain)
+    }
+    const std::vector<float> g = out.readBack();
+    static const char* names[SX_GPU_TEST_MATH_RESULTS] = { "exp", "exp2", "log", "log2", "pow", "sin", "cos", "atan2",
+                                                           "fmod", "sqrt", "division" };
+    // OpenCL 1.2's Table 7.1 but for sqrt and the division, which it allows 3 and 2.5 ulp: 0 there, the correctly
+    // rounded results that the layer requires (doc/gpu-layer.md, Section 8.4), which OpenCL gives through the build
+    // option -cl-fp32-correctly-rounded-divide-sqrt, on a device that reports CL_FP_CORRECTLY_ROUNDED_DIVIDE_SQRT
+    // (ofxsGPUOpenCL.cpp builds every program with it, and refuses other devices)
+    static const int kUlpOpenCL[SX_GPU_TEST_MATH_RESULTS] = { 3, 3, 3, 3, 16, 4, 4, 6, 0, 0, 0 };
+    static const int kUlpMetal[SX_GPU_TEST_MATH_RESULTS] = { 4, 4, 4, 4, 16, 4, 4, 6, 0, 0, 0 };
+    // SYCL 2020 leaves the functions' accuracy to the backend (Section 4.17.4), and AdaptiveCpp's sycl::sqrt on an
+    // NVIDIA GPU is within 1 ulp, not correctly rounded (doc/gpu-layer.md, Section 6.7)
+    static const int kUlpSYCL[SX_GPU_TEST_MATH_RESULTS] = { 3, 3, 3, 3, 16, 4, 4, 6, 0, 1, 0 };
+    const int* ulpBound = (dev.api() == GPUApiEnum::eGPUApiMetal) ? kUlpMetal
+                          : isSYCL( dev.api() ) ? kUlpSYCL : kUlpOpenCL;
+    for (int k = 0; k < SX_GPU_TEST_MATH_RESULTS; ++k) {
+        int bad = 0, exact = 0, pastUlp = 0;
+        std::int64_t worst = 0;
+        for (int i = 0; i < n; ++i) {
+            const float gi = g[(std::size_t)SX_GPU_TEST_MATH_RESULTS * i + k];
+            const float c = (float)mathCPU(k, xs[i], ys[i]);
+            const MathVerdict v = mathVerdict(k, xs[i], ys[i], gi, gFlushes);
+            const bool ok = v.r12;
+            worst = (std::max)(worst, v.ulps);
+            if ( (v.ulps > ulpBound[k]) && (++pastUlp <= 3) ) {
+                std::printf("FAIL %s(%.9g, %.9g) on the device: %.9g, on the CPU %.9g, %lld ulp apart\n", names[k], xs[i],
+                            ys[i], gi, c, (long long)v.ulps);
+            }
+            exact += (std::memcmp(&gi, &c, sizeof(float)) == 0) || ( std::isnan(gi) && std::isnan(c) );
+            if ( !ok && (++bad <= 3) ) {
+                std::printf("FAIL %s(%.9g, %.9g) on the device: %.9g, on the CPU %.9g\n", names[k], xs[i], ys[i], gi, c);
+            }
+        }
+        std::printf("%s: %d of %d results equal to the CPU's rounded result, at most %lld ulp apart\n", names[k], exact, n,
+                    (long long)worst);
+        check(bad == 0, names[k] + fmt(" on the device against the CPU, R12 (%g results differ)", bad));
+        check(pastUlp == 0, names[k] + fmt(" on the device against the CPU, within %g ulp", ulpBound[k]) +
+              fmt(" (%g results past it)", pastUlp));
+    }
 }
 
 void
@@ -1737,6 +1943,7 @@ main(int argc,
     const std::string expectRefusal = expectEnv ? expectEnv : "";
     checkEmbedding();
     checkFlushToZero();
+    checkMathVerdict();
     std::string why;
     std::unique_ptr<SxGPU::Device> dev = SxGPU::openDevice(&why);
     if (!dev) {
@@ -1792,6 +1999,7 @@ main(int argc,
     guarded("the filters", [&] { checkFilters(*dev, args); });
     guarded("the pixel functions", [&] { checkPixelFunctions(*dev, args); });
     guarded("the strict comparison on a device that flushes subnormals", [&] { checkSubnormalPairing(); });
+    guarded("the math functions", [&] { checkMath(*dev, args); });
     guarded("the errors", [&] { checkErrors(*dev, args); });
     guarded("a failed render and the program cache", [&] { checkFailedRenderAndCache(*dev, args); });
     guarded("the submissions of the past renders", [&] { checkSubmissions(*dev, args); });

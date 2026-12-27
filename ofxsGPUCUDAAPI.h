@@ -20,9 +20,10 @@
 /*
  * The subset of the CUDA driver API that SupportExt's GPU layer uses, declared from NVIDIA's CUDA Driver API
  * reference (doc/gpu-layer.md, Sections 6.2 and 6.5), so that no CUDA SDK is needed to compile the host code: the
- * driver library is loaded at run time and its functions looked up by name (ofxsGPUCUDA.cpp); only the kernels need
- * nvcc, ahead of time (cmake/SupportExt.cmake, GPU_CUDA). Internal to the components GPU_CUDA and to their tests;
- * each group of constants names the section of the reference that defines it.
+ * driver library is loaded at run time and its functions looked up by name (ofxsGPUCUDA.cpp); only the kernels need a
+ * compiler, ahead of time: clang by default, nvcc with SUPPORTEXT_USE_NVCC (cmake/SupportExt.cmake, GPU_CUDA).
+ * Internal to the components GPU_CUDA and to their tests; each group of constants names the section of the reference
+ * that defines it.
  */
 
 #ifndef openfx_supportext_ofxsGPUCUDAAPI_h

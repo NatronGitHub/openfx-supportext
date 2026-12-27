@@ -132,7 +132,11 @@ their sources and what they link.
   host's queue, with OpenCL loaded at run time and no GPU SDK at build time;
   `supportext_gpu_kernels()` embeds the kernel sources of
   [gpu/](gpu/) into the plug-in, and `GPU_REFERENCE` builds the same kernels
-  as C++ for tests. On macOS, the plug-in's project enables `OBJCXX`. See
+  as C++ for tests. On macOS, the plug-in's project enables `OBJCXX`. The
+  optional CUDA backend (`GPU_CUDA`) compiles its kernels with clang into
+  PTX, with no file of NVIDIA's, and takes their float math from LLVM libc,
+  of which [third_party/llvm-libc](third_party/llvm-libc) holds a subset
+  (Apache License v2.0 with LLVM Exceptions, its `LICENSE.TXT`). See
   [doc/gpu-layer.md](doc/gpu-layer.md).
 
 Contributing

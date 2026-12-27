@@ -714,9 +714,12 @@ if(NOT WIN32)
 endif()
 # functional_gpu_runtime_cuda and functional_gpu_unload_cuda: the same programs with the component GPU_CUDA, on a
 # CUDA device (gpu_runtime_cuda.cpp: the primary context of device 0, or of SX_CUDA_DEVICE, and a stream standing in
-# for the host's), the kernels compiled by nvcc and checked against the C++ reference build as on the other devices;
-# defined with -DSX_GPU_CUDA=ON, which needs nvcc and -DSUPPORTEXT_USE_NVCC=ON (cmake/SupportExt.cmake, GPU_CUDA),
-# never on Apple's platforms or Windows; "SKIPPED: " without a CUDA driver or device
+# for the host's), the kernels compiled as the component compiles them (clang to PTX, or nvcc with
+# SUPPORTEXT_USE_NVCC) and checked against the C++ reference build as on the other devices, LLVM libc's float math
+# included; defined with -DSX_GPU_CUDA=ON (an error without that compiler: cmake/SupportExt.cmake, GPU_CUDA), never
+# on Apple's platforms or Windows; "SKIPPED: " without a CUDA driver or device (a failure with
+# SX_GPU_REQUIRE_DEVICE=1, which the Linux CI jobs set; the cuda CI job sets SX_GPU_CUDA but not SX_GPU_REQUIRE_DEVICE,
+# so these tests skip there, and it checks that they skip for want of a driver)
 option(SX_GPU_CUDA "the CUDA tests (functional_gpu_runtime_cuda, functional_gpu_unload_cuda)" OFF)
 if(SX_GPU_CUDA AND NOT APPLE AND NOT WIN32)
   sx_test_program(functional_gpu_runtime_cuda gpu_runtime.cpp gpu_runtime_cuda.cpp)
