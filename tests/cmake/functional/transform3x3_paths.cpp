@@ -16,7 +16,8 @@
 //   filters are copied: on the finite sources, the interpolation is the source pixel exactly (the sinc-based
 //   filters too, since their weights are exact, #317); on float sources with -0, NaN and +-inf samples, one of them
 //   only in the column of the -1 taps, the copy keeps them as they are (the reference is then the source pixel, not
-//   the interpolation, which spreads them);
+//   the interpolation, which spreads a NaN and gives +0 for -0); on the sources with infinite samples and no NaN
+//   (testInfiniteLimits), the copy is the interpolation's limit;
 // - the two passes (#314): the axis-aligned and axis-swapping transforms that scale no pixel down (fractional
 //   translations, upscales, flips, a homogeneous coordinate other than 1), and the downscales by 3.5 of one
 //   axis, along the rows or across them (Rows' aligned path either way), without Downscale Filtering
@@ -355,7 +356,11 @@ struct Render
     // the plug-in's mode: eFilterClampNegative renders on an instance with Deringing (gNegative)
     OFX::FilterClampEnum clampMode = OFX::FilterClampEnum::eFilterClampSourceRange;
     bool deringing = false; // Deringing (eFilterClampNegative only)
-    bool nonFinite = false; // the source has non-finite samples (eSamplesSpecial, eSamplesNaNColumn)
+    bool nonFinite = false; // the source has non-finite samples (eSamplesSpecial, eSamplesNaNColumn, eSamplesInfinite...)
+    // the source has NaN or -0 samples (eSamplesSpecial, eSamplesNaNColumn), which the pixel copy keeps as they are where
+    // the interpolation spreads a NaN (0 x NaN) or gives +0; its infinite samples alone, the copy and the interpolation's
+    // limits agree on
+    bool nanSamples = false;
 };
 
 // The source pixel of the output pixel (x, y) through the pixel map m: clamped to the bounds without Black Outside,
@@ -416,11 +421,12 @@ reference(const OFX::Image* src,
     std::vector<float> pixels( (size_t)w * 4 );
     ref->assign( (size_t)w * (win.y2 - win.y1) * 4, PIX() );
     // a pixel map with a filter that interpolates the pixels (not with motion blur, rendered per pixel), on a source
-    // with non-finite samples: the source pixels, NaN and infinities included (the render's pixel copy), where the
-    // interpolation would spread them. On the finite sources the reference interpolates, and testDepth checks that
-    // it gives the source pixels (copyDiffers), the property the copy relies on.
+    // with NaN or -0 samples: the source pixels, as they are (the render's pixel copy), where the interpolation would
+    // spread a NaN or give +0. On the other sources the reference interpolates: testDepth checks that on the finite
+    // ones it gives the source pixels (copyDiffers), the property the copy relies on, and testInfiniteLimits that on
+    // the infinite ones (no NaN) the copy is the interpolation's limit.
     OFX::Transform3x3PixelMap m;
-    const bool copies = r.nonFinite && !r.blur && OFX::transform3x3FilterCopiesPixels(r.filter) && OFX::transform3x3PixelMapOf(H, &m);
+    const bool copies = r.nanSamples && !r.blur && OFX::transform3x3FilterCopiesPixels(r.filter) && OFX::transform3x3PixelMapOf(H, &m);
     for (int y = win.y1; y < win.y2; ++y) {
         if (copies) {
             for (int x = win.x1; x < win.x2; ++x) {
@@ -660,6 +666,7 @@ testDepth(Instance* inst[2],
                     Render r;
                     r.filter = (OFX::FilterEnum)filter;
                     r.nonFinite = (samples != eSamplesRandom);
+                    r.nanSamples = r.nonFinite;
                     if (all && (k >= 20)) {
                         // eFilterClampNegative: Clamp (20 to 29), Deringing (30 to 39) and both (40 to 49), with or
                         // without Black Outside, and every Downscale Filtering (Supersampling, Exact, Feline, Rows, None)

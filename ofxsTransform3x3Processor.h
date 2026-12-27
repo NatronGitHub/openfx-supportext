@@ -1343,12 +1343,13 @@ private:
         return _twoPassRows.rowsAligned(s, H, procWindow, *this);
     }
 
-    // A pixel map (Transform3x3PixelMap) with a filter that interpolates the pixels
-    // (transform3x3FilterCopiesPixels): the render copies the source pixels, at scale 1 (#313), the output of
-    // renderPrefiltered() and renderRows() where the samples are finite. NaN and infinite samples are copied as they
-    // are, where the interpolation would spread a NaN (0 x inf) over its neighbours' taps: a copy copies. False if
-    // not rendered. anyFilter (passesThrough): the identity map, whatever the filter (the inverse transform may then
-    // differ from the identity by rounding, e.g. once the PAR is applied).
+    // A pixel map (Transform3x3PixelMap) with a filter that interpolates the pixels (transform3x3FilterCopiesPixels):
+    // the render copies the source pixels, at scale 1 (#313), the output of renderPrefiltered() and renderRows() where
+    // no sample is NaN or -0: infinite samples are copied, as the interpolation's limits give them (a zero weight
+    // ignores its sample, OfxsFilterLimit). NaN and -0 samples are copied as they are, where the interpolation would
+    // spread a NaN (0 x NaN) over its neighbours' taps and give +0 for -0: a copy copies. False if not rendered.
+    // anyFilter (passesThrough): the identity map, whatever the filter (the inverse transform may then differ from the
+    // identity by rounding, e.g. once the PAR is applied).
     bool renderPixelCopy(const OfxRectI& procWindow,
                          bool anyFilter = false)
     {
