@@ -63,6 +63,11 @@ enable_testing()
 # SX_REQUIRE_UNLOAD_TEST on Linux and macOS, so that a missing target fails the configure instead of
 # leaving the jobs green with no unload check (#287).
 option(SX_REQUIRE_UNLOAD_TEST "make a missing plugin-unload-test target (openfx) a configure error, instead of not defining the unload tests" OFF)
+# The twin tests (functional_sector_star_twin, functional_grain_fit_twin) need a Python 3, with numpy for the grain
+# fit's: without one they are not defined. Every CI job but the CUDA one (which runs only the CUDA tests) sets
+# SX_REQUIRE_TWINS, so that a Python or numpy that its setup failed to install fails the configure instead of leaving
+# the job green without the twins.
+option(SX_REQUIRE_TWINS "make a missing Python 3 (with numpy) of the twin tests a configure error, instead of not defining them" OFF)
 
 add_subdirectory(functional)
 

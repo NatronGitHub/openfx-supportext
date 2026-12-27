@@ -61,20 +61,25 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends libgl-dev libglu1-mesa-dev libegl-dev libexpat1-dev ninja-build ccache python3-numpy ocl-icd-libopencl1 pocl-opencl-icd
+          sudo apt-get install -y --no-install-recommends libgl-dev libglu1-mesa-dev libegl-dev libexpat1-dev ninja-build ccache ocl-icd-libopencl1 pocl-opencl-icd
       - name: Ninja (macOS)
         # the CMake generator of every job; installed from Homebrew if the runner image lacks it
         if: runner.os == 'macOS'
         shell: bash
         run: command -v ninja >/dev/null || brew install ninja
       - name: Setup MSYS2 UCRT64
+        # python and python-numpy: the Python of the twin tests (functional_grain_fit_twin needs numpy,
+        # functional_sector_star_twin only Python)
         if: runner.os == 'Windows'
         uses: msys2/setup-msys2@v2
         with:
           msystem: UCRT64
           update: true
           cache: true
-          install: git base-devel mingw-w64-ucrt-x86_64-cc mingw-w64-ucrt-x86_64-cmake mingw-w64-ucrt-x86_64-ninja mingw-w64-ucrt-x86_64-expat mingw-w64-ucrt-x86_64-ccache
+          install: >-
+            git base-devel mingw-w64-ucrt-x86_64-cc mingw-w64-ucrt-x86_64-cmake mingw-w64-ucrt-x86_64-ninja
+            mingw-w64-ucrt-x86_64-expat mingw-w64-ucrt-x86_64-ccache mingw-w64-ucrt-x86_64-python
+            mingw-w64-ucrt-x86_64-python-numpy
       - name: Compiler version
         run: |
           set -eo pipefail
@@ -160,8 +165,15 @@ jobs:
           else
             cmake3=(-DSX_REQUIRE_CMAKE3=ON "-DSX_CMAKE3=$RUNNER_TEMP/cmake3/bin/cmake")
             # not fatal here: regression_oldpolicy then fails in the regression step
-            python3 -m venv "$RUNNER_TEMP/cmake3" && "$RUNNER_TEMP/cmake3/bin/pip" install -q 'cmake==3.31.*' ||
-              echo "::error::installing CMake 3.31 for regression_oldpolicy failed"
+            python3 -m venv "$RUNNER_TEMP/cmake3" && "$RUNNER_TEMP/cmake3/bin/pip" install -q 'cmake==3.31.*' numpy ||
+              echo "::error::installing CMake 3.31 and numpy failed"
+          fi
+          # the twin tests: their Python must be there, with numpy, or the configure fails (SX_REQUIRE_TWINS): on
+          # Linux and macOS, the cmake3 venv's Python, which has it (macOS's Python installs nothing outside a venv);
+          # on Windows, MSYS2's Python and numpy
+          twins=(-DSX_REQUIRE_TWINS=ON)
+          if [ "$RUNNER_OS" != Windows ]; then
+            twins+=("-DPython3_EXECUTABLE=$RUNNER_TEMP/cmake3/bin/python3")
           fi
           # Windows x86-64 (MSYS2 UCRT64): with OFX_X86_64_V2 (openfx's cmake/OpenFX.cmake), -march=x86-64-v2,
           # as the Windows x86-64 plug-ins (NatronGitHub/Natron#2949): every C and C++ compile of the tree
@@ -173,7 +185,7 @@ jobs:
           if [ "$RUNNER_OS" = Windows ] && [ "$RUNNER_ARCH" = X64 ]; then
             v2=(-DOFX_X86_64_V2=ON)
           fi
-          cmake -S tests/cmake -B "$RUNNER_TEMP/supportext-cmake-tests" -G Ninja -DOPENFX_DIR="$PWD/openfx" "${unload[@]}" "${cmake3[@]}" "${v2[@]}"
+          cmake -S tests/cmake -B "$RUNNER_TEMP/supportext-cmake-tests" -G Ninja -DOPENFX_DIR="$PWD/openfx" "${unload[@]}" "${cmake3[@]}" "${twins[@]}" "${v2[@]}"
           if [ "${#v2[@]}" -gt 0 ]; then
             cmds=$(ninja -C "$RUNNER_TEMP/supportext-cmake-tests" -t commands | tr -d '\r' | grep -E ' -c [^ ]+\.(c|cpp)( |$)' || true)
             all=$(grep -c . <<<"$cmds" || true)

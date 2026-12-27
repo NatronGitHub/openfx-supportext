@@ -237,7 +237,9 @@ architectures).
   `parity/test_grainfit.py` also checks that `grainfit.py` gives the C++
   results when `GRAINFIT_CPP` names the `functional_grain_fit` test program,
   as ctest's `functional_grain_fit_twin` does (defined where CMake finds a
-  Python 3 with numpy: in CI, the Linux jobs); the Parity job skips that test.
+  Python 3 with numpy: every CI job but the CUDA one installs one, and sets
+  `SX_REQUIRE_TWINS` so that a missing one fails the configure); the Parity
+  job skips that test.
 - Check the OpenFX specification before writing or reviewing code that uses
   the OFX API: the `include/` headers and `Documentation/sources/Reference/`
   of [AcademySoftwareFoundation/openfx](https://github.com/AcademySoftwareFoundation/openfx),

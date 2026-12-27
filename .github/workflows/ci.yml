@@ -229,7 +229,7 @@ jobs:
         run: |
           set -eo pipefail
           cmake -S tests/cmake -B "$RUNNER_TEMP/supportext-cmake-tests" -G Ninja -DOPENFX_DIR="$PWD/openfx" \
-            -DCMAKE_CXX_COMPILER=g++-14 -DSX_REQUIRE_UNLOAD_TEST=ON -DSX_REQUIRE_VECTOR_KERNEL=ON
+            -DCMAKE_CXX_COMPILER=g++-14 -DSX_REQUIRE_UNLOAD_TEST=ON -DSX_REQUIRE_VECTOR_KERNEL=ON -DSX_REQUIRE_TWINS=ON
           # the tests run in parallel; the ones that build share the build tree and take turns (RESOURCE_LOCK)
           n="$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 4)"
           CMAKE_BUILD_PARALLEL_LEVEL="$n" SX_GPU_EXPECT_REFUSAL=CL_FP_CORRECTLY_ROUNDED_DIVIDE_SQRT \
@@ -322,15 +322,16 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cmake --build "$env:RUNNER_TEMP/supportext-check" --parallel $env:NUMBER_OF_PROCESSORS
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-      - name: CMake 3.31 for regression_oldpolicy
+      - name: CMake 3.31 for regression_oldpolicy, numpy for the twin tests
         # from PyPI, as build-one.yml's functional step on Linux and macOS (CMake 4 rejects its 3.1 policies);
         # not fatal here: regression_oldpolicy, which runs with it (SX_CMAKE3) even though the runner's CMake is 3.x,
-        # then fails (SX_REQUIRE_CMAKE3)
+        # then fails (SX_REQUIRE_CMAKE3), and the configure fails without numpy (SX_REQUIRE_TWINS), whose twin tests
+        # run with this venv's Python
         shell: pwsh
         run: |
           python -m venv "$env:RUNNER_TEMP/cmake3"
-          if ($LASTEXITCODE -eq 0) { & "$env:RUNNER_TEMP/cmake3/Scripts/pip.exe" install -q 'cmake==3.31.*' }
-          if ($LASTEXITCODE -ne 0) { echo "::error::installing CMake 3.31 for regression_oldpolicy failed" }
+          if ($LASTEXITCODE -eq 0) { & "$env:RUNNER_TEMP/cmake3/Scripts/pip.exe" install -q 'cmake==3.31.*' numpy }
+          if ($LASTEXITCODE -ne 0) { echo "::error::installing CMake 3.31 and numpy failed" }
           exit 0
       - name: CMake helper, functional tests
         id: functional
@@ -351,7 +352,8 @@ jobs:
         run: |
           cmake -S tests/cmake -B "$env:RUNNER_TEMP/supportext-cmake-tests" -G Ninja -DOPENFX_DIR="$PWD/openfx" `
             -DCMAKE_CXX_COMPILER=cl -DCMAKE_BUILD_TYPE=Release -DOFX_X86_64_V2=ON `
-            -DSX_REQUIRE_CMAKE3=ON "-DSX_CMAKE3=$env:RUNNER_TEMP/cmake3/Scripts/cmake.exe"
+            -DSX_REQUIRE_CMAKE3=ON "-DSX_CMAKE3=$env:RUNNER_TEMP/cmake3/Scripts/cmake.exe" `
+            -DSX_REQUIRE_TWINS=ON "-DPython3_EXECUTABLE=$env:RUNNER_TEMP/cmake3/Scripts/python.exe"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $cmds = @(ninja -C "$env:RUNNER_TEMP/supportext-cmake-tests" -t commands | Where-Object { $_ -match ' -c [^ ]+\.(c|cpp)( |$)' })
           $v2 = @($cmds | Where-Object { $_.Contains('/arch:SSE4.2') })

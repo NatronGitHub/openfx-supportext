@@ -524,6 +524,8 @@ if(Python3_Interpreter_FOUND)
   add_test(NAME functional_sector_star_twin COMMAND "${Python3_EXECUTABLE}" -I "${SX_SUPPORTEXT_DIR}/tools/test_sectorstar.py" -v)
   set_tests_properties(functional_sector_star_twin PROPERTIES FIXTURES_REQUIRED functional_sector_star
                        ENVIRONMENT "SECTORSTAR_CPP=$<TARGET_FILE:functional_sector_star>")
+elseif(SX_REQUIRE_TWINS)
+  message(FATAL_ERROR "SX_REQUIRE_TWINS is set, but there is no Python 3 (Python3_EXECUTABLE): functional_sector_star_twin can't be defined")
 else()
   message(STATUS "functional_sector_star_twin: no Python 3, not defined")
 endif()
@@ -611,8 +613,8 @@ if(NOT _sx_threads STREQUAL "OFF" OR _sx_other)
                       "set ${_sx_other} on a target without pocketfft (expected 0)")
 endif()
 # functional_grain_fit_twin: the numpy twin (parity/grainfit.py) gives the C++ results on the samples that
-# functional_grain_fit --dump writes (parity/test_grainfit.py runs it), with a Python 3 that has numpy (the CI's
-# Linux jobs install it); without one, the test is not defined
+# functional_grain_fit --dump writes (parity/test_grainfit.py runs it), with a Python 3 that has numpy (every CI job
+# but the CUDA one installs it, and sets SX_REQUIRE_TWINS); without one, the test is not defined
 if(Python3_Interpreter_FOUND)
   execute_process(COMMAND "${Python3_EXECUTABLE}" -c "import numpy" RESULT_VARIABLE _sx_numpy OUTPUT_QUIET ERROR_QUIET)
 endif()
@@ -620,6 +622,8 @@ if(Python3_Interpreter_FOUND AND _sx_numpy EQUAL 0)
   add_test(NAME functional_grain_fit_twin COMMAND "${Python3_EXECUTABLE}" -I "${SX_SUPPORTEXT_DIR}/parity/test_grainfit.py" -v)
   set_tests_properties(functional_grain_fit_twin PROPERTIES FIXTURES_REQUIRED functional_grain_fit
                        ENVIRONMENT "GRAINFIT_CPP=$<TARGET_FILE:functional_grain_fit>")
+elseif(SX_REQUIRE_TWINS)
+  message(FATAL_ERROR "SX_REQUIRE_TWINS is set, but the Python 3 (Python3_EXECUTABLE) has no numpy: functional_grain_fit_twin can't be defined")
 else()
   message(STATUS "functional_grain_fit_twin: no Python 3 with numpy, not defined")
 endif()
