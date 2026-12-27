@@ -331,6 +331,11 @@ jobs:
           python -m venv "$env:RUNNER_TEMP/cmake3"
           if ($LASTEXITCODE -eq 0) { & "$env:RUNNER_TEMP/cmake3/Scripts/pip.exe" install -q 'cmake==3.31.*' numpy }
           if ($LASTEXITCODE -ne 0) { echo "::error::installing CMake 3.31 and numpy failed" }
+          # numpy's build, the CPU features and the BLAS it uses (threadpoolctl), for a native crash in the twin tests (not fatal)
+          if (Test-Path "$env:RUNNER_TEMP/cmake3/Scripts/python.exe") {
+            & "$env:RUNNER_TEMP/cmake3/Scripts/pip.exe" install -q threadpoolctl
+            & "$env:RUNNER_TEMP/cmake3/Scripts/python.exe" -c "import numpy; numpy.show_runtime()"
+          }
           exit 0
       - name: CMake helper, functional tests
         id: functional

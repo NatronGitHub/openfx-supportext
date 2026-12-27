@@ -528,7 +528,8 @@ target_include_directories(functional_sector_star PRIVATE "${SX_SUPPORTEXT_DIR}"
 # functional_sector_star --dump writes (tools/test_sectorstar.py runs it; standard library only); without a
 # Python 3, the test is not defined
 if(Python3_Interpreter_FOUND)
-  add_test(NAME functional_sector_star_twin COMMAND "${Python3_EXECUTABLE}" -I "${SX_SUPPORTEXT_DIR}/tools/test_sectorstar.py" -v)
+  # -X faulthandler: a native crash of the Python (which ctest reports as SegFault) prints the Python traceback
+  add_test(NAME functional_sector_star_twin COMMAND "${Python3_EXECUTABLE}" -I -X faulthandler "${SX_SUPPORTEXT_DIR}/tools/test_sectorstar.py" -v)
   set_tests_properties(functional_sector_star_twin PROPERTIES FIXTURES_REQUIRED functional_sector_star
                        ENVIRONMENT "SECTORSTAR_CPP=$<TARGET_FILE:functional_sector_star>")
 elseif(SX_REQUIRE_TWINS)
@@ -627,7 +628,9 @@ if(Python3_Interpreter_FOUND)
   execute_process(COMMAND "${Python3_EXECUTABLE}" -c "import numpy" RESULT_VARIABLE _sx_numpy OUTPUT_QUIET ERROR_QUIET)
 endif()
 if(Python3_Interpreter_FOUND AND _sx_numpy EQUAL 0)
-  add_test(NAME functional_grain_fit_twin COMMAND "${Python3_EXECUTABLE}" -I "${SX_SUPPORTEXT_DIR}/parity/test_grainfit.py" -v)
+  # -X faulthandler: a native crash of the Python, in numpy (which ctest reports as SegFault, with no traceback), then
+  # prints the Python traceback
+  add_test(NAME functional_grain_fit_twin COMMAND "${Python3_EXECUTABLE}" -I -X faulthandler "${SX_SUPPORTEXT_DIR}/parity/test_grainfit.py" -v)
   set_tests_properties(functional_grain_fit_twin PROPERTIES FIXTURES_REQUIRED functional_grain_fit
                        ENVIRONMENT "GRAINFIT_CPP=$<TARGET_FILE:functional_grain_fit>")
 elseif(SX_REQUIRE_TWINS)

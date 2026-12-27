@@ -187,6 +187,9 @@ jobs:
             # not fatal here: regression_oldpolicy then fails in the regression step
             python3 -m venv "$RUNNER_TEMP/cmake3" && "$RUNNER_TEMP/cmake3/bin/pip" install -q 'cmake==3.31.*' numpy ||
               echo "::error::installing CMake 3.31 and numpy failed"
+            # numpy's build, the CPU features and the BLAS it uses (threadpoolctl), for a native crash in the twin tests (not fatal)
+            "$RUNNER_TEMP/cmake3/bin/pip" install -q threadpoolctl || true
+            "$RUNNER_TEMP/cmake3/bin/python3" -c "import numpy; numpy.show_runtime()" || true
           fi
           # the twin tests: their Python must be there, with numpy, or the configure fails (SX_REQUIRE_TWINS): on
           # Linux and macOS, the cmake3 venv's Python, which has it (macOS's Python installs nothing outside a venv);
