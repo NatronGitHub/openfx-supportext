@@ -86,8 +86,8 @@ jobs:
         # ofxsGPUOpenCL.cpp loads OpenCL.dll from System32 only (doc/gpu-layer.md, Section 6.2): the runner's Khronos ICD
         # loader, which finds its devices in the registry (HKLM\SOFTWARE\Khronos\OpenCL\Vendors, a DWORD 0 named by
         # the ICD's full path), not in MSYS2's etc/OpenCL/vendors. MSYS2's PoCL is registered there; its DLLs are found
-        # on the Path of the MSYS2 shell that runs the tests. Without the loader, the step warns, and
-        # functional_gpu_runtime skips ("no OpenCL platform")
+        # on the Path of the MSYS2 shell that runs the tests. Without the loader, or without PoCL, the step fails, as
+        # functional_gpu_runtime would (SX_GPU_REQUIRE_DEVICE, set below)
         if: runner.os == 'Windows'
         shell: pwsh
         env:
@@ -95,7 +95,7 @@ jobs:
         run: |
           $dll = Join-Path $env:MSYS2_LOCATION 'ucrt64\bin\pocl.dll'
           if (-not (Test-Path $dll)) { echo "::error::no $dll"; exit 1 }
-          if (-not (Test-Path "$env:SystemRoot\System32\OpenCL.dll")) { echo "::warning::no System32 OpenCL.dll: functional_gpu_runtime will skip" }
+          if (-not (Test-Path "$env:SystemRoot\System32\OpenCL.dll")) { echo "::error::no System32 OpenCL.dll, which functional_gpu_runtime requires"; exit 1 }
           $key = 'HKLM:\SOFTWARE\Khronos\OpenCL\Vendors'
           New-Item -Path $key -Force | Out-Null
           New-ItemProperty -Path $key -Name $dll -PropertyType DWord -Value 0 -Force | Out-Null
@@ -214,11 +214,11 @@ jobs:
             [ "$all" -gt 0 ] && [ "$v2n" = "$all" ] || { echo "::error::OFX_X86_64_V2: a compile lacks -march=x86-64-v2"; exit 1; }
           fi
           # the tests run in parallel; the ones that build share the build tree and take turns (RESOURCE_LOCK).
-          # Linux (x86-64) installs PoCL: there, functional_gpu_runtime fails instead of skipping without a device
-          # that the layer accepts
+          # Linux (x86-64) and the Windows MSYS2 job install PoCL: there, functional_gpu_runtime fails instead of
+          # skipping without a device that the layer accepts
           n="$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 4)"
           require=0
-          if [ "$RUNNER_OS" = Linux ]; then
+          if [ "$RUNNER_OS" = Linux ] || [ "$RUNNER_OS" = Windows ]; then
             require=1
           fi
           CMAKE_BUILD_PARALLEL_LEVEL="$n" SX_GPU_REQUIRE_DEVICE="$require" \
