@@ -42,7 +42,7 @@ if(CMAKE_HOST_APPLE AND NOT CMAKE_TOOLCHAIN_FILE AND (NOT CMAKE_SYSTEM_NAME OR C
 endif()
 project(SupportExtConsumerTests CXX)
 if(APPLE)
-  enable_language(OBJCXX) # the component GPU's Metal backend (functional_gpu_runtime)
+  enable_language(OBJCXX) # the GPU tests' Metal device (functional/gpu_runtime_metal.mm); the component GPU needs none
 endif()
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)

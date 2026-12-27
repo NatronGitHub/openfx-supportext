@@ -20,7 +20,7 @@
 /*
  * The device interface of SupportExt's GPU layer (ofxsGPU.h, doc/gpu-layer.md, Sections 6.1 and 7): the choice of
  * the API, the "supported" properties, OFXS_GPU_DISABLE, the images' descriptors and their checks (Section 4.2), and
- * the render object, which dispatches to the backend of its API (ofxsGPUOpenCL.cpp, ofxsGPUMetal.mm).
+ * the render object, which dispatches to the backend of its API (ofxsGPUOpenCL.cpp, ofxsGPUMetal.cpp).
  */
 
 #include "ofxsGPU.h"

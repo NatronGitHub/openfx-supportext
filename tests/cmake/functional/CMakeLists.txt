@@ -670,7 +670,10 @@ endforeach()
 # functional_gpu_runtime_disabled and _disabled_list: the same program with OFXS_GPU_DISABLE=1 and with a list of
 # names, which declares and accepts no API.
 if(APPLE)
+  # the test's stand-in for the host's device, Objective-C++ under automatic reference counting (the project enables
+  # OBJCXX for it; the component GPU itself is C++ and sets no Objective-C option)
   set(_sx_gpu_device gpu_runtime_metal.mm)
+  set_source_files_properties(gpu_runtime_metal.mm PROPERTIES COMPILE_OPTIONS -fobjc-arc)
 else()
   set(_sx_gpu_device gpu_runtime_opencl.cpp)
 endif()
@@ -690,21 +693,31 @@ set_tests_properties(functional_gpu_runtime_disabled PROPERTIES ENVIRONMENT "OFX
 add_test(NAME functional_gpu_runtime_disabled_list COMMAND functional_gpu_runtime --disabled)
 set_tests_properties(functional_gpu_runtime_disabled_list PROPERTIES ENVIRONMENT "OFXS_GPU_DISABLE= Metal, OpenCL "
                      FIXTURES_REQUIRED functional_gpu_runtime)
+# functional_gpu_runtime_pools: on Apple's platforms, the same program with OBJC_DEBUG_MISSING_POOLS=YES: the layer
+# leaves no object autoreleased on its render thread, which has no autorelease pool, as a host's may not
+# (missing_pools.cmake)
+if(APPLE)
+  add_test(NAME functional_gpu_runtime_pools
+           COMMAND "${CMAKE_COMMAND}" "-DPROGRAM=$<TARGET_FILE:functional_gpu_runtime>" -P "${CMAKE_CURRENT_SOURCE_DIR}/missing_pools.cmake")
+  set_tests_properties(functional_gpu_runtime_pools PROPERTIES FIXTURES_REQUIRED functional_gpu_runtime
+                       SKIP_REGULAR_EXPRESSION "SKIPPED: " TIMEOUT 900)
+endif()
 # functional_gpu_unload: the GPU layer runs no code of a plug-in's binary after the host unloads it (see gpu_unload.cpp):
-# the binary renders on a held queue and unloads the layer, and the test unloads the binary before the queue runs.
-# Not on Windows (no dlclose); "SKIPPED: " without a device or on one that the layer refuses (a failure with
-# SX_GPU_REQUIRE_DEVICE=1), and on a system that keeps the binary loaded after dlclose (Linux and macOS 27 unload it).
+# the binary renders on a held queue and unloads the layer, and the test unloads the binary before the queue runs; then
+# it loads the binary again, renders and unloads it again, as a host's plug-in rescan does. Not on Windows (no dlclose);
+# "SKIPPED: " without a device or on one that the layer refuses (a failure with SX_GPU_REQUIRE_DEVICE=1), and on a
+# system that keeps the binary loaded after dlclose (Linux unloads it); on macOS, whose dyld unloads a plug-in bundle,
+# a binary kept loaded fails.
 # The module is exported as a plug-in is (sx_test_unload), with its own entry points.
 if(NOT WIN32)
   sx_test_module(functional_gpu_unload_module gpu_unload_module.cpp)
   supportext_add_sources(functional_gpu_unload_module COMPONENTS GPU)
   supportext_gpu_kernels(functional_gpu_unload_module sxGPUTestKernels SOURCES gpu_test_kernels.h
                          INCLUDE_DIRECTORIES "${CMAKE_CURRENT_SOURCE_DIR}")
-  set_target_properties(functional_gpu_unload_module PROPERTIES CXX_VISIBILITY_PRESET hidden VISIBILITY_INLINES_HIDDEN ON
-                        OBJCXX_VISIBILITY_PRESET hidden)
+  set_target_properties(functional_gpu_unload_module PROPERTIES CXX_VISIBILITY_PRESET hidden VISIBILITY_INLINES_HIDDEN ON)
   if(CMAKE_SYSTEM_NAME MATCHES "Linux|FreeBSD")
     set(_sx_gpu_unload_exports "${CMAKE_CURRENT_BINARY_DIR}/gpu_unload.exports")
-    file(WRITE "${_sx_gpu_unload_exports}.new" "{\n  global:\n    sxGPUUnloadPrepare;\n    sxGPUUnloadRender;\n    sxGPUUnloadFinish;\n  local:\n    *;\n};\n")
+    file(WRITE "${_sx_gpu_unload_exports}.new" "{\n  global:\n    sxGPUUnloadPrepare;\n    sxGPUUnloadRender;\n    sxGPUUnloadFinish;\n    sxGPUUnloadPrepared;\n  local:\n    *;\n};\n")
     configure_file("${_sx_gpu_unload_exports}.new" "${_sx_gpu_unload_exports}" COPYONLY)
     target_link_options(functional_gpu_unload_module PRIVATE "LINKER:--version-script=${_sx_gpu_unload_exports}")
     set_property(TARGET functional_gpu_unload_module APPEND PROPERTY LINK_DEPENDS "${_sx_gpu_unload_exports}")

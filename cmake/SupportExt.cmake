@@ -52,8 +52,9 @@
 #                       with pocketfft (supportext_pocketfft() below, NO_MULTITHREADING); its OFX side,
 #                       the header-only ofxsGrainAnalyze.h (analyzeSample(), describeFit()...), needs openfx::Support
 #   GPU                 ofxsGPU.cpp and its backend, the GPU layer's device interface (ofxsGPU.h, doc/gpu-layer.md):
-#                       ofxsGPUMetal.mm on Apple's platforms (Objective-C++ with -fobjc-arc, linking the Metal and
-#                       Foundation frameworks: the consumer enables OBJCXX in its project() call), ofxsGPUOpenCL.cpp
+#                       ofxsGPUMetal.cpp on Apple's platforms (C++ over the Objective-C runtime's C API, with no
+#                       Objective-C metadata, so that macOS can unload the plug-in; links the Metal, Foundation and
+#                       CoreFoundation frameworks and libobjc; no OBJCXX language), ofxsGPUOpenCL.cpp
 #                       elsewhere (OpenCL loaded at run time: links ${CMAKE_DL_LIBS}); not in ALL
 #   GPU_REFERENCE       no source: the C++ reference build of the GPU kernels (ofxsGPUReference.h, doc/gpu-layer.md),
 #                       for test targets: the include directory gpu/ (the kernel dialect and the basic kernels),
@@ -393,7 +394,7 @@ function(supportext_add_sources TARGET)
   set(_OPENMP_SOURCES             ofxsOpenMP.cpp)
   set(_GRAINFIT_SOURCES           ofxsGrainFit.cpp)
   if(APPLE)
-    set(_GPU_SOURCES              ofxsGPU.cpp ofxsGPUMetal.mm)
+    set(_GPU_SOURCES              ofxsGPU.cpp ofxsGPUMetal.cpp)
   else()
     set(_GPU_SOURCES              ofxsGPU.cpp ofxsGPUOpenCL.cpp)
   endif()
@@ -467,15 +468,11 @@ function(supportext_add_sources TARGET)
   endif()
 
   if("GPU" IN_LIST _done AND NOT "GPU" IN_LIST _added AND APPLE)
-    # enable_language() works only at file scope, in the directory common to the targets that use it
-    if(NOT CMAKE_OBJCXX_COMPILER_LOADED)
-      message(FATAL_ERROR "supportext_add_sources(${TARGET} GPU): enable the OBJCXX language in the project() call "
-        "or at the top of the top-level CMakeLists.txt (ofxsGPUMetal.mm is Objective-C++)")
-    endif()
-    # a target property, whichever directory calls this function
-    target_compile_options(${TARGET} PRIVATE $<$<COMPILE_LANGUAGE:OBJCXX>:-fobjc-arc>)
+    # ofxsGPUMetal.cpp: Metal's classes, NSAutoreleasePool, CFRetain and CFString, and objc_msgSend
     _supportext_link(${TARGET} "-framework Metal")
     _supportext_link(${TARGET} "-framework Foundation")
+    _supportext_link(${TARGET} "-framework CoreFoundation")
+    _supportext_link(${TARGET} "-lobjc")
   endif()
 
   if("GPU_CUDA" IN_LIST _done AND NOT "GPU_CUDA" IN_LIST _added)

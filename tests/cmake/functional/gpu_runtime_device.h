@@ -128,6 +128,13 @@ private:
 
 /// the device, or null with the reason in *why
 std::unique_ptr<Device> openDevice(std::string* why);
+
+#ifdef __APPLE__
+/// autoreleases one plain NSObject on the calling thread, outside any pool: with OBJC_DEBUG_MISSING_POOLS=YES, the
+/// Objective-C runtime reports it, which shows functional_gpu_runtime_pools that the reports it parses are printed
+/// (missing_pools.cmake); called once, on a thread with no pool
+void autoreleaseCanary();
+#endif
 } // namespace SxGPU
 
 #endif
