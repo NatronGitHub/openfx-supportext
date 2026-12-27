@@ -1063,7 +1063,7 @@ Transform3x3Plugin::getRegionFilter(double time) const
 // be expanded by R * (width - 1) source pixels more, returned here in canonical coordinates (x, y); with
 // Feline, whose widths go up to kOfxsFilterFelineMaxWidth, its reach (ofxsFilterPrefilterFelineReach) less R;
 // with Rows, whose widths go up to kOfxsFilterRowsMaxWidth, the reaches of its table (ofxsFilterRowsReach) less
-// R. The
+// R (Rows (compat), the reaches of the samples of weight 0 that it reads, ofxsFilterRowsZeroReachPixels). The
 // widths are bounded at the pixels of roi, over the inverse transforms of the render, in the same pixel
 // coordinates (PAR, render scale), for both an unfielded and a fielded render (the field is not known in
 // getRegionsOfInterest): exact for an affine transform (see ofxsFilterPrefilterWidthsBound). They are
@@ -1132,6 +1132,11 @@ Transform3x3Plugin::getPrefilterRoIExpansion(double time,
             // Impulse: the nearest pixel along the row, then the nearest one on the line, whose shift from the
             // sample is at most half a source pixel (the slope is at most 1)
             px = py = 0.5;
+        } else if ( (downscale == eFilterDownscaleRowsCompat) && ofxsFilterIsKernel(filter) ) {
+            // Rows (compat): the same with the reach of the samples of weight 0, which it also reads
+            // (ofxsFilterRowsZeroReachPixels, at least ofxsFilterRowsReach), as the footprint that the render tests
+            // (transform3x3RowsFootprint): a tile then gets the samples that a whole render reads
+            px = py = ofxsFilterRowsZeroReachPixels(filter, wx) + ofxsFilterRowsZeroReachPixels(filter, wy) - prefilterRadius;
         } else if ( ofxsFilterDownscaleIsRows(downscale) && (prefilterRadius > 0) ) {
             // on each axis, the taps of the filter along the row reach ofxsFilterRowsReach() of its width (at
             // most wx or wy), and those of the other filter, centred on the line, reach that of its own width

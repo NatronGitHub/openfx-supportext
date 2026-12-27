@@ -58,7 +58,8 @@
 //   byte RGBA;
 // - Rows, Exact and Feline with Black Outside: the RoD contains every output pixel that is not 0 (testRowsRoD), for
 //   pictures scaled down, a rotation and a perspective; a tile rendered from the source RoI that the plug-in asks for
-//   equals the tile rendered from the whole source (testRowsTiles); Rows' whole fade, also with Clamp and Deringing,
+//   equals the tile rendered from the whole source (testRowsTiles; also Rows (compat), on a source with infinities,
+//   whose RoI holds the samples of weight 0 that it reads); Rows' whole fade, also with Clamp and Deringing,
 //   and with motion blur over a transform that moves, each sample's own edge (testRowsEdge); Rows also with
 //   motion blur and masked, in the row driver and the pixel copy; Exact's and Feline's antialiased edge (testEdge);
 // - Downscale Filtering None and Supersampling against their definitions (testNone): None is ofxsFilterInterpolate2D at
@@ -350,6 +351,7 @@ struct Render
     bool blur; // motion blur, over a transform that doesn't move
     bool rows = false; // Downscale Filtering Rows (then prefilter and feline are false)
     bool none = false; // Downscale Filtering None (then prefilter, feline and rows are false)
+    bool rowsCompat = false; // Downscale Filtering Rows (compat) (then prefilter, feline, rows and none are false)
     OFX::MaskClampEnum maskClamp = OFX::MaskClampEnum::eMaskClampNone; // the plug-in's mask clamp (setMaskClamp), when masked
     std::optional<float> mix = std::nullopt; // the Mix of the reference, unclamped, of a masked plug-in (by default 0.6 when masked, else
                                              // 1 for the unmasked plug-in or Mix 1)
@@ -408,7 +410,9 @@ reference(const OFX::Image* src,
     OFX::Transform3x3Sampling s = { src, src->getBounds(), r.blackOutside, r.prefilter,
                                     OFX::ofxsFilterClampsRange(r.clamp, r.deringing, r.clampMode) && OFX::ofxsFilterUsesClamp(r.filter),
                                     r.prefilter && r.feline };
-    s.rows = r.rows;
+    s.rows = r.rows || r.rowsCompat;
+    // Rows (compat): rowsFinite false, so every pixel reads the samples of weight 0 (ofxsFilterRowsZeroTapsPixel)
+    s.rowsCompat = r.rowsCompat;
     // Rows through its row buffer, as the render without motion blur (functional_rows_buffer compares it with Rows per
     // pixel)
     OFX::OfxsFilterRowsScratch rowsScratch;
@@ -424,9 +428,12 @@ reference(const OFX::Image* src,
     // with NaN or -0 samples: the source pixels, as they are (the render's pixel copy), where the interpolation would
     // spread a NaN or give +0. On the other sources the reference interpolates: testDepth checks that on the finite
     // ones it gives the source pixels (copyDiffers), the property the copy relies on, and testInfiniteLimits that on
-    // the infinite ones (no NaN) the copy is the interpolation's limit.
+    // the infinite ones (no NaN) the copy is the interpolation's limit. Rows (compat) copies only where it reads no
+    // sample of weight 0 (transform3x3PixelMapCopiesRowsCompat; elsewhere its render copies only where the samples it
+    // may read are tame, where the interpolation gives the copy too, but for the sign of a -0 sample).
     OFX::Transform3x3PixelMap m;
-    const bool copies = r.nanSamples && !r.blur && OFX::transform3x3FilterCopiesPixels(r.filter) && OFX::transform3x3PixelMapOf(H, &m);
+    const bool copies = r.nanSamples && !r.blur && OFX::transform3x3FilterCopiesPixels(r.filter) && OFX::transform3x3PixelMapOf(H, &m) &&
+                        ( !r.rowsCompat || OFX::transform3x3PixelMapCopiesRowsCompat(m, r.filter) );
     for (int y = win.y1; y < win.y2; ++y) {
         if (copies) {
             for (int x = win.x1; x < win.x2; ++x) {
@@ -518,7 +525,7 @@ renderPlugin(Instance& instance,
         in.set(kParamFilterDeringing, r.deringing);
     }
     in.set(kParamFilterBlackOutside, r.blackOutside);
-    in.set(kParamFilterDownscale, r.none ? OFX::eFilterDownscaleNone : r.rows ? OFX::eFilterDownscaleRows : !r.prefilter
+    in.set(kParamFilterDownscale, r.rowsCompat ? OFX::eFilterDownscaleRowsCompat : r.none ? OFX::eFilterDownscaleNone : r.rows ? OFX::eFilterDownscaleRows : !r.prefilter
            ? OFX::eFilterDownscaleSupersampling : r.feline ? OFX::eFilterDownscaleFeline : OFX::eFilterDownscaleExact);
     in.set(kParamTransform3x3MotionBlur, r.blur ? 1. : 0.);
     in.set(kParamShutter, r.blur ? 1. : 0.);
@@ -1474,10 +1481,10 @@ const char*
 downscaleName(OFX::FilterDownscaleEnum d)
 {
     return (d == OFX::eFilterDownscaleSupersampling) ? "Supersampling" : (d == OFX::eFilterDownscaleRows) ? "Rows" :
-           (d == OFX::eFilterDownscaleFeline) ? "Feline" : "Exact";
+           (d == OFX::eFilterDownscaleRowsCompat) ? "Rows (compat)" : (d == OFX::eFilterDownscaleFeline) ? "Feline" : "Exact";
 }
 
-// The render of Supersampling, Rows, Exact or Feline, with Black Outside on or off
+// The render of Supersampling, Rows, Rows (compat), Exact or Feline, with Black Outside on or off
 Render
 edgeRender(OFX::FilterDownscaleEnum d,
            OFX::FilterEnum filter,
@@ -1486,6 +1493,7 @@ edgeRender(OFX::FilterDownscaleEnum d,
     Render r = { filter, false, blackOutside, (d == OFX::eFilterDownscaleExact) || (d == OFX::eFilterDownscaleFeline),
                  d == OFX::eFilterDownscaleFeline, false, false };
     r.rows = (d == OFX::eFilterDownscaleRows);
+    r.rowsCompat = (d == OFX::eFilterDownscaleRowsCompat);
 
     return r;
 }
@@ -1839,7 +1847,7 @@ testEdgeFields(Instance& in,
 // pixel from the sample's), Box, Cubic and Lanczos6, 40 random magnified rotations with Impulse, and a perspective
 // with Box (whose footprints, linearized at the pixel's centre, would reach beyond the image of the tile there: Box
 // integrates the bounding box of the pixel's projected corners instead, ofxsFilterPixelCornersBox), with and without
-// Black Outside.
+// Black Outside; for Rows (compat), also rotations whose rows run along y, with Bilinear and Cubic.
 // Box's tiles may differ from the whole render at rounding level: where a footprint ends on the edge of the tile's RoI,
 // the source pixel beyond it enters the integral with a weight of about 1e-16, summed in another order
 constexpr double kBoxTile = 1e-6;
@@ -1875,13 +1883,32 @@ testRowsTiles(Instance& in,
     }
     const size_t perspectiveIndex = all.size();
     all.push_back( { "perspective, Box", perspective, false } );
+    // Rows (compat), with Bilinear and Cubic only: rotations by 50 to 80 degrees, whose rows run along y. The samples
+    // of weight 0 across the row, which a filter of radius 1 reads up to (RZ + 0.5) / n pixels beyond the line
+    // (ofxsFilterRowsZeroReachPixels, about 2 pixels at n = 64), reach beyond the RoI of the filter's own reach
+    // (ofxsFilterRowsReach, about 1 pixel) there, which the slack of the tile's RoI covers on the other transforms
+    const size_t rowsAlongYIndex = all.size();
+    if (d == OFX::eFilterDownscaleRowsCompat) {
+        for (const double deg : { 50., 60., 70., 80. }) {
+            const double ca = std::cos(deg * OFXS_PI / 180.), sa = std::sin(deg * OFXS_PI / 180.);
+            all.push_back( { "rotation, the rows along y", affine(ca, -sa, 30.3, sa, ca, -5.2), false } );
+            all.push_back( { "rotation, the rows along y, upscale", affine(0.6 * ca, -0.6 * sa, 25.3, 0.6 * sa, 0.6 * ca, 2.1), false } );
+        }
+    }
     TestImage<float> src(kSrcB, 4, eSamplesRandom);
+    // Rows (compat) reads the samples of weight 0 too, where an infinity makes the pixel NaN (ofxsFilterRowsZeroTapsPixel):
+    // its tiles are rendered from a whole source whose R is +inf at every pixel outside the tile's RoI, so that a RoI
+    // short of any sample that the render reads gives NaN in the whole source's render and not in the tile's (not with
+    // Box, which reads beyond its RoI at weights of about 1e-16, kBoxTile)
+    TestImage<float> outside(kSrcB, 4, eSamplesZero);
     int tiles = 0;
     for (size_t ti = 0; ti < all.size(); ++ti) {
         const Transform& t = all[ti];
-        for (OFX::FilterEnum filter : { OFX::eFilterImpulse, OFX::eFilterBox, OFX::eFilterCubic, OFX::eFilterLanczos6 }) {
-            if ( (ti == perspectiveIndex) ? (filter != OFX::eFilterBox) :
-                 ( (ti >= sizeof(transforms) / sizeof(transforms[0])) && (filter != OFX::eFilterImpulse) ) ) {
+        for (OFX::FilterEnum filter : { OFX::eFilterImpulse, OFX::eFilterBox, OFX::eFilterBilinear, OFX::eFilterCubic, OFX::eFilterLanczos6 }) {
+            if ( (ti >= rowsAlongYIndex) ? ( (filter != OFX::eFilterBilinear) && (filter != OFX::eFilterCubic) ) :
+                 (ti == perspectiveIndex) ? (filter != OFX::eFilterBox) :
+                 (ti >= sizeof(transforms) / sizeof(transforms[0])) ? (filter != OFX::eFilterImpulse) :
+                 (filter == OFX::eFilterBilinear) ) {
                 continue;
             }
             for (int blackOutside = 0; blackOutside < 2; ++blackOutside) {
@@ -1920,7 +1947,18 @@ testRowsTiles(Instance& in,
                         crop.props.i[kOfxImagePropRegionOfDefinition] = { kSrcB.x1, kSrcB.y1, kSrcB.x2, kSrcB.y2 };
                         crop.image.reset( new OFX::Image( crop.props.handle() ) );
                         std::vector<float> whole, part;
-                        reference<float>(src.image.get(), NULL, t.H, tile, r, &whole);
+                        const bool infOutside = (d == OFX::eFilterDownscaleRowsCompat) && (filter != OFX::eFilterBox);
+                        if (infOutside) {
+                            std::copy( src.data.begin(), src.data.end(), outside.data.begin() );
+                            for (int y = kSrcB.y1; y < kSrcB.y2; ++y) {
+                                for (int x = kSrcB.x1; x < kSrcB.x2; ++x) {
+                                    if ( (x < b.x1) || (x >= b.x2) || (y < b.y1) || (y >= b.y2) ) {
+                                        outside.data[( (size_t)(y - kSrcB.y1) * (kSrcB.x2 - kSrcB.x1) + (x - kSrcB.x1) ) * 4] = INFINITY;
+                                    }
+                                }
+                            }
+                        }
+                        reference<float>( (infOutside ? outside : src).image.get(), NULL, t.H, tile, r, &whole );
                         reference<float>(crop.image.get(), NULL, t.H, tile, r, &part);
                         ++tiles;
                         double diff = 0.;
@@ -3109,6 +3147,414 @@ testBoxNonFinite()
                 (int)( sizeof(cases) / sizeof(cases[0]) ) * 4, (int)( sizeof(froms) / sizeof(froms[0]) ));
 }
 
+// Where one step along the output row of the inverse transform H, at its origin, is one source pixel forward, so that
+// Rows (compat) reads no sample of weight 0 along the row (ofxsFilterRowsZeroTapsPixel): dfx/dx = 1 where the row
+// follows the source rows, dfy/dx = 1 where it follows its columns
+bool
+rowsCompatStepsForward(const OFX::Matrix3x3& H)
+{
+    const bool rows = !( std::abs( H(0,0) ) < std::abs( H(1,0) ) );
+
+    return (rows ? H(0,0) : H(1,0)) == 1.;
+}
+
+// A render of the plug-in whose window win of the render whole (of kWin) differs from it, as check() compares (every NaN
+// as one value): the index of the first differing value of the window, or the window's size if none differs
+size_t
+firstTileDifference(const std::vector<float>& whole,
+                    const std::vector<float>& tile,
+                    const OfxRectI& win)
+{
+    const int w = win.x2 - win.x1, W = kWin.x2 - kWin.x1;
+    for (int y = win.y1; y < win.y2; ++y) {
+        const size_t o = ( (size_t)(y - kWin.y1) * W + (win.x1 - kWin.x1) ) * 4;
+        const size_t t = (size_t)(y - win.y1) * w * 4;
+        const size_t i = SxNaN::firstDifference(&whole[o], &tile[t], (size_t)w * 4);
+        if ( i != (size_t)w * 4 ) {
+            return t + i;
+        }
+    }
+
+    return tile.size();
+}
+
+// Rows (compat) on a source with an infinity and a NaN (transform3x3RowsFootprint): each render window, and each tile of
+// it, tests the source pixels that it may read, the samples of weight 0 included, and renders per pixel with them
+// where one is not finite (Transform3x3Sampling::rowsFinite), through the row buffer (a rotation scaled down by 2, and a
+// skew), the aligned path (scales by 1/2 and 1.7, compatRow.finite)
+// and the pixel maps (a flip and a quarter turn whose step along the row is -1 source pixel, which read the samples of
+// weight 0 and so are not copied, transform3x3PixelMapCopiesRowsCompat, and a quarter turn whose step is +1, copied),
+// with Bilinear, Cubic, Mitchell and Lanczos4: each render is the per-pixel reference's, which reads them at
+// every pixel (the same class, within a few ulp), on the whole window and on 4 x 4 tiles. The non-finite samples are
+// where only the samples of weight 0 of some tiles reach them, so that a footprint too small gives a finite pixel where
+// the reference is NaN. With Bilinear and Cubic, the render gives NaN where Rows gives a finite value (0 x inf), but
+// where a step along the row is one source pixel forward (the second quarter turn).
+// Then:
+// - the pixel maps on a source with infinities and no NaN, against the interpolating reference: copied where a step
+//   along the row is one source pixel forward, with no NaN, and NaN beside the infinity with Bilinear and Cubic where
+//   it is -1;
+// - a sample of 1e30, finite: Mitchell and Parzen, widened, give it the reference's weights at the entry -128
+//   (ofxsFilterRowsResidue), some -1e14 and 3e13 where its own weight is 0, which the render takes per pixel
+//   from a magnitude of 2^24 (transform3x3SourceTame): each render is the per-pixel reference's;
+// - motion blur over a skew that moves by 10 source pixels along x, more than the footprint's margins
+//   (renderRowsMotionBlur, whose footprint is that of every sample's inverse transform): each 4 x 4 tile is the whole window's render, and Bilinear and Cubic give NaN
+//   where Rows does not.
+void
+testRowsCompatNonFinite(Instance& in)
+{
+    const double c = std::cos(0.5), s = std::sin(0.5);
+    const Transform transforms[] = {
+        { "Rows (compat), rotation, downscale by 2", affine(2. * c, -2. * s, 6., 2. * s, 2. * c, -4.), false },
+        { "Rows (compat), skew", affine(1.3, 0.4, -1., 0.2, 1.1, 1.5), false },
+        { "Rows (compat), downscale by 2 (aligned)", affine(2., 0., -10.3, 0., 2., -8.6), false },
+        { "Rows (compat), upscale by 1.7 (aligned)", affine(1. / 1.7, 0., 3.2, 0., 1. / 1.7, 2.4), false },
+        // pixel maps: the rows along -x, along -y, and along +y
+        { "Rows (compat), flip", affine(-1., 0., 40., 0., 1., 0.), false },
+        { "Rows (compat), quarter turn, rows along -y", affine(0., 1., 0., -1., 0., 30.), false },
+        { "Rows (compat), quarter turn, rows along +y", affine(0., -1., 40., 1., 0., 0.), false },
+    };
+    TestImage<float> src(kSrcB, 4, eSamplesRandom, 4242);
+    TestImage<float> mask(kSrcB, 1, eSamplesZero);
+    const int w = kSrcB.x2 - kSrcB.x1;
+    for (const int p : { 17 + 12 * w, 31 + 21 * w }) {
+        src.data[(size_t)p * 4] = INFINITY;
+        src.data[(size_t)p * 4 + 2] = NAN;
+    }
+    const int tw = (kWin.x2 - kWin.x1 + 3) / 4, th = (kWin.y2 - kWin.y1 + 3) / 4;
+    std::vector<OfxRectI> tiles;
+    for (int ty = kWin.y1; ty < kWin.y2; ty += th) {
+        for (int tx = kWin.x1; tx < kWin.x2; tx += tw) {
+            tiles.push_back( { tx, ty, (std::min)(tx + tw, kWin.x2), (std::min)(ty + th, kWin.y2) } );
+        }
+    }
+    // the values where Rows (compat) is NaN and Rows is not, in the plug-in's render of r over t
+    const auto nanOverRowsOf = [&](const Transform& t, const Render& r, const std::vector<float>& compat) {
+        Render rows = r;
+        rows.rowsCompat = false;
+        rows.rows = true;
+        TestImage<float> dst(kWin, 4, eSamplesZero);
+        renderPlugin<float>(in, t.H, rows, src, mask, dst, kWin);
+        gImages.clear();
+        int more = 0;
+        for (size_t i = 0; i < compat.size(); ++i) {
+            more += std::isnan(compat[i]) && !std::isnan(dst.data[i]);
+        }
+
+        return more;
+    };
+    int nanOverRows = 0;
+    for (const Transform& t : transforms) {
+        for (const OFX::FilterEnum f : { OFX::eFilterBilinear, OFX::eFilterCubic, OFX::eFilterMitchell, OFX::eFilterLanczos4 }) {
+            Render r = {};
+            r.filter = f;
+            r.rowsCompat = true;
+            r.nonFinite = true;
+            r.nanSamples = true;
+            const std::vector<float> ref = check<float>(in, t, r, src, mask, "an infinity and a NaN");
+            for (const OfxRectI& tile : tiles) {
+                check<float>(in, t, r, src, mask, "an infinity and a NaN, a tile", NULL, NULL, tile);
+            }
+            const int more = nanOverRowsOf(t, r, ref);
+            nanOverRows += more;
+            // Bilinear and Cubic, of radius 1, read the samples of weight 0 up to 2 (ofxsFilterRowsZeroReach), but not
+            // where a step along the row is one source pixel forward
+            if ( ( (f != OFX::eFilterBilinear) && (f != OFX::eFilterCubic) ) || rowsCompatStepsForward(t.H) ) {
+                continue;
+            }
+            if ( SxCheck::fails(more == 0) ) {
+                std::printf("FAIL %s, filter %d: Rows (compat) is NaN where Rows is not (0 x inf)\n", t.name, (int)f);
+            }
+        }
+    }
+    // the pixel maps on a source with infinities and no NaN (nanSamples false: the reference interpolates): where a
+    // step along the row is one source pixel forward (an integer translation, a flip of y, the quarter turn whose rows
+    // run along +y), Rows (compat) reads no sample of weight 0 and copies the pixels, which its interpolation gives too,
+    // with no NaN; where the step is -1 (a flip of x, the quarter turn whose rows run along -y), it renders per pixel,
+    // and Bilinear and Cubic give NaN beside the infinity (0 x inf)
+    TestImage<float> inf(kSrcB, 4, eSamplesRandom, 4242);
+    for (const int p : { 17 + 12 * w, 31 + 21 * w }) {
+        inf.data[(size_t)p * 4] = INFINITY;
+        inf.data[(size_t)p * 4 + 2] = INFINITY;
+    }
+    const Transform maps[] = {
+        { "Rows (compat), integer translation, infinities only", affine(1., 0., -3., 0., 1., 2.), false },
+        { "Rows (compat), flip of y, infinities only", affine(1., 0., 0., 0., -1., 30.), false },
+        { "Rows (compat), quarter turn, rows along +y, infinities only", affine(0., -1., 40., 1., 0., 0.), false },
+        { "Rows (compat), flip of x, infinities only", affine(-1., 0., 40., 0., 1., 0.), false },
+        { "Rows (compat), quarter turn, rows along -y, infinities only", affine(0., 1., 0., -1., 0., 30.), false },
+    };
+    for (size_t ti = 0; ti < sizeof(maps) / sizeof(maps[0]); ++ti) {
+        const Transform& t = maps[ti];
+        const bool forward = ti < 3;
+        for (const OFX::FilterEnum f : { OFX::eFilterBilinear, OFX::eFilterCubic, OFX::eFilterMitchell, OFX::eFilterLanczos4 }) {
+            Render r = {};
+            r.filter = f;
+            r.rowsCompat = true;
+            r.nonFinite = true;
+            const std::vector<float> ref = check<float>(in, t, r, inf, mask, "infinities only");
+            const size_t nans = (size_t)std::count_if(ref.begin(), ref.end(), [](float v) { return std::isnan(v); });
+            if ( forward ? SxCheck::fails(nans != 0) :
+                 ( ( (f == OFX::eFilterBilinear) || (f == OFX::eFilterCubic) ) && SxCheck::fails(nans == 0) ) ) {
+                std::printf("FAIL %s, filter %d: %zu values NaN, %s\n", t.name, (int)f, nans,
+                            forward ? "where the copy gives none" : "where the samples of weight 0 give some (0 x inf)");
+            }
+        }
+    }
+    // a sample of 1e30
+    TestImage<float> big(kSrcB, 4, eSamplesRandom, 4242);
+    big.data[(size_t)(13 + 13 * w) * 4] = 1e30f;
+    int residues = 0;
+    // the output column 16 of the scale by 1/2 reads the source column 13 at -127.68 entries, the entry -128 (as the
+    // scene big0/s2cx15.51 of functional_rows_compat)
+    const Transform residue = { "Rows (compat), downscale by 2, the entry -128", affine(2., 0., -15.51, 0., 2., -16.), false };
+    for (const Transform& t : { transforms[0], residue }) {
+        for (const OFX::FilterEnum f : { OFX::eFilterMitchell, OFX::eFilterParzen }) {
+            Render r = {};
+            r.filter = f;
+            r.rowsCompat = true;
+            const std::vector<float> ref = check<float>(in, t, r, big, mask, "a sample of 1e30");
+            for (const float v : ref) {
+                // the residue alone: far above the source's values, far below the sample's
+                residues += (std::abs(v) > 1e6f) && (std::abs(v) < 1e20f);
+            }
+            for (const OfxRectI& tile : tiles) {
+                check<float>(in, t, r, big, mask, "a sample of 1e30, a tile", NULL, NULL, tile);
+            }
+        }
+    }
+    if ( SxCheck::fails(residues == 0) ) {
+        std::printf("FAIL Rows (compat), a sample of 1e30: no pixel holds the residue alone\n");
+    }
+    // motion blur
+    const Transform blurred = { "Rows (compat), skew, motion blur", affine(1.3, 0.4, -1., 0.2, 1.1, 1.5), false };
+    in.plugin->moveX = 10.;
+    int blurNaNOverRows = 0;
+    for (const OFX::FilterEnum f : { OFX::eFilterBilinear, OFX::eFilterCubic, OFX::eFilterMitchell, OFX::eFilterLanczos4 }) {
+        Render r = {};
+        r.filter = f;
+        r.rowsCompat = true;
+        r.blur = true;
+        TestImage<float> whole(kWin, 4, eSamplesZero);
+        renderPlugin<float>(in, blurred.H, r, src, mask, whole, kWin);
+        gImages.clear();
+        for (const OfxRectI& tile : tiles) {
+            TestImage<float> part(tile, 4, eSamplesZero);
+            renderPlugin<float>(in, blurred.H, r, src, mask, part, tile);
+            gImages.clear();
+            const size_t i = firstTileDifference(whole.data, part.data, tile);
+            if ( SxCheck::fails( i != part.data.size() ) ) {
+                std::printf("FAIL %s, filter %d, tile (%d, %d): value %zu of the tile, %g, differs from the whole window's render\n",
+                            blurred.name, (int)f, tile.x1, tile.y1, i, (double)part.data[i]);
+            }
+        }
+        const int more = nanOverRowsOf(blurred, r, whole.data);
+        blurNaNOverRows += more;
+        if ( ( (f == OFX::eFilterBilinear) || (f == OFX::eFilterCubic) ) && SxCheck::fails(more == 0) ) {
+            std::printf("FAIL %s, filter %d: Rows (compat) is NaN where Rows is not (0 x inf)\n", blurred.name, (int)f);
+        }
+    }
+    in.plugin->moveX = 0.;
+    in.set(kParamTransform3x3MotionBlur, 0.);
+    in.set(kParamShutter, 0.);
+    std::printf("Rows (compat), non-finite samples: the renders and their 4 x 4 tiles are the per-pixel reference's, which reads the "
+                "samples of weight 0; %d values NaN where Rows' are not; %d values of the residues of a sample of 1e30; with motion "
+                "blur, the tiles are the whole render, %d values NaN where Rows' are not\n", nanOverRows, residues, blurNaNOverRows);
+}
+
+// Rows (compat)'s scan (transform3x3SourceTame) flags the samples of 2^24 or more in magnitude, the infinities and NaN,
+// on float sources at each of the four components of a pixel, and never flags an integer source: a float sample of
+// 2^24, or -2^24, is flagged, the float just below 2^24 (and its negative) is not, nor is 0
+void
+testRowsCompatTame()
+{
+    const OfxRectI b = { 0, 0, 3, 2 };
+    struct Case
+    {
+        float v;
+        bool tame;
+    };
+    const float below = std::nextafter(0x1p24f, 0.f);
+    const Case cases[] = {
+        { 0.f, true }, { below, true }, { -below, true }, { 0x1p24f, false }, { -0x1p24f, false }, { 1e30f, false },
+        { INFINITY, false }, { -INFINITY, false }, { NAN, false },
+    };
+    for (const Case& k : cases) {
+        for (int c = 0; c < 4; ++c) {
+            TestImage<float> img(b, 4, eSamplesZero);
+            img.data[(size_t)(1 * 3 + 2) * 4 + c] = k.v; // the last pixel of the last row
+            const bool tame = OFX::transform3x3SourceTame<float, 4>(img.image.get(), b);
+            if ( SxCheck::fails(tame != k.tame) ) {
+                std::printf("FAIL Rows (compat) scan: a float sample of %a in component %d is %s, not %s\n", (double)k.v, c,
+                            tame ? "tame" : "flagged", k.tame ? "tame" : "flagged");
+            }
+        }
+    }
+    TestImage<unsigned short> shorts(b, 4, eSamplesZero);
+    std::fill(shorts.data.begin(), shorts.data.end(), (unsigned short)65535);
+    if ( SxCheck::fails( !OFX::transform3x3SourceTame<unsigned short, 4>(shorts.image.get(), b) ) ) {
+        std::printf("FAIL Rows (compat) scan: an integer source is flagged\n");
+    }
+    std::printf("Rows (compat) scan: %d float samples around 2^24, infinite or NaN, and an integer source\n",
+                (int)( sizeof(cases) / sizeof(cases[0]) ) * 4);
+}
+
+// Rows (compat) with a sample of 1e30 (2^99.7) on a background of 0, rendered through the plug-in at the scale (1/2, 1),
+// and its transpose at (1, 1/2) on the transposed source, without Black Outside, with Mitchell and Parzen: the renders
+// are each other's transpose, within a few ulp. The first gets the weights at -128 of the sample along the row
+// (ofxsFilterRowsResidue: the row is widened), the second across it (the row is not widened, the columns are), which
+// ofxsFilterRowsZeroTapsPixel adds in its own branch; each holds values that are the residue alone.
+void
+testRowsCompatTransposed(Instance& in)
+{
+    const OfxRectI bx = { 0, 0, 40, 30 }, by = { 0, 0, 30, 40 };
+    TestImage<float> sx(bx, 4, eSamplesZero), sy(by, 4, eSamplesZero);
+    sx.data[(size_t)(13 * 40 + 13) * 4] = 1e30f;
+    sy.data[(size_t)(13 * 30 + 13) * 4] = 1e30f;
+    TestImage<float> mask(bx, 1, eSamplesZero), masky(by, 1, eSamplesZero);
+    const OfxRectI wx = { 4, 0, 24, 30 }, wy = { 0, 4, 30, 24 };
+    const Transform tx = { "Rows (compat), scale (1/2, 1)", affine(2., 0., -15.51, 0., 1., -0.3), false };
+    const Transform ty = { "Rows (compat), scale (1, 1/2)", affine(1., 0., -0.3, 0., 2., -15.51), false };
+    int residues = 0;
+    for (const OFX::FilterEnum f : { OFX::eFilterMitchell, OFX::eFilterParzen }) {
+        Render r = {};
+        r.filter = f;
+        r.rowsCompat = true;
+        TestImage<float> dx(wx, 4, eSamplesZero), dy(wy, 4, eSamplesZero);
+        renderPlugin<float>(in, tx.H, r, sx, mask, dx, wx);
+        renderPlugin<float>(in, ty.H, r, sy, masky, dy, wy);
+        gImages.clear();
+        // dy transposed, into the layout of dx
+        std::vector<float> t(dx.data.size());
+        const int w = wx.x2 - wx.x1, h = wx.y2 - wx.y1;
+        for (int y = 0; y < h; ++y) {
+            for (int x = 0; x < w; ++x) {
+                for (int c = 0; c < 4; ++c) {
+                    t[( (size_t)y * w + x ) * 4 + c] = dy.data[( (size_t)x * h + y ) * 4 + c];
+                }
+            }
+        }
+        for (size_t i = 0; i < t.size(); i += 4) {
+            residues += (std::abs(dx.data[i]) > 1e6f) && (std::abs(dx.data[i]) < 1e20f);
+        }
+        const size_t j = SxNaN::firstBeyondUlps( dx.data.data(), t.data(), t.size(), SxNaN::kFewUlps );
+        if ( SxCheck::fails( j != t.size() ) ) {
+            std::printf("FAIL Rows (compat), a sample of 1e30, filter %d: the render at (1, 1/2) is not the transpose of that at (1/2, 1): "
+                        "value %zu is %g, not %g\n", (int)f, j, (double)t[j], (double)dx.data[j]);
+        }
+    }
+    if ( SxCheck::fails(residues == 0) ) {
+        std::printf("FAIL Rows (compat), a sample of 1e30, transposed: no value holds the residue alone\n");
+    }
+    std::printf("Rows (compat), a sample of 1e30: the renders at (1/2, 1) and (1, 1/2) are each other's transpose, with %d values "
+                "of the residue alone\n", residues);
+}
+
+// Rows (compat): the footprint that a render tests (transform3x3RowsFootprint) holds every source pixel that it reads,
+// the samples of weight 0 included. On a source with a NaN inside the footprint of the window, at its corner, so that
+// the render reads them (per pixel), setting every source pixel outside that footprint to NaN leaves the render
+// unchanged (every number the same, NaN where it is), for affine transforms (the row buffer: a rotation scaled down by
+// 2, one by 45 degrees, whose line shifts across the row by the whole reach along it, and a skew; the aligned path:
+// scales by 1/2 and 1.7; a flip), a perspective, and motion blur over a skew that moves by 10 source pixels (the
+// footprint of every sample's inverse transform, getRenderInverseTransforms), with Bilinear, Cubic, Mitchell and
+// Lanczos6, with and without Black Outside, on the whole window and on 4 x 4 tiles. A footprint short of the reach of
+// any of these taps, along the row or across it, gives a NaN that the render on the source has not. The windows whose
+// footprint is the whole source are skipped, and counted.
+void
+testRowsCompatFootprint(Instance& in)
+{
+    const double c = std::cos(0.5), s = std::sin(0.5);
+    OFX::Matrix3x3 perspective = affine(1.1 * std::cos(0.3), -1.1 * std::sin(0.3), 4., 1.1 * std::sin(0.3), 1.1 * std::cos(0.3), -3.);
+    perspective(2,0) = 0.004;
+    perspective(2,1) = 0.002;
+    struct Case
+    {
+        Transform t;
+        bool blur;
+    };
+    const Case cases[] = {
+        { { "rotation, downscale by 2", affine(2. * c, -2. * s, 6., 2. * s, 2. * c, -4.), false }, false },
+        // a slope of 1: the line shifts across the row by the whole reach along it
+        { { "rotation by 45 degrees", affine(std::sqrt(0.5), -std::sqrt(0.5), 20., std::sqrt(0.5), std::sqrt(0.5), -10.), false }, false },
+        { { "skew", affine(1.3, 0.4, -1., 0.2, 1.1, 1.5), false }, false },
+        { { "downscale by 2 (aligned)", affine(2., 0., -10.3, 0., 2., -8.6), false }, false },
+        { { "upscale by 1.7 (aligned)", affine(1. / 1.7, 0., 3.2, 0., 1. / 1.7, 2.4), false }, false },
+        { { "flip", affine(-1., 0., 40., 0., 1., 0.), false }, false },
+        { { "perspective", perspective, false }, false },
+        // more than the footprint's margins, so that the footprint of one sample's transform falls short
+        { { "skew, motion blur", affine(1.3, 0.4, -1., 0.2, 1.1, 1.5), false }, true },
+    };
+    const TestImage<float> base(kSrcB, 4, eSamplesRandom, 99);
+    TestImage<float> mask(kSrcB, 1, eSamplesZero);
+    std::vector<OfxRectI> windows = { kWin };
+    const int tw = (kWin.x2 - kWin.x1 + 3) / 4, th = (kWin.y2 - kWin.y1 + 3) / 4;
+    for (int ty = kWin.y1; ty < kWin.y2; ty += th) {
+        for (int tx = kWin.x1; tx < kWin.x2; tx += tw) {
+            windows.push_back( { tx, ty, (std::min)(tx + tw, kWin.x2), (std::min)(ty + th, kWin.y2) } );
+        }
+    }
+    const int w = kSrcB.x2 - kSrcB.x1;
+    int compared = 0, whole = 0;
+    for (const Case& k : cases) {
+        in.plugin->inverse = k.t.H;
+        in.plugin->moveX = k.blur ? 10. : 0.;
+        in.set(kParamTransform3x3MotionBlur, k.blur ? 1. : 0.);
+        in.set(kParamShutter, k.blur ? 1. : 0.);
+        const std::vector<OFX::Matrix3x3> H = in.plugin->getRenderInverseTransforms(0., 0, OfxPointD{1., 1.}, false, 1., 1.).invtransform;
+        if ( SxCheck::fails( k.blur && (H.size() < 2) ) ) {
+            std::printf("FAIL Rows (compat) footprint, %s: %zu inverse transforms\n", k.t.name, H.size());
+        }
+        for (const OFX::FilterEnum f : { OFX::eFilterBilinear, OFX::eFilterCubic, OFX::eFilterMitchell, OFX::eFilterLanczos6 }) {
+            for (const bool blackOutside : { false, true }) {
+                for (const OfxRectI& win : windows) {
+                    const OfxRectI fp = OFX::transform3x3RowsFootprint(H.data(), H.size(), f, win, kSrcB, kSrcB);
+                    if ( (fp.x1 == kSrcB.x1) && (fp.y1 == kSrcB.y1) && (fp.x2 == kSrcB.x2) && (fp.y2 == kSrcB.y2) ) {
+                        ++whole;
+                        continue;
+                    }
+                    TestImage<float> a(kSrcB, 4, eSamplesZero), b(kSrcB, 4, eSamplesZero);
+                    // (in place: the images point to their data)
+                    std::copy( base.data.begin(), base.data.end(), a.data.begin() );
+                    a.data[( (size_t)(fp.y1 - kSrcB.y1) * w + (fp.x1 - kSrcB.x1) ) * 4 + 1] = NAN;
+                    std::copy( a.data.begin(), a.data.end(), b.data.begin() );
+                    for (int y = kSrcB.y1; y < kSrcB.y2; ++y) {
+                        for (int x = kSrcB.x1; x < kSrcB.x2; ++x) {
+                            if ( (x < fp.x1) || (x >= fp.x2) || (y < fp.y1) || (y >= fp.y2) ) {
+                                for (int ch = 0; ch < 4; ++ch) {
+                                    b.data[( (size_t)(y - kSrcB.y1) * w + (x - kSrcB.x1) ) * 4 + ch] = NAN;
+                                }
+                            }
+                        }
+                    }
+                    Render r = {};
+                    r.filter = f;
+                    r.blackOutside = blackOutside;
+                    r.rowsCompat = true;
+                    r.blur = k.blur;
+                    TestImage<float> da(win, 4, eSamplesZero), db(win, 4, eSamplesZero);
+                    renderPlugin<float>(in, k.t.H, r, a, mask, da, win);
+                    renderPlugin<float>(in, k.t.H, r, b, mask, db, win);
+                    gImages.clear();
+                    ++compared;
+                    const size_t i = SxNaN::firstDifference( da.data.data(), db.data.data(), da.data.size() );
+                    if ( SxCheck::fails( i != da.data.size() ) ) {
+                        std::printf("FAIL Rows (compat) footprint, %s, filter %d, Black Outside %d, window (%d %d %d %d), footprint (%d %d %d %d): "
+                                    "value %zu is %g, %g with NaN outside the footprint\n", k.t.name, (int)f, (int)blackOutside, win.x1, win.y1,
+                                    win.x2, win.y2, fp.x1, fp.y1, fp.x2, fp.y2, i, (double)da.data[i], (double)db.data[i]);
+                    }
+                }
+            }
+        }
+    }
+    in.plugin->moveX = 0.;
+    in.set(kParamTransform3x3MotionBlur, 0.);
+    in.set(kParamShutter, 0.);
+    if ( SxCheck::fails(compared < 100) ) {
+        std::printf("FAIL Rows (compat) footprint: only %d windows have a footprint smaller than the source\n", compared);
+    }
+    std::printf("Rows (compat) footprint: %d windows render the same with NaN outside their footprint (%d windows whose footprint is "
+                "the whole source skipped)\n", compared, whole);
+}
+
 } // namespace
 
 // The filters of testInfiniteLimits: one per code path of the limits. Impulse and Box (no kernel; Box integrates in
@@ -3285,6 +3731,11 @@ main()
     testChannels(options);
     testMixClamp(options);
     testNonFiniteRegions(unmasked);
+    testRowsCompatNonFinite(unmasked);
+    testRowsCompatFootprint(unmasked);
+    testRowsCompatTame();
+    testRowsCompatTransposed(unmasked);
+    testRowsTiles(unmasked, OFX::eFilterDownscaleRowsCompat);
     for (OFX::FilterDownscaleEnum d : { OFX::eFilterDownscaleRows, OFX::eFilterDownscaleSupersampling, OFX::eFilterDownscaleExact, OFX::eFilterDownscaleFeline }) {
         testRowsRoD(unmasked, d);
         testRowsTiles(unmasked, d);

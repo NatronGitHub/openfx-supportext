@@ -58,12 +58,14 @@ nodes and its Python API):
       Rows (compat), and check the twins on every CI platform.
 
   rows_compat.py infinc DIR OUT
-      writes OUT (rows_compat_inf.inc) from DIR/inf.json and
-      DIR/measure/inf.out (the scenes and rows_compat_measure steps of the
-      job inf): the scenes of non-finite samples, the reference's red
-      channel over their window (the only channel that holds them), and the
-      twins of the scenes where Rows (compat) still differs (kInfResiduals:
-      the pixels where the reference is NaN and Rows (compat) is not).
+      writes OUT (rows_compat_inf.inc) from DIR/<job>.json and
+      DIR/measure/<job>.out (the scenes and rows_compat_measure steps) of the
+      jobs inf and reach: the scenes of non-finite (and large) samples and
+      the reference's red channel over their window (the only channel that
+      holds them). Rows (compat) must render each of them as the reference
+      does, per pixel and through the row buffer (the same NaN or infinity,
+      or within 1e-5): it raises a ValueError at the first pixel where it
+      doesn't.
 
 jobs, scenes, inc and infinc need numpy; render needs the reference host,
 through $REFHOST_RUN (refhost.py). Inside the host, rows_compat.py capture
@@ -262,6 +264,69 @@ def inf_scenes():
     return out
 
 
+# the sources of the job reach: an infinite sample (as pinf0 of INF_SOURCES)
+# and a large finite one, 1e30, at (13, 13); G, B and A as in the job inf
+REACH_SOURCES = {
+    'pinf0': dict(INF_SOURCES)['pinf0'],
+    'big0': '(x == 13 && y == 13) ? 1e30 : 0'}
+# the cases of the job reach, which pin where the reference reads samples of
+# weight 0 (doc/filtering.md, "Rows (compat)", infinite samples): (source,
+# name, knobs, filters). Along the row, a downscale by 2 about a centre that
+# puts the sample 127.68 entries before or after the output pixel (read), or
+# 128 entries (not); Lanczos6 191.68 entries; Mitchell's and Parzen's weights
+# at the entry -128, with the large sample too; across the row, the same; a
+# step of nearly one source pixel along the row (64 entries per pixel: one
+# entry later on the side after the sample), a flip, an upscale; a step of
+# exactly one pixel (no sample of weight 0 read along the row); a slope (the
+# samples of weight 0 across the row are read): rotations, a skew of y, and a
+# skew of x, which has none
+REACH_CASES = (
+    ('pinf0', 's2cx15.49', {'scale': .5, 'center': [15.49, 16]},
+     ('cubic', 'Mitchell', 'Lanczos6')),
+    ('pinf0', 's2cx15.51', {'scale': .5, 'center': [15.51, 16]},
+     ('cubic', 'Mitchell', 'Lanczos6')),
+    ('pinf0', 's2c15.5', {'scale': .5, 'center': [15.5, 15.5]},
+     ('cubic', 'Keys')),
+    ('big0', 's2cx15.51', {'scale': .5, 'center': [15.51, 16]},
+     ('Mitchell', 'Parzen')),
+    ('pinf0', 's2cy15.51', {'scale': .5, 'center': [16, 15.51]},
+     ('Mitchell', 'Parzen', 'Keys')),
+    ('pinf0', 'sx1.001', {'scale': [1. / 1.001, 1. / 1.001],
+                          'center': [16, 16]}, ('cubic',)),
+    ('pinf0', 'sxm1', {'scale': [-1., 1.], 'center': [16, 16]}, ('cubic',)),
+    ('pinf0', 's0.5', {'scale': 2., 'center': [16, 16]}, ('cubic',)),
+    ('pinf0', 't0.5', {'translate': [.5, .5]}, ('cubic',)),
+    ('pinf0', 'sx1sy2', {'scale': [1., .5], 'center': [16, 16]}, ('Keys',)),
+    ('pinf0', 'r30', {'rotate': 30, 'center': [16, 16]}, ('cubic',)),
+    ('pinf0', 'r30ty0.6', {'rotate': 30, 'translate': [0., .6],
+                           'center': [16, 16]}, ('cubic',)),
+    ('pinf0', 'r30ty0.7', {'rotate': 30, 'translate': [0., .7],
+                           'center': [16, 16]}, ('cubic',)),
+    ('pinf0', 'r90', {'rotate': 90, 'center': [16, 16]}, ('cubic',)),
+    ('pinf0', 'ky0.3', {'skewY': .3, 'center': [16, 16]}, ('cubic',)),
+    ('pinf0', 'kx0.3', {'skewX': .3, 'center': [16, 16]}, ('cubic',)))
+# the window of the job reach: the pixels that read the sample, in every case
+REACH_WINDOW = (10, 10, 22, 22)
+
+
+def reach_scenes():
+    """The scenes of the job reach.
+
+    Returns:
+        For each of REACH_CASES, a scene per filter, named
+        <source>/<name>/<filter>, with no OpenEXR render.
+    """
+    out = []
+    for sname, name, k, filters in REACH_CASES:
+        src = [REACH_SOURCES[sname], '(y + 0.5) / 32', '0.5', '1']
+        for nf in filters:
+            sc = _tr('%s/%s/%s' % (sname, name, nf), k, nf, src=src,
+                     sample=REACH_WINDOW)
+            sc['noexr'] = True
+            out.append(sc)
+    return out
+
+
 def make_jobs(misc_cases=None):
     """The capture jobs.
 
@@ -402,6 +467,8 @@ def make_jobs(misc_cases=None):
     # inf: non-finite samples (doc/filtering.md, "Rows (compat)", infinite
     # samples)
     jobs['inf'] = inf_scenes()
+    # reach: where the reference reads samples of weight 0 (the same)
+    jobs['reach'] = reach_scenes()
     # misc: openfx-misc's tests/nuke cases of Transform, CornerPin2D and
     # Card3D (no masks, twins, motion blur)
     if misc_cases:
@@ -1159,43 +1226,51 @@ def write_inc(d, out):
           'residuals')
 
 
-# the RowsCompatInfSource of functional_rows_compat of each of INF_SOURCES
+# the RowsCompatInfSource of functional_rows_compat of each of INF_SOURCES and
+# REACH_SOURCES
 INF_KINDS = {'pinf0': 'kRowsCompatInfPlus', 'pinf2': 'kRowsCompatInfPair',
              'pinframp': 'kRowsCompatInfRamp', 'ninf25': 'kRowsCompatInfMinus',
-             'pninf': 'kRowsCompatInfOpposite', 'nan0': 'kRowsCompatInfNaN'}
+             'pninf': 'kRowsCompatInfOpposite', 'nan0': 'kRowsCompatInfNaN',
+             'big0': 'kRowsCompatInfLarge'}
 
 # the comment at the top of rows_compat_inf.inc
 INF_HEADER = (
     "// rows_compat_inf.inc: the reference host's Transform renders of"
     " non-finite samples for functional_rows_compat,\n"
     "// 32-bit float, written by parity/rows_compat.py (infinc) from"
-    " black-box renders of the reference host (the job\n"
-    "// inf), sampled at pixel centres: per scene its name, the source, the"
-    " filter, the Clamp (negatives clipped), the\n"
-    "// inverse transform in pixels (output to source), the window compared"
-    " and its first value in kRowsCompatInfRed,\n"
-    "// the reference's red channel over the window, row by row from the"
-    " bottom (the other channels are finite); then\n"
-    "// the twins of the scenes where Rows (compat) still differs"
-    " (kInfResiduals): the pixels where the reference is NaN\n"
-    "// and Rows (compat) is not, where the reference reads a non-finite"
-    " sample at a weight of 0 (doc/filtering.md,\n"
-    "// \"Rows (compat)\", infinite samples).\n")
+    " black-box renders of the reference host (the jobs\n"
+    "// inf and reach), sampled at pixel centres: per scene its name, the"
+    " source, the filter, the Clamp (negatives\n"
+    "// clipped), the inverse transform in pixels (output to source), the"
+    " window compared and its first value in\n"
+    "// kRowsCompatInfRed, the reference's red channel over the window, row"
+    " by row from the bottom (the other channels are\n"
+    "// finite). Rows (compat) renders every one of them (doc/filtering.md,"
+    " \"Rows (compat)\", infinite samples).\n")
 
 
 def _same(a, b):
-    """Whether two values agree: both NaN, the same infinity, or finite
-    within TOLERANCE."""
+    """Whether a value a agrees with the reference's b.
+
+    They agree when both are NaN, when they are the same infinity, or when
+    they are finite and within TOLERANCE: absolute up to 1, so that the
+    infinite, NaN and finite cases near 1 keep the standard tolerance, and
+    relative to b beyond 1, for the large samples of the job reach (1e30, the
+    index source), where a wrong pixel still differs by 1 or more. The twin of
+    sameValue in tests/cmake/functional/rows_compat.cpp.
+    """
     if math.isnan(a) or math.isnan(b):
         return math.isnan(a) and math.isnan(b)
     if math.isinf(a) or math.isinf(b):
         return a == b
-    return abs(a - b) <= TOLERANCE
+    return abs(a - b) <= TOLERANCE * max(1., abs(b))
 
 
 def _inf_float(c):
-    """c as a C++ float of rows_compat_inf.inc: kInf, -kInf, kNaN, or a
-    literal."""
+    """c as a C++ float of rows_compat_inf.inc.
+
+    Returns kInf, -kInf or kNaN for those values, else the float literal.
+    """
     if math.isnan(c):
         return 'kNaN'
     if math.isinf(c):
@@ -1204,61 +1279,52 @@ def _inf_float(c):
 
 
 def write_infinc(d, out):
-    """Writes rows_compat_inf.inc from the job inf's capture and measurement.
+    """Writes rows_compat_inf.inc from the jobs inf and reach.
 
     Args:
-        d: the work directory, with d/inf.json, d/measure/inf.out and
-            d/measure/inf.meta.json.
+        d: the work directory, with d/<job>.json, d/measure/<job>.out and
+            d/measure/<job>.meta.json for the jobs inf and reach.
         out: the file to write.
 
     Raises:
-        ValueError: Rows (compat) differs from the reference at a pixel where
-            the reference is not NaN (a difference that no residual covers).
+        ValueError: Rows (compat) differs from the reference at a pixel, per
+            pixel or through the row buffer: it must render every scene.
     """
-    with open(os.path.join(d, 'measure', 'inf.meta.json'),
-              encoding='utf-8') as f:
-        metas = {m['name']: m for m in json.load(f)}
-    scenes, red, residuals = [], [], []
-    for name, sc in _ref(d, 'inf').items():
-        r = np.array(sc['values'], float)[..., 0]
-        rr = _renders(d, 'inf', name)
-        modes = [np.array(rr[m]).reshape(r.shape + (4,))[..., 0]
-                 for m in ('compat/pixel', 'compat/buffer')]
-        x1, y1, x2, y2 = sc['sample']
-        past = 0
-        for (j, i), v in np.ndenumerate(r):
-            bad = [not _same(m[j, i], v) for m in modes]
-            if any(bad) and not math.isnan(v):
-                raise ValueError('%s: Rows (compat) differs at (%d, %d),'
-                                 ' where the reference is %r'
-                                 % (name, x1 + i, y1 + j, v))
-            past += any(bad)
-        k = sc['knobs']
-        scenes.append(
-            '    { "%s", %s, OFX::eFilter%s, %s, { %s }, { %d, %d, %d, %d },'
-            ' %d },' % (
-                name, INF_KINDS[name.split('/')[0]],
-                FILTER_ENUMS[k['filter']], 'true' if k['clamp'] else 'false',
-                ', '.join(repr(float(v)) for v in metas[name]['H']),
-                x1, y1, x2, y2, len(red)))
-        red += r.flatten().tolist()
-        if past:
-            residuals.append(
-                '    { "%s", %d }, // %d pixel%s where only the reference is'
-                ' NaN' % (name, past, past, 's' if past > 1 else ''))
+    scenes, red = [], []
+    for job in ('inf', 'reach'):
+        with open(os.path.join(d, 'measure', job + '.meta.json'),
+                  encoding='utf-8') as f:
+            metas = {m['name']: m for m in json.load(f)}
+        for name, sc in _ref(d, job).items():
+            r = np.array(sc['values'], float)[..., 0]
+            rr = _renders(d, job, name)
+            modes = [np.array(rr[m]).reshape(r.shape + (4,))[..., 0]
+                     for m in ('compat/pixel', 'compat/buffer')]
+            x1, y1, x2, y2 = sc['sample']
+            for (j, i), v in np.ndenumerate(r):
+                if any(not _same(m[j, i], v) for m in modes):
+                    raise ValueError('%s: Rows (compat) differs at (%d, %d),'
+                                     ' where the reference is %r'
+                                     % (name, x1 + i, y1 + j, v))
+            k = sc['knobs']
+            scenes.append(
+                '    { "%s", %s, OFX::eFilter%s, %s, { %s },'
+                ' { %d, %d, %d, %d }, %d },' % (
+                    name, INF_KINDS[name.split('/')[0]],
+                    FILTER_ENUMS[k['filter']],
+                    'true' if k['clamp'] else 'false',
+                    ', '.join(repr(float(v)) for v in metas[name]['H']),
+                    x1, y1, x2, y2, sum(len(row) for row in red)))
+            red += r.tolist()
     with open(out, 'w', encoding='utf-8') as f:
         f.write(INF_HEADER)
         f.write('const RowsCompatInfScene kRowsCompatInfScenes[] = {\n'
                 + '\n'.join(scenes) + '\n};\n\n')
         f.write('const float kRowsCompatInfRed[] = {\n')
-        w = INF_WINDOW[2] - INF_WINDOW[0]
-        for i in range(0, len(red), w):
-            f.write('    %s,\n' % ', '.join(_inf_float(c)
-                                            for c in red[i:i + w]))
-        f.write('};\n\n')
-        f.write('const InfResidual kInfResiduals[] = {\n'
-                + '\n'.join(residuals) + '\n};\n')
-    print(len(scenes), 'scenes', len(residuals), 'residuals')
+        for row in red:
+            f.write('    %s,\n' % ', '.join(_inf_float(c) for c in row))
+        f.write('};\n')
+    print(len(scenes), 'scenes')
 
 
 def main(argv):

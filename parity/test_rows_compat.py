@@ -25,6 +25,9 @@ against numpy, and the render step through a fake $REFHOST_RUN. All but the
 render step need numpy, and are skipped without it.
 """
 
+import contextlib
+import io
+import json
 import os
 import stat
 import sys
@@ -180,6 +183,83 @@ class ExpressionTest(unittest.TestCase):
                             for s in sc))
         self.assertEqual([s['name'] for s in sc if s['knobs']['clamp']],
                          [n + '/s2/cubic/clamp' for n, _ in rc.INF_SOURCES])
+
+    def test_reach_job(self):
+        sc = rc.reach_scenes()
+        self.assertEqual(len(sc), sum(len(c[3]) for c in rc.REACH_CASES))
+        self.assertEqual(len({s['name'] for s in sc}), len(sc))
+        self.assertTrue(all(s['noexr'] and s['sample'] == list(rc.REACH_WINDOW)
+                            for s in sc))
+        # every source has its kind in rows_compat_inf.inc
+        self.assertLessEqual(set(rc.REACH_SOURCES), set(rc.INF_KINDS))
+
+
+class SameTest(unittest.TestCase):
+    """_same, the twin of sameValue in functional_rows_compat."""
+
+    def test_same(self):
+        nan, inf = float('nan'), float('inf')
+        self.assertTrue(rc._same(nan, nan))
+        self.assertFalse(rc._same(nan, 0.))
+        self.assertFalse(rc._same(0., nan))
+        self.assertTrue(rc._same(inf, inf))
+        self.assertFalse(rc._same(-inf, inf))
+        self.assertFalse(rc._same(1e30, inf))
+        # absolute up to 1, relative beyond
+        self.assertTrue(rc._same(0.5 + 0.9e-5, 0.5))
+        self.assertFalse(rc._same(0.5 + 1.1e-5, 0.5))
+        self.assertTrue(rc._same(1e30 * (1. + 0.9e-5), 1e30))
+        self.assertFalse(rc._same(1e30 * (1. + 1.1e-5), 1e30))
+        self.assertFalse(rc._same(1e30, 1e30 - 1e26))
+
+
+@unittest.skipIf(np is None, 'numpy is missing')
+class WriteInfIncTest(unittest.TestCase):
+    """write_infinc on a fake work directory of one scene per job."""
+
+    def _work(self, d, compat):
+        """Writes the jobs inf and reach, reference 0 and inf, compat's
+        values compat for both paths."""
+        os.makedirs(os.path.join(d, 'measure'))
+        rc._REFS.clear()
+        rc._RENDERS.clear()
+        for job, name in (('inf', 'pinf0/t'), ('reach', 'big0/t')):
+            sc = {'name': name, 'sample': [3, 4, 5, 5],
+                  'knobs': {'filter': 'cubic', 'clamp': False},
+                  'values': [[[0., 0., 0., 0.], [float('inf'), 0., 0., 0.]]]}
+            with open(os.path.join(d, job + '.json'), 'w',
+                      encoding='utf-8') as f:
+                json.dump({'scenes': [sc]}, f)
+            with open(os.path.join(d, 'measure', job + '.meta.json'), 'w',
+                      encoding='utf-8') as f:
+                json.dump([{'name': name, 'H': [1, 0, 0, 0, 1, 0, 0, 0, 1]}],
+                          f)
+            with open(os.path.join(d, 'measure', job + '.out'), 'w',
+                      encoding='utf-8') as f:
+                for m in ('compat pixel', 'compat buffer'):
+                    f.write('render %s %s\n' % (name, m))
+                    f.write(' '.join(repr(v) for c in compat
+                                     for v in (c, 0., 0., 0.)) + '\n')
+
+    def test_writes(self):
+        with tempfile.TemporaryDirectory() as d:
+            self._work(d, [0., float('inf')])
+            out = os.path.join(d, 'inf.inc')
+            with contextlib.redirect_stdout(io.StringIO()):
+                rc.write_infinc(d, out)
+            with open(out, encoding='utf-8') as f:
+                text = f.read()
+            self.assertIn('{ "pinf0/t", kRowsCompatInfPlus, OFX::eFilterCubic,'
+                          ' false, true,', text)
+            self.assertIn('{ "big0/t", kRowsCompatInfLarge,', text)
+            self.assertEqual(text.count('    0.f, kInf,\n'), 2)
+
+    def test_refuses(self):
+        with tempfile.TemporaryDirectory() as d:
+            self._work(d, [0., float('nan')])
+            with self.assertRaisesRegex(ValueError,
+                                        r'pinf0/t: .* at \(4, 4\)'):
+                rc.write_infinc(d, os.path.join(d, 'inf.inc'))
 
 
 class RenderTest(unittest.TestCase):

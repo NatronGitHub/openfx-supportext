@@ -332,7 +332,7 @@ Downscale Filtering's Rows (compat) reproduces the reference host's Rows, its
 defects included ([doc/filtering.md](../doc/filtering.md)), and
 `functional_rows_compat` checks it against the reference host's own 32-bit
 float renders, stored in `tests/cmake/functional/rows_compat.inc` (and those
-of infinite and NaN samples in `rows_compat_inf.inc`).
+of infinite, NaN and large samples in `rows_compat_inf.inc`).
 `rows_compat.py` regenerates these files, from black-box renders only: the
 reference host's own Transform, CornerPin2D and Card3D nodes, driven through
 its Python API, and read back with `Node.sample()` at pixel centres. It runs
@@ -342,10 +342,11 @@ when given), `render` renders them in the reference host through `refhost.py`,
 `scenes` writes the inverse transform and source of each scene for the C++
 tool `rows_compat_measure` of `tests/cmake/tools/`, which renders them with
 Rows and Rows (compat), and `inc` writes the table from the reference values
-and those renders; `infinc` writes `rows_compat_inf.inc` from the job `inf`
-in the same way. The tables' samples and twins depend on the implementation
-at the time they were written, so they are regenerated after a change to
-Rows (compat).
+and those renders; `infinc` writes `rows_compat_inf.inc` from the jobs `inf` and `reach` in
+the same way, and fails if Rows (compat) differs from the reference at any
+of their pixels: that table has no expected failures. The samples and twins
+of `rows_compat.inc` depend on the implementation at the time they were
+written, so both tables are regenerated after a change to Rows (compat).
 
 ## Requirements
 

@@ -17,12 +17,11 @@
 //   failures at 1e-5, each with a passing twin, the pixels allowed past 1e-5 and a bound on them, set just above the
 //   deviation measured on macOS arm64 (Apple clang) and Linux x86-64 (GCC);
 // - Rows itself on the same scenes, for information (it differs where the defects are);
-// - non-finite samples (+inf, -inf, NaN, alone or side by side, rows_compat_inf.inc): Rows (compat) keeps its plain
-//   sums, as the reference does (inf - inf is NaN, a negative lobe makes -inf), on the reference's red channel, per
-//   pixel and through the row buffer, the same NaN or infinity or within 1e-5; where the reference reads a non-finite
-//   sample at a weight of 0 (along the row with Bilinear and Cubic), it is NaN and Rows (compat) is not: those
-//   scenes (kInfResiduals) are strict expected failures, each with a twin, exactly those pixels, all of them NaN in
-//   the reference;
+// - non-finite samples (+inf, -inf, NaN, alone or side by side, and a large sample, rows_compat_inf.inc): Rows
+//   (compat) keeps its plain sums, as the reference does (inf - inf is NaN, a negative lobe makes -inf), and reads the
+//   samples of weight 0 that the reference reads (0 x inf is NaN) and Mitchell's and Parzen's weights at the entry
+//   -128, on the reference's red channel, per pixel and through the row buffer, the same NaN or infinity or within
+//   1e-5 (relative beyond 1), at every pixel;
 // - the rules on their own:
 //   - Mitchell's table;
 //   - the taps near a tie, in single precision;
@@ -112,6 +111,7 @@ enum RowsCompatInfSource
     kRowsCompatInfMinus, // R = -inf at (13, 13), 0.25 elsewhere
     kRowsCompatInfOpposite, // R = +inf at (13, 13), -inf at (14, 13), 0 elsewhere
     kRowsCompatInfNaN, // R = NaN at (13, 13), 0 elsewhere
+    kRowsCompatInfLarge, // R = 1e30 at (13, 13), 0 elsewhere
 };
 
 struct RowsCompatInfScene
@@ -123,14 +123,6 @@ struct RowsCompatInfScene
     double H[9]; // the inverse transform in pixels, output to source
     int window[4]; // the output pixels compared: x1, y1, x2, y2
     int first; // the window's first value in kRowsCompatInfRed
-};
-
-// The scenes of non-finite samples that Rows (compat) does not reproduce: strict expected failures, each with its
-// twin, exactly `pixels` pixels where the reference is NaN and Rows (compat) is not (and none other)
-struct InfResidual
-{
-    const char* name;
-    int pixels;
 };
 
 constexpr float kInf = std::numeric_limits<float>::infinity();
@@ -255,6 +247,9 @@ struct Source
                     break;
                 case kRowsCompatInfNaN:
                     p[0] = at ? kNaN : 0.f;
+                    break;
+                case kRowsCompatInfLarge:
+                    p[0] = at ? 1e30f : 0.f;
                     break;
                 }
                 p[1] = (float)( (y + 0.5) / 32 );
@@ -385,7 +380,10 @@ testScenes()
     }
 }
 
-// Whether a value of Rows (compat) agrees with the reference's: both NaN, the same infinity, or within kTolerance
+// Whether a value of Rows (compat) agrees with the reference's: both NaN, the same infinity, or within kTolerance,
+// absolute up to 1, so that the infinite, NaN and finite cases near 1 keep the standard tolerance, and relative to the
+// reference's beyond 1, for the large samples of the job reach (1e30, the index source), where a wrong pixel still
+// differs by 1 or more. Its twin is _same in parity/rows_compat.py.
 bool
 sameValue(float ours,
           float ref)
@@ -397,64 +395,37 @@ sameValue(float ours,
         return ours == ref;
     }
 
-    return std::abs( (double)ours - ref ) <= kTolerance;
+    return std::abs( (double)ours - ref ) <= kTolerance * (std::max)( 1., std::abs( (double)ref ) );
 }
 
 // The scenes of non-finite samples (rows_compat_inf.inc): the red channel of Rows (compat), per pixel and through the
-// row buffer, against the reference's
+// row buffer, against the reference's, at every pixel
 void
 testInfinite()
 {
     for (const RowsCompatInfScene& sc : kRowsCompatInfScenes) {
         const Source src(sc.source);
-        const InfResidual* residual = nullptr;
-        for (const InfResidual& k : kInfResiduals) {
-            residual = (std::strcmp(k.name, sc.name) == 0) ? &k : residual;
-        }
         const int x1 = sc.window[0], y1 = sc.window[1], x2 = sc.window[2], y2 = sc.window[3];
         const int n = (x2 - x1) * (y2 - y1);
-        // the pixels past it: all of them, and those where the reference is not NaN
-        auto compare = [&](bool compat, bool buffer, int* past, int* pastNotNaN) {
+        // the pixels past it
+        auto compare = [&](bool compat, bool buffer) {
             const std::vector<float> out = renderWindow(src, sc.filter, sc.clamp, sc.H, 32, 32, sc.window, compat, buffer);
-            *past = *pastNotNaN = out.empty() ? n : 0;
+            int past = out.empty() ? n : 0;
             for (int i = 0; !out.empty() && i < n; ++i) {
-                const float ref = kRowsCompatInfRed[sc.first + i];
-                if ( !sameValue(out[(size_t)i * 4], ref) ) {
-                    ++*past;
-                    *pastNotNaN += !std::isnan(ref);
-                }
+                past += !sameValue(out[(size_t)i * 4], kRowsCompatInfRed[sc.first + i]);
             }
+
+            return past;
         };
-        int rows, rowsNotNaN;
-        compare(false, true, &rows, &rowsNotNaN);
+        const int rows = compare(false, true);
         for (const bool buffer : { false, true }) {
-            int past, pastNotNaN;
-            compare(true, buffer, &past, &pastNotNaN);
+            const int past = compare(true, buffer);
             const char* const path = buffer ? "row buffer" : "per pixel";
-            std::printf("rows compat, non-finite samples: %s, %s: %d of %d pixels differ, %d where the reference is not NaN (Rows: %d, %d)\n",
-                        sc.name, path, past, n, pastNotNaN, rows, rowsNotNaN);
+            std::printf("rows compat, non-finite samples: %s, %s: %d of %d pixels differ (Rows: %d)\n", sc.name, path, past, n, rows);
             char what[256];
-            if (!residual) {
-                std::snprintf(what, sizeof(what), "%s (non-finite samples), %s: the reference's values", sc.name, path);
-                check(past == 0, what, past);
-                continue;
-            }
-            // the expected failure, strict, and its twin
-            std::snprintf(what, sizeof(what), "%s (non-finite samples), %s: expected to differ from the reference, but the same", sc.name,
-                          path);
-            check(past > 0, what, past);
-            std::snprintf(what, sizeof(what), "%s (non-finite samples), %s: %d pixels differ, all NaN in the reference (%d, %d not NaN)",
-                          sc.name, path, residual->pixels, past, pastNotNaN);
-            check( (past == residual->pixels) && (pastNotNaN == 0), what, past );
+            std::snprintf(what, sizeof(what), "%s (non-finite samples), %s: the reference's values", sc.name, path);
+            check(past == 0, what, past);
         }
-    }
-    // every residual is a scene
-    for (const InfResidual& k : kInfResiduals) {
-        bool found = false;
-        for (const RowsCompatInfScene& sc : kRowsCompatInfScenes) {
-            found = found || (std::strcmp(k.name, sc.name) == 0);
-        }
-        check(found, k.name, 0.);
     }
 }
 
