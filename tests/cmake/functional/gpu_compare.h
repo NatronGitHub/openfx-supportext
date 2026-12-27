@@ -9,6 +9,7 @@
 #include <algorithm>
 #include <cfloat>
 #include <cmath>
+#include <cstddef>
 #include <cstdlib>
 #include <initializer_list>
 #include <type_traits>
@@ -89,6 +90,27 @@ closeMix(PIX g,
     } else {
         return false;
     }
+}
+
+// R12 for a sum of n terms whose magnitudes sum to sumAbs: R12, or a finite g and c that differ by at most R12's
+// bound plus n 2^-44 sumAbs, the rounding errors of a sum with cancellation: the CPU's double sum has an error of
+// about n 2^-53 sumAbs, and the GPU's float-float sum of about 5 n 2^-48 = n 2^-45.7 sumAbs (Section 8.2), which R12's
+// relative bound doesn't cover where the result is much smaller than sumAbs (cancelled is then counted)
+inline bool
+closeSum(float g,
+         float c,
+         double sumAbs,
+         std::size_t n,
+         int* cancelled)
+{
+    if ( closeFloat(g, c) ) {
+        return true;
+    }
+    const double bound = (std::max)( 1e-5 * std::fabs( (double)c ), 1e-6 ) + (double)n * std::ldexp(sumAbs, -44);
+    const bool ok = std::isfinite(g) && std::isfinite(c) && std::fabs( (double)g - (double)c ) <= bound;
+    *cancelled += ok;
+
+    return ok;
 }
 } // namespace SxGPUCompare
 

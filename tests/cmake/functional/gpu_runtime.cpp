@@ -6,9 +6,9 @@
 // - ofxsGPUCopyMaskMix, the two passes of a separable filter through a scratch buffer, the 2D gather and the pixel
 //   functions, rendered through GPURender on the device and compared with the C++ reference build of the same
 //   kernels (R12: relative 1e-5, absolute 1e-6, the same NaN and infinity class, one code value for 8 and 16 bits;
-//   where a result cancels, within a bound of its terms' size: for the mix, that of its terms at that sample, as in
-//   functional_gpu_reference (gpu_compare.h), with the samples so accepted printed); on a device that flushes
-//   subnormals (ofxsGPUProbeSubnormals), the inputs leave subnormals out (R13);
+//   where a result cancels, within a bound of the size of its terms at that sample, as in functional_gpu_reference
+//   (gpu_compare.h), with the samples so accepted printed); on a device that flushes subnormals
+//   (ofxsGPUProbeSubnormals), the inputs leave subnormals out (R13);
 // - the parameter blocks' layout and IEEE semantics on the device, and determinism (two renders, bit-identical);
 // - the errors: an output that doesn't contain the window, a buffer smaller than its image's bounds, bad row bytes, a
 //   build failure, an unknown kernel, an empty table, a scratch buffer above the allocation limit or whose size wraps,
@@ -78,6 +78,7 @@ fmt(const char* f,
 
 using SxGPUCompare::closeFloat;
 using SxGPUCompare::closeMix;
+using SxGPUCompare::closeSum;
 using SxGPUCompare::mixScale;
 
 // The device report (doc/gpu-layer.md, Section 11, which lists its keys): what the run measured about the device,
@@ -93,35 +94,6 @@ struct DeviceReport
     std::string family; // the family of checks running now (guarded())
     std::map<std::string, long> cancellationOnly; // per family that ran, the samples within the cancellation bound only
 } gReport;
-
-// the standard tolerance of R12 (doc/gpu-layer.md, Section 1): relative, with an absolute floor
-constexpr double kR12Relative = 1e-5;
-constexpr double kR12Absolute = 1e-6;
-
-// R12, or within bound of each other where a result cancels (both not NaN; infinite ones too where the bound is
-// beyond the float range): the bound is a few ulp of the terms' size, which the caller gives. A sample within the
-// bound only is counted in the device report
-bool
-close(float g,
-      float c,
-      double bound = 0.)
-{
-    if ( std::isnan(c) || std::isnan(g) ) {
-        return std::isnan(c) && std::isnan(g);
-    }
-    const double standard = (std::max)(kR12Relative * std::fabs( (double)c ), kR12Absolute);
-    const double tol = standard + bound;
-    if ( std::isinf(c) || std::isinf(g) ) {
-        return (g == c) || (tol >= FLT_MAX);
-    }
-
-    const double d = std::fabs( (double)g - (double)c );
-    if ( (d <= tol) && (d > standard) ) {
-        ++gReport.cancellationOnly[gReport.family];
-    }
-
-    return d <= tol;
-}
 
 template <class PIX> constexpr int kMaxValue = std::is_same<PIX, float>::value ? 1 : (int)std::numeric_limits<PIX>::max();
 template <class PIX> const char* depthName() { return sizeof(PIX) == 1 ? kOfxBitDepthByte : (sizeof(PIX) == 2 ? kOfxBitDepthShort : kOfxBitDepthFloat); }
@@ -142,6 +114,20 @@ pick(int x,
 }
 
 bool gFlushes = false; // the device flushes subnormals: the inputs leave them out (R13)
+
+template <class PIX>
+const std::uint8_t*
+bytesOf(const std::vector<PIX>& v)
+{
+    return reinterpret_cast<const std::uint8_t*>( v.data() );
+}
+
+template <class PIX>
+std::uint8_t*
+bytesOf(std::vector<PIX>& v)
+{
+    return reinterpret_cast<std::uint8_t*>( v.data() );
+}
 
 template <class PIX>
 PIX
@@ -218,17 +204,6 @@ struct DeviceImage
     }
     const std::uint8_t* bytes() const { return reinterpret_cast<const std::uint8_t*>( host.data() ); }
     std::uint8_t* bytes() { return reinterpret_cast<std::uint8_t*>( host.data() ); }
-    double maxAbs() const
-    {
-        double m = 0.;
-        for (PIX v : host) {
-            if ( std::isfinite( (double)v ) ) {
-                m = (std::max)( m, std::fabs( (double)v ) );
-            }
-        }
-
-        return m;
-    }
 };
 
 OFX::RenderArguments
@@ -474,11 +449,25 @@ checkFilters(SxGPU::Device& dev,
     check(tt.has_value(), "ofxsGPUTapTable");
     const std::vector<OfxsGPUTap> tapTable = tt ? tt->taps : std::vector<OfxsGPUTap>();
     const float tapScale = tt ? tt->scaleUp : 1.f;
-    double sumW = 0.;
+    // the scale of the sums' rounding errors at each output sample (closeSum): the same filters, with |w|, on the
+    // source's finite samples as |v| 2^-64 (non-finite ones as 0), which keeps the sums of FLT_MAX in the float range
+    std::vector<double> wAbs;
     for (double v : w) {
-        sumW += std::fabs(v);
+        wAbs.push_back( std::fabs(v) );
     }
-    const double bound = 2. * table.size() * std::ldexp(src.maxAbs() * sumW * sumW, -40);
+    std::vector<OFX::GPUTapWeight> tapsAbs = taps;
+    for (OFX::GPUTapWeight& t : tapsAbs) {
+        t.w = std::fabs(t.w);
+    }
+    const std::optional<OFX::GPUWeightTable> wtAbs = OFX::ofxsGPUWeightTable(wAbs);
+    const std::optional<OFX::GPUTapTable> ttAbs = OFX::ofxsGPUTapTable(tapsAbs);
+    check(wtAbs.has_value() && ttAbs.has_value(), "ofxsGPUWeightTable and ofxsGPUTapTable of |w|");
+    const std::vector<OfxsGPUWeight> tableAbs = wtAbs ? wtAbs->weights : std::vector<OfxsGPUWeight>();
+    const std::vector<OfxsGPUTap> tapTableAbs = ttAbs ? ttAbs->taps : std::vector<OfxsGPUTap>();
+    std::vector<float> srcAbs( src.host.size() );
+    for (std::size_t i = 0; i < srcAbs.size(); ++i) {
+        srcAbs[i] = std::isfinite(src.host[i]) ? std::ldexp(std::fabs(src.host[i]), -64) : 0.f;
+    }
 
     // the source's bounds as the edge rectangle, and a larger one, whose rows outside the bounds are black
     for (const OfxRectI& edgeRect : { b, OfxRectI{ b.x1 - 2, b.y1 - 1, b.x2 + 3, b.y2 + 2 } })
@@ -538,13 +527,31 @@ checkFilters(SxGPU::Device& dev,
             R::ofxsGPUFilter1D( &vp, reinterpret_cast<const std::uint8_t*>( scratchHost.data() ), table.data(), reinterpret_cast<std::uint8_t*>( ref.data() ), ix, iy );
             R::ofxsGPUGather2D( &gp, src.bytes(), tapTable.data(), reinterpret_cast<std::uint8_t*>( ref2.data() ), ix, iy );
         });
+        // the sums of |w v| 2^-64: two passes, whose bound is that of functional_gpu_reference's two passes, the first
+        // pass's terms weighted by the second's plus the second's own (at most as large), and the gather
+        OfxsGPUFilter1DParams hAbs = h, vpAbs = vp;
+        hAbs.scaleUp = vpAbs.scaleUp = wtAbs ? wtAbs->scaleUp : 1.f;
+        OfxsGPUGather2DParams gpAbs = gp;
+        gpAbs.nTaps = (int)tapTableAbs.size();
+        gpAbs.scaleUp = ttAbs ? ttAbs->scaleUp : 1.f;
+        std::vector<float> scratchAbs( scratchHost.size() ), refAbs( dst.host.size() ), ref2Abs( dst2.host.size() );
+        R::forEachPixel(passWindow, [&](int ix, int iy) {
+            R::ofxsGPUFilter1D( &hAbs, bytesOf(srcAbs), tableAbs.data(), bytesOf(scratchAbs), ix, iy );
+        });
+        R::forEachPixel(window, [&](int ix, int iy) {
+            R::ofxsGPUFilter1D( &vpAbs, bytesOf(scratchAbs), tableAbs.data(), bytesOf(refAbs), ix, iy );
+            R::ofxsGPUGather2D( &gpAbs, bytesOf(srcAbs), tapTableAbs.data(), bytesOf(ref2Abs), ix, iy );
+        });
         int bad = 0;
         int bad2 = 0;
+        int cancelled = 0, cancelled2 = 0; // the samples accepted by the cancellation term (closeSum)
         for (int y = window.y1; y < window.y2; ++y) {
             for (int x = window.x1; x < window.x2; ++x) {
                 for (int c = 0; c < 4; ++c) {
-                    const bool ok1 = close(dst.at(results[0], x, y, c), dst.at(ref, x, y, c), bound);
-                    const bool ok2 = close(dst2.at(results[1], x, y, c), dst2.at(ref2, x, y, c), bound);
+                    const bool ok1 = closeSum(dst.at(results[0], x, y, c), dst.at(ref, x, y, c), 2. * std::ldexp( (double)dst.at(refAbs, x, y, c), 64 ),
+                                              2 * table.size(), &cancelled);
+                    const bool ok2 = closeSum(dst2.at(results[1], x, y, c), dst2.at(ref2, x, y, c), std::ldexp( (double)dst2.at(ref2Abs, x, y, c), 64 ),
+                                              tapTable.size(), &cancelled2);
                     bad += !ok1;
                     bad2 += !ok2;
                     if ( (!ok1 || !ok2) && (bad + bad2 <= 3) ) {
@@ -556,6 +563,9 @@ checkFilters(SxGPU::Device& dev,
         }
         check(bad == 0, fmt("ofxsGPUFilter1D, two passes through a scratch buffer, on the device (edge %g, edge rectangle +%g, %g samples differ)", edge, edgeRect.x2 - b.x2, bad));
         check(bad2 == 0, fmt("ofxsGPUGather2D on the device (edge %g, edge rectangle +%g, %g samples differ)", edge, edgeRect.x2 - b.x2, bad2));
+        std::printf("the filters on the device, edge %d, edge rectangle +%d: %d two-pass and %d gather samples accepted by the cancellation term\n",
+                    edge, edgeRect.x2 - b.x2, cancelled, cancelled2);
+        gReport.cancellationOnly[gReport.family] += cancelled + cancelled2;
     }
 }
 

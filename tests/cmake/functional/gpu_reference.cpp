@@ -65,6 +65,7 @@ constexpr float kNaN = std::numeric_limits<float>::quiet_NaN();
 using SxGPUCompare::closeFloat;
 using SxGPUCompare::closeMix;
 using SxGPUCompare::closeSample;
+using SxGPUCompare::closeSum;
 using SxGPUCompare::mixScale;
 
 // prints the first few failures of a family, and counts every check; what() makes the message, only for a failure
@@ -564,27 +565,6 @@ cpuRule(const std::vector<double>& w,
     }
 
     return OFX::roundFromDouble<float>( l.value() );
-}
-
-// R12 for a sum of n terms whose magnitudes sum to sumAbs: R12, or a finite g and c that differ by at most R12's
-// bound plus n 2^-44 sumAbs, the rounding errors of a sum with cancellation: the CPU's double sum has an error of
-// about n 2^-53 sumAbs, and the GPU's float-float sum of about 5 n 2^-48 = n 2^-45.7 sumAbs (Section 8.2), which R12's relative
-// bound doesn't cover where the result is much smaller than sumAbs (cancelled is then counted)
-bool
-closeSum(float g,
-         float c,
-         double sumAbs,
-         std::size_t n,
-         int* cancelled)
-{
-    if ( closeFloat(g, c) ) {
-        return true;
-    }
-    const bool ok = std::isfinite(g) && std::isfinite(c) &&
-                    std::fabs( (double)g - (double)c ) <= (std::max)( 1e-5 * std::fabs( (double)c ), 1e-6 ) + (double)n * std::ldexp(sumAbs, -44);
-    *cancelled += ok;
-
-    return ok;
 }
 
 // the fetch of Section 9.1, written again for the tests: the edge mode on the rectangle r, then black outside the
