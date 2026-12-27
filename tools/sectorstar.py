@@ -39,10 +39,10 @@ library only.
 """
 
 import cmath
+import dataclasses
+import fractions
 import math
 import sys
-from dataclasses import dataclass
-from fractions import Fraction
 
 TWO_PI = 2.0 * math.pi
 # edges whose phase span N |dtheta| is above this use the closed form, the
@@ -67,7 +67,7 @@ SERIES_TERMS = 40
 SERIES_MIN_RATIO = 56.0
 
 
-@dataclass
+@dataclasses.dataclass
 class Params:
     """The chart (the C++ Params)."""
 
@@ -101,12 +101,14 @@ def _dot(a, b):
 
 
 def _cross_accurate(a, b):
-    """Returns cross(a, b) correctly rounded (the C++ crossAccurate).
+    """Returns cross(a, b) correctly rounded.
 
-    Exact rational products: Python 3.11 has no math.fma.
+    The C++ crossAccurate (Kahan's algorithm) is within 2 units of the
+    rounding of it; here, exact rational products: Python 3.11 has no
+    math.fma.
     """
-    return float(Fraction(a[0]) * Fraction(b[1])
-                 - Fraction(a[1]) * Fraction(b[0]))
+    frac = fractions.Fraction
+    return float(frac(a[0]) * frac(b[1]) - frac(a[1]) * frac(b[0]))
 
 
 def _angle_from(ref, q):
