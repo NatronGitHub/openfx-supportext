@@ -6,7 +6,8 @@
 // - sxGPUTestIEEE: isnan, isinf, isfinite, comparisons with NaN, copysign on zeros, fma and division by zero, which
 //   behave as IEEE 754 says only without fast math;
 // - sxGPUTestLayout: reads every field of the parameter blocks back, so that a block laid out differently on a
-//   device than on the host fails.
+//   device than on the host fails;
+// - sxGPUTestBusy: a loop of a given length per pixel, for the time of a render's return against its kernel's.
 #ifndef SX_TEST_GPU_TEST_KERNELS_H
 #define SX_TEST_GPU_TEST_KERNELS_H
 
@@ -177,6 +178,29 @@ OFXS_GPU_KERNEL(sxGPUTestLayoutGather2D)(OFXS_GPU_ARG_PARAMS(OfxsGPUGather2DPara
     ints[i] = p->edge;
     ints[i + 1] = p->nTaps;
     floats[8] = p->scaleUp;
+}
+
+typedef struct SxGPUBusyParams
+{
+    OfxsGPUWindow win;
+    int iterations;
+} SxGPUBusyParams;
+
+// buffers: 1 one float per pixel of the window, rows of its width
+OFXS_GPU_KERNEL(sxGPUTestBusy)(OFXS_GPU_ARG_PARAMS(SxGPUBusyParams, p),
+                               OFXS_GPU_ARG_BUFFER(float, out, 1) OFXS_GPU_KERNEL_IDS)
+{
+    const int x = p->win.x1 + OFXS_GPU_ID_X;
+    const int y = p->win.y1 + OFXS_GPU_ID_Y;
+
+    if ( (x >= p->win.x2) || (y >= p->win.y2) ) {
+        return;
+    }
+    float a = (float)x * 1e-3f;
+    for (int i = 0; i < p->iterations; ++i) {
+        a = a * 0.999f + 1e-3f * (float)i;
+    }
+    out[(y - p->win.y1) * (p->win.x2 - p->win.x1) + (x - p->win.x1)] = a;
 }
 
 #endif // SX_TEST_GPU_TEST_KERNELS_H

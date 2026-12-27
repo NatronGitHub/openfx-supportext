@@ -232,7 +232,7 @@ jobs:
         run: |
           set -eo pipefail
           tmp=$(cygpath -u "$RUNNER_TEMP" 2>/dev/null || echo "$RUNNER_TEMP")
-          grep -E "^device: |^first render|^gpu runtime: |^SKIPPED: |^FAIL: no GPU device" "$tmp/supportext-cmake-tests/Testing/Temporary/LastTest.log"
+          grep -E "^device: |^first render|^gpu runtime: |^SKIPPED: |^FAIL: no GPU device|^renders of varying windows|^the plug-in binary was unloaded" "$tmp/supportext-cmake-tests/Testing/Temporary/LastTest.log"
       - name: Maintainer tools (build only)
         # rows_bench and rows_compat_measure (tests/cmake, built on demand) and filtering_table (its own project,
         # tests/cmake/tools/filtering_table) are not run here, but they must keep compiling: rows_compat_measure

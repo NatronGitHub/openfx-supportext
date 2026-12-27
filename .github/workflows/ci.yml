@@ -210,7 +210,7 @@ jobs:
         if: ${{ !cancelled() }}
         timeout-minutes: 2
         run: |
-          grep -E "^device: |^first render|^gpu runtime: |^SKIPPED: |^FAIL: no GPU device" "$RUNNER_TEMP/supportext-cmake-tests/Testing/Temporary/LastTest.log"
+          grep -E "^device: |^first render|^gpu runtime: |^SKIPPED: |^FAIL: no GPU device|^renders of varying windows|^the plug-in binary was unloaded" "$RUNNER_TEMP/supportext-cmake-tests/Testing/Temporary/LastTest.log"
       - name: ccache statistics
         if: ${{ !cancelled() && steps.ccache.outcome == 'success' }}
         run: ccache -s

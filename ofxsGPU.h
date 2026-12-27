@@ -329,6 +329,11 @@ private:
 void ofxsGPULoad();
 void ofxsGPUUnload();
 
+/// Called from each plug-in's purgeCaches(): releases the GPU buffers that the layer keeps for reuse and the finished
+/// renders' events (OpenCL; Metal keeps no buffers). It may wait in the driver (NVIDIA's release of a buffer waits for
+/// its queue's queued work), and runs no code of the plug-in after it returns
+void ofxsGPUPurge();
+
 /// The APIs of apis that this build has (OpenCL on platforms other than Apple's, Metal on Apple's) and that the
 /// environment variable OFXS_GPU_DISABLE doesn't turn off (1 or all: every API; else a comma-separated list of
 /// opencl, metal and cuda)

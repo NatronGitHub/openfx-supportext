@@ -671,6 +671,7 @@ supportext_add_sources(functional_gpu_runtime COMPONENTS GPU GPU_REFERENCE)
 supportext_gpu_kernels(functional_gpu_runtime sxGPUTestKernels SOURCES gpu_test_kernels.h
                        INCLUDE_DIRECTORIES "${CMAKE_CURRENT_SOURCE_DIR}")
 target_include_directories(functional_gpu_runtime PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+target_link_libraries(functional_gpu_runtime PRIVATE Threads::Threads) # (GateWatchdog, gpu_runtime_device.h)
 sx_test_optimise(functional_gpu_runtime)
 # TIMEOUT: Metal compiles the kernels at run time, which can take minutes on the macOS runners' paravirtual device
 set_tests_properties(functional_gpu_runtime PROPERTIES SKIP_REGULAR_EXPRESSION "SKIPPED: " TIMEOUT 900)
@@ -681,6 +682,34 @@ set_tests_properties(functional_gpu_runtime_disabled PROPERTIES ENVIRONMENT "OFX
 add_test(NAME functional_gpu_runtime_disabled_list COMMAND functional_gpu_runtime --disabled)
 set_tests_properties(functional_gpu_runtime_disabled_list PROPERTIES ENVIRONMENT "OFXS_GPU_DISABLE= Metal, OpenCL "
                      FIXTURES_REQUIRED functional_gpu_runtime)
+# functional_gpu_unload: the GPU layer runs no code of a plug-in's binary after the host unloads it (see gpu_unload.cpp):
+# the binary renders on a held queue and unloads the layer, and the test unloads the binary before the queue runs.
+# Not on Windows (no dlclose); "SKIPPED: " without a device or on one that the layer refuses (a failure with
+# SX_GPU_REQUIRE_DEVICE=1), and on a system that keeps the binary loaded after dlclose (Linux and macOS 27 unload it).
+# The module is exported as a plug-in is (sx_test_unload), with its own entry points.
+if(NOT WIN32)
+  sx_test_module(functional_gpu_unload_module gpu_unload_module.cpp)
+  supportext_add_sources(functional_gpu_unload_module COMPONENTS GPU)
+  supportext_gpu_kernels(functional_gpu_unload_module sxGPUTestKernels SOURCES gpu_test_kernels.h
+                         INCLUDE_DIRECTORIES "${CMAKE_CURRENT_SOURCE_DIR}")
+  set_target_properties(functional_gpu_unload_module PROPERTIES CXX_VISIBILITY_PRESET hidden VISIBILITY_INLINES_HIDDEN ON
+                        OBJCXX_VISIBILITY_PRESET hidden)
+  if(CMAKE_SYSTEM_NAME MATCHES "Linux|FreeBSD")
+    set(_sx_gpu_unload_exports "${CMAKE_CURRENT_BINARY_DIR}/gpu_unload.exports")
+    file(WRITE "${_sx_gpu_unload_exports}.new" "{\n  global:\n    sxGPUUnloadPrepare;\n    sxGPUUnloadRender;\n    sxGPUUnloadFinish;\n  local:\n    *;\n};\n")
+    configure_file("${_sx_gpu_unload_exports}.new" "${_sx_gpu_unload_exports}" COPYONLY)
+    target_link_options(functional_gpu_unload_module PRIVATE "LINKER:--version-script=${_sx_gpu_unload_exports}")
+    set_property(TARGET functional_gpu_unload_module APPEND PROPERTY LINK_DEPENDS "${_sx_gpu_unload_exports}")
+  endif()
+  sx_test_program(functional_gpu_unload gpu_unload.cpp ${_sx_gpu_device})
+  supportext_add_sources(functional_gpu_unload COMPONENTS GPU)
+  target_include_directories(functional_gpu_unload PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+  target_compile_definitions(functional_gpu_unload PRIVATE "SX_GPU_UNLOAD_MODULE=\"$<TARGET_FILE:functional_gpu_unload_module>\"")
+  target_link_libraries(functional_gpu_unload PRIVATE ${CMAKE_DL_LIBS})
+  add_dependencies(functional_gpu_unload functional_gpu_unload_module)
+  target_link_libraries(functional_gpu_unload PRIVATE Threads::Threads) # (GateWatchdog, gpu_runtime_device.h)
+  set_tests_properties(functional_gpu_unload PROPERTIES SKIP_REGULAR_EXPRESSION "SKIPPED: " TIMEOUT 900) # (as functional_gpu_runtime: the program builds)
+endif()
 sx_test_program(functional_choice_by_id choice_by_id.cpp)
 supportext_add_sources(functional_choice_by_id COMPONENTS SHUTTER RAMP TRANSFORM_INTERACT GENERATOR)
 # the threads case runs the fake host's std::thread suite (SxMock::setThreads)
