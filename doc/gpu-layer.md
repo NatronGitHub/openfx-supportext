@@ -1136,7 +1136,7 @@ At the end, the test writes a device report, `gpu_device_report.json` in its wor
 | `subnormalProbe` | array of 3 integers | the three results of `ofxsGPUProbeSubnormals` ([Section 8.4](#84-division-subnormals-and-devices-that-flush)), 1 where the device keeps the subnormal; -1 when the probe didn't run |
 | `flushesSubnormals` | boolean | whether any probe result is 0 (false when the probe didn't run) |
 | `firstRenderMs` | number | the time of the first render, with the program's build, in milliseconds; -1 when no render ran. It varies from run to run: it is informative, and a comparison of two reports leaves it out |
-| `cancellationOnly` | object of integers | for every family of checks that ran, named as the test's groups are (such as `"ofxsGPUCopyMaskMix, 8 bits"`), the number of samples accepted only by a cancellation bound, 0 included; renaming a group renames its key |
+| `cancellationOnly` | object of integers | for every family of checks that ran, named as the test's groups are (such as `"ofxsGPUCopyMaskMix, 8 bits"`), the number of samples accepted only by a cancellation bound, 0 included; on a flushing device, the float copy families and the pixel-function family count the twin's comparison with the flush-to-zero reference, not the strict comparison, and count 0 where the tests can't set the flush-to-zero mode; renaming a group renames its key |
 | `refused` | string | the layer's reason when it refuses the device, empty otherwise |
 | `failures` | integer | the number of failed checks of the run |
 
