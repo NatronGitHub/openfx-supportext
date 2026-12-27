@@ -59,6 +59,33 @@
 #                       for test targets: the include directory gpu/ (the kernel dialect and the basic kernels),
 #                       and OFXS_GPU_BACKEND_CPP; the compiler's default contraction (no -ffp-contract option, as
 #                       for the plug-ins); not in ALL
+#   GPU_CUDA            ofxsGPUCUDA.cpp, the CUDA backend (+ GPU; the CUDA driver loaded at run time), and the kernels
+#                       of supportext_gpu_kernels() compiled ahead of time, embedded next to their text: by default by
+#                       clang into PTX for SUPPORTEXT_CUDA_PTX_ARCHITECTURE, with no file of NVIDIA's (-nocudalib
+#                       -nocudainc) and LLVM libc's float math (third_party/llvm-libc): needs a clang 18 or later with
+#                       the NVPTX target (SUPPORTEXT_CUDA_CLANG: the C++ compiler if it is such a clang, else clang++
+#                       on the PATH), which the driver compiles for its GPU when the plug-in first loads the kernels;
+#                       or, with -DSUPPORTEXT_USE_NVCC=ON, only for private builds, by nvcc into a fat binary (PTX and
+#                       machine code for SUPPORTEXT_CUDA_ARCHITECTURES): SUPPORTEXT_NVCC, found on the PATH, in
+#                       $CUDA_PATH/bin or $CUDA_HOME/bin; nvcc links NVIDIA's device library (libdevice) into the
+#                       kernels, and binaries built so must not be redistributed (doc/gpu-layer.md, Section 6.5);
+#                       none at run time; on platforms other than Apple's; call supportext_add_sources() with it
+#                       before supportext_gpu_kernels(); not in ALL
+#   GPU_HIP             ofxsGPUHIP.cpp, the HIP backend (+ GPU; HIP's runtime, ROCm 7's amdhip64, loaded at run time),
+#                       and the kernels of supportext_gpu_kernels() compiled ahead of time for HIP, embedded next to
+#                       their text: by hipcc for SUPPORTEXT_HIP_ARCHITECTURES (SUPPORTEXT_HIP_PLATFORM amd, the
+#                       default), or by nvcc with HIP's headers (nvidia, for SUPPORTEXT_CUDA_ARCHITECTURES, which
+#                       needs -DSUPPORTEXT_USE_NVCC=ON and is for private builds only, as above); OFX has
+#                       no HIP properties yet: the target must define OFXS_GPU_PROVISIONAL_APIS, the draft names of
+#                       ofxsGPUProvisional.h, which only hosts that use them answer; on platforms other than Apple's; call
+#                       supportext_add_sources() with it before supportext_gpu_kernels(); not in ALL
+#   GPU_SYCL            ofxsGPUSYCL.cpp, the SYCL backend (+ GPU), and the kernels of supportext_gpu_kernels() compiled
+#                       into the plug-in as SYCL kernels, single source: needs AdaptiveCpp (find_package(AdaptiveCpp
+#                       CONFIG), AdaptiveCpp_DIR; its targets from ACPP_TARGETS, e.g. generic), whose acpp then compiles
+#                       every source of the target (add_sycl_to_target()), and the host's SYCL implementation at run
+#                       time; OFX has no SYCL properties yet: the target must define OFXS_GPU_PROVISIONAL_APIS
+#                       (ofxsGPUProvisional.h); on platforms other than Apple's; call supportext_add_sources() with it
+#                       before supportext_gpu_kernels(); not in ALL
 # Options:
 #   ALL     every component above but GPU and GPU_REFERENCE, plus OPENGL (not OSMESA); GRAINFIT downloads pocketfft
 #           unless -DSUPPORTEXT_POCKETFFT=<path> gives it (offline builds)
@@ -77,7 +104,12 @@
 # sources, concatenated in order, in <target> as the OFX::GPUKernelSource OFX::GPUKernels::<name> (a C++ identifier;
 # declare it with OFXS_GPU_DECLARE_KERNELS(<name>) of ofxsGPU.h): their #include "file" lines are inlined at build
 # time from the include directories, then SupportExt's gpu/ (cmake/SupportExtGPUKernels.cmake, doc/gpu-layer.md
-# Section 5). <target> also needs the component GPU.
+# Section 5). <target> also needs the component GPU. With the component GPU_CUDA, clang also compiles them into PTX
+# (SUPPORTEXT_CUDA_PTX_ARCHITECTURE, one compute capability, 50 by default, at most 90: the PTX must be of ISA 8.0 or
+# older, which every driver that the layer supports loads; SUPPORTEXT_CUDA_CLANG_FLAGS adds options to both of clang's
+# commands, LLVM libc's and the kernels', never fast math), or, with SUPPORTEXT_USE_NVCC, nvcc into a fat binary (SUPPORTEXT_CUDA_ARCHITECTURES, a list of compute
+# capabilities such as 75;86: machine code for each, and PTX for the last; its default depends on nvcc's version;
+# SUPPORTEXT_NVCC_FLAGS adds options, never fast math).
 #
 # Linking:
 # - the components that call OpenGL (TEXT, the overlays and interacts, OPENGL,
@@ -329,7 +361,7 @@ function(supportext_add_sources TARGET)
       OGL_FUNCTIONS EGL OPENMP GRAINFIT)
   set(_internal GLAD OPENGL OSMESA)
   # components that ALL leaves out
-  set(_optional GPU GPU_REFERENCE)
+  set(_optional GPU GPU_REFERENCE GPU_CUDA GPU_HIP GPU_SYCL)
   set(_THREADS_SOURCES            ofxsThreadSuite.cpp)
   set(_FILEOPEN_SOURCES           ofxsFileOpen.cpp)
   set(_LUT_SOURCES                ofxsLut.cpp)
@@ -365,10 +397,16 @@ function(supportext_add_sources TARGET)
   else()
     set(_GPU_SOURCES              ofxsGPU.cpp ofxsGPUOpenCL.cpp)
   endif()
+  set(_GPU_CUDA_SOURCES           ofxsGPUCUDA.cpp)
+  set(_GPU_CUDA_DEPENDS           GPU)
+  set(_GPU_HIP_SOURCES            ofxsGPUHIP.cpp)
+  set(_GPU_HIP_DEPENDS            GPU)
+  set(_GPU_SYCL_SOURCES           ofxsGPUSYCL.cpp)
+  set(_GPU_SYCL_DEPENDS           GPU)
   # components that call OpenGL, or use dlopen (glad, EGL)
   set(_gl_components TEXT OVERLAY POSITION_INTERACT TRANSFORM_INTERACT RECTANGLE_INTERACT
       GENERATOR RAMP TRACKING GLAD OGL_FUNCTIONS OPENGL)
-  set(_dl_components GLAD EGL OPENMP GPU)
+  set(_dl_components GLAD EGL OPENMP GPU GPU_CUDA GPU_HIP)
 
   if(SX_ALL)
     list(APPEND _todo ${_components} OPENGL)
@@ -440,6 +478,53 @@ function(supportext_add_sources TARGET)
     _supportext_link(${TARGET} "-framework Foundation")
   endif()
 
+  if("GPU_CUDA" IN_LIST _done AND NOT "GPU_CUDA" IN_LIST _added)
+    if(APPLE)
+      message(FATAL_ERROR "supportext_add_sources(${TARGET} GPU_CUDA): CUDA is not built on Apple's platforms")
+    endif()
+    get_property(_embedded TARGET ${TARGET} PROPERTY SUPPORTEXT_GPU_KERNELS)
+    if(_embedded)
+      message(FATAL_ERROR "supportext_add_sources(${TARGET} GPU_CUDA): call it before supportext_gpu_kernels(), "
+        "which then compiles the kernels for CUDA (already embedded: ${_embedded})")
+    endif()
+    _supportext_cuda_compiler(_found REQUIRED)
+    target_compile_definitions(${TARGET} PRIVATE OFXS_GPU_HAVE_CUDA=1)
+  endif()
+
+  if("GPU_HIP" IN_LIST _done AND NOT "GPU_HIP" IN_LIST _added)
+    if(APPLE)
+      message(FATAL_ERROR "supportext_add_sources(${TARGET} GPU_HIP): HIP is not built on Apple's platforms")
+    endif()
+    get_property(_embedded TARGET ${TARGET} PROPERTY SUPPORTEXT_GPU_KERNELS)
+    if(_embedded)
+      message(FATAL_ERROR "supportext_add_sources(${TARGET} GPU_HIP): call it before supportext_gpu_kernels(), "
+        "which then compiles the kernels for HIP (already embedded: ${_embedded})")
+    endif()
+    _supportext_hip()
+    # HIP has no OFX properties yet: the backend uses the draft names of ofxsGPUProvisional.h (doc/gpu-layer.md,
+    # Section 6.6), which the consumer enables itself with OFXS_GPU_PROVISIONAL_APIS (no SupportExt option sets it)
+    target_compile_definitions(${TARGET} PRIVATE OFXS_GPU_HAVE_HIP=1)
+  endif()
+
+  if("GPU_SYCL" IN_LIST _done AND NOT "GPU_SYCL" IN_LIST _added)
+    if(APPLE)
+      message(FATAL_ERROR "supportext_add_sources(${TARGET} GPU_SYCL): SYCL is not built on Apple's platforms")
+    endif()
+    get_property(_embedded TARGET ${TARGET} PROPERTY SUPPORTEXT_GPU_KERNELS)
+    if(_embedded)
+      message(FATAL_ERROR "supportext_add_sources(${TARGET} GPU_SYCL): call it before supportext_gpu_kernels(), "
+        "which then compiles the kernels for SYCL (already embedded: ${_embedded})")
+    endif()
+    find_package(AdaptiveCpp CONFIG REQUIRED)
+    # acpp compiles and links the whole target (AdaptiveCpp sets the launch rules per target): once per target; the
+    # kernels' sources, added later by supportext_gpu_kernels(), get the dependency on acpp's options there
+    add_sycl_to_target(TARGET ${TARGET} SOURCES "${_dir}/ofxsGPUSYCL.cpp")
+    set_property(GLOBAL PROPERTY SUPPORTEXT_SYCL_OBJECT_DEPENDS "${ACPP_EXTRA_OBJECT_DEPENDS}")
+    # SYCL has no OFX properties yet: the backend uses the draft names of ofxsGPUProvisional.h (doc/gpu-layer.md,
+    # Section 6.7), which the consumer enables itself with OFXS_GPU_PROVISIONAL_APIS (no SupportExt option sets it)
+    target_compile_definitions(${TARGET} PRIVATE OFXS_GPU_HAVE_SYCL=1)
+  endif()
+
   if("GPU_REFERENCE" IN_LIST _done AND NOT "GPU_REFERENCE" IN_LIST _added)
     target_include_directories(${TARGET} PRIVATE "${_dir}/gpu")
     target_compile_definitions(${TARGET} PRIVATE OFXS_GPU_BACKEND_CPP=1)
@@ -478,6 +563,365 @@ function(supportext_add_sources TARGET)
     _supportext_find_global(Threads Threads::Threads)
     _supportext_link(${TARGET} Threads::Threads)
   endif()
+endfunction()
+
+# _supportext_cuda_compiler(<found> [REQUIRED]): the compiler of the CUDA kernels (component GPU_CUDA, see above):
+# nvcc with SUPPORTEXT_USE_NVCC (_supportext_nvcc()), else clang (_supportext_cuda_clang()); <found> is TRUE if it is
+# there; REQUIRED makes its absence an error
+function(_supportext_cuda_compiler FOUND)
+  set(SUPPORTEXT_USE_NVCC OFF CACHE BOOL
+      "compile SupportExt's CUDA kernels, and HIP's on NVIDIA, with nvcc: for private builds only, whose binaries carry \
+NVIDIA's libdevice and must not be redistributed")
+  if(SUPPORTEXT_USE_NVCC)
+    if(NOT "REQUIRED" IN_LIST ARGN AND NOT SUPPORTEXT_NVCC)
+      find_program(SUPPORTEXT_NVCC nvcc HINTS "$ENV{CUDA_PATH}/bin" "$ENV{CUDA_HOME}/bin" /usr/local/cuda/bin
+                   DOC "nvcc, for the component GPU_CUDA of SupportExt")
+      if(NOT SUPPORTEXT_NVCC)
+        set(${FOUND} FALSE PARENT_SCOPE)
+        return()
+      endif()
+    endif()
+    _supportext_nvcc()
+  else()
+    _supportext_cuda_clang(_ok ${ARGN})
+    if(NOT _ok)
+      set(${FOUND} FALSE PARENT_SCOPE)
+      return()
+    endif()
+  endif()
+  set(${FOUND} TRUE PARENT_SCOPE)
+endfunction()
+
+# _supportext_clang_check(<clang> <version> <why>): <version> its major version, and <why> empty if it compiles
+# SupportExt's CUDA kernels (clang 18 or later, with the NVPTX target), else the reason
+function(_supportext_clang_check CLANG VERSION WHY)
+  set(_why "")
+  set(_major 0)
+  execute_process(COMMAND "${CLANG}" --version OUTPUT_VARIABLE _v ERROR_QUIET RESULT_VARIABLE _rc)
+  execute_process(COMMAND "${CLANG}" -print-targets OUTPUT_VARIABLE _t ERROR_QUIET)
+  if(_v MATCHES "Apple clang")
+    set(_why "${CLANG} is Apple's clang, which has no NVPTX target")
+  elseif(NOT _rc EQUAL 0 OR NOT _v MATCHES "clang version ([0-9]+)\\.")
+    set(_why "${CLANG} --version names no clang version")
+  else()
+    set(_major ${CMAKE_MATCH_1})
+    if(_major LESS 18)
+      set(_why "${CLANG} is clang ${_major}, older than 18")
+    elseif(NOT _t MATCHES "nvptx64")
+      set(_why "${CLANG} has no NVPTX target (-print-targets)")
+    endif()
+  endif()
+  set(${VERSION} ${_major} PARENT_SCOPE)
+  set(${WHY} "${_why}" PARENT_SCOPE)
+endfunction()
+
+# _supportext_cuda_clang(<found> [REQUIRED]): SUPPORTEXT_CUDA_CLANG, a clang 18 or later that has the NVPTX target
+# (the C++ compiler if it is one, else the newest one of clang++-22 to clang++-18 and clang++ on the PATH),
+# SUPPORTEXT_CUDA_PTX_ARCHITECTURE and SUPPORTEXT_CUDA_CLANG_FLAGS in the cache; <found> is FALSE if there is none, an
+# error with REQUIRED
+function(_supportext_cuda_clang FOUND)
+  set(_why "")
+  if(NOT SUPPORTEXT_CUDA_CLANG)
+    set(_candidates "")
+    if(CMAKE_CXX_COMPILER_ID STREQUAL "Clang")
+      list(APPEND _candidates "${CMAKE_CXX_COMPILER}")
+    endif()
+    foreach(_n clang++-22 clang++-21 clang++-20 clang++-19 clang++-18 clang++)
+      unset(_supportext_clang_candidate CACHE) # (a search per name; find_program() caches)
+      find_program(_supportext_clang_candidate NAMES ${_n})
+      if(_supportext_clang_candidate)
+        list(APPEND _candidates "${_supportext_clang_candidate}")
+      endif()
+    endforeach()
+    unset(_supportext_clang_candidate CACHE)
+    set(_best "")
+    set(_best_version 0)
+    foreach(_c ${_candidates})
+      _supportext_clang_check("${_c}" _version _no)
+      if(_no STREQUAL "" AND _version GREATER _best_version)
+        set(_best "${_c}")
+        set(_best_version ${_version})
+      endif()
+      if(_no STREQUAL "" AND _c STREQUAL "${CMAKE_CXX_COMPILER}")
+        break() # (the C++ compiler, when it is such a clang)
+      endif()
+    endforeach()
+    if(_best)
+      set(SUPPORTEXT_CUDA_CLANG "${_best}" CACHE FILEPATH "clang, for the CUDA kernels of SupportExt")
+    endif()
+  endif()
+  if(NOT SUPPORTEXT_CUDA_CLANG)
+    set(_why "no clang 18 or later with the NVPTX target found (set SUPPORTEXT_CUDA_CLANG)")
+  elseif(NOT SUPPORTEXT_CUDA_CLANG_CHECKED STREQUAL "${SUPPORTEXT_CUDA_CLANG}")
+    _supportext_clang_check("${SUPPORTEXT_CUDA_CLANG}" _version _why)
+    if(_why STREQUAL "")
+      set(SUPPORTEXT_CUDA_CLANG_CHECKED "${SUPPORTEXT_CUDA_CLANG}" CACHE INTERNAL "the clang that was checked")
+    endif()
+  endif()
+  if(NOT _why STREQUAL "")
+    if("REQUIRED" IN_LIST ARGN)
+      message(FATAL_ERROR "the component GPU_CUDA of SupportExt compiles its kernels with clang: ${_why}. "
+        "nvcc (-DSUPPORTEXT_USE_NVCC=ON) is for private builds only (doc/gpu-layer.md, Section 6.5)")
+    endif()
+    set(${FOUND} FALSE PARENT_SCOPE)
+    return()
+  endif()
+  # one PTX module, which the driver compiles for any later GPU: compute capability 5.0 (Maxwell) by default, the
+  # oldest that the CUDA 12 drivers support; at most 9.0, so that clang emits PTX ISA 8.0 or older (Section 6.5)
+  set(SUPPORTEXT_CUDA_PTX_ARCHITECTURE "50" CACHE STRING
+      "the compute capability of the PTX of SupportExt's CUDA kernels built by clang (at most 90)")
+  if(NOT SUPPORTEXT_CUDA_PTX_ARCHITECTURE MATCHES "^[0-9]+$" OR SUPPORTEXT_CUDA_PTX_ARCHITECTURE GREATER 90)
+    message(FATAL_ERROR "SUPPORTEXT_CUDA_PTX_ARCHITECTURE is ${SUPPORTEXT_CUDA_PTX_ARCHITECTURE}: one compute "
+      "capability such as 50 or 86, at most 90 (PTX ISA 8.0, the newest that a CUDA 12.0 driver loads)")
+  endif()
+  set(SUPPORTEXT_CUDA_CLANG_FLAGS "" CACHE STRING
+      "more clang options for SupportExt's CUDA kernels and LLVM libc's math (never fast math)")
+  set(${FOUND} TRUE PARENT_SCOPE)
+endfunction()
+
+# nvcc and the architectures of the component GPU_CUDA (see above): SUPPORTEXT_NVCC, SUPPORTEXT_NVCC_VERSION and
+# SUPPORTEXT_CUDA_ARCHITECTURES in the cache
+function(_supportext_nvcc)
+  if(NOT SUPPORTEXT_USE_NVCC)
+    message(FATAL_ERROR "SupportExt compiles CUDA kernels with nvcc, and HIP's on NVIDIA, only with "
+      "-DSUPPORTEXT_USE_NVCC=ON, for private builds (doc/gpu-layer.md, Section 6.5)")
+  endif()
+  get_property(_said GLOBAL PROPERTY SUPPORTEXT_NVCC_SAID)
+  if(NOT _said)
+    set_property(GLOBAL PROPERTY SUPPORTEXT_NVCC_SAID TRUE)
+    message(WARNING "SUPPORTEXT_USE_NVCC: nvcc links NVIDIA's CUDA device library (libdevice), code of the CUDA "
+      "Toolkit under NVIDIA's licence, into SupportExt's GPU kernels: binaries built so are for private use and must "
+      "not be redistributed (doc/gpu-layer.md, Section 6.5). The default, clang to PTX, contains no NVIDIA code.")
+  endif()
+  if(NOT SUPPORTEXT_NVCC)
+    find_program(SUPPORTEXT_NVCC nvcc HINTS "$ENV{CUDA_PATH}/bin" "$ENV{CUDA_HOME}/bin" /usr/local/cuda/bin
+                 DOC "nvcc, for the component GPU_CUDA of SupportExt")
+  endif()
+  if(NOT SUPPORTEXT_NVCC)
+    message(FATAL_ERROR "the component GPU_CUDA of SupportExt needs nvcc: set SUPPORTEXT_NVCC, CUDA_PATH or the PATH")
+  endif()
+  if(NOT SUPPORTEXT_NVCC_VERSION)
+    execute_process(COMMAND "${SUPPORTEXT_NVCC}" --version OUTPUT_VARIABLE _out RESULT_VARIABLE _rc)
+    if(NOT _rc EQUAL 0 OR NOT _out MATCHES "release ([0-9]+\\.[0-9]+)")
+      message(FATAL_ERROR "${SUPPORTEXT_NVCC} --version: no release number (${_rc}): ${_out}")
+    endif()
+    set(SUPPORTEXT_NVCC_VERSION "${CMAKE_MATCH_1}" CACHE INTERNAL "the release of SUPPORTEXT_NVCC")
+  endif()
+  if(NOT SUPPORTEXT_CUDA_ARCHITECTURES)
+    # machine code for the GPU generations that the toolkit builds (CUDA 13 dropped those before Turing, 7.5), and PTX
+    # of the last, which newer GPUs compile at load time; releases use nvcc 12.9, 13.x is a local option
+    # (doc/gpu-layer.md, Section 6.5)
+    if(SUPPORTEXT_NVCC_VERSION VERSION_GREATER_EQUAL 13.0)
+      set(_archs 75 80 86 89 90 100 120)
+    elseif(SUPPORTEXT_NVCC_VERSION VERSION_GREATER_EQUAL 12.9) # (12.9 lists compute_120 in --list-gpu-arch; 12.8 is unchecked)
+      set(_archs 50 60 70 75 80 86 89 90 100 120)
+    else()
+      set(_archs 50 60 70 75 80 86 89 90)
+    endif()
+    set(SUPPORTEXT_CUDA_ARCHITECTURES "${_archs}" CACHE STRING
+        "the compute capabilities of the CUDA fat binaries of SupportExt's GPU kernels (machine code for each, PTX for the last)")
+  endif()
+  set(SUPPORTEXT_NVCC_FLAGS "" CACHE STRING "more nvcc options for SupportExt's CUDA kernels (never fast math)")
+endfunction()
+
+# the kernel wrapper WRAPPER that nvcc, clang or hipcc compiles: the dialect of <BACKEND> (CUDA or HIP), then the
+# kernel sources in namespace OFX::GPUDevice, as the C++ reference includes them in OFX::GPUReference
+# (doc/gpu-layer.md, Sections 3.2 and 5), and the definitions of ARGN, a string, before them
+function(_supportext_device_wrapper BACKEND NAME WRAPPER SOURCES)
+  set(_w "// Generated by supportext_gpu_kernels() (cmake/SupportExt.cmake): ${NAME} for ${BACKEND}. Do not edit.\n${ARGN}")
+  string(APPEND _w "#define OFXS_GPU_BACKEND_${BACKEND} 1\n#include \"ofxsGPUCompat${BACKEND}.h\"\n#include \"ofxsGPUParams.h\"\n")
+  string(APPEND _w "namespace OFX {\nnamespace GPUDevice {\n")
+  foreach(_s ${SOURCES})
+    string(APPEND _w "#include \"${_s}\"\n")
+  endforeach()
+  string(APPEND _w "} // namespace GPUDevice\n} // namespace OFX\n")
+  file(GENERATE OUTPUT "${WRAPPER}" CONTENT "${_w}")
+endfunction()
+# depfile arguments of a kernel compile (Ninja), or every file that an include may name (other generators)
+macro(_supportext_device_depends OUT DIRS GPU_DIR)
+  set(_depfile "")
+  set(_depargs "")
+  set(_depends ${SOURCES})
+  if(CMAKE_GENERATOR MATCHES "Ninja")
+    set(_depfile DEPFILE "${OUT}.d")
+    set(_depargs -MD -MF "${OUT}.d")
+  else()
+    foreach(_d ${DIRS} "${GPU_DIR}")
+      file(GLOB_RECURSE _files CONFIGURE_DEPENDS "${_d}/*")
+      list(APPEND _depends ${_files})
+    endforeach()
+  endif()
+endmacro()
+# nvcc's -gencode options for SUPPORTEXT_CUDA_ARCHITECTURES: machine code for each, PTX for the last
+function(_supportext_gencode OUT)
+  set(_gencode "")
+  set(_last "")
+  foreach(_a ${SUPPORTEXT_CUDA_ARCHITECTURES})
+    list(APPEND _gencode "-gencode=arch=compute_${_a},code=sm_${_a}")
+    set(_last "${_a}")
+  endforeach()
+  list(APPEND _gencode "-gencode=arch=compute_${_last},code=compute_${_last}")
+  set(${OUT} ${_gencode} PARENT_SCOPE)
+endfunction()
+# the clang commands that compile the kernel sources _sources of supportext_gpu_kernels() into the PTX module PTX of
+# TARGET (doc/gpu-layer.md, Section 6.5): LLVM libc's float math (gpu/cuda/ofxsGPULibm.cpp) compiled as freestanding
+# C++ into bitcode, once per directory and architecture, by a custom target of its own that every TARGET of the
+# directory depends on (a custom command's output listed by several targets would be built by each of them, in
+# parallel, by the Makefile, Visual Studio and Xcode generators: add_custom_command, "Do not list the output in more
+# than one independent target that may build in parallel"), then the wrapper as CUDA device code without NVIDIA's headers or
+# device library (-nocudalib -nocudainc), with that bitcode linked in, then SupportExtPTXCheck.cmake, which fails if
+# the PTX declares an external symbol (.extern: a function that nothing defines) or is of a PTX ISA newer than 8.0.
+# Both commands name an empty directory as the CUDA installation (--cuda-path), so that a CUDA Toolkit on the build
+# machine is never read and never changes the PTX (clang looks for one whatever -nocudainc and -nocudalib say, and
+# picks its PTX ISA from it), and turn jump tables off (-fno-jump-tables): clang 20 writes them into LLVM libc's code,
+# and they need PTX ISA 6.0, which it doesn't raise for sm_50, so that the driver would refuse the module
+function(_supportext_cuda_ptx TARGET NAME PTX WRAPPER SOURCES DIRS GPU_DIR)
+  get_property(_dir GLOBAL PROPERTY SUPPORTEXT_DIR)
+  set(_w "#define OFXS_GPU_CUDA_CLANG 1\n")
+  _supportext_device_wrapper(CUDA ${NAME} "${WRAPPER}" "${SOURCES}" "${_w}")
+  set(_arch "sm_${SUPPORTEXT_CUDA_PTX_ARCHITECTURE}")
+  set(_nocuda "${CMAKE_BINARY_DIR}/supportext_no_cuda_installation")
+  file(MAKE_DIRECTORY "${_nocuda}")
+  separate_arguments(_extra NATIVE_COMMAND "${SUPPORTEXT_CUDA_CLANG_FLAGS}")
+  set(_common "--cuda-path=${_nocuda}" -fno-jump-tables ${_extra})
+  set(_libm "${CMAKE_CURRENT_BINARY_DIR}/supportext_gpu_kernels/libm_${_arch}.bc")
+  get_property(_libm_target DIRECTORY PROPERTY SUPPORTEXT_CUDA_LIBM_${_arch})
+  if(NOT _libm_target)
+    get_property(_count GLOBAL PROPERTY SUPPORTEXT_CUDA_LIBM_COUNT)
+    if(NOT _count)
+      set(_count 0)
+    endif()
+    math(EXPR _count "${_count} + 1")
+    set_property(GLOBAL PROPERTY SUPPORTEXT_CUDA_LIBM_COUNT ${_count})
+    set(_libm_target "supportext_cuda_libm_${_arch}_${_count}") # (target names are global: one per directory)
+    set_property(DIRECTORY PROPERTY SUPPORTEXT_CUDA_LIBM_${_arch} ${_libm_target})
+    set(_libm_depfile "")
+    set(_libm_depargs "")
+    if(CMAKE_GENERATOR MATCHES "Ninja")
+      set(_libm_depfile DEPFILE "${_libm}.d")
+      set(_libm_depargs -MD -MF "${_libm}.d")
+    endif()
+    add_custom_command(OUTPUT "${_libm}"
+      COMMAND "${SUPPORTEXT_CUDA_CLANG}" --target=nvptx64-nvidia-cuda -march=${_arch} -O3 -std=c++17 -DNDEBUG
+              -DLIBC_FULL_BUILD -ffreestanding -nostdlibinc -fno-exceptions -fno-rtti ${_common} "-I${_dir}/gpu/cuda"
+              "-I${_dir}/third_party/llvm-libc" -emit-llvm -c ${_libm_depargs} -o "${_libm}"
+              "${_dir}/gpu/cuda/ofxsGPULibm.cpp"
+      DEPENDS "${_dir}/gpu/cuda/ofxsGPULibm.cpp"
+      ${_libm_depfile}
+      COMMENT "Compiling LLVM libc's float math for the CUDA kernels (${_arch})"
+      VERBATIM)
+    add_custom_target(${_libm_target} DEPENDS "${_libm}")
+  endif()
+  add_dependencies(${TARGET} ${_libm_target})
+  set(_inc "")
+  foreach(_d ${DIRS} "${GPU_DIR}")
+    list(APPEND _inc "-I${_d}")
+  endforeach()
+  _supportext_device_depends("${PTX}.raw" "${DIRS}" "${GPU_DIR}")
+  # precise math, each option at clang's CUDA default but spelled out: subnormals kept, no approximate
+  # transcendental functions, contraction into fma as nvcc's -fmad=true; division and the square root are the
+  # correctly rounded div.rn and sqrt.rn, clang's default; never fast math
+  add_custom_command(OUTPUT "${PTX}"
+    COMMAND "${SUPPORTEXT_CUDA_CLANG}" -x cuda --cuda-device-only -nocudalib -nocudainc --cuda-gpu-arch=${_arch} -S -O3
+            -std=c++17 -fno-gpu-flush-denormals-to-zero -fno-gpu-approx-transcendentals -ffp-contract=fast ${_common}
+            -Xclang -mlink-builtin-bitcode -Xclang "${_libm}" ${_inc} ${_depargs} -o "${PTX}.raw" "${WRAPPER}"
+    COMMAND "${CMAKE_COMMAND}" "-DINPUT=${PTX}.raw" "-DOUTPUT=${PTX}" -P "${_dir}/cmake/SupportExtPTXCheck.cmake"
+    DEPENDS ${_depends} "${WRAPPER}" "${_libm}" "${_dir}/cmake/SupportExtPTXCheck.cmake"
+    ${_depfile}
+    COMMENT "Compiling the GPU kernels ${NAME} for CUDA (clang, PTX for ${_arch})"
+    VERBATIM)
+endfunction()
+# the nvcc command that compiles the kernel sources _sources of supportext_gpu_kernels() into the fat binary FATBIN,
+# through the wrapper WRAPPER
+function(_supportext_cuda_fatbin NAME FATBIN WRAPPER SOURCES DIRS GPU_DIR)
+  _supportext_device_wrapper(CUDA ${NAME} "${WRAPPER}" "${SOURCES}")
+  _supportext_gencode(_gencode)
+  set(_inc "")
+  foreach(_d ${DIRS} "${GPU_DIR}")
+    list(APPEND _inc "-I${_d}")
+  endforeach()
+  separate_arguments(_extra NATIVE_COMMAND "${SUPPORTEXT_NVCC_FLAGS}")
+  _supportext_device_depends("${FATBIN}" "${DIRS}" "${GPU_DIR}")
+  # precise math, each option at its documented default but spelled out (doc/gpu-layer.md, Section 6.5): subnormals
+  # kept, IEEE round-to-nearest division and square root, and contraction into fma, which the float-float helpers
+  # don't depend on (Section 3.3); never --use_fast_math
+  add_custom_command(OUTPUT "${FATBIN}"
+    COMMAND "${SUPPORTEXT_NVCC}" -fatbin -std=c++17 -x cu -ftz=false -prec-div=true -prec-sqrt=true -fmad=true
+            ${_gencode} ${_inc} ${_extra} ${_depargs} -o "${FATBIN}" "${WRAPPER}"
+    DEPENDS ${_depends} "${WRAPPER}"
+    ${_depfile}
+    COMMENT "Compiling the GPU kernels ${NAME} for CUDA"
+    VERBATIM)
+endfunction()
+
+# the HIP compiler of the component GPU_HIP (see above): SUPPORTEXT_HIP_PLATFORM (amd: hipcc, SUPPORTEXT_HIPCC, for
+# SUPPORTEXT_HIP_ARCHITECTURES; nvidia: nvcc with HIP's headers, SUPPORTEXT_HIP_INCLUDE_DIR, for
+# SUPPORTEXT_CUDA_ARCHITECTURES) and SUPPORTEXT_HIP_FLAGS
+function(_supportext_hip)
+  set(SUPPORTEXT_HIP_PLATFORM "amd" CACHE STRING "the HIP platform of SupportExt's HIP kernels: amd or nvidia")
+  set_property(CACHE SUPPORTEXT_HIP_PLATFORM PROPERTY STRINGS amd nvidia)
+  if(NOT SUPPORTEXT_HIP_PLATFORM MATCHES "^(amd|nvidia)$")
+    message(FATAL_ERROR "SUPPORTEXT_HIP_PLATFORM is ${SUPPORTEXT_HIP_PLATFORM}, not amd or nvidia")
+  endif()
+  set(_hints "$ENV{HIP_PATH}" "$ENV{ROCM_PATH}" /opt/rocm)
+  if(SUPPORTEXT_HIP_PLATFORM STREQUAL "amd")
+    if(NOT SUPPORTEXT_HIPCC)
+      list(TRANSFORM _hints APPEND "/bin" OUTPUT_VARIABLE _bins)
+      find_program(SUPPORTEXT_HIPCC hipcc HINTS ${_bins} DOC "hipcc, for the component GPU_HIP of SupportExt")
+    endif()
+    if(NOT SUPPORTEXT_HIPCC)
+      message(FATAL_ERROR "the component GPU_HIP of SupportExt needs hipcc: set SUPPORTEXT_HIPCC, HIP_PATH, ROCM_PATH "
+        "or the PATH")
+    endif()
+    # AMD GPU generations that ROCm 7 supports: CDNA 2 to 4, RDNA 2 to 4 (doc/gpu-layer.md, Section 6.6)
+    set(SUPPORTEXT_HIP_ARCHITECTURES "gfx90a;gfx942;gfx950;gfx1030;gfx1100;gfx1101;gfx1102;gfx1200;gfx1201" CACHE STRING
+        "the AMD GPU targets of SupportExt's HIP kernels (--offload-arch)")
+  else()
+    if(NOT SUPPORTEXT_HIP_INCLUDE_DIR)
+      list(TRANSFORM _hints APPEND "/include" OUTPUT_VARIABLE _incs)
+      find_path(SUPPORTEXT_HIP_INCLUDE_DIR hip/hip_runtime.h HINTS ${_incs}
+                DOC "HIP's include directory, for the component GPU_HIP of SupportExt on NVIDIA")
+    endif()
+    if(NOT SUPPORTEXT_HIP_INCLUDE_DIR)
+      message(FATAL_ERROR "the component GPU_HIP of SupportExt on NVIDIA needs HIP's headers: set "
+        "SUPPORTEXT_HIP_INCLUDE_DIR, HIP_PATH or ROCM_PATH")
+    endif()
+    _supportext_nvcc()
+  endif()
+  set(SUPPORTEXT_HIP_FLAGS "" CACHE STRING "more hipcc or nvcc options for SupportExt's HIP kernels (never fast math)")
+endfunction()
+function(_supportext_hip_binary NAME BINARY WRAPPER SOURCES DIRS GPU_DIR)
+  _supportext_device_wrapper(HIP ${NAME} "${WRAPPER}" "${SOURCES}")
+  set(_inc "")
+  foreach(_d ${DIRS} "${GPU_DIR}")
+    list(APPEND _inc "-I${_d}")
+  endforeach()
+  separate_arguments(_extra NATIVE_COMMAND "${SUPPORTEXT_HIP_FLAGS}")
+  _supportext_device_depends("${BINARY}" "${DIRS}" "${GPU_DIR}")
+  if(SUPPORTEXT_HIP_PLATFORM STREQUAL "amd")
+    set(_targets "")
+    foreach(_a ${SUPPORTEXT_HIP_ARCHITECTURES})
+      list(APPEND _targets "--offload-arch=${_a}")
+    endforeach()
+    # a code object bundle for hipModuleLoadData; precise math, each option at clang's HIP default but spelled out
+    # (doc/gpu-layer.md, Section 6.6): subnormals kept, correctly rounded float division and square root, precise
+    # transcendental functions, and contraction into fma; never fast math
+    set(_command "${SUPPORTEXT_HIPCC}" --genco -std=c++17 -O3 -x hip -fno-gpu-flush-denormals-to-zero
+                 -fhip-fp32-correctly-rounded-divide-sqrt -fno-gpu-approx-transcendentals
+                 -ffp-contract=fast-honor-pragmas ${_targets})
+  else()
+    # HIP on NVIDIA is CUDA under HIP's names: nvcc with HIP's platform macros (those of hipconfig --cpp_config) and
+    # headers, and the options of the CUDA kernels (Section 6.5)
+    _supportext_gencode(_gencode)
+    set(_command "${SUPPORTEXT_NVCC}" -fatbin -std=c++17 -x cu -ftz=false -prec-div=true -prec-sqrt=true -fmad=true
+                 -D__HIP_PLATFORM_NVCC__= -D__HIP_PLATFORM_NVIDIA__= "-I${SUPPORTEXT_HIP_INCLUDE_DIR}" ${_gencode})
+  endif()
+  add_custom_command(OUTPUT "${BINARY}"
+    COMMAND ${_command} ${_inc} ${_extra} ${_depargs} -o "${BINARY}" "${WRAPPER}"
+    DEPENDS ${_depends} "${WRAPPER}"
+    ${_depfile}
+    COMMENT "Compiling the GPU kernels ${NAME} for HIP (${SUPPORTEXT_HIP_PLATFORM})"
+    VERBATIM)
 endfunction()
 
 # supportext_gpu_kernels(<target> <name> SOURCES <source>... [INCLUDE_DIRECTORIES <dir>...]) (see above)
@@ -519,14 +963,50 @@ function(supportext_gpu_kernels TARGET NAME)
       list(APPEND _depends ${_files})
     endforeach()
   endif()
-  add_custom_command(OUTPUT "${_out}"
+  set(_binaries "")
+  get_property(_components TARGET ${TARGET} PROPERTY SUPPORTEXT_COMPONENTS)
+  if("GPU_CUDA" IN_LIST _components)
+    if(SUPPORTEXT_USE_NVCC)
+      set(_cudabin "${CMAKE_CURRENT_BINARY_DIR}/supportext_gpu_kernels/${TARGET}_${NAME}.fatbin")
+      _supportext_cuda_fatbin(${NAME} "${_cudabin}" "${CMAKE_CURRENT_BINARY_DIR}/supportext_gpu_kernels/${TARGET}_${NAME}.cu"
+                              "${_sources}" "${_dirs}" "${_dir}/gpu")
+    else()
+      set(_cudabin "${CMAKE_CURRENT_BINARY_DIR}/supportext_gpu_kernels/${TARGET}_${NAME}.ptx")
+      _supportext_cuda_ptx(${TARGET} ${NAME} "${_cudabin}"
+                           "${CMAKE_CURRENT_BINARY_DIR}/supportext_gpu_kernels/${TARGET}_${NAME}_clang.cu"
+                           "${_sources}" "${_dirs}" "${_dir}/gpu")
+    endif()
+    list(APPEND _binaries "-DCUDA_BINARY=${_cudabin}")
+    list(APPEND _depends "${_cudabin}")
+  endif()
+  if("GPU_HIP" IN_LIST _components)
+    set(_hipbin "${CMAKE_CURRENT_BINARY_DIR}/supportext_gpu_kernels/${TARGET}_${NAME}.hipfb")
+    _supportext_hip_binary(${NAME} "${_hipbin}" "${CMAKE_CURRENT_BINARY_DIR}/supportext_gpu_kernels/${TARGET}_${NAME}.hip"
+                           "${_sources}" "${_dirs}" "${_dir}/gpu")
+    list(APPEND _binaries "-DHIP_BINARY=${_hipbin}")
+    list(APPEND _depends "${_hipbin}")
+  endif()
+  set(_sycl_out "")
+  if("GPU_SYCL" IN_LIST _components)
+    # the SYCL source of the kernels (SupportExtGPUKernels.cmake), which acpp compiles with the target
+    set(_sycl_out "${CMAKE_CURRENT_BINARY_DIR}/supportext_gpu_kernels/${TARGET}_${NAME}_sycl.cpp")
+    list(APPEND _binaries "-DSYCL_OUTPUT=${_sycl_out}")
+  endif()
+  set_property(TARGET ${TARGET} APPEND PROPERTY SUPPORTEXT_GPU_KERNELS ${NAME})
+  add_custom_command(OUTPUT "${_out}" ${_sycl_out}
     COMMAND "${CMAKE_COMMAND}" "-DOUTPUT=${_out}" "-DDEPFILE=${_out}.d" "-DNAME=${NAME}" "-DSOURCES=${_sources_arg}"
-            "-DINCLUDE_DIRECTORIES=${_dirs_arg}" "-DGPU_DIR=${_dir}/gpu" -P "${_dir}/cmake/SupportExtGPUKernels.cmake"
+            "-DINCLUDE_DIRECTORIES=${_dirs_arg}" "-DGPU_DIR=${_dir}/gpu" ${_binaries} -P "${_dir}/cmake/SupportExtGPUKernels.cmake"
     DEPENDS ${_depends}
     ${_depfile}
     COMMENT "Embedding the GPU kernels ${NAME}"
     VERBATIM)
   target_sources(${TARGET} PRIVATE "${_out}")
+  if(_sycl_out)
+    target_sources(${TARGET} PRIVATE "${_sycl_out}")
+    target_include_directories(${TARGET} PRIVATE "${_dir}/gpu" ${_dirs})
+    get_property(_sycl_depends GLOBAL PROPERTY SUPPORTEXT_SYCL_OBJECT_DEPENDS)
+    set_source_files_properties("${_sycl_out}" PROPERTIES OBJECT_DEPENDS "${_sycl_depends}")
+  endif()
 endfunction()
 
 cmake_policy(POP)

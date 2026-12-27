@@ -1,6 +1,7 @@
 // The device that functional_gpu_runtime renders on, standing in for the host's (gpu_runtime.cpp): the system's
 // default Metal device on Apple's platforms (gpu_runtime_metal.mm), an OpenCL device elsewhere
-// (gpu_runtime_opencl.cpp; SX_OPENCL_PLATFORM picks a platform whose name contains it, such as "Portable" for PoCL).
+// (gpu_runtime_opencl.cpp; SX_OPENCL_PLATFORM picks a platform whose name contains it, such as "Portable" for PoCL), or
+// a CUDA device in the programs built with the component GPU_CUDA (gpu_runtime_cuda.cpp; SX_CUDA_DEVICE picks one).
 #ifndef SX_GPU_RUNTIME_DEVICE_H
 #define SX_GPU_RUNTIME_DEVICE_H
 
@@ -21,7 +22,8 @@ public:
     virtual ~Device() = default;
 
     virtual OFX::GPUApiEnum api() const = 0;
-    /// the in-order queue that the renders get, as the host passes it (a cl_command_queue, an id<MTLCommandQueue>)
+    /// the in-order queue that the renders get, as the host passes it (a cl_command_queue, an id<MTLCommandQueue>, a
+    /// CUstream)
     virtual void* queue() = 0;
     /// an out-of-order queue of the same device, which the layer must refuse; null where the API has none
     virtual void* outOfOrderQueue() = 0;
@@ -39,7 +41,8 @@ public:
     /// that drives a display, 1.5 s is close to Windows' 2 s TDR and to X's watchdog; the tests' devices drive none):
     /// never a user event, since releasing an OpenCL object other than an event while a command waits on an unset user
     /// event is undefined behaviour (OpenCL 1.2, clSetUserEventStatus). On Metal, a command buffer waits for a shared
-    /// event, and the hold ends at openGate(). Null if the queue can't be held
+    /// event, and on CUDA the stream waits for a word of host memory (cuStreamWaitValue32): the hold ends at openGate().
+    /// Null if the queue can't be held
     virtual void* holdQueue(int factor) = 0;
     /// true while the hold lasts
     virtual bool held(void* gate) = 0;
@@ -49,8 +52,20 @@ public:
     /// *logKey the key of logOnce() that the layer logs its failure with, or one that stays queued (logKey unused)
     virtual void* fakeSubmission(bool failed, std::string* logKey) = 0;
     /// the driver's version and the API version (OpenCL: CL_DRIVER_VERSION and CL_DEVICE_VERSION; Metal: the OS
-    /// version, whose release carries the driver), for the device report
+    /// version, whose release carries the driver; CUDA: the driver's CUDA version and the compute capability), for the
+    /// device report
     virtual std::string driverVersion() = 0;
+    /// CUDA: a stream of a context that the device creates (cuCtxCreate) and makes current, standing in for a host's
+    /// context that the host later destroys (destroyTransient()); null on the other APIs
+    virtual void* transientQueue() { return nullptr; }
+    /// holds transientQueue()'s stream as holdQueue() holds the queue (openGate() ends the hold)
+    virtual void* holdTransient() { return nullptr; }
+    /// waits for transientQueue()'s stream, destroys it and its context, and makes the device's own context current
+    virtual void destroyTransient() {}
+    /// CUDA: resets the device's own context (cuDevicePrimaryCtxReset), as a host that resets its device does, which
+    /// releases every buffer, stream and module of it: the queues are made again (queue() returns the new one). 1 if
+    /// the context's handle got another id, 0 if the driver kept the id, -1 on a failure or on the other APIs
+    virtual int resetContext() { return -1; }
 };
 
 /// Opens a held queue's gate (Device::holdQueue()) after a delay, unless open() comes first: a test whose work under

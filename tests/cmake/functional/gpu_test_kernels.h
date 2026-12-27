@@ -9,6 +9,8 @@
 //   device than on the host fails;
 // - sxGPUTestTable: reads two program-scope tables, one in each spelling of OFXS_GPU_TABLE, directly and through
 //   an OFXS_GPU_CONSTANT pointer, so that a table that a backend stores or reads wrongly fails;
+// - sxGPUTestMath: the math functions of the dialect that aren't exact (exp, exp2, log, log2, pow, sin, cos, atan2,
+//   fmod) and sqrt, on an array of inputs, against the CPU's (gpu_runtime.cpp);
 // - sxGPUTestBusy: a loop of a given length per pixel, for the time of a render's return against its kernel's.
 #ifndef SX_TEST_GPU_TEST_KERNELS_H
 #define SX_TEST_GPU_TEST_KERNELS_H
@@ -209,6 +211,39 @@ OFXS_GPU_KERNEL(sxGPUTestTable)(OFXS_GPU_ARG_PARAMS(OfxsGPUProbeParams, p),
         out[k] = kSxGPUTestTable[i];
         out[4 + k] = sxGPUTableAt(kSxGPUTestConstTable, i);
     }
+}
+
+// the number of results of sxGPUTestMath per input
+#define SX_GPU_TEST_MATH_RESULTS 11
+
+// buffers: 1 and 2 the inputs x and y, one per work item of the window, row after row; 3 for input i the
+// results 11 i to 11 i + 10: exp(x), exp2(x), log(x), log2(x), pow(x, y), sin(x), cos(x), atan2(x, y), fmod(x, y),
+// sqrt(x), and the division x / y, which the kernels' unpremultiply rules use (correctly rounded on every backend)
+OFXS_GPU_KERNEL(sxGPUTestMath)(OFXS_GPU_ARG_PARAMS(OfxsGPUProbeParams, p),
+                               OFXS_GPU_ARG_BUFFER(const float, xs, 1),
+                               OFXS_GPU_ARG_BUFFER(const float, ys, 2),
+                               OFXS_GPU_ARG_BUFFER(float, out, 3) OFXS_GPU_KERNEL_IDS)
+{
+    const int w = p->win.x2 - p->win.x1;
+
+    if ( (OFXS_GPU_ID_X >= w) || (OFXS_GPU_ID_Y >= p->win.y2 - p->win.y1) ) {
+        return;
+    }
+    const int i = OFXS_GPU_ID_Y * w + OFXS_GPU_ID_X;
+    const float x = xs[i];
+    const float y = ys[i];
+    OFXS_GPU_GLOBAL float* r = out + SX_GPU_TEST_MATH_RESULTS * i;
+    r[0] = exp(x);
+    r[1] = exp2(x);
+    r[2] = log(x);
+    r[3] = log2(x);
+    r[4] = pow(x, y);
+    r[5] = sin(x);
+    r[6] = cos(x);
+    r[7] = atan2(x, y);
+    r[8] = fmod(x, y);
+    r[9] = sqrt(x);
+    r[10] = x / y;
 }
 
 typedef struct SxGPUBusyParams

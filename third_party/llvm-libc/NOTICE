@@ -1,0 +1,1 @@
+This directory holds 186 files of LLVM libc (libc/ of https://github.com/llvm/llvm-project at commit 030dab6fb7fee30e87fab64d9ba34ddbc280e89a, unchanged, listed in FILES.txt; refresh.sh copies and checks them), part of the LLVM Project, under the Apache License v2.0 with LLVM Exceptions (LICENSE.TXT).

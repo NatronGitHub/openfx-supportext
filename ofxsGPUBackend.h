@@ -64,12 +64,37 @@ public:
     virtual void discard() noexcept = 0;
 };
 
-/// The backends that this build has: OpenCL on platforms other than Apple's, Metal on Apple's
+/// The operations of a backend that are not per render (Section 6.1): the backends that this build has are in
+/// backends(), OpenCL on platforms other than Apple's, Metal on Apple's, and CUDA, HIP and SYCL where their components
+/// are built (cmake/SupportExt.cmake: GPU_CUDA, GPU_HIP, GPU_SYCL)
+struct BackendOps
+{
+    GPUApiEnum api;
+    const char* name; ///< for the logs and the tests: "OpenCL", "Metal", "CUDA", "HIP", "SYCL"
+    /// a backend for one render on the host's queue or stream (null: a CUDA render without a stream)
+    std::unique_ptr<Backend> (*open)(void* queue);
+    /// polls the submissions of the past renders without waiting, and releases the finished ones; with all (the last
+    /// ofxsGPUUnload()), releases every one, finished or not, without waiting for a queue (Section 7)
+    void (*retire)(bool all);
+    /// releases the buffers kept for reuse (Section 4.3): ofxsGPUPurge(); may wait in the driver
+    void (*purge)();
+    /// releases the caches (programs, modules, pipelines, pools): the last ofxsGPUUnload(), after retire(true)
+    void (*release)();
+    /// the number of submissions kept (for the tests)
+    std::size_t (*pending)();
+    /// keeps a submission that the caller hands over (for the tests: Device::fakeSubmission())
+    void (*keep)(void* handle);
+    /// the number of program, module or library builds of this process, failed ones included (for the tests)
+    unsigned long (*builds)();
+};
+
+/// The backends that this build has (above), in the order of GPUApiEnum
+const std::vector<const BackendOps*>& backends();
+/// The backend of api, or null if this build doesn't have it
+const BackendOps* backendOps(GPUApiEnum api);
+
 #ifndef __APPLE__
-std::unique_ptr<Backend> makeOpenCLBackend(void* queue);
-void releaseOpenCLCache(); // (the pool, the programs)
-/// releases the buffers kept for reuse (Section 4.3), which may wait on NVIDIA: ofxsGPUPurge()
-void purgeOpenCLPool();
+const BackendOps& openCLOps();
 /// for the tests: the bytes of the buffers kept for reuse, the buffers evicted past the cap, the largest total kept
 /// since the last purge (not counting the buffers in use), the pools released because an allocation or an enqueue
 /// failed for want of memory, and the buffers created
@@ -91,12 +116,36 @@ std::size_t openCLSizeClass(std::size_t bytes);
 /// the options of every program build (for the tests: they must name no relaxed-math option)
 const char* openCLBuildOptions();
 #else
-std::unique_ptr<Backend> makeMetalBackend(void* queue);
-void releaseMetalCache();
+const BackendOps& metalOps();
+#endif
+#ifdef OFXS_GPU_HAVE_CUDA
+const BackendOps& cudaOps();
+/// for the tests: the next n stream-ordered allocations fail with CUDA_ERROR_OUT_OF_MEMORY
+void failCUDAAllocations(int n);
+/// for the tests: the next n polls of a render's event, or waits after a kernel of a render without a stream,
+/// report CUDA_ERROR_LAUNCH_FAILED
+void failCUDAPolls(int n);
+/// for the tests: how many events the layer dropped without calling into their context, having found that the host
+/// had destroyed or reset it (its id changed)
+unsigned long staleCUDAPlaces();
+#endif
+#ifdef OFXS_GPU_HAVE_HIP
+const BackendOps& hipOps();
+/// for the tests: the next n stream-ordered allocations fail with hipErrorOutOfMemory
+void failHIPAllocations(int n);
+/// for the tests: the next n polls of a render's event report hipErrorLaunchFailure
+void failHIPPolls(int n);
+#endif
+#ifdef OFXS_GPU_HAVE_SYCL
+const BackendOps& syclOps();
+/// for the tests: the next n device allocations fail as malloc_device does for want of memory (a null pointer)
+void failSYCLAllocations(int n);
+/// for the tests: the bytes of the buffers kept for reuse (Section 4.3)
+std::size_t syclPoolBytes();
 #endif
 
-/// The number of program (OpenCL) or library (Metal) builds of this process, failed ones included: for the tests of
-/// the cache (one build per device and source, a failure remembered, a rebuild after the last unload)
+/// The number of program, module or library builds of this process, failed ones included, over every backend: for
+/// the tests of the caches (one build per device and source, a failure remembered, a rebuild after the last unload)
 unsigned long programBuilds();
 
 /// Writes message to the plug-ins' log (stderr) the first time that key is seen: once per device and status
@@ -110,7 +159,8 @@ bool loggedOnce(const std::string& key);
 /// without waiting: done(s) returns true for a submission that has completed or failed, after logging a failure, and
 /// that submission is then released. Every render polls before it adds, so finished submissions never pile up; kMax
 /// bounds those that don't finish (a queue that the host never flushes or holds, a hung device) and the renders in
-/// flight: past it, add() releases the oldest after a poll. Releasing runs no plug-in code, but may wait in the driver
+/// flight: past it, add() releases the oldest after a poll, after drop(s) on each (as retire() does with all).
+/// Releasing runs no plug-in code, but may wait in the driver
 /// (NVIDIA's clReleaseMemObject waits until the buffer's queue has run its queued work, Section 6.3), so the releases
 /// happen after the mutex is unlocked, never holding up the other renders.
 template <class S>
@@ -123,17 +173,30 @@ public:
     void add(S s,
              Done done)
     {
+        add(std::move(s), done, [](S&) {});
+    }
+
+    template <class Done, class Drop>
+    void add(S s,
+             Done done,
+             Drop drop)
+    {
         std::deque<S> released; // destroyed after the lock is released
+        std::size_t finished = 0;
         {
             std::lock_guard<std::mutex> lock(_mutex);
             _list.push_back( std::move(s) );
             if (_list.size() > kMax) {
                 poll(done, &released);
+                finished = released.size();
                 while (_list.size() > kMax) {
                     released.push_back( std::move( _list.front() ) );
                     _list.pop_front();
                 }
             }
+        }
+        for (std::size_t i = finished; i < released.size(); ++i) {
+            drop(released[i]);
         }
     }
 
@@ -189,14 +252,15 @@ private:
     std::deque<S> _list;
 };
 
-/// The backend's submissions (Submissions above): polled without waiting at the start of each GPU render, and also
-/// all released at the last ofxsGPUUnload() (all), which waits for no queue, though the driver may wait in a release
+/// The submissions of every backend (Submissions above): polled without waiting at the start of each GPU render, and
+/// also all released at the last ofxsGPUUnload() (all), which waits for no queue, though the driver may wait in a
+/// release
 void retireSubmissions(bool all);
-/// Keeps a submission that the caller hands over: a cl_event whose reference it gives, or an object that answers
-/// Metal's status and error (an id<MTLCommandBuffer>) turned to void* by __bridge_retained. The backends' destructors
-/// keep their last submission; the tests also hand over one that failed
-void keepSubmission(void* handle);
-/// The number of submissions kept (for the tests)
+/// Keeps a submission of api's backend that the caller hands over: a cl_event whose reference it gives, an object that
+/// answers Metal's status and error (an id<MTLCommandBuffer>) turned to void* by __bridge_retained, a CUDA or HIP
+/// event. The backends' destructors keep their last submission; the tests also hand over one that failed
+void keepSubmission(GPUApiEnum api, void* handle);
+/// The number of submissions kept, over every backend (for the tests)
 std::size_t pendingSubmissions();
 
 /// "#define OFXS_GPU_BACKEND_<backend> 1" followed by the embedded text, for the run-time compilers

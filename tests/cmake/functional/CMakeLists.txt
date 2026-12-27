@@ -712,6 +712,149 @@ if(NOT WIN32)
   target_link_libraries(functional_gpu_unload PRIVATE Threads::Threads) # (GateWatchdog, gpu_runtime_device.h)
   set_tests_properties(functional_gpu_unload PROPERTIES SKIP_REGULAR_EXPRESSION "SKIPPED: " TIMEOUT 900) # (as functional_gpu_runtime: the program builds)
 endif()
+# functional_gpu_runtime_cuda and functional_gpu_unload_cuda: the same programs with the component GPU_CUDA, on a
+# CUDA device (gpu_runtime_cuda.cpp: the primary context of device 0, or of SX_CUDA_DEVICE, and a stream standing in
+# for the host's), the kernels compiled as the component compiles them (clang to PTX, or nvcc with
+# SUPPORTEXT_USE_NVCC) and checked against the C++ reference build as on the other devices, LLVM libc's float math
+# included; defined with -DSX_GPU_CUDA=ON (an error without that compiler: cmake/SupportExt.cmake, GPU_CUDA), never
+# on Apple's platforms or Windows; "SKIPPED: " without a CUDA driver or device (a failure with
+# SX_GPU_REQUIRE_DEVICE=1, which the Linux CI jobs set; the cuda CI job sets SX_GPU_CUDA but not SX_GPU_REQUIRE_DEVICE,
+# so these tests skip there, and it checks that they skip for want of a driver)
+option(SX_GPU_CUDA "the CUDA tests (functional_gpu_runtime_cuda, functional_gpu_unload_cuda)" OFF)
+if(SX_GPU_CUDA AND NOT APPLE AND NOT WIN32)
+  sx_test_program(functional_gpu_runtime_cuda gpu_runtime.cpp gpu_runtime_cuda.cpp)
+  supportext_add_sources(functional_gpu_runtime_cuda COMPONENTS GPU GPU_CUDA GPU_REFERENCE)
+  supportext_gpu_kernels(functional_gpu_runtime_cuda sxGPUTestKernels SOURCES gpu_test_kernels.h
+                         INCLUDE_DIRECTORIES "${CMAKE_CURRENT_SOURCE_DIR}")
+  target_include_directories(functional_gpu_runtime_cuda PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+  target_link_libraries(functional_gpu_runtime_cuda PRIVATE Threads::Threads ${CMAKE_DL_LIBS})
+  sx_test_optimise(functional_gpu_runtime_cuda)
+  set_tests_properties(functional_gpu_runtime_cuda PROPERTIES SKIP_REGULAR_EXPRESSION "SKIPPED: " TIMEOUT 900
+                       ENVIRONMENT "SX_GPU_DEVICE_REPORT=gpu_device_report_cuda.json")
+  add_test(NAME functional_gpu_runtime_cuda_disabled COMMAND functional_gpu_runtime_cuda --disabled)
+  set_tests_properties(functional_gpu_runtime_cuda_disabled PROPERTIES ENVIRONMENT "OFXS_GPU_DISABLE=OpenCL, CUDA"
+                       FIXTURES_REQUIRED functional_gpu_runtime_cuda)
+  sx_test_module(functional_gpu_unload_cuda_module gpu_unload_module.cpp)
+  supportext_add_sources(functional_gpu_unload_cuda_module COMPONENTS GPU GPU_CUDA)
+  supportext_gpu_kernels(functional_gpu_unload_cuda_module sxGPUTestKernels SOURCES gpu_test_kernels.h
+                         INCLUDE_DIRECTORIES "${CMAKE_CURRENT_SOURCE_DIR}")
+  set_target_properties(functional_gpu_unload_cuda_module PROPERTIES CXX_VISIBILITY_PRESET hidden VISIBILITY_INLINES_HIDDEN ON)
+  target_link_options(functional_gpu_unload_cuda_module PRIVATE "LINKER:--version-script=${_sx_gpu_unload_exports}")
+  set_property(TARGET functional_gpu_unload_cuda_module APPEND PROPERTY LINK_DEPENDS "${_sx_gpu_unload_exports}")
+  sx_test_program(functional_gpu_unload_cuda gpu_unload.cpp gpu_runtime_cuda.cpp)
+  supportext_add_sources(functional_gpu_unload_cuda COMPONENTS GPU GPU_CUDA)
+  target_include_directories(functional_gpu_unload_cuda PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+  target_compile_definitions(functional_gpu_unload_cuda PRIVATE "SX_GPU_UNLOAD_MODULE=\"$<TARGET_FILE:functional_gpu_unload_cuda_module>\"")
+  target_link_libraries(functional_gpu_unload_cuda PRIVATE ${CMAKE_DL_LIBS} Threads::Threads)
+  add_dependencies(functional_gpu_unload_cuda functional_gpu_unload_cuda_module)
+  set_tests_properties(functional_gpu_unload_cuda PROPERTIES SKIP_REGULAR_EXPRESSION "SKIPPED: " TIMEOUT 900)
+endif()
+# functional_gpu_runtime_hip and functional_gpu_unload_hip: the same programs with the component GPU_HIP, on a HIP
+# device (gpu_runtime_hip.cpp), with the provisional HIP properties (OFXS_GPU_PROVISIONAL_APIS, which only tests
+# define); defined with -DSX_GPU_HIP=ON. With SUPPORTEXT_HIP_PLATFORM nvidia, HIP's NVIDIA platform has no runtime
+# library: the tests load sx_hip_nvidia_shim, a libamdhip64.so.7 made of HIP's NVIDIA headers over the CUDA runtime
+# and driver (gpu_hip_nvidia_shim_*.cpp), which they find through LD_LIBRARY_PATH; on AMD, ROCm's runtime.
+# "SKIPPED: " without a HIP runtime or device
+option(SX_GPU_HIP "the HIP tests (functional_gpu_runtime_hip, functional_gpu_unload_hip)" OFF)
+if(SX_GPU_HIP AND NOT APPLE AND NOT WIN32)
+  set(_sx_hip_env "")
+  if(SUPPORTEXT_HIP_PLATFORM STREQUAL "nvidia")
+    if(NOT SUPPORTEXT_USE_NVCC OR NOT SUPPORTEXT_NVCC OR NOT SUPPORTEXT_HIP_INCLUDE_DIR)
+      message(FATAL_ERROR "SX_GPU_HIP on NVIDIA needs SUPPORTEXT_USE_NVCC, SUPPORTEXT_NVCC and SUPPORTEXT_HIP_INCLUDE_DIR")
+    endif()
+    get_filename_component(_sx_cuda "${SUPPORTEXT_NVCC}" DIRECTORY)
+    get_filename_component(_sx_cuda "${_sx_cuda}" DIRECTORY)
+    find_library(SX_CUDART_STATIC cudart_static HINTS "${_sx_cuda}/lib64" "${_sx_cuda}/lib" NO_DEFAULT_PATH REQUIRED)
+    find_library(SX_CUDA_DRIVER cuda HINTS "${_sx_cuda}/lib64/stubs" "${_sx_cuda}/lib/stubs" REQUIRED)
+    add_library(sx_hip_nvidia_shim SHARED gpu_hip_nvidia_shim_impl.cpp gpu_hip_nvidia_shim_exports.cpp)
+    set_target_properties(sx_hip_nvidia_shim PROPERTIES OUTPUT_NAME amdhip64 SOVERSION 7
+                          LIBRARY_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/hip_nvidia_shim"
+                          CXX_VISIBILITY_PRESET hidden VISIBILITY_INLINES_HIDDEN ON)
+    set_source_files_properties(gpu_hip_nvidia_shim_impl.cpp PROPERTIES COMPILE_OPTIONS "-w") # (HIP's headers)
+    target_compile_definitions(sx_hip_nvidia_shim PRIVATE __HIP_PLATFORM_NVCC__= __HIP_PLATFORM_NVIDIA__=)
+    target_include_directories(sx_hip_nvidia_shim SYSTEM PRIVATE "${SUPPORTEXT_HIP_INCLUDE_DIR}" "${_sx_cuda}/include")
+    target_link_libraries(sx_hip_nvidia_shim PRIVATE "${SX_CUDART_STATIC}" "${SX_CUDA_DRIVER}" Threads::Threads
+                          ${CMAKE_DL_LIBS} rt)
+    set(_sx_hip_env "LD_LIBRARY_PATH=${CMAKE_CURRENT_BINARY_DIR}/hip_nvidia_shim")
+  endif()
+  sx_test_program(functional_gpu_runtime_hip gpu_runtime.cpp gpu_runtime_hip.cpp)
+  supportext_add_sources(functional_gpu_runtime_hip COMPONENTS GPU GPU_HIP GPU_REFERENCE)
+  supportext_gpu_kernels(functional_gpu_runtime_hip sxGPUTestKernels SOURCES gpu_test_kernels.h
+                         INCLUDE_DIRECTORIES "${CMAKE_CURRENT_SOURCE_DIR}")
+  target_compile_definitions(functional_gpu_runtime_hip PRIVATE OFXS_GPU_PROVISIONAL_APIS=1)
+  target_include_directories(functional_gpu_runtime_hip PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+  target_link_libraries(functional_gpu_runtime_hip PRIVATE Threads::Threads ${CMAKE_DL_LIBS})
+  sx_test_optimise(functional_gpu_runtime_hip)
+  set_tests_properties(functional_gpu_runtime_hip PROPERTIES SKIP_REGULAR_EXPRESSION "SKIPPED: " TIMEOUT 900
+                       ENVIRONMENT "SX_GPU_DEVICE_REPORT=gpu_device_report_hip.json;${_sx_hip_env}")
+  add_test(NAME functional_gpu_runtime_hip_disabled COMMAND functional_gpu_runtime_hip --disabled)
+  set_tests_properties(functional_gpu_runtime_hip_disabled PROPERTIES ENVIRONMENT "OFXS_GPU_DISABLE=OpenCL, HIP;${_sx_hip_env}"
+                       FIXTURES_REQUIRED functional_gpu_runtime_hip)
+  sx_test_module(functional_gpu_unload_hip_module gpu_unload_module.cpp)
+  supportext_add_sources(functional_gpu_unload_hip_module COMPONENTS GPU GPU_HIP)
+  supportext_gpu_kernels(functional_gpu_unload_hip_module sxGPUTestKernels SOURCES gpu_test_kernels.h
+                         INCLUDE_DIRECTORIES "${CMAKE_CURRENT_SOURCE_DIR}")
+  target_compile_definitions(functional_gpu_unload_hip_module PRIVATE OFXS_GPU_PROVISIONAL_APIS=1)
+  set_target_properties(functional_gpu_unload_hip_module PROPERTIES CXX_VISIBILITY_PRESET hidden VISIBILITY_INLINES_HIDDEN ON)
+  target_link_options(functional_gpu_unload_hip_module PRIVATE "LINKER:--version-script=${_sx_gpu_unload_exports}")
+  set_property(TARGET functional_gpu_unload_hip_module APPEND PROPERTY LINK_DEPENDS "${_sx_gpu_unload_exports}")
+  sx_test_program(functional_gpu_unload_hip gpu_unload.cpp gpu_runtime_hip.cpp)
+  supportext_add_sources(functional_gpu_unload_hip COMPONENTS GPU GPU_HIP)
+  target_compile_definitions(functional_gpu_unload_hip PRIVATE OFXS_GPU_PROVISIONAL_APIS=1
+                             "SX_GPU_UNLOAD_MODULE=\"$<TARGET_FILE:functional_gpu_unload_hip_module>\"")
+  target_include_directories(functional_gpu_unload_hip PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+  target_link_libraries(functional_gpu_unload_hip PRIVATE ${CMAKE_DL_LIBS} Threads::Threads)
+  add_dependencies(functional_gpu_unload_hip functional_gpu_unload_hip_module)
+  set_tests_properties(functional_gpu_unload_hip PROPERTIES SKIP_REGULAR_EXPRESSION "SKIPPED: " TIMEOUT 900
+                       ENVIRONMENT "${_sx_hip_env}")
+  if(TARGET sx_hip_nvidia_shim)
+    add_dependencies(functional_gpu_runtime_hip sx_hip_nvidia_shim)
+    add_dependencies(functional_gpu_unload_hip sx_hip_nvidia_shim)
+  endif()
+endif()
+# functional_gpu_runtime_sycl and functional_gpu_unload_sycl: the same programs with the component GPU_SYCL, on a
+# SYCL GPU (gpu_runtime_sycl.cpp), and functional_gpu_runtime_sycl_cpu on a SYCL CPU device (SX_SYCL_DEVICE=cpu),
+# with the provisional SYCL properties (OFXS_GPU_PROVISIONAL_APIS, which only tests define); defined with
+# -DSX_GPU_SYCL=ON, in a build whose C++ compiler is the clang that AdaptiveCpp was built with (acpp compiles every
+# source of these targets). "SKIPPED: " without a SYCL device
+option(SX_GPU_SYCL "the SYCL tests (functional_gpu_runtime_sycl, functional_gpu_unload_sycl)" OFF)
+if(SX_GPU_SYCL AND NOT APPLE AND NOT WIN32)
+  sx_test_program(functional_gpu_runtime_sycl gpu_runtime.cpp gpu_runtime_sycl.cpp)
+  supportext_add_sources(functional_gpu_runtime_sycl COMPONENTS GPU GPU_SYCL GPU_REFERENCE)
+  supportext_gpu_kernels(functional_gpu_runtime_sycl sxGPUTestKernels SOURCES gpu_test_kernels.h
+                         INCLUDE_DIRECTORIES "${CMAKE_CURRENT_SOURCE_DIR}")
+  target_compile_definitions(functional_gpu_runtime_sycl PRIVATE OFXS_GPU_PROVISIONAL_APIS=1)
+  target_include_directories(functional_gpu_runtime_sycl PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+  target_link_libraries(functional_gpu_runtime_sycl PRIVATE Threads::Threads ${CMAKE_DL_LIBS})
+  sx_test_optimise(functional_gpu_runtime_sycl)
+  set_tests_properties(functional_gpu_runtime_sycl PROPERTIES SKIP_REGULAR_EXPRESSION "SKIPPED: " TIMEOUT 900
+                       ENVIRONMENT "SX_GPU_DEVICE_REPORT=gpu_device_report_sycl.json")
+  add_test(NAME functional_gpu_runtime_sycl_cpu COMMAND functional_gpu_runtime_sycl)
+  set_tests_properties(functional_gpu_runtime_sycl_cpu PROPERTIES SKIP_REGULAR_EXPRESSION "SKIPPED: " TIMEOUT 900
+                       ENVIRONMENT "SX_SYCL_DEVICE=cpu;SX_GPU_DEVICE_REPORT=gpu_device_report_sycl_cpu.json")
+  add_test(NAME functional_gpu_runtime_sycl_disabled COMMAND functional_gpu_runtime_sycl --disabled)
+  set_tests_properties(functional_gpu_runtime_sycl_disabled PROPERTIES ENVIRONMENT "OFXS_GPU_DISABLE=OpenCL, SYCL"
+                       FIXTURES_REQUIRED functional_gpu_runtime_sycl)
+  sx_test_module(functional_gpu_unload_sycl_module gpu_unload_module.cpp)
+  supportext_add_sources(functional_gpu_unload_sycl_module COMPONENTS GPU GPU_SYCL)
+  supportext_gpu_kernels(functional_gpu_unload_sycl_module sxGPUTestKernels SOURCES gpu_test_kernels.h
+                         INCLUDE_DIRECTORIES "${CMAKE_CURRENT_SOURCE_DIR}")
+  target_compile_definitions(functional_gpu_unload_sycl_module PRIVATE OFXS_GPU_PROVISIONAL_APIS=1)
+  set_target_properties(functional_gpu_unload_sycl_module PROPERTIES CXX_VISIBILITY_PRESET hidden VISIBILITY_INLINES_HIDDEN ON)
+  target_link_options(functional_gpu_unload_sycl_module PRIVATE "LINKER:--version-script=${_sx_gpu_unload_exports}")
+  set_property(TARGET functional_gpu_unload_sycl_module APPEND PROPERTY LINK_DEPENDS "${_sx_gpu_unload_exports}")
+  sx_test_program(functional_gpu_unload_sycl gpu_unload.cpp gpu_runtime_sycl.cpp)
+  supportext_add_sources(functional_gpu_unload_sycl COMPONENTS GPU GPU_SYCL)
+  target_compile_definitions(functional_gpu_unload_sycl PRIVATE OFXS_GPU_PROVISIONAL_APIS=1
+                             "SX_GPU_UNLOAD_MODULE=\"$<TARGET_FILE:functional_gpu_unload_sycl_module>\"")
+  target_include_directories(functional_gpu_unload_sycl PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+  target_link_libraries(functional_gpu_unload_sycl PRIVATE ${CMAKE_DL_LIBS} Threads::Threads)
+  add_dependencies(functional_gpu_unload_sycl functional_gpu_unload_sycl_module)
+  set_tests_properties(functional_gpu_unload_sycl PROPERTIES SKIP_REGULAR_EXPRESSION "SKIPPED: " TIMEOUT 900)
+  add_test(NAME functional_gpu_unload_sycl_cpu COMMAND functional_gpu_unload_sycl)
+  set_tests_properties(functional_gpu_unload_sycl_cpu PROPERTIES SKIP_REGULAR_EXPRESSION "SKIPPED: " TIMEOUT 900
+                       ENVIRONMENT "SX_SYCL_DEVICE=cpu")
+endif()
 sx_test_program(functional_choice_by_id choice_by_id.cpp)
 supportext_add_sources(functional_choice_by_id COMPONENTS SHUTTER RAMP TRANSFORM_INTERACT GENERATOR)
 # the threads case runs the fake host's std::thread suite (SxMock::setThreads)

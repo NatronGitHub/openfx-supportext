@@ -326,28 +326,27 @@ private:
     bool _discarded = false;
     std::vector<id<MTLBuffer> > _owned;
 };
-} // namespace
 
 unsigned long
-programBuilds()
+builds()
 {
     return gBuilds;
 }
 
 std::unique_ptr<Backend>
-makeMetalBackend(void* queue)
+openBackend(void* queue)
 {
     return std::unique_ptr<Backend>( new MetalBackend(queue) );
 }
 
 void
-retireSubmissions(bool all)
+retire(bool all)
 {
     submissions().retire(done, all, [](auto&) {}); // (a command buffer keeps what it uses)
 }
 
 void
-keepSubmission(void* handle)
+keep(void* handle)
 {
     if (handle) {
         submissions().add( (__bridge_transfer id<MTLCommandBuffer>)handle, done );
@@ -355,19 +354,34 @@ keepSubmission(void* handle)
 }
 
 std::size_t
-pendingSubmissions()
+pending()
 {
     return submissions().size();
 }
 
 void
-releaseMetalCache()
+purge()
+{
+    // (Metal keeps no buffers for reuse)
+}
+
+void
+release()
 {
     Cache& c = cache();
     std::lock_guard<std::mutex> lock(c.mutex);
 
     c.pipelines.clear();
     c.libraries.clear();
+}
+} // namespace
+
+const BackendOps&
+metalOps()
+{
+    static const BackendOps ops = { GPUApiEnum::eGPUApiMetal, "Metal", openBackend, retire, purge, release, pending, keep, builds };
+
+    return ops;
 }
 } // namespace GPUDetail
 } // namespace OFX

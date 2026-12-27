@@ -4,7 +4,8 @@ name: Continuous Integration
 # (`gh workflow run ci.yml --ref <branch>`, e.g. a draft's rebased branch before it is marked
 # ready): one build per platform in C++17: Linux (see build-one.yml) and Windows (an MSVC x64
 # compile check and the CMake helper tests), the CMake helper tests with GCC 14 on arm64
-# (informative), the msvc-dev action on Windows on Arm (informative), then macOS (informative),
+# (informative), the msvc-dev action on Windows on Arm (informative), the CUDA kernels built into PTX by clang 18 to 20
+# on Linux, then macOS (informative),
 # which doesn't run on demand. The Python unit tests of parity/ and tools/ run in
 # their own Linux jobs. The Windows MSYS2 UCRT64 build is weekly (extended.yml),
 # following the maintainer's Windows policy (one fast C++17 Windows build per change).
@@ -118,6 +119,57 @@ jobs:
           rc=0
           for t in tools/test_*.py; do python3 -I "$t" -v || rc=1; done
           exit $rc
+
+  # The CUDA backend's kernels, compiled by Ubuntu's clang 18, 19 and 20 (the matrix) into PTX, with LLVM libc's float
+  # math (third_party/llvm-libc) and no file of NVIDIA's (doc/gpu-layer.md, Section 6.5); nothing is downloaded from
+  # NVIDIA. No release builds these backends yet. The runner has no NVIDIA GPU or driver: the CUDA tests build (with the
+  # PTX check: no external symbol, PTX ISA 8.0 or older) and skip ("SKIPPED: no CUDA driver"), which checks the
+  # backend's path on a host without the driver. Also checks that the vendored LLVM libc files are the complete closure
+  # of their wrapper.
+  cuda:
+    name: Ubuntu 24.04 (CUDA kernels, clang ${{ matrix.clang }} to PTX)
+    # not on drafts, nor on pull requests labelled ci:skip (only Windows runs then)
+    if: github.event_name != 'pull_request' || (!github.event.pull_request.draft && !contains(github.event.pull_request.labels.*.name, 'ci:skip'))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        clang: [18, 19, 20] # (every clang of Ubuntu 24.04's archive that CMake accepts)
+    steps:
+      - name: Checkout openfx-supportext
+        uses: actions/checkout@v7
+      - name: Checkout openfx master
+        uses: actions/checkout@v7
+        with:
+          repository: NatronGitHub/openfx
+          ref: master
+          path: openfx
+      - name: Install Ubuntu packages
+        # clang, from Ubuntu (it has the NVPTX target)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends clang-${{ matrix.clang }} libgl-dev libexpat1-dev ninja-build
+      - name: Compiler version
+        run: |
+          clang++-${{ matrix.clang }} --version
+          clang++-${{ matrix.clang }} -print-targets | grep nvptx64
+      - name: The vendored LLVM libc files
+        run: CLANG=clang++-${{ matrix.clang }} third_party/llvm-libc/refresh.sh --check
+      - name: CUDA kernels and tests
+        run: |
+          set -eo pipefail
+          cmake -S tests/cmake -B "$RUNNER_TEMP/t" -G Ninja -DOPENFX_DIR="$PWD/openfx" -DSX_GPU_CUDA=ON \
+            -DSUPPORTEXT_CUDA_CLANG="$(command -v clang++-${{ matrix.clang }})"
+          cmake --build "$RUNNER_TEMP/t" -j"$(nproc)" --target functional_gpu_runtime_cuda functional_gpu_unload_cuda \
+            functional_gpu_unload_cuda_module
+          ctest --test-dir "$RUNNER_TEMP/t" -R 'functional_gpu_(runtime|unload)_cuda' --output-on-failure --no-tests=error
+          # the runner has no NVIDIA driver: the runtime and unload tests skip for that reason only, and for no other
+          log="$RUNNER_TEMP/t/Testing/Temporary/LastTest.log"
+          # (the tests' own lines start with "SKIPPED: "; ctest's "Skip regular expression found" lines don't)
+          grep '^SKIPPED: ' "$log"
+          test "$(grep -c '^SKIPPED: .*no CUDA driver (libcuda.so.1)' "$log")" -eq 2
+          if grep '^SKIPPED: ' "$log" | grep -v 'no CUDA driver (libcuda.so.1)'; then exit 1; fi
 
   # GCC 14 on arm64 (aarch64), the compiler of Natron's Linux aarch64 packages, where ofxsFilter.h enables the
   # float RGBA vector kernel: the CMake helper tests only (tests/cmake, whose functional_vector_identity compares that

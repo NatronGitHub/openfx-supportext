@@ -36,6 +36,7 @@
 #include "ofxGPURender.h"
 
 #include "ofxsGPUBackend.h"
+#include "ofxsGPUProvisional.h"
 
 namespace OFX {
 namespace {
@@ -68,6 +69,10 @@ disabledApis()
         }
         if ( (s == "1") || (s == "all") ) {
             disabled = GPUApiSet{GPUApiEnum::eGPUApiOpenCL, GPUApiEnum::eGPUApiMetal, GPUApiEnum::eGPUApiCUDA};
+#ifdef OFXS_GPU_PROVISIONAL_APIS
+            disabled.insert(GPUApiEnum::eGPUApiHIP);
+            disabled.insert(GPUApiEnum::eGPUApiSYCL);
+#endif
 
             return;
         }
@@ -87,8 +92,16 @@ disabledApis()
                 disabled.insert(GPUApiEnum::eGPUApiMetal);
             } else if (name == "cuda") {
                 disabled.insert(GPUApiEnum::eGPUApiCUDA);
+            } else if (name == "hip") {
+#ifdef OFXS_GPU_PROVISIONAL_APIS
+                disabled.insert(GPUApiEnum::eGPUApiHIP);
+#endif
+            } else if (name == "sycl") {
+#ifdef OFXS_GPU_PROVISIONAL_APIS
+                disabled.insert(GPUApiEnum::eGPUApiSYCL);
+#endif
             } else if ( !name.empty() ) {
-                GPUDetail::logOnce("disable " + name, "OFXS_GPU_DISABLE: unknown API \"" + name + "\" (1, all, or a list of opencl, metal and cuda)");
+                GPUDetail::logOnce("disable " + name, "OFXS_GPU_DISABLE: unknown API \"" + name + "\" (1, all, or a list of opencl, metal, cuda, hip and sycl)");
             }
             begin = end + 1;
         }
@@ -101,14 +114,20 @@ disabledApis()
 GPUApiSet
 compiledApis()
 {
-#ifdef __APPLE__
-    return GPUApiSet{GPUApiEnum::eGPUApiMetal};
-#else
-    return GPUApiSet{GPUApiEnum::eGPUApiOpenCL};
-#endif
+    GPUApiSet r;
+
+    for (const GPUDetail::BackendOps* b : GPUDetail::backends()) {
+        r.insert(b->api);
+    }
+
+    return r;
 }
 
-const GPUApiEnum kApis[] = { GPUApiEnum::eGPUApiOpenCL, GPUApiEnum::eGPUApiMetal, GPUApiEnum::eGPUApiCUDA };
+const GPUApiEnum kApis[] = { GPUApiEnum::eGPUApiOpenCL, GPUApiEnum::eGPUApiMetal, GPUApiEnum::eGPUApiCUDA,
+#ifdef OFXS_GPU_PROVISIONAL_APIS
+                             GPUApiEnum::eGPUApiHIP, GPUApiEnum::eGPUApiSYCL
+#endif
+};
 
 const char*
 supportedProperty(GPUApiEnum api)
@@ -120,6 +139,12 @@ supportedProperty(GPUApiEnum api)
         return kOfxImageEffectPropMetalRenderSupported;
     case GPUApiEnum::eGPUApiCUDA:
         return kOfxImageEffectPropCudaRenderSupported;
+#ifdef OFXS_GPU_PROVISIONAL_APIS
+    case GPUApiEnum::eGPUApiHIP:
+        return kOfxImageEffectPropHIPRenderSupported; // (provisional, ofxsGPUProvisional.h)
+    case GPUApiEnum::eGPUApiSYCL:
+        return kOfxImageEffectPropSYCLRenderSupported; // (provisional, ofxsGPUProvisional.h)
+#endif
     case GPUApiEnum::eGPUApiNone:
         break;
     }
@@ -176,6 +201,82 @@ loggedOnce(const std::string& key)
     return log.seen.count(key) != 0;
 }
 
+const std::vector<const BackendOps*>&
+backends()
+{
+    static const std::vector<const BackendOps*> b = {
+#ifndef __APPLE__
+        &openCLOps(),
+#else
+        &metalOps(),
+#endif
+#ifdef OFXS_GPU_HAVE_CUDA
+        &cudaOps(),
+#endif
+#ifdef OFXS_GPU_HAVE_HIP
+        &hipOps(),
+#endif
+#ifdef OFXS_GPU_HAVE_SYCL
+        &syclOps(),
+#endif
+    };
+
+    return b;
+}
+
+const BackendOps*
+backendOps(GPUApiEnum api)
+{
+    for (const BackendOps* b : backends()) {
+        if (b->api == api) {
+            return b;
+        }
+    }
+
+    return nullptr;
+}
+
+void
+retireSubmissions(bool all)
+{
+    for (const BackendOps* b : backends()) {
+        b->retire(all);
+    }
+}
+
+void
+keepSubmission(GPUApiEnum api,
+               void* handle)
+{
+    if ( const BackendOps* b = backendOps(api) ) {
+        b->keep(handle);
+    }
+}
+
+std::size_t
+pendingSubmissions()
+{
+    std::size_t n = 0;
+
+    for (const BackendOps* b : backends()) {
+        n += b->pending();
+    }
+
+    return n;
+}
+
+unsigned long
+programBuilds()
+{
+    unsigned long n = 0;
+
+    for (const BackendOps* b : backends()) {
+        n += b->builds();
+    }
+
+    return n;
+}
+
 std::string
 sourceWithBackend(const GPUKernelSource& source,
                   const char* backend)
@@ -208,11 +309,9 @@ ofxsGPUUnload()
         // logs the faults it finds and waits for no queue; NVIDIA's release of a buffer may wait until its queue's queued
         // work has run, which runs no plug-in code (Section 6.3)
         GPUDetail::retireSubmissions(true);
-#ifdef __APPLE__
-        GPUDetail::releaseMetalCache();
-#else
-        GPUDetail::releaseOpenCLCache();
-#endif
+        for (const GPUDetail::BackendOps* b : GPUDetail::backends()) {
+            b->release();
+        }
     }
 }
 
@@ -220,9 +319,9 @@ void
 ofxsGPUPurge()
 {
     GPUDetail::retireSubmissions(false); // (the finished ones: their buffers go to the pool)
-#ifndef __APPLE__
-    GPUDetail::purgeOpenCLPool();
-#endif
+    for (const GPUDetail::BackendOps* b : GPUDetail::backends()) {
+        b->purge();
+    }
 }
 
 GPUApiSet
@@ -253,6 +352,21 @@ ofxsGPUDescribe(ImageEffectDescriptor& desc,
     if ( available.contains(GPUApiEnum::eGPUApiMetal) ) {
         desc.setSupportsMetalRender(true);
     }
+    if ( available.contains(GPUApiEnum::eGPUApiCUDA) ) {
+        // a render with the host's stream returns without waiting; a host without streams gets renders that wait at
+        // their end, as OFX asks (Section 6.5)
+        desc.setSupportsCudaRender(true);
+        desc.setSupportsCudaStream(true);
+    }
+#ifdef OFXS_GPU_PROVISIONAL_APIS
+    if ( available.contains(GPUApiEnum::eGPUApiHIP) ) {
+        // OFX 1.4 and 1.5 hosts don't know it: no throw
+        desc.getPropertySet().propSetString(kOfxImageEffectPropHIPRenderSupported, "true", 0, false);
+    }
+    if ( available.contains(GPUApiEnum::eGPUApiSYCL) ) {
+        desc.getPropertySet().propSetString(kOfxImageEffectPropSYCLRenderSupported, "true", 0, false);
+    }
+#endif
     std::lock_guard<std::mutex> lock(gMutex);
     for (GPUApiEnum a : kApis) {
         if ( available.contains(a) ) {
@@ -269,9 +383,12 @@ ofxsGPUSetInstanceSupport(ImageEffect& effect,
     const GPUApiSet compiled = compiledApis();
 
     for (GPUApiEnum a : kApis) {
-        if ( compiled.contains(a) ) {
+        if ( compiled.contains(a) && supportedProperty(a) ) {
             // OFX 1.4 hosts don't know these properties: no throw
             effect.getPropertySet().propSetString(supportedProperty(a), available.contains(a) ? "true" : "false", false);
+            if (a == GPUApiEnum::eGPUApiCUDA) {
+                effect.getPropertySet().propSetString(kOfxImageEffectPropCudaStreamSupported, available.contains(a) ? "true" : "false", false);
+            }
         }
     }
 }
@@ -369,37 +486,64 @@ GPUImage::GPUImage(const Image* image)
     _bytes = static_cast<std::uint64_t>( (height - 1) * rowBytes + width * nComponents * sampleBytes );
 }
 
-GPURender::GPURender(GPUApiEnum api,
-                     const RenderArguments& args)
-    : _api(api)
-    , _uncaught( std::uncaught_exceptions() )
+namespace {
+// the queue or stream that the host passed for api in args (null: a CUDA render without a stream, Section 6.5)
+void*
+queueOf(GPUApiEnum api,
+        const RenderArguments& args)
 {
-    GPUDetail::retireSubmissions(false); // logs the faults of the past renders (Section 7), without waiting
     switch (api) {
-#ifndef __APPLE__
     case GPUApiEnum::eGPUApiOpenCL:
         if (!args.pOpenCLCmdQ) {
             fail("no OpenCL command queue in the render arguments");
         }
-        _backend = GPUDetail::makeOpenCLBackend(args.pOpenCLCmdQ);
-        break;
-#else
+
+        return args.pOpenCLCmdQ;
     case GPUApiEnum::eGPUApiMetal:
         if (!args.pMetalCmdQ) {
             fail("no Metal command queue in the render arguments");
         }
-        _backend = GPUDetail::makeMetalBackend(args.pMetalCmdQ);
-        break;
+
+        return args.pMetalCmdQ;
+    case GPUApiEnum::eGPUApiCUDA:
+        return args.pCudaStream; // (optional: kOfxImageEffectPropCudaStream)
+#ifdef OFXS_GPU_PROVISIONAL_APIS
+    case GPUApiEnum::eGPUApiHIP:
+        // (the Support library's RenderArguments has no HIP stream: the plug-in passes it to GPURender(api, queue))
+        fail("no HIP stream in the render arguments: OFX has no HIP properties yet");
+    case GPUApiEnum::eGPUApiSYCL:
+        // (the same for the SYCL queue)
+        fail("no SYCL queue in the render arguments: OFX has no SYCL properties yet");
 #endif
     default:
+        fail("a GPU API that the render arguments don't carry");
+    }
+}
+} // namespace
+
+GPURender::GPURender(GPUApiEnum api,
+                     const RenderArguments& args)
+    : GPURender( api, queueOf(api, args) )
+{
+}
+
+GPURender::GPURender(GPUApiEnum api,
+                     void* queue)
+    : _api(api)
+    , _uncaught( std::uncaught_exceptions() )
+{
+    GPUDetail::retireSubmissions(false); // logs the faults of the past renders (Section 7), without waiting
+    const GPUDetail::BackendOps* b = GPUDetail::backendOps(api);
+    if (!b) {
         fail("a GPU API that this build does not have");
     }
+    _backend = b->open(queue);
 }
 
 GPURender::~GPURender()
 {
     if ( _backend && (std::uncaught_exceptions() > _uncaught) ) {
-        _backend->discard(); // a failure (a later launch, scratch() or upload(), or the plug-in's own): see Section 6.6
+        _backend->discard(); // a failure (a later launch, scratch() or upload(), or the plug-in's own): see Section 6.8
     }
 }
 

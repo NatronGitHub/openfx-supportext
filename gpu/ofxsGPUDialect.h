@@ -20,8 +20,8 @@
 /*
  * The GPU kernel dialect (doc/gpu-layer.md, Section 3): one kernel source compiles as OpenCL C 1.2, as MSL 3.0 and
  * as C++17 to C++23, with the macros of the compatibility header that the backend macro selects (exactly one of
- * OFXS_GPU_BACKEND_OPENCL, OFXS_GPU_BACKEND_METAL, OFXS_GPU_BACKEND_CPP and, later, OFXS_GPU_BACKEND_CUDA), and the
- * helpers below, which are the same on every backend (Section 3.3):
+ * OFXS_GPU_BACKEND_OPENCL, OFXS_GPU_BACKEND_METAL, OFXS_GPU_BACKEND_CPP, OFXS_GPU_BACKEND_CUDA, OFXS_GPU_BACKEND_HIP
+ * and OFXS_GPU_BACKEND_SYCL), and the helpers below, which are the same on every backend (Section 3.3):
  * - comparison-based min, max and clamps, which give the results of std::min, std::max and ofxsNonFinite.h's clamps,
  *   NaN included (the built-in min, max, fmin, fmax and clamp differ on NaN, and are not used);
  * - float-float arithmetic: a value h + l of two floats, from error-free products (fma) and sums;
@@ -39,8 +39,8 @@
 #define openfx_supportext_gpu_ofxsGPUDialect_h
 
 #if (defined(OFXS_GPU_BACKEND_OPENCL) + defined(OFXS_GPU_BACKEND_METAL) + defined(OFXS_GPU_BACKEND_CPP) + \
-     defined(OFXS_GPU_BACKEND_CUDA)) != 1
-#error "ofxsGPUDialect.h: define exactly one of OFXS_GPU_BACKEND_OPENCL, OFXS_GPU_BACKEND_METAL, OFXS_GPU_BACKEND_CPP and OFXS_GPU_BACKEND_CUDA"
+     defined(OFXS_GPU_BACKEND_CUDA) + defined(OFXS_GPU_BACKEND_HIP) + defined(OFXS_GPU_BACKEND_SYCL)) != 1
+#error "ofxsGPUDialect.h: define exactly one of OFXS_GPU_BACKEND_OPENCL, OFXS_GPU_BACKEND_METAL, OFXS_GPU_BACKEND_CPP, OFXS_GPU_BACKEND_CUDA, OFXS_GPU_BACKEND_HIP and OFXS_GPU_BACKEND_SYCL"
 #endif
 
 #if defined(OFXS_GPU_BACKEND_OPENCL)
@@ -51,6 +51,10 @@
 #include "ofxsGPUCompatCPP.h"
 #elif defined(OFXS_GPU_BACKEND_CUDA)
 #include "ofxsGPUCompatCUDA.h"
+#elif defined(OFXS_GPU_BACKEND_HIP)
+#include "ofxsGPUCompatHIP.h"
+#elif defined(OFXS_GPU_BACKEND_SYCL)
+#include "ofxsGPUCompatSYCL.h"
 #endif
 
 // std::min(a, b), NaN included: std::min(NaN, 1) is NaN, std::min(1, NaN) is 1
