@@ -17,6 +17,8 @@
 // - finite colours whose max - min or HSI sums overflow (channels beyond about 1.8e19) get the hue and saturation of
 //   the colour, not garbage;
 // - NaN inputs mixed with infinite ones don't trip MergeLimit's assertion (the outputs may be NaN);
+// - rgb_to_hsl fixedOutOfRange keeps the NaN hue of a NaN channel that min and max leave out (its s and l are those
+//   of the other channels);
 // - the row conversions (Color::convertRow) give the per-pixel functions' output on rows that mix finite, infinite
 //   and NaN channels, and copy the alpha of RGBA pixels;
 // - finite round trips give the colour back within 4 ulp of its largest channel (Y'PbPr, Rec. 2020 XYZ and Lab), and
@@ -466,6 +468,21 @@ main()
                     c.f(a, b, d, &out[0], &out[1], &out[2]);
                 }
             }
+        }
+    }
+    // a NaN channel that min and max leave out (std::min and std::max keep their first argument against a NaN):
+    // rgb_to_hsl fixedOutOfRange keeps the formula's NaN hue, with the s and l of the other two channels
+    const struct { float r, g, b, s, l; } nanHue[] = {
+        { 0.5f, NAN, 0.2f, 0.3f / 0.7f, 0.35f }, { 0.f, NAN, 1.f, 1.f, 0.5f }, { 0.f, 1.f, NAN, 1.f, 0.5f },
+    };
+    for (const auto& c : nanHue) {
+        float h, sat, l;
+        hslFixed(c.r, c.g, c.b, &h, &sat, &l);
+        const long long ds = SxNaN::ulpDistance(sat, c.s);
+        const long long dl = SxNaN::ulpDistance(l, c.l);
+        if ( !SxCheck::count( std::isnan(h) && (ds >= 0) && (ds <= 4) && (dl >= 0) && (dl <= 4) ) ) {
+            std::printf("FAIL: %s is (%g, %g, %g), not (nan, %g, %g)\n",
+                        describe("rgb_to_hsl fixedOutOfRange", c.r, c.g, c.b).c_str(), h, sat, l, c.s, c.l);
         }
     }
     // finite values whose max - min, or a matrix row, overflows

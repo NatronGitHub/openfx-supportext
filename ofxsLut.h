@@ -1153,6 +1153,32 @@ void yuv_to_rgb601( float y, float u, float v, float *r, float *g, float *b );
 void rgb_to_yuv709( float r, float g, float b, float *y, float *u, float *v );
 void yuv_to_rgb709( float y, float u, float v, float *r, float *g, float *b );
 
+namespace detail {
+// The hue formula of hueOf and rgb_to_hsl, with difference(x, y) for x - y: in [0, OFXS_HUE_CIRCLE) where it is
+// finite, and NaN or +-inf where it is not (hueOf gives 0 there; rgb_to_hsl takes its limit)
+template <class Difference>
+inline float
+hueFormula(float r,
+           float g,
+           float b,
+           float maxv,
+           float delta,
+           Difference difference)
+{
+    float h;
+    if (r == maxv) {
+        h = difference(g, b) / delta;          // between yellow & magenta
+    } else if (g == maxv) {
+        h = 2 + difference(b, r) / delta;      // between cyan & yellow
+    } else {
+        h = 4 + difference(r, g) / delta;      // between magenta & cyan
+    }
+    h *= OFXS_HUE_CIRCLE / 6;
+
+    return (h < 0) ? h + OFXS_HUE_CIRCLE : h;
+}
+} // namespace detail
+
 /// The hue of (r, g, b), in [0, OFXS_HUE_CIRCLE), whose largest component is maxv, for delta =
 /// maxv - min(r, g, b) > 0: the formula of rgb_to_hsv, not limited to [0, 1] colours, and 0 where it is
 /// not finite (e.g. inf / inf with two infinite components).
@@ -1163,20 +1189,9 @@ hueOf(float r,
       float maxv,
       float delta)
 {
-    float h;
-    if (r == maxv) {
-        h = (g - b) / delta;          // between yellow & magenta
-    } else if (g == maxv) {
-        h = 2 + (b - r) / delta;      // between cyan & yellow
-    } else {
-        h = 4 + (r - g) / delta;      // between magenta & cyan
-    }
-    h *= OFXS_HUE_CIRCLE / 6;
-    if ( !std::isfinite(h) ) {
-        return 0.f;
-    }
+    const float h = detail::hueFormula(r, g, b, maxv, delta, [](float x, float y) { return x - y; });
 
-    return (h < 0) ? h + OFXS_HUE_CIRCLE : h;
+    return std::isfinite(h) ? h : 0.f;
 }
 
 /// R'G'B' to Y'PbPr with the exact BT.709 matrix (ITU-R BT.709-6, Kr = 0.2126, Kb = 0.0722: Pb = (B' - Y') /

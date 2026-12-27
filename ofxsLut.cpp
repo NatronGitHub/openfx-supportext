@@ -36,6 +36,7 @@ namespace OFX {
 namespace Color {
 using detail::conversionOrLimit;
 using detail::formulaOrLimit;
+using detail::hueFormula;
 using detail::lumaAndDifferences;
 
 // The 16-bit LUT index of a float is the high half of its IEEE-754 bit pattern. The bits are
@@ -260,45 +261,6 @@ hsv_to_rgb(float h,
     }, s, v);
 } // hsv_to_rgb
 
-// The hue of rgb_to_hsl, in [0, OFXS_HUE_CIRCLE), from the unclamped channels, the largest one maxv (clamped in the
-// old output) and the difference delta (> 0) between the largest and the smallest one (clamped in the old output),
-// with difference(x, y) for x - y
-template <class Difference>
-static inline float
-hslHue(float r,
-       float g,
-       float b,
-       float maxv,
-       float delta,
-       Difference difference)
-{
-    float h;
-
-    if (r == maxv) {
-        h = difference(g, b) / delta;                       // between yellow & magenta
-    } else if (g == maxv) {
-        h = 2 + difference(b, r) / delta;                   // between cyan & yellow
-    } else {
-        h = 4 + difference(r, g) / delta;                   // between magenta & cyan
-    }
-    h *= OFXS_HUE_CIRCLE / 6;
-    if (h < 0) {
-        h += OFXS_HUE_CIRCLE;
-    }
-
-    return h;
-}
-
-static inline float
-hslHue(float r,
-       float g,
-       float b,
-       float maxv,
-       float delta)
-{
-    return hslHue(r, g, b, maxv, delta, [](float x, float y) { return x - y; });
-}
-
 // The limits of the old output of rgb_to_hsl where its s0 or h is NaN (out of line, off the fast path): a NaN s0 is
 // inf / inf (the three channels are the same infinity, and minv (maxv) is only clamped below (above), so that delta and
 // sden are both 1 - M (or -M): their limit is 1), and two channels that are the same infinity have the difference 0
@@ -314,7 +276,7 @@ rgbToHslOldLimit(float r,
                  float* s)
 {
     *s = std::isnan(s0) ? 1.f : s0;
-    *h = hslHue(r, g, b, maxv, delta, [](float x, float y) { return (x == y) ? 0.f : x - y; });
+    *h = hueFormula(r, g, b, maxv, delta, [](float x, float y) { return (x == y) ? 0.f : x - y; });
 }
 
 // The hue of a colour whose max - min is not finite (an infinite channel, or max - min overflowed), not a grey: that of
@@ -365,7 +327,9 @@ rgb_to_hsl( float r,
         const float lc = (minc + maxc) / 2;
         const float sdenc = (lc <= 0.5f) ? (maxc + minc) : ( 2 - (maxc + minc) );
         *s = (deltac == 0.f) ? 0.f : ( (sdenc != 0.f) ? (std::min)(1.f, deltac / sdenc) : 1.f );
-        *h = (delta <= FLT_MAX) ? hslHue(r, g, b, maxv, delta) : directionHue(r, g, b);
+        // the formula, unchanged where it is not finite (a NaN channel that min and max left out gives a NaN hue)
+        *h = (delta <= FLT_MAX) ? hueFormula(r, g, b, maxv, delta, [](float x, float y) { return x - y; })
+                                : directionHue(r, g, b);
 
         return;
     }
@@ -388,7 +352,8 @@ rgb_to_hsl( float r,
     // which gave inf, then NaN in hsl_to_rgb: the saturation is then 1
     const float sden = (*l <= 0.5) ? (maxv + minv) : ( 2 - (maxv + minv) );
     const float s0 = (sden != 0.f) ? (delta / sden) : 1.f;
-    const float h0 = hslHue(r, g, b, maxv, delta);
+    // the formula on the clamped maxv and delta, NaN included, whose limit rgbToHslOldLimit takes
+    const float h0 = hueFormula(r, g, b, maxv, delta, [](float x, float y) { return x - y; });
     if ( UNLIKELY( std::isnan(s0 + h0) ) ) {
         rgbToHslOldLimit(r, g, b, maxv, delta, s0, h, s);
 
