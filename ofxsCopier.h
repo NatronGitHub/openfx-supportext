@@ -726,31 +726,25 @@ public:
                         unpPix[2] = (srcNComponents > 2) ? (srcPix[2] * (1.f / srcMaxValue)) : 0.f;
                         unpPix[3] = (srcNComponents == 4) ? (srcPix[3] * (1.f / srcMaxValue)) : 1.0f;
                     }
-                    // ePremultRuleReference multiplies by the input alpha and writes it: with an RGBA destination
-                    // and an orig image (the input that was unpremultiplied, which has the destination's components,
-                    // as the mix assumes), the alpha of the orig pixel (0 where it has none), also for an Alpha
-                    // source; else the alpha of this source when it is RGBA (an RGB destination is premultiplied
-                    // too); else none (an Alpha or RGB source without an RGBA orig image is not premultiplied)
-                    float inputAlpha = unpPix[3];
-                    const float* inputAlphaPtr = (srcNComponents == 4) ? &inputAlpha : nullptr;
-                    bool alphaFromOrig = false;
-                    if constexpr (dstNComponents == 4) {
-                        if (_origImg) {
-                            inputAlpha = ofxsPremultInputAlpha<DSTPIX, dstNComponents, dstMaxValue>(origPix);
-                            inputAlphaPtr = &inputAlpha;
-                            alphaFromOrig = true;
-                        }
-                    }
-                    float pPix[dstNComponents];
-                    ofxsPremult<DSTPIX, dstNComponents, dstMaxValue>(unpPix, pPix, _premult, _premultChannel, _premultInvert, _premultRule, inputAlphaPtr);
-                    // dstx,dsty are the mask image coordinates (no boundary conditions): ofxsPremultMaskMixPix
-                    ofxsMaskMixPix<DSTPIX, dstNComponents, dstMaxValue, true>(pPix, dstx, dsty, origPix, _doMasking, _maskImg, (float)_mix, _maskInvert, dstPix, _maskFringe, _maskClamp);
-                    if constexpr (dstNComponents == 4) {
-                        // the input alpha as stored, after the mask and the mix (ofxsPremultKeepInputAlpha)
-                        if ( _premult && inputAlphaPtr && (_premultRule == PremultRuleEnum::ePremultRuleReference) ) {
-                            if (alphaFromOrig) {
-                                ofxsPremultKeepInputAlpha<DSTPIX, dstNComponents>(true, _premultRule, origPix, dstPix);
-                            } else {
+                    if ( (_premultRule == PremultRuleEnum::ePremultRuleLegacy) || ( (dstNComponents == 4) && _origImg ) ) {
+                        // ofxsPremultMaskMixPix with the orig image as its input: the legacy rule, which reads no input
+                        // alpha, or ePremultRuleReference with an RGBA destination and an orig image (the input that
+                        // was unpremultiplied, which has the destination's components, as the mix assumes), which
+                        // multiplies by the alpha of the orig pixel (0 where it has none), also for an Alpha source,
+                        // and writes it. dstx,dsty are the mask image coordinates (no boundary conditions)
+                        ofxsPremultMaskMixPix<DSTPIX, dstNComponents, dstMaxValue, true>(unpPix, _premult, _premultChannel, _premultInvert, dstx, dsty, origPix, _doMasking, _maskImg, (float)_mix, _maskInvert, dstPix, _maskFringe, _maskClamp,
+                                                                                        MixClampEnum::eMixClamp, _premultRule);
+                    } else {
+                        // ePremultRuleReference without an RGBA orig image: the alpha of this source when it is RGBA
+                        // (an RGB destination is premultiplied too), written as stored after the mask and the mix
+                        // (as ofxsPremultKeepInputAlpha); else none (an Alpha or RGB source is not premultiplied)
+                        const float inputAlpha = unpPix[3];
+                        const float* inputAlphaPtr = (srcNComponents == 4) ? &inputAlpha : nullptr;
+                        float pPix[dstNComponents];
+                        ofxsPremult<DSTPIX, dstNComponents, dstMaxValue>(unpPix, pPix, _premult, _premultChannel, _premultInvert, _premultRule, inputAlphaPtr);
+                        ofxsMaskMixPix<DSTPIX, dstNComponents, dstMaxValue, true>(pPix, dstx, dsty, origPix, _doMasking, _maskImg, (float)_mix, _maskInvert, dstPix, _maskFringe, _maskClamp);
+                        if constexpr (dstNComponents == 4) {
+                            if (_premult && inputAlphaPtr) {
                                 dstPix[3] = (dstMaxValue == 1) ? DSTPIX(inputAlpha)
                                                                : ofxsClampIfInt<DSTPIX, dstMaxValue>(inputAlpha * dstMaxValue, 0, dstMaxValue);
                             }

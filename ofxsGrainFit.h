@@ -129,7 +129,7 @@ constexpr double kInfinity = std::numeric_limits<double>::infinity();
 struct MeasureOptions
 {
     int levelBins = 8; // equal-width bins of the source level (the mean of its 3 channels)
-    int maxLag = 0; // the largest pixel lag along x and y; 0: a quarter of the region's smaller side
+    int maxLag = 0; // the largest pixel lag along x and y; 0 (or below): a quarter of the region's smaller side
     std::vector<int> frameLags; // the frame lags whose correlation is measured, when several frames are given
     int localMeanRadius = 0; // without a source: the radius of the box mean that estimates it (required then)
     std::array<double, 3> minimum = { -kInfinity, -kInfinity, -kInfinity }; // pixels at or below it in a channel are left out

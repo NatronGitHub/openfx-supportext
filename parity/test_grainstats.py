@@ -182,6 +182,11 @@ class CompareTest(unittest.TestCase):
                          max(0., 1. - other) / (1. - gs.REPEAT))
         self.assertEqual(gs.compare_repeat(1.).ratio, 0.)
         self.assertFalse(gs.compare_repeat(same, least=1.).passed)
+        # a NaN correlation (pair_correlation() refuses a NaN grain, but a
+        # caller may compute one otherwise) fails, and is the worst Check
+        check = gs.compare_repeat(math.nan)
+        self.assertFalse(check.passed)
+        self.assertEqual(check.ratio, math.inf)
 
     def test_inputs(self):
         grain = self.stats((1,), 1.)
@@ -294,6 +299,27 @@ class StatisticsTest(unittest.TestCase):
         # (any shape without a lag, 1-D included)
         self.assertAlmostEqual(gs.pair_correlation(
             np.arange(10.), np.arange(10.)[::-1]), -1., 12)
+
+    def test_pair_correlation_not_finite(self):
+        first, second = noise(1, 2.), noise(2, 2.)
+        for bad in (math.nan, math.inf, -math.inf):
+            for a, b in ((first, second), (second, first)):
+                b = b.copy()
+                b[3, 4] = bad
+                with self.assertRaisesRegex(ValueError, "1 paired value is"):
+                    gs.pair_correlation(a, b)
+        # a value that the mask or the lag leaves out doesn't count
+        nan = second.copy()
+        nan[0, 0] = math.nan
+        mask = np.ones(first.shape, bool)
+        mask[0, 0] = False
+        self.assertTrue(math.isfinite(gs.pair_correlation(first, nan, mask)))
+        self.assertTrue(math.isfinite(
+            gs.pair_correlation(first, nan, lag=(1, 1))))
+        both = first.copy()
+        both[0, 0] = math.inf
+        with self.assertRaisesRegex(ValueError, "2 paired values are"):
+            gs.pair_correlation(both, nan)
 
     def test_pair_correlation_lag(self):
         first = noise(1, 2.)

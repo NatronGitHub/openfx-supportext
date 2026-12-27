@@ -119,8 +119,8 @@ class MeasureOptions:
 
     Attributes:
         level_bins: the number of source-level bins.
-        max_lag: the largest pixel lag along x and y; 0 for a quarter of
-            the region's smaller side.
+        max_lag: the largest pixel lag along x and y; 0 (or below) for a
+            quarter of the region's smaller side.
         frame_lags: the frame lags whose correlation is measured, when
             several frames are given.
         local_mean_radius: without a source, the radius of the box mean
@@ -590,7 +590,9 @@ def measure(frames, source=None, options=None):
                        & (frames > np.asarray(options.minimum, np.float64)),
                        axis=-1)
     labels = _bin_labels(levels, valid, options.level_bins)
-    max_lag = options.max_lag or max(1, min(w, h) // 4)
+    # (as MeasureAccumulator: a max_lag below 1 is the default)
+    max_lag = (options.max_lag if options.max_lag > 0
+               else max(1, min(w, h) // 4))
     max_lag = min(max_lag, w - 1, h - 1)
     result = []
     for b in range(options.level_bins):

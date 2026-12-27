@@ -1045,12 +1045,8 @@ paramDefine(OfxParamSetHandle paramSet,
     if (std::string(paramType) == kOfxParamTypeChoice) {
         // known, but empty: the options that ofxsPremultDescribeParams appends to its (secret) By menu
         p->props.s[kOfxParamPropChoiceOption];
-#ifdef kOfxParamPropChoiceEnum
         p->props.s[kOfxParamPropChoiceEnum];
-#endif
-#ifdef kOfxParamPropChoiceOrder
         p->props.i[kOfxParamPropChoiceOrder];
-#endif
     }
     *propertySet = p->props.handle();
 

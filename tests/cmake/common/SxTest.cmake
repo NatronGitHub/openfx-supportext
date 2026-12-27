@@ -49,15 +49,15 @@ endfunction()
 # the test that builds it: openfx's plugin-unload-test (Support/CMakeLists.txt, openfx 6f5e9747,
 # openfx#411) loads the module twice and checks that dlclose() unloads it, and that it has no
 # thread-local storage, which macOS never unloads (#284). The modules must be plug-ins (export
-# OfxGetPlugin, from the Support library's ofxsImageEffect.cpp). An older openfx, or Windows, has
-# no plugin-unload-test: the tests are then not defined, unless SX_REQUIRE_UNLOAD_TEST is set, which
-# makes it a configure error (#287).
+# OfxGetPlugin, from the Support library's ofxsImageEffect.cpp). openfx doesn't build
+# plugin-unload-test on Windows: the tests are then not defined, unless SX_REQUIRE_UNLOAD_TEST is set,
+# which makes it a configure error (#287).
 function(sx_test_unload)
   if(NOT TARGET plugin-unload-test)
     if(SX_REQUIRE_UNLOAD_TEST)
-      message(FATAL_ERROR "SX_REQUIRE_UNLOAD_TEST is set, but this openfx has no plugin-unload-test target (before 6f5e9747, or Windows): the functional_*_unload tests can't be defined")
+      message(FATAL_ERROR "SX_REQUIRE_UNLOAD_TEST is set, but openfx has no plugin-unload-test target (it builds none on Windows): the functional_*_unload tests can't be defined")
     endif()
-    message(STATUS "the functional_*_unload tests are not defined: this openfx has no plugin-unload-test (before 6f5e9747, or Windows)")
+    message(STATUS "the functional_*_unload tests are not defined: openfx has no plugin-unload-test (it builds none on Windows)")
     return()
   endif()
   set(_exports "${CMAKE_BINARY_DIR}/sx_test_unload.exports")
