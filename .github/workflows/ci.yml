@@ -238,14 +238,13 @@ jobs:
         # transform3x3_paths compares the two-pass render (scalar) with the per-pixel one (the vector kernel here)
         # with every NaN as one value, and counts the renders that differ only in NaN signs, and Feline's lazy
         # render's differences of class on infinite samples, whose bound is set just above the count of each
-        # platform: printed here, since ctest shows a passing test's output only on failure
+        # platform: printed here, since ctest shows a passing test's output only on failure, from ctest's log of the
+        # run above (as build-one.yml's "Feline lazy differences of class")
         if: ${{ !cancelled() }}
+        timeout-minutes: 2
         run: |
-          set -eo pipefail
-          for t in functional_transform3x3_paths functional_transform3x3_paths_contract; do
-            echo "$t:"
-            "$RUNNER_TEMP/supportext-cmake-tests/functional/$t" | grep -E "NaN signs only|checks,|infinite samples:"
-          done
+          grep -E "^[0-9]+/[0-9]+ Testing: functional_transform3x3_paths|NaN signs only|^infinite samples:|^transform3x3 paths: [0-9]+ checks" \
+            "$RUNNER_TEMP/supportext-cmake-tests/Testing/Temporary/LastTest.log"
       - name: Rows against the reference host
         # functional_rows_reference's largest difference per scene, from which its twins are set (just above the
         # largest over the CI platforms): printed here, since ctest shows a passing test's output only on failure
@@ -371,14 +370,15 @@ jobs:
           & "$env:RUNNER_TEMP/supportext-cmake-tests/functional/functional_rows_reference.exe"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Feline lazy differences of class
-        # as build-one.yml's step of the same name (no _contract build with MSVC)
+        # as build-one.yml's step of the same name, from ctest's log (no _contract build with MSVC)
         if: ${{ !cancelled() && steps.functional.outcome != 'skipped' }}
+        timeout-minutes: 2
         shell: pwsh
         run: |
-          $out = & "$env:RUNNER_TEMP/supportext-cmake-tests/functional/functional_transform3x3_paths.exe"
-          $code = $LASTEXITCODE
-          $out | Select-String -Pattern 'infinite samples:|checks,'
-          exit $code
+          $m = Select-String -Path "$env:RUNNER_TEMP/supportext-cmake-tests/Testing/Temporary/LastTest.log" `
+            -Pattern '^[0-9]+/[0-9]+ Testing: functional_transform3x3_paths|^infinite samples:|^transform3x3 paths: [0-9]+ checks'
+          if (-not $m) { echo "::error::no Feline lazy counts in ctest's log"; exit 1 }
+          $m | ForEach-Object { $_.Line }
       - name: GPU reference cancellation counts
         # as build-one.yml's step of the same name
         if: ${{ !cancelled() && steps.functional.outcome != 'skipped' }}

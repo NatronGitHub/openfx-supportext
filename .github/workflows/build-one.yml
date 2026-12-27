@@ -237,15 +237,15 @@ jobs:
       - name: Feline lazy differences of class
         # transform3x3_paths and its contracted build count the values of Feline's lazy render whose class differs
         # from the per-pixel render's on infinite samples, under a bound set just above the count of each platform:
-        # printed here, since ctest shows a passing test's output only on failure
+        # printed here, since ctest shows a passing test's output only on failure, from ctest's log of the run above
+        # (running the two slowest tests again would take minutes)
         if: ${{ !cancelled() && steps.functional.outcome != 'skipped' }}
+        timeout-minutes: 2
         run: |
           set -eo pipefail
           tmp=$(cygpath -u "$RUNNER_TEMP" 2>/dev/null || echo "$RUNNER_TEMP")
-          for t in functional_transform3x3_paths functional_transform3x3_paths_contract; do
-            echo "$t:"
-            "$tmp/supportext-cmake-tests/functional/$t" | grep -E "infinite samples:|checks,"
-          done
+          grep -E "^[0-9]+/[0-9]+ Testing: functional_transform3x3_paths|^infinite samples:|^transform3x3 paths: [0-9]+ checks" \
+            "$tmp/supportext-cmake-tests/Testing/Temporary/LastTest.log"
       - name: GPU reference cancellation counts
         # functional_gpu_reference counts the samples that only its cancellation terms accept, under a ceiling set
         # just above the largest count of the CI platforms: printed here, since ctest shows a passing test's output
