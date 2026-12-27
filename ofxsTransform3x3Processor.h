@@ -30,6 +30,7 @@
 #include <climits>
 #include <cmath>
 #include <cstdint> // std::uint32_t
+#include <cstring> // std::memcpy
 #include <optional>
 #include <type_traits>
 #include <vector>
@@ -263,7 +264,114 @@ struct Transform3x3Sampling
     // (ofxsFilterRowsCrossOfRow), computed once by the caller (motion blur, which renders a row one sample at a time), or
     // NULL: computed by each call
     const OfxsFilterRowsCross* rowsCross = NULL;
+    // Rows (compat): every sample of the source that the window may read is known to be finite and below
+    // kTransform3x3RowsTame in magnitude (the caller tested it, transform3x3SourceTame), so that no sample of weight 0 is
+    // read (OfxsFilterRowsCompatTraits::zeroTaps) and the residues are left out (ofxsFilterRowsResidue); false: it may
+    // hold another, and the row is rendered per pixel
+    bool rowsFinite = false;
 };
+
+// Rows (compat): the source pixels that the output pixels `window` may read, the samples of weight 0 included
+// (ofxsFilterRowsZeroTapsPixel), for the inverse transforms H[0], ..., H[n - 1] (in pixel coordinates; with motion blur,
+// every sample's), inside `bounds` (the source image's, not empty). It is the bounding box of the window's image grown,
+// on each axis, by the reach of the samples of weight 0 along the row and across it, at the widths bounded over the
+// window as for the source RoI (ofxsFilterPrefilterWidthsBound over ofxsFilterRowsWidthsRegion, rod the source RoD in
+// pixels): ofxsFilterRowsZeroReachPixels(), (RZ + 0.5) / n source pixels for n entries per pixel, on each axis, and one
+// pixel for the rounding to pixels. Across the row, the line shifts from the sample by its slope (at most 1) times the
+// distance along the row to the column where it is crossed: the tap's column, at most the reach along the row away;
+// where the taps along the row repeat the edge (ofxsFilterRowsCrossColumn), the edge column, which is that close only
+// because Rows (compat) with Black Outside leaves black every output pixel more than one source pixel beyond the source
+// (cutEdge): then at most 2 pixels, under (RZ + 0.5) / 64 (about 2.008) and only just, so a change to that cut must
+// revisit this bound. Taps beyond the source read its edge pixels (when they are not black), so the box is moved into
+// `bounds`: at least its edge row or column. `bounds` where the window's image is not bounded (a corner on or behind
+// the horizon, a transform that is not finite).
+inline OfxRectI
+transform3x3RowsFootprint(const OFX::Matrix3x3* H,
+                          size_t n,
+                          FilterEnum filter,
+                          const OfxRectI& window,
+                          const OfxRectI& bounds,
+                          const OfxRectI& rod)
+{
+    double x1 = HUGE_VAL, y1 = HUGE_VAL, x2 = -HUGE_VAL, y2 = -HUGE_VAL;
+    const OfxRectD dst = { (double)window.x1, (double)window.y1, (double)window.x2, (double)window.y2 };
+    for (size_t t = 0; t < n; ++t) {
+        for (int c = 0; c < 4; ++c) {
+            const OFX::Point3D p = H[t] * OFX::Point3D( (c & 1) ? dst.x2 : dst.x1, (c & 2) ? dst.y2 : dst.y1, 1. );
+            if ( !(p.z > 0.) || !std::isfinite(p.x / p.z) || !std::isfinite(p.y / p.z) ) {
+                return bounds;
+            }
+            x1 = (std::min)(x1, p.x / p.z);
+            x2 = (std::max)(x2, p.x / p.z);
+            y1 = (std::min)(y1, p.y / p.z);
+            y2 = (std::max)(y2, p.y / p.z);
+        }
+        const OfxPointD w = ofxsFilterPrefilterWidthsBound(H[t], ofxsFilterRowsWidthsRegion(H[t], dst, &rod), kOfxsFilterRowsMaxWidth);
+        const double m = ofxsFilterRowsZeroReachPixels(filter, w.x) + ofxsFilterRowsZeroReachPixels(filter, w.y) + 1.;
+        x1 -= m;
+        x2 += m;
+        y1 -= m;
+        y2 += m;
+    }
+    if ( !(x1 <= x2) || !(y1 <= y2) ) {
+        return bounds;
+    }
+    // into bounds, at least one pixel wide (std::floor and std::ceil of finite values, clamped before the casts)
+    const auto in = [](double v, int lo, int hi) {
+        return (int)(std::max)( (double)lo, (std::min)( (double)hi, v ) );
+    };
+    OfxRectI r;
+    r.x1 = in(std::floor(x1), bounds.x1, bounds.x2 - 1);
+    r.x2 = (std::max)(r.x1 + 1, in(std::ceil(x2), bounds.x1, bounds.x2) );
+    r.y1 = in(std::floor(y1), bounds.y1, bounds.y2 - 1);
+    r.y2 = (std::max)(r.y1 + 1, in(std::ceil(y2), bounds.y1, bounds.y2) );
+
+    return r;
+}
+
+// Rows (compat): the magnitude from which a finite sample is rendered per pixel, as a sample that is not finite is
+// (transform3x3SourceTame), so that it gets the residues of Mitchell and Parzen (ofxsFilterRowsResidue) as in the
+// reference: 2^24. Below it, the residues' part of a pixel, at most 3 2^-52 of the sample along the row and as much
+// across it, is under 2^-25, less than half a float ulp of 1: the fast path that leaves them out is within the
+// rounding of the output.
+constexpr double kTransform3x3RowsTame = 0x1p24;
+
+// Whether every sample of the image in rect (inside its bounds) is finite and under kTransform3x3RowsTame in
+// magnitude (always, for integer pixels): Rows (compat) (Transform3x3Sampling::rowsFinite)
+template <class PIX, int nComponents>
+bool
+transform3x3SourceTame(const OFX::Image* img,
+                       const OfxRectI& rect)
+{
+    if constexpr ( !std::is_floating_point<PIX>::value ) {
+        return true;
+    } else {
+        static_assert(std::is_same<PIX, float>::value, "OFX has no floating-point depth but float");
+        if ( !img || !img->getPixelData() ) {
+            return true;
+        }
+        const size_t n = (size_t)(std::max)(0, rect.x2 - rect.x1) * nComponents;
+        for (int y = rect.y1; y < rect.y2; ++y) {
+            const PIX* const row = (const PIX*)img->getPixelAddress(rect.x1, y);
+            // on the exponent bits, which GCC vectorizes (measured with GCC 13 on x86-64: 1.6 ms less than
+            // isnan(v - v) per 1024 x 1024 RGBA float source; about the same with Apple clang): a biased exponent
+            // of 127 + 24 or more is a magnitude of 2^24 or more, an infinity or a NaN (all of its bits set)
+            static_assert(kTransform3x3RowsTame == 0x1p24, "the exponent below is that of kTransform3x3RowsTame");
+            constexpr std::uint32_t tame = (127u + 24u) << 23;
+            std::uint32_t all = 0;
+            for (size_t i = 0; i < n; ++i) {
+                std::uint32_t b;
+                std::memcpy(&b, &row[i], sizeof(b));
+                all |= ( (b & 0x7f800000u) >= tame );
+            }
+            if (all != 0) {
+                return false;
+            }
+        }
+
+        return true;
+    }
+}
 
 // The antialiased edge of Supersampling, Exact, Feline and Rows with Black Outside for the inverse transform H (in
 // pixel coordinates) and filter (ofxsFilterEdgeBox): without cut, no edge (None, Impulse, or no box)
@@ -388,6 +496,9 @@ transform3x3InterpolateRowOf(const Transform3x3Sampling& s,
             }
             if constexpr (Traits::repeatEdgeX) {
                 compatRow.repeatAlong = edge.repeatAlong;
+            }
+            if constexpr (Traits::zeroTaps) {
+                compatRow.finite = s.rowsFinite;
             }
             if constexpr (Traits::cutEdge) {
                 compatCut = transform3x3RowsCompatCuts(s, edge, filter);
@@ -547,6 +658,17 @@ transform3x3PixelMapOf(const OFX::Matrix3x3& H,
     *m = Transform3x3PixelMap{ (int)H(0,0), (int)H(0,1), (int)H(1,0), (int)H(1,1), (long long)x0, (long long)y0 };
 
     return true;
+}
+
+// Rows (compat) through the pixel map m: whether the copy is its render on a source whose samples are not all finite.
+// Rows (compat) reads the samples of weight 0 along the row unless one step along the output row is one source pixel
+// forward (ofxsFilterRowsZeroTapsPixel): the row follows the source rows (xx != 0) with xx = 1, or its columns with
+// yx = 1; across it, the line has no slope. Impulse reads none.
+inline bool
+transform3x3PixelMapCopiesRowsCompat(const Transform3x3PixelMap& m,
+                                     FilterEnum filter)
+{
+    return (filter == eFilterImpulse) || ( ( (m.xx != 0) ? m.xx : m.yx ) == 1 );
 }
 
 // One axis of ofxsFilterInterpolate2D (see its comment) at a source position (fx or fy): its taps (clamped to the
@@ -847,6 +969,9 @@ transform3x3RenderRowsAlignedOf(const Transform3x3Sampling& s,
     if constexpr (Traits::repeatEdgeX || Traits::cutEdge) {
         static_assert(Traits::repeatEdgeX && Traits::cutEdge, "the variants of Rows have all of these or none");
         compatRow.repeatAlong = edge.repeatAlong;
+        if constexpr (Traits::zeroTaps) {
+            compatRow.finite = s.rowsFinite;
+        }
         compat = &compatRow;
         compatCut = transform3x3RowsCompatCuts(s, edge, filter);
     }
@@ -1270,6 +1395,27 @@ private:
         return s;
     }
 
+    // Rows (compat): whether the source pixels that procWindow may read are all finite and tame (transform3x3RowsFootprint,
+    // transform3x3SourceTame), tested by each thread for its window (Transform3x3Sampling::rowsFinite). True without a
+    // test for Impulse and Box, which read no sample of weight 0 and have no residue.
+    bool rowsFiniteIn(const OfxRectI& procWindow) const
+    {
+        if ( (_downscale != eFilterDownscaleRowsCompat) || !_srcImg || !_srcImg->getPixelData() ) {
+            return false;
+        }
+        if ( (_filter == eFilterImpulse) || (_filter == eFilterBox) ) {
+            return true;
+        }
+        const OfxRectI b = _srcImg->getBounds();
+        if ( (b.x1 >= b.x2) || (b.y1 >= b.y2) ) {
+            return true;
+        }
+        const OfxRectI r = transform3x3RowsFootprint(_invtransform, _invtransformsize, _filter, procWindow, b,
+                                                     _srcImg->getRegionOfDefinition());
+
+        return transform3x3SourceTame<PIX, nComponents>(_srcImg, r);
+    }
+
     // a row of float pixels as wide as procWindow
     static std::vector<float> rowBuffer(const OfxRectI& procWindow)
     {
@@ -1337,6 +1483,7 @@ private:
         }
         const OFX::Matrix3x3& H = _invtransform[0];
         Transform3x3Sampling s = sampling(&H);
+        s.rowsFinite = rowsFiniteIn(procWindow);
         const Transform3x3EdgeCut edgeCut = transform3x3EdgeCutOf(s, H, _filter);
         s.edgeCut = &edgeCut;
 
@@ -1347,7 +1494,9 @@ private:
     // the render copies the source pixels, at scale 1 (#313), the output of renderPrefiltered() and renderRows() where
     // no sample is NaN or -0: infinite samples are copied, as the interpolation's limits give them (a zero weight
     // ignores its sample, OfxsFilterLimit). NaN and -0 samples are copied as they are, where the interpolation would
-    // spread a NaN (0 x NaN) over its neighbours' taps and give +0 for -0: a copy copies. False if not rendered.
+    // spread a NaN (0 x NaN) over its neighbours' taps and give +0 for -0: a copy copies. Rows (compat) spreads NaN and
+    // infinite samples as the reference does (its samples of weight 0): it copies only where it reads none, or where
+    // the samples it may read are tame (transform3x3PixelMapCopiesRowsCompat, rowsFiniteIn). False if not rendered.
     // anyFilter (passesThrough): the identity map, whatever the filter (the inverse transform may then differ from the
     // identity by rounding, e.g. once the PAR is applied).
     bool renderPixelCopy(const OfxRectI& procWindow,
@@ -1357,6 +1506,10 @@ private:
         if ( ( !anyFilter && !transform3x3FilterCopiesPixels(_filter) ) || !_srcImg || !_srcImg->getPixelData() ||
              (procWindow.x1 >= procWindow.x2) || (procWindow.y1 >= procWindow.y2) ||
              ( !anyFilter && !transform3x3PixelMapOf(_invtransform[0], &m) ) ) {
+            return false;
+        }
+        if ( !anyFilter && (_downscale == eFilterDownscaleRowsCompat) && !transform3x3PixelMapCopiesRowsCompat(m, _filter) &&
+             !rowsFiniteIn(procWindow) ) {
             return false;
         }
         const OfxRectI& b = _srcImg->getBounds();
@@ -1452,6 +1605,7 @@ private:
         Transform3x3Sampling s = sampling(&H);
         s.felineCache = &felineCache;
         s.rowsScratch = &rowsScratch;
+        s.rowsFinite = rowsFiniteIn(procWindow);
         const Transform3x3EdgeCut edgeCut = transform3x3EdgeCutOf(s, H, _filter); // once, not per row
         s.edgeCut = &edgeCut;
         std::vector<float> pixels = rowBuffer(procWindow);
@@ -1473,6 +1627,7 @@ private:
         OfxsFilterFelineGaussCache felineCache; // this thread's
         Transform3x3Sampling s = sampling();
         s.felineCache = &felineCache;
+        s.rowsFinite = rowsFiniteIn(procWindow);
         // the edge of each sample's transform (and with Rows (compat), what it knows of the transform), once, not per
         // pixel and sample
         std::vector<Transform3x3EdgeCut> edgeCuts;

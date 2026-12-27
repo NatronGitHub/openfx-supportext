@@ -1063,7 +1063,7 @@ Transform3x3Plugin::getRegionFilter(double time) const
 // be expanded by R * (width - 1) source pixels more, returned here in canonical coordinates (x, y); with
 // Feline, whose widths go up to kOfxsFilterFelineMaxWidth, its reach (ofxsFilterPrefilterFelineReach) less R;
 // with Rows, whose widths go up to kOfxsFilterRowsMaxWidth, the reaches of its table (ofxsFilterRowsReach) less
-// R. The
+// R (Rows (compat), the reaches of the samples of weight 0 that it reads, ofxsFilterRowsZeroReachPixels). The
 // widths are bounded at the pixels of roi, over the inverse transforms of the render, in the same pixel
 // coordinates (PAR, render scale), for both an unfielded and a fielded render (the field is not known in
 // getRegionsOfInterest): exact for an affine transform (see ofxsFilterPrefilterWidthsBound). They are
@@ -1132,6 +1132,11 @@ Transform3x3Plugin::getPrefilterRoIExpansion(double time,
             // Impulse: the nearest pixel along the row, then the nearest one on the line, whose shift from the
             // sample is at most half a source pixel (the slope is at most 1)
             px = py = 0.5;
+        } else if ( (downscale == eFilterDownscaleRowsCompat) && ofxsFilterIsKernel(filter) ) {
+            // Rows (compat): the same with the reach of the samples of weight 0, which it also reads
+            // (ofxsFilterRowsZeroReachPixels, at least ofxsFilterRowsReach), as the footprint that the render tests
+            // (transform3x3RowsFootprint): a tile then gets the samples that a whole render reads
+            px = py = ofxsFilterRowsZeroReachPixels(filter, wx) + ofxsFilterRowsZeroReachPixels(filter, wy) - prefilterRadius;
         } else if ( ofxsFilterDownscaleIsRows(downscale) && (prefilterRadius > 0) ) {
             // on each axis, the taps of the filter along the row reach ofxsFilterRowsReach() of its width (at
             // most wx or wy), and those of the other filter, centred on the line, reach that of its own width
@@ -1290,6 +1295,24 @@ Transform3x3Plugin::getRegionsOfInterest(const RegionsOfInterestArguments &args,
     // field is not known here (a render scale of half the RoI's)
     const OfxPointD supportScale = { args.renderScale.x, args.renderScale.y * 0.5 };
     ofxsFilterExpandRoI(roi, _srcClip->getPixelAspectRatio(), supportScale, filter, doMasking || someChannelsOnly, mix, &srcRoI);
+
+    // Rows (compat)'s Impulse without Black Outside: where an output pixel's position is more than one source pixel
+    // beyond the source across its row, the reference reads the edge pixel where the row's line leaves the source grown
+    // by one pixel (ofxsFilterRowsImpulseCompat), which may be any distance along the row from the position (the
+    // distance over the slope): where srcRoI reaches beyond the source by more than one source pixel (it holds every
+    // position), it holds the whole source too. This comes before the clamp to the edge below, which may move srcRoI
+    // into the source.
+    if ( (downscale == eFilterDownscaleRowsCompat) && (filter == eFilterImpulse) && !blackOutside ) {
+        const OfxRectD srcRoD = _srcClip->getRegionOfDefinition(time);
+        if ( !Coords::rectIsEmpty(srcRoD) && !Coords::rectIsInfinite(srcRoD) ) {
+            // one source pixel in canonical coordinates (in y the frame's line, the smaller of a line and a field line)
+            const double px = _srcClip->getPixelAspectRatio() / args.renderScale.x, py = 1. / args.renderScale.y;
+            if ( (srcRoI.x1 < srcRoD.x1 - px) || (srcRoI.x2 > srcRoD.x2 + px) || (srcRoI.y1 < srcRoD.y1 - py) ||
+                 (srcRoI.y2 > srcRoD.y2 + py) ) {
+                Coords::rectBoundingBox(srcRoI, srcRoD, &srcRoI);
+            }
+        }
+    }
 
     // with Black Outside off (or a folded Extend Edges, which repeats the edge too), the RoI reaches the source edge
     // (see ofxsTransformRoIToNearestEdge), before the union with the masking RoI below, which could otherwise give an

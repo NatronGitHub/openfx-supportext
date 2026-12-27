@@ -13,7 +13,8 @@
 // Outside, the rotation with motion blur (rendered per pixel); downscales by 2, 3.7, 8 and 50 (beyond 48, where Rows
 // (compat) reads the next entries), a rotation by 30 degrees with a downscale by 3, the perspective, some of them with
 // Clamp (which only Lanczos4 uses), and a translation by a fraction of a pixel with Black Outside, past the source's
-// edges. Compare two builds by running them alternately (for
+// edges, and three scenes rendered as 16 tiles of 256 x 256 pixels (a rotation by 20 degrees, an upscale by 2 and a
+// downscale by 2), each tile a render call of its own, as a host renders in tiles. Compare two builds by running them alternately (for
 // example, 15 times each, one round per run) and taking the medians: see doc/filtering.md, "Rows (compat)".
 // Built by tests/cmake on demand (target rows_bench), not by default nor run by its tests.
 #include <algorithm>
@@ -151,6 +152,7 @@ struct Scene
     bool blackOutside;
     double motionBlur; // source pixels per frame along x, 0 for none
     bool clamp = false; // Clamp (the filter's range clamp, Lanczos4 only: Cubic has no negative weights)
+    int tiles = 1; // rendered as tiles x tiles render calls (a host's tiles), each of its own render window
 };
 
 // about the centre of the w x w window, onto the centre of the source: x' = N / 2 + M (x - w / 2)
@@ -168,6 +170,7 @@ std::vector<Scene>
 scenes()
 {
     const double a = 20. * 3.14159265358979323846 / 180.;
+    const OFX::Matrix3x3 rot1(std::cos(a), -std::sin(a), 0., std::sin(a), std::cos(a), 0., 0., 0., 1.);
     const OFX::Matrix3x3 rot(2. * std::cos(a), -2. * std::sin(a), 0., 2. * std::sin(a), 2. * std::cos(a), 0., 0., 0., 1.);
     // a keystone with Black Outside: the source's top edge shrunk to a third of its bottom edge, in the output
     const OFX::Matrix3x3 key(1., 0.4, 0., 0., 1., 0., 0., 2. / 512., 1.);
@@ -198,6 +201,10 @@ scenes()
         { "rotation 30, downscale 1/3, Clamp", about(rot3, 340), 340, false, 0., true },
         { "perspective about 1/3, Clamp", about(OFX::Matrix3x3(3., 0., 0., 0., 3., 0., 0.15 / 256., 0., 1.), 340), 340, false, 0., true },
         { "translation 0.3, -0.2, Black Outside", shift, 1040, true, 0. },
+        // tiles: 16 render calls of 256 x 256 output pixels each
+        { "rotation 20, 16 tiles of 256", about(rot1, 1024), 1024, false, 0., false, 4 },
+        { "upscale 2, 16 tiles of 256", about(scale(0.5), 1024), 1024, false, 0., false, 4 },
+        { "downscale 1/2, 16 tiles of 256", about(scale(2.), 1024), 1024, false, 0., false, 4 },
     };
 }
 
@@ -226,13 +233,19 @@ render(Instance& in,
     in.set(kParamFilterClamp, sc.clamp ? 1. : 0.);
     in.set(kParamTransform3x3MotionBlur, sc.motionBlur ? 1. : 0.);
     in.set(kParamShutter, sc.motionBlur ? 1. : 0.);
-    OFX::RenderArguments args = OFX::RenderArguments();
-    args.time = 0.;
-    args.renderScale.x = args.renderScale.y = 1.;
-    args.renderWindow = dst.b;
-    args.fieldToRender = OFX::eFieldNone;
-    args.renderQualityDraft = false;
-    static_cast<OFX::ImageEffect&>(*in.plugin).render(args);
+    const int t = (std::max)(1, sc.tiles);
+    for (int ty = 0; ty < t; ++ty) {
+        for (int tx = 0; tx < t; ++tx) {
+            OFX::RenderArguments args = OFX::RenderArguments();
+            args.time = 0.;
+            args.renderScale.x = args.renderScale.y = 1.;
+            args.renderWindow = { dst.b.x1 + (dst.b.x2 - dst.b.x1) * tx / t, dst.b.y1 + (dst.b.y2 - dst.b.y1) * ty / t,
+                                  dst.b.x1 + (dst.b.x2 - dst.b.x1) * (tx + 1) / t, dst.b.y1 + (dst.b.y2 - dst.b.y1) * (ty + 1) / t };
+            args.fieldToRender = OFX::eFieldNone;
+            args.renderQualityDraft = false;
+            static_cast<OFX::ImageEffect&>(*in.plugin).render(args);
+        }
+    }
 }
 
 // a sum of sinusoids across the band, alpha 1

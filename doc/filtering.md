@@ -102,7 +102,8 @@ Transform3x3 list the last three only with `eFilterSetSinc`.
     meet, the two can give opposite infinities, or an infinity against a
     finite value (with Deringing, +inf against 0), in either direction. Only a
     NaN sample gives NaN. Rows (compat) keeps its plain sums, unguarded, where
-    infinities of both signs give NaN.
+    infinities of both signs give NaN, as the reference host's Rows does
+    (measured, see "Rows (compat)").
   - **Both:** each pass is clamped to its range, then (Rows' first pass)
     clipped, and the output is clipped last.
   - **At the identity** (where the plug-in sees one: no transform, or a
@@ -136,7 +137,9 @@ last place, except where the copy says otherwise.
    (the interpolation gives +0). An infinite sample is copied, as the
    interpolation's limit gives it (its neighbours' weights are exactly 0, and
    a zero weight ignores its sample). A NaN sample is copied as it is, where
-   the interpolation would spread it to the neighbouring pixels.
+   the interpolation would spread it to the neighbouring pixels. Rows
+   (compat) copies only where it reads no sample of weight 0 (see "Rows
+   (compat)" below).
 2. **Two passes**: an axis-aligned or axis-swapping transform. The
    vertical pass sums the source rows into one line, and the horizontal pass
    samples that line.
@@ -1092,10 +1095,22 @@ type (`OfxsFilterRowsTraits` for Rows, `OfxsFilterRowsCompatTraits` for Rows
 each row. Rows' renders do not change, bit for bit (on Apple clang and GCC),
 and neither does its speed (see the cost, below).
 
-**Infinite samples.** Rows (compat) keeps its plain sums: where infinities
-of both signs meet in a sum, or an infinite sample has a weight of 0, it
-gives NaN, as plain float arithmetic does. Rows takes their limit instead
-(see Clamp, above); that difference is not measured on the reference.
+**Infinite samples.** Rows (compat) keeps its plain sums, as the reference
+does: where infinities of both signs meet in a sum, it gives NaN, as plain
+float arithmetic does, and a negative lobe turns an infinite sample into the
+infinity of the other sign. Rows takes their limit instead (see Clamp,
+above): where the two signs meet, it gives the infinity of the larger weight.
+Measured on black-box renders of a source whose red channel holds +inf, −inf
+or NaN at one pixel, or two infinities side by side, of the same sign or of
+opposite signs, on backgrounds of 0, 0.25 and a ramp, scaled down by 2, 3
+and 8, and rotated by 30° and scaled down by 3, with Impulse, Bilinear,
+Cubic, Mitchell and Lanczos4, and with Clamp (126 scenes, 8 × 8 output pixels
+each around the samples, 1238 of them not finite in the reference), Rows
+(compat) gives the reference's value at every pixel: the same NaN or
+infinity, the finite values within 4.2e-7, the samples that the reference
+reads at a weight of 0 included (see "Samples of weight 0", below). Rows
+differs at 593 of those pixels: where infinities of both signs meet, and
+where the reference reads an infinity or a NaN at a weight of 0.
 
 **The differences from Rows.** Each one is the reference's, measured on its
 renders (black-box renders of 32-bit float pictures, sampled at pixel
@@ -1109,6 +1124,8 @@ and of Rows (compat) from them, over the compared pixels.
 | Entries beyond a downscale of 48 | every tap reads the entry ⌊d⌋ + 1 of its distance d in entries, not the nearest one, where the filter is widened by more than 48, per axis | downscales beyond 48 along an axis | 0.11 | 1.1e-6 |
 | The cut of the edge | with Black Outside, only the output pixels that overlap the image of the source's RoD grown by one source pixel on each side (by more than an edge) are rendered, the others are black | Black Outside, every filter but Box | 4.8e-2 | 3.6e-7 |
 | The width across a row in perspective | in each source column, the width of a line between the widths at the row's two ends, as the reference sizes it | perspective, rows that follow the source rows | 5.4e-2 | 3.1e-2 (below) |
+| Samples of weight 0 | the source pixels near the filter that the reference reads at a weight of 0 are read too, so that an infinity or a NaN there makes the pixel NaN (0 × inf); Mitchell's and Parzen's weights at −2 are −3 · 2⁻⁵² and 2⁻⁵², not 0 | a source with an infinity or a NaN, every kernel filter (the weights at −2 also on a source with a sample of 2²⁴ or more) | not NaN where the reference is | exact |
+| Impulse | on a translation, a tie goes to the lower pixel; with Black Outside, where the edge repeats along the row, the edge pixel up to half a pixel beyond the source; without it, the row's line stops one pixel beyond the source | Impulse: translations by half pixels, skews | 1 pixel (0.031 on a ramp of 1/32 per pixel) | exact |
 | The edge repeated along the row | with Black Outside, the taps along the row beyond the source read its edge column, and the line is crossed at that column; across the row, black | Black Outside, affine with one source pixel per step along the row (∂fx/∂x = 1, \|∂fy/∂x\| ≤ 1): translations and skews, not translations by whole pixels | 1.2 | 3.6e-7 |
 
 - **Mitchell's table.** The reference's Mitchell–Netravali cubic has
@@ -1160,6 +1177,80 @@ and of Rows (compat) from them, over the compared pixels.
   pixels, fields), Rows' own RoI already holds what the tiles read. The rule
   was measured by a contributor on about 200
   rows of 30 corner pins, one white source pixel at a time.
+- **Samples of weight 0.** The reference reads source pixels that the
+  filter gives a weight of 0: the taps beyond the end of its kernel, up to a
+  distance of 2 in the filter's coordinates (3 for Lanczos6), and those on
+  its zeros (Lanczos at the integers), where 0 times an infinity or a NaN is
+  NaN. Let n be the number of entries per source pixel
+  (`ofxsFilterRowsEntries`: 64 divided by the widening, at most 64) and
+  RZ = 64 · max(R, 2) the reach in entries (128, or 192 for Lanczos6;
+  `ofxsFilterRowsZeroReach`). Where the filter is widened (n < 64), the
+  reference reads every tap whose distance d in entries is within
+  |d| < RZ; where it is not (n = 64: upscales, rotations, translations), the
+  taps whose rounded entry e is in (−RZ, RZ], one more on the positive side.
+  Along the row, it reads them unless one step along the output row is
+  exactly one source pixel forward along the axis that the row follows
+  (∂fx/∂x = 1 where the row follows the source rows: translations and skews
+  along x; a step of 1.001, or −1 for a flip, reads them). Where the row
+  follows the source columns, as on a quarter turn, Rows (compat) applies
+  the same rule to ∂fy/∂x, which was not measured on its own: an exact
+  quarter turn whose step is −1 reads them, one whose step is +1 does not
+  (the rotation by 90° that was measured carries the rounding of its
+  cosine, and so a slope). Across the row, it reads
+  them only where the row has a slope (∂fy/∂x ≠ 0, a rounding error
+  included: rotations by 90° and 180° read them, a skew along x does not).
+  The tables of Mitchell (B = C = 0.33) and Parzen are not exactly 0 at the
+  entry −128: −3 · 2⁻⁵² and 2⁻⁵², which a sample of 1e30 makes visible
+  (−1.30e14 and 3.40e13 at the pixel that reads it there); the other
+  filters, and the entry +128, are exactly 0. Rows (compat) reads the same
+  taps (`ofxsFilterRowsZeroTapsPixel`), after the filter, with the same
+  weights. So it copies the pixels of a flip or a quarter turn
+  (`renderPixelCopy`) only where it reads none of them: a step of +1 along
+  the row, or a source that it finds tame (finite and under 2²⁴). Measured
+  on black-box renders of one +inf, or of 1e30, on a background of 0 (about
+  270 scenes): scales by ½ centred at 15.49 and 15.51 (taps at 127.68
+  entries read, at 128 and 128.32 not read), upscales, sub-pixel
+  translations, flips, skews along x and y, rotations by 30°, 90° and 180°,
+  scales of 1.001 and of 1 along x with 2 along y, with every
+  filter. This explains the pixels that the earlier measurement left
+  unexplained: the pixels along the row on either side of an infinity
+  scaled down with Bilinear and Cubic (kernels of radius 1 read up to 2),
+  and the pixels across the row of the rotated scenes, among them the one
+  pixel with Lanczos4 (a zero of the kernel). A finite sample read at a
+  weight of 0 adds nothing, and one read at the weights at −2 adds at most
+  3 · 2⁻⁵² of its value along the row and as much across it: below 2²⁴,
+  less than 2⁻²⁵, half a float ulp of 1. So where the samples that a render
+  may read are all finite and below 2²⁴ in magnitude, Rows (compat) leaves
+  these taps out: each render call, and each thread of it, scans the source
+  pixels that its output pixels may read (`transform3x3RowsFootprint`: the
+  image of its window grown by the reach of these taps), and renders per
+  pixel, with these taps and the weights at −2, when it finds an infinity,
+  a NaN or a sample of 2²⁴ or more there (`transform3x3SourceTame`). A
+  sample of 1e30 thus gives the reference's −1.30e14 or 3.40e13 at the pixel
+  that reads it at −2, where its own weight is 0. Impulse and Box read none
+  of these taps, and skip the scan. The source RoI that Rows (compat) asks
+  for holds the same reach (`ofxsFilterRowsZeroReachPixels`), so that a
+  tile reads the samples that the whole render reads.
+- **Impulse.** Rows takes the nearest pixel along the row, then the
+  nearest one on the row's line, and at a tie (a position on a pixel edge)
+  the upper one. The reference does the same, but for three cases
+  (`ofxsFilterRowsImpulseCompat`). On a translation (the derivatives those
+  of the identity), a tie goes to the lower pixel, on both axes; scales by 2
+  and ½, skews, flips, a rotation by 180° and a scale by 1.001 keep the upper
+  one. With Black Outside, where the taps along the row repeat the edge (see
+  below), the edge pixel is read up to half a pixel beyond the source along
+  the row (at 32.25 and −0.25, not at 32.75 and −0.75), black further out.
+  Without Black Outside, where the row has a slope, the row's line stops
+  where it leaves the source grown by one pixel across the row: the pixels
+  beyond read the last column (or row) inside it, not the edge pixel of
+  their own column; that column may be any distance along the row from
+  the pixel's position, so a tile whose source RoI reaches more than one
+  source pixel beyond the source asks for the whole source too. Measured
+  on a source whose pixels hold their index
+  x + 32 y, with and without Black Outside: translations by ±0.5, 1.5 and
+  2.5 pixels along x and y, and by 0.4999, 0.5001 and 0.25, a downscale and
+  an upscale by 2 on ties, skews along x and y by 0.5, flips, rotations by
+  90° and 180°, scales by 1.001.
 - **The edge repeated along the row.** With Black Outside, where one step
   along the output row is one source pixel along x and the row follows the
   source rows (a sub-pixel translation along either axis, or a skew), the
@@ -1214,13 +1305,42 @@ found explains. Rows (compat) differs from it there, as Rows does:
 - **Card3D, skewed by 20° and rotated by 30°.** Eleven pixels near ties of
   the table differ by 1e-3 to 2.7e-3, and one pixel at the edge by 6.4e-2, in
   both modes, for a reason not found.
+- **Impulse on a quarter turn.** A rotation by 90° with a translation by
+  half a pixel puts every pixel on a tie across the row: the reference reads
+  the lower pixel in regions that follow no rule found (836 compared values
+  differ) (the rounding of its
+  matrix, whose cosine is 6e-17, is a candidate that a render can't
+  confirm); Rows (compat) reads the upper one, as on the other rotations.
+- **The edge of a picture rotated or skewed and scaled down.** With Black
+  Outside, a card rotated by 1° and scaled by ½ differs at 27 to 44 compared
+  pixels along its edges, by up to 4.1e-3 (Bilinear, Cubic, Keys, Mitchell,
+  Lanczos4), where the filters reach the source from beyond the cut; skewed
+  by 0.3 along x or y and scaled by ½, at 6 corner pixels that the cut
+  renders in one and leaves black in the other, by up to 0.042 (0.069 with
+  Lanczos6, scaled by ½ along y only); on a source of larger values the same
+  pixels differ more (up to 7.9 on the pixel index). Neither the overlap of
+  the pixel's image with the source grown by one pixel nor that of its
+  bounding box separates them. Without Black Outside, the same rotations
+  differ beyond the source (24 to 234 values, up to 0.7 relative to the
+  pixel index), where the reference extends the edge along the row's line, as
+  its Impulse does (above), in a way not found for the kernel filters.
 - **The edge repeated along the row, beyond those measured.** Only
   translations, skews, scales and a small rotation were measured. Other
   transforms with ∂fx/∂x = 1 (a flip of y, a skew with a perspective) follow
   the rule above without a measurement.
 
-**The cost.** Rows (compat) keeps the fast paths of Rows, with three
-exceptions. The taps of a filter near a tie are rounded one by one, without
+**The cost.** Rows (compat) keeps the fast paths of Rows, with four
+exceptions. Before it renders, each render call (each thread, for its
+rows) scans the source pixels that it may read for an infinity, a NaN or a
+sample of 2²⁴ or more, and renders per pixel, with the samples of weight 0,
+where it finds one (not with Impulse and Box).
+The scan reads about 85 GB/s (0.2 ms for a whole 1024 × 1024 RGBA float
+source, one thread, Apple clang, arm64; about 0.5 ms with GCC 13 on x86-64;
+it tests the exponent bits, so that GCC vectorizes it): it costs that on the renders that
+read the whole source (the downscales), half of it on an upscale by 2, and
+on tiled renders only the tile's footprint (16 tiles of 256 × 256 pixels, a
+render call each: 16 to 42 % faster than a scan of the whole source for
+every tile). The taps of a filter near a tie are rounded one by one, without
 the phase tables of the row buffer (only the columns whose position is within
 single precision of a tie). In perspective, the width across the row changes
 from one source column to the next, so the row buffer recomputes the taps of
@@ -1243,13 +1363,15 @@ thread), Rows (compat) takes, against Rows, with Cubic and with Lanczos4:
 
 | Scene | Apple clang, arm64 | GCC 13, x86-64 |
 |---|---|---|
-| downscale by 3 | −4 %, −2.5 % | −12.5 %, −9.5 % |
-| perspective that shrinks the picture by about 3 | +14 %, +10.5 % | +27 %, +18 % |
-| keystone with Black Outside | +29 %, +27 % | +39 %, +37 % |
-| rotation by 20°, scaled by ½ | +10.5 %, +5 % | +3.5 %, +1 % |
-| the same with motion blur | +18 %, +13 % | +7.5 %, +3.5 % |
-| upscale by 2 | 0 %, −2.5 % | −18.5 %, −14.5 % |
-| translation by a fraction of a pixel with Black Outside | −14.5 %, −9 % | −17 %, −15.5 % |
+| downscale by 3 | +9.5 %, +9 % | +11 %, +5.5 % |
+| downscale by 8 | +30.5 %, +14.5 % | +25 %, +10 % |
+| perspective that shrinks the picture by about 3 | +20.5 %, +16.5 % | +41 %, +28.5 % |
+| keystone with Black Outside | +34 %, +30.5 % | +43.5 %, +37 % |
+| rotation by 20°, scaled by ½ | +19 %, +8 % | +13 %, +11.5 % |
+| the same with motion blur | +13 %, +13.5 % | +5.5 %, +2 % |
+| upscale by 2 | +1 %, +2 % | −15.5 %, −3 % |
+| translation by a fraction of a pixel with Black Outside | −10.5 %, −3 % | −10 %, −4.5 % |
+| rotation by 20°, in 16 tiles of 256 × 256 pixels | −10.5 %, −2 % | +3.5 %, +9 % |
 
 Rows' renders are bit-identical to those of Rows built without Rows (compat),
 with both compilers (`rows_bench hash`). The row buffer skips the taps of the
@@ -1281,16 +1403,30 @@ each with a twin that allows its pixels past 1e-5 up to a bound, set just
 above the deviation measured with Apple clang on arm64 and GCC on x86-64 (CI
 prints the deviations of every platform). It also checks the rules on their
 own: the entries at 48 and beyond, on ties and off them, the pixels that the
-cut renders, and the transforms that repeat the edge. `parity/rows_compat.py`
-writes its table (`rows_compat.inc`) from the reference's renders and
-`tests/cmake/tools/rows_compat_measure.cpp`. `functional_rows_buffer` renders
+cut renders, and the transforms that repeat the edge. On the 126 scenes of
+infinite and NaN samples, the 24 scenes that pin the reach of the samples
+of weight 0, and 6 scenes of Impulse on the index of each pixel (its ties
+and edges, one of them without Black Outside; `rows_compat_inf.inc`), it compares the red channel, which
+holds them, per pixel and through the row buffer, at every pixel: the same
+NaN or infinity, or within 1e-5 (relative beyond 1). `parity/rows_compat.py`
+writes its tables (`rows_compat.inc`, and `rows_compat_inf.inc` from its
+jobs `inf` and `reach`, which it refuses to write if any pixel differs) from
+the reference's renders
+and `tests/cmake/tools/rows_compat_measure.cpp`. `functional_rows_buffer` renders
 Rows (compat) through the row buffer against its per-pixel render, in every
 mode, in tiles and with threads, translations and skews included;
 `functional_prefilter_rows` checks the widths in perspective against the
 reference's entries on four rows of three corner pins, and their use by the
 render; `functional_transform3x3_roi` checks that its renders read only their
 RoI, and that tiles rendered in perspective from their RoI equal the whole
-render. `tests/cmake/tools/rows_bench.cpp` measures the speed of both modes,
+render. `functional_transform3x3_paths` renders Rows (compat) through the
+plug-in on sources with an infinity and a NaN, or a sample of 1e30: the row
+buffer, the aligned path, the pixel maps, motion blur, the whole window and
+its tiles give the per-pixel render with the samples of weight 0; setting
+every source pixel outside the footprint that a render scans to NaN changes
+none of its pixels (affine, perspective and motion blur); and tiles rendered
+from the source RoI equal the whole render, on a source with infinities.
+`tests/cmake/tools/rows_bench.cpp` measures the speed of both modes,
 and hashes Rows' renders to compare two versions.
 
 ### Feline as implemented

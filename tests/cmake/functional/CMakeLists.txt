@@ -155,8 +155,10 @@ add_subdirectory(otherdir)
 #      within 1e-5;
 #    - rows_compat: Rows (compat) renders as the reference host's Transform and CornerPin2D, and openfx-misc's Card3D
 #      on it, defects included, on its 32-bit float renders (rows_compat.inc), per pixel and through the row buffer, within 1e-5; the scenes it
-#      does not reproduce are strict expected failures at 1e-5, each with a twin bound (see rows_compat.cpp); and the
-#      rules of its defects on their own;
+#      does not reproduce are strict expected failures at 1e-5, each with a twin bound (see rows_compat.cpp); its
+#      infinite, NaN and large samples (rows_compat_inf.inc), the samples of weight 0 that the reference reads
+#      included, the same NaN or infinity as the reference or within 1e-5, at every pixel; and the rules of its defects
+#      on their own;
 #    - rows_buffer: Rows' row buffer (OfxsFilterRowsRow) renders as Rows per pixel, through
 #      transform3x3InterpolateRow: within a few float ulps for affine transforms (the column sums come first), within
 #      the rounding of the row's line in perspective, in tiles as in whole rows, and with threads as without;
@@ -526,7 +528,8 @@ target_include_directories(functional_sector_star PRIVATE "${SX_SUPPORTEXT_DIR}"
 # functional_sector_star --dump writes (tools/test_sectorstar.py runs it; standard library only); without a
 # Python 3, the test is not defined
 if(Python3_Interpreter_FOUND)
-  add_test(NAME functional_sector_star_twin COMMAND "${Python3_EXECUTABLE}" -I "${SX_SUPPORTEXT_DIR}/tools/test_sectorstar.py" -v)
+  # -X faulthandler: a native crash of the Python (which ctest reports as SegFault) prints the Python traceback
+  add_test(NAME functional_sector_star_twin COMMAND "${Python3_EXECUTABLE}" -I -X faulthandler "${SX_SUPPORTEXT_DIR}/tools/test_sectorstar.py" -v)
   set_tests_properties(functional_sector_star_twin PROPERTIES FIXTURES_REQUIRED functional_sector_star
                        ENVIRONMENT "SECTORSTAR_CPP=$<TARGET_FILE:functional_sector_star>")
 elseif(SX_REQUIRE_TWINS)
@@ -625,7 +628,9 @@ if(Python3_Interpreter_FOUND)
   execute_process(COMMAND "${Python3_EXECUTABLE}" -c "import numpy" RESULT_VARIABLE _sx_numpy OUTPUT_QUIET ERROR_QUIET)
 endif()
 if(Python3_Interpreter_FOUND AND _sx_numpy EQUAL 0)
-  add_test(NAME functional_grain_fit_twin COMMAND "${Python3_EXECUTABLE}" -I "${SX_SUPPORTEXT_DIR}/parity/test_grainfit.py" -v)
+  # -X faulthandler: a native crash of the Python, in numpy (which ctest reports as SegFault, with no traceback), then
+  # prints the Python traceback
+  add_test(NAME functional_grain_fit_twin COMMAND "${Python3_EXECUTABLE}" -I -X faulthandler "${SX_SUPPORTEXT_DIR}/parity/test_grainfit.py" -v)
   set_tests_properties(functional_grain_fit_twin PROPERTIES FIXTURES_REQUIRED functional_grain_fit
                        ENVIRONMENT "GRAINFIT_CPP=$<TARGET_FILE:functional_grain_fit>")
 elseif(SX_REQUIRE_TWINS)
