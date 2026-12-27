@@ -456,11 +456,14 @@ def _mean_se(samples):
 
 
 def _make_check(statistic, index, expected, actual, difference, bound):
-    """A Check, with its ratio and whether it passes."""
+    """A Check, with its ratio and whether it passes (a NaN difference
+    fails, with an infinite ratio, so that it is the worst Check)."""
     if difference <= bound:
         ratio = difference / bound if bound else 0.
+    elif math.isnan(difference) or not bound:
+        ratio = math.inf
     else:
-        ratio = difference / bound if bound else math.inf
+        ratio = difference / bound
     return Check(statistic, index, expected, actual, difference, bound,
                  ratio, difference <= bound)
 
@@ -753,9 +756,12 @@ def compare_repeat(correlation, least=REPEAT):
     Returns:
         The Check "repeat": least (the expected value), the correlation, the
         difference 1 - correlation (0 above 1), the bound 1 - least, their
-        ratio and whether it passes. A caller with several pairs keeps the
-        worst Check.
+        ratio and whether it passes. A NaN correlation (a NaN in either
+        grain) fails. A caller with several pairs keeps the worst Check.
     """
     correlation = float(correlation)
-    return _make_check("repeat", 0, least, correlation,
-                       max(0., 1. - correlation), 1. - least)
+    difference = 1. - correlation
+    if difference < 0.:  # (not max(0., difference), which drops a NaN)
+        difference = 0.
+    return _make_check("repeat", 0, least, correlation, difference,
+                       1. - least)

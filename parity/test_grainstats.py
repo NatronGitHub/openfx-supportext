@@ -182,6 +182,13 @@ class CompareTest(unittest.TestCase):
                          max(0., 1. - other) / (1. - gs.REPEAT))
         self.assertEqual(gs.compare_repeat(1.).ratio, 0.)
         self.assertFalse(gs.compare_repeat(same, least=1.).passed)
+        # a NaN in a grain makes its correlation NaN, which fails, and is
+        # the worst Check
+        nan = grain.copy()
+        nan[0, 0] = math.nan
+        check = gs.compare_repeat(gs.pair_correlation(grain, nan))
+        self.assertFalse(check.passed)
+        self.assertEqual(check.ratio, math.inf)
 
     def test_inputs(self):
         grain = self.stats((1,), 1.)
