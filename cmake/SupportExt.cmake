@@ -2,7 +2,7 @@
 #
 #   include(<SupportExt dir>/cmake/SupportExt.cmake)   # or add_subdirectory(<SupportExt dir>)
 #   supportext_add_sources(<target> [ALL] [OPENGL] [OSMESA] [EGL]
-#                          [COMPONENTS <name>...])
+#                          [OBJECTS <object library>]... [COMPONENTS <name>...])
 #
 # The arguments may come in any order, and OPENGL, OSMESA and EGL may also be
 # listed among the COMPONENTS.
@@ -30,7 +30,8 @@
 #   TRANSFORM3X3        ofxsTransform3x3.cpp ofxsTransform3x3Describe.cpp ofxsTransform3x3Render1.cpp to
 #                       ofxsTransform3x3Render4.cpp, Transform3x3Plugin, its render (one source per number
 #                       of components, compiled in parallel) and its describe helpers (+ SHUTTER; adds
-#                       /bigobj with MSVC, -Wa,-mbig-obj with MinGW GCC)
+#                       /bigobj with MSVC, -Wa,-mbig-obj with MinGW GCC); several plug-in targets can
+#                       share one compilation of it (supportext_object_library(), below)
 #   TEXT                ofxsOGLTextRenderer.cpp ofxsOGLFontData.cpp (ofxsOGLTextRenderer.h)
 #   OVERLAY             no source, for plug-ins whose own code draws text with the
 #                       header-only overlay code (OverlayDraw::bitmapString,
@@ -111,6 +112,27 @@
 # commands, LLVM libc's and the kernels', never fast math), or, with SUPPORTEXT_USE_NVCC, nvcc into a fat binary (SUPPORTEXT_CUDA_ARCHITECTURES, a list of compute
 # capabilities such as 75;86: machine code for each, and PTX for the last; its default depends on nvcc's version;
 # SUPPORTEXT_NVCC_FLAGS adds options, never fast math).
+#
+# Sharing the objects of components between plug-ins: a component whose sources take long to compile
+# (TRANSFORM3X3) can be compiled once for several plug-in targets of a project, as an OBJECT library:
+#
+#   supportext_object_library(<name> LIKE <plug-in target> COMPONENTS <name>...)
+#   supportext_add_sources(<plug-in target> OBJECTS <name> COMPONENTS ...)   # for each plug-in target
+#
+# supportext_object_library() creates the OBJECT library <name> with the sources of those components (and of their
+# dependencies), compiled as <plug-in target>'s own sources are: with its compile definitions, compile options, compile
+# features and include directories (read at generate time, so that the ones added later count too), its C++ standard,
+# its symbol visibility and its MSVC runtime library (read now: set them before the call; openfx's add_ofx_plugin()
+# does), and position-independent code. Call it in <plug-in target>'s directory, after its directory-level settings:
+# from another directory, the library would also get that directory's compile definitions, options and include
+# directories. OBJECTS <name> links <name>'s objects into <target> instead of compiling those components again: a later
+# COMPONENTS that lists one of them adds no source, and one that <target> already compiles is an error (its symbols
+# would be defined twice). GRAINFIT, OPENMP, OSMESA and the GPU components can't be shared: they also set up the target
+# that compiles them (ALL includes two of them). <target> must be a MODULE, a SHARED library or an executable. Every
+# target that links the objects must be compiled with the same definitions that change class layouts, and the same ABI
+# options (-std, RTTI, exceptions), as <plug-in target> (the One Definition Rule, above): nothing checks it. Plug-in
+# targets of add_ofx_plugin() with the same openfx are, unless one of them adds or removes such a definition or option
+# itself.
 #
 # Linking:
 # - the components that call OpenGL (TEXT, the overlays and interacts, OPENGL,
@@ -340,9 +362,19 @@ function(supportext_add_sources TARGET)
   set(SX_ALL OFF)
   set(SX_OSMESA OFF)
   set(_todo "")
+  set(_objects "")
+  set(_next_is_object OFF)
   foreach(_a ${ARGN})
+    if(_next_is_object)
+      # a target name, kept as it is
+      list(APPEND _objects "${_a}")
+      set(_next_is_object OFF)
+      continue()
+    endif()
     string(TOUPPER "${_a}" _a)
-    if(_a STREQUAL "COMPONENTS")
+    if(_a STREQUAL "OBJECTS")
+      set(_next_is_object ON)
+    elseif(_a STREQUAL "COMPONENTS")
       continue()
     elseif(_a STREQUAL "ALL")
       set(SX_ALL ON)
@@ -428,6 +460,15 @@ function(supportext_add_sources TARGET)
       list(APPEND _todo ${_${_c}_DEPENDS})
     endif()
   endwhile()
+
+  if(_next_is_object)
+    message(FATAL_ERROR "supportext_add_sources(${TARGET}): OBJECTS needs the name of an object library")
+  endif()
+  # the objects of supportext_object_library(): linked, and their components counted as added, so that no source of
+  # theirs is added below
+  foreach(_o ${_objects})
+    _supportext_link_objects(${TARGET} ${_o})
+  endforeach()
 
   # sources, once per target
   get_property(_added TARGET ${TARGET} PROPERTY SUPPORTEXT_COMPONENTS)
@@ -560,6 +601,92 @@ function(supportext_add_sources TARGET)
     _supportext_find_global(Threads Threads::Threads)
     _supportext_link(${TARGET} Threads::Threads)
   endif()
+endfunction()
+
+# supportext_object_library(<name> LIKE <plug-in target> COMPONENTS <name>...) (see above): the components' sources,
+# compiled once as <plug-in target>'s, in the OBJECT library <name>
+function(supportext_object_library NAME)
+  cmake_parse_arguments(PARSE_ARGV 1 _arg "" "LIKE" "COMPONENTS")
+  if(_arg_UNPARSED_ARGUMENTS OR NOT _arg_LIKE OR NOT _arg_COMPONENTS)
+    message(FATAL_ERROR "usage: supportext_object_library(<name> LIKE <plug-in target> COMPONENTS <name>...)")
+  endif()
+  if(NOT TARGET ${_arg_LIKE})
+    message(FATAL_ERROR "supportext_object_library(${NAME}): ${_arg_LIKE} is not a target")
+  endif()
+  # the components that also set up the target that compiles them (pocketfft's download and include directory,
+  # OpenMP's flags, HAVE_OSMESA, the GPU backends' compilers and definitions), refused before any of that setup runs
+  set(_refused GRAINFIT OPENMP OSMESA GPU GPU_REFERENCE GPU_CUDA GPU_HIP GPU_SYCL)
+  foreach(_c ${_arg_COMPONENTS})
+    string(TOUPPER "${_c}" _c)
+    if(_c STREQUAL "ALL")
+      message(FATAL_ERROR "supportext_object_library(${NAME}): ALL includes GRAINFIT and OPENMP, which can't be "
+        "shared: list the components")
+    elseif(_c IN_LIST _refused)
+      message(FATAL_ERROR "supportext_object_library(${NAME}): the component ${_c} can't be shared: give it to each "
+        "target with supportext_add_sources()")
+    endif()
+  endforeach()
+  add_library(${NAME} OBJECT)
+  # the properties that add_ofx_plugin() sets when it creates the target
+  foreach(_p CXX_STANDARD CXX_STANDARD_REQUIRED CXX_EXTENSIONS C_VISIBILITY_PRESET CXX_VISIBILITY_PRESET
+             VISIBILITY_INLINES_HIDDEN MSVC_RUNTIME_LIBRARY)
+    get_property(_set TARGET ${_arg_LIKE} PROPERTY ${_p} SET)
+    if(_set)
+      get_property(_v TARGET ${_arg_LIKE} PROPERTY ${_p})
+      set_property(TARGET ${NAME} PROPERTY ${_p} "${_v}")
+    endif()
+  endforeach()
+  # objects linked into modules and shared libraries
+  set_property(TARGET ${NAME} PROPERTY POSITION_INDEPENDENT_CODE ON)
+  # those of its own sources, evaluated for <plug-in target> at generate time
+  target_compile_definitions(${NAME} PRIVATE "$<TARGET_PROPERTY:${_arg_LIKE},COMPILE_DEFINITIONS>")
+  target_compile_options(${NAME} PRIVATE "$<TARGET_PROPERTY:${_arg_LIKE},COMPILE_OPTIONS>")
+  target_include_directories(${NAME} PRIVATE "$<TARGET_PROPERTY:${_arg_LIKE},INCLUDE_DIRECTORIES>")
+  target_compile_features(${NAME} PRIVATE "$<TARGET_PROPERTY:${_arg_LIKE},COMPILE_FEATURES>")
+  supportext_add_sources(${NAME} COMPONENTS ${_arg_COMPONENTS})
+  # a refused component that another one depends on (none today)
+  get_property(_components TARGET ${NAME} PROPERTY SUPPORTEXT_COMPONENTS)
+  foreach(_c ${_refused})
+    if(_c IN_LIST _components)
+      message(FATAL_ERROR "supportext_object_library(${NAME}): the component ${_c} can't be shared: give it to each "
+        "target with supportext_add_sources()")
+    endif()
+  endforeach()
+  set_property(TARGET ${NAME} PROPERTY SUPPORTEXT_OBJECT_LIBRARY ON)
+endfunction()
+
+# _supportext_link_objects(<target> <object library>): OBJECTS of supportext_add_sources()
+function(_supportext_link_objects TARGET OBJECTS)
+  if(NOT TARGET ${OBJECTS})
+    message(FATAL_ERROR "supportext_add_sources(${TARGET} OBJECTS ${OBJECTS}): ${OBJECTS} is not a target")
+  endif()
+  get_property(_is TARGET ${OBJECTS} PROPERTY SUPPORTEXT_OBJECT_LIBRARY)
+  if(NOT _is)
+    message(FATAL_ERROR "supportext_add_sources(${TARGET} OBJECTS ${OBJECTS}): ${OBJECTS} is not an object library "
+      "of supportext_object_library()")
+  endif()
+  get_property(_type TARGET ${TARGET} PROPERTY TYPE)
+  if(NOT _type MATCHES "^(MODULE_LIBRARY|SHARED_LIBRARY|EXECUTABLE)$")
+    # a static or object library would pass the objects on to its own consumers too
+    message(FATAL_ERROR "supportext_add_sources(${TARGET} OBJECTS ${OBJECTS}): ${TARGET} is a ${_type}; OBJECTS "
+      "needs a MODULE, a SHARED library or an executable")
+  endif()
+  get_property(_linked TARGET ${TARGET} PROPERTY SUPPORTEXT_OBJECTS)
+  if(OBJECTS IN_LIST _linked)
+    return()
+  endif()
+  get_property(_added TARGET ${TARGET} PROPERTY SUPPORTEXT_COMPONENTS)
+  get_property(_components TARGET ${OBJECTS} PROPERTY SUPPORTEXT_COMPONENTS)
+  foreach(_c ${_components})
+    if(_c IN_LIST _added)
+      message(FATAL_ERROR "supportext_add_sources(${TARGET} OBJECTS ${OBJECTS}): ${TARGET} already has the component "
+        "${_c}, which ${OBJECTS} compiles: its symbols would be defined twice. Give OBJECTS in the first call.")
+    endif()
+  endforeach()
+  set_property(TARGET ${TARGET} APPEND PROPERTY SUPPORTEXT_OBJECTS ${OBJECTS})
+  set_property(TARGET ${TARGET} APPEND PROPERTY SUPPORTEXT_COMPONENTS ${_components})
+  # its objects, and the libraries that they need ($<LINK_ONLY:...> in its INTERFACE_LINK_LIBRARIES)
+  _supportext_link(${TARGET} ${OBJECTS})
 endfunction()
 
 # _supportext_cuda_compiler(<found> [REQUIRED]): the compiler of the CUDA kernels (component GPU_CUDA, see above):
