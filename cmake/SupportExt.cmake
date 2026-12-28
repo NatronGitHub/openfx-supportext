@@ -46,8 +46,9 @@
 #   OGL_FUNCTIONS       ofxsOGLFunctions_gl.cpp (the GL_GPU function table, + glad)
 #   EGL                 glad/gladegl.cpp, the EGL loader (links ${CMAKE_DL_LIBS}); it is
 #                       an empty file on Windows, Cygwin, macOS and Haiku
-#   OPENMP              ofxsOpenMP.cpp, OFX::ofxsPinOpenMPRuntime() of ofxsThreadSuite.h
-#                       (links ${CMAKE_DL_LIBS});
+#   PIN_LIBRARY         ofxsPinLibrary.cpp, OFX::ofxsPinLibraryOf() of ofxsPinLibrary.h, which keeps a shared
+#                       library loaded after the plug-in is unloaded (links ${CMAKE_DL_LIBS})
+#   OPENMP              ofxsOpenMP.cpp, OFX::ofxsPinOpenMPRuntime() of ofxsThreadSuite.h (+ PIN_LIBRARY);
 #                       compiled with <target>'s OpenMP flags, a no-op without OpenMP
 #   GRAINFIT            ofxsGrainFit.cpp (grain parameter fitting, OFX::GrainFit; no OFX dependency),
 #                       with pocketfft (supportext_pocketfft() below, NO_MULTITHREADING); its OFX side,
@@ -137,7 +138,7 @@
 # Linking:
 # - the components that call OpenGL (TEXT, the overlays and interacts, OPENGL,
 #   OGL_FUNCTIONS) link OpenGL::GL (find_package(OpenGL));
-# - glad, EGL and OPENMP link ${CMAKE_DL_LIBS}, THREADS links Threads::Threads;
+# - glad, EGL and PIN_LIBRARY (and so OPENMP) link ${CMAKE_DL_LIBS}, THREADS links Threads::Threads;
 # - if the target openfx::Support exists when supportext_add_sources() is called
 #   (openfx's CMake: add_subdirectory(openfx) or find_package(openfx) before the
 #   call), <target> is linked with it, which also brings the openfx include
@@ -391,7 +392,7 @@ function(supportext_add_sources TARGET)
   # (see above for the imported targets it links).
   set(_components THREADS FILEOPEN LUT MULTIPLANE SHUTTER TRANSFORM3X3 TEXT OVERLAY
       POSITION_INTERACT TRANSFORM_INTERACT RECTANGLE_INTERACT GENERATOR RAMP TRACKING
-      OGL_FUNCTIONS EGL OPENMP GRAINFIT)
+      OGL_FUNCTIONS EGL PIN_LIBRARY OPENMP GRAINFIT)
   set(_internal GLAD OPENGL OSMESA)
   # components that ALL leaves out
   set(_optional GPU GPU_REFERENCE GPU_CUDA GPU_HIP GPU_SYCL)
@@ -423,7 +424,9 @@ function(supportext_add_sources TARGET)
   set(_OPENGL_DEPENDS             GLAD EGL)
   set(_EGL_SOURCES                glad/gladegl.cpp)
   set(_OSMESA_SOURCES             ofxsOGLFunctions_mesa.cpp)
+  set(_PIN_LIBRARY_SOURCES        ofxsPinLibrary.cpp)
   set(_OPENMP_SOURCES             ofxsOpenMP.cpp)
+  set(_OPENMP_DEPENDS             PIN_LIBRARY)
   set(_GRAINFIT_SOURCES           ofxsGrainFit.cpp)
   if(APPLE)
     set(_GPU_SOURCES              ofxsGPU.cpp ofxsGPUMetal.cpp)
@@ -439,7 +442,7 @@ function(supportext_add_sources TARGET)
   # components that call OpenGL, or use dlopen (glad, EGL)
   set(_gl_components TEXT OVERLAY POSITION_INTERACT TRANSFORM_INTERACT RECTANGLE_INTERACT
       GENERATOR RAMP TRACKING GLAD OGL_FUNCTIONS OPENGL)
-  set(_dl_components GLAD EGL OPENMP GPU GPU_CUDA GPU_HIP)
+  set(_dl_components GLAD EGL PIN_LIBRARY GPU GPU_CUDA GPU_HIP)
 
   if(SX_ALL)
     list(APPEND _todo ${_components} OPENGL)

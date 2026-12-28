@@ -19,9 +19,9 @@
  * ***** END LICENSE BLOCK ***** */
 
 /*
- * OFX::ofxsPinOpenMPRuntime(), see ofxsThreadSuite.h. In a source file, so that <windows.h> and
- * <dlfcn.h> don't leak into the plug-in's own code. Compiled with the plug-in's OpenMP flags
- * (cmake/SupportExt.cmake component OPENMP).
+ * OFX::ofxsPinOpenMPRuntime(), see ofxsThreadSuite.h, over OFX::ofxsPinLibraryOf() (ofxsPinLibrary.h,
+ * component PIN_LIBRARY). Compiled with the plug-in's OpenMP flags (cmake/SupportExt.cmake component
+ * OPENMP).
  */
 
 #include "ofxsThreadSuite.h"
@@ -29,17 +29,7 @@
 #if defined(_OPENMP) && !defined(__APPLE__)
 #include <omp.h>
 #include <cstdio>
-#ifdef _WIN32
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#ifndef WIN32_LEAN_AND_MEAN
-#define WIN32_LEAN_AND_MEAN
-#endif
-#include <windows.h>
-#else
-#include <dlfcn.h>
-#endif
+#include "ofxsPinLibrary.h"
 #endif
 
 namespace OFX {
@@ -49,22 +39,11 @@ ofxsPinOpenMPRuntime()
 #if defined(_OPENMP) && !defined(__APPLE__)
     // a function-local static: once per plug-in binary, thread-safe initialisation
     static const bool pinned = [] {
-#ifdef _WIN32
-        // MSVC: omp_get_max_threads is dllimport, so this pins vcomp; MinGW libgomp (no dllimport)
-        // or a static runtime: the address is in the plug-in, which is pinned instead (also safe)
-        HMODULE h = NULL;
-        const bool ok = GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_PIN,
-                                           reinterpret_cast<LPCWSTR>(&omp_get_max_threads), &h) != 0;
-#elif defined(RTLD_NOLOAD) && defined(RTLD_NODELETE)
-        // the object that holds the runtime (the plug-in itself if the runtime is static): one
-        // more reference, deliberately never closed, and never unloaded
-        Dl_info info;
-        const bool ok = ( dladdr(reinterpret_cast<void*>(&omp_get_max_threads), &info) != 0 ) && info.dli_fname &&
-                        *info.dli_fname &&
-                        ( dlopen(info.dli_fname, RTLD_LAZY | RTLD_NOLOAD | RTLD_NODELETE) != nullptr );
-#else
-        const bool ok = false; // no RTLD_NODELETE (e.g. OpenBSD)
-#endif
+        // by address: the object that holds omp_get_max_threads, libgomp or libomp, or the plug-in
+        // itself if the runtime is static. Windows: MSVC's omp_get_max_threads is dllimport, so this pins vcomp; MinGW
+        // libgomp (no dllimport) or a static runtime: the address is in the plug-in, which is pinned
+        // instead (also safe)
+        const bool ok = ofxsPinLibraryOf(reinterpret_cast<const void*>(&omp_get_max_threads));
         if (!ok) {
             std::fprintf(stderr, "openfx-supportext: warning: could not keep the OpenMP runtime loaded: the host may crash when it unloads the plug-in\n");
         }

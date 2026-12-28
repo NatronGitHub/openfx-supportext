@@ -31,17 +31,18 @@
  * plug-in (e.g. libgomp) is unmapped too, while its pool threads, created by parallel regions run
  * in the host's render threads, may still be in its code: the host crashes (openfx-gmic #213).
  * Call ofxsPinOpenMPRuntime() before the first parallel region (at render entry, or right before
- * a parallel region): it is cheap and idempotent, and pins the runtime the first time.
- * - ELF (Linux, the BSDs): dlopen(RTLD_NOLOAD | RTLD_NODELETE) of the object that holds
- *   omp_get_max_threads: libgomp, or the plug-in itself if the runtime is linked statically.
- * - Windows: GetModuleHandleExW(FROM_ADDRESS | PIN) of the module that holds
- *   omp_get_max_threads: vcomp with MSVC (dllimport); with MinGW's libgomp (no dllimport) the
- *   address is an import thunk in the plug-in, which is then never unloaded (also safe).
+ * a parallel region): it is cheap and idempotent, and pins the runtime the first time, with
+ * OFX::ofxsPinLibraryOf() (ofxsPinLibrary.h, which describes the mechanism on each platform) on the
+ * object that holds omp_get_max_threads:
+ * - ELF (Linux, the BSDs): libgomp or libomp, or the plug-in itself if the runtime is linked
+ *   statically.
+ * - Windows: vcomp with MSVC (dllimport); with MinGW's libgomp (no dllimport) the address is an
+ *   import thunk in the plug-in, which is then never unloaded (also safe).
  * - macOS: nothing (libomp joins its threads when it is unloaded; pinning would move that teardown
  *   to exit, see https://reviews.llvm.org/D159324).
  * - Without OpenMP (_OPENMP undefined): nothing.
- * The code is in ofxsOpenMP.cpp (cmake/SupportExt.cmake component OPENMP), compiled with the
- * plug-in's OpenMP flags, so that <windows.h> and <dlfcn.h> don't leak into the includer.
+ * The code is in ofxsOpenMP.cpp (cmake/SupportExt.cmake component OPENMP, which brings
+ * PIN_LIBRARY), compiled with the plug-in's OpenMP flags.
  */
 
 #ifndef openfx_supportext_ofxsThreadSuite_h
@@ -66,7 +67,7 @@ namespace OFX {
     /// nothing to do. Once per plug-in binary.
     /// Two requirements:
     /// - ofxsOpenMP.cpp is compiled into the plug-in (the OPENMP component of
-    ///   cmake/SupportExt.cmake), or the link fails;
+    ///   cmake/SupportExt.cmake, with ofxsPinLibrary.cpp), or the link fails;
     /// - it is compiled with the plug-in's OpenMP flags, or the function does nothing.
     bool ofxsPinOpenMPRuntime();
 }

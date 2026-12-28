@@ -53,7 +53,8 @@ existing projects in all four repositories.
   [ofxsOGLFunctions-README.md](ofxsOGLFunctions-README.md)),
   `ofxsOGLTextRenderer`, `ofxsOGLUtilities`.
 - **Threads**: `ofxsThreadSuite` (a fallback multithread suite with C++11
-  threads, and the OpenMP runtime pin of `ofxsOpenMP.cpp`).
+  threads, and the OpenMP runtime pin of `ofxsOpenMP.cpp`), `ofxsPinLibrary`
+  (keeps a shared library loaded after the plug-in is unloaded).
 
 Requirements
 ------------
