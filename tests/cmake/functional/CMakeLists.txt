@@ -266,7 +266,8 @@ add_subdirectory(otherdir)
 #      channel menu lists the planes created on the effect only if it asks for them, and can have a None
 #      option (#372); getPlaneNeeded reads the selector and "All planes" at the time it is given (#474); a menu
 #      with keepMissingOption keeps its selected option, last, when its clips lose it, and getPlaneNeeded fails for
-#      it (in a channel menu of a disconnected clip, the constant 0); the color plane among the created planes
+#      it (in a channel menu of a disconnected clip, the constant 0), and the describe helpers' and the fetch
+#      options' keepsMissingOption arguments set it; the color plane among the created planes
 #      (Natron lists it there) is skipped, without an assert (asserts on, NDEBUG or not);
 #    - mask_fringe_premult_invert: the Fringe of the shared mask block and the Invert of the shared (un)premult
 #      block (ofxsMaskMix.h) give the weights and quotients of openfx-misc's reference cases, and their

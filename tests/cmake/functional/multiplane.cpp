@@ -103,7 +103,9 @@
 //   with dynamic choices, only the color plane is hard-coded, so such an option fails in a menu without
 //   keepMissingOption as well (without dynamic choices, 3 checks that it is still the hard-coded channel).
 // - Factory::setChoiceKeepsMissingOption() sets kNatronOfxParamPropChoiceKeepsMissingOption to 1 on the descriptor
-//   (the describe helpers don't), and throws nothing on a host that refuses it;
+//   (the describe helpers don't, unless their keepsMissingOption argument is true), and throws nothing on a host that
+//   refuses it; the fetch options' factories with keepMissingOption true set the field (the menus above use them),
+//   and leave it false by default;
 // - a load whose saved option B lacks (uv.U, B.uv.U, the uv plane), given by the host after the described options with
 //   its name as its label and selected (with option names, as Natron, the host with the property): the menus with
 //   keepMissingOption keep it last, once, with that label (the plane menu's uv, not uv's label), after two rebuilds,
@@ -742,17 +744,15 @@ public:
         : MPE(handle)
     {
         OFX::Clip* b = fetchClip("B");
-        FetchChoiceParamOptions keep = FetchChoiceParamOptions::createFetchChoiceParamOptionsForInputChannel();
+        FetchChoiceParamOptions keep = FetchChoiceParamOptions::createFetchChoiceParamOptionsForInputChannel(true);
         keep.dependsClips.push_back(b);
-        keep.keepMissingOption = true;
         fetchDynamicMultiplaneChoiceParameter(kKeep, keep);
         FetchChoiceParamOptions two = keep;
         two.dependsClips.insert(two.dependsClips.begin(), fetchClip("A"));
         fetchDynamicMultiplaneChoiceParameter(kKeepTwo, two);
-        FetchChoiceParamOptions plane = FetchChoiceParamOptions::createFetchChoiceParamOptionsForOutputPlane();
+        FetchChoiceParamOptions plane = FetchChoiceParamOptions::createFetchChoiceParamOptionsForOutputPlane(true);
         plane.isOutputPlaneChoice = false;
         plane.dependsClips.push_back(b);
-        plane.keepMissingOption = true;
         fetchDynamicMultiplaneChoiceParameter(kKeepPlane, plane);
         FetchChoiceParamOptions noKeep = FetchChoiceParamOptions::createFetchChoiceParamOptionsForInputChannel();
         noKeep.dependsClips.push_back(b);
@@ -791,6 +791,12 @@ select(SxMock::Param& p,
 void
 runKeepMissing()
 {
+    typedef MPE::FetchChoiceParamOptions Options;
+    check(Options::createFetchChoiceParamOptionsForInputChannel(true).keepMissingOption &&
+          Options::createFetchChoiceParamOptionsForOutputPlane(true).keepMissingOption &&
+          !Options::createFetchChoiceParamOptionsForInputChannel().keepMissingOption &&
+          !Options::createFetchChoiceParamOptionsForOutputPlane().keepMissingOption,
+          "the fetch options' factories set keepMissingOption as given, false by default");
     OFX::ImageEffectHostDescription* hd = OFX::getImageEffectHostDescription();
     const OFX::ImageEffectHostDescription saved = *hd;
     hd->isMultiPlanar = true;
@@ -836,6 +842,25 @@ runKeepMissing()
         const std::map<std::string, std::vector<int> >& li = dmock.params.params[kKeep]->props.i;
         check(!threw && li.find(kNatronOfxParamPropChoiceKeepsMissingOption) == li.end(),
               "describe: setChoiceKeepsMissingOption() on a host without the property throws nothing");
+        // a channel menu described with the default keepsMissingOption, on a host that has the property: unset
+        OFX::MultiPlane::Factory::describeInContextAddPlaneChannelChoice(desc, NULL, std::vector<std::string>{"B"},
+                                                                         "k_channel_default", "Channel", "");
+        const std::map<std::string, std::vector<int> >& ci = dmock.params.params["k_channel_default"]->props.i;
+        check(ci.find(kNatronOfxParamPropChoiceKeepsMissingOption) == ci.end(),
+              "describe: the channel menu doesn't set kNatronOfxParamPropChoiceKeepsMissingOption by default");
+        // the describe helpers' keepsMissingOption argument calls it
+        OFX::MultiPlane::Factory::describeInContextAddPlaneChoice(desc, NULL, kNoKeep, "Plane", "",
+                                                                  /*keepsMissingOption=*/ true);
+        OFX::MultiPlane::Factory::describeInContextAddPlaneChannelChoice(desc, NULL, std::vector<std::string>{"B"},
+                                                                         kKeepTwo, "Keep", "", /*addConstants=*/ true,
+                                                                         /*addNoneOption=*/ false,
+                                                                         /*keepsMissingOption=*/ true);
+        for (const char* name : { kNoKeep, kKeepTwo }) {
+            const std::map<std::string, std::vector<int> >& ki = dmock.params.params[name]->props.i;
+            check(ki.find(kNatronOfxParamPropChoiceKeepsMissingOption) != ki.end() &&
+                  ki.at(kNatronOfxParamPropChoiceKeepsMissingOption) == std::vector<int>{1}, name,
+                  "describe: keepsMissingOption true sets kNatronOfxParamPropChoiceKeepsMissingOption to 1");
+        }
 #else
         (void)d;
 #endif

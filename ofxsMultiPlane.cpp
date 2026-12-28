@@ -1605,7 +1605,8 @@ describeInContextAddPlaneChoice(ImageEffectDescriptor &desc,
                                 PageParamDescriptor* page,
                                 const std::string& name,
                                 const std::string& label,
-                                const std::string& hint)
+                                const std::string& hint,
+                                bool keepsMissingOption)
 {
 
     refreshHostFlags();
@@ -1644,6 +1645,9 @@ describeInContextAddPlaneChoice(ImageEffectDescriptor &desc,
         param->setDefault(0);
         param->setAnimates(false);
         desc.addClipPreferencesSlaveParam(*param);             // < the menu is built in getClipPreferences
+        if (keepsMissingOption) {
+            setChoiceKeepsMissingOption(param);
+        }
         if (page) {
             page->addChild(*param);
         }
@@ -1691,7 +1695,8 @@ describeInContextAddPlaneChannelChoice(ImageEffectDescriptor &desc,
                                        const string& label,
                                        const string& hint,
                                        bool addConstants,
-                                       bool addNoneOption)
+                                       bool addNoneOption,
+                                       bool keepsMissingOption)
     
 {
 
@@ -1713,6 +1718,9 @@ describeInContextAddPlaneChannelChoice(ImageEffectDescriptor &desc,
             param->appendOption(kMultiPlanePlaneParamOptionNoneLabel, "", kMultiPlanePlaneParamOptionNone);
         }
         addInputChannelOptionsRGBA(param, clips, addConstants /*addContants*/, gHostSupportsMultiPlaneV2 /*onlyColorPlane*/);
+        if (keepsMissingOption) {
+            setChoiceKeepsMissingOption(param);
+        }
 
         if (page) {
             page->addChild(*param);
