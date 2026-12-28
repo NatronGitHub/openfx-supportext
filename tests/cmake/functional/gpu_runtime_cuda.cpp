@@ -157,7 +157,15 @@ public:
             return nullptr;
         }
         if (init) {
-            _t.htoD(p, init, bytes); // (synchronous; the test's streams don't block on the legacy stream)
+            // from pageable memory, cuMemcpyHtoD may return "once the pageable buffer has been copied to the staging
+            // memory for DMA transfer to device memory, but the DMA to final destination may not have completed" (CUDA
+            // Driver API, API synchronization behavior), on the legacy stream, which the test's non-blocking streams
+            // don't wait for: the legacy stream is synchronized, so that a kernel can't run before the copy lands
+            if ( (_t.htoD(p, init, bytes) != CUDA_SUCCESS) || (_f->streamSynchronize(nullptr) != CUDA_SUCCESS) ) {
+                _t.memFree(p);
+
+                return nullptr;
+            }
         }
 
         return reinterpret_cast<void*>( static_cast<std::uintptr_t>(p) );

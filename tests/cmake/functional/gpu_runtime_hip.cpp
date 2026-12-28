@@ -134,7 +134,14 @@ public:
             return nullptr;
         }
         if (init) {
-            _t.htoD( p, const_cast<void*>(init), bytes ); // (synchronous)
+            // as on CUDA (gpu_runtime_cuda.cpp), whose cuMemcpyHtoD HIP's NVIDIA platform calls, the copy from pageable
+            // memory may still be landing when it returns, on the null stream, which the test's non-blocking streams
+            // don't wait for: the null stream is synchronized
+            if ( (_t.htoD( p, const_cast<void*>(init), bytes ) != hipSuccess) || (_t.streamSynchronize(nullptr) != hipSuccess) ) {
+                _t.free(p);
+
+                return nullptr;
+            }
         }
 
         return p;
