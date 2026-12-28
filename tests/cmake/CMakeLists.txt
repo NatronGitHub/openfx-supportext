@@ -23,6 +23,8 @@
 #                and with one target in both modes, which must fail (functional_pocketfft_mixed)
 #                pocketfft/thread_local.cmake: the fetch's thread_local check (functional_pocketfft_thread_local)
 #                pocketfft/source_line.cmake: the SUPPORTEXT_POCKETFFT_SOURCE line (functional_pocketfft_source)
+#   objects/     the errors of supportext_object_library() and supportext_add_sources(OBJECTS), one configure
+#                per case (functional_objects_twice, _refused, _static, _noname, _notobjects)
 #   download/    retry.cmake: cmake/SupportExtDownload.cmake's retries and fallback URLs, on file://
 #                URLs (functional_download)
 #   regression/  contrived layouts that reproduced a specific failure of a past version
@@ -100,6 +102,24 @@ add_test(NAME functional_pocketfft_thread_local
                  -P "${CMAKE_CURRENT_SOURCE_DIR}/pocketfft/thread_local.cmake")
 set_tests_properties(functional_pocketfft_thread_local PROPERTIES
                      PASS_REGULAR_EXPRESSION "pocketfft_hdronly.h with one added has thread_local")
+# objects/: the errors of supportext_object_library() and supportext_add_sources(OBJECTS), one configure per case,
+# each passing on its message, whose words CMake may wrap onto several lines
+set(_objects_twice "already has the component SHUTTER")
+set(_objects_refused "the component GRAINFIT can't be shared")
+# (a ';' would split the list of regexes in two: "." stands for it)
+set(_objects_static "is a STATIC_LIBRARY. OBJECTS needs a MODULE")
+set(_objects_noname "OBJECTS needs the name of an object library")
+set(_objects_notobjects "is not an object library")
+foreach(_case twice refused static noname notobjects)
+  add_test(NAME functional_objects_${_case}
+           COMMAND "${CMAKE_COMMAND}" -S "${CMAKE_CURRENT_SOURCE_DIR}/objects"
+                   -B "${CMAKE_CURRENT_BINARY_DIR}/objects_test/${_case}" -G "${CMAKE_GENERATOR}"
+                   "-DCMAKE_CXX_COMPILER=${CMAKE_CXX_COMPILER}" "-DCASE=${_case}")
+  string(REPLACE " " "[ \t\r\n]+" _re "${_objects_${_case}}")
+  set_tests_properties(functional_objects_${_case} PROPERTIES PASS_REGULAR_EXPRESSION "${_re}")
+endforeach()
+# GRAINFIT is refused before its setup: objects/ replaces supportext_pocketfft() with this error
+set_tests_properties(functional_objects_refused PROPERTIES FAIL_REGULAR_EXPRESSION "supportext_pocketfft ran")
 add_test(NAME functional_pocketfft_source
          COMMAND "${CMAKE_COMMAND}" -P "${CMAKE_CURRENT_SOURCE_DIR}/pocketfft/source_line.cmake")
 add_test(NAME functional_download

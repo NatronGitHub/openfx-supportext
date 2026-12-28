@@ -21,9 +21,12 @@ add_library(MyPlugin MODULE ${MY_SOURCES})
 supportext_add_sources(MyPlugin COMPONENTS THREADS TRANSFORM3X3 TRANSFORM_INTERACT)
 ```
 
-`supportext_add_sources(<target> [ALL] [OPENGL] [OSMESA] [EGL] [COMPONENTS <name>...])`
+`supportext_add_sources(<target> [ALL] [OPENGL] [OSMESA] [EGL] [OBJECTS <object library>]... [COMPONENTS <name>...])`
 adds the selected sources, their dependencies and SupportExt's include
-directories to `<target>`, and links the libraries they need. The header of
+directories to `<target>`, and links the libraries they need. A project with
+several plug-in targets can compile a slow component such as TRANSFORM3X3 once
+for all of them, with `supportext_object_library(<name> LIKE <plug-in target>
+COMPONENTS <name>...)`, and give `OBJECTS <name>` to each target. The header of
 [cmake/SupportExt.cmake](cmake/SupportExt.cmake) documents every component and
 option, what is linked, and the rules for calls from another directory than
 the target's. [cmake/SupportExtDownload.cmake](cmake/SupportExtDownload.cmake)'s

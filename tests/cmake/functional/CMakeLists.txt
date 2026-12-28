@@ -109,6 +109,35 @@ supportext_add_sources(functional_static COMPONENTS TEXT)
 sx_test_module(functional_uses_static uses_static.cpp)
 target_link_libraries(functional_uses_static PRIVATE functional_static)
 
+# 4b. The objects of TRANSFORM3X3, compiled once by supportext_object_library() as functional_objects_a's own sources
+#     are, and linked into functional_objects_a and functional_objects_b (OBJECTS before and after COMPONENTS), which
+#     call the component (objects.cpp): both link without undefined symbols, record TRANSFORM3X3 and SHUTTER, and
+#     compile none of their sources; the object library gets functional_objects_a's compile definitions, also one set
+#     after the call, and its position-independent code.
+sx_test_module(functional_objects_a objects.cpp)
+supportext_object_library(functional_objects LIKE functional_objects_a COMPONENTS TRANSFORM3X3)
+supportext_add_sources(functional_objects_a OBJECTS functional_objects COMPONENTS THREADS TRANSFORM3X3)
+target_compile_definitions(functional_objects_a PRIVATE SX_OBJECTS_LIKE=1)
+sx_test_module(functional_objects_b objects.cpp)
+supportext_add_sources(functional_objects_b COMPONENTS TRANSFORM3X3 OBJECTS functional_objects)
+foreach(_t functional_objects_a functional_objects_b)
+  sx_expect_components(${_t} TRANSFORM3X3 SHUTTER)
+  get_property(_sources TARGET ${_t} PROPERTY SOURCES)
+  if(_sources MATCHES "ofxsTransform3x3|ofxsShutter")
+    message(FATAL_ERROR "${_t} compiles the sources of functional_objects: ${_sources}")
+  endif()
+endforeach()
+sx_expect_components(functional_objects TRANSFORM3X3 SHUTTER)
+file(GENERATE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/functional_objects_definitions.txt"
+     CONTENT "$<TARGET_PROPERTY:functional_objects,COMPILE_DEFINITIONS>")
+add_test(NAME functional_objects_definitions
+         COMMAND "${CMAKE_COMMAND}" "-DFILE=${CMAKE_CURRENT_BINARY_DIR}/functional_objects_definitions.txt"
+                 -P "${CMAKE_CURRENT_SOURCE_DIR}/objects_definitions.cmake")
+get_property(_pic TARGET functional_objects PROPERTY POSITION_INDEPENDENT_CODE)
+if(NOT _pic)
+  message(FATAL_ERROR "functional_objects: no position-independent code")
+endif()
+
 # 5. The helper include()d from two sibling directories, as with several SupportExt copies
 #    in one tree (failed with "unknown component", #46).
 add_subdirectory(sibling_a)
