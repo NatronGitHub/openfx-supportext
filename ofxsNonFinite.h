@@ -38,7 +38,7 @@
 #include <cfloat> // FLT_MAX
 #include <cmath> // HUGE_VALF
 #include <cstddef> // std::size_t
-#include <type_traits> // std::is_floating_point
+#include <type_traits> // std::is_floating_point, std::is_arithmetic, std::enable_if
 
 namespace OFX {
 // The smallest exact value that float rounds to inf: 2^128 - 2^103 (halfway between FLT_MAX and
@@ -314,6 +314,37 @@ inline double
 mergeLimitValue(const MergeLimit& v)
 {
     return v.value();
+}
+
+// a / b in a formula that computes on T, float, double or MergeLimit: the plain division on floating-point numbers
+// (x / 0 is +-inf or NaN, as with /; at least one operand is floating-point, so that it never divides as integers),
+// and on MergeLimit (either operand), a divided by the leading term of b (MergeLimit::leadingTerm), which keeps the
+// limit of a / b where b has several terms: dropping b's terms of lower degree changes only the quotient's terms of
+// lower degree, which change a limit computed from the quotient only where its constant term cancels exactly later
+// in the formula. b must not be a zero MergeLimit (MergeLimit::isZero), which can't be divided by.
+template <typename A, typename B,
+          typename std::enable_if<std::is_arithmetic<A>::value && std::is_arithmetic<B>::value &&
+                                  ( std::is_floating_point<A>::value || std::is_floating_point<B>::value ),
+                                  int>::type = 0>
+inline auto
+limitDiv(A a,
+         B b) -> decltype(a / b)
+{
+    return a / b;
+}
+
+// two integers (or bools) would divide as integers, or convert to MergeLimit: refused
+template <typename A, typename B,
+          typename std::enable_if<std::is_arithmetic<A>::value && std::is_arithmetic<B>::value &&
+                                  !std::is_floating_point<A>::value && !std::is_floating_point<B>::value,
+                                  int>::type = 0>
+void limitDiv(A, B) = delete;
+
+inline MergeLimit
+limitDiv(const MergeLimit& a,
+         const MergeLimit& b)
+{
+    return a / MergeLimit::leadingTerm(b);
 }
 
 // The limit of a matrix row applied to a pixel, m[0] p[0] + ... + m[n-1] p[n-1] (summed in this order), every

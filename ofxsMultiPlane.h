@@ -73,6 +73,10 @@
 #define kMultiPlanePlaneParamOptionNone "none"
 #define kMultiPlanePlaneParamOptionNoneLabel "None"
 
+// The error of a render that reads a channel or a plane that its input lacks, such as the kept missing option of a
+// menu (FetchChoiceParamOptions::keepMissingOption): MultiPlaneEffect::getClipComponentsWithMissingMessage()'s default
+#define kMultiPlaneMessageMissingChannels "Cannot find requested channels in input"
+
 #define kMultiPlaneProcessAllPlanesParam "processAllPlanes"
 #define kMultiPlaneProcessAllPlanesParamLabel "All Planes"
 #define kMultiPlaneProcessAllPlanesParamHint "When checked all planes in input will be processed and output to the same plane as in input. It is useful for example to apply a Transform effect on all planes."
@@ -442,7 +446,11 @@ public:
         bool keepMissingOption = false;
         std::vector<OFX::Clip*> dependsClips;
 
-        static FetchChoiceParamOptions createFetchChoiceParamOptionsForInputChannel()
+        // The options of an input channel menu, and of an output plane selector. keepMissingOption sets the field
+        // of the same name: a menu fetched with true is described with keepsMissingOption true as well
+        // (describeInContextAddPlaneChoice(), describeInContextAddPlaneChannelChoice()), so that a loaded option is
+        // kept too.
+        static FetchChoiceParamOptions createFetchChoiceParamOptionsForInputChannel(bool keepMissingOption = false)
         {
             FetchChoiceParamOptions ret;
             ret.splitPlanesIntoChannelOptions = true;
@@ -450,10 +458,11 @@ public:
             ret.addConstantOptions = true;
             ret.isOutputPlaneChoice = false;
             ret.hideIfClipDisconnected = false;
+            ret.keepMissingOption = keepMissingOption;
             return ret;
         }
 
-        static FetchChoiceParamOptions createFetchChoiceParamOptionsForOutputPlane()
+        static FetchChoiceParamOptions createFetchChoiceParamOptionsForOutputPlane(bool keepMissingOption = false)
         {
             FetchChoiceParamOptions ret;
             ret.splitPlanesIntoChannelOptions = false;
@@ -461,6 +470,7 @@ public:
             ret.addConstantOptions = false;
             ret.isOutputPlaneChoice = true;
             ret.hideIfClipDisconnected = false;
+            ret.keepMissingOption = keepMissingOption;
             return ret;
         }
     };
@@ -558,6 +568,22 @@ public:
 
 protected:
     /**
+     * @brief MultiPlaneEffect::getClipComponents(), for a plug-in that overrides getClipComponents() and calls it: when
+     * it fails (kOfxStatFailed, a menu whose selected option its clip lacks: a kept missing option,
+     * FetchChoiceParamOptions::keepMissingOption), it also sets the persistent error message, so that the user sees the
+     * render's error as soon as the layer goes missing (a host may render nothing once this action fails; Natron
+     * renders all the same). Then, if passThroughClip is not NULL, it is the pass-through clip, whatever the status.
+     * Returns the status of MultiPlaneEffect::getClipComponents(). message is not NULL.
+     * The message stays until the plug-in clears it: its render() calls clearPersistentMessage() first, and sets the
+     * message again if a channel is still missing. On a host without the message suite V2 (an OFX 1.4 host may lack
+     * it), nothing is posted, and the status is the same.
+     **/
+    OfxStatus getClipComponentsWithMissingMessage(const ClipComponentsArguments& args,
+                                                  ClipComponentsSetter& clipComponents,
+                                                  const OFX::Clip* passThroughClip,
+                                                  const char* message = kMultiPlaneMessageMissingChannels);
+
+    /**
      * @brief Selects what getPlaneNeeded() returns, in a channel menu (one fetched with splitPlanesIntoChannelOptions),
      * for Color.R of a connected clip whose color plane has one channel (an Alpha-only clip). Plane menus are not
      * affected.
@@ -580,12 +606,15 @@ namespace Factory {
  * @brief Add a dynamic choice parameter to select a plane.
  * This should only be called for effects that flag kFnOfxImageEffectPropMultiPlanar=1 and
  * if the host supports multi-plane suite v2 and dynamic choice parameters.
+ * @param keepsMissingOption If true, calls setChoiceKeepsMissingOption() on it: pass true for a menu that the effect
+ * fetches with FetchChoiceParamOptions::keepMissingOption.
  **/
 OFX::ChoiceParamDescriptor* describeInContextAddPlaneChoice(OFX::ImageEffectDescriptor &desc,
                                                             OFX::PageParamDescriptor* page,
                                                             const std::string& name,
                                                             const std::string& label,
-                                                            const std::string& hint);
+                                                            const std::string& hint,
+                                                            bool keepsMissingOption = false);
 
 
 /**
@@ -598,6 +627,10 @@ OFX::BooleanParamDescriptor* describeInContextAddAllPlanesOutputCheckbox(OFX::Im
  * @brief Add a dynamic choice parameter to select a channel among planes available in one or multiple source clips.
  * With addNoneOption, its first option is "None" (fetch it with FetchChoiceParamOptions::addNoneOption), and the
  * other options follow it: a default given by index counts it.
+ * @param keepsMissingOption If true, calls setChoiceKeepsMissingOption() on it: pass true for a menu that the effect
+ * fetches with FetchChoiceParamOptions::keepMissingOption.
+ * The three bools come last, in the order addConstants, addNoneOption, keepsMissingOption: name each in a comment
+ * at the call, so that their order is visible.
  **/
 OFX::ChoiceParamDescriptor* describeInContextAddPlaneChannelChoice(OFX::ImageEffectDescriptor &desc,
                                                                    OFX::PageParamDescriptor* page,
@@ -606,18 +639,20 @@ OFX::ChoiceParamDescriptor* describeInContextAddPlaneChannelChoice(OFX::ImageEff
                                                                    const std::string& label,
                                                                    const std::string& hint,
                                                                    bool addConstants = true,
-                                                                   bool addNoneOption = false);
+                                                                   bool addNoneOption = false,
+                                                                   bool keepsMissingOption = false);
 
 /**
  * @brief Tell the host that the plug-in keeps the menu's missing option: call it in describe on each menu, described
  * by describeInContextAddPlaneChoice() or describeInContextAddPlaneChannelChoice(), that the effect fetches with
- * FetchChoiceParamOptions::keepMissingOption (Mask From Input's menus of the input's layers set it themselves,
- * describeInContextAddInputChannelChoice()). It sets Natron's kNatronOfxParamPropChoiceKeepsMissingOption, with which
- * a host that loads a project or a preset whose selected option is not among the menu's options gives the plug-in that
- * option, appended after them, with the label that the host gives it (Natron's is the option's name), so that
- * buildChannelMenus() keeps it as when the clips lose it; it keeps that label until the clips have the option again.
- * Other hosts ignore it. On a menu fetched without keepMissingOption, the first build drops that option, and the host
- * gives the value as without the property. param is not null.
+ * FetchChoiceParamOptions::keepMissingOption, or give those their keepsMissingOption argument, which calls it (Mask
+ * From Input's menus of the input's layers set it themselves, describeInContextAddInputChannelChoice()). It sets
+ * Natron's kNatronOfxParamPropChoiceKeepsMissingOption, with which a host that loads a project or a preset whose
+ * selected option is not among the menu's options gives the plug-in that option, appended after them, with the label
+ * that the host gives it (Natron's is the option's name), so that buildChannelMenus() keeps it as when the clips lose
+ * it; it keeps that label until the clips have the option again. Other hosts ignore it. On a menu fetched without
+ * keepMissingOption, the first build drops that option, and the host gives the value as without the property. param
+ * is not null.
  **/
 void setChoiceKeepsMissingOption(OFX::ChoiceParamDescriptor* param);
 

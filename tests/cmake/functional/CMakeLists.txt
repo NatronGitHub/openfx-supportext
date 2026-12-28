@@ -251,6 +251,10 @@ add_subdirectory(otherdir)
 #      formula in double, bit for bit; mul0 (ofxsNonFinite.h) is 0 when a factor is 0, whatever the other; and
 #      the components helpers of ofxsMerging.h convert a pixel to the Output's components, ask for a connected
 #      clip's own RGBA, RGB or Alpha, and tell when an input's components differ from the Output's;
+#      ofxsFrameRangeToInts (ofxsAnalysisScope.h) gives the whole frames of a range, clamped to the int range;
+#      the curve colours of ofxsParamHelpers.h are those of the plug-ins; ofxsClipPreferences.h's Output follows
+#      the shown clip while an analysis input keeps its own depth, as the spec allows in each context and host;
+#      and ofxsForRows (ofxsForRows.h) covers the rows once, at most one range per thread and per row;
 #    - filter_ties: ofxsNearestPixel() takes a source position within 1e-9 pixel of an edge as on the edge, and
 #      Impulse and Box give the exact source pixel of a 90-degree rotation at PAR 16/15 (openfx-misc#492).
 #      Header-only, as prefilter_roi;
@@ -264,7 +268,9 @@ add_subdirectory(otherdir)
 #      channel menu lists the planes created on the effect only if it asks for them, and can have a None
 #      option (#372); getPlaneNeeded reads the selector and "All planes" at the time it is given (#474); a menu
 #      with keepMissingOption keeps its selected option, last, when its clips lose it, and getPlaneNeeded fails for
-#      it (in a channel menu of a disconnected clip, the constant 0); the color plane among the created planes
+#      it (in a channel menu of a disconnected clip, the constant 0), the describe helpers' and the fetch options'
+#      keepsMissingOption arguments set it, and getClipComponentsWithMissingMessage posts the missing-channel error
+#      when getClipComponents fails; the color plane among the created planes
 #      (Natron lists it there) is skipped, without an assert (asserts on, NDEBUG or not);
 #    - mask_fringe_premult_invert: the Fringe of the shared mask block and the Invert of the shared (un)premult
 #      block (ofxsMaskMix.h) give the weights and quotients of openfx-misc's reference cases, and their
@@ -281,7 +287,7 @@ add_subdirectory(otherdir)
 #    - merging: the Merge operators of ofxsMerging.h keep an infinite input (Plus of inf is inf), and
 #      give the limit of their formula where it would make a NaN (inf - inf, inf * 0, inf / inf), each
 #      infinity being the same huge value; the HSL modes give no NaN; MergeLimit's operator<, mergeLimitValue(),
-#      mergeLimitDot(), leadingTerm() and isZero(), which the colour plug-ins use; the fast path of ordinary inputs (#441), and
+#      mergeLimitDot(), leadingTerm(), isZero() and limitDiv(), which the colour plug-ins use; the fast path of ordinary inputs (#441), and
 #      mergePixels() on rows with and without non-finite values (within a few ulp of mergePixel() in float), also
 #      in place, and on 8-bit and 16-bit rows;
 #      the output check of the operators that compute their plain formula on every input (a non-finite result

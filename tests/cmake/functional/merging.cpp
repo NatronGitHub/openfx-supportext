@@ -33,7 +33,9 @@
 //   std::max and OFX::luminance's Maximum work; a strict weak ordering), mergeLimitValue(), mergeLimitDot(), bit
 //   for bit the sum written out, MergeLimit::leadingTerm() (the term of highest degree, d / M where the constant term cancels
 //   exactly, 0 for a zero) and MergeLimit::isZero() (+-0, M - M; not a NaN coefficient), and the limit of a chromaticity
-//   X / (X + Y + Z) with infinite channels, divided by the leading term of its divisor.
+//   X / (X + Y + Z) with infinite channels, divided by the leading term of its divisor; limitDiv(), the plain division
+//   on numbers and a / leadingTerm(b) on MergeLimit, which openfx-misc's Merge 3, HueCorrect and ChromaBlur wrote
+//   each for themselves.
 // Why: an infinite value is a valid result, which the operator that receives it must not clamp; a NaN is the
 // responsibility of the operator that would make it.
 //
@@ -41,9 +43,11 @@
 //
 // The checks pass constants beyond the float range (1e39) to the conversions, and MSVC, once it has inlined
 // roundFromDouble(), folds its first T(v) although its range test excludes such a value, and warns of an
-// overflow in constant arithmetic (C4756). Plug-ins convert pixel values, never such constants.
+// overflow in constant arithmetic (C4756). Plug-ins convert pixel values, never such constants. The limitDiv()
+// checks divide a constant by a constant zero, which must give +inf as the plain division does, and MSVC warns of a
+// potential division by zero (C4723) in the inlined limitDiv(); plug-ins divide pixel values.
 #ifdef _MSC_VER
-#pragma warning(disable : 4756)
+#pragma warning(disable : 4723 4756)
 #endif
 
 #include <algorithm>
@@ -53,6 +57,8 @@
 #include <cstdio>
 #include <cstring>
 #include <limits>
+#include <type_traits>
+#include <utility> // std::declval
 #include <vector>
 
 #include "SxCheck.h"
@@ -469,6 +475,54 @@ checkLeadingTerm()
     check(MergeLimit::isZero(M - M + 0.) ? 1.f : 0.f, 1.f, "X / (X + Y + Z): inf - inf + 0 is a zero divisor");
 }
 
+// whether limitDiv(A(), B()) compiles
+template <typename A, typename B, typename = void>
+struct LimitDivCompiles
+    : std::false_type
+{
+};
+template <typename A, typename B>
+struct LimitDivCompiles<A, B, decltype( (void)OFX::MergeImages2D::limitDiv( std::declval<A>(), std::declval<B>() ) )>
+    : std::true_type
+{
+};
+
+// limitDiv(): a / b on numbers, in the type of a / b; on MergeLimit (either operand), a / leadingTerm(b) exactly, the
+// limit of a / b, the helper of the plug-ins' formulas that compute on float, double or MergeLimit
+void
+checkLimitDiv()
+{
+    using OFX::MergeImages2D::MergeLimit;
+    using OFX::MergeImages2D::limitDiv;
+    static_assert(std::is_same<decltype( limitDiv(1.f, 2.f) ), float>::value, "limitDiv of floats is a float");
+    static_assert(std::is_same<decltype( limitDiv(1., 2.f) ), double>::value, "limitDiv of a double is a double");
+    static_assert(std::is_same<decltype( limitDiv(1., MergeLimit(2.)) ), MergeLimit>::value,
+                  "limitDiv with a MergeLimit is a MergeLimit");
+    static_assert(std::is_same<decltype( limitDiv(1.f, 2) ), float>::value, "limitDiv of a float by an int is a float");
+    static_assert(!LimitDivCompiles<int, int>::value && !LimitDivCompiles<bool, int>::value,
+                  "limitDiv refuses two integers: it would divide as integers");
+    check(limitDiv(3.f, 2.f), 1.5f, "limitDiv(3, 2) is 1.5");
+    check( (float)limitDiv(1., 3.f), (float)(1. / 3.f), "limitDiv(1., 3.f) is 1. / 3.f" );
+    check(limitDiv(1.f, 0.f), inf, "limitDiv(1, 0) is +inf, as 1 / 0");
+    const MergeLimit M(inf);
+    const MergeLimit one(1.);
+    // the same as a / leadingTerm(b): no difference in any coefficient
+    // (a divisor of degree -1, 2 / M, needs a dividend of degree 1 at most: MergeLimit's operator/)
+    const MergeLimit dividends[] = { one, M, M + 3., (M + 2.) / M - one };
+    const MergeLimit divisors[] = { MergeLimit(2.), M, M + M + 1., M * M * 0.5 - M + 4., (M + 2.) / M - one };
+    for (const MergeLimit& a : dividends) {
+        for (const MergeLimit& b : divisors) {
+            const MergeLimit d = limitDiv(a, b) - a / MergeLimit::leadingTerm(b);
+            check(MergeLimit::isZero(d) ? 1.f : 0.f, 1.f, "limitDiv(a, b) is a / leadingTerm(b)");
+        }
+    }
+    // limits: M / (M + M + 1) is 1 / 2, M^2 / (M + 3) is M, 1 / (2 M) is 0, M / 2 is +inf; a number and a MergeLimit
+    check( (float)limitDiv(M, M + M + 1.).value(), 0.5f, "limitDiv(M, M + M + 1) is 1 / 2" );
+    check(isTerm(limitDiv(M * M, M + 3.), 1., 1) ? 1.f : 0.f, 1.f, "limitDiv(M^2, M + 3) is M");
+    check(isTerm(limitDiv(1., M + M), 0.5, -1) ? 1.f : 0.f, 1.f, "limitDiv(1., M + M) is 1 / (2 M)");
+    check( (float)limitDiv(M, 2.f).value(), inf, "limitDiv(M, 2.f) is +inf" );
+}
+
 // the bits of v and expected are equal, or both are NaN
 void
 checkSame(float v,
@@ -816,6 +870,7 @@ main()
     checkIntegerRows();
     checkLimitHelpers();
     checkLeadingTerm();
+    checkLimitDiv();
     checkFastPath();
     checkFloatDeviation();
     checkOutputCheck();

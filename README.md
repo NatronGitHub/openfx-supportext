@@ -61,8 +61,9 @@ their sources and what they link.
   [ofxsCopier.h](ofxsCopier.h), [ofxsCoords.h](ofxsCoords.h) (pixel and
   canonical coordinates), [ofxsMatrix2D.h](ofxsMatrix2D.h),
   [ofxsMacros.h](ofxsMacros.h), [ofxsNonFinite.h](ofxsNonFinite.h)
-  (comparison-only clamps of non-finite values), and the plug-in side thread
-  suite [ofxsThreadSuite.h](ofxsThreadSuite.h) (`THREADS`, and `OPENMP`).
+  (comparison-only clamps of non-finite values), the plug-in side thread
+  suite [ofxsThreadSuite.h](ofxsThreadSuite.h) (`THREADS`, and `OPENMP`), and
+  [ofxsForRows.h](ofxsForRows.h) (a loop over rows on the host's threads).
 - Masking, mixing and merging: [ofxsMaskMix.h](ofxsMaskMix.h),
   [ofxsMerging.h](ofxsMerging.h) (the Merge operators),
   [ofxsImageBlenderMasked.h](ofxsImageBlenderMasked.h) and
@@ -115,8 +116,10 @@ their sources and what they link.
 - Params and files: [ofxsParamHelpers.h](ofxsParamHelpers.h),
   [ofxsFormatResolution.h](ofxsFormatResolution.h),
   [ofxsFileOpen.h](ofxsFileOpen.h) (`FILEOPEN`), [ofxsLut.h](ofxsLut.h)
-  (colour-space and bit-depth conversions, `LUT`), and
-  [ofxsAnalysisScope.h](ofxsAnalysisScope.h) (the scope of an analysis).
+  (colour-space and bit-depth conversions, `LUT`),
+  [ofxsAnalysisScope.h](ofxsAnalysisScope.h) (the scope of an analysis), and
+  [ofxsClipPreferences.h](ofxsClipPreferences.h) (an Output that follows one
+  input while analysis inputs keep their own depth).
 - Overlays and interacts: [ofxsOverlayDraw.h](ofxsOverlayDraw.h) (OpenGL or
   the OFX 1.5 DrawSuite, `OVERLAY`), [ofxsOGLTextRenderer.h](ofxsOGLTextRenderer.h)
   (`TEXT`), [ofxsPositionInteract.h](ofxsPositionInteract.h)

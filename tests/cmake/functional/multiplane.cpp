@@ -95,15 +95,20 @@
 //   selected uv.U, B.uv.V and uv, last, with the same name and label; uv.V, not selected, is gone; a menu without
 //   keepMissingOption loses uv.U;
 // - getPlaneNeeded fails for a kept option, with the menu's clip (B) and a plane without components: the plug-in
-//   takes its missing-channel path; while B is disconnected, the kept channel is the constant 0, as every channel of
-//   a disconnected clip (#326) (a plane menu still fails, not checked);
+//   takes its missing-channel path; getClipComponentsWithMissingMessage() then fails with the persistent error
+//   message (kMultiPlaneMessageMissingChannels, or the plug-in's), and posts nothing while every option is present;
+//   it sets the pass-through clip that it is given either way, and throws nothing without the message suite; while
+//   B is disconnected, the kept channel is the constant 0, as every channel of a disconnected clip (#326) (a plane
+//   menu still fails, not checked);
 // - another rebuild keeps it once; when B gets uv back, uv.U is B's channel again, once, and uv.V is back;
 // - nothing is added when the selected option is one that the clips have (the constant 1, a built-in channel);
 // - a hard-coded layer (Forward) that B loses: the kept Forward.U fails too, on B, and is 0 while B is disconnected;
 //   with dynamic choices, only the color plane is hard-coded, so such an option fails in a menu without
 //   keepMissingOption as well (without dynamic choices, 3 checks that it is still the hard-coded channel).
 // - Factory::setChoiceKeepsMissingOption() sets kNatronOfxParamPropChoiceKeepsMissingOption to 1 on the descriptor
-//   (the describe helpers don't), and throws nothing on a host that refuses it;
+//   (the describe helpers don't, unless their keepsMissingOption argument is true), and throws nothing on a host that
+//   refuses it; the fetch options' factories with keepMissingOption true set the field (the menus above use them),
+//   and leave it false by default;
 // - a load whose saved option B lacks (uv.U, B.uv.U, the uv plane), given by the host after the described options with
 //   its name as its label and selected (with option names, as Natron, the host with the property): the menus with
 //   keepMissingOption keep it last, once, with that label (the plane menu's uv, not uv's label), after two rebuilds,
@@ -144,6 +149,7 @@
 #endif
 
 #include <algorithm>
+#include <cstdarg>
 #include <cstdio>
 #include <cstring>
 #include <map>
@@ -742,17 +748,15 @@ public:
         : MPE(handle)
     {
         OFX::Clip* b = fetchClip("B");
-        FetchChoiceParamOptions keep = FetchChoiceParamOptions::createFetchChoiceParamOptionsForInputChannel();
+        FetchChoiceParamOptions keep = FetchChoiceParamOptions::createFetchChoiceParamOptionsForInputChannel(true);
         keep.dependsClips.push_back(b);
-        keep.keepMissingOption = true;
         fetchDynamicMultiplaneChoiceParameter(kKeep, keep);
         FetchChoiceParamOptions two = keep;
         two.dependsClips.insert(two.dependsClips.begin(), fetchClip("A"));
         fetchDynamicMultiplaneChoiceParameter(kKeepTwo, two);
-        FetchChoiceParamOptions plane = FetchChoiceParamOptions::createFetchChoiceParamOptionsForOutputPlane();
+        FetchChoiceParamOptions plane = FetchChoiceParamOptions::createFetchChoiceParamOptionsForOutputPlane(true);
         plane.isOutputPlaneChoice = false;
         plane.dependsClips.push_back(b);
-        plane.keepMissingOption = true;
         fetchDynamicMultiplaneChoiceParameter(kKeepPlane, plane);
         FetchChoiceParamOptions noKeep = FetchChoiceParamOptions::createFetchChoiceParamOptionsForInputChannel();
         noKeep.dependsClips.push_back(b);
@@ -767,6 +771,8 @@ public:
         getClipPreferences(setter); // builds the menus (a host other than Natron 3)
     }
 
+    using MPE::getClipComponentsWithMissingMessage; // protected, for a plug-in's getClipComponents
+
 private:
     void render(const OFX::RenderArguments& /*args*/) OVERRIDE {}
 };
@@ -777,6 +783,82 @@ optionsOf(SxMock::Param& p,
           bool names)
 {
     return p.props.s[names ? kOfxParamPropChoiceEnum : kOfxParamPropChoiceOption];
+}
+
+// the effect's persistent message ("<type>: <message>"), empty if none
+std::string gMessage;
+
+OfxStatus
+setMessage(void*,
+           const char* type,
+           const char*,
+           const char* format,
+           ...)
+{
+    char msg[256];
+    va_list ap;
+    va_start(ap, format);
+    std::vsnprintf(msg, sizeof(msg), format, ap);
+    va_end(ap);
+    gMessage = std::string(type) + ": " + msg;
+
+    return kOfxStatOK;
+}
+
+OfxStatus
+clearMessage(void*)
+{
+    gMessage.clear();
+
+    return kOfxStatOK;
+}
+
+// MultiPlaneEffect::getClipComponentsWithMissingMessage(), with A as the pass-through clip (getClipComponents() sets
+// B's, the menus' clip): the status of getClipComponents() (kOfxStatFailed if fails), the persistent error message
+// only then (the default one, then a plug-in's own), A as the pass-through clip either way, and on a host without the
+// message suite, the same status and no exception
+void
+checkMissingMessage(KeepEffect& effect,
+                    bool fails,
+                    const std::string& host)
+{
+    static OfxMessageSuiteV2 ms;
+    ms.setPersistentMessage = setMessage;
+    ms.clearPersistentMessage = clearMessage;
+    OfxMessageSuiteV2* const saved = OFX::Private::gMessageSuiteV2;
+    std::map<std::string, std::string> propNames;
+    for (const char* name : { "A", "B", kOfxImageEffectOutputClipName }) {
+        propNames[name] = std::string(kFnOfxImageEffectActionGetClipComponentsPropString) + name;
+    }
+    const OFX::ClipComponentsArguments args = { 0., 0 };
+    const OfxStatus expected = fails ? kOfxStatFailed : kOfxStatOK;
+    const std::string what = fails ? "a kept missing option: " : "every option present: ";
+    for (const char* message : { (const char*)NULL, "Cannot find the vectors" }) {
+        for (const bool suite : { true, false }) {
+            OFX::Private::gMessageSuiteV2 = suite ? &ms : NULL;
+            gMessage.clear();
+            SxMock::Props out;
+            OFX::ClipComponentsSetter comps(OFX::PropertySet( out.handle() ), propNames);
+            OfxStatus st = kOfxStatErrUnknown;
+            bool threw = false;
+            try {
+                st = message ? effect.getClipComponentsWithMissingMessage(args, comps, effect.fetchClip("A"), message)
+                             : effect.getClipComponentsWithMissingMessage(args, comps, effect.fetchClip("A"));
+            } catch (...) {
+                threw = true;
+            }
+            const std::string posted = !fails ? "" : std::string(kOfxMessageError) + ": " +
+                                       (message ? message : kMultiPlaneMessageMissingChannels);
+            const std::string id = what + (message ? "a plug-in's message" : "the default message") +
+                                   (suite ? "" : ", no message suite") + host;
+            check(!threw && st == expected, id, "getClipComponentsWithMissingMessage: getClipComponents' status");
+            check(gMessage == (suite ? posted : ""), id,
+                  "getClipComponentsWithMissingMessage: the message, on failure only");
+            check(out.s[kFnOfxImageEffectPropPassThroughClip] == std::vector<std::string>{"A"}, id,
+                  "getClipComponentsWithMissingMessage: the pass-through clip is A");
+        }
+    }
+    OFX::Private::gMessageSuiteV2 = saved;
 }
 
 // selects the option s, as a host that keeps the selected option by name when the menu changes (Natron, also 2.5.0)
@@ -791,6 +873,12 @@ select(SxMock::Param& p,
 void
 runKeepMissing()
 {
+    typedef MPE::FetchChoiceParamOptions Options;
+    check(Options::createFetchChoiceParamOptionsForInputChannel(true).keepMissingOption &&
+          Options::createFetchChoiceParamOptionsForOutputPlane(true).keepMissingOption &&
+          !Options::createFetchChoiceParamOptionsForInputChannel().keepMissingOption &&
+          !Options::createFetchChoiceParamOptionsForOutputPlane().keepMissingOption,
+          "the fetch options' factories set keepMissingOption as given, false by default");
     OFX::ImageEffectHostDescription* hd = OFX::getImageEffectHostDescription();
     const OFX::ImageEffectHostDescription saved = *hd;
     hd->isMultiPlanar = true;
@@ -836,6 +924,25 @@ runKeepMissing()
         const std::map<std::string, std::vector<int> >& li = dmock.params.params[kKeep]->props.i;
         check(!threw && li.find(kNatronOfxParamPropChoiceKeepsMissingOption) == li.end(),
               "describe: setChoiceKeepsMissingOption() on a host without the property throws nothing");
+        // a channel menu described with the default keepsMissingOption, on a host that has the property: unset
+        OFX::MultiPlane::Factory::describeInContextAddPlaneChannelChoice(desc, NULL, std::vector<std::string>{"B"},
+                                                                         "k_channel_default", "Channel", "");
+        const std::map<std::string, std::vector<int> >& ci = dmock.params.params["k_channel_default"]->props.i;
+        check(ci.find(kNatronOfxParamPropChoiceKeepsMissingOption) == ci.end(),
+              "describe: the channel menu doesn't set kNatronOfxParamPropChoiceKeepsMissingOption by default");
+        // the describe helpers' keepsMissingOption argument calls it
+        OFX::MultiPlane::Factory::describeInContextAddPlaneChoice(desc, NULL, kNoKeep, "Plane", "",
+                                                                  /*keepsMissingOption=*/ true);
+        OFX::MultiPlane::Factory::describeInContextAddPlaneChannelChoice(desc, NULL, std::vector<std::string>{"B"},
+                                                                         kKeepTwo, "Keep", "", /*addConstants=*/ true,
+                                                                         /*addNoneOption=*/ false,
+                                                                         /*keepsMissingOption=*/ true);
+        for (const char* name : { kNoKeep, kKeepTwo }) {
+            const std::map<std::string, std::vector<int> >& ki = dmock.params.params[name]->props.i;
+            check(ki.find(kNatronOfxParamPropChoiceKeepsMissingOption) != ki.end() &&
+                  ki.at(kNatronOfxParamPropChoiceKeepsMissingOption) == std::vector<int>{1}, name,
+                  "describe: keepsMissingOption true sets kNatronOfxParamPropChoiceKeepsMissingOption to 1");
+        }
 #else
         (void)d;
 #endif
@@ -884,6 +991,7 @@ runKeepMissing()
         select(pn, names, u);
         const std::size_t nk = optionsOf(pk, names).size(), nt = optionsOf(pt, names).size(), np = optionsOf(pp, names).size();
         check(pk.value[0] >= 0 && pt.value[0] >= 0 && pp.value[0] >= 0 && pn.value[0] >= 0, "uv is in the menus" + host);
+        checkMissingMessage(effect, false, host);
 
         // B loses uv: the menus that keep their missing option have it last, with its name and label
         b.s[kFnOfxImageEffectPropComponentsPresent] = { kOfxMultiplaneColorPlaneID };
@@ -917,6 +1025,7 @@ runKeepMissing()
         ret = effect.getPlaneNeeded(0., kKeepPlane, &clip, &got, &channel);
         check(ret == MPE::eGetPlaneNeededRetCodeFailed && clip && clip->name() == "B",
               "plane menu: getPlaneNeeded fails for the kept uv, on B" + host);
+        checkMissingMessage(effect, true, host);
         // ... and gives the constant 0 while B is disconnected, as for any channel of a disconnected clip (#326)
         b.i[kOfxImageClipPropConnected] = { 0 };
         ret = effect.getPlaneNeeded(0., kKeep, &clip, &got, &channel);

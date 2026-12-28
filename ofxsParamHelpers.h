@@ -150,6 +150,13 @@ ofxsChoiceToEnumForRender(ImageEffect& effect,
     return *e;
 }
 
+// The UI colours (setUIColour) of the red, green, blue and alpha curves of a parametric param, shared by the
+// curve plug-ins so that their curves look the same.
+constexpr OfxRGBColourD kOfxsCurveColourRed = { 0.711519527404004, 0.164533420851110, 0.164533420851110 };
+constexpr OfxRGBColourD kOfxsCurveColourGreen = { 0., 0.546986106552894, 0. };
+constexpr OfxRGBColourD kOfxsCurveColourBlue = { 0.288480472595996, 0.288480472595996, 0.835466579148890 };
+constexpr OfxRGBColourD kOfxsCurveColourAlpha = { 0.398979, 0.398979, 0.398979 };
+
 // Normalised defaults
 
 // Whether the host ignores kOfxParamPropDefaultCoordinateSystem: a host property, so one flag is
