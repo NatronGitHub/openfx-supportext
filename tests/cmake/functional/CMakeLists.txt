@@ -285,7 +285,7 @@ add_subdirectory(otherdir)
 #    - merging: the Merge operators of ofxsMerging.h keep an infinite input (Plus of inf is inf), and
 #      give the limit of their formula where it would make a NaN (inf - inf, inf * 0, inf / inf), each
 #      infinity being the same huge value; the HSL modes give no NaN; MergeLimit's operator<, mergeLimitValue(),
-#      mergeLimitDot(), leadingTerm() and isZero(), which the colour plug-ins use; the fast path of ordinary inputs (#441), and
+#      mergeLimitDot(), leadingTerm(), isZero() and limitDiv(), which the colour plug-ins use; the fast path of ordinary inputs (#441), and
 #      mergePixels() on rows with and without non-finite values (within a few ulp of mergePixel() in float), also
 #      in place, and on 8-bit and 16-bit rows;
 #      the output check of the operators that compute their plain formula on every input (a non-finite result
