@@ -6,24 +6,33 @@
 // plus the per-pixel path's term of Section 6, and of the CPU's class (NaN, +-inf, finite) but for class ties at the
 // overflow threshold; on noisy, mixed-sign and special-float plates (+-inf, NaN, values near FLT_MAX whose float sums
 // overflow where the CPU's double doesn't, subnormals); under the identity, half-pixel translations, a rotation with a
-// scale, a perspective, and at x near 7600. It prints the samples past R12 alone (which the path's term accepts) and
-// the largest error in units of R12, and eta, the largest absolute error of the normalized weights, which must stay at most 2^-20 (Section 4.1).
-// Supersampling (ofxsGPUTransformSuper, Box and Black Outside's edge included), Exact, Rows and Feline per pixel against
-// Transform3x3's CPU render of them, on transforms that scale down, with each path's term and decision ties (Sections
-// 3.3, 4.3 and 5), and Feline's constants against the CPU's.
-// With --study, the precision study of the design (Section 7.2) on 1920x1080 plates instead, one line per case.
+// scale, a perspective, and at x near 7600; and eta, the largest absolute error of the normalized weights, at most
+// 2^-20 (Section 4.1). Supersampling (ofxsGPUTransformSuper, Box and Black Outside's edge included), Exact, Rows and
+// Feline per pixel against Transform3x3's CPU render of them, on transforms that scale down, with each path's term and
+// decision ties (Sections 3.3, 4.3 and 5), on the same plates and a sparse plate of special values, whose values are
+// compared wherever the footprint holds no infinity, NaN or value near FLT_MAX; and Feline's constants against the
+// CPU's. It prints, per kernel and plate, the samples compared, those past R12 alone (which the path's term accepts),
+// the largest error in units of R12, the class ties and the special plates' samples left out of the value comparison.
+// The cases run on every core ($SX_GPU_RESAMPLE_THREADS sets the count: 4 under ctest); a device's launches run one
+// at a time. With --study, the precision study of the design (Section 7.2) on 1920x1080 plates instead, one line per
+// case.
 //
 // Why: the kernel is the GPU's twin of the CPU's per-pixel interpolation, and the reference build runs the same
 // source on every platform, without a GPU, so that its arithmetic is checked in CI.
 //
 // Prints one line per failed check, and exits with 0 if all passed.
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <exception>
+#include <memory>
+#include <mutex>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include "SxCheck.h"
@@ -36,9 +45,6 @@ OFXS_GPU_REFERENCE_BEGIN
 OFXS_GPU_REFERENCE_END
 
 #ifdef SX_RESAMPLE_DEVICE
-#include <algorithm>
-#include <memory>
-
 #include "ofxsGPU.h"
 #include "gpu_runtime_device.h"
 
@@ -53,7 +59,7 @@ namespace R = OFX::GPUReference;
 // the kernel that render() runs: ofxsGPUTransformNone, ofxsGPUTransformSuper, ofxsGPUTransformExact,
 // ofxsGPUTransformRows (with gRowsTable, the filter's table: ofxsGPUTransformRowsTable) or ofxsGPUTransformFeline
 enum Kernel { eKernelNone = 0, eKernelSuper, eKernelExact, eKernelRows, eKernelFeline };
-[[maybe_unused]] constexpr int kKernels = 5; // (the device report's)
+constexpr int kKernels = 5;
 Kernel gKernel = eKernelNone;
 std::vector<float> gRowsTable( OFX::kOfxsGPURowsTableFloats, 0.f );
 // a Box corner within this much (relative, at least 1 pixel's worth) of a source pixel edge may round to either side
@@ -62,22 +68,68 @@ std::vector<float> gRowsTable( OFX::kOfxsGPURowsTableFloats, 0.f );
 constexpr double kBoxCornerEta = 1.4210854715202004e-14; // 2^-46
 long gSuperTies = 0; // the ties of Box that the Supersampling and Exact checks found: its corners, its float integral's overflow
 
-// one launch of the reference build over p.win, into d, the output image of p.dstDesc
+// The checks' threads: $SX_GPU_RESAMPLE_THREADS, or one per hardware thread
+std::size_t
+checkThreads()
+{
+    const char* env = std::getenv("SX_GPU_RESAMPLE_THREADS");
+    const int n = env ? std::atoi(env) : 0;
+    const unsigned hw = std::thread::hardware_concurrency();
+
+    return (n > 0) ? (std::size_t)n : (hw > 0) ? (std::size_t)hw : 1;
+}
+
+// f(i) for each i in [0, n), on checkThreads() threads, this one included; the first exception is rethrown here
+template <class F>
 void
-referenceLaunch(const OfxsGPUTransformParams& p,
+parallelFor(std::size_t n,
+            const F& f)
+{
+    std::atomic<std::size_t> next(0);
+    std::mutex m;
+    std::exception_ptr error;
+    const auto worker = [&]() {
+        for (std::size_t i = next++; i < n; i = next++) {
+            try {
+                f(i);
+            } catch (...) {
+                const std::lock_guard<std::mutex> lock(m);
+                error = error ? error : std::current_exception();
+            }
+        }
+    };
+    std::vector<std::thread> threads;
+    for (std::size_t t = 1; t < (std::min)(checkThreads(), n); ++t) {
+        threads.emplace_back(worker);
+    }
+    worker();
+    for (std::thread& t : threads) {
+        t.join();
+    }
+    if (error) {
+        std::rethrow_exception(error);
+    }
+}
+
+#ifndef SX_RESAMPLE_DEVICE
+// one launch of the reference build of kernel (with table, Rows' filter table) over p.win, into d, the output image of
+// p.dstDesc
+void
+referenceLaunch(Kernel kernel,
+                const float* table,
+                const OfxsGPUTransformParams& p,
                 const Plate& src,
                 std::uint8_t* d)
 {
     const OfxRectI win = { p.win.x1, p.win.y1, p.win.x2, p.win.y2 };
     const std::uint8_t* s = reinterpret_cast<const std::uint8_t*>( src.data.data() );
-    if (gKernel == eKernelSuper) {
+    if (kernel == eKernelSuper) {
         R::forEachPixel(win, [&](int ix, int iy) { R::ofxsGPUTransformSuper(&p, s, d, ix, iy); });
-    } else if (gKernel == eKernelExact) {
+    } else if (kernel == eKernelExact) {
         R::forEachPixel(win, [&](int ix, int iy) { R::ofxsGPUTransformExact(&p, s, d, ix, iy); });
-    } else if (gKernel == eKernelRows) {
-        const float* t = gRowsTable.data();
-        R::forEachPixel(win, [&](int ix, int iy) { R::ofxsGPUTransformRows(&p, s, d, t, ix, iy); });
-    } else if (gKernel == eKernelFeline) {
+    } else if (kernel == eKernelRows) {
+        R::forEachPixel(win, [&](int ix, int iy) { R::ofxsGPUTransformRows(&p, s, d, table, ix, iy); });
+    } else if (kernel == eKernelFeline) {
         R::forEachPixel(win, [&](int ix, int iy) { R::ofxsGPUTransformFeline(&p, s, d, ix, iy); });
     } else {
         R::forEachPixel(win, [&](int ix, int iy) { R::ofxsGPUTransformNone(&p, s, d, ix, iy); });
@@ -85,13 +137,16 @@ referenceLaunch(const OfxsGPUTransformParams& p,
 }
 
 void
-referenceRender(const OfxsGPUTransformParams& p,
+referenceRender(Kernel kernel,
+                const float* table,
+                const OfxsGPUTransformParams& p,
                 const Plate& src,
                 std::vector<float>& out)
 {
     out.assign( (std::size_t)(p.win.x2 - p.win.x1) * (p.win.y2 - p.win.y1) * 4, -12345.f );
-    referenceLaunch( p, src, reinterpret_cast<std::uint8_t*>( out.data() ) );
+    referenceLaunch( kernel, table, p, src, reinterpret_cast<std::uint8_t*>( out.data() ) );
 }
+#endif
 
 #ifdef SX_RESAMPLE_DEVICE
 const char* const kKernelNames[kKernels] = { "ofxsGPUTransformNone", "ofxsGPUTransformSuper", "ofxsGPUTransformExact",
@@ -129,9 +184,12 @@ struct DeviceImage
     DeviceImage& operator=(const DeviceImage&) = delete;
 };
 
-// K launches of the kernel in one render, then the read back of the output: the time in ms
+// K launches of kernel (with table, Rows' filter table) in one render, then the read back of the output: the time in
+// ms
 double
-deviceRun(OfxsGPUTransformParams p,
+deviceRun(Kernel kernel,
+          const float* table,
+          OfxsGPUTransformParams p,
           DeviceImage& src,
           DeviceImage& dst,
           int K,
@@ -144,14 +202,14 @@ deviceRun(OfxsGPUTransformParams p,
     const auto t0 = std::chrono::steady_clock::now();
     {
         OFX::GPURender r = SxGPU::gpuRender(gDev->api(), gArgs);
-        if (gKernel == eKernelRows) {
-            const OFX::GPUBuffer table = r.upload( gRowsTable.data(), gRowsTable.size() );
+        if (kernel == eKernelRows) {
+            const OFX::GPUBuffer t = r.upload(table, OFX::kOfxsGPURowsTableFloats);
             for (int k = 0; k < K; ++k) {
-                r.launch( OFX::GPUKernels::sxGPUResampleKernels, kKernelNames[gKernel], p, { s, OFX::ofxsGPUOutput(d), table }, win );
+                r.launch( OFX::GPUKernels::sxGPUResampleKernels, kKernelNames[kernel], p, { s, OFX::ofxsGPUOutput(d), t }, win );
             }
         } else {
             for (int k = 0; k < K; ++k) {
-                r.launch( OFX::GPUKernels::sxGPUResampleKernels, kKernelNames[gKernel], p, { s, OFX::ofxsGPUOutput(d) }, win );
+                r.launch( OFX::GPUKernels::sxGPUResampleKernels, kKernelNames[kernel], p, { s, OFX::ofxsGPUOutput(d) }, win );
             }
         }
     }
@@ -194,61 +252,129 @@ deviceBandedRun(const OfxsGPUTransformParams& p,
     gDev->read( di.buffer, di.bytes, out.data() );
 }
 
-// samples where the device and the reference build differ in class, per kernel (None, Supersampling, Exact, Rows,
-// Feline) and content (smooth, noisy, mixed-sign, special), for the device report; only the special plate's overflows
-// should differ
-long gDeviceRefDiff[kKernels][4] = {};
-double gDeviceRefMax = 0.; // the largest |device - reference| / R12 of the reference
+#endif
 
-// the device's render, which the checks compare with the CPU, and its comparison with the reference build: of the same
-// class (the device's flushed subnormals aside, which are within the absolute floor)
+// the render of p by kernel (with table, Rows' filter table), on the device or by the reference build, which the checks
+// compare with the CPU
+void
+renderAs(Kernel kernel,
+         const float* table,
+         const OfxsGPUTransformParams& p,
+         const Plate& src,
+         std::vector<float>& out)
+{
+#ifdef SX_RESAMPLE_DEVICE
+    DeviceImage s(*gDev, src.bounds, src.data.data());
+    DeviceImage d( *gDev, OfxRectI{ p.win.x1, p.win.y1, p.win.x2, p.win.y2 }, nullptr );
+    deviceRun(kernel, table, p, s, d, 1, &out);
+#else
+    referenceRender(kernel, table, p, src, out);
+#endif
+}
+
 void
 render(const OfxsGPUTransformParams& p,
        const Plate& src,
        std::vector<float>& out)
 {
-    DeviceImage s(*gDev, src.bounds, src.data.data());
-    DeviceImage d( *gDev, OfxRectI{ p.win.x1, p.win.y1, p.win.x2, p.win.y2 }, nullptr );
-    deviceRun(p, s, d, 1, &out);
-    std::vector<float> ref;
-    referenceRender(p, src, ref);
-    for (std::size_t i = 0; i < out.size(); ++i) {
-        if ( classOf(out[i]) != classOf(ref[i]) ) {
-            ++gDeviceRefDiff[gKernel][ (src.content >= 0) ? src.content : 0 ];
-        } else if ( std::isfinite(out[i]) ) {
-            const double r12 = (std::max)( 1e-5 * std::fabs( (double)ref[i] ), 1e-6 );
-            gDeviceRefMax = (std::max)( gDeviceRefMax, std::fabs( (double)out[i] - (double)ref[i] ) / r12 );
+    renderAs(gKernel, gRowsTable.data(), p, src, out);
+}
+
+// Each item's render, then its comparison with the CPU: on a device, the renders first, in order, on this thread, whose
+// context and queue they use, then the comparisons on every core; in the reference build, both on every core
+template <class Render, class Compare>
+void
+renderAndCompare(std::size_t n,
+                 const Render& renderItem,
+                 const Compare& compareItem)
+{
+#ifdef SX_RESAMPLE_DEVICE
+    for (std::size_t i = 0; i < n; ++i) {
+        renderItem(i);
+    }
+    parallelFor(n, compareItem);
+#else
+    parallelFor(n, [&](std::size_t i) {
+        renderItem(i);
+        compareItem(i);
+    });
+#endif
+}
+
+// Per kernel and plate content, the samples compared with the CPU (doc/gpu-filters.md, Section 10): the finite ones of
+// the CPU's class within the threshold, those past R12 alone (which the path's term accepts) and their largest error
+// in units of R12; the ties, the samples of another class or past the threshold that a tie accepts (an overflow, a
+// limit of opposite infinities, Box's corners, Rows' entries); and on the special plates, the finite samples of the
+// CPU's class left out of the value comparison, whose footprint holds a sample that is not finite or near FLT_MAX
+// (downscaleHazard)
+struct ContentStats
+{
+    long compared = 0;
+    long pastR12 = 0;
+    double largestR12 = 0.;
+    long ties = 0;
+    long skipped = 0;
+
+    void add(const ContentStats& o)
+    {
+        compared += o.compared;
+        pastR12 += o.pastR12;
+        largestR12 = (std::max)(largestR12, o.largestR12);
+        ties += o.ties;
+        skipped += o.skipped;
+    }
+};
+constexpr int kContents = 5; // (Content's)
+ContentStats gStats[kKernels][kContents];
+const char* const kKernelLabels[kKernels] = { "None", "Supersampling", "Exact", "Rows", "Feline" };
+
+// the statistics' table, one line per kernel and content that has samples
+void
+printStats()
+{
+    std::printf("against the CPU | kernel | content | compared | past R12 alone | largest error / R12 | ties"
+                " | special, left out\n");
+    for (int k = 0; k < kKernels; ++k) {
+        for (int c = 0; c < kContents; ++c) {
+            const ContentStats& t = gStats[k][c];
+            if (t.compared + t.ties + t.skipped > 0) {
+                std::printf("against the CPU | %s | %s | %ld | %ld | %.3g | %ld | %ld\n", kKernelLabels[k], contentName( (Content)c ),
+                            t.compared, t.pastR12, t.largestR12, t.ties, t.skipped);
+            }
         }
     }
 }
 
-// The device's part of the device report (doc/gpu-filters.md, Section 10): its class differences with the reference
-// build, per kernel and content, the largest difference of the others, and the ties, written as JSON (to
-// $SX_GPU_RESAMPLE_REPORT, or gpu_resample_device_report.json in the working directory), so that CI keeps it next to
-// functional_gpu_runtime's report and a change in them shows up as a difference between two runs
+#ifdef SX_RESAMPLE_DEVICE
+// The device's part of the device report (doc/gpu-filters.md, Section 10): gStats, the ties of Box and the failures,
+// written as JSON (to $SX_GPU_RESAMPLE_REPORT, or gpu_resample_device_report.json in the working directory), so that CI
+// keeps it next to functional_gpu_runtime's report and a change in them shows up as a difference between two runs
 void
 writeReport(const std::string& device)
 {
-    static const char* const kernels[kKernels] = { "None", "Supersampling", "Exact", "Rows", "Feline" };
-    long total = 0;
     std::string j = "{\n  \"device\": \"";
     for (char ch : device) {
         j += ( (ch == '"') || (ch == '\\') || ( (unsigned char)ch < 0x20 ) ) ? ' ' : ch;
     }
-    j += "\",\n  \"classDifferencesWithReference\": {";
+    j += "\",\n  \"againstTheCPU\": {";
     for (int k = 0; k < kKernels; ++k) {
-        j += std::string(k ? ", " : "") + "\"" + kernels[k] + "\": {";
-        for (int c = 0; c < 4; ++c) {
-            j += std::string(c ? ", " : "") + "\"" + contentName( (Content)c ) + "\": " + std::to_string(gDeviceRefDiff[k][c]);
-            total += gDeviceRefDiff[k][c];
+        j += std::string(k ? "," : "") + "\n    \"" + kKernelLabels[k] + "\": {";
+        bool any = false;
+        for (int c = 0; c < kContents; ++c) {
+            const ContentStats& t = gStats[k][c];
+            if (t.compared + t.ties + t.skipped == 0) {
+                continue;
+            }
+            char m[256];
+            std::snprintf(m, sizeof(m), "\"compared\": %ld, \"pastR12\": %ld, \"largestR12\": %.3g, \"ties\": %ld, \"skipped\": %ld",
+                          t.compared, t.pastR12, t.largestR12, t.ties, t.skipped);
+            j += std::string(any ? ", " : "") + "\"" + contentName( (Content)c ) + "\": {" + m + "}";
+            any = true;
         }
         j += "}";
     }
-    char m[64];
-    std::snprintf(m, sizeof(m), "%.3g", gDeviceRefMax);
-    j += "},\n  \"largestDifferenceWithReferenceR12\": " + std::string(m) + ",\n  \"supersamplingTies\": " +
-         std::to_string(gSuperTies) + ",\n  \"failures\": " + std::to_string(SxCheck::gFailures) + "\n}\n";
-    std::printf("device against the reference build: %ld samples of another class, largest difference %s R12\n", total, m);
+    j += "\n  },\n  \"supersamplingTies\": " + std::to_string(gSuperTies) + ",\n  \"failures\": " +
+         std::to_string(SxCheck::gFailures) + "\n}\n";
     const char* env = std::getenv("SX_GPU_RESAMPLE_REPORT");
     const std::string path = (env && *env) ? env : "gpu_resample_device_report.json";
     FILE* out = std::fopen(path.c_str(), "w");
@@ -257,14 +383,6 @@ writeReport(const std::string& device)
         std::fclose(out);
     }
     std::printf("device report: %s\n", path.c_str());
-}
-#else
-void
-render(const OfxsGPUTransformParams& p,
-       const Plate& src,
-       std::vector<float>& out)
-{
-    referenceRender(p, src, out);
 }
 #endif
 
@@ -285,7 +403,7 @@ bandedRender(const OfxsGPUTransformParams& p,
         q.win.y1 = b.y1;
         q.win.x2 = b.x2;
         q.win.y2 = b.y2;
-        referenceLaunch( q, src, reinterpret_cast<std::uint8_t*>( out.data() ) );
+        referenceLaunch( gKernel, gRowsTable.data(), q, src, reinterpret_cast<std::uint8_t*>( out.data() ) );
     }
 #endif
 }
@@ -377,8 +495,8 @@ cpuDownscaleRender(OFX::FilterEnum filter,
     }
 }
 
-// K, the number of terms of the pixel's float sums: Supersampling's samples, or Box's pixels, from the CPU's derivatives
-// with and without the edge's (the larger)
+// K, the number of terms of the pixel's float sums: Supersampling's samples, or Box's pixels, from the CPU's
+// derivatives with and without the edge's (the larger)
 double
 superTerms(OFX::FilterEnum filter,
            const OFX::Matrix3x3& H,
@@ -405,26 +523,89 @@ superTerms(OFX::FilterEnum filter,
     return K;
 }
 
-// Whether the limit coefficient of the infinite samples of channel c under the taps tx and ty (OfxsFilterLimit) is a
-// decision tie (Section 3.3): within the weights' error of 0, where opposite infinities of weights that are equal in
-// the reals cancel in one arithmetic and leave the sign of a rounding in the other. Column by column (outer = x) or row
-// by row (Deringing's limits), each inner sum and then the outer one.
+// The classes that the limit of a sum with infinite samples (OfxsFilterLimit) may take on the GPU: +inf, -inf, or
+// finite, where its coefficient m of the infinities may be 0 (Section 3.3). The weights' rounding moves a coefficient
+// by up to 2^-18 of the sum of its terms' absolute values, so m may take the classes of that interval; a pass's limit
+// (ofxsFilterPassLimit) takes +1, -1 or 0 by its class, which the next sum's interval spans. A decision tie is a limit
+// that may take more than one class; the GPU's class must be one of them.
+enum LimitReach { kReachNone = 0, kReachPos = 1, kReachNeg = 2, kReachFinite = 4 };
+
+// the classes of a coefficient within [lo, hi]
+int
+reachOf(double lo,
+        double hi)
+{
+    return ( (hi > 0.) ? kReachPos : 0 ) | ( (lo < 0.) ? kReachNeg : 0 ) | ( ( (lo <= 0.) && (0. <= hi) ) ? kReachFinite : 0 );
+}
+
+// whether a limit may take more than one class
 bool
-exactLimitTie(const OFX::OfxsFilterPrefilterTaps& tx,
-              const OFX::OfxsFilterPrefilterTaps& ty,
-              const Plate& src,
-              int c,
-              bool columns)
+reachTie(int r)
+{
+    return (r & (r - 1)) != 0;
+}
+
+// whether a limit that may take the classes r may give v
+bool
+reaches(int r,
+        float v)
+{
+    return std::isnan(v) ? false : std::isinf(v) ? ( r & ( (v > 0.f) ? kReachPos : kReachNeg ) ) != 0 : (r & kReachFinite) != 0;
+}
+
+// a pass's limit of the classes r, times k: its bounds, into [*lo, *hi]
+void
+reachTimes(int r,
+           double k,
+           double* lo,
+           double* hi)
+{
+    *lo = HUGE_VAL;
+    *hi = -HUGE_VAL;
+    const auto take = [&](double v) {
+        *lo = (std::min)(*lo, v);
+        *hi = (std::max)(*hi, v);
+    };
+    if (r & kReachPos) {
+        take(k);
+    }
+    if (r & kReachNeg) {
+        take(-k);
+    }
+    if (r & kReachFinite) {
+        take(0.);
+    }
+}
+
+// One pass of a limit's sum (a column of Exact's, Rows' or Feline's taps): its outer weight k, the coefficient m of
+// its infinite samples and sum |k| over them (absm), and the sum f of its finite samples' terms and their sum |k s| (s)
+struct LimitColumn
+{
+    double k, m, absm, f, s;
+};
+typedef std::vector<LimitColumn> LimitColumns;
+
+// The classes of the limit of the infinite samples of channel c under the taps tx and ty (kReachNone without
+// infinities): column by column (outer = x) or row by row (Deringing's limits), each inner sum's limit, then the outer
+// sum of those; and, with passes, those columns (LimitColumn)
+int
+exactLimitReach(const OFX::OfxsFilterPrefilterTaps& tx,
+                const OFX::OfxsFilterPrefilterTaps& ty,
+                const Plate& src,
+                int c,
+                bool columns,
+                LimitColumns* passes = nullptr)
 {
     const double eps = std::ldexp(1., -18);
     const OFX::OfxsFilterPrefilterTaps& outer = columns ? tx : ty;
     const OFX::OfxsFilterPrefilterTaps& inner = columns ? ty : tx;
-    double M = 0., absM = 0.;
+    double lo = 0., hi = 0., absM = 0.;
+    bool any = false;
     for (int a = 0; a < outer.n; ++a) {
         if (outer.index[a] < 0) {
             continue;
         }
-        double m = 0., absm = 0.;
+        double m = 0., absm = 0., fa = 0., sa = 0.;
         for (int b = 0; b < inner.n; ++b) {
             if (inner.index[b] < 0) {
                 continue;
@@ -434,19 +615,165 @@ exactLimitTie(const OFX::OfxsFilterPrefilterTaps& tx,
             if ( std::isinf(v) ) {
                 m += (v > 0.f) ? inner.k[b] : -inner.k[b];
                 absm += std::fabs(inner.k[b]);
+            } else if ( std::isfinite(v) ) {
+                fa += inner.k[b] * v;
+                sa += std::fabs(inner.k[b] * v);
             }
+        }
+        if (passes) {
+            passes->push_back( { outer.k[a], m, absm, fa, sa } );
         }
         if (absm == 0.) {
             continue;
         }
-        if ( std::fabs(m) <= eps * absm ) {
-            return true;
-        }
-        M += (m > 0.) ? outer.k[a] : -outer.k[a];
+        any = true;
+        double l, h;
+        reachTimes(reachOf(m - eps * absm, m + eps * absm), outer.k[a], &l, &h);
+        lo += l;
+        hi += h;
         absM += std::fabs(outer.k[a]);
     }
 
-    return (absM > 0.) && ( std::fabs(M) <= eps * absM );
+    return any ? reachOf(lo - eps * absM, hi + eps * absM) : kReachNone;
+}
+
+// A bound of the absolute value of a finite limit of channel c under the taps tx and ty: its finite samples' terms,
+// in any subset and either order, sum to at most sum |kx ky s| over them; with Deringing's or Clamp's per-pass range,
+// a pass's result is its sum or one of its samples, so at most the larger of its row's or column's sum |k s| and
+// max |s|, and the outer sum of those at most sum |k| of the outer taps times that
+double
+finiteBound(const OFX::OfxsFilterPrefilterTaps& tx,
+            const OFX::OfxsFilterPrefilterTaps& ty,
+            const Plate& src,
+            int c)
+{
+    double S = 0., maxV = 0., maxRow = 0., maxColumn = 0., Lx = 0., Ly = 0.;
+    thread_local std::vector<double> columns;
+    columns.assign(tx.n, 0.);
+    for (int j = 0; j < ty.n; ++j) {
+        if (ty.index[j] < 0) {
+            continue;
+        }
+        Ly += std::fabs(ty.k[j]);
+        double row = 0.;
+        for (int i = 0; i < tx.n; ++i) {
+            if (tx.index[i] < 0) {
+                continue;
+            }
+            const double v = src.data[(std::size_t)ty.index[j] * src.stride + (std::size_t)tx.index[i] * 4 + c];
+            if ( !std::isfinite(v) ) {
+                continue;
+            }
+            S += std::fabs(tx.k[i] * ty.k[j] * v);
+            row += std::fabs(tx.k[i] * v);
+            columns[i] += std::fabs(ty.k[j] * v);
+            maxV = (std::max)( maxV, std::fabs(v) );
+        }
+        maxRow = (std::max)(maxRow, row);
+    }
+    for (int i = 0; i < tx.n; ++i) {
+        if (tx.index[i] >= 0) {
+            Lx += std::fabs(tx.k[i]);
+            maxColumn = (std::max)(maxColumn, columns[i]);
+        }
+    }
+    const double pass = (std::max)( (std::max)(maxRow, maxColumn), maxV );
+
+    return (std::max)( S, (std::max)(Lx, Ly) * pass );
+}
+
+// The classes that a limit of channel c may take (LimitReach), and a bound of its absolute value where it is finite
+// (finiteBound)
+struct LimitInfo
+{
+    int reach = kReachNone;
+    double bound = 0.;
+    // with sets, the passes of each of the limit's sums (exactLimitReach's, Rows'), for finiteOutcome; boundOnly where
+    // a sum has no such passes (Feline's probes)
+    std::vector<LimitColumns>* sets = nullptr;
+    bool boundOnly = false;
+
+    void join(int r,
+              double b)
+    {
+        reach |= r;
+        bound = (std::max)(bound, b);
+    }
+};
+
+// whether a finite value v lies within a limit's bound b, with room for the GPU's rounding of its sums
+bool
+withinFiniteBound(float v,
+                  double b)
+{
+    return std::fabs( (double)v ) <= b * (1. + std::ldexp(1., -10) ) + 1e-6;
+}
+
+// Whether a finite value v is a finite outcome of the limit over the passes: the passes whose coefficient may be 0
+// (within 2^-18 of their sum |k|) are finite or infinite on the GPU, each choice of them whose infinite passes' outer
+// coefficient may be 0 gives the sum of the finite passes' k f, and v must be one of those, within 2^-18 of their
+// sum |k| s plus R12 (Section 3.3). More than 12 such passes: true (the finite bound alone decides), counted in
+// gLimitFallbacks.
+std::atomic<long> gLimitFallbacks(0);
+bool
+finiteOutcome(const LimitColumns& passes,
+              float v)
+{
+    const double eps = std::ldexp(1., -18);
+    double fixedF = 0., fixedS = 0.;
+    std::vector<int> either;
+    for (int a = 0; a < (int)passes.size(); ++a) {
+        const LimitColumn& p = passes[a];
+        if (p.absm == 0.) {
+            fixedF += p.k * p.f;
+            fixedS += std::fabs(p.k) * p.s;
+        } else if ( reachOf(p.m - eps * p.absm, p.m + eps * p.absm) & kReachFinite ) {
+            either.push_back(a);
+        }
+    }
+    if (either.size() > 12) {
+        ++gLimitFallbacks;
+
+        return true;
+    }
+    for (unsigned mask = 0; mask < (1u << either.size()); ++mask) {
+        double F = fixedF, S = fixedS, lo = 0., hi = 0., absM = 0.;
+        bool possible = true, infinite = false;
+        std::size_t e = 0;
+        for (int a = 0; a < (int)passes.size() && possible; ++a) {
+            const LimitColumn& p = passes[a];
+            if (p.absm == 0.) {
+                continue;
+            }
+            const bool isEither = (e < either.size()) && (either[e] == a);
+            const bool finite = isEither && ( mask & (1u << e) );
+            e += isEither ? 1 : 0;
+            if (finite) {
+                F += p.k * p.f;
+                S += std::fabs(p.k) * p.s;
+                continue;
+            }
+            const int r = reachOf(p.m - eps * p.absm, p.m + eps * p.absm) & ~kReachFinite;
+            if (r == kReachNone) {
+                possible = false;
+                break;
+            }
+            double l, h;
+            reachTimes(r, p.k, &l, &h);
+            lo += l;
+            hi += h;
+            absM += std::fabs(p.k);
+            infinite = true;
+        }
+        if ( !possible || ( infinite && !( reachOf(lo - eps * absM, hi + eps * absM) & kReachFinite ) ) ) {
+            continue;
+        }
+        if ( std::fabs( (double)v - F ) <= eps * S + (std::max)( 1e-5 * std::fabs(F), 1e-6 ) ) {
+            return true;
+        }
+    }
+
+    return false;
 }
 
 // The term of the separable sum of channel c under the taps tx and ty: the weights' error, 2^-20 of
@@ -485,8 +812,9 @@ tapsTerm(const OFX::OfxsFilterPrefilterTaps& tx,
     return std::ldexp(rows + column, -20) + std::ldexp( (double)(tx.n * ty.n) * sumWV, -44 );
 }
 
-// Exact's term for channel c of the output pixel (x, y), from the CPU's taps with and without the edge's derivatives (the
-// larger, tapsTerm); and whether the limit of its infinite samples is a decision tie (exactLimitTie), into *limitTie
+// Exact's term for channel c of the output pixel (x, y), from the CPU's taps with and without the edge's derivatives
+// (the larger, tapsTerm); and the classes that the limit of its infinite samples may take (exactLimitReach, both
+// orders) and its finite bound (finiteBound), into *limit
 double
 exactTerm(OFX::FilterEnum filter,
           const OFX::Matrix3x3& H,
@@ -495,11 +823,13 @@ exactTerm(OFX::FilterEnum filter,
           const Plate& src,
           bool blackOutside,
           int c,
-          bool* limitTie)
+          LimitInfo* limit)
 {
     double T = 0.;
-    *limitTie = false;
-    static OFX::OfxsFilterPrefilterTaps tx, ty;
+    std::vector<LimitColumns>* sets = limit->sets;
+    *limit = LimitInfo();
+    limit->sets = sets;
+    thread_local OFX::OfxsFilterPrefilterTaps tx, ty; // (large; one per thread)
     for (int keep = 0; keep < 2; ++keep) {
         double fx, fy, J[4];
         if ( !OFX::ofxsFilterTransformPixel(H, x, y, keep ? OFX::kOfxsFilterAnywhere : src.bounds, blackOutside && !keep, &fx, &fy, J) ||
@@ -512,23 +842,32 @@ exactTerm(OFX::FilterEnum filter,
              !OFX::ofxsFilterPrefilterTaps(filter, fy, wy, blackOutside, src.bounds.y1, src.bounds.y2, src.bounds.y1, src.bounds.y2, &ty) ) {
             continue;
         }
-        *limitTie = *limitTie || exactLimitTie(tx, ty, src, c, true) || exactLimitTie(tx, ty, src, c, false);
+        limit->join( exactLimitReach(tx, ty, src, c, true) | exactLimitReach(tx, ty, src, c, false), finiteBound(tx, ty, src, c) );
+        if (sets) {
+            for (int order = 0; order < 2; ++order) {
+                sets->emplace_back();
+                (void)exactLimitReach(tx, ty, src, c, order == 0, &sets->back());
+            }
+        }
         T = (std::max)( T, tapsTerm(tx, ty, src, c) );
     }
 
     return T;
 }
 
-// The limits of OfxsFilterLimit, with the decision ties of the GPU's (Section 3.3): e bounds what the weights' rounding
-// moves the coefficient m by (sum |k| (|m_x| + e_x) over its terms k x, relative), so that a sign of m, or an order of
-// two limits by their m, within 2^-18 of e may be the other on the GPU. tie marks a limit computed from one: it
-// propagates through the sums, and a comparison marks both operands. Feline's probes on it (ofxsFilterFelineProbes)
-// give, per channel, whether its limit is a decision tie.
+// The limits of OfxsFilterLimit, with the classes that the GPU's may take (Section 3.3): e bounds what the weights'
+// rounding moves the coefficient m by (sum |k| (|m_x| + e_x) over its terms k x, relative), within 2^-18 of which m
+// may have another sign on the GPU; [m + lo, m + hi] spans the coefficients that the earlier passes' other classes
+// give (lo <= 0 <= hi). A comparison of two limits whose intervals meet may go either way: it marks both operands and
+// widens each to both intervals. tie marks a limit computed from one. Feline's probes on it (ofxsFilterFelineProbes)
+// give, per channel, the classes of its limit (reach).
 struct TieLimit
 {
     double f = 0.;
     double m = 0.;
     double e = 0.;
+    mutable double lo = 0.;
+    mutable double hi = 0.;
     mutable bool tie = false;
 
     TieLimit(double v = 0.) // implicit, as OfxsFilterLimit's
@@ -542,6 +881,8 @@ struct TieLimit
         f += y.f;
         m += y.m;
         e += y.e;
+        lo += y.lo;
+        hi += y.hi;
         tie = tie || y.tie;
 
         return *this;
@@ -560,6 +901,8 @@ struct TieLimit
         r.f = k * x.f;
         r.m = k * x.m;
         r.e = std::fabs(k) * ( std::fabs(x.m) + x.e );
+        r.lo = (std::min)(k * x.lo, k * x.hi);
+        r.hi = (std::max)(k * x.lo, k * x.hi);
         r.tie = x.tie;
 
         return r;
@@ -570,10 +913,15 @@ struct TieLimit
         return std::isnan(f) || std::isnan(m);
     }
 
-    static bool near(double d,
-                     double e)
+    // the coefficients that the GPU's m may take
+    double low() const
     {
-        return (e > 0.) && ( std::fabs(d) <= std::ldexp(e, -18) );
+        return m + lo - std::ldexp(e, -18);
+    }
+
+    double high() const
+    {
+        return m + hi + std::ldexp(e, -18);
     }
 
     friend bool operator<(const TieLimit& x,
@@ -582,16 +930,28 @@ struct TieLimit
         if ( x.isNaN() || y.isNaN() ) {
             return false;
         }
-        if ( near(x.m - y.m, x.e + y.e) ) {
+        if ( ( (x.e > 0.) || (y.e > 0.) || (x.lo < x.hi) || (y.lo < y.hi) ) &&
+             ( x.low() <= y.high() ) && ( y.low() <= x.high() ) ) {
+            const double l = (std::min)( x.m + x.lo, y.m + y.lo ), h = (std::max)( x.m + x.hi, y.m + y.hi );
+            x.lo = l - x.m;
+            x.hi = h - x.m;
+            y.lo = l - y.m;
+            y.hi = h - y.m;
             x.tie = y.tie = true;
         }
 
         return (x.m < y.m) || ( (x.m == y.m) && (x.f < y.f) );
     }
 
+    // the classes that the GPU's limit may take (LimitReach); a NaN, none
+    int reach() const
+    {
+        return isNaN() ? kReachNone : reachOf( low(), high() );
+    }
+
     double value() const
     {
-        if ( !isNaN() && near(m, e) ) {
+        if ( reachTie( reach() ) ) {
             tie = true;
         }
 
@@ -599,12 +959,20 @@ struct TieLimit
     }
 };
 
-// the hooks of ofxsFilter.h's sums on TieLimit (found by argument-dependent lookup)
+// the hooks of ofxsFilter.h's sums on TieLimit (found by argument-dependent lookup): a pass's limit takes +1, -1 or 0
+// by its class, and spans the others that it may take
 TieLimit
 ofxsFilterPassLimit(const TieLimit& v)
 {
     TieLimit r( v.value() );
     r.tie = v.tie;
+    const int k = v.reach();
+    if (k != kReachNone) {
+        double l, h;
+        reachTimes(k, 1., &l, &h);
+        r.lo = l - r.m;
+        r.hi = h - r.m;
+    }
 
     return r;
 }
@@ -636,11 +1004,12 @@ ofxsFilterAcc(const TieLimit& x)
 }
 
 // Feline's terms T of the 4 channels of the output pixel (x, y), from the CPU's footprint with and without the edge's
-// derivatives (the larger), and whether their limits are decision ties, into limitTie: where it doesn't scale down,
+// derivatives (the larger), and the classes that their limits may take with their finite bounds, into limit: where it doesn't scale down,
 // Exact's (exactTerm, the CPU's fallback); an aligned footprint without Clamp, the taps' term of its axes
-// (ofxsFilterFelineAxisTaps, tapsTerm) and exactLimitTie; else the probes' terms (tapsTerm's on each probe's taps,
+// (ofxsFilterFelineAxisTaps, tapsTerm) and exactLimitReach; else the probes' terms (tapsTerm's on each probe's taps,
 // ofxsFilterFelineProbeTaps, the clamped probes' included, since Clamp is 1-Lipschitz), weighted, plus 2^-20 of
-// sum_p w_p |a_p| for the probes' weights, and the ties of the probes on TieLimit
+// sum_p w_p |a_p| for the probes' weights, and the classes of the probes' limit on TieLimit, whose finite bound is
+// the larger of sum_p |w_p| B_p and max_p B_p, B_p each probe's finiteBound
 template <OFX::FilterEnum filter>
 void
 felineTermsOf(const OFX::Matrix3x3& H,
@@ -649,17 +1018,19 @@ felineTermsOf(const OFX::Matrix3x3& H,
               const Plate& src,
               const DownscaleOptions& o,
               double* T,
-              bool* limitTie)
+              LimitInfo* limit)
 {
     for (int c = 0; c < 4; ++c) {
         T[c] = 0.;
-        limitTie[c] = false;
+        std::vector<LimitColumns>* sets = limit[c].sets;
+        limit[c] = LimitInfo();
+        limit[c].sets = sets;
     }
     if constexpr ( OFX::ofxsFilterIsKernel(filter) ) {
         const OfxRectI& b = src.bounds;
         const bool clampProbes = o.clamp && OFX::ofxsFilterUsesClamp(filter);
-        static OFX::OfxsFilterPrefilterTaps tx, ty;
-        static OFX::OfxsFilterFelineProbeTaps px, py;
+        thread_local OFX::OfxsFilterPrefilterTaps tx, ty; // (large; one per thread)
+        thread_local OFX::OfxsFilterFelineProbeTaps px, py;
         for (int keep = 0; keep < 2; ++keep) {
             double fx, fy, J[4];
             if ( !OFX::ofxsFilterTransformPixel(H, x, y, keep ? OFX::kOfxsFilterAnywhere : b, o.blackOutside && !keep, &fx, &fy, J) ) {
@@ -674,15 +1045,23 @@ felineTermsOf(const OFX::Matrix3x3& H,
                  OFX::ofxsFilterFelineAxisTaps(filter, fy, wy, wx, o.blackOutside, b.y1, b.y2, b.y1, b.y2, &ty, nullptr) ) {
                 for (int c = 0; c < 4; ++c) {
                     T[c] = (std::max)( T[c], tapsTerm(tx, ty, src, c) );
-                    limitTie[c] = limitTie[c] || exactLimitTie(tx, ty, src, c, true) || exactLimitTie(tx, ty, src, c, false);
+                    limit[c].join( exactLimitReach(tx, ty, src, c, true) | exactLimitReach(tx, ty, src, c, false),
+                                   finiteBound(tx, ty, src, c) );
+                    if (limit[c].sets) {
+                        for (int order = 0; order < 2; ++order) {
+                            limit[c].sets->emplace_back();
+                            (void)exactLimitReach(tx, ty, src, c, order == 0, &limit[c].sets->back());
+                        }
+                    }
                 }
                 continue;
             }
             if ( aligned || !OFX::ofxsFilterFelineFootprint(filter, J[0], J[1], J[2], J[3], &fp) ) {
                 for (int c = 0; c < 4; ++c) {
-                    bool tie = false;
-                    T[c] = (std::max)( T[c], exactTerm(filter, H, x, y, src, o.blackOutside, c, &tie) );
-                    limitTie[c] = limitTie[c] || tie;
+                    LimitInfo r;
+                    r.sets = limit[c].sets;
+                    T[c] = (std::max)( T[c], exactTerm(filter, H, x, y, src, o.blackOutside, c, &r) );
+                    limit[c].join(r.reach, r.bound);
                 }
                 continue;
             }
@@ -690,8 +1069,9 @@ felineTermsOf(const OFX::Matrix3x3& H,
             OFX::ofxsFilterFelineGaussCompute(fp.line.variance, &g);
             OFX::ofxsFilterFelineProbeTaps<filter>(fx, fp.ux, fp.line, g, &px);
             OFX::ofxsFilterFelineProbeTaps<filter>(fy, fp.uy, fp.line, g, &py);
+            double bound[4] = { 0., 0., 0., 0. };
             for (int c = 0; c < 4; ++c) {
-                double Tc = 0., probes = 0.;
+                double Tc = 0., probes = 0., sumB = 0., maxB = 0.;
                 for (int p = 0; p < fp.line.n; ++p) {
                     tx.n = ty.n = px.n;
                     for (int i = 0; i < px.n; ++i) {
@@ -703,14 +1083,18 @@ felineTermsOf(const OFX::Matrix3x3& H,
                     double a = 0.;
                     Tc += fp.line.w[p] * tapsTerm(tx, ty, src, c, &a);
                     probes += fp.line.w[p] * std::fabs(a);
+                    const double Bp = finiteBound(tx, ty, src, c);
+                    sumB += std::fabs(fp.line.w[p]) * Bp;
+                    maxB = (std::max)(maxB, Bp);
                 }
                 T[c] = (std::max)( T[c], Tc + std::ldexp(probes, -20) );
+                bound[c] = (std::max)(sumB, maxB);
             }
             TieLimit acc[4];
             (void)OFX::ofxsFilterFelineProbes<float, 4, filter, TieLimit>(fx, fy, fp, g, src.image.get(), o.blackOutside, clampProbes, o.clampMode, acc);
             for (int c = 0; c < 4; ++c) {
-                (void)acc[c].value();
-                limitTie[c] = limitTie[c] || acc[c].tie;
+                limit[c].join(acc[c].reach(), bound[c]);
+                limit[c].boundOnly = true;
             }
         }
     }
@@ -724,10 +1108,10 @@ felineTerms(OFX::FilterEnum filter,
             const Plate& src,
             const DownscaleOptions& o,
             double* T,
-            bool* limitTie)
+            LimitInfo* limit)
 {
     switch (filter) {
-#define SX_CASE(f) case OFX::f: felineTermsOf<OFX::f>(H, x, y, src, o, T, limitTie); return;
+#define SX_CASE(f) case OFX::f: felineTermsOf<OFX::f>(H, x, y, src, o, T, limit); return;
     SX_CASE(eFilterImpulse) SX_CASE(eFilterBox) SX_CASE(eFilterBilinear) SX_CASE(eFilterCubic) SX_CASE(eFilterKeys)
     SX_CASE(eFilterSimon) SX_CASE(eFilterRifman) SX_CASE(eFilterMitchell) SX_CASE(eFilterParzen) SX_CASE(eFilterNotch)
     SX_CASE(eFilterLanczos4) SX_CASE(eFilterLanczos6) SX_CASE(eFilterSinc4)
@@ -736,12 +1120,13 @@ felineTerms(OFX::FilterEnum filter,
 }
 
 // Rows' term for channel c of the output pixel (x, y), as exactTerm's but from the CPU's taps of Rows
-// (ofxsFilterInterpolate2DRows: along the row, then across it in each column, centred on the row's line; the derivatives
-// kept everywhere): the weights' error, 2^-20 of sum_i |ka_i| sum_j |p_ij| plus 2^-20 of sum_i |r_i|, and the
-// float-float sums', n 2^-44 of sum |ka kc p|; whether the limit of its infinite samples is a decision tie (as
-// exactLimitTie: each column's, then the row's of the columns), into *limitTie; and whether the entries of a set of taps
-// are a decision tie (Section 3.3), into *entryTie: a position within its error of half an entry from a tap's centre
-// (an exact one where a transform maps a pixel centre onto a pixel edge), whose entries are those of either side
+// (ofxsFilterInterpolate2DRows: along the row, then across it in each column, centred on the row's line; the
+// derivatives kept everywhere): the weights' error, 2^-20 of sum_i |ka_i| sum_j |p_ij| plus 2^-20 of sum_i |r_i|, and
+// the float-float sums', n 2^-44 of sum |ka kc p|; the classes that the limit of its infinite samples may take (as
+// exactLimitReach: each column's, then the row's of the columns) and its finite bound (as finiteBound, each column a
+// pass), into *limit; and whether the entries of a set of
+// taps are a decision tie (Section 3.3), into *entryTie: a position within its error of half an entry from a tap's
+// centre (an exact one where a transform maps a pixel centre onto a pixel edge), whose entries are those of either side
 template <OFX::FilterEnum filter>
 double
 rowsTermOf(const OFX::Matrix3x3& H,
@@ -750,10 +1135,12 @@ rowsTermOf(const OFX::Matrix3x3& H,
            const Plate& src,
            bool blackOutside,
            int c,
-           bool* limitTie,
+           LimitInfo* limit,
            bool* entryTie)
 {
-    *limitTie = false;
+    std::vector<LimitColumns>* sets = limit->sets;
+    *limit = LimitInfo();
+    limit->sets = sets;
     *entryTie = false;
     const auto tie = [](double f, double w) {
         const int entries = OFX::ofxsFilterRowsEntries(w);
@@ -762,6 +1149,11 @@ rowsTermOf(const OFX::Matrix3x3& H,
         return std::fabs( t - std::nearbyint(t) ) <= std::ldexp(1. + std::fabs(f) * entries, -30);
     };
     double fx, fy, J[4];
+    LimitColumns* passes = nullptr;
+    if (limit->sets) {
+        limit->sets->emplace_back();
+        passes = &limit->sets->back();
+    }
     if constexpr ( !OFX::ofxsFilterIsKernel(filter) ) {
         return 0.;
     } else {
@@ -776,13 +1168,14 @@ rowsTermOf(const OFX::Matrix3x3& H,
         const double wc = OFX::ofxsFilterPrefilterClampWidth(std::fabs(rows ? J[3] : J[1]), OFX::kOfxsFilterRowsMaxWidth);
         const double fa = rows ? fx : fy, fc = rows ? fy : fx;
         const OfxRectI& b = src.bounds;
-        static OFX::OfxsFilterRowsTaps<filter> ta, tc;
+        thread_local OFX::OfxsFilterRowsTaps<filter> ta, tc;
         *entryTie = tie(fa, wa);
         if ( !OFX::ofxsFilterRowsTaps<filter>(fa, wa, blackOutside, rows ? b.x1 : b.y1, rows ? b.x2 : b.y2, rows ? b.x1 : b.y1, rows ? b.x2 : b.y2, &ta) ) {
             return 0.;
         }
         const double eps = std::ldexp(1., -18);
-        double M = 0., absM = 0., weights = 0., column = 0., sumWV = 0.;
+        double lo = 0., hi = 0., absM = 0., weights = 0., column = 0., sumWV = 0., La = 0., maxPass = 0.;
+        bool any = false;
         int n = 0;
         for (int i = 0; i < ta.n; ++i) {
             if ( (ta.k[i] == 0.) || (ta.index[i] < 0) ) {
@@ -793,7 +1186,7 @@ rowsTermOf(const OFX::Matrix3x3& H,
             if ( !OFX::ofxsFilterRowsTaps<filter>(f, wc, blackOutside, rows ? b.y1 : b.x1, rows ? b.y2 : b.x2, rows ? b.y1 : b.x1, rows ? b.y2 : b.x2, &tc) ) {
                 continue;
             }
-            double r = 0., sumV = 0., m = 0., absm = 0.;
+            double r = 0., sumV = 0., m = 0., absm = 0., pass = 0.;
             for (int j = 0; j < tc.n; ++j) {
                 if ( (tc.k[j] == 0.) || (tc.index[j] < 0) ) {
                     continue;
@@ -807,18 +1200,28 @@ rowsTermOf(const OFX::Matrix3x3& H,
                     r += tc.k[j] * v;
                     sumV += std::fabs(v);
                     sumWV += std::fabs(ta.k[i] * tc.k[j] * v);
+                    pass += std::fabs(tc.k[j] * v);
+                    maxPass = (std::max)( maxPass, std::fabs(v) );
                 }
                 ++n;
             }
             weights += std::fabs(ta.k[i]) * sumV;
+            La += std::fabs(ta.k[i]);
+            if (passes) {
+                passes->push_back( { ta.k[i], m, absm, r, pass } );
+            }
+            maxPass = (std::max)(maxPass, pass);
             column += std::fabs(r);
             if (absm > 0.) {
-                *limitTie = *limitTie || ( std::fabs(m) <= eps * absm );
-                M += (m > 0.) ? ta.k[i] : -ta.k[i];
+                any = true;
+                double l, h;
+                reachTimes(reachOf(m - eps * absm, m + eps * absm), ta.k[i], &l, &h);
+                lo += l;
+                hi += h;
                 absM += std::fabs(ta.k[i]);
             }
         }
-        *limitTie = *limitTie || ( (absM > 0.) && ( std::fabs(M) <= eps * absM ) );
+        limit->join( any ? reachOf(lo - eps * absM, hi + eps * absM) : kReachNone, (std::max)(sumWV, La * maxPass) );
 
         return std::ldexp(weights + column, -20) + std::ldexp( (double)n * sumWV, -44 );
     }
@@ -832,17 +1235,17 @@ rowsTerm(OFX::FilterEnum filter,
          const Plate& src,
          bool blackOutside,
          int c,
-         bool* limitTie,
+         LimitInfo* limit,
          bool* entryTie)
 {
     switch (filter) {
-#define SX_CASE(f) case OFX::f: return rowsTermOf<OFX::f>(H, x, y, src, blackOutside, c, limitTie, entryTie);
+#define SX_CASE(f) case OFX::f: return rowsTermOf<OFX::f>(H, x, y, src, blackOutside, c, limit, entryTie);
     SX_CASE(eFilterImpulse) SX_CASE(eFilterBox) SX_CASE(eFilterBilinear) SX_CASE(eFilterCubic) SX_CASE(eFilterKeys)
     SX_CASE(eFilterSimon) SX_CASE(eFilterRifman) SX_CASE(eFilterMitchell) SX_CASE(eFilterParzen) SX_CASE(eFilterNotch)
     SX_CASE(eFilterLanczos4) SX_CASE(eFilterLanczos6) SX_CASE(eFilterSinc4)
 #undef SX_CASE
     }
-    *limitTie = false;
+    *limit = LimitInfo();
     *entryTie = false;
 
     return 0.;
@@ -872,6 +1275,344 @@ boxAbsSum(const OFX::Matrix3x3& H,
     return sum;
 }
 
+// Per channel, the samples of a plate that are hazards for a comparison of values: not finite, or near FLT_MAX (at
+// least 1e30; the plates hold 2e38, 3e38 and FLT_MAX), whose float sums may overflow on one side only; counted over
+// rectangles by summed-area tables
+struct Hazards
+{
+    OfxRectI b;
+    std::vector<int> sat[4]; // (width + 1) x (height + 1): the hazards below and left of each corner
+
+    explicit Hazards(const Plate& p)
+        : b(p.bounds)
+    {
+        const int w = b.x2 - b.x1, h = b.y2 - b.y1;
+        for (int c = 0; c < 4; ++c) {
+            std::vector<int>& t = sat[c];
+            t.assign( (std::size_t)(w + 1) * (h + 1), 0 );
+            for (int y = 0; y < h; ++y) {
+                for (int x = 0; x < w; ++x) {
+                    const float v = p.at(b.x1 + x, b.y1 + y, c);
+                    const int hz = ( !std::isfinite(v) || (std::fabs(v) >= 1e30f) ) ? 1 : 0;
+                    t[(std::size_t)(y + 1) * (w + 1) + x + 1] = hz + t[(std::size_t)y * (w + 1) + x + 1] + t[(std::size_t)(y + 1) * (w + 1) + x] -
+                                                                t[(std::size_t)y * (w + 1) + x];
+                }
+            }
+        }
+    }
+
+    // whether the source pixels [x1, x2) x [y1, y2) (x1 < x2, y1 < y2), each clamped to the plate as the edge mode
+    // repeats it, hold a hazard of channel c: a rectangle beyond an edge reads that edge's pixels
+    bool any(int c,
+             int x1,
+             int y1,
+             int x2,
+             int y2) const
+    {
+        const int w = b.x2 - b.x1;
+        const auto clampTo = [](int v, int lo, int hi) { return (std::max)( lo, (std::min)(v, hi) ); };
+        x1 = clampTo(x1, b.x1, b.x2 - 1) - b.x1;
+        y1 = clampTo(y1, b.y1, b.y2 - 1) - b.y1;
+        x2 = clampTo(x2 - 1, b.x1, b.x2 - 1) - b.x1 + 1;
+        y2 = clampTo(y2 - 1, b.y1, b.y2 - 1) - b.y1 + 1;
+        const std::vector<int>& t = sat[c];
+
+        return t[(std::size_t)y2 * (w + 1) + x2] - t[(std::size_t)y1 * (w + 1) + x2] - t[(std::size_t)y2 * (w + 1) + x1] +
+               t[(std::size_t)y1 * (w + 1) + x1] > 0;
+    }
+};
+
+// Whether the footprint of channel c of the output pixel (x, y) under the downscale paths holds a hazard: a box around
+// the source position, per axis (R + 1) (|J_a| + |J_b|) + 2 pixels on either side, R the filter's radius (at least 1),
+// with and without the edge's derivatives; it holds the taps of Exact and Rows (R w per side, w at most
+// |J_a| + |J_b|), and Supersampling's samples and their filters' taps, which lie in the image of the pixel's disc of
+// radius R under J. For Feline (feline), whose probes and their Gaussians reach further, the box is also at least
+// ofxsFilterPrefilterFelineReach's, plus 2 pixels. Without Black Outside, the clamped taps are the plate's edge pixels,
+// which the clamped box holds; with it, the taps outside are 0, and the clamped box is a superset.
+bool
+downscaleHazard(OFX::FilterEnum filter,
+                const OFX::Matrix3x3& H,
+                int x,
+                int y,
+                const Plate& src,
+                const Hazards& hz,
+                int c,
+                bool feline)
+{
+    const double R = (std::max)(OFX::ofxsFilterRadius(filter), 1);
+    for (int keep = 0; keep < 2; ++keep) {
+        double fx, fy, J[4];
+        if ( !OFX::ofxsFilterTransformPixel(H, x, y, keep ? OFX::kOfxsFilterAnywhere : src.bounds, false, &fx, &fy, J) ) {
+            continue;
+        }
+        double hx = (R + 1.) * ( std::fabs(J[0]) + std::fabs(J[1]) ) + 2.;
+        double hy = (R + 1.) * ( std::fabs(J[2]) + std::fabs(J[3]) ) + 2.;
+        if (feline) {
+            const OfxPointD reach = OFX::ofxsFilterPrefilterFelineReach( filter, OFX::ofxsFilterPrefilterWidth(J[0], J[1]),
+                                                                         OFX::ofxsFilterPrefilterWidth(J[2], J[3]) );
+            hx = (std::max)(hx, reach.x + 2.);
+            hy = (std::max)(hy, reach.y + 2.);
+        }
+        const double big = 1e9; // (a footprint wider than any plate)
+        const auto lo = [&](double v) { return (int)std::floor( (std::max)(v, -big) ); };
+        const auto hi = [&](double v) { return (int)std::ceil( (std::min)(v, big) ) + 1; };
+        if ( !std::isfinite(hx) || !std::isfinite(hy) ||
+             hz.any( c, lo(fx - hx), lo(fy - hy), hi(fx + hx), hi(fy + hy) ) ) {
+            return true;
+        }
+    }
+
+    return false;
+}
+
+// a downscale check's item (runDownscaleChecks): its plate, filter and options, the renders, and the comparison's
+// counts and statistics
+struct DownscaleItem
+{
+    const Plate* src = nullptr;
+    const Hazards* hazards = nullptr;
+    Content content = Content::eNoisy;
+    OFX::FilterEnum filter = OFX::eFilterImpulse;
+    DownscaleOptions o = {};
+    OfxsGPUTransformParams p = {};
+    std::vector<float> g, gs;
+    long fails = 0, ties = 0, limitTies = 0, entryTies = 0;
+    long cornerTies = 0, overflowTies = 0, cornerCandidates = 0, overflowCandidates = 0, superDiffs = 0, superDiffBad = 0;
+    ContentStats stats;
+    std::string first, dump;
+};
+
+// Whether the finite GPU value v of channel c of the output pixel (x, y) can be the limit's (limit, from the path's
+// term): within its finite bound (finiteBound), and, where its sums are passes without a clamp (Exact's, Rows' and
+// Feline's taps, not Feline's probes, Clamp or Rows' negative clip), one of their finite outcomes (finiteOutcome);
+// entryTie: Rows' entries are a decision tie, so that the GPU's passes may be the other entries' (the bound alone)
+bool
+limitFiniteOutcome(Kernel kernel,
+                   const OFX::Matrix3x3& H,
+                   int x,
+                   int y,
+                   const DownscaleItem& it,
+                   int c,
+                   const LimitInfo& limit,
+                   bool entryTie,
+                   float v)
+{
+    const DownscaleOptions& o = it.o;
+    if ( !withinFiniteBound(v, limit.bound) ) {
+        return false;
+    }
+    if ( limit.boundOnly || entryTie || (o.clamp && OFX::ofxsFilterUsesClamp(it.filter)) || o.clipNegative ) {
+        return true;
+    }
+    std::vector<LimitColumns> sets;
+    if (kernel == eKernelFeline) {
+        LimitInfo l[4];
+        double T[4];
+        l[c].sets = &sets;
+        felineTerms(it.filter, H, x, y, *it.src, o, T, l);
+        if (l[c].boundOnly) {
+            return true;
+        }
+    } else {
+        LimitInfo l;
+        l.sets = &sets;
+        bool rowsEntryTie = false; // unused here: this pass only collects the limit sets
+        if (kernel == eKernelRows) {
+            (void)rowsTerm(it.filter, H, x, y, *it.src, o.blackOutside, c, &l, &rowsEntryTie);
+        } else {
+            (void)exactTerm(it.filter, H, x, y, *it.src, o.blackOutside, c, &l);
+        }
+    }
+    for (const LimitColumns& passes : sets) {
+        if ( finiteOutcome(passes, v) ) {
+            return true;
+        }
+    }
+
+    return false;
+}
+
+// The comparison of a downscale item's render with the CPU's (runDownscaleChecks), into its counts: the class of every
+// sample, and its value within R12 plus the path's term where the footprint holds no hazard (downscaleHazard: on the
+// noisy and mixed-sign plates, every sample; on the special plates, the others are left out, and counted), with the
+// decision ties of Box's corners, Rows' entries, the limits of opposite infinities and Box's float integral's overflow
+void
+compareDownscale(Kernel kernel,
+                 const OFX::Matrix3x3& H,
+                 const OfxRectI& win,
+                 DownscaleItem& it,
+                 bool dump)
+{
+    const bool feline = (kernel == eKernelFeline);
+    const bool exact = (kernel == eKernelExact) || feline;
+    const bool rowsPath = (kernel == eKernelRows);
+    const OFX::FilterEnum filter = it.filter;
+    const DownscaleOptions& o = it.o;
+    const OfxsGPUTransformParams& p = it.p;
+    const Plate& src = *it.src;
+    const bool special = (it.content == Content::eSpecial) || (it.content == Content::eSpecialSparse);
+    const std::vector<float>& g = it.g;
+    const std::vector<float>& gs = it.gs;
+    std::vector<float> cpu;
+    cpuDownscaleRender(filter, H, win, src, o, cpu);
+    const auto dumpTie = [&](const char* kind, int x, int y, int c, float gv, float cv) {
+        if (dump) {
+            char m[160];
+            std::snprintf(m, sizeof(m), "box tie | %s | %d %d c %d | GPU %.9g | CPU %.9g\n", kind, x, y, c, gv, cv);
+            it.dump += m;
+        }
+    };
+    for (int y = win.y1; y < win.y2; ++y) {
+        for (int x = win.x1; x < win.x2; ++x) {
+            const std::size_t k = ( (std::size_t)(y - win.y1) * (win.x2 - win.x1) + (x - win.x1) ) * 4;
+            // the candidates of Box's ties, from the geometry and the data: a pixel whose box corner lies within the
+            // positions' error of a source pixel edge (under a perspective; Section 5.2), a sample whose integral's
+            // terms reach FLT_MAX
+            bool cornerCandidate = false;
+            bool overflowCandidate[4] = { false, false, false, false };
+            if (filter == OFX::eFilterBox) {
+                R::OfxsGPUFF gb[4];
+                if ( !p.affine && R::ofxsGPUCornersBox(&p, x, y, gb) ) {
+                    for (int e = 0; e < 4; ++e) {
+                        const double v = (double)gb[e].hi + (double)gb[e].lo;
+                        cornerCandidate = cornerCandidate ||
+                                          ( std::fabs( v - std::nearbyint(v) ) <= kBoxCornerEta * (std::max)(std::fabs(v), 1.) );
+                    }
+                }
+                for (int c = 0; c < 4; ++c) {
+                    overflowCandidate[c] = special && (boxAbsSum(H, x, y, src, c) >= 0.99 * (double)FLT_MAX);
+                    it.overflowCandidates += overflowCandidate[c] ? 1 : 0;
+                    if ( !gs.empty() && std::memcmp(&gs[k + c], &g[k + c], sizeof(float)) ) {
+                        ++it.superDiffs;
+                        it.superDiffBad += (overflowCandidate[c] || cornerCandidate) ? 0 : 1;
+                    }
+                }
+                it.cornerCandidates += cornerCandidate ? 4 : 0;
+            }
+            const double K = superTerms(filter, H, x, y, src);
+            bool pixelEntryTie = false;
+            double felineT[4] = { 0., 0., 0., 0. };
+            LimitInfo felineLimit[4];
+            if (feline) {
+                felineTerms(filter, H, x, y, src, o, felineT, felineLimit);
+            }
+            for (int c = 0; c < 4; ++c) {
+                // the values are compared where the footprint holds no hazard
+                const bool values = !special || !downscaleHazard(filter, H, x, y, src, *it.hazards, c, feline);
+                double fpMax = 0.;
+                bool limitTie = false;
+                // the centre sample's own term (the plain filter's), and the path's
+                double T = 0.;
+                LimitInfo limit = feline ? felineLimit[c] : LimitInfo();
+                bool entryTie = false;
+                const double TE = feline ? felineT[c] :
+                                  exact ? exactTerm(filter, H, x, y, src, o.blackOutside, c, &limit) :
+                                  rowsPath ? rowsTerm(filter, H, x, y, src, o.blackOutside, c, &limit, &entryTie) : 0.;
+                const int reach = limit.reach;
+                if (values) {
+                    T = pathTerm(filter, H, x, y, src, o.blackOutside, c, &fpMax, &limitTie) + TE;
+                    if ( (!exact && !rowsPath) || !OFX::ofxsFilterIsKernel(filter) ) {
+                        T += 2. * K * kU;
+                    }
+                }
+                const float gv = g[k + c], cv = cpu[k + c];
+                const double r12 = (std::max)( 1e-5 * std::fabs(cv), 1e-6 );
+                bool bad;
+                if ( classOf(gv) != classOf(cv) ) {
+                    // a class tie: an overflow, whose finite side is near FLT_MAX and whose other side is an infinity,
+                    // or a decision tie of the limit of opposite infinities (Exact's, Rows' or Feline's), which the
+                    // GPU's class must be able to take (LimitReach), a finite GPU value one of its finite outcomes
+                    // (limitFiniteOutcome); never a NaN
+                    const bool nan = std::isnan(gv) || std::isnan(cv);
+                    const double fin = std::isfinite(gv) ? gv : cv;
+                    bad = nan || !( std::isfinite(fin) && std::fabs(fin) >= 0.99 * (double)FLT_MAX );
+                    if ( bad && !nan && reachTie(reach) && reaches(reach, gv) && reaches(reach, cv) &&
+                         ( !std::isfinite(gv) || limitFiniteOutcome(kernel, H, x, y, it, c, limit, entryTie, gv) ) ) {
+                        bad = false;
+                        ++it.limitTies;
+                    }
+                } else {
+                    bad = std::isfinite(cv) && values && std::fabs( (double)gv - (double)cv ) > r12 + T;
+                    if ( std::isfinite(cv) && !bad ) {
+                        if (values) {
+                            const double e = std::fabs( (double)gv - (double)cv ) / r12;
+                            ++it.stats.compared;
+                            it.stats.pastR12 += (e > 1.) ? 1 : 0;
+                            it.stats.largestR12 = (std::max)(it.stats.largestR12, e);
+                        } else {
+                            ++it.stats.skipped;
+                        }
+                    }
+                }
+                const bool beyond = bad; // (past the threshold or of another class, before the decision ties)
+                if ( bad && (filter == OFX::eFilterBox) && !p.affine ) {
+                    // a decision tie of Box's corners (Section 3.3): a corner within the positions' error of a pixel
+                    // edge, which the two sides round to either side; the CPU's integral over the GPU's box must then
+                    // give the GPU's value
+                    R::OfxsGPUFF gb[4];
+                    if ( R::ofxsGPUCornersBox(&p, x, y, gb) ) {
+                        const OfxRectD box = { (double)gb[0].hi + gb[0].lo, (double)gb[1].hi + gb[1].lo,
+                                               (double)gb[2].hi + gb[2].lo, (double)gb[3].hi + gb[3].lo };
+                        float at[4];
+                        if ( OFX::ofxsFilterIntegrateBox<float, 4>(box, src.image.get(), o.blackOutside, at) &&
+                             ( classOf(at[c]) == classOf(gv) ) &&
+                             ( !std::isfinite(gv) || !values ||
+                               std::fabs( (double)gv - (double)at[c] ) <= (std::max)( 1e-5 * std::fabs(at[c]), 1e-6 ) + T ) ) {
+                            bad = false;
+                            ++it.ties;
+                            ++it.cornerTies;
+                            dumpTie("corner", x, y, c, gv, cv);
+                        }
+                    }
+                }
+                if (bad && entryTie) {
+                    // a decision tie of Rows' entries: the CPU's Rows at the GPU's position and derivatives must then
+                    // give the GPU's value
+                    R::OfxsGPUFF gx, gy, GJ[4];
+                    int jcase = 0;
+                    float at[4] = { 0.f, 0.f, 0.f, 0.f };
+                    if ( R::ofxsGPUDownscaleSetup(&p, x, y, &gx, &gy, GJ, &jcase) ) {
+                        const auto d = [](const R::OfxsGPUFF& v) { return (double)v.hi + (double)v.lo; };
+                        (void)OFX::ofxsFilterDispatch<OFX::eFilterSetSinc>(filter, o.clamp, [&](auto f, auto cl) {
+                            OFX::ofxsFilterInterpolate2DRows<float, 4, decltype(f)::value, decltype(cl)::value>(
+                                d(gx), d(gy), d(GJ[0]), d(GJ[1]), d(GJ[2]), d(GJ[3]), src.image.get(), o.blackOutside, at,
+                                o.clampMode, o.clipNegative);
+                        });
+                    }
+                    const float a = (o.clipNegative && (at[c] < 0.f)) ? 0.f : at[c];
+                    if ( ( classOf(a) == classOf(gv) ) &&
+                         ( !std::isfinite(gv) || !values ||
+                           std::fabs( (double)gv - (double)a ) <= (std::max)( 1e-5 * std::fabs(a), 1e-6 ) + T ) ) {
+                        bad = false;
+                        pixelEntryTie = true;
+                    }
+                }
+                if ( bad && (filter == OFX::eFilterBox) && ( classOf(gv) != classOf(cv) ) &&
+                     ( std::isinf(gv) || std::isinf(cv) ) && !std::isnan(gv) && !std::isnan(cv) &&
+                     boxAbsSum(H, x, y, src, c) >= 0.99 * (double)FLT_MAX ) {
+                    // an overflow tie of Box's float integral: its terms reach FLT_MAX, so a partial sum may overflow
+                    // on one side only (fused or separate multiply-adds)
+                    bad = false;
+                    ++it.ties;
+                    ++it.overflowTies;
+                    dumpTie("overflow", x, y, c, gv, cv);
+                }
+                it.stats.ties += (beyond && !bad) ? 1 : 0;
+                if (bad) {
+                    if ( it.first.empty() ) {
+                        char m[160];
+                        std::snprintf(m, sizeof(m), " (first: (%d, %d) c %d: GPU %.9g, CPU %.9g, threshold %.3g)", x, y, c, gv, cv, r12 + T);
+                        it.first = m;
+                    }
+                    ++it.fails;
+                }
+            }
+            it.entryTies += pixelEntryTie ? 1 : 0;
+        }
+    }
+    std::vector<float>().swap(it.g);
+    std::vector<float>().swap(it.gs);
+}
 void
 runDownscaleChecks(Kernel kernel)
 {
@@ -901,15 +1642,10 @@ runDownscaleChecks(Kernel kernel)
     // (clipNegative) without Deringing and with it
     const int nClamps = exact ? 3 : rowsPath ? 5 : 2;
     long ties = 0, limitTies = 0, entryTies = 0;
+    ContentStats sparse; // (the sparse special plate's)
     long boxCornerTies = 0, boxOverflowTies = 0, boxCornerCandidates = 0, boxOverflowCandidates = 0, boxSuperDiffs = 0, superDiffBad = 0;
     // SX_GPU_RESAMPLE_DUMP: each tie of Box, for the diagnosis of a device's counts
     const bool dump = std::getenv("SX_GPU_RESAMPLE_DUMP") != nullptr;
-    const auto dumpTie = [&](const char* kind, int x, int y, int c, float gv, float cv) {
-        if (dump) {
-            std::printf("box tie | %s | %d %d c %d | GPU %.9g | CPU %.9g\n", kind, x, y, c, gv, cv);
-        }
-    };
-    gKernel = kernel;
     if (feline) {
         // the kernel's constants: the CPU's doubles to the float-float pairs' precision
         const auto closeFF = [](const float* ff, double d) { return std::fabs( (double)ff[0] + (double)ff[1] - d ) <= std::ldexp(std::fabs(d), -46); };
@@ -921,18 +1657,35 @@ runDownscaleChecks(Kernel kernel)
         check(closeFF(R::kOfxsGPUFelineSigma, c) && closeFF(R::kOfxsGPUFelineSigma + 2, c * c) && closeFF(R::kOfxsGPUFelineSigma + 4, 4. * c),
               "Feline's c, c^2 and 4 c");
     }
+    // Rows' tables, per filter
+    std::vector<std::vector<float>> tables( std::size(kFilters) );
+    if (rowsPath) {
+        for (OFX::FilterEnum filter : kFilters) {
+            std::vector<float>& t = tables[(std::size_t)filter];
+            t.assign(OFX::kOfxsGPURowsTableFloats, 0.f);
+            check(OFX::ofxsGPUTransformRowsTable( filter, t.data() ), std::string("Rows' table of ") + filterName(filter));
+        }
+    }
+    // one item per plate, filter and options (DownscaleItem): rendered and compared on every core (renderAndCompare),
+    // then checked in order, one case at a time
     for (int ci = 0; ci < nCases; ++ci) {
         const DownscaleCase& cs = cases[ci];
-        for (Content content : { Content::eNoisy, Content::eMixedSign, Content::eSpecial }) {
-            Plate src(b);
-            fill(src, content, 11u);
+        std::vector<std::unique_ptr<Plate>> plates;
+        std::vector<std::unique_ptr<Hazards>> hazards;
+        std::vector<DownscaleItem> items;
+        for (Content content : { Content::eNoisy, Content::eMixedSign, Content::eSpecial, Content::eSpecialSparse }) {
+            plates.emplace_back( new Plate(b) );
+            fill(*plates.back(), content, 11u);
+            hazards.emplace_back( new Hazards(*plates.back()) );
             for (OFX::FilterEnum filter : kFilters) {
-                if (rowsPath) {
-                    check(OFX::ofxsGPUTransformRowsTable( filter, gRowsTable.data() ), std::string("Rows' table of ") + filterName(filter));
-                }
                 for (int opts = 0; opts < 2 * nClamps; ++opts) {
                     const int mode = opts / 2; // 0 off, 1 the range clamp, 2 per pass, 3 clipNegative, 4 both
-                    DownscaleOptions o;
+                    DownscaleItem it;
+                    it.src = plates.back().get();
+                    it.hazards = hazards.back().get();
+                    it.content = content;
+                    it.filter = filter;
+                    DownscaleOptions& o = it.o;
                     o.exact = exact;
                     o.feline = feline;
                     o.rows = rowsPath;
@@ -940,192 +1693,61 @@ runDownscaleChecks(Kernel kernel)
                     o.clamp = (mode == 1) || (mode == 2) || (mode == 4);
                     o.clipNegative = (mode >= 3);
                     o.clampMode = (mode >= 2) ? OFX::FilterClampEnum::eFilterClampNegative : OFX::FilterClampEnum::eFilterClampSourceRange;
-                    std::vector<float> cpu;
-                    cpuDownscaleRender(filter, cs.H, cs.win, src, o, cpu);
-                    OfxsGPUTransformParams p = paramsFor(filter, cs.H, cs.win, src, o.blackOutside, o.clamp, o.clipNegative);
-                    OFX::ofxsGPUTransformDownscaleSet(p, cs.H, src.bounds,
+                    it.p = paramsFor(filter, cs.H, cs.win, *it.src, o.blackOutside, o.clamp, o.clipNegative);
+                    OFX::ofxsGPUTransformDownscaleSet(it.p, cs.H, b,
                                                       feline ? OFX::eFilterDownscaleFeline : exact ? OFX::eFilterDownscaleExact :
                                                       rowsPath ? OFX::eFilterDownscaleRows : OFX::eFilterDownscaleSupersampling,
                                                       o.clampMode);
-                    std::vector<float> g;
-                    render(p, src, g);
-                    // Exact and Feline render Box as Supersampling, with its setup: the same functions, which the
-                    // device's compiler may still contract differently in each kernel (Rows keeps J as its own
-                    // filters do, so its Box differs from Supersampling's near the edges)
-                    std::vector<float> gs;
-                    if ( (filter == OFX::eFilterBox) && exact ) {
-                        OfxsGPUTransformParams ps = p;
-                        ps.downscale = OFXS_GPU_DOWNSCALE_SUPERSAMPLING;
-                        // (a plain launch, outside the device report's counts)
-                        const Kernel kk = gKernel;
-                        gKernel = eKernelSuper;
-#ifdef SX_RESAMPLE_DEVICE
-                        DeviceImage si(*gDev, src.bounds, src.data.data());
-                        DeviceImage di( *gDev, OfxRectI{ ps.win.x1, ps.win.y1, ps.win.x2, ps.win.y2 }, nullptr );
-                        deviceRun(ps, si, di, 1, &gs);
-#else
-                        referenceRender(ps, src, gs);
-#endif
-                        gKernel = kk;
-                    }
-                    long fails = 0, caseTies = 0, caseLimitTies = 0, caseEntryTies = 0;
-                    long cornerTies = 0, overflowTies = 0, cornerCandidates = 0, overflowCandidates = 0, superDiffs = 0;
-                    std::string first;
-                    for (int y = cs.win.y1; y < cs.win.y2; ++y) {
-                        for (int x = cs.win.x1; x < cs.win.x2; ++x) {
-                            const std::size_t k = ( (std::size_t)(y - cs.win.y1) * (cs.win.x2 - cs.win.x1) + (x - cs.win.x1) ) * 4;
-                            // the candidates of Box's ties, from the geometry and the data: a pixel whose box
-                            // corner lies within the positions' error of a source pixel edge (under a perspective;
-                            // Section 5.2), a sample whose integral's terms reach FLT_MAX
-                            bool cornerCandidate = false;
-                            bool overflowCandidate[4] = { false, false, false, false };
-                            if (filter == OFX::eFilterBox) {
-                                R::OfxsGPUFF gb[4];
-                                if ( !p.affine && R::ofxsGPUCornersBox(&p, x, y, gb) ) {
-                                    for (int e = 0; e < 4; ++e) {
-                                        const double v = (double)gb[e].hi + (double)gb[e].lo;
-                                        cornerCandidate = cornerCandidate ||
-                                                          ( std::fabs( v - std::nearbyint(v) ) <= kBoxCornerEta * (std::max)(std::fabs(v), 1.) );
-                                    }
-                                }
-                                for (int c = 0; c < 4; ++c) {
-                                    overflowCandidate[c] = (content == Content::eSpecial) &&
-                                                           (boxAbsSum(cs.H, x, y, src, c) >= 0.99 * (double)FLT_MAX);
-                                    overflowCandidates += overflowCandidate[c] ? 1 : 0;
-                                    if ( !gs.empty() && std::memcmp(&gs[k + c], &g[k + c], sizeof(float)) ) {
-                                        ++superDiffs;
-                                        superDiffBad += (overflowCandidate[c] || cornerCandidate) ? 0 : 1;
-                                    }
-                                }
-                                cornerCandidates += cornerCandidate ? 4 : 0;
-                            }
-                            const double K = (content == Content::eSpecial) ? 0. : superTerms(filter, cs.H, x, y, src);
-                            bool pixelEntryTie = false;
-                            double felineT[4] = { 0., 0., 0., 0. };
-                            bool felineTie[4] = { false, false, false, false };
-                            if (feline) {
-                                felineTerms(filter, cs.H, x, y, src, o, felineT, felineTie);
-                            }
-                            for (int c = 0; c < 4; ++c) {
-                                double fpMax = 0.;
-                                bool limitTie = false;
-                                // the centre sample's own term (the plain filter's), and the path's
-                                double T = 0.;
-                                bool exactTie = false, entryTie = false;
-                                const double TE = feline ? felineT[c] :
-                                                  exact ? exactTerm(filter, cs.H, x, y, src, o.blackOutside, c, &exactTie) :
-                                                  rowsPath ? rowsTerm(filter, cs.H, x, y, src, o.blackOutside, c, &exactTie, &entryTie) : 0.;
-                                exactTie = exactTie || felineTie[c];
-                                if (content != Content::eSpecial) {
-                                    T = pathTerm(filter, cs.H, x, y, src, o.blackOutside, c, &fpMax, &limitTie) + TE;
-                                    if ( (!exact && !rowsPath) || !OFX::ofxsFilterIsKernel(filter) ) {
-                                        T += 2. * K * kU;
-                                    }
-                                }
-                                const float gv = g[k + c], cv = cpu[k + c];
-                                bool bad;
-                                if ( classOf(gv) != classOf(cv) ) {
-                                    const double fin = std::isfinite(gv) ? gv : cv;
-                                    bad = !( std::isfinite(fin) && std::fabs(fin) >= 0.99 * (double)FLT_MAX ); // a class tie
-                                    if (bad && exactTie) {
-                                        // a decision tie of Exact's or Feline's limit: opposite infinities that
-                                        // cancel on one side only
-                                        bad = false;
-                                        ++caseLimitTies;
-                                    }
-                                } else {
-                                    bad = std::isfinite(cv) && (content != Content::eSpecial) &&
-                                          std::fabs( (double)gv - (double)cv ) > (std::max)( 1e-5 * std::fabs(cv), 1e-6 ) + T;
-                                }
-                                if ( bad && (filter == OFX::eFilterBox) && !p.affine ) {
-                                    // a decision tie of Box's corners (Section 3.3): a corner within the
-                                    // positions' error of a pixel edge, which the two sides round to either side;
-                                    // the CPU's integral over the GPU's box must then give the GPU's value
-                                    R::OfxsGPUFF gb[4];
-                                    if ( R::ofxsGPUCornersBox(&p, x, y, gb) ) {
-                                        const OfxRectD box = { (double)gb[0].hi + gb[0].lo, (double)gb[1].hi + gb[1].lo,
-                                                               (double)gb[2].hi + gb[2].lo, (double)gb[3].hi + gb[3].lo };
-                                        float at[4];
-                                        if ( OFX::ofxsFilterIntegrateBox<float, 4>(box, src.image.get(), o.blackOutside, at) &&
-                                             ( classOf(at[c]) == classOf(gv) ) &&
-                                             ( !std::isfinite(gv) || (content == Content::eSpecial) ||
-                                               std::fabs( (double)gv - (double)at[c] ) <= (std::max)( 1e-5 * std::fabs(at[c]), 1e-6 ) + T ) ) {
-                                            bad = false;
-                                            ++caseTies;
-                                            ++cornerTies;
-                                            dumpTie("corner", x, y, c, gv, cv);
-                                        }
-                                    }
-                                }
-                                if (bad && entryTie) {
-                                    // a decision tie of Rows' entries: the CPU's Rows at the GPU's position and
-                                    // derivatives must then give the GPU's value
-                                    R::OfxsGPUFF gx, gy, GJ[4];
-                                    int jcase = 0;
-                                    float at[4] = { 0.f, 0.f, 0.f, 0.f };
-                                    if ( R::ofxsGPUDownscaleSetup(&p, x, y, &gx, &gy, GJ, &jcase) ) {
-                                        const auto d = [](const R::OfxsGPUFF& v) { return (double)v.hi + (double)v.lo; };
-                                        (void)OFX::ofxsFilterDispatch<OFX::eFilterSetSinc>(filter, o.clamp, [&](auto f, auto cl) {
-                                            OFX::ofxsFilterInterpolate2DRows<float, 4, decltype(f)::value, decltype(cl)::value>(
-                                                d(gx), d(gy), d(GJ[0]), d(GJ[1]), d(GJ[2]), d(GJ[3]), src.image.get(), o.blackOutside, at,
-                                                o.clampMode, o.clipNegative);
-                                        });
-                                    }
-                                    const float a = (o.clipNegative && (at[c] < 0.f)) ? 0.f : at[c];
-                                    if ( ( classOf(a) == classOf(gv) ) &&
-                                         ( !std::isfinite(gv) || (content == Content::eSpecial) ||
-                                           std::fabs( (double)gv - (double)a ) <= (std::max)( 1e-5 * std::fabs(a), 1e-6 ) + T ) ) {
-                                        bad = false;
-                                        pixelEntryTie = true;
-                                    }
-                                }
-                                if ( bad && (filter == OFX::eFilterBox) && ( classOf(gv) != classOf(cv) ) &&
-                                     ( std::isinf(gv) || std::isinf(cv) ) && !std::isnan(gv) && !std::isnan(cv) &&
-                                     boxAbsSum(cs.H, x, y, src, c) >= 0.99 * (double)FLT_MAX ) {
-                                    // an overflow tie of Box's float integral: its terms reach FLT_MAX, so a
-                                    // partial sum may overflow on one side only (fused or separate multiply-adds)
-                                    bad = false;
-                                    ++caseTies;
-                                    ++overflowTies;
-                                    dumpTie("overflow", x, y, c, gv, cv);
-                                }
-                                if (bad) {
-                                    if ( first.empty() ) {
-                                        char m[160];
-                                        std::snprintf(m, sizeof(m), " (first: (%d, %d) c %d: GPU %.9g, CPU %.9g, threshold %.3g)", x, y, c, gv, cv,
-                                                      (std::max)( 1e-5 * std::fabs(cv), 1e-6 ) + T);
-                                        first = m;
-                                    }
-                                    ++fails;
-                                }
-                            }
-                            caseEntryTies += pixelEntryTie ? 1 : 0;
-                        }
-                    }
-                    const std::string what = std::string(path) + ", " + cs.name + ", " + contentName(content) + ", " + filterName(filter) +
-                                             (o.clamp ? ( (o.clampMode == OFX::FilterClampEnum::eFilterClampNegative) ? ", Deringing" : ", Clamp" ) : "") +
-                                             (o.clipNegative ? ", clip negative" : "") +
-                                             (o.blackOutside ? ", Black Outside" : "");
-                    check(fails == 0, what + ": the CPU's class, and its value within R12 and the path's term" + first);
-                    check(cornerTies <= cornerCandidates, what + ": Box's corner ties, at most the samples of the pixels whose corner is"
-                                                                 " within the positions' error of an edge");
-                    check(overflowTies <= overflowCandidates, what + ": Box's overflow ties, at most the samples whose terms reach FLT_MAX");
-                    boxCornerTies += cornerTies;
-                    boxOverflowTies += overflowTies;
-                    boxCornerCandidates += cornerCandidates;
-                    boxOverflowCandidates += overflowCandidates;
-                    boxSuperDiffs += superDiffs;
-                    check(caseEntryTies <= 4, what + ": at most 4 pixels on ties of Rows' entries");
-                    check(caseLimitTies <= 4, what + ": at most 4 ties of the limit of opposite infinities");
-                    ties += caseTies;
-                    limitTies += caseLimitTies;
-                    entryTies += caseEntryTies;
+                    items.push_back( std::move(it) );
                 }
             }
         }
+        renderAndCompare(items.size(), [&](std::size_t i) {
+            DownscaleItem& it = items[i];
+            renderAs(kernel, rowsPath ? tables[(std::size_t)it.filter].data() : nullptr, it.p, *it.src, it.g);
+            // Exact and Feline render Box as Supersampling, with its setup: the same functions, which the device's
+            // compiler may still contract differently in each kernel (Rows keeps J as its own filters do, so its Box
+            // differs from Supersampling's near the edges)
+            if ( (it.filter == OFX::eFilterBox) && exact ) {
+                OfxsGPUTransformParams ps = it.p;
+                ps.downscale = OFXS_GPU_DOWNSCALE_SUPERSAMPLING;
+                renderAs(eKernelSuper, nullptr, ps, *it.src, it.gs);
+            }
+        }, [&](std::size_t i) {
+            compareDownscale(kernel, cs.H, cs.win, items[i], dump);
+        });
+        for (const DownscaleItem& it : items) {
+            const std::string what = std::string(path) + ", " + cs.name + ", " + contentName(it.content) + ", " + filterName(it.filter) +
+                                     (it.o.clamp ? ( (it.o.clampMode == OFX::FilterClampEnum::eFilterClampNegative) ? ", Deringing" : ", Clamp" ) : "") +
+                                     (it.o.clipNegative ? ", clip negative" : "") +
+                                     (it.o.blackOutside ? ", Black Outside" : "");
+            std::fputs(it.dump.c_str(), stdout);
+            check(it.fails == 0, what + ": the CPU's class, and its value within R12 and the path's term" + it.first);
+            check(it.cornerTies <= it.cornerCandidates, what + ": Box's corner ties, at most the samples of the pixels whose corner is"
+                                                              " within the positions' error of an edge");
+            check(it.overflowTies <= it.overflowCandidates, what + ": Box's overflow ties, at most the samples whose terms reach FLT_MAX");
+            check(it.entryTies <= 4, what + ": at most 4 pixels on ties of Rows' entries");
+            check(it.limitTies <= 4, what + ": at most 4 ties of the limit of opposite infinities");
+            boxCornerTies += it.cornerTies;
+            boxOverflowTies += it.overflowTies;
+            boxCornerCandidates += it.cornerCandidates;
+            boxOverflowCandidates += it.overflowCandidates;
+            boxSuperDiffs += it.superDiffs;
+            superDiffBad += it.superDiffBad;
+            ties += it.ties;
+            limitTies += it.limitTies;
+            entryTies += it.entryTies;
+            gStats[kernel][(int)it.content].add(it.stats);
+            if (it.content == Content::eSpecialSparse) {
+                sparse.add(it.stats);
+            }
+        }
     }
-    gKernel = eKernelNone;
     gSuperTies += ties;
+    // the sparse plate of special values keeps most footprints free of hazards (70 to 86 % of its finite samples
+    // compared, measured on every path), so that a change of downscaleHazard can't leave its values unchecked
+    check(sparse.compared >= 0.6 * (double)(sparse.compared + sparse.skipped),
+          std::string(path) + ": at least 60 % of the sparse special plate's finite samples compared");
     check(superDiffBad == 0, std::string(path) + ": Box's render is Supersampling's, except where its corners or its integral's"
                              " overflow tie");
     std::printf("%s, Box: %ld corner ties (of %ld candidate samples), %ld overflow ties (of %ld), %ld samples that differ from"
@@ -1139,30 +1761,58 @@ runChecks()
 {
     long pastR12 = 0;
     double maxRatio = 0.;
-    for (const Case& cs : cases()) {
-        for (Content content : { Content::eNoisy, Content::eMixedSign, Content::eSpecial }) {
-            Plate src(cs.bounds);
-            fill(src, content, 7u);
-            for (OFX::FilterEnum filter : kFilters) {
-                for (int opts = 0; opts < 4; ++opts) {
-                    const bool deringing = (opts & 1) != 0;
-                    const bool blackOutside = (opts & 2) != 0;
-                    std::vector<float> cpu;
-                    cpuRender(filter, cs.H, cs.win, src, blackOutside, deringing, false, cpu);
-                    const OfxsGPUTransformParams p = paramsFor(filter, cs.H, cs.win, src, blackOutside, deringing, false);
-                    std::vector<float> g;
-                    render(p, src, g);
-                    Stats s;
-                    compare(filter, cs.H, cs.win, src, blackOutside, g, cpu, s);
-                    pastR12 += s.pastR12;
-                    maxRatio = (std::max)(maxRatio, s.maxR12Ratio);
-                    const std::string what = std::string(cs.name) + ", " + contentName(content) + ", " + filterName(filter) +
-                                             (deringing ? ", Deringing" : "") + (blackOutside ? ", Black Outside" : "");
-                    check(s.pastThreshold == 0 && s.classDiff == 0,
-                          what + ": within R12 and the path's term, of the CPU's class" +
-                          (s.firstFailure.empty() ? std::string() : " (first: " + s.firstFailure + ")"));
+    {
+        // the cases' items, rendered and compared on every core (renderAndCompare), then checked in order
+        struct Item
+        {
+            const Case* cs;
+            const Plate* src;
+            OFX::FilterEnum filter;
+            bool deringing;
+            bool blackOutside;
+            std::vector<float> g;
+            Stats s;
+        };
+        const std::vector<Case> all = cases();
+        std::vector<std::unique_ptr<Plate>> plates;
+        std::vector<Item> items;
+        for (const Case& cs : all) {
+            for (Content content : { Content::eNoisy, Content::eMixedSign, Content::eSpecial }) {
+                plates.emplace_back( new Plate(cs.bounds) );
+                fill(*plates.back(), content, 7u);
+                for (OFX::FilterEnum filter : kFilters) {
+                    for (int opts = 0; opts < 4; ++opts) {
+                        items.push_back( Item{ &cs, plates.back().get(), filter, (opts & 1) != 0, (opts & 2) != 0, {}, {} } );
+                    }
                 }
             }
+        }
+        renderAndCompare(items.size(), [&](std::size_t i) {
+            Item& it = items[i];
+            renderAs(eKernelNone, nullptr, paramsFor(it.filter, it.cs->H, it.cs->win, *it.src, it.blackOutside, it.deringing, false), *it.src, it.g);
+        }, [&](std::size_t i) {
+            Item& it = items[i];
+            std::vector<float> cpu;
+            cpuRender(it.filter, it.cs->H, it.cs->win, *it.src, it.blackOutside, it.deringing, false, cpu);
+            compare(it.filter, it.cs->H, it.cs->win, *it.src, it.blackOutside, it.g, cpu, it.s);
+            std::vector<float>().swap(it.g);
+        });
+        for (const Item& it : items) {
+            const Stats& s = it.s;
+            pastR12 += s.pastR12;
+            maxRatio = (std::max)(maxRatio, s.maxR12Ratio);
+            ContentStats t;
+            t.compared = s.compared;
+            t.pastR12 = s.pastR12;
+            t.largestR12 = s.maxR12Ratio;
+            t.ties = s.classTies;
+            gStats[eKernelNone][it.src->content].add(t);
+            const std::string what = std::string(it.cs->name) + ", " + contentName( (Content)it.src->content ) + ", " +
+                                     filterName(it.filter) + (it.deringing ? ", Deringing" : "") +
+                                     (it.blackOutside ? ", Black Outside" : "");
+            check(s.pastThreshold == 0 && s.classDiff == 0,
+                  what + ": within R12 and the path's term, of the CPU's class" +
+                  (s.firstFailure.empty() ? std::string() : " (first: " + s.firstFailure + ")"));
         }
     }
     // the overflow recomputation: rows of +-3e38 whose float sums overflow, the exact values in range
@@ -1207,13 +1857,15 @@ runChecks()
         check(s.pastThreshold == 0 && s.classDiff == 0 && *std::min_element( g.begin(), g.end() ) >= 0.f,
               "Clamp: negative results are 0, the others the CPU's");
     }
-    runDownscaleChecks(eKernelSuper);
-    runDownscaleChecks(eKernelExact);
-    runDownscaleChecks(eKernelRows);
-    runDownscaleChecks(eKernelFeline);
-    // eta, the largest absolute error of the normalized weights (doc/gpu-filters.md, Section 4.1), at most 2^-20: one-pixel
-    // vertical lines of 1, 16 pixels apart, under a magnification by 1 - 1/1024 and 8 translations, so that each output
-    // next to a line is one weight (times the y weights' sum) at one of 512 offsets; against the CPU's double weights
+    for (Kernel k : { eKernelSuper, eKernelExact, eKernelRows, eKernelFeline }) {
+        const auto t0 = std::chrono::steady_clock::now();
+        runDownscaleChecks(k);
+        std::printf( "time | %s | %.1f s\n", kKernelLabels[k], std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count() );
+    }
+    // eta, the largest absolute error of the normalized weights (doc/gpu-filters.md, Section 4.1), at most 2^-20:
+    // one-pixel vertical lines of 1, 16 pixels apart, under a magnification by 1 - 1/1024 and 8 translations, so that
+    // each output next to a line is one weight (times the y weights' sum) at one of 512 offsets; against the CPU's
+    // double weights
     {
         Plate src( OfxRectI{ 0, 0, 1040, 4 } );
         for (int y = 0; y < 4; ++y) {
@@ -1290,9 +1942,10 @@ runChecks()
 
 // The bands and the cost cap (doc/gpu-filters.md, Section 7.3, ofxsGPUTransformBands): the rows' bounds of |J| and
 // |det J| hold at every pixel in front of the camera, and a row reported behind it has no such pixel; Feline's count
-// covers the CPU's probes and Gaussian taps at every pixel; the bands cover the window once, from the bottom row and each row from the left, and each reads at most the budget by its own rows' bounds;
-// a budget under one pixel's bound is the cost cap; and a render launched over bands, each in its own group, gives
-// the one launch's output bit for bit (the kernels' positions are from p's origin, whatever the band)
+// covers the CPU's probes and Gaussian taps at every pixel; the bands cover the window once, from the bottom row and
+// each row from the left, and each reads at most the budget by its own rows' bounds; a budget under one pixel's bound
+// is the cost cap; and a render launched over bands, each in its own group, gives the one launch's output bit for bit
+// (the kernels' positions are from p's origin, whatever the band)
 void
 runBandChecks()
 {
@@ -1314,7 +1967,6 @@ runBandChecks()
     const OFX::FilterDownscaleEnum paths[] = { OFX::eFilterDownscaleNone, OFX::eFilterDownscaleSupersampling,
                                                OFX::eFilterDownscaleExact, OFX::eFilterDownscaleRows,
                                                OFX::eFilterDownscaleFeline };
-    const char* const kKernelLabels[] = { "None", "Supersampling", "Exact", "Rows", "Feline" };
     const OFX::FilterEnum filters[] = { OFX::eFilterImpulse, OFX::eFilterBox, OFX::eFilterCubic, OFX::eFilterLanczos6 };
     Plate src(b);
     fill(src, Content::eNoisy, 13u);
@@ -1507,16 +2159,16 @@ runStudy()
             double kernelMs = 0.;
 #ifdef SX_RESAMPLE_DEVICE
             // the time per launch: the median of 5 renders of 10 launches each, after one to warm up
-            deviceRun(p, ds, dd, 1, &g);
+            deviceRun(gKernel, gRowsTable.data(), p, ds, dd, 1, &g);
             std::vector<double> t;
             for (int run = 0; run < 5; ++run) {
-                t.push_back( deviceRun(p, ds, dd, 10, nullptr) / 10. );
+                t.push_back( deviceRun(gKernel, gRowsTable.data(), p, ds, dd, 10, nullptr) / 10. );
             }
             std::sort( t.begin(), t.end() );
             kernelMs = t[2];
 #else
             const auto t1 = std::chrono::steady_clock::now();
-            referenceRender(p, src, g);
+            referenceRender(gKernel, gRowsTable.data(), p, src, g);
             kernelMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t1).count();
 #endif
             Stats s;
@@ -1534,7 +2186,6 @@ runStudy()
         Plate src(frame);
         fill(src, Content::eNoisy, 11u);
         DeviceImage ds(*gDev, src.bounds, src.data.data());
-        const char* const labels[] = { "None", "Supersampling", "Exact", "Rows", "Feline" };
         const OFX::FilterDownscaleEnum paths[] = { OFX::eFilterDownscaleNone, OFX::eFilterDownscaleSupersampling,
                                                    OFX::eFilterDownscaleExact, OFX::eFilterDownscaleRows,
                                                    OFX::eFilterDownscaleFeline };
@@ -1556,13 +2207,13 @@ runStudy()
                 for (int y = win.y1; y < win.y2; ++y) {
                     taps += OFX::ofxsGPUTransformRowPixelTaps(p, paths[ki], H, y, win.x1, win.x2) * (win.x2 - win.x1);
                 }
-                deviceRun(p, ds, dd, 1, nullptr);
+                deviceRun(gKernel, gRowsTable.data(), p, ds, dd, 1, nullptr);
                 std::vector<double> t;
                 for (int run = 0; run < 5; ++run) {
-                    t.push_back( deviceRun(p, ds, dd, 10, nullptr) / 10. );
+                    t.push_back( deviceRun(gKernel, gRowsTable.data(), p, ds, dd, 10, nullptr) / 10. );
                 }
                 std::sort( t.begin(), t.end() );
-                std::printf("budget | %s | %s | %.3g | %.2f | %.2f\n", labels[ki], filterName(filter), taps, t[2],
+                std::printf("budget | %s | %s | %.3g | %.2f | %.2f\n", kKernelLabels[ki], filterName(filter), taps, t[2],
                             t[2] * OFX::kOfxsGPULaunchTapBudget / taps);
             }
         }
@@ -1616,8 +2267,15 @@ main(int argc,
     if (study) {
         runStudy();
     } else {
+        const auto t0 = std::chrono::steady_clock::now();
         runChecks();
+        const auto t1 = std::chrono::steady_clock::now();
         runBandChecks();
+        const auto t2 = std::chrono::steady_clock::now();
+        std::printf("time | checks, %zu threads | %.1f s | bands | %.1f s\n", checkThreads(),
+                    std::chrono::duration<double>(t1 - t0).count(), std::chrono::duration<double>(t2 - t1).count());
+        printStats();
+        std::printf("limit ties decided by the finite bound alone, more than 12 passes that may cancel: %ld\n", gLimitFallbacks.load());
     }
 #ifdef SX_RESAMPLE_DEVICE
     if (!study) {

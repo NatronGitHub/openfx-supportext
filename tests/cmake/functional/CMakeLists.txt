@@ -682,11 +682,15 @@ supportext_add_sources(functional_gpu_decision COMPONENTS GPU_DECISION)
 target_compile_definitions(functional_gpu_decision PRIVATE OFXS_GPU_PROVISIONAL_APIS=1) # (the HIP and SYCL case)
 # functional_gpu_resample: the C++ reference build of the GPU resampling kernel ofxsGPUTransformNone against the CPU's
 # Downscale Filtering None, for the 13 filters, Deringing, Black Outside and Clamp, on noisy,
-# mixed-sign and special-float plates (gpu_resample.cpp); built with -O2
+# mixed-sign and special-float plates (gpu_resample.cpp); built with -O2, its cases on 4 threads under ctest, which
+# counts them (PROCESSORS), so that ctest -j doesn't run n tests of n threads each (every core when run by hand)
 sx_test_program(functional_gpu_resample gpu_resample.cpp)
 supportext_add_sources(functional_gpu_resample COMPONENTS GPU_REFERENCE)
 target_include_directories(functional_gpu_resample PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+find_package(Threads REQUIRED)
+target_link_libraries(functional_gpu_resample PRIVATE Threads::Threads)
 sx_test_optimise(functional_gpu_resample)
+set_tests_properties(functional_gpu_resample PROPERTIES PROCESSORS 4 ENVIRONMENT "SX_GPU_RESAMPLE_THREADS=4")
 # functional_gpu_one_writer: no SupportExt source writes or names the GPU "supported" properties outside ofxsGPU and
 # ofxsGPUDecision (gpu_one_writer.cmake, doc/gpu-filters.md Section 9.4); functional_gpu_one_writer_planted: the
 # same scan stops on a copy of a source with one use planted
@@ -961,7 +965,8 @@ if(APPLE)
   endif()
 endif()
 # functional_gpu_resample_device: the same checks with the kernel on the device (Metal on Apple's platforms, OpenCL
-# elsewhere, as functional_gpu_runtime), and the device's class and distance to the reference build; "SKIPPED: "
+# elsewhere, as functional_gpu_runtime), the launches one at a time and the comparisons on 4 threads, as
+# functional_gpu_resample's; "SKIPPED: "
 # without a device (a failure with SX_GPU_REQUIRE_DEVICE=1). Its --study mode adds the kernel's time per launch.
 # functional_gpu_resample_device_cuda, _hip and _sycl: the same program with the components GPU_CUDA, GPU_HIP and
 # GPU_SYCL, on the devices of functional_gpu_runtime_cuda, _hip and _sycl, defined with SX_GPU_CUDA, SX_GPU_HIP and
@@ -998,14 +1003,14 @@ foreach(_d IN LISTS _sx_resample_devices)
   target_include_directories(${_t} PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
   target_link_libraries(${_t} PRIVATE Threads::Threads ${CMAKE_DL_LIBS}) # (GateWatchdog, gpu_runtime_device.h)
   sx_test_optimise(${_t})
-  set(_env "SX_GPU_RESAMPLE_REPORT=gpu_resample_device_report${_suffix}.json")
+  set(_env "SX_GPU_RESAMPLE_REPORT=gpu_resample_device_report${_suffix}.json;SX_GPU_RESAMPLE_THREADS=4")
   if(_component STREQUAL "GPU_HIP")
     string(APPEND _env ";${_sx_hip_env}")
     if(TARGET sx_hip_nvidia_shim)
       add_dependencies(${_t} sx_hip_nvidia_shim)
     endif()
   endif()
-  set_tests_properties(${_t} PROPERTIES SKIP_REGULAR_EXPRESSION "SKIPPED: " TIMEOUT 900 ENVIRONMENT "${_env}")
+  set_tests_properties(${_t} PROPERTIES SKIP_REGULAR_EXPRESSION "SKIPPED: " TIMEOUT 900 PROCESSORS 4 ENVIRONMENT "${_env}")
 endforeach()
 sx_test_program(functional_choice_by_id choice_by_id.cpp)
 supportext_add_sources(functional_choice_by_id COMPONENTS SHUTTER RAMP TRANSFORM_INTERACT GENERATOR)

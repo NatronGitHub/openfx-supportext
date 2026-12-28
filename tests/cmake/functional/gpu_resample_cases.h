@@ -124,12 +124,14 @@ enum class Content
     eNoisy, // uniform noise in [0, 1]
     eMixedSign, // uniform noise in [-1, 1]
     eSpecial, // noise with every special float: +-inf, NaN, near FLT_MAX, subnormals, zeros of both signs
+    eSpecialSparse, // the same, 1 sample in 1024 special instead of 1 in 8: footprints of a downscale without hazards
 };
 
 inline const char*
 contentName(Content c)
 {
-    return (c == Content::eSmooth) ? "smooth" : (c == Content::eNoisy) ? "noisy" : (c == Content::eMixedSign) ? "mixed-sign" : "special";
+    return (c == Content::eSmooth) ? "smooth" : (c == Content::eNoisy) ? "noisy" : (c == Content::eMixedSign) ? "mixed-sign" :
+           (c == Content::eSpecial) ? "special" : "sparse special";
 }
 
 inline void
@@ -157,6 +159,9 @@ fill(Plate& p,
                     break;
                 case Content::eSpecial:
                     v = ( (h & 7u) == 0 ) ? special[(h >> 3) % std::size(special)] : uniform(h);
+                    break;
+                case Content::eSpecialSparse:
+                    v = ( (h & 1023u) == 0 ) ? special[(h >> 10) % std::size(special)] : uniform(h);
                     break;
                 }
                 p.at(x, y, c) = v;
@@ -384,6 +389,7 @@ classOf(float v)
 struct Stats
 {
     long samples = 0;
+    long compared = 0; // finite samples of the CPU's class
     long pastR12 = 0; // finite samples past R12 alone
     long pastThreshold = 0; // past R12 + T_path (failures)
     long classDiff = 0; // a different class, not a class tie (failures)
@@ -435,6 +441,7 @@ compare(OFX::FilterEnum filter,
                 }
                 const double err = std::fabs( (double)gv - (double)cv );
                 const double r12 = (std::max)( 1e-5 * std::fabs(cv), 1e-6 );
+                ++s.compared;
                 s.maxR12Ratio = (std::max)(s.maxR12Ratio, err / r12);
                 if (std::fabs(cv) > 1e-3) {
                     s.maxRel = (std::max)( s.maxRel, err / std::fabs(cv) );
