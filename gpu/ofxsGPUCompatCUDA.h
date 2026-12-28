@@ -107,6 +107,8 @@ __device__ inline float log2(float x) { return OFXS_GPU_CUDA_F(log2f)(x); }
 __device__ inline float pow(float x, float y) { return OFXS_GPU_CUDA_F(powf)(x, y); }
 __device__ inline float sin(float x) { return OFXS_GPU_CUDA_F(sinf)(x); }
 __device__ inline float cos(float x) { return OFXS_GPU_CUDA_F(cosf)(x); }
+__device__ inline float sinpi(float x) { return OFXS_GPU_CUDA_F(sinpif)(x); }
+__device__ inline float cospi(float x) { return OFXS_GPU_CUDA_F(cospif)(x); }
 __device__ inline float atan2(float y, float x) { return OFXS_GPU_CUDA_F(atan2f)(y, x); }
 __device__ inline float copysign(float x, float y) { return OFXS_GPU_CUDA_F(copysignf)(x, y); }
 __device__ inline float fma(float x, float y, float z) { return OFXS_GPU_CUDA_F(fmaf)(x, y, z); }

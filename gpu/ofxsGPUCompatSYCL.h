@@ -68,6 +68,8 @@ inline float log2(float x) { return sycl::log2(x); }
 inline float pow(float x, float y) { return sycl::pow(x, y); }
 inline float sin(float x) { return sycl::sin(x); }
 inline float cos(float x) { return sycl::cos(x); }
+inline float sinpi(float x) { return sycl::sinpi(x); }
+inline float cospi(float x) { return sycl::cospi(x); }
 inline float atan2(float y, float x) { return sycl::atan2(y, x); }
 inline float copysign(float x, float y) { return sycl::copysign(x, y); }
 inline float fma(float x, float y, float z) { return sycl::fma(x, y, z); }

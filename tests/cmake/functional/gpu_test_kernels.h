@@ -12,7 +12,7 @@
 // - sxGPUTestTable: reads two program-scope tables, one in each spelling of OFXS_GPU_TABLE, directly and through
 //   an OFXS_GPU_CONSTANT pointer, so that a table that a backend stores or reads wrongly fails;
 // - sxGPUTestMath: the math functions of the dialect that aren't exact (exp, exp2, log, log2, pow, sin, cos, atan2,
-//   fmod) and sqrt, on an array of inputs, against the CPU's (gpu_runtime.cpp);
+//   fmod, sinpi, cospi) and sqrt, on an array of inputs, against the CPU's (gpu_runtime.cpp);
 // - sxGPUTestBusy: a loop of a given length per pixel, for the time of a render's return against its kernel's.
 #ifndef SX_TEST_GPU_TEST_KERNELS_H
 #define SX_TEST_GPU_TEST_KERNELS_H
@@ -235,11 +235,12 @@ OFXS_GPU_KERNEL(sxGPUTestTable)(OFXS_GPU_ARG_PARAMS(OfxsGPUProbeParams, p),
 }
 
 // the number of results of sxGPUTestMath per input
-#define SX_GPU_TEST_MATH_RESULTS 11
+#define SX_GPU_TEST_MATH_RESULTS 13
 
 // buffers: 1 and 2 the inputs x and y, one per work item of the window, row after row; 3 for input i the
-// results 11 i to 11 i + 10: exp(x), exp2(x), log(x), log2(x), pow(x, y), sin(x), cos(x), atan2(x, y), fmod(x, y),
-// sqrt(x), and the division x / y, which the kernels' unpremultiply rules use (correctly rounded on every backend)
+// results 13 i to 13 i + 12: exp(x), exp2(x), log(x), log2(x), pow(x, y), sin(x), cos(x), atan2(x, y), fmod(x, y),
+// sqrt(x), the division x / y, which the kernels' unpremultiply rules use (correctly rounded on every backend), and
+// sinpi(x) and cospi(x)
 OFXS_GPU_KERNEL(sxGPUTestMath)(OFXS_GPU_ARG_PARAMS(OfxsGPUProbeParams, p),
                                OFXS_GPU_ARG_BUFFER(const float, xs, 1),
                                OFXS_GPU_ARG_BUFFER(const float, ys, 2),
@@ -265,6 +266,8 @@ OFXS_GPU_KERNEL(sxGPUTestMath)(OFXS_GPU_ARG_PARAMS(OfxsGPUProbeParams, p),
     r[8] = fmod(x, y);
     r[9] = sqrt(x);
     r[10] = x / y;
+    r[11] = sinpi(x);
+    r[12] = cospi(x);
 }
 
 typedef struct SxGPUBusyParams

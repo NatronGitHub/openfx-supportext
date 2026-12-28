@@ -68,6 +68,8 @@ __device__ float ofxsCUDA_log2f(float x);
 __device__ float ofxsCUDA_powf(float x, float y);
 __device__ float ofxsCUDA_sinf(float x);
 __device__ float ofxsCUDA_cosf(float x);
+__device__ float ofxsCUDA_sinpif(float x);
+__device__ float ofxsCUDA_cospif(float x);
 __device__ float ofxsCUDA_atan2f(float y, float x);
 __device__ float ofxsCUDA_fmodf(float x, float y);
 }

@@ -1015,6 +1015,23 @@ ulpsBetween(float a,
     return (d < 0) ? -d : d;
 }
 
+// a - 2 round(a / 2), in [-1, 1], exact for a float a (NaN for an infinite one)
+double
+modTwoCPU(double a)
+{
+    return a - 2. * std::round(a / 2.);
+}
+
+// sin(pi a) in double: a reduced exactly to r in [-1/2, 1/2], sin(pi a) = +-sin(pi r), then the double sine
+double
+sinPiCPU(double a)
+{
+    const double m = modTwoCPU(a);
+    const double r = (std::fabs(m) > 0.5) ? std::copysign(1. - std::fabs(m), m) : m;
+
+    return std::sin(3.14159265358979323846 * r);
+}
+
 // the CPU's result of function k of sxGPUTestMath, in double
 double
 mathCPU(int k,
@@ -1032,7 +1049,9 @@ mathCPU(int k,
     case 7: return std::atan2(a, b);
     case 8: return std::fmod(a, b);
     case 9: return std::sqrt(a);
-    default: return a / b; // (in double, then rounded to float: correctly rounded)
+    case 10: return a / b; // (in double, then rounded to float: correctly rounded)
+    case 11: return sinPiCPU(a);
+    default: return sinPiCPU( 0.5 - std::fabs( modTwoCPU(a) ) ); // cos(pi a) = sin(pi (1/2 - |a mod 2|))
     }
 }
 
@@ -1143,16 +1162,16 @@ checkMath(SxGPU::Device& dev,
     }
     const std::vector<float> g = out.readBack();
     static const char* names[SX_GPU_TEST_MATH_RESULTS] = { "exp", "exp2", "log", "log2", "pow", "sin", "cos", "atan2",
-                                                           "fmod", "sqrt", "division" };
+                                                           "fmod", "sqrt", "division", "sinpi", "cospi" };
     // OpenCL 1.2's Table 7.1 but for sqrt and the division, which it allows 3 and 2.5 ulp: 0 there, the correctly
     // rounded results that the layer requires (doc/gpu-layer.md, Section 8.4), which OpenCL gives through the build
     // option -cl-fp32-correctly-rounded-divide-sqrt, on a device that reports CL_FP_CORRECTLY_ROUNDED_DIVIDE_SQRT
     // (ofxsGPUOpenCL.cpp builds every program with it, and refuses other devices)
-    static const int kUlpOpenCL[SX_GPU_TEST_MATH_RESULTS] = { 3, 3, 3, 3, 16, 4, 4, 6, 0, 0, 0 };
-    static const int kUlpMetal[SX_GPU_TEST_MATH_RESULTS] = { 4, 4, 4, 4, 16, 4, 4, 6, 0, 0, 0 };
+    static const int kUlpOpenCL[SX_GPU_TEST_MATH_RESULTS] = { 3, 3, 3, 3, 16, 4, 4, 6, 0, 0, 0, 4, 4 };
+    static const int kUlpMetal[SX_GPU_TEST_MATH_RESULTS] = { 4, 4, 4, 4, 16, 4, 4, 6, 0, 0, 0, 4, 4 };
     // SYCL 2020 leaves the functions' accuracy to the backend (Section 4.17.4), and AdaptiveCpp's sycl::sqrt on an
     // NVIDIA GPU is within 1 ulp, not correctly rounded (doc/gpu-layer.md, Section 6.7)
-    static const int kUlpSYCL[SX_GPU_TEST_MATH_RESULTS] = { 3, 3, 3, 3, 16, 4, 4, 6, 0, 1, 0 };
+    static const int kUlpSYCL[SX_GPU_TEST_MATH_RESULTS] = { 3, 3, 3, 3, 16, 4, 4, 6, 0, 1, 0, 4, 4 };
     const int* ulpBound = (dev.api() == GPUApiEnum::eGPUApiMetal) ? kUlpMetal
                           : isSYCL( dev.api() ) ? kUlpSYCL : kUlpOpenCL;
     for (int k = 0; k < SX_GPU_TEST_MATH_RESULTS; ++k) {

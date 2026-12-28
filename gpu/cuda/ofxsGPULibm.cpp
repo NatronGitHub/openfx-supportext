@@ -40,6 +40,8 @@
 #include "shared/math/logf.h"
 #include "shared/math/powf.h"
 #include "shared/math/sinf.h"
+#include "shared/math/sinpif.h"
+#include "shared/math/cospif.h"
 
 namespace libm = LIBC_NAMESPACE::shared;
 
@@ -51,6 +53,8 @@ float ofxsCUDA_log2f(float x) { return libm::log2f(x); }
 float ofxsCUDA_powf(float x, float y) { return libm::powf(x, y); }
 float ofxsCUDA_sinf(float x) { return libm::sinf(x); }
 float ofxsCUDA_cosf(float x) { return libm::cosf(x); }
+float ofxsCUDA_sinpif(float x) { return libm::sinpif(x); }
+float ofxsCUDA_cospif(float x) { return libm::cospif(x); }
 float ofxsCUDA_atan2f(float y, float x) { return libm::atan2f(y, x); }
 float ofxsCUDA_fmodf(float x, float y) { return libm::fmodf(x, y); }
 }
