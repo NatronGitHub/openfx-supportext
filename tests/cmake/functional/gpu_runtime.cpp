@@ -963,12 +963,18 @@ modTwoCPU(double a)
     return a - 2. * std::round(a / 2.);
 }
 
-// sin(pi a) in double: a reduced exactly to r in [-1/2, 1/2], sin(pi a) = +-sin(pi r), then the double sine
+// sin(pi a) in double: a reduced exactly to r in [-1/2, 1/2], sin(pi a) = +-sin(pi r), then the double sine; at an
+// integer a, the zero has a's sign (IEEE 754-2019, Section 9.2.1: "sinPi(+n) is +0 and sinPi(-n) is -0 for positive
+// integers n"), which the reduction loses
 double
 sinPiCPU(double a)
 {
     const double m = modTwoCPU(a);
     const double r = (std::fabs(m) > 0.5) ? std::copysign(1. - std::fabs(m), m) : m;
+
+    if (r == 0.) {
+        return std::copysign(0., a);
+    }
 
     return std::sin(3.14159265358979323846 * r);
 }
