@@ -59,7 +59,11 @@
 #define OFXS_GPU_CUDA_FLOAT_AS_UINT __float_as_uint
 #endif
 
-#define OFXS_GPU_FUNC __device__ inline
+// the helpers forced inline, which avoids a defect of the PTX assembler of CUDA 13 (ptxas 13.0.88, and 13.5.79 at -O1
+// and above; the 580 driver's JIT): on clang 18's PTX of ofxsGPUTransformFeline with some helpers kept as calls, the
+// threads of one warp lost their pixel's store, where ptxas 12.9 assembles the same PTX correctly. LLVM libc's math
+// functions (ofxsCUDA_sinpif, ofxsCUDA_cospif, ofxsCUDA_logf) stay calls (doc/gpu-layer.md, Section 3.2)
+#define OFXS_GPU_FUNC __device__ inline __attribute__( (always_inline) )
 #define OFXS_GPU_KERNEL(name) extern "C" __global__ void name
 #define OFXS_GPU_KERNEL_IDS
 #define OFXS_GPU_ID_X ( (int)OFXS_GPU_CUDA_ID(x) )

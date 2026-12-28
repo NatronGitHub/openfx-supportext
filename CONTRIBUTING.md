@@ -223,6 +223,15 @@ architectures).
   ```sh
   HOSTDEMO=<install dir>/bin/hostDemo .github/tools/strchoice-renders.sh <install dir>
   ```
+- CI runs no CUDA kernel on a GPU: its `cuda` job checks that the CUDA tests
+  skip without a driver. A change to the GPU kernels (`gpu/*.h`) or to the
+  CUDA dialect runs `functional_gpu_runtime_cuda` and
+  `functional_gpu_resample_device_cuda` on a host with an NVIDIA GPU
+  (`tests/cmake` configured with `-DSX_GPU_CUDA=ON` and
+  `-DSUPPORTEXT_CUDA_CLANG=<clang++>`), and the pull request records the GPU,
+  the driver's version and the CUDA version that `nvidia-smi` reports: the
+  driver assembles the PTX with its own `ptxas`, whose defects depend on the
+  kernels' shape (doc/gpu-layer.md, Sections 3.2 and 11).
 - `tools/` has the maintainer tools that the plug-in repositories run from
   their SupportExt submodule (such as `tools/released_versions.py`, which
   lists the plug-in majors of a release and checks a repository's plug-ins
