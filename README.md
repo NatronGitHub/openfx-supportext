@@ -61,8 +61,9 @@ their sources and what they link.
   [ofxsCopier.h](ofxsCopier.h), [ofxsCoords.h](ofxsCoords.h) (pixel and
   canonical coordinates), [ofxsMatrix2D.h](ofxsMatrix2D.h),
   [ofxsMacros.h](ofxsMacros.h), [ofxsNonFinite.h](ofxsNonFinite.h)
-  (comparison-only clamps of non-finite values), and the plug-in side thread
-  suite [ofxsThreadSuite.h](ofxsThreadSuite.h) (`THREADS`, and `OPENMP`).
+  (comparison-only clamps of non-finite values), the plug-in side thread
+  suite [ofxsThreadSuite.h](ofxsThreadSuite.h) (`THREADS`, and `OPENMP`), and
+  [ofxsForRows.h](ofxsForRows.h) (a loop over rows on the host's threads).
 - Masking, mixing and merging: [ofxsMaskMix.h](ofxsMaskMix.h),
   [ofxsMerging.h](ofxsMerging.h) (the Merge operators),
   [ofxsImageBlenderMasked.h](ofxsImageBlenderMasked.h) and

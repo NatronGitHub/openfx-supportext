@@ -21,19 +21,23 @@
 //   to Source, the Output and a connected follower (the Mask) and Source's pixel aspect ratio to the Output and the
 //   Mask, each only where the host supports multiple clip depths or PARs; ofxsClipsKeepOwnDepth keeps an analysis
 //   input at its own depth (float for half); neither sets anything in the paint context, or for an unconnected
-//   clip; ofxsReadDepth keeps 8-bit and 16-bit and reads half as float.
+//   clip; ofxsReadDepth keeps 8-bit and 16-bit and reads half as float;
+// - ofxsForRows (ofxsForRows.h) calls f on ranges that cover the rows once, at most one per thread and per row, a
+//   single one without the thread suite, and, nested in a spawned thread, once on its whole range.
 // Why: openfx-misc's Saturation, ColorCorrect, Anaglyph and SoftClip (rec709Luminance), Merge, AddMix and KeyMix
 // (the components helpers), Grain and Noise (mul0), MinColor and ImageStatistics (ofxsFrameRangeToInts),
 // ColorLookup, Crosstalk and Sampler (the curve colours), DenoiseSharpen, MatchGrade and Grain, and openfx-io's
-// SeGrain (the clip preferences) each had a copy; their renders stay the same bit for bit with the SupportExt one,
-// which is the same code.
+// SeGrain (the clip preferences), Glint, GodRays, Flare, Sparkles and ScreenKeyer (the row loop) each had a copy;
+// their renders stay the same bit for bit with the SupportExt one, which is the same code.
 //
 // Prints one line per failed check, and exits with 0 if all passed.
+#include <algorithm>
 #include <climits>
 #include <cmath>
 #include <cstdio>
 #include <limits>
 #include <map>
+#include <mutex>
 #include <string>
 #include <utility>
 #include <vector>
@@ -43,6 +47,7 @@
 
 #include "ofxsAnalysisScope.h"
 #include "ofxsClipPreferences.h"
+#include "ofxsForRows.h"
 #include "ofxsLut.h"
 #include "ofxsMacros.h" // OVERRIDE
 #include "ofxsMerging.h"
@@ -401,6 +406,62 @@ checkClipPreferences()
         check(OFX::ofxsReadDepth(c) == d.second, d.first, "ofxsReadDepth");
     }
 }
+// ofxsForRows on rows [y1, y2) with the host's n threads (0: no thread suite): every row once, in at most min(rows, n)
+// calls (one on a host without the suite), each on a non-empty range; a nested call from a spawned thread runs once,
+// in that thread, on its whole range
+void
+checkForRowsCase(int y1,
+                 int y2,
+                 unsigned n)
+{
+    SxMock::setThreads(n);
+    std::mutex m;
+    std::vector<std::pair<int, int> > ranges;
+    std::vector<int> nested; // the number of calls of a nested ofxsForRows, per range
+    OFX::ofxsForRows(y1, y2, [&](int a, int b) {
+        if ( OFX::MultiThread::isSpawnedThread() ) {
+            // multiThread "cannot be called recursively" (ofxMultiThread.h): a nested loop runs in this thread
+            int calls = 0;
+            OFX::ofxsForRows(a, b, [&](int c, int d) {
+                calls += (c == a && d == b) ? 1 : 100;
+            });
+            std::lock_guard<std::mutex> lock(m);
+            nested.push_back(calls);
+        }
+        std::lock_guard<std::mutex> lock(m);
+        ranges.emplace_back(a, b);
+    });
+    SxMock::setThreads(0);
+    std::sort( ranges.begin(), ranges.end() );
+    bool covered = true;
+    int next = y1;
+    for (const auto& r : ranges) {
+        covered = covered && (r.first == next) && (r.first < r.second);
+        next = r.second;
+    }
+    const int rows = std::max(0, y2 - y1);
+    covered = covered && (next == std::max(y1, y2));
+    const std::size_t maxCalls = (std::size_t)std::min( rows, (int)std::max(1u, n) );
+    char what[128];
+    std::snprintf(what, sizeof(what), "ofxsForRows [%d, %d) on %u threads: %zu calls", y1, y2, n, ranges.size());
+    check(covered && ranges.size() <= maxCalls && (rows == 0 || !ranges.empty()), what,
+          "every row once, in at most one call per thread and per row");
+    check(std::count(nested.begin(), nested.end(), 1) == (std::ptrdiff_t)nested.size(), what,
+          "a nested call runs once, on its whole range");
+    // with several threads and rows, some calls run in spawned threads, so that the nested check above is not vacuous
+    check(n < 2 || rows < 2 || !nested.empty(), what, "a nested call ran in a spawned thread");
+}
+
+void
+checkForRows()
+{
+    for (const unsigned n : { 0u, 1u, 3u, 8u }) {
+        for (const std::pair<int, int>& r : { std::make_pair(0, 0), std::make_pair(5, 4), std::make_pair(5, 6),
+                                             std::make_pair(-3, 10), std::make_pair(0, 100) }) {
+            checkForRowsCase(r.first, r.second, n);
+        }
+    }
+}
 } // namespace
 
 int
@@ -414,6 +475,7 @@ main()
     checkFrameRangeToInts();
     checkCurveColours();
     checkClipPreferences();
+    checkForRows();
 
     return SxCheck::summary("shared helpers");
 }
