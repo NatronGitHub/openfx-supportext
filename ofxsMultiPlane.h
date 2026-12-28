@@ -73,6 +73,10 @@
 #define kMultiPlanePlaneParamOptionNone "none"
 #define kMultiPlanePlaneParamOptionNoneLabel "None"
 
+// The error of a render that reads a channel or a plane that its input lacks, such as the kept missing option of a
+// menu (FetchChoiceParamOptions::keepMissingOption): MultiPlaneEffect::getClipComponentsWithMissingMessage()'s default
+#define kMultiPlaneMessageMissingChannels "Cannot find requested channels in input"
+
 #define kMultiPlaneProcessAllPlanesParam "processAllPlanes"
 #define kMultiPlaneProcessAllPlanesParamLabel "All Planes"
 #define kMultiPlaneProcessAllPlanesParamHint "When checked all planes in input will be processed and output to the same plane as in input. It is useful for example to apply a Transform effect on all planes."
@@ -563,6 +567,22 @@ public:
     virtual void changedClip(const InstanceChangedArgs &args, const std::string &clipName) OVERRIDE;
 
 protected:
+    /**
+     * @brief MultiPlaneEffect::getClipComponents(), for a plug-in that overrides getClipComponents() and calls it: when
+     * it fails (kOfxStatFailed, a menu whose selected option its clip lacks: a kept missing option,
+     * FetchChoiceParamOptions::keepMissingOption), it also sets the persistent error message, so that the user sees the
+     * render's error as soon as the layer goes missing (a host may render nothing once this action fails; Natron
+     * renders all the same). Then, if passThroughClip is not NULL, it is the pass-through clip, whatever the status.
+     * Returns the status of MultiPlaneEffect::getClipComponents(). message is not NULL.
+     * The message stays until the plug-in clears it: its render() calls clearPersistentMessage() first, and sets the
+     * message again if a channel is still missing. On a host without the message suite V2 (an OFX 1.4 host may lack
+     * it), nothing is posted, and the status is the same.
+     **/
+    OfxStatus getClipComponentsWithMissingMessage(const ClipComponentsArguments& args,
+                                                  ClipComponentsSetter& clipComponents,
+                                                  const OFX::Clip* passThroughClip,
+                                                  const char* message = kMultiPlaneMessageMissingChannels);
+
     /**
      * @brief Selects what getPlaneNeeded() returns, in a channel menu (one fetched with splitPlanesIntoChannelOptions),
      * for Color.R of a connected clip whose color plane has one channel (an Alpha-only clip). Plane menus are not

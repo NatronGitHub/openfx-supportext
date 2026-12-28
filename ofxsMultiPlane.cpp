@@ -1197,6 +1197,23 @@ MultiPlaneEffect::getClipComponents(const ClipComponentsArguments& args, ClipCom
     return kOfxStatOK;
 } // getClipComponents
 
+OfxStatus
+MultiPlaneEffect::getClipComponentsWithMissingMessage(const ClipComponentsArguments& args,
+                                                      ClipComponentsSetter& clipComponents,
+                                                      const Clip* passThroughClip,
+                                                      const char* message)
+{
+    const OfxStatus stat = MultiPlaneEffect::getClipComponents(args, clipComponents);
+    if (stat == kOfxStatFailed) {
+        setPersistentMessage(Message::eMessageError, "", message);
+    }
+    if (passThroughClip) {
+        clipComponents.setPassThroughClip(passThroughClip, args.time, args.view);
+    }
+
+    return stat;
+}
+
 // Whether the selected option is the "None" option of a menu that has one. Hosts without option IDs on Choice params
 // (kOfxParamPropChoiceEnum is a StrChoice property in OFX 1.5, a Natron extension on Choice params) only give its label.
 static bool isNoneOptionSelected(const std::string& selectedOptionID,
