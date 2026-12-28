@@ -65,7 +65,10 @@ their sources and what they link.
   canonical coordinates), [ofxsMatrix2D.h](ofxsMatrix2D.h),
   [ofxsMacros.h](ofxsMacros.h), [ofxsNonFinite.h](ofxsNonFinite.h)
   (comparison-only clamps of non-finite values), the plug-in side thread
-  suite [ofxsThreadSuite.h](ofxsThreadSuite.h) (`THREADS`, and `OPENMP`), and
+  suite [ofxsThreadSuite.h](ofxsThreadSuite.h) (`THREADS`, and `OPENMP`,
+  which keeps the OpenMP runtime loaded after the plug-in is unloaded),
+  [ofxsPinLibrary.h](ofxsPinLibrary.h) (`PIN_LIBRARY`, which keeps any shared
+  library loaded after the plug-in is unloaded), and
   [ofxsForRows.h](ofxsForRows.h) (a loop over rows on the host's threads).
 - Masking, mixing and merging: [ofxsMaskMix.h](ofxsMaskMix.h),
   [ofxsMerging.h](ofxsMerging.h) (the Merge operators),

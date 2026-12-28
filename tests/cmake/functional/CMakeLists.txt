@@ -53,7 +53,7 @@ endif()
 #    - option_before_components_two_calls: an option before COMPONENTS, then a second
 #      call that adds new components and repeats one already added (EGL, through OPENGL)
 #      (#46).
-#    - openmp: ofxsOpenMP.cpp (a no-op without OpenMP) is added (#222).
+#    - openmp: ofxsOpenMP.cpp (a no-op without OpenMP) is added (#222), with PIN_LIBRARY, which it calls.
 #    - gpu_plugin: GPU, which ALL leaves out, alone in a plug-in, whose unload is checked
 #      below (section 8): on macOS, its Metal backend must leave no Objective-C metadata,
 #      which can keep an image loaded (dyld never unloads a dylib that has it;
@@ -65,10 +65,10 @@ set(_cases
   "transform_interact_brings_text|transform_text.cpp|COMPONENTS TRANSFORM_INTERACT|TRANSFORM_INTERACT OVERLAY TEXT"
   "ramp_brings_overlay|component_only.cpp|COMPONENTS RAMP|RAMP OVERLAY TEXT"
   "tracking_brings_overlay|component_only.cpp|COMPONENTS TRACKING|TRACKING OVERLAY TEXT"
-  "all_with_opengl|opengl.cpp|ALL|THREADS FILEOPEN LUT MULTIPLANE SHUTTER TRANSFORM3X3 TEXT OVERLAY POSITION_INTERACT TRANSFORM_INTERACT RECTANGLE_INTERACT GENERATOR RAMP TRACKING OGL_FUNCTIONS EGL OPENMP GRAINFIT OPENGL GLAD"
+  "all_with_opengl|opengl.cpp|ALL|THREADS FILEOPEN LUT MULTIPLANE SHUTTER TRANSFORM3X3 TEXT OVERLAY POSITION_INTERACT TRANSFORM_INTERACT RECTANGLE_INTERACT GENERATOR RAMP TRACKING OGL_FUNCTIONS EGL PIN_LIBRARY OPENMP GRAINFIT OPENGL GLAD"
   "options_inside_components|opengl.cpp text.cpp|COMPONENTS THREADS OPENGL EGL TEXT FILEOPEN|THREADS OPENGL EGL TEXT FILEOPEN GLAD"
   "option_before_components_two_calls|opengl.cpp|OPENGL COMPONENTS LUT,COMPONENTS MULTIPLANE EGL|OPENGL GLAD EGL LUT MULTIPLANE"
-  "openmp|openmp.cpp|COMPONENTS OPENMP|OPENMP"
+  "openmp|openmp.cpp|COMPONENTS OPENMP|OPENMP PIN_LIBRARY"
   "gpu_plugin|component_only.cpp|COMPONENTS GPU|GPU")
 foreach(_case IN LISTS _cases)
   string(REPLACE "|" ";" _fields "${_case}")
@@ -939,6 +939,30 @@ supportext_add_sources(functional_choice_by_id COMPONENTS SHUTTER RAMP TRANSFORM
 # the threads case runs the fake host's std::thread suite (SxMock::setThreads)
 find_package(Threads REQUIRED)
 target_link_libraries(functional_transform3x3_paths PRIVATE Threads::Threads)
+
+# functional_pin_library: OFX::ofxsPinLibraryOf() (component PIN_LIBRARY) keeps a library loaded after the module that
+# pinned it is unloaded, while the module itself unloads; without the pin, the library is unloaded with the module (see
+# pin_library.cpp). The library is functional_pin_library_target, which only the module uses; the module pins it by
+# address, on Windows by DLL name. The module is exported only through its own entry point.
+add_library(functional_pin_library_target SHARED pin_library_target.cpp)
+ofx_target_optflag(functional_pin_library_target) # the plug-ins' options, as sx_test_module() gives the module
+set_target_properties(functional_pin_library_target PROPERTIES CXX_VISIBILITY_PRESET hidden VISIBILITY_INLINES_HIDDEN ON)
+sx_test_warnings(functional_pin_library_target)
+sx_test_module(functional_pin_library_module pin_library_module.cpp)
+supportext_add_sources(functional_pin_library_module COMPONENTS PIN_LIBRARY)
+sx_expect_components(functional_pin_library_module PIN_LIBRARY)
+set_target_properties(functional_pin_library_module PROPERTIES CXX_VISIBILITY_PRESET hidden VISIBILITY_INLINES_HIDDEN ON)
+target_link_libraries(functional_pin_library_module PRIVATE functional_pin_library_target)
+target_compile_definitions(functional_pin_library_module PRIVATE
+                           "SX_PIN_TARGET_NAME=\"$<TARGET_FILE_NAME:functional_pin_library_target>\"")
+sx_test_program(functional_pin_library pin_library.cpp)
+target_compile_definitions(functional_pin_library PRIVATE
+                           "SX_PIN_TARGET=\"$<TARGET_FILE:functional_pin_library_target>\""
+                           "SX_PIN_TARGET_NAME=\"$<TARGET_FILE_NAME:functional_pin_library_target>\""
+                           "SX_PIN_MODULE=\"$<TARGET_FILE:functional_pin_library_module>\""
+                           "SX_PIN_MODULE_NAME=\"$<TARGET_FILE_NAME:functional_pin_library_module>\"")
+target_link_libraries(functional_pin_library PRIVATE ${CMAKE_DL_LIBS})
+add_dependencies(functional_pin_library functional_pin_library_module)
 
 # 8. Every module that is a plug-in (it exports the OFX entry points of the Support library) is
 #    unloaded by dlclose() and has no thread-local storage, which macOS never unloads: openfx's
