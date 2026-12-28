@@ -24,7 +24,7 @@
  *
  * Plain C++, not Objective-C++: it sends Metal's messages through the Objective-C runtime's C functions
  * (objc_msgSend, sel_registerName, objc_lookUpClass), so that the binary that links it has no Objective-C metadata
- * (__objc_* sections), which can keep an image loaded and which openfx's unload check refuses (Section 6.4).
+ * (__objc_* sections), which can keep an image loaded: dyld never unloads one that isn't a bundle (Section 6.4).
  * Ownership follows Cocoa's rules, by hand: a Ref holds one reference, adopted from alloc, new... and the handles that
  * the tests hand over, retained otherwise; a Pool drains what the getters and the error out-parameters autorelease.
  */

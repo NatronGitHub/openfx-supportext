@@ -56,8 +56,8 @@ endif()
 #    - openmp: ofxsOpenMP.cpp (a no-op without OpenMP) is added (#222).
 #    - gpu_plugin: GPU, which ALL leaves out, alone in a plug-in, whose unload is checked
 #      below (section 8): on macOS, its Metal backend must leave no Objective-C metadata,
-#      with which plugin-unload-test reports "unload not checked" (functional_gpu_no_objc
-#      checks the sections too).
+#      which can keep an image loaded (dyld never unloads a dylib that has it;
+#      functional_gpu_no_objc checks the sections too).
 #    <name>|<sources>|<calls>|<expected>
 set(_cases
   "position_interact_brings_text|position.cpp|COMPONENTS POSITION_INTERACT|POSITION_INTERACT OVERLAY TEXT"
@@ -885,8 +885,8 @@ if(SX_GPU_SYCL AND NOT APPLE AND NOT WIN32)
                        ENVIRONMENT "SX_SYCL_DEVICE=cpu")
 endif()
 # functional_gpu_no_objc: on macOS, the binaries that link the component GPU have no Objective-C metadata (no __objc_*
-# section in otool -l), which can keep an image loaded and which openfx's plugin-unload-test doesn't check: the Metal
-# backend is C++ over the Objective-C runtime's C API
+# section in otool -l), which can keep an image loaded (dyld never unloads a dylib that has it, and plugin-unload-test
+# then reports "unload not checked"): the Metal backend is C++ over the Objective-C runtime's C API
 if(APPLE)
   find_program(SX_OTOOL NAMES otool DOC "otool, for functional_gpu_no_objc")
   if(SX_OTOOL)

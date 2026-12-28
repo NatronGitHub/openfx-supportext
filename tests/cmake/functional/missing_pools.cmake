@@ -3,10 +3,11 @@
 # "MISSING POOLS: (<thread>) Object ... autoreleased with no pool in place", and fails if one is reported on the
 # thread on which the program renders, which it prints as "main thread: <thread>": the layer must not leave objects
 # autoreleased on a host's render thread, which may have no pool and then keeps them until the thread exits. Reports on
-# Metal's own threads are not the layer's, and are only counted. The program autoreleases one plain NSObject on that
-# thread at startup (autoreleaseCanary(), gpu_runtime_metal.mm), whose report must be seen exactly once: a runtime that
-# printed its reports in another format (this follows libobjc's on macOS 27.3) then fails the test instead of passing
-# it. "SKIPPED: " (no device) is passed on.
+# the threads that the layer doesn't create are only counted: that debug mode alone leaks them (doc/gpu-layer.md,
+# Section 6.4). The program autoreleases one plain NSObject on the render thread at startup (autoreleaseCanary(),
+# gpu_runtime_metal.mm), whose report must be seen exactly once: a runtime that printed its reports in another format
+# (this follows libobjc's on macOS 27.3) then fails the test instead of passing it. "SKIPPED: " (no device) is passed
+# on.
 #   cmake -DPROGRAM=<functional_gpu_runtime> -P missing_pools.cmake
 execute_process(COMMAND "${CMAKE_COMMAND}" -E env OBJC_DEBUG_MISSING_POOLS=YES OFX_PLUGIN_LOGFILE=/dev/null "${PROGRAM}"
                 OUTPUT_VARIABLE _out ERROR_VARIABLE _err RESULT_VARIABLE _status)
