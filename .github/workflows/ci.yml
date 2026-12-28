@@ -162,13 +162,15 @@ jobs:
           cmake -S tests/cmake -B "$RUNNER_TEMP/t" -G Ninja -DOPENFX_DIR="$PWD/openfx" -DSX_GPU_CUDA=ON \
             -DSUPPORTEXT_CUDA_CLANG="$(command -v clang++-${{ matrix.clang }})"
           cmake --build "$RUNNER_TEMP/t" -j"$(nproc)" --target functional_gpu_runtime_cuda functional_gpu_unload_cuda \
-            functional_gpu_unload_cuda_module
-          ctest --test-dir "$RUNNER_TEMP/t" -R 'functional_gpu_(runtime|unload)_cuda' --output-on-failure --no-tests=error
-          # the runner has no NVIDIA driver: the runtime and unload tests skip for that reason only, and for no other
+            functional_gpu_unload_cuda_module functional_gpu_resample_device_cuda
+          ctest --test-dir "$RUNNER_TEMP/t" -R 'functional_gpu_(runtime|unload|resample_device)_cuda' --output-on-failure \
+            --no-tests=error
+          # the runner has no NVIDIA driver: the runtime, unload and resampling tests skip for that reason only, and for
+          # no other
           log="$RUNNER_TEMP/t/Testing/Temporary/LastTest.log"
           # (the tests' own lines start with "SKIPPED: "; ctest's "Skip regular expression found" lines don't)
           grep '^SKIPPED: ' "$log"
-          test "$(grep -c '^SKIPPED: .*no CUDA driver (libcuda.so.1)' "$log")" -eq 2
+          test "$(grep -c '^SKIPPED: .*no CUDA driver (libcuda.so.1)' "$log")" -eq 3
           if grep '^SKIPPED: ' "$log" | grep -v 'no CUDA driver (libcuda.so.1)'; then exit 1; fi
 
   # GCC 14 on arm64 (aarch64), the compiler of Natron's Linux aarch64 packages, where ofxsFilter.h enables the

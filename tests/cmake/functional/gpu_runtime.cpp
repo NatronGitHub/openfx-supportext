@@ -256,70 +256,11 @@ public:
     std::uint8_t* bytes() { return reinterpret_cast<std::uint8_t*>( host.data() ); }
 };
 
-// The render arguments of a test render, and the stream of a HIP render or the queue of a SYCL render, which
-// RenderArguments can't carry: OFX has no HIP or SYCL properties yet, and a host that passes the provisional ones
-// (ofxsGPUProvisional.h) would need a change of the Support library to reach the plug-in; the HIP and SYCL renders
-// take their stream or queue through GPURender(api, queue)
-struct Args
-    : OFX::RenderArguments
-{
-    void* hipStream = nullptr;
-    void* syclQueue = nullptr; // (a sycl::queue*)
-};
-
-// whether api is HIP, or SYCL, whose enumerators exist only with OFXS_GPU_PROVISIONAL_APIS
-constexpr bool
-isHIP(GPUApiEnum api)
-{
-#ifdef OFXS_GPU_PROVISIONAL_APIS
-    return api == GPUApiEnum::eGPUApiHIP;
-#else
-    return (void)api, false;
-#endif
-}
-
-constexpr bool
-isSYCL(GPUApiEnum api)
-{
-#ifdef OFXS_GPU_PROVISIONAL_APIS
-    return api == GPUApiEnum::eGPUApiSYCL;
-#else
-    return (void)api, false;
-#endif
-}
-
-Args
-renderArgs(SxGPU::Device& dev,
-           void* queue)
-{
-    Args a;
-    static_cast<OFX::RenderArguments&>(a) = OFX::RenderArguments();
-    a.isEnabledOpenCLRender = (dev.api() == GPUApiEnum::eGPUApiOpenCL);
-    a.isEnabledMetalRender = (dev.api() == GPUApiEnum::eGPUApiMetal);
-    a.isEnabledCudaRender = (dev.api() == GPUApiEnum::eGPUApiCUDA);
-    a.pOpenCLCmdQ = a.isEnabledOpenCLRender ? queue : nullptr;
-    a.pMetalCmdQ = a.isEnabledMetalRender ? queue : nullptr;
-    a.pCudaStream = a.isEnabledCudaRender ? queue : nullptr;
-    a.hipStream = isHIP( dev.api() ) ? queue : nullptr;
-    a.syclQueue = isSYCL( dev.api() ) ? queue : nullptr;
-
-    return a;
-}
-
-// a render with args, as the plug-ins start one (the HIP renders: on args.hipStream; SYCL: on args.syclQueue)
-OFX::GPURender
-gpuRender(GPUApiEnum api,
-          const Args& args)
-{
-    if ( isHIP(api) ) {
-        return OFX::GPURender(api, args.hipStream);
-    }
-    if ( isSYCL(api) ) {
-        return OFX::GPURender(api, args.syclQueue);
-    }
-
-    return OFX::GPURender(api, args);
-}
+using SxGPU::Args;
+using SxGPU::gpuRender;
+using SxGPU::isHIP;
+using SxGPU::isSYCL;
+using SxGPU::renderArgs;
 
 #ifdef OFXS_GPU_PROVISIONAL_APIS
 const GPUApiEnum kAllApis[] = { GPUApiEnum::eGPUApiOpenCL, GPUApiEnum::eGPUApiMetal, GPUApiEnum::eGPUApiCUDA, GPUApiEnum::eGPUApiHIP,

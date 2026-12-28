@@ -97,7 +97,7 @@ referenceRender(const OfxsGPUTransformParams& p,
 const char* const kKernelNames[kKernels] = { "ofxsGPUTransformNone", "ofxsGPUTransformSuper", "ofxsGPUTransformExact",
                                              "ofxsGPUTransformRows", "ofxsGPUTransformFeline" };
 SxGPU::Device* gDev = nullptr;
-OFX::RenderArguments gArgs;
+SxGPU::Args gArgs;
 
 // a float RGBA image of the fake host whose data is a device buffer
 struct DeviceImage
@@ -143,7 +143,7 @@ deviceRun(OfxsGPUTransformParams p,
     const OfxRectI win = { p.win.x1, p.win.y1, p.win.x2, p.win.y2 };
     const auto t0 = std::chrono::steady_clock::now();
     {
-        OFX::GPURender r(gDev->api(), gArgs);
+        OFX::GPURender r = SxGPU::gpuRender(gDev->api(), gArgs);
         if (gKernel == eKernelRows) {
             const OFX::GPUBuffer table = r.upload( gRowsTable.data(), gRowsTable.size() );
             for (int k = 0; k < K; ++k) {
@@ -179,7 +179,7 @@ deviceBandedRun(const OfxsGPUTransformParams& p,
     q.srcDesc = s.desc();
     q.dstDesc = d.desc();
     {
-        OFX::GPURender r(gDev->api(), gArgs);
+        OFX::GPURender r = SxGPU::gpuRender(gDev->api(), gArgs);
         const OFX::GPUBuffer table = r.upload( gRowsTable.data(), gRowsTable.size() );
         for (const OfxRectI& b : bands) {
             if (gKernel == eKernelRows) {
@@ -1581,30 +1581,36 @@ main(int argc,
 #ifdef SX_RESAMPLE_DEVICE
     SxMock::Host host;
     SxMock::currentHost() = &host;
-    std::string why;
-    std::unique_ptr<SxGPU::Device> dev = SxGPU::openDevice(&why);
-    if (!dev) {
+    // no device, or one that the layer refuses: a skip, or a failure with SX_GPU_REQUIRE_DEVICE=1, as
+    // functional_gpu_runtime's (the CI jobs that install PoCL set it)
+    const auto noDevice = [](const std::string& why) {
+        const char* require = std::getenv("SX_GPU_REQUIRE_DEVICE");
+        if ( require && (std::string(require) == "1") ) {
+            std::printf("FAIL: no GPU device, and SX_GPU_REQUIRE_DEVICE=1: %s\n", why.c_str());
+
+            return 1;
+        }
         std::printf("SKIPPED: %s\n", why.c_str());
 
         return 0;
+    };
+    std::string why;
+    std::unique_ptr<SxGPU::Device> dev = SxGPU::openDevice(&why);
+    if (!dev) {
+        return noDevice(why);
     }
     OFX::ofxsGPULoad();
     gDev = dev.get();
-    gArgs = OFX::RenderArguments();
-    gArgs.isEnabledOpenCLRender = (dev->api() == OFX::GPUApiEnum::eGPUApiOpenCL);
-    gArgs.isEnabledMetalRender = (dev->api() == OFX::GPUApiEnum::eGPUApiMetal);
-    gArgs.pOpenCLCmdQ = gArgs.isEnabledOpenCLRender ? dev->queue() : nullptr;
-    gArgs.pMetalCmdQ = gArgs.isEnabledMetalRender ? dev->queue() : nullptr;
+    gArgs = SxGPU::renderArgs( *dev, dev->queue() );
     std::string deviceName;
     try {
-        OFX::GPURender r(dev->api(), gArgs);
+        OFX::GPURender r = SxGPU::gpuRender(dev->api(), gArgs);
         deviceName = r.deviceName();
         std::printf( "device: %s\n", deviceName.c_str() );
     } catch (const OFX::GPUError& e) {
-        std::printf("SKIPPED: the layer refuses the device: %s\n", e.what());
         OFX::ofxsGPUUnload();
 
-        return 0;
+        return noDevice( std::string("the layer refuses the device: ") + e.what() );
     }
 #endif
     if (study) {
