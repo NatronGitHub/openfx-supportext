@@ -11,6 +11,8 @@
 //   another time; on a host without kOfxParamPropIsAnimating, a constant param counts as varying: nothing throws,
 //   the GPU stays declared, and the render's check refuses the GPU render at that time;
 // - a descriptor that declares no GPU API, or a host without the GPU properties: nothing is written;
+// - the provisional HIP and SYCL properties (OFXS_GPU_PROVISIONAL_APIS) follow the rules, and an undeclared one is
+//   never written;
 // - the render's check passes a CPU render at any time, refuses a GPU API that the descriptor didn't declare (a
 //   Metal texture render where only Metal buffers are declared too), and passes an OpenCL render where only OpenCL
 //   images are declared (an OpenCL host enables the API when either of its modes is "true").
@@ -27,6 +29,7 @@
 
 #include "ofxGPURender.h"
 #include "ofxsGPUDecision.h"
+#include "ofxsGPUProvisional.h" // (OFXS_GPU_PROVISIONAL_APIS, defined on this test)
 #include "ofxsMacros.h" // OVERRIDE
 
 namespace {
@@ -214,6 +217,26 @@ main()
         Instance in( std::vector<std::string>(6), 2 );
         in.effect->gpu.update(0.);
         check( in.modes() == std::vector<std::string>(6), "a host without the GPU properties: nothing written" );
+    }
+    // the provisional HIP and SYCL properties follow the rules as the others do; an undeclared one is never written
+    {
+        SxMock::Effect mock(NULL);
+        mock.props.s[kOfxImageEffectPropHIPRenderSupported] = { "true" };
+        SxMock::Param& p = mock.addParam("filter", kOfxParamTypeChoice, V{2.});
+        p.props.i[kOfxParamPropIsAnimating] = { 0 };
+        mock.addParam("other", kOfxParamTypeChoice, V{0.});
+        TestEffect e( mock.handle() );
+        check(e.gpu.declaresHIP() && !e.gpu.declaresSYCL(), "HIP declared, SYCL not");
+        e.gpu.update(0.);
+        check(mock.props.s[kOfxImageEffectPropHIPRenderSupported] == std::vector<std::string>{ "false" } &&
+              mock.props.s.count(kOfxImageEffectPropSYCLRenderSupported) == 0,
+              "constant on the option: HIP false, SYCL not written");
+        p.value[0] = 1.;
+        OFX::InstanceChangedArgs a = OFX::InstanceChangedArgs();
+        a.reason = OFX::eChangeUserEdit;
+        e.gpu.changedParam(a, "filter");
+        check(mock.props.s[kOfxImageEffectPropHIPRenderSupported] == std::vector<std::string>{ "true" },
+              "another option: HIP true again");
     }
 
     return SxCheck::summary("gpu decision");

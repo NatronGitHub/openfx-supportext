@@ -679,6 +679,7 @@ endif()
 # that varies keeps them, and the render's check refuses a GPU render at such a time or of an undeclared API
 sx_test_program(functional_gpu_decision gpu_decision.cpp)
 supportext_add_sources(functional_gpu_decision COMPONENTS GPU_DECISION)
+target_compile_definitions(functional_gpu_decision PRIVATE OFXS_GPU_PROVISIONAL_APIS=1) # (the HIP and SYCL case)
 # functional_gpu_resample: the C++ reference build of the GPU resampling kernel ofxsGPUTransformNone against the CPU's
 # Downscale Filtering None, for the 13 filters, Deringing, Black Outside and Clamp, on noisy,
 # mixed-sign and special-float plates (gpu_resample.cpp); built with -O2

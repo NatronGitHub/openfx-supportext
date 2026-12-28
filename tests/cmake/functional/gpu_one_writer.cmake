@@ -1,6 +1,7 @@
 # The one-writer rule of the GPU "supported" properties (doc/gpu-filters.md, Section 9.4): no source writes or names
-# them outside the GPU layer's ofxsGPU.h and ofxsGPU.cpp, which write the descriptor's, and ofxsGPUDecision.h and
-# ofxsGPUDecision.cpp, which write the instance's.
+# them outside the GPU layer's ofxsGPU.h and ofxsGPU.cpp, which write the descriptor's (and, with
+# ofxsGPUSetInstanceSupport, an instance's), ofxsGPUProvisional.h, which defines the provisional HIP and SYCL names, and
+# ofxsGPUDecision.h and ofxsGPUDecision.cpp, which write the instance's.
 #     cmake -DROOT=<dir> -P gpu_one_writer.cmake
 # scans the C, C++ and Objective-C++ sources under <dir>, leaving out the directories named openfx, SupportExt (a
 # plug-in repository's submodules), tests, build* and .git, for the Support library's setters of those properties and
@@ -10,7 +11,7 @@
 if(NOT ROOT)
   message(FATAL_ERROR "usage: cmake -DROOT=<dir> -P gpu_one_writer.cmake")
 endif()
-set(_pattern "setSupports(OpenCL|OpenCLImages|OpenCLBuffers|Metal|MetalTexture|Cuda)Render|setSupportsCudaStream|kOfxImageEffectProp(OpenCLRender|OpenCL|MetalRender|MetalTexture|CudaRender|CudaStream)Supported")
+set(_pattern "setSupports(OpenCL|OpenCLImages|OpenCLBuffers|Metal|MetalTexture|Cuda)Render|setSupportsCudaStream|kOfxImageEffectProp(OpenCLRender|OpenCL|MetalRender|MetalTexture|CudaRender|CudaStream|HIPRender|SYCLRender)Supported")
 file(GLOB_RECURSE _files RELATIVE "${ROOT}" "${ROOT}/*.h" "${ROOT}/*.hpp" "${ROOT}/*.c" "${ROOT}/*.cpp" "${ROOT}/*.cxx"
      "${ROOT}/*.mm")
 set(_uses "")
@@ -19,7 +20,7 @@ foreach(_f IN LISTS _files)
     continue()
   endif()
   get_filename_component(_name "${_f}" NAME)
-  if(_name MATCHES "^ofxsGPU(Decision)?\\.(h|cpp)$")
+  if(_name MATCHES "^ofxsGPU(Decision|Provisional)?\\.(h|cpp)$")
     continue()
   endif()
   file(READ "${ROOT}/${_f}" _text)

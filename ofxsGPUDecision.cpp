@@ -24,6 +24,7 @@
 #include <algorithm>
 
 #include "ofxGPURender.h"
+#include "ofxsGPUProvisional.h" // the HIP and SYCL properties, with OFXS_GPU_PROVISIONAL_APIS
 
 namespace OFX {
 namespace {
@@ -44,6 +45,10 @@ GPUInstanceDecision::GPUInstanceDecision(ImageEffect& effect)
     , _metalTexture( declared(effect, kOfxImageEffectPropMetalTextureSupported) )
     , _cuda( declared(effect, kOfxImageEffectPropCudaRenderSupported) )
     , _cudaStream( declared(effect, kOfxImageEffectPropCudaStreamSupported) )
+#ifdef OFXS_GPU_PROVISIONAL_APIS
+    , _hip( declared(effect, kOfxImageEffectPropHIPRenderSupported) )
+    , _sycl( declared(effect, kOfxImageEffectPropSYCLRenderSupported) )
+#endif
 {
 }
 
@@ -89,7 +94,7 @@ GPUInstanceDecision::needsCPU(double time) const
 void
 GPUInstanceDecision::update(double time)
 {
-    if ( _rules.empty() || !(_openCL || _openCLImages || _metal || _metalTexture || _cuda) ) {
+    if ( _rules.empty() || !(_openCL || _openCLImages || _metal || _metalTexture || _cuda || _hip || _sycl) ) {
         return;
     }
     // the parameters are constant when this turns the GPU off, so the time doesn't matter then
@@ -108,6 +113,16 @@ GPUInstanceDecision::update(double time)
         _effect->setSupportsCudaRender(on);
         _effect->setSupportsCudaStream(on && _cudaStream);
     }
+#ifdef OFXS_GPU_PROVISIONAL_APIS
+    // the provisional properties have no setter in the Support library: set directly, without throwing on a host that
+    // doesn't know them (every host, for now)
+    if (_hip) {
+        _effect->getPropertySet().propSetString(kOfxImageEffectPropHIPRenderSupported, on ? "true" : "false", false);
+    }
+    if (_sycl) {
+        _effect->getPropertySet().propSetString(kOfxImageEffectPropSYCLRenderSupported, on ? "true" : "false", false);
+    }
+#endif
 }
 
 void

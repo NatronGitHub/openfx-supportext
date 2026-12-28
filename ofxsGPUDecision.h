@@ -93,6 +93,11 @@ public:
     bool declaresMetalTexture() const { return _metalTexture; }
     bool declaresCuda() const { return _cuda; }
     bool declaresCudaStream() const { return _cudaStream; }
+    /// the provisional HIP and SYCL APIs (ofxsGPUProvisional.h): declared only with OFXS_GPU_PROVISIONAL_APIS. The
+    /// render arguments carry neither (a HIP or SYCL render starts from its stream or queue), so checkRender() can't
+    /// see such a render: its render calls needsCPU() itself
+    bool declaresHIP() const { return _hip; }
+    bool declaresSYCL() const { return _sycl; }
 
 private:
     struct Rule
@@ -110,6 +115,8 @@ private:
     bool _metalTexture;
     bool _cuda;
     bool _cudaStream;
+    bool _hip = false;
+    bool _sycl = false;
     std::vector<Rule> _rules;
 };
 } // namespace OFX
