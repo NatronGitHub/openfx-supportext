@@ -115,8 +115,10 @@ their sources and what they link.
 - Params and files: [ofxsParamHelpers.h](ofxsParamHelpers.h),
   [ofxsFormatResolution.h](ofxsFormatResolution.h),
   [ofxsFileOpen.h](ofxsFileOpen.h) (`FILEOPEN`), [ofxsLut.h](ofxsLut.h)
-  (colour-space and bit-depth conversions, `LUT`), and
-  [ofxsAnalysisScope.h](ofxsAnalysisScope.h) (the scope of an analysis).
+  (colour-space and bit-depth conversions, `LUT`),
+  [ofxsAnalysisScope.h](ofxsAnalysisScope.h) (the scope of an analysis), and
+  [ofxsClipPreferences.h](ofxsClipPreferences.h) (an Output that follows one
+  input while analysis inputs keep their own depth).
 - Overlays and interacts: [ofxsOverlayDraw.h](ofxsOverlayDraw.h) (OpenGL or
   the OFX 1.5 DrawSuite, `OVERLAY`), [ofxsOGLTextRenderer.h](ofxsOGLTextRenderer.h)
   (`TEXT`), [ofxsPositionInteract.h](ofxsPositionInteract.h)

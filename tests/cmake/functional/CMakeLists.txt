@@ -252,7 +252,9 @@ add_subdirectory(otherdir)
 #      the components helpers of ofxsMerging.h convert a pixel to the Output's components, ask for a connected
 #      clip's own RGBA, RGB or Alpha, and tell when an input's components differ from the Output's;
 #      ofxsFrameRangeToInts (ofxsAnalysisScope.h) gives the whole frames of a range, clamped to the int range;
-#      and the curve colours of ofxsParamHelpers.h are those of the plug-ins;
+#      the curve colours of ofxsParamHelpers.h are those of the plug-ins; and ofxsClipPreferences.h's Output
+#      follows the shown clip while an analysis input keeps its own depth, as the spec allows in each context and
+#      host;
 #    - filter_ties: ofxsNearestPixel() takes a source position within 1e-9 pixel of an edge as on the edge, and
 #      Impulse and Box give the exact source pixel of a 90-degree rotation at PAR 16/15 (openfx-misc#492).
 #      Header-only, as prefilter_roi;

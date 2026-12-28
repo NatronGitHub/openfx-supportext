@@ -15,11 +15,18 @@
 //   Output's;
 // - ofxsFrameRangeToInts (ofxsAnalysisScope.h) gives ceil(min) and floor(max), clamped to the int range, and
 //   first > last for a range without a whole frame;
-// - kOfxsCurveColourRed, Green, Blue and Alpha (ofxsParamHelpers.h) are the curve colours of the plug-ins.
+// - kOfxsCurveColourRed, Green, Blue and Alpha (ofxsParamHelpers.h) are the curve colours of the plug-ins;
+// - ofxsClipPreferences.h: ofxsOutputFollowsClip gives Source's components (its own if listed, else RGBA) to Source
+//   and the Output in the general context only, the Output Source's premultiplication (opaque for RGB), Source's depth
+//   to Source, the Output and a connected follower (the Mask) and Source's pixel aspect ratio to the Output and the
+//   Mask, each only where the host supports multiple clip depths or PARs; ofxsClipsKeepOwnDepth keeps an analysis
+//   input at its own depth (float for half); neither sets anything in the paint context, or for an unconnected
+//   clip; ofxsReadDepth keeps 8-bit and 16-bit and reads half as float.
 // Why: openfx-misc's Saturation, ColorCorrect, Anaglyph and SoftClip (rec709Luminance), Merge, AddMix and KeyMix
 // (the components helpers), Grain and Noise (mul0), MinColor and ImageStatistics (ofxsFrameRangeToInts),
-// ColorLookup, Crosstalk and Sampler (the curve colours) each had a copy; their renders stay the same bit for bit with
-// the SupportExt one, which is the same code.
+// ColorLookup, Crosstalk and Sampler (the curve colours), DenoiseSharpen, MatchGrade and Grain, and openfx-io's
+// SeGrain (the clip preferences) each had a copy; their renders stay the same bit for bit with the SupportExt one,
+// which is the same code.
 //
 // Prints one line per failed check, and exits with 0 if all passed.
 #include <climits>
@@ -28,11 +35,14 @@
 #include <limits>
 #include <map>
 #include <string>
+#include <utility>
+#include <vector>
 
 #include "MockHost.h"
 #include "SxCheck.h"
 
 #include "ofxsAnalysisScope.h"
+#include "ofxsClipPreferences.h"
 #include "ofxsLut.h"
 #include "ofxsMacros.h" // OVERRIDE
 #include "ofxsMerging.h"
@@ -250,6 +260,147 @@ checkCurveColours()
     check(OFX::kOfxsCurveColourAlpha.r == 0.398979 && OFX::kOfxsCurveColourAlpha.g == 0.398979 &&
           OFX::kOfxsCurveColourAlpha.b == 0.398979, "the alpha curve colour");
 }
+// ofxsClipPreferences.h: one case of the clip preferences of an effect whose Output follows Source, with an
+// Analysis input (its own depth) and a Mask (Source's depth and pixel aspect ratio)
+struct PrefsCase
+{
+    const char* id;
+    const char* context;
+    bool multipleDepths, multiplePARs; // the host's
+    const char* srcComps; // Source's unmapped components
+    bool alphaIsOwn; // ownComponents is { RGB, Alpha }, else the default { RGB }
+    bool maskConnected;
+    bool srcConnected;
+    // expected, NULL for nothing set
+    const char* comps; // Source's and the Output's components
+    const char* premult; // the Output's premultiplication
+    bool depths; // Source, Output and Mask get Source's 16-bit depth, Analysis its own depth as float
+    bool pars; // the Output and the Mask get Source's pixel aspect ratio
+};
+
+void
+checkPrefsCase(const PrefsCase& c)
+{
+    OFX::ImageEffectHostDescription* hd = OFX::getImageEffectHostDescription();
+    const OFX::ImageEffectHostDescription saved = *hd;
+    hd->supportsMultipleClipDepths = c.multipleDepths;
+    hd->supportsMultipleClipPARs = c.multiplePARs;
+    SxMock::Effect mock(NULL);
+    mock.props.s[kOfxImageEffectPropContext] = { c.context };
+    mock.addClip(kOfxImageEffectOutputClipName);
+    SxMock::Props& src = mock.addClip(kOfxImageEffectSimpleSourceClipName);
+    src.i[kOfxImageClipPropConnected] = { c.srcConnected ? 1 : 0 };
+    src.s[kOfxImageClipPropUnmappedComponents] = { c.srcComps };
+    src.s[kOfxImageClipPropUnmappedPixelDepth] = { kOfxBitDepthShort };
+    src.s[kOfxImageEffectPropPreMultiplication] = { kOfxImageUnPreMultiplied };
+    src.d[kOfxImagePropPixelAspectRatio] = { 2. };
+    SxMock::Props& analysis = mock.addClip("Analysis");
+    analysis.s[kOfxImageClipPropUnmappedPixelDepth] = { kOfxBitDepthHalf };
+    analysis.d[kOfxImagePropPixelAspectRatio] = { 0.5 };
+    mock.addClip("Mask").i[kOfxImageClipPropConnected] = { c.maskConnected ? 1 : 0 };
+    mock.addClip("Unconnected").i[kOfxImageClipPropConnected] = { 0 };
+    TestEffect effect( mock.handle() );
+    OFX::Clip* dst = effect.fetchClip(kOfxImageEffectOutputClipName);
+    OFX::Clip* source = effect.fetchClip(kOfxImageEffectSimpleSourceClipName);
+    OFX::Clip* mask = effect.fetchClip("Mask");
+    OFX::Clip* unconnected = effect.fetchClip("Unconnected");
+
+    SxMock::Props out;
+    std::map<std::string, std::string> depths, names, pars;
+    for (const char* name : { kOfxImageEffectOutputClipName, kOfxImageEffectSimpleSourceClipName, "Analysis", "Mask",
+                              "Unconnected" }) {
+        depths[name] = std::string("OfxImageClipPropDepth_") + name;
+        names[name] = std::string("OfxImageClipPropComponents_") + name;
+        pars[name] = std::string("OfxImageClipPropPAR_") + name;
+    }
+    OFX::ClipPreferencesSetter setter(OFX::PropertySet( out.handle() ), depths, names, pars);
+    OFX::ofxsClipsKeepOwnDepth( effect, setter, { effect.fetchClip("Analysis"), unconnected, NULL } );
+    if (c.alphaIsOwn) {
+        OFX::ofxsOutputFollowsClip( effect, setter, *source, *dst,
+                                    { OFX::ePixelComponentRGB, OFX::ePixelComponentAlpha },
+                                    { mask, unconnected, NULL } );
+    } else {
+        OFX::ofxsOutputFollowsClip( effect, setter, *source, *dst, { OFX::ePixelComponentRGB },
+                                    { mask, unconnected, NULL } );
+    }
+    *hd = saved;
+
+    // a string property set to value, or unset for NULL
+    auto isString = [&](const std::string& prop, const char* value) {
+        return value ? (out.s.count(prop) && out.s[prop] == std::vector<std::string>{value}) : !out.s.count(prop);
+    };
+    const std::string srcName = kOfxImageEffectSimpleSourceClipName;
+    const std::string dstName = kOfxImageEffectOutputClipName;
+    check(isString(names[srcName], c.comps) && isString(names[dstName], c.comps), c.id,
+          "Source's and the Output's components");
+    check(isString(kOfxImageEffectPropPreMultiplication, c.premult), c.id, "the Output's premultiplication");
+    const char* const srcDepth = c.depths ? kOfxBitDepthShort : NULL;
+    const bool maskFollows = c.depths && c.maskConnected;
+    check(isString(depths[srcName], srcDepth) && isString(depths[dstName], srcDepth), c.id,
+          "Source's and the Output's depth");
+    check(isString(depths["Mask"], maskFollows ? kOfxBitDepthShort : NULL), c.id, "the Mask's depth");
+    // the contexts where "a plugin cannot change any of the pixel preferences of any of the clips"
+    const std::string context = c.context;
+    const bool settable = (context != kOfxImageEffectContextPaint) && (context != kOfxImageEffectContextTransition) &&
+                          (context != kOfxImageEffectContextRetimer);
+    const bool analysisDepth = c.multipleDepths && settable;
+    check(isString(depths["Analysis"], analysisDepth ? kOfxBitDepthFloat : NULL), c.id,
+          "Analysis keeps its own depth, float for half");
+    check(!out.s.count(names["Analysis"]) && !out.d.count(pars["Analysis"]) && !out.s.count(names["Mask"]), c.id,
+          "no components for Analysis and the Mask, no pixel aspect ratio for Analysis");
+    check(!out.s.count(depths["Unconnected"]) && !out.d.count(pars["Unconnected"]), c.id,
+          "nothing for an unconnected clip");
+    const bool dstPar = out.d.count(pars[dstName]) && out.d[pars[dstName]] == std::vector<double>{2.};
+    const bool maskPar = out.d.count(pars["Mask"]) && out.d[pars["Mask"]] == std::vector<double>{2.};
+    check(dstPar == c.pars && maskPar == (c.pars && c.maskConnected) && !out.d.count(pars[srcName]), c.id,
+          "the Output's and the Mask's pixel aspect ratio are Source's");
+}
+
+void
+checkClipPreferences()
+{
+    const char* const gen = kOfxImageEffectContextGeneral;
+    const char* const rgb = kOfxImageComponentRGB;
+    const char* const rgba = kOfxImageComponentRGBA;
+    const char* const alpha = kOfxImageComponentAlpha;
+    const char* const opaque = kOfxImageOpaque;
+    const char* const unpremult = kOfxImageUnPreMultiplied;
+    const PrefsCase cases[] = {
+        { "general, RGB", gen, true, true, rgb, false, true, true, rgb, opaque, true, true },
+        { "general, RGBA", gen, true, true, rgba, false, true, true, rgba, unpremult, true, true },
+        { "general, Alpha, not own", gen, true, true, alpha, false, true, true, rgba, unpremult, true, true },
+        { "general, Alpha, own", gen, true, true, alpha, true, true, true, alpha, unpremult, true, true },
+        { "general, unconnected Mask", gen, true, true, rgb, false, false, true, rgb, opaque, true, true },
+        { "filter: no components", kOfxImageEffectContextFilter, true, true, rgb, false, true, true, NULL, opaque, true,
+          true },
+        { "OFX 1.4 host: a single depth and PAR", gen, false, false, rgba, false, true, true, rgba, unpremult, false,
+          false },
+        { "multiple depths only", gen, true, false, rgb, false, true, true, rgb, opaque, true, false },
+        { "paint: nothing", kOfxImageEffectContextPaint, true, true, rgb, false, true, true, NULL, NULL, false, false },
+        { "transition: nothing", kOfxImageEffectContextTransition, true, true, rgb, false, true, true, NULL, NULL, false,
+          false },
+        { "retimer: nothing", kOfxImageEffectContextRetimer, true, true, rgb, false, true, true, NULL, NULL, false,
+          false },
+        { "unconnected Source", gen, true, true, rgb, false, true, false, NULL, NULL, false, false },
+    };
+    for (const PrefsCase& c : cases) {
+        checkPrefsCase(c);
+    }
+    // the read depth: 8-bit and 16-bit kept, half and float read as float
+    SxMock::Effect mock(NULL);
+    mock.addClip(kOfxImageEffectOutputClipName);
+    SxMock::Props& clip = mock.addClip(kOfxImageEffectSimpleSourceClipName);
+    TestEffect effect( mock.handle() );
+    const OFX::Clip& c = *effect.fetchClip(kOfxImageEffectSimpleSourceClipName);
+    const std::pair<const char*, OFX::BitDepthEnum> readDepths[] = {
+        { kOfxBitDepthByte, OFX::eBitDepthUByte }, { kOfxBitDepthShort, OFX::eBitDepthUShort },
+        { kOfxBitDepthHalf, OFX::eBitDepthFloat }, { kOfxBitDepthFloat, OFX::eBitDepthFloat },
+    };
+    for (const auto& d : readDepths) {
+        clip.s[kOfxImageClipPropUnmappedPixelDepth] = { d.first };
+        check(OFX::ofxsReadDepth(c) == d.second, d.first, "ofxsReadDepth");
+    }
+}
 } // namespace
 
 int
@@ -262,6 +413,7 @@ main()
     checkClipHelpers();
     checkFrameRangeToInts();
     checkCurveColours();
+    checkClipPreferences();
 
     return SxCheck::summary("shared helpers");
 }

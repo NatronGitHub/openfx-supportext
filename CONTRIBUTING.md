@@ -41,7 +41,8 @@ existing projects in all four repositories.
 - **Plug-in scaffolding**: `ofxsGenerator`, `ofxsMultiPlane`,
   `ofxsMaskFromInput` and `ofxsInjectProcessor.h` (the Mask From Input menu
   and Inject), `ofxsMultiView.h`, `ofxsCoords.h`, `ofxsFormatResolution.h`,
-  `ofxsAnalysisScope.h`, `ofxsFileOpen`, `ofxsMacros.h`, `ofxsParamHelpers.h`
+  `ofxsAnalysisScope.h`, `ofxsClipPreferences.h`, `ofxsFileOpen`,
+  `ofxsMacros.h`, `ofxsParamHelpers.h`
   (a Choice value as an enum, range-checked, and the render that fails on a
   value that is not an option; normalised defaults on hosts that ignore them),
   `ofxsTime.h` (the shutter of motion blur, and the time domain of an effect
