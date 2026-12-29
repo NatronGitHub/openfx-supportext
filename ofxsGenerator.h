@@ -140,7 +140,8 @@ protected:
     OFX::ChoiceParam *_outputBitDepth;
     OFX::Int2DParam  *_range;
     OFX::BooleanParam *_rangeFromSource;
-    OFX::Clip *_rangeSrcClip; // the Source clip that From Source reads, if the plug-in defines one
+    OFX::Clip *_sourceClip; // the clip named Source, if the plug-in defines one: From Source reads its range, and
+                            // the output format its PAR on hosts without multiple clip PARs
     OFX::PushButtonParam *_recenter;
     bool _useOutputComponentsAndDepth;
 
@@ -161,7 +162,7 @@ public:
 protected:
 
     // Override to return the source clip if there's any: when it is connected, Center centres the rectangle on its RoD.
-    // From Source doesn't use it: it reads the clip named Source whenever the plug-in defines one.
+    // From Source and the output format don't use it: they read the clip named Source whenever the plug-in defines one.
     virtual OFX::Clip* getSrcClip() const { return 0; }
 
     void checkComponents(OFX::BitDepthEnum dstBitDepth, OFX::PixelComponentEnum dstComponents);

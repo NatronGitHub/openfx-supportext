@@ -211,7 +211,8 @@ add_subdirectory(otherdir)
 #      work, doc/gpu-filters.md Section 9); also built as functional_transform3x3_roi_sanitize, see below;
 #    - generator_choices: GeneratorPlugin's RoD and clip preferences with Extent and Output Components values
 #      that are not options (#327), and its From Source checkbox, which disables Frame Range and keeps it at the
-#      Source's range, 1-1 without one, its time domain included, in the general and generator contexts (#425);
+#      Source's range, 1-1 without one, its time domain included, in the general and generator contexts (#425),
+#      and the output PAR, set only on a host that supports multiple clip PARs, and the format with the output's PAR;
 #      also built as functional_generator_choices_sanitize;
 #    - matrix_rotation: ofxsMatrix2D.h's rotations are exact at the multiples of 90 degrees, also about
 #      a centre as Transform builds them, translation included, and unchanged within a few ulp at every

@@ -22,13 +22,19 @@
 //   Source range gives the whole frames that contain it, within int (NaN 1-1), the same in the time domain and in
 //   Frame Range; the Source clip is read also when getSrcClip() doesn't return it; ofxsGeneratorFrameRangeFromMajor
 //   checks From Source by default from the first major given on; generatorDescribeFrameRange defines Frame Range and
-//   From Source, with the given default, in the general context only.
+//   From Source, with the given default, in the general context only;
+// - on a host that supports multiple clip PARs, the output PAR is the Extent's (Format: the Format PAR; Project and
+//   Default: the project's; Size with Reformat: 1) and the format, but for Default, uses it; on a host that doesn't,
+//   no PAR is set, and the format uses the PAR the output has there, the connected Source's, else the project's;
+//   Size without Reformat sets neither; on both, the RoD of Extent Format is the format's canonical extent.
 // Why: GeneratorPlugin cast the Extent and Format values to their enums (an unknown Format then wrote a PAR of
 // -1) and indexed its components map with the Output Components value, all undefined outside the options. Also
 // built as functional_generator_choices_sanitize (-fsanitize=enum), which stops at the load of a
 // GeneratorExtentEnum or EParamFormat outside its values. The time domain was always Frame Range (1-1 by default), so a
 // generator drawn over a clip reported one frame, where the reference host reports the input's frame range; From Source
-// gives that, and the released versions keep it unchecked, so that their projects keep their frames.
+// gives that, and the released versions keep it unchecked, so that their projects keep their frames. It set the output
+// PAR on hosts without multiple clip PARs, which may refuse it (HostSupport does), and a format computed with that PAR,
+// which disagreed with the PAR the output had.
 //
 // Prints one line per failed check, and exits with 0 if all passed.
 #include <cfloat>
@@ -148,7 +154,8 @@ struct Instance
              Source source = Source::eNone,
              bool fromSource = false,
              const char* context = kOfxImageEffectContextGeneral,
-             bool overridesSrcClip = true)
+             bool overridesSrcClip = true,
+             int reformat = -1) // the Reformat checkbox (only Natron defines it): -1 if not defined
         : mock(NULL)
     {
         mock.props.s[kOfxImageEffectPropContext] = { context };
@@ -163,11 +170,15 @@ struct Instance
             SxMock::Props& src = mock.addClip(kOfxImageEffectSimpleSourceClipName);
             src.i[kOfxImageClipPropConnected] = { source == Source::eConnected };
             src.d[kOfxImageEffectPropFrameRange] = { 10., 50. };
+            src.d[kOfxImagePropPixelAspectRatio] = { 0.5 };
         }
         mock.addParam(kParamGeneratorExtent, kOfxParamTypeChoice, V{(double)extent});
         mock.addParam(kParamGeneratorFormat, kOfxParamTypeChoice, V{0.});
         mock.addParam(kParamGeneratorSize, kOfxParamTypeInteger2D, V{720., 576.});
         mock.addParam(kParamGeneratorPAR, kOfxParamTypeDouble, V{16. / 15.});
+        if (reformat >= 0) {
+            mock.addParam(kParamGeneratorReformat, kOfxParamTypeBoolean, V{(double)reformat});
+        }
         mock.addParam(kParamRectangleInteractBtmLeft, kOfxParamTypeDouble2D, V{0., 0.});
         mock.addParam(kParamRectangleInteractSize, kOfxParamTypeDouble2D, V{100., 100.});
         mock.addParam(kParamGeneratorCenter, kOfxParamTypePushButton);
@@ -196,9 +207,9 @@ struct Instance
     Instance(const Instance&) = delete;
     Instance& operator=(const Instance&) = delete;
 
-    // the components (or, with depth, the bit depth) that getClipPreferences sets on the Output clip, "(not set)"
-    // if it sets none (an unknown one, set by an unchecked index, would be another string, even an empty one)
-    std::string outputComponents(bool depth = false)
+    // the out args of getClipPreferences, with the Output clip's components, depth and PAR named as HostSupport names
+    // them; it writes only what it sets
+    SxMock::Props clipPreferences()
     {
         SxMock::Props out;
         std::map<std::string, std::string> components, depths, pars;
@@ -207,7 +218,16 @@ struct Instance
         pars[kOfxImageEffectOutputClipName] = "OfxImageClipPropPAR_Output";
         OFX::ClipPreferencesSetter setter(OFX::PropertySet( out.handle() ), depths, components, pars);
         plugin->clipPreferences(setter);
-        const std::string prop = (depth ? depths : components)[kOfxImageEffectOutputClipName];
+
+        return out;
+    }
+
+    // the components (or, with depth, the bit depth) that getClipPreferences sets on the Output clip, "(not set)"
+    // if it sets none (an unknown one, set by an unchecked index, would be another string, even an empty one)
+    std::string outputComponents(bool depth = false)
+    {
+        SxMock::Props out = clipPreferences();
+        const std::string prop = depth ? "OfxImageClipPropDepth_Output" : "OfxImageClipPropComponents_Output";
 
         return out.s.count(prop) ? out.s[prop][0] : std::string("(not set)");
     }
@@ -365,6 +385,82 @@ testFromSourceLoadAndClips(SxMock::Host& host)
               !in.rangeEnabled(), "no Source clip: checking From Source gives 1-1", 0);
     }
 }
+// The output PAR and format that getClipPreferences sets. On a host that supports multiple clip PARs: the Extent's PAR
+// and, but for Default, the format with that PAR, with or without a connected Source. On a host that doesn't: no PAR
+// (the plug-in may not remap the PARs), and the format with the PAR the output has there, the connected Source's, else
+// (no Source, or a disconnected one, whose PAR 0.5 is not used) the project's (ofxClipPreferences.rst: "the smallest on
+// all the inputs"). The project's PAR (2) and the Source's (0.5) differ from 1 and from each other, so that each case
+// tells them apart. The rule uses only the host's property. The RoD of Extent Format is the format's canonical extent
+// on both hosts.
+void
+testOutputPar()
+{
+    // the host's property, restored on the way out
+    struct HostPARs
+    {
+        OFX::ImageEffectHostDescription* hd = OFX::getImageEffectHostDescription();
+        const bool saved = hd->supportsMultipleClipPARs;
+        ~HostPARs() { hd->supportsMultipleClipPARs = saved; }
+    } hostPARs;
+    struct Format
+    {
+        int width, height; // 0 x 0 if no format is set
+    };
+    struct Case
+    {
+        GeneratorExtentEnum extent;
+        int reformat; // the Reformat checkbox, -1 if not defined
+        double par; // the PAR set with multiple clip PARs, 0 if none
+        Format withPARs; // the format set with multiple clip PARs
+        Format project; // without them, and no Source or a disconnected one: the format at the project's PAR (2)
+        Format source; // without them, a Source connected: the format at its PAR (0.5)
+    };
+    // Format: 720x576 at PAR 16/15 (768x576 canonical); Project: 640x480 canonical; Default: the host's RoD, so no
+    // format; Size: 100x100 canonical, with PAR 1 and a format only with Reformat
+    const Case cases[] = {
+        { eGeneratorExtentFormat, -1, 16. / 15., { 720, 576 }, { 384, 576 }, { 1536, 576 } },
+        { eGeneratorExtentProject, -1, 2., { 320, 480 }, { 320, 480 }, { 1280, 480 } },
+        { eGeneratorExtentDefault, -1, 2., { 0, 0 }, { 0, 0 }, { 0, 0 } },
+        { eGeneratorExtentSize, 1, 1., { 100, 100 }, { 50, 100 }, { 200, 100 } },
+        { eGeneratorExtentSize, 0, 0., { 0, 0 }, { 0, 0 }, { 0, 0 } },
+    };
+    for (bool multiplePARs : { false, true }) {
+        hostPARs.hd->supportsMultipleClipPARs = multiplePARs;
+        for (const Case& c : cases) {
+            for (Source source : { Source::eNone, Source::eDisconnected, Source::eConnected }) {
+                Instance in(c.extent, 0, 0, source, false, kOfxImageEffectContextGeneral, true, c.reformat);
+                in.mock.props.d[kOfxImageEffectPropProjectPixelAspectRatio] = { 2. };
+                SxMock::Props out = in.clipPreferences();
+                const bool parSet = out.d.count("OfxImageClipPropPAR_Output") != 0;
+                const std::string what = std::string(multiplePARs ? "host with" : "host without") + " multiple clip PARs, " +
+                                         (source == Source::eConnected ? "Source connected" :
+                                          source == Source::eDisconnected ? "Source disconnected" : "no Source") +
+                                         (c.reformat == 1 ? ", Reformat" : c.reformat == 0 ? ", no Reformat" : "") + ", Extent";
+                if (multiplePARs && (c.par != 0.)) {
+                    check(parSet && (out.d["OfxImageClipPropPAR_Output"][0] == c.par), (what + ": the Extent's PAR").c_str(), c.extent);
+                } else {
+                    check(!parSet, (what + ": no output PAR").c_str(), c.extent);
+                }
+                // the RoD is the Extent's canonical region on every host (Format: 768x576, the 720x576 format at its
+                // PAR): the generators draw in canonical coordinates, so a host that keeps its own PAR gets the format's
+                // canonical extent in its own pixels (the format below), not the format's pixel size
+                if (c.extent == eGeneratorExtentFormat) {
+                    OfxRectD rod = { 0., 0., 0., 0. };
+                    check(in.plugin->rod(rod) && (rod.x1 == 0.) && (std::abs(rod.x2 - 768.) < 1e-9) && (rod.y1 == 0.) && (rod.y2 == 576.),
+                          (what + ": the RoD is the format's canonical extent").c_str(), c.extent);
+                }
+                const Format& f = multiplePARs ? c.withPARs : (source == Source::eConnected) ? c.source : c.project;
+                if (f.width == 0) {
+                    check(out.i.count(kOfxImageClipPropFormat) == 0, (what + ": no format").c_str(), c.extent);
+                } else {
+                    const std::vector<int> format = { 0, 0, f.width, f.height };
+                    check(out.i.count(kOfxImageClipPropFormat) && (out.i[kOfxImageClipPropFormat] == format),
+                          (what + ": the format with the output's PAR").c_str(), c.extent);
+                }
+            }
+        }
+    }
+}
 } // namespace
 
 int
@@ -478,6 +574,7 @@ main()
     testSourceRanges();
     testFromSourceLoadAndClips(host);
     testDescribeFrameRange();
+    testOutputPar();
 
     return SxCheck::summary("generator choices");
 }
