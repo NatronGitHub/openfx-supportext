@@ -71,6 +71,19 @@
 #define kParamTransform3x3DirectionalBlurHint "Motion blur is computed from the original image to the transformed image, each parameter being interpolated linearly. The motionBlur parameter must be set to a nonzero value, and the blackOutside parameter may have an important effect on the result."
 
 namespace OFX {
+namespace Transform3x3Detail {
+// The GPU render of Transform3x3Plugin, null unless the binary builds the component TRANSFORM3X3_GPU, whose
+// ofxsTransform3x3GPU.cpp sets them when the binary is loaded: TRANSFORM3X3's own sources then compile the same in
+// every target, and one compilation of them can serve targets with and without the GPU render
+// (supportext_object_library()). render: transform3x3ProcessGPU().
+struct GPUFunctions
+{
+    void (*render)(const Transform3x3ProcessorBase& processor, const RenderArguments& args);
+};
+
+extern GPUFunctions gGPU;
+} // namespace Transform3x3Detail
+
 ////////////////////////////////////////////////////////////////////////////////
 /** @brief The plugin that does our work */
 class Transform3x3Plugin

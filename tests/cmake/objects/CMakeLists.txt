@@ -7,7 +7,8 @@
 #   download) runs;
 # - static: OBJECTS on a STATIC library, which would pass the objects on to its own consumers;
 # - noname: OBJECTS with no name after it;
-# - notobjects: OBJECTS naming a target that supportext_object_library() didn't make.
+# - notobjects: OBJECTS naming a target that supportext_object_library() didn't make;
+# - gpustatic: TRANSFORM3X3_GPU on a STATIC library, whose link would leave out the object that registers the GPU render.
 cmake_minimum_required(VERSION 3.16)
 project(SupportExtObjectsTest CXX)
 include("${CMAKE_CURRENT_SOURCE_DIR}/../../../cmake/SupportExt.cmake")
@@ -32,6 +33,9 @@ elseif(CASE STREQUAL "static")
 elseif(CASE STREQUAL "noname")
   add_library(objects_noname MODULE "${_src}")
   supportext_add_sources(objects_noname COMPONENTS THREADS OBJECTS)
+elseif(CASE STREQUAL "gpustatic")
+  add_library(objects_gpustatic STATIC "${_src}")
+  supportext_add_sources(objects_gpustatic COMPONENTS TRANSFORM3X3_GPU)
 elseif(CASE STREQUAL "notobjects")
   add_library(objects_other MODULE "${_src}")
   supportext_add_sources(objects_other OBJECTS objects_like)
