@@ -218,6 +218,12 @@ transform3x3ProcessGPU(const Transform3x3ProcessorBase& t,
     render.launch(kKernels, "ofxsGPUCopyMaskMix", c, { *out, s, mask, ofxsGPUOutput(d) }, window);
 } // transform3x3ProcessGPU
 
+void
+Transform3x3DescribeGPU(ImageEffectDescriptor& desc)
+{
+    ofxsGPUDescribe( desc, GPUApiSet{ GPUApiEnum::eGPUApiOpenCL, GPUApiEnum::eGPUApiMetal } );
+}
+
 namespace {
 // Transform3x3Plugin's GPU functions, set when the binary is loaded (Transform3x3Detail::gGPU, which is
 // constant-initialized before): this source is compiled into each target with TRANSFORM3X3_GPU, never shared, so that

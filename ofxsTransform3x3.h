@@ -365,6 +365,17 @@ private:
 // The describe helpers (ofxsTransform3x3Describe.cpp, in the TRANSFORM3X3 component).
 void Transform3x3Describe(OFX::ImageEffectDescriptor &desc, bool masked);
 
+#ifdef OFXS_TRANSFORM3X3_GPU
+// Declares the GPU render of Transform3x3Plugin (ofxsTransform3x3GPU.cpp, in the TRANSFORM3X3_GPU component, which
+// defines OFXS_TRANSFORM3X3_GPU): ofxsGPUDescribe() with OpenCL and Metal, of which it keeps the APIs that the build
+// has. Not CUDA, although the render runs on it: the plug-ins build no GPU_CUDA, and whether they will (the CUDA
+// toolchain and its licence) is still to be decided. A plug-in that builds GPU_CUDA may add it with
+// ofxsGPUDescribe(desc, GPUApiSet{ GPUApiEnum::eGPUApiCUDA }), which adds to the APIs declared. Call it in the describe
+// of the plug-in versions that render on the GPU; the instance then declares them unless its parameters need the CPU
+// (Transform3x3Plugin's GPU decision).
+void Transform3x3DescribeGPU(OFX::ImageEffectDescriptor &desc);
+#endif
+
 OFX::PageParamDescriptor * Transform3x3DescribeInContextBegin(OFX::ImageEffectDescriptor &desc, OFX::ContextEnum context, bool masked);
 
 // Which filtering parameters Transform3x3DescribeInContextEnd() defines: the default keeps the parameters
