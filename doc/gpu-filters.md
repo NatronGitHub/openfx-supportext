@@ -349,7 +349,7 @@ Natron 2.6 reads an instance's GPU support at every render: the render asks the 
 
 ### 9.2 `GPUInstanceDecision`, in the base class
 
-One object per instance, a member of `Transform3x3Plugin` built in its constructor, holds the decision (`ofxsGPUDecision.h`, in the component `GPU_DECISION`, which needs no GPU backend, so that `TRANSFORM3X3` depends on it without the layer's backends). It reads the instance's inherited "supported" properties once, before it writes any: that is what the plug-in's describe declared, filtered by the environment variable, so the APIs never need to be passed, and a plug-in whose describe declared none (GodRays and TestPosition, which also derive from the base class, or an older major) never declares any. It is then given its rules, each a parameter and the values that need the CPU, combined by "or". There is no predicate function: the object reads its own parameters, so a rule can't read anything else.
+One object per instance, a member of `Transform3x3Plugin` built in its constructor, holds the decision (`ofxsGPUDecision.h`, in the component `GPU_DECISION`, which needs no GPU backend, so that `TRANSFORM3X3` depends on it without the layer's backends). It reads the instance's inherited "supported" properties once, before it writes any: that is what the plug-in's describe declared, filtered by the environment variable, so the APIs never need to be passed, and a plug-in whose describe declared none (GodRays and TestPosition, which also derive from the base class, or an older major) never declares any. It is then given its rules, combined by "or": a Choice parameter and the options that need the CPU, or a predicate of the render time with the parameters that it reads. A predicate serves the plug-ins whose CPU-only cases depend on more than one option, such as openfx-misc's Blur, whose GPU path depends on its filter, its orders, its boundary and its source's components. Its parameters are what the decision checks for variation and what `changedParam` follows; what it reads of a clip is followed by `changedClip`, which the plug-in calls from its own `changedClip`.
 
 ```cpp
 namespace OFX {
@@ -360,10 +360,14 @@ public:
     explicit GPUInstanceDecision(ImageEffect& effect);
     /// The CPU is needed where param has one of these options
     void cpuWhen(ChoiceParam& param, std::initializer_list<int> options);
-    /// The instance properties, from the rules (end of the constructor, and changedParam)
+    /// The CPU is needed where needs(time) is true; params: the parameters that needs reads
+    void cpuWhen(std::initializer_list<ValueParam*> params, std::function<bool(double)> needs);
+    /// The instance properties, from the rules (end of the constructor, changedParam and changedClip)
     void update(double time);
     /// update(args.time) if name is the name of a rule's parameter
     void changedParam(const InstanceChangedArgs& args, const std::string& name);
+    /// update(args.time), for a change of a clip that a predicate may read
+    void changedClip(const InstanceChangedArgs& args);
     /// The render's check, its first call: nothing for a CPU render; throws kOfxStatGPURenderFailed for a GPU render
     /// whose API the instance doesn't declare, or at a time that needs the CPU (Section 9.3)
     void checkRender(const RenderArguments& args) const;
@@ -389,9 +393,9 @@ _gpu.changedParam(args, paramName);
 _gpu.checkRender(args);
 ```
 
-Only Choice rules exist, since that is all the planned uses need; Boolean and Double rules come with the first plug-in that needs them.
+A Boolean or Double rule is a predicate: the Choice rule is itself one, whose parameter is the Choice and whose predicate tests its options.
 
-`update(time)` sets the instance properties. A rule's parameter counts as varying if `getIsAnimating()` is true, if it has keyframes (`getNumKeys()`, which every host's parameter suite provides), or if the host doesn't know the property: the decision is then conservative. If no rule's parameter varies and a rule matches (the parameters are constant, so the time doesn't matter: `update` is given the time of the change, or 0 in the constructor), the instance declares "false" for every API it may declare, in both of its modes (OpenCL buffers and images, Metal buffers and textures); otherwise it declares each mode again as the descriptor did: `ofxsGPUDescribe` declares the buffer modes only. `changedParam` calls `update` for a rule's parameter, for any reason of the change, and ignores the others.
+`update(time)` sets the instance properties. A rule's parameter (a predicate's, any of them) counts as varying if `getIsAnimating()` is true, if it has keyframes (`getNumKeys()`, which every host's parameter suite provides), or if the host doesn't know the property: the decision is then conservative. If no rule's parameter varies and a rule matches (the parameters are constant, so the time doesn't matter: `update` is given the time of the change, or 0 in the constructor), the instance declares "false" for every API it may declare, in both of its modes (OpenCL buffers and images, Metal buffers and textures); otherwise it declares each mode again as the descriptor did: `ofxsGPUDescribe` declares the buffer modes only. `changedParam` calls `update` for a rule's parameter, for any reason of the change, and ignores the others; `changedClip` always calls it. A predicate that reads no parameter, only a clip, never counts as varying: the plug-in calls `changedClip` when the clip changes.
 
 Every read is non-throwing, so that the plug-in keeps working on an OFX 1.4 host. The inherited GPU properties are read with the Support library's non-throwing `propGetString`; a property that the host lacks gives no API, so nothing is written and the plug-in renders on the CPU. `getIsAnimating()` throws `OFX::Exception::PropertyUnknownToHost` on a host without `kOfxParamPropIsAnimating` (`ValueParam::getIsAnimating`, [OFX fork](#ref-ofx-fork)); the decision catches it and counts the parameter as varying.
 
@@ -403,19 +407,20 @@ A stale property can't produce a wrong image. A stale "false", after a load or o
 
 ### 9.4 One writer of the properties
 
-Plug-ins never write the "supported" properties. `ofxsGPUDescribe` writes the descriptor's; `GPUInstanceDecision` writes the instance's, through the Support library's instance setters, for the plug-ins whose CPU-only paths are Choice options, such as Transform3x3's. `ofxsGPUSetInstanceSupport` ([SupportExt's GPU layer, Section 6.1](gpu-layer.md#61-the-interface)) stays for the plug-ins whose GPU paths depend on more than a Choice parameter, such as openfx-misc's Blur, whose version 5 decides from its filter, its orders, its boundary and its source's components; a plug-in uses one or the other, never both. SupportExt needs the openfx commit that brings the setters, which CONTRIBUTING.md lists. Two checks enforce the rule. A CMake test of SupportExt, `functional_gpu_one_writer`, scans its sources, the tests and the openfx submodule left out, for the setters (`setSupportsOpenCLRender`, `setSupportsOpenCLImagesRender`, `setSupportsOpenCLBuffersRender`, `setSupportsMetalRender`, `setSupportsMetalTextureRender`, `setSupportsCudaRender`, `setSupportsCudaStream`) and the property names, the provisional HIP and SYCL ones included, and fails on any use outside the layer's `ofxsGPU.h`, `ofxsGPU.cpp` and `ofxsGPUProvisional.h` and the decision's `ofxsGPUDecision.h` and `ofxsGPUDecision.cpp`. The same scan (`tests/cmake/functional/gpu_one_writer.cmake`) runs over openfx-misc in the CI job of SupportExt that already checks it out to build it, and can run in the CI of each plug-in repository that adopts the GPU layer. Review rejects any other way of writing the properties.
+Plug-ins never write the "supported" properties. `ofxsGPUDescribe` writes the descriptor's; `GPUInstanceDecision` writes the instance's, through the Support library's instance setters, from its rules, such as Transform3x3's. `ofxsGPUSetInstanceSupport` ([SupportExt's GPU layer, Section 6.1](gpu-layer.md#61-the-interface)) stays until openfx-misc's Blur, its one user, has moved to the decision's predicates, and is then removed; a plug-in uses one or the other, never both. SupportExt needs the openfx commit that brings the setters, which CONTRIBUTING.md lists. Two checks enforce the rule. A CMake test of SupportExt, `functional_gpu_one_writer`, scans its sources, the tests and the openfx submodule left out, for the setters (`setSupportsOpenCLRender`, `setSupportsOpenCLImagesRender`, `setSupportsOpenCLBuffersRender`, `setSupportsMetalRender`, `setSupportsMetalTextureRender`, `setSupportsCudaRender`, `setSupportsCudaStream`) and the property names, the provisional HIP and SYCL ones included, and fails on any use outside the layer's `ofxsGPU.h`, `ofxsGPU.cpp` and `ofxsGPUProvisional.h` and the decision's `ofxsGPUDecision.h` and `ofxsGPUDecision.cpp`. The same scan (`tests/cmake/functional/gpu_one_writer.cmake`) runs over openfx-misc in the CI job of SupportExt that already checks it out to build it, and can run in the CI of each plug-in repository that adopts the GPU layer. Review rejects any other way of writing the properties.
 
 ### 9.5 Tests of the decision
 
-The tests run on SupportExt's mock host (`tests/cmake/common/MockHost.h`), which keeps parameters with keys and rates, and properties that a test sets, `kOfxParamPropIsAnimating` and the GPU "supported" properties among them. In `functional_gpu_decision`, a small test effect has one Choice parameter and one rule; `functional_transform3x3_roi` checks the rule of Transform3x3 on Rows (compat). The cases are:
+The tests run on SupportExt's mock host (`tests/cmake/common/MockHost.h`), which keeps parameters with keys and rates, and properties that a test sets, `kOfxParamPropIsAnimating` and the GPU "supported" properties among them. In `functional_gpu_decision`, a small test effect has one Choice parameter and one rule, and a second one has two predicates, one on a Boolean parameter and one on a value that stands for what the plug-in reads of its source clip; `functional_transform3x3_roi` checks the rule of Transform3x3 on Rows (compat). The cases are:
 
 - the parameter constant on the rule's option: the instance properties are "false", OpenCL images and Metal textures included; on another option, "true"; changes back and forth through `changedParam` follow;
 - the parameter with keys that reach the rule's option at some times, and the same parameter constant but with `kOfxParamPropIsAnimating` set, as for an expression: the properties stay "true"; a GPU render at a matching time throws `kOfxStatGPURenderFailed`, and at the other times passes the check;
 - a host that doesn't know `kOfxParamPropIsAnimating`, with the parameter constant on the rule's option and no keys: nothing throws, the properties stay "true", and a GPU render at that time throws `kOfxStatGPURenderFailed`;
 - a descriptor that declared no GPU API, and a host without the GPU properties: the instance never declares one, and the host without the properties gets no write;
+- the predicates: the Boolean parameter's changes through `changedParam` and its keys are followed as the Choice rule's are, a change of another parameter writes nothing, and the clip predicate is followed by `changedClip`; before that call, the render check already refuses a GPU render;
 - a GPU render of an API that the descriptor didn't declare is refused, a Metal texture render where only Metal buffers are declared among them, and an OpenCL render passes where only OpenCL images are declared.
 
-Two errors need no test, since they can't be written: a rule takes its parameter by reference, so it can't be null, and reading a parameter that no rule registered is impossible, since the rules are the only code that reads parameters.
+A Choice rule takes its parameter by reference, so it can't be null. A predicate that reads a parameter it doesn't list is a plug-in error that no test catches: the decision would neither see that parameter vary nor follow its changes, so review checks that each predicate lists what it reads.
 
 ## 10. Tests
 
