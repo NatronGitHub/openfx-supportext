@@ -5,12 +5,14 @@
 //   ofxsPremultMaskMixPix and ofxsMaskMixPix;
 // - sxGPUTestIEEE: isnan, isinf, isfinite, comparisons with NaN, copysign on zeros, fma and division by zero, which
 //   behave as IEEE 754 says only without fast math;
+// - sxGPUTestRounding: the products and sums of pairs through ofxsGPUTwoProd and ofxsGPUTwoSum, which give the exact
+//   rounding errors only when the device rounds to nearest (gpu_rounding_cases.h);
 // - sxGPUTestLayout: reads every field of the parameter blocks back, so that a block laid out differently on a
 //   device than on the host fails;
 // - sxGPUTestTable: reads two program-scope tables, one in each spelling of OFXS_GPU_TABLE, directly and through
 //   an OFXS_GPU_CONSTANT pointer, so that a table that a backend stores or reads wrongly fails;
 // - sxGPUTestMath: the math functions of the dialect that aren't exact (exp, exp2, log, log2, pow, sin, cos, atan2,
-//   fmod) and sqrt, on an array of inputs, against the CPU's (gpu_runtime.cpp);
+//   fmod, sinpi, cospi) and sqrt, on an array of inputs, against the CPU's (gpu_runtime.cpp);
 // - sxGPUTestBusy: a loop of a given length per pixel, for the time of a render's return against its kernel's.
 #ifndef SX_TEST_GPU_TEST_KERNELS_H
 #define SX_TEST_GPU_TEST_KERNELS_H
@@ -90,6 +92,25 @@ OFXS_GPU_KERNEL(sxGPUTestIEEE)(OFXS_GPU_ARG_PARAMS(OfxsGPUProbeParams, p),
     res[4] = (fma(a, a, -aa) == 5.9604644775390625e-8f) ? 1 : 0; // 2^-24: the rounding error of a a, exactly
     res[5] = ( isfinite(one) && !isfinite(vInf) && !isfinite(vNaN) && !isinf(vNaN) ) ? 1 : 0;
     res[6] = ( (zero * vInf != zero * vInf) && (vInf - vInf != vInf - vInf) ) ? 1 : 0; // 0 vInf and vInf - vInf are NaN
+}
+
+// buffers: 1 the pairs a0 b0 a1 b1 ..., 2 for each pair the high and low parts of its product, then of its sum; the
+// window's x range is the pairs' indices
+OFXS_GPU_KERNEL(sxGPUTestRounding)(OFXS_GPU_ARG_PARAMS(OfxsGPUProbeParams, p),
+                                   OFXS_GPU_ARG_BUFFER(const float, pairs, 1),
+                                   OFXS_GPU_ARG_BUFFER(float, res, 2) OFXS_GPU_KERNEL_IDS)
+{
+    const int i = p->win.x1 + OFXS_GPU_ID_X;
+
+    if ( (OFXS_GPU_ID_Y != 0) || (i >= p->win.x2) ) {
+        return;
+    }
+    const OfxsGPUFF prod = ofxsGPUTwoProd(pairs[2 * i], pairs[2 * i + 1]);
+    const OfxsGPUFF sum = ofxsGPUTwoSum(pairs[2 * i], pairs[2 * i + 1]);
+    res[4 * i] = prod.hi;
+    res[4 * i + 1] = prod.lo;
+    res[4 * i + 2] = sum.hi;
+    res[4 * i + 3] = sum.lo;
 }
 
 // buffers: 1 the int fields of the three blocks, 2 their float fields, in declaration order (a block per launch: the
@@ -214,11 +235,12 @@ OFXS_GPU_KERNEL(sxGPUTestTable)(OFXS_GPU_ARG_PARAMS(OfxsGPUProbeParams, p),
 }
 
 // the number of results of sxGPUTestMath per input
-#define SX_GPU_TEST_MATH_RESULTS 11
+#define SX_GPU_TEST_MATH_RESULTS 13
 
 // buffers: 1 and 2 the inputs x and y, one per work item of the window, row after row; 3 for input i the
-// results 11 i to 11 i + 10: exp(x), exp2(x), log(x), log2(x), pow(x, y), sin(x), cos(x), atan2(x, y), fmod(x, y),
-// sqrt(x), and the division x / y, which the kernels' unpremultiply rules use (correctly rounded on every backend)
+// results 13 i to 13 i + 12: exp(x), exp2(x), log(x), log2(x), pow(x, y), sin(x), cos(x), atan2(x, y), fmod(x, y),
+// sqrt(x), the division x / y, which the kernels' unpremultiply rules use (correctly rounded on every backend), and
+// sinpi(x) and cospi(x)
 OFXS_GPU_KERNEL(sxGPUTestMath)(OFXS_GPU_ARG_PARAMS(OfxsGPUProbeParams, p),
                                OFXS_GPU_ARG_BUFFER(const float, xs, 1),
                                OFXS_GPU_ARG_BUFFER(const float, ys, 2),
@@ -244,6 +266,8 @@ OFXS_GPU_KERNEL(sxGPUTestMath)(OFXS_GPU_ARG_PARAMS(OfxsGPUProbeParams, p),
     r[8] = fmod(x, y);
     r[9] = sqrt(x);
     r[10] = x / y;
+    r[11] = sinpi(x);
+    r[12] = cospi(x);
 }
 
 typedef struct SxGPUBusyParams

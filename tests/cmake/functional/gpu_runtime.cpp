@@ -71,6 +71,7 @@ OFXS_GPU_REFERENCE_BEGIN
 #include "gpu_test_kernels.h"
 OFXS_GPU_REFERENCE_END
 
+#include "gpu_rounding_cases.h"
 #include "gpu_runtime_device.h"
 
 OFXS_GPU_DECLARE_KERNELS(sxGPUTestKernels)
@@ -255,70 +256,11 @@ public:
     std::uint8_t* bytes() { return reinterpret_cast<std::uint8_t*>( host.data() ); }
 };
 
-// The render arguments of a test render, and the stream of a HIP render or the queue of a SYCL render, which
-// RenderArguments can't carry: OFX has no HIP or SYCL properties yet, and a host that passes the provisional ones
-// (ofxsGPUProvisional.h) would need a change of the Support library to reach the plug-in; the HIP and SYCL renders
-// take their stream or queue through GPURender(api, queue)
-struct Args
-    : OFX::RenderArguments
-{
-    void* hipStream = nullptr;
-    void* syclQueue = nullptr; // (a sycl::queue*)
-};
-
-// whether api is HIP, or SYCL, whose enumerators exist only with OFXS_GPU_PROVISIONAL_APIS
-constexpr bool
-isHIP(GPUApiEnum api)
-{
-#ifdef OFXS_GPU_PROVISIONAL_APIS
-    return api == GPUApiEnum::eGPUApiHIP;
-#else
-    return (void)api, false;
-#endif
-}
-
-constexpr bool
-isSYCL(GPUApiEnum api)
-{
-#ifdef OFXS_GPU_PROVISIONAL_APIS
-    return api == GPUApiEnum::eGPUApiSYCL;
-#else
-    return (void)api, false;
-#endif
-}
-
-Args
-renderArgs(SxGPU::Device& dev,
-           void* queue)
-{
-    Args a;
-    static_cast<OFX::RenderArguments&>(a) = OFX::RenderArguments();
-    a.isEnabledOpenCLRender = (dev.api() == GPUApiEnum::eGPUApiOpenCL);
-    a.isEnabledMetalRender = (dev.api() == GPUApiEnum::eGPUApiMetal);
-    a.isEnabledCudaRender = (dev.api() == GPUApiEnum::eGPUApiCUDA);
-    a.pOpenCLCmdQ = a.isEnabledOpenCLRender ? queue : nullptr;
-    a.pMetalCmdQ = a.isEnabledMetalRender ? queue : nullptr;
-    a.pCudaStream = a.isEnabledCudaRender ? queue : nullptr;
-    a.hipStream = isHIP( dev.api() ) ? queue : nullptr;
-    a.syclQueue = isSYCL( dev.api() ) ? queue : nullptr;
-
-    return a;
-}
-
-// a render with args, as the plug-ins start one (the HIP renders: on args.hipStream; SYCL: on args.syclQueue)
-OFX::GPURender
-gpuRender(GPUApiEnum api,
-          const Args& args)
-{
-    if ( isHIP(api) ) {
-        return OFX::GPURender(api, args.hipStream);
-    }
-    if ( isSYCL(api) ) {
-        return OFX::GPURender(api, args.syclQueue);
-    }
-
-    return OFX::GPURender(api, args);
-}
+using SxGPU::Args;
+using SxGPU::gpuRender;
+using SxGPU::isHIP;
+using SxGPU::isSYCL;
+using SxGPU::renderArgs;
 
 #ifdef OFXS_GPU_PROVISIONAL_APIS
 const GPUApiEnum kAllApis[] = { GPUApiEnum::eGPUApiOpenCL, GPUApiEnum::eGPUApiMetal, GPUApiEnum::eGPUApiCUDA, GPUApiEnum::eGPUApiHIP,
@@ -681,7 +623,13 @@ checkFilters(SxGPU::Device& dev,
             vp.edgeRect = { passWindow.x1, passWindow.y1, passWindow.x2, passWindow.y2 };
             vp.axis = 1;
             render.launch( OFX::GPUKernels::sxGPUTestKernels, "ofxsGPUFilter1D", h, { s, weights, OFX::ofxsGPUOutput(scratch) }, passWindow );
+            if (run == 1) {
+                render.endGroup(); // the second run: one group per pass (on Metal, one command buffer each)
+            }
             render.launch( OFX::GPUKernels::sxGPUTestKernels, "ofxsGPUFilter1D", vp, { scratch, weights, OFX::ofxsGPUOutput(d) }, window );
+            if (run == 1) {
+                render.endGroup();
+            }
             gp.srcDesc = s.desc();
             gp.dstDesc = d2.desc();
             gp.edgeRect = h.edgeRect;
@@ -695,7 +643,7 @@ checkFilters(SxGPU::Device& dev,
         }
         check(std::memcmp( results[0].data(), results[2].data(), results[0].size() * sizeof(float) ) == 0 &&
               std::memcmp( results[1].data(), results[3].data(), results[1].size() * sizeof(float) ) == 0,
-              fmt("the filters are deterministic on the device (edge %g, edge rectangle +%g)", edge, edgeRect.x2 - b.x2));
+              fmt("the filters are deterministic on the device, in one group of launches or one per pass (edge %g, edge rectangle +%g)", edge, edgeRect.x2 - b.x2));
         // the reference: the same passes in host memory
         std::vector<float> scratchHost( (std::size_t)(std::max)(1, scratchDesc.rowStride * (scratchDesc.y2 - scratchDesc.y1)) );
         std::vector<float> ref( dst.host.size() ), ref2( dst2.host.size() );
@@ -923,10 +871,17 @@ checkDeviceSemantics(SxGPU::Device& dev,
     cp.mm.mix = 0.5f;
     fp.scaleUp = 1.25f;
     gp.scaleUp = 2.75f;
+    const std::vector<float> pairs = SxGPURounding::pairs();
+    const int nPairs = static_cast<int>(pairs.size() / 2);
+    DeviceImage<float> rounded(dev, { 0, 0, 4 * nPairs, 1 }, 1, -1);
     std::string name;
     {
         OFX::GPURender r = gpuRender(dev.api(), args);
         name = r.deviceName();
+        OFX::GPUBuffer pb = r.upload( pairs.data(), pairs.size() );
+        OFX::GPUImage ro( rounded.image.get() );
+        OfxsGPUProbeParams rp;
+        r.launch( OFX::GPUKernels::sxGPUTestKernels, "sxGPUTestRounding", rp, { pb, ro }, OfxRectI{ 0, 0, nPairs, 1 } );
         OFX::GPUBuffer in = r.upload(probeIn, 4);
         OFX::GPUBuffer vals = r.upload(values, 4);
         OFX::GPUImage po( probeOut.image.get() ), io( ieeeOut.image.get() ), ii( ints.image.get() ), fi( floats.image.get() );
@@ -964,6 +919,8 @@ checkDeviceSemantics(SxGPU::Device& dev,
     for (int i = 0; i < 7; ++i) {
         check(ir[i] == 1, std::string("IEEE semantics on the device (no fast math): ") + what[i]);
     }
+    const std::vector<float> rr = rounded.readBack();
+    check(SxGPURounding::bad( pairs, rr.data() ) == 0, "the device rounds to nearest, ties to even (sxGPUTestRounding)");
     const int nInts[] = { (int)sizeof(cp) / 4 - 1, (int)sizeof(fp) / 4 - 1, (int)sizeof(gp) / 4 - 1 };
     for (int b = 0; b < 3; ++b) {
         bool ok = true;
@@ -999,6 +956,29 @@ ulpsBetween(float a,
     return (d < 0) ? -d : d;
 }
 
+// a - 2 round(a / 2), in [-1, 1], exact for a float a (NaN for an infinite one)
+double
+modTwoCPU(double a)
+{
+    return a - 2. * std::round(a / 2.);
+}
+
+// sin(pi a) in double: a reduced exactly to r in [-1/2, 1/2], sin(pi a) = +-sin(pi r), then the double sine; at an
+// integer a, the zero has a's sign (IEEE 754-2019, Section 9.2.1: "sinPi(+n) is +0 and sinPi(-n) is -0 for positive
+// integers n"), which the reduction loses
+double
+sinPiCPU(double a)
+{
+    const double m = modTwoCPU(a);
+    const double r = (std::fabs(m) > 0.5) ? std::copysign(1. - std::fabs(m), m) : m;
+
+    if (r == 0.) {
+        return std::copysign(0., a);
+    }
+
+    return std::sin(3.14159265358979323846 * r);
+}
+
 // the CPU's result of function k of sxGPUTestMath, in double
 double
 mathCPU(int k,
@@ -1016,7 +996,9 @@ mathCPU(int k,
     case 7: return std::atan2(a, b);
     case 8: return std::fmod(a, b);
     case 9: return std::sqrt(a);
-    default: return a / b; // (in double, then rounded to float: correctly rounded)
+    case 10: return a / b; // (in double, then rounded to float: correctly rounded)
+    case 11: return sinPiCPU(a);
+    default: return sinPiCPU( 0.5 - std::fabs( modTwoCPU(a) ) ); // cos(pi a) = sin(pi (1/2 - |a mod 2|))
     }
 }
 
@@ -1127,16 +1109,16 @@ checkMath(SxGPU::Device& dev,
     }
     const std::vector<float> g = out.readBack();
     static const char* names[SX_GPU_TEST_MATH_RESULTS] = { "exp", "exp2", "log", "log2", "pow", "sin", "cos", "atan2",
-                                                           "fmod", "sqrt", "division" };
+                                                           "fmod", "sqrt", "division", "sinpi", "cospi" };
     // OpenCL 1.2's Table 7.1 but for sqrt and the division, which it allows 3 and 2.5 ulp: 0 there, the correctly
     // rounded results that the layer requires (doc/gpu-layer.md, Section 8.4), which OpenCL gives through the build
     // option -cl-fp32-correctly-rounded-divide-sqrt, on a device that reports CL_FP_CORRECTLY_ROUNDED_DIVIDE_SQRT
     // (ofxsGPUOpenCL.cpp builds every program with it, and refuses other devices)
-    static const int kUlpOpenCL[SX_GPU_TEST_MATH_RESULTS] = { 3, 3, 3, 3, 16, 4, 4, 6, 0, 0, 0 };
-    static const int kUlpMetal[SX_GPU_TEST_MATH_RESULTS] = { 4, 4, 4, 4, 16, 4, 4, 6, 0, 0, 0 };
+    static const int kUlpOpenCL[SX_GPU_TEST_MATH_RESULTS] = { 3, 3, 3, 3, 16, 4, 4, 6, 0, 0, 0, 4, 4 };
+    static const int kUlpMetal[SX_GPU_TEST_MATH_RESULTS] = { 4, 4, 4, 4, 16, 4, 4, 6, 0, 0, 0, 4, 4 };
     // SYCL 2020 leaves the functions' accuracy to the backend (Section 4.17.4), and AdaptiveCpp's sycl::sqrt on an
     // NVIDIA GPU is within 1 ulp, not correctly rounded (doc/gpu-layer.md, Section 6.7)
-    static const int kUlpSYCL[SX_GPU_TEST_MATH_RESULTS] = { 3, 3, 3, 3, 16, 4, 4, 6, 0, 1, 0 };
+    static const int kUlpSYCL[SX_GPU_TEST_MATH_RESULTS] = { 3, 3, 3, 3, 16, 4, 4, 6, 0, 1, 0, 4, 4 };
     const int* ulpBound = (dev.api() == GPUApiEnum::eGPUApiMetal) ? kUlpMetal
                           : isSYCL( dev.api() ) ? kUlpSYCL : kUlpOpenCL;
     for (int k = 0; k < SX_GPU_TEST_MATH_RESULTS; ++k) {
@@ -1261,8 +1243,9 @@ checkErrors(SxGPU::Device& dev,
     }
 }
 
-// a render that fails after a first pass: on Metal, nothing of it runs (the command buffer is not committed); on
-// OpenCL the first pass, already enqueued, runs (Section 6.8). And the program cache: one build per device and source,
+// a render that fails after a first pass: on Metal, nothing of it runs (the command buffer is not committed), unless
+// the first pass ended a group of launches (GPURender::endGroup), which then runs; on OpenCL the first pass, already
+// enqueued, runs (Section 6.8). And the program cache: one build per device and source,
 // a failed build remembered, a rebuild after the last unload.
 void
 checkFailedRenderAndCache(SxGPU::Device& dev,
@@ -1271,17 +1254,21 @@ checkFailedRenderAndCache(SxGPU::Device& dev,
     DeviceImage<float> src(dev, { 0, 0, 16, 16 }, 4, 31), dst(dev, { 0, 0, 16, 16 }, 4, -1), smallImg(dev, { 0, 0, 4, 4 }, 4, -1);
     OfxsGPUCopyParams p;
     std::memset( &p, 0, sizeof(p) );
-    for (int how = 0; how < 2; ++how) {
+    for (int how = 0; how < 3; ++how) {
+        DeviceImage<float> out(dev, { 0, 0, 16, 16 }, 4, -1); // zeros: a pass that ran leaves non-zero values
         const OfxStatus st = statusOf([&] {
             OFX::GPURender r = gpuRender(dev.api(), args);
-            OFX::GPUImage s( src.image.get() ), d( dst.image.get() ), sm( smallImg.image.get() );
+            OFX::GPUImage s( src.image.get() ), d( out.image.get() ), sm( smallImg.image.get() );
             p.srcDesc = s.desc();
             p.dstDesc = d.desc();
             p.mm.mix = 1.f;
             p.mm.mixClamp = OFXS_GPU_MIX_CLAMP;
             r.launch( OFX::GPUKernels::sxGPUTestKernels, "ofxsGPUCopyMaskMix", p, { s, OFX::GPUImage(nullptr), OFX::GPUImage(nullptr), OFX::ofxsGPUOutput(d) },
                       OfxRectI{ 0, 0, 16, 16 } );
-            if (how == 0) {
+            if (how == 2) {
+                r.endGroup(); // committed on Metal: it runs although the render fails
+            }
+            if (how != 1) {
                 // the second pass fails in the layer: its output doesn't contain the window
                 r.launch( OFX::GPUKernels::sxGPUTestKernels, "ofxsGPUCopyMaskMix", p, { s, OFX::GPUImage(nullptr), OFX::GPUImage(nullptr), OFX::ofxsGPUOutput(sm) },
                           OfxRectI{ 0, 0, 16, 16 } );
@@ -1290,10 +1277,10 @@ checkFailedRenderAndCache(SxGPU::Device& dev,
             }
         });
         check(st != 0, fmt("a render that fails after its first pass (case %g) fails", how));
-        const std::vector<float> g = dst.readBack();
+        const std::vector<float> g = out.readBack();
         const bool ran = std::any_of(g.begin(), g.end(), [](float v) { return v != 0.f; });
         if (dev.api() == GPUApiEnum::eGPUApiMetal) {
-            check(!ran, fmt("Metal: nothing of a failed render runs (case %g)", how));
+            check(ran == (how == 2), fmt("Metal: nothing of a failed render runs but the groups it ended (case %g)", how));
         } else {
             std::printf("%s: the first pass of a failed render (case %d) %s\n", apiName( dev.api() ), how, ran ? "ran, as Section 6.8 says" : "did not run");
         }

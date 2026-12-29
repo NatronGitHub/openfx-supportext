@@ -67,6 +67,13 @@ inline float log2(float x) { return std::log2(x); }
 inline float pow(float x, float y) { return std::pow(x, y); }
 inline float sin(float x) { return std::sin(x); }
 inline float cos(float x) { return std::cos(x); }
+// sin(pi x) and cos(pi x), which C++17 lacks: x is reduced exactly in double to r in [-1/2, 1/2] (sin(pi x) =
+// +-sin(pi r), cos(pi x) = sin(pi (1/2 - |x mod 2|))), and the double sine of pi r is rounded to float, within an ulp
+// and exactly 0 at the zeros (doc/gpu-filters.md, Section 4.1)
+inline double sinPiReduced(double r) { return std::sin(3.14159265358979323846 * r); } // |r| <= 1/2
+inline double modTwo(float x) { return (double)x - 2. * std::round( (double)x / 2. ); } // in [-1, 1], exact
+inline float sinpi(float x) { const double r = modTwo(x); const double a = (std::fabs(r) > 0.5) ? std::copysign(1. - std::fabs(r), r) : r; return (float)sinPiReduced(a); }
+inline float cospi(float x) { return (float)sinPiReduced( 0.5 - std::fabs( modTwo(x) ) ); }
 inline float atan2(float y, float x) { return std::atan2(y, x); }
 inline float copysign(float x, float y) { return std::copysign(x, y); }
 inline float fma(float x, float y, float z) { return std::fma(x, y, z); }

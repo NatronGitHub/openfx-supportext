@@ -18,8 +18,9 @@
 // - ofxsGPUStore against ofxsClampIfInt, exactly, on every half-code boundary; the accumulator's float-float accuracy
 //   on its own, without R12's relative term;
 // - the weight tables (ofxsGPUWeightExponent, ofxsGPUSplitWeight), the parameter blocks read back field by field,
-//   the IEEE semantics of the backend (sxGPUTestIEEE) and the subnormal probe ofxsGPUProbeSubnormals, which reports
-//   whether this backend flushes subnormals (the C++ reference doesn't, in the default floating-point environment).
+//   the IEEE semantics of the backend (sxGPUTestIEEE), its rounding to nearest (sxGPUTestRounding) and the subnormal
+//   probe ofxsGPUProbeSubnormals, which reports whether this backend flushes subnormals (the C++ reference doesn't, in
+//   the default floating-point environment).
 // The comparison is the GPU rule of Section 8 (R12): a float sample within a relative 1e-5 with an absolute floor of
 // 1e-6, with the same NaN, +inf, -inf or finite class in every sample; an 8-bit or 16-bit sample within one code value.
 // Prints one line per failed check (the first few of each family, then a count), and exits with 0 if all passed.
@@ -54,6 +55,8 @@
 OFXS_GPU_REFERENCE_BEGIN
 #include "gpu_test_kernels.h"
 OFXS_GPU_REFERENCE_END
+
+#include "gpu_rounding_cases.h"
 
 namespace {
 namespace R = OFX::GPUReference;
@@ -1085,6 +1088,102 @@ checkAccumulator()
     }
 }
 
+// a float-float pair of a double: its float and the float of the remainder, whose sum is exact in double
+R::OfxsGPUFF
+ffOf(double d)
+{
+    const float hi = (float)d;
+
+    return R::ofxsGPUMakeFF( hi, (float)(d - (double)hi) );
+}
+
+// ofxsGPUFFDiv against its proven bound, 3u^2 + 79u^3 relative (doc/gpu-filters.md, Section 3.1), over random pairs
+// whose exponents span 2^+-20 and adversarial ones: low parts at their extremes +-ulp(hi) / 2, high parts near 1 and
+// 2, and the worst inputs that a search of 10^8 cases found (2.149u^2 here, 6.621u^2 for one correction step). The
+// reference is the double quotient corrected by its residual (exact by fma), within about 2^-100
+void
+checkDivision(Family& fam)
+{
+    const double bound = 3. * std::ldexp(1., -48) + 79. * std::ldexp(1., -72);
+    double worst = 0.;
+    const auto one = [&](R::OfxsGPUFF x, R::OfxsGPUFF y) {
+        const double xe = (double)x.hi + (double)x.lo, ye = (double)y.hi + (double)y.lo;
+        const double Q = xe / ye;
+        const double Qc = std::fma(-Q, ye, xe) / ye;
+        const R::OfxsGPUFF z = R::ofxsGPUFFDiv(x, y);
+        const double rel = std::fabs( ( ( (double)z.hi - Q ) + (double)z.lo - Qc ) / Q );
+        worst = (std::max)(worst, rel);
+        fam.check( rel <= bound, [&] { return fmt("ofxsGPUFFDiv(%a + %a, ", (double)x.hi, (double)x.lo) + fmt("%a + %a): ", (double)y.hi, (double)y.lo) + fmt("%.3g u^2", rel / std::ldexp(1., -48)); } );
+    };
+    const auto ulpHalf = [](float h) { return 0.5f * ( std::nextafter(std::fabs(h), HUGE_VALF) - std::fabs(h) ); };
+    for (int seed = 0; seed < 100000; ++seed) {
+        const float xh = (float)( ( (seed % 2) ? -1. : 1. ) * std::ldexp( 1. + (double)pick(seed, 0, 0, 17, 1u << 30) * std::ldexp(1., -30), (int)pick(seed, 1, 0, 17, 41u) - 20 ) );
+        const float yh = (float)std::ldexp( 1. + (double)pick(seed, 2, 0, 17, 1u << 30) * std::ldexp(1., -30), (int)pick(seed, 3, 0, 17, 41u) - 20 );
+        const double fx = (double)pick(seed, 4, 0, 17, 2001u) / 1000. - 1., fy = (double)pick(seed, 5, 0, 17, 2001u) / 1000. - 1.;
+        one( R::ofxsGPUFastTwoSum( xh, (float)(fx * ulpHalf(xh)) ), R::ofxsGPUFastTwoSum( yh, (float)(fy * ulpHalf(yh)) ) );
+        // the extremes: high parts near 1 and 2, low parts +-ulp / 2
+        const float a = 1.f + (float)pick(seed, 6, 0, 17, 4096u) * 0x1p-23f, b = 2.f - (float)(1 + pick(seed, 7, 0, 17, 4096u)) * 0x1p-23f;
+        const float sx = (seed & 1) ? 1.f : -1.f, sy = (seed & 2) ? 1.f : -1.f;
+        one( R::ofxsGPUFastTwoSum( a, sx * ulpHalf(a) ), R::ofxsGPUFastTwoSum( b, sy * ulpHalf(b) ) );
+        one( R::ofxsGPUFastTwoSum( b, sx * ulpHalf(b) ), R::ofxsGPUFastTwoSum( a, sy * ulpHalf(a) ) );
+    }
+    one( R::ofxsGPUMakeFF(-0x1.13b07cp-14f, -0x1.a98bccp-39f), R::ofxsGPUMakeFF(0x1.04def6p+7f, 0x1.f5071ap-18f) );
+    one( R::ofxsGPUMakeFF(-0x1.0ce63cp+0f, 0x1.ee03ecp-25f), R::ofxsGPUMakeFF(0x1.0ca4ap-7f, 0x1.ff9fcap-32f) );
+    std::printf( "ofxsGPUFFDiv: largest relative error %.3f u^2 (bound 3u^2 + 79u^3)\n", worst / std::ldexp(1., -48) );
+}
+
+// the float-float helpers of the positions and the exact evaluation, against double (whose rounding, 2^-53, is far
+// below the bounds): products within 2^-45 relative (Joldes, Muller and Popescu 2017 bound them by a few
+// u^2 = 2^-48), the division against its proven bound (checkDivision), x + k h within 2^-44 of |x| + |k h|, the floor
+// of a pair just below an integer, and the C++ sinpi and cospi within an ulp of the double sine and cosine
+void
+checkFloatFloatOps()
+{
+    Family fam("float-float operations");
+    for (int seed = 0; seed < 400; ++seed) {
+        const double a = ( (seed % 2) ? -1. : 1. ) * std::ldexp( 1. + (double)pick(seed, 0, 0, 13, 1u << 30) * std::ldexp(1., -30), (int)pick(seed, 1, 0, 13, 40u) - 20 );
+        const double b = ( (seed % 3) ? 1. : -1. ) * std::ldexp( 1. + (double)pick(seed, 2, 0, 13, 1u << 30) * std::ldexp(1., -30), (int)pick(seed, 3, 0, 13, 40u) - 20 );
+        const R::OfxsGPUFF x = ffOf(a);
+        const R::OfxsGPUFF y = ffOf(b);
+        const double xe = (double)x.hi + (double)x.lo;
+        const double ye = (double)y.hi + (double)y.lo;
+        const R::OfxsGPUFF m = R::ofxsGPUFFMul(x, y);
+        const double mg = (double)m.hi + (double)m.lo;
+        fam.check( std::fabs(mg - xe * ye) <= std::ldexp(std::fabs(xe * ye), -45),
+                   [&] { return fmt("ofxsGPUFFMul %g: %.17g, expected %.17g", seed, mg, xe * ye); } );
+        const float k = (float)(1 + (int)pick(seed, 4, 0, 13, 1000u)) * 0.37f;
+        const R::OfxsGPUFF s = R::ofxsGPUFFAddScaled(x, k, y);
+        const double se = xe + (double)k * ye; // the product of a float and a 48-bit pair is exact in double up to 2^-53
+        const double sg = (double)s.hi + (double)s.lo;
+        fam.check( std::fabs(sg - se) <= std::ldexp(std::fabs(xe) + std::fabs( (double)k * ye ), -44),
+                   [&] { return fmt("ofxsGPUFFAddScaled %g: %.17g, expected %.17g", seed, sg, se); } );
+    }
+    checkDivision(fam);
+    fam.check( R::ofxsGPUFFDiv( R::ofxsGPUMakeFF(1.f, 0.f), R::ofxsGPUMakeFF(0.f, 0.f) ).hi == HUGE_VALF,
+               [] { return std::string("ofxsGPUFFDiv(1, 0) is +inf"); } );
+    const struct { float hi, lo, floor; } floors[] = {
+        { 3.f, -1e-8f, 2.f }, { 3.f, 1e-8f, 3.f }, { 3.f, 0.f, 3.f }, { -2.f, -1e-8f, -3.f }, { 2.5f, -1e-8f, 2.f }, { -0.f, -1e-30f, -1.f },
+    };
+    for (const auto& t : floors) {
+        const float f = R::ofxsGPUFFFloor( R::ofxsGPUMakeFF(t.hi, t.lo) );
+        fam.check( f == t.floor, [&] { return fmt("ofxsGPUFFFloor(%.9g + %.9g): %g", (double)t.hi, (double)t.lo, (double)f) + fmt(", expected %g", (double)t.floor); } );
+    }
+    const double pi = 3.14159265358979323846;
+    for (int i = -4000; i <= 4000; ++i) {
+        const float x = (float)i * 0.00137f;
+        const double se = std::sin( pi * (double)x );
+        const double ce = std::cos( pi * (double)x );
+        const float sg = R::sinpi(x);
+        const float cg = R::cospi(x);
+        fam.check( std::fabs( (double)sg - se ) <= std::ldexp(1., -24) * std::max(std::fabs(se), 0x1p-126),
+                   [&] { return fmt("sinpi(%.9g): %.9g, expected %.17g", (double)x, (double)sg, se); } );
+        fam.check( std::fabs( (double)cg - ce ) <= std::ldexp(1., -24) * std::max(std::fabs(ce), 0x1p-126),
+                   [&] { return fmt("cospi(%.9g): %.9g, expected %.17g", (double)x, (double)cg, ce); } );
+    }
+    fam.check( R::sinpi(1.f) == 0.f && R::cospi(0.5f) == 0.f && R::sinpi(1e7f) == 0.f,
+               [] { return std::string("sinpi and cospi are 0 at their zeros"); } );
+}
+
 // ---- the tables, the blocks, the backend's IEEE semantics and the subnormal probe ----
 
 void
@@ -1176,6 +1275,17 @@ checkIEEEAndProbe()
     for (int i = 0; i < 7; ++i) {
         check(res[i] == 1, std::string("IEEE semantics of the C++ reference: ") + what[i]);
     }
+    const std::vector<float> pairs = SxGPURounding::pairs();
+    const int nPairs = static_cast<int>(pairs.size() / 2);
+    std::vector<float> rounded(4 * pairs.size() / 2);
+    OfxsGPUProbeParams rp;
+    rp.win.x1 = rp.win.y1 = 0;
+    rp.win.x2 = nPairs;
+    rp.win.y2 = 1;
+    for (int i = 0; i < nPairs; ++i) {
+        R::sxGPUTestRounding(&rp, pairs.data(), rounded.data(), i, 0);
+    }
+    check(SxGPURounding::bad( pairs, rounded.data() ) == 0, "the C++ reference rounds to nearest (sxGPUTestRounding)");
     const float probeIn[] = { 1e-40f, 1.f, 1e-20f, 1e-20f };
     int probeOut[3] = { 0, 0, 0 };
     R::ofxsGPUProbeSubnormals(&p, probeIn, probeOut, 0, 0);
@@ -1230,6 +1340,7 @@ main()
     checkStore<unsigned char>();
     checkStore<unsigned short>();
     checkAccumulator();
+    checkFloatFloatOps();
 
     return SxCheck::summary("gpu reference");
 }

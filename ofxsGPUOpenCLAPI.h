@@ -83,6 +83,7 @@ const cl_uint CL_DEVICE_PROFILE = 0x102E;
 const cl_uint CL_DEVICE_VERSION = 0x102F;
 const cl_uint CL_DEVICE_OPENCL_C_VERSION = 0x103D;
 const cl_bitfield CL_FP_DENORM = 1u << 0;
+const cl_bitfield CL_FP_ROUND_TO_NEAREST = 1u << 2;
 const cl_bitfield CL_FP_CORRECTLY_ROUNDED_DIVIDE_SQRT = 1u << 7;
 
 // command queues (Section 5.1, Tables 5.1 and 5.2)

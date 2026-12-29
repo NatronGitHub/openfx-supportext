@@ -280,15 +280,18 @@ jobs:
           set -eo pipefail
           echo "name=gpu-device-report-$(printf '%s' "$JOB_NAME" | tr -c 'A-Za-z0-9.' -)" >> "$GITHUB_OUTPUT"
       - name: GPU device report
-        # functional_gpu_runtime's machine-readable report of its device (doc/gpu-layer.md Section 11), kept so that a
-        # driver or runner-image update that changes the results shows up as a difference; absent when no device
-        # opens or the layer refuses it. Informative: an upload failure never fails the job
+        # functional_gpu_runtime's machine-readable report of its device (doc/gpu-layer.md Section 11) and
+        # functional_gpu_resample_device's (doc/gpu-filters.md Section 10), kept so that a driver or runner-image update
+        # that changes the results shows up as a difference; absent when no device opens or the layer refuses it.
+        # Informative: an upload failure never fails the job
         if: ${{ !cancelled() && steps.report.outcome == 'success' }}
         continue-on-error: true
         uses: actions/upload-artifact@v7
         with:
           name: ${{ steps.report.outputs.name }}
-          path: ${{ runner.temp }}/supportext-cmake-tests/functional/gpu_device_report.json
+          path: |
+            ${{ runner.temp }}/supportext-cmake-tests/functional/gpu_device_report.json
+            ${{ runner.temp }}/supportext-cmake-tests/functional/gpu_resample_device_report.json
           if-no-files-found: ignore
           retention-days: 30
       - name: Maintainer tools (build only)
@@ -337,6 +340,8 @@ jobs:
           set -eo pipefail
           git clone --depth 1 --recurse-submodules --shallow-submodules https://github.com/NatronGitHub/openfx-misc.git "$RUNNER_TEMP/openfx-misc"
           echo "openfx-misc $(git -C "$RUNNER_TEMP/openfx-misc" rev-parse HEAD), openfx $(git -C "$RUNNER_TEMP/openfx-misc/openfx" rev-parse HEAD)"
+          # the one-writer rule of the GPU "supported" properties (doc/gpu-filters.md, Section 9.4) on openfx-misc
+          cmake "-DROOT=$RUNNER_TEMP/openfx-misc" -P tests/cmake/functional/gpu_one_writer.cmake
           # SMOKETEST_XPASS_OK: a SupportExt PR that fixes a bug listed as XFAIL in
           # openfx-misc (XPASS), or leaves a stale entry, is reported but doesn't fail
           SMOKETEST_XPASS_OK=1 "$RUNNER_TEMP/openfx-misc/.github/tools/smoketest.sh" --quick --supportext "$PWD" \

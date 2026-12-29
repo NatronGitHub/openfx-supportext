@@ -71,7 +71,7 @@
 
 // the parameter ranges and default coordinate systems left to Support (DaVinci Resolve clamps params without a range)
 #ifndef OFXS_SUPPORT_HAS_SPEC_PARAM_DEFAULTS
-#error "SupportExt needs NatronGitHub openfx 48851891 (2026-12-23) or later; this one predates 96a53ac4, whose Support library sets the spec param defaults"
+#error "SupportExt needs NatronGitHub openfx 74a419e9 (2026-12-26) or later; this one predates 96a53ac4, whose Support library sets the spec param defaults"
 #endif
 
 
@@ -136,6 +136,7 @@ Transform3x3Plugin::Transform3x3Plugin(OfxImageEffectHandle handle,
     , _maskInvert(NULL)
     , _maskFringe(NULL)
     , _process()
+    , _gpu(*this)
     , _exactRoDMargins(false)
     , _maskClamp(MaskClampEnum::eMaskClampNone)
     , _mixClamp(MixClampEnum::eMixClamp)
@@ -207,6 +208,11 @@ Transform3x3Plugin::Transform3x3Plugin(OfxImageEffectHandle handle,
             _shuttercustomoffset->setEnabled(!directionalBlur);
         }
     }
+    // Rows (compat) has no GPU path (a compat option): its index in the set of all the options is its enum value
+    if ( _downscale && (_downscaleOptions == eFilterDownscaleSetAll) ) {
+        _gpu.cpuWhen(*_downscale, { static_cast<int>(eFilterDownscaleRowsCompat) });
+    }
+    _gpu.update(0.); // while it turns the GPU off, the parameters are constant, so any time gives the same
 }
 
 Transform3x3Plugin::~Transform3x3Plugin()
@@ -1392,6 +1398,8 @@ Transform3x3Plugin::getRegionsOfInterest(const RegionsOfInterestArguments &args,
 void
 Transform3x3Plugin::render(const RenderArguments &args)
 {
+    // before any GPU work: a GPU render that the instance doesn't declare, or at a time that needs the CPU
+    _gpu.checkRender(args);
     // instantiate the render code based on the pixel depth of the dst clip
     BitDepthEnum dstBitDepth    = _dstClip->getPixelDepth();
     int dstComponentCount  = _dstClip->getPixelComponentCount();
@@ -1759,6 +1767,7 @@ Transform3x3Plugin::changedParam(const InstanceChangedArgs &args,
 {
     // must clear persistent message, or render() is not called by Nuke after an error
     clearPersistentMessage();
+    _gpu.changedParam(args, paramName);
     if ( (paramName == kParamTransform3x3Invert) ||
          ( paramName == kParamShutter) ||
          ( paramName == kParamShutterOffset) ||

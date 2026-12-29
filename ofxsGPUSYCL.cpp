@@ -385,6 +385,9 @@ public:
         return p;
     }
 
+    // each launch is a command of the in-order queue, which the watchdogs see alone
+    void endGroup() override {}
+
     // an enqueued command can't be withdrawn: the earlier passes run (Section 6.8)
     void discard() noexcept override {}
 

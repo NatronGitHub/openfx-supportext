@@ -111,7 +111,7 @@ target_link_libraries(functional_uses_static PRIVATE functional_static)
 
 # 4b. The objects of TRANSFORM3X3, compiled once by supportext_object_library() as functional_objects_a's own sources
 #     are, and linked into functional_objects_a and functional_objects_b (OBJECTS before and after COMPONENTS), which
-#     call the component (objects.cpp): both link without undefined symbols, record TRANSFORM3X3 and SHUTTER, and
+#     call the component (objects.cpp): both link without undefined symbols, record TRANSFORM3X3, SHUTTER and GPU_DECISION, and
 #     compile none of their sources; the object library gets functional_objects_a's compile definitions, also one set
 #     after the call, and its position-independent code.
 sx_test_module(functional_objects_a objects.cpp)
@@ -121,13 +121,13 @@ target_compile_definitions(functional_objects_a PRIVATE SX_OBJECTS_LIKE=1)
 sx_test_module(functional_objects_b objects.cpp)
 supportext_add_sources(functional_objects_b COMPONENTS TRANSFORM3X3 OBJECTS functional_objects)
 foreach(_t functional_objects_a functional_objects_b)
-  sx_expect_components(${_t} TRANSFORM3X3 SHUTTER)
+  sx_expect_components(${_t} TRANSFORM3X3 SHUTTER GPU_DECISION)
   get_property(_sources TARGET ${_t} PROPERTY SOURCES)
-  if(_sources MATCHES "ofxsTransform3x3|ofxsShutter")
+  if(_sources MATCHES "ofxsTransform3x3|ofxsShutter|ofxsGPUDecision")
     message(FATAL_ERROR "${_t} compiles the sources of functional_objects: ${_sources}")
   endif()
 endforeach()
-sx_expect_components(functional_objects TRANSFORM3X3 SHUTTER)
+sx_expect_components(functional_objects TRANSFORM3X3 SHUTTER GPU_DECISION)
 file(GENERATE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/functional_objects_definitions.txt"
      CONTENT "$<TARGET_PROPERTY:functional_objects,COMPILE_DEFINITIONS>")
 add_test(NAME functional_objects_definitions
@@ -207,7 +207,8 @@ add_subdirectory(otherdir)
 #      getTransform reports, and the render of a folded edge value, #350), and the draft getTransform of directional
 #      blur at its Amount, and its fold with a rotation (#364), and motion blur over a shutter that doesn't contain the
 #      current time, with a transform that is the identity only at that time (its render, isIdentity, RoI and RoD,
-#      #419); also built as functional_transform3x3_roi_sanitize, see below;
+#      #419), and the GPU decision (Rows (compat) turns a declared GPU API off, and its GPU render fails before any
+#      work, doc/gpu-filters.md Section 9); also built as functional_transform3x3_roi_sanitize, see below;
 #    - generator_choices: GeneratorPlugin's RoD and clip preferences with Extent and Output Components values
 #      that are not options (#327), and its From Source checkbox, which disables Frame Range and keeps it at the
 #      Source's range, 1-1 without one, its time domain included, in the general and generator contexts (#425);
@@ -673,6 +674,35 @@ elseif(SX_REQUIRE_TWINS)
 else()
   message(STATUS "functional_grain_fit_twin: no Python 3 with numpy, not defined")
 endif()
+# functional_gpu_decision: OFX::GPUInstanceDecision (GPU_DECISION, doc/gpu-filters.md Section 9) on the fake host: the
+# instance's GPU "supported" properties follow a choice param that is constant on an option needing the CPU, a param
+# that varies keeps them, and the render's check refuses a GPU render at such a time or of an undeclared API
+sx_test_program(functional_gpu_decision gpu_decision.cpp)
+supportext_add_sources(functional_gpu_decision COMPONENTS GPU_DECISION)
+target_compile_definitions(functional_gpu_decision PRIVATE OFXS_GPU_PROVISIONAL_APIS=1) # (the HIP and SYCL case)
+# functional_gpu_resample: the C++ reference build of the GPU resampling kernel ofxsGPUTransformNone against the CPU's
+# Downscale Filtering None, for the 13 filters, Deringing, Black Outside and Clamp, on noisy,
+# mixed-sign and special-float plates (gpu_resample.cpp); built with -O2, its cases on 4 threads under ctest, which
+# counts them (PROCESSORS), so that ctest -j doesn't run n tests of n threads each (every core when run by hand)
+sx_test_program(functional_gpu_resample gpu_resample.cpp)
+supportext_add_sources(functional_gpu_resample COMPONENTS GPU_REFERENCE)
+target_include_directories(functional_gpu_resample PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+find_package(Threads REQUIRED)
+target_link_libraries(functional_gpu_resample PRIVATE Threads::Threads)
+sx_test_optimise(functional_gpu_resample)
+set_tests_properties(functional_gpu_resample PROPERTIES PROCESSORS 4 ENVIRONMENT "SX_GPU_RESAMPLE_THREADS=4")
+# functional_gpu_one_writer: no SupportExt source writes or names the GPU "supported" properties outside ofxsGPU and
+# ofxsGPUDecision (gpu_one_writer.cmake, doc/gpu-filters.md Section 9.4); functional_gpu_one_writer_planted: the
+# same scan stops on a copy of a source with one use planted
+add_test(NAME functional_gpu_one_writer
+         COMMAND "${CMAKE_COMMAND}" "-DROOT=${SX_SUPPORTEXT_DIR}" -P "${CMAKE_CURRENT_SOURCE_DIR}/gpu_one_writer.cmake")
+file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/gpu_one_writer_planted/ofxsPlanted.cpp"
+     "void f(OFX::ImageEffect& e) { e.setSupportsMetalRender(false); }\n")
+add_test(NAME functional_gpu_one_writer_planted
+         COMMAND "${CMAKE_COMMAND}" "-DROOT=${CMAKE_CURRENT_BINARY_DIR}/gpu_one_writer_planted"
+                 -P "${CMAKE_CURRENT_SOURCE_DIR}/gpu_one_writer.cmake")
+set_tests_properties(functional_gpu_one_writer_planted PROPERTIES
+                     PASS_REGULAR_EXPRESSION "ofxsPlanted.cpp: void f.*setSupportsMetalRender.*outside the GPU layer")
 # functional_gpu_reference: the C++ reference build of the GPU kernels (GPU_REFERENCE, doc/gpu-layer.md) against
 # SupportExt's CPU functions (see gpu_reference.cpp): ofxsGPUCopyMaskMix against PixelCopierPremultMaskMix, the pixel
 # functions against ofxsUnPremult, ofxsPremultMaskMixPix and ofxsMaskMixPix, the 1D pass, the two-pass filter and the 2D
@@ -934,6 +964,54 @@ if(APPLE)
     message(STATUS "functional_gpu_no_objc: no otool, not defined")
   endif()
 endif()
+# functional_gpu_resample_device: the same checks with the kernel on the device (Metal on Apple's platforms, OpenCL
+# elsewhere, as functional_gpu_runtime), the launches one at a time and the comparisons on 4 threads, as
+# functional_gpu_resample's; "SKIPPED: "
+# without a device (a failure with SX_GPU_REQUIRE_DEVICE=1). Its --study mode adds the kernel's time per launch.
+# functional_gpu_resample_device_cuda, _hip and _sycl: the same program with the components GPU_CUDA, GPU_HIP and
+# GPU_SYCL, on the devices of functional_gpu_runtime_cuda, _hip and _sycl, defined with SX_GPU_CUDA, SX_GPU_HIP and
+# SX_GPU_SYCL as they are; each writes its own report (gpu_resample_device_report_<backend>.json)
+set(_sx_resample_devices "|${_sx_gpu_device}|")
+if(NOT APPLE AND NOT WIN32)
+  if(SX_GPU_CUDA)
+    list(APPEND _sx_resample_devices "_cuda|gpu_runtime_cuda.cpp|GPU_CUDA")
+  endif()
+  if(SX_GPU_HIP)
+    list(APPEND _sx_resample_devices "_hip|gpu_runtime_hip.cpp|GPU_HIP")
+  endif()
+  if(SX_GPU_SYCL)
+    list(APPEND _sx_resample_devices "_sycl|gpu_runtime_sycl.cpp|GPU_SYCL")
+  endif()
+endif()
+foreach(_d IN LISTS _sx_resample_devices)
+  string(REPLACE "|" ";" _d "${_d}")
+  list(GET _d 0 _suffix)
+  list(GET _d 1 _file)
+  list(LENGTH _d _n)
+  set(_component "")
+  if(_n GREATER 2)
+    list(GET _d 2 _component)
+  endif()
+  set(_t functional_gpu_resample_device${_suffix})
+  sx_test_program(${_t} gpu_resample.cpp ${_file})
+  supportext_add_sources(${_t} COMPONENTS GPU ${_component} GPU_REFERENCE)
+  supportext_gpu_kernels(${_t} sxGPUResampleKernels SOURCES "${SX_SUPPORTEXT_DIR}/gpu/ofxsGPUResample.h")
+  target_compile_definitions(${_t} PRIVATE SX_RESAMPLE_DEVICE=1)
+  if(_component MATCHES "GPU_HIP|GPU_SYCL")
+    target_compile_definitions(${_t} PRIVATE OFXS_GPU_PROVISIONAL_APIS=1)
+  endif()
+  target_include_directories(${_t} PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+  target_link_libraries(${_t} PRIVATE Threads::Threads ${CMAKE_DL_LIBS}) # (GateWatchdog, gpu_runtime_device.h)
+  sx_test_optimise(${_t})
+  set(_env "SX_GPU_RESAMPLE_REPORT=gpu_resample_device_report${_suffix}.json;SX_GPU_RESAMPLE_THREADS=4")
+  if(_component STREQUAL "GPU_HIP")
+    string(APPEND _env ";${_sx_hip_env}")
+    if(TARGET sx_hip_nvidia_shim)
+      add_dependencies(${_t} sx_hip_nvidia_shim)
+    endif()
+  endif()
+  set_tests_properties(${_t} PROPERTIES SKIP_REGULAR_EXPRESSION "SKIPPED: " TIMEOUT 900 PROCESSORS 4 ENVIRONMENT "${_env}")
+endforeach()
 sx_test_program(functional_choice_by_id choice_by_id.cpp)
 supportext_add_sources(functional_choice_by_id COMPONENTS SHUTTER RAMP TRANSFORM_INTERACT GENERATOR)
 # the threads case runs the fake host's std::thread suite (SxMock::setThreads)

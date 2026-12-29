@@ -129,6 +129,71 @@ private:
 /// the device, or null with the reason in *why
 std::unique_ptr<Device> openDevice(std::string* why);
 
+// The render arguments of a test render, and the stream of a HIP render or the queue of a SYCL render, which
+// RenderArguments can't carry: OFX has no HIP or SYCL properties yet, and a host that passes the provisional ones
+// (ofxsGPUProvisional.h) would need a change of the Support library to reach the plug-in; the HIP and SYCL renders
+// take their stream or queue through GPURender(api, queue)
+struct Args
+    : OFX::RenderArguments
+{
+    void* hipStream = nullptr;
+    void* syclQueue = nullptr; // (a sycl::queue*)
+};
+
+// whether api is HIP, or SYCL, whose enumerators exist only with OFXS_GPU_PROVISIONAL_APIS
+constexpr bool
+isHIP(OFX::GPUApiEnum api)
+{
+#ifdef OFXS_GPU_PROVISIONAL_APIS
+    return api == OFX::GPUApiEnum::eGPUApiHIP;
+#else
+    return (void)api, false;
+#endif
+}
+
+constexpr bool
+isSYCL(OFX::GPUApiEnum api)
+{
+#ifdef OFXS_GPU_PROVISIONAL_APIS
+    return api == OFX::GPUApiEnum::eGPUApiSYCL;
+#else
+    return (void)api, false;
+#endif
+}
+
+inline Args
+renderArgs(Device& dev,
+           void* queue)
+{
+    Args a;
+    static_cast<OFX::RenderArguments&>(a) = OFX::RenderArguments();
+    a.isEnabledOpenCLRender = (dev.api() == OFX::GPUApiEnum::eGPUApiOpenCL);
+    a.isEnabledMetalRender = (dev.api() == OFX::GPUApiEnum::eGPUApiMetal);
+    a.isEnabledCudaRender = (dev.api() == OFX::GPUApiEnum::eGPUApiCUDA);
+    a.pOpenCLCmdQ = a.isEnabledOpenCLRender ? queue : nullptr;
+    a.pMetalCmdQ = a.isEnabledMetalRender ? queue : nullptr;
+    a.pCudaStream = a.isEnabledCudaRender ? queue : nullptr;
+    a.hipStream = isHIP( dev.api() ) ? queue : nullptr;
+    a.syclQueue = isSYCL( dev.api() ) ? queue : nullptr;
+
+    return a;
+}
+
+// a render with args, as the plug-ins start one (the HIP renders: on args.hipStream; SYCL: on args.syclQueue)
+inline OFX::GPURender
+gpuRender(OFX::GPUApiEnum api,
+          const Args& args)
+{
+    if ( isHIP(api) ) {
+        return OFX::GPURender(api, args.hipStream);
+    }
+    if ( isSYCL(api) ) {
+        return OFX::GPURender(api, args.syclQueue);
+    }
+
+    return OFX::GPURender(api, args);
+}
+
 #ifdef __APPLE__
 /// autoreleases one plain NSObject on the calling thread, outside any pool: with OBJC_DEBUG_MISSING_POOLS=YES, the
 /// Objective-C runtime reports it, which shows functional_gpu_runtime_pools that the reports it parses are printed

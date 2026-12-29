@@ -53,6 +53,29 @@
 #define OFXS_GPU_REDUCE_MIN 1
 #define OFXS_GPU_REDUCE_MAX 2
 
+// OfxsGPUTransformParams::filter, the values of FilterEnum (ofxsFilter.h, checked in ofxsGPUTransform.h)
+#define OFXS_GPU_FILTER_IMPULSE 0
+#define OFXS_GPU_FILTER_BOX 1
+#define OFXS_GPU_FILTER_BILINEAR 2
+#define OFXS_GPU_FILTER_CUBIC 3
+#define OFXS_GPU_FILTER_KEYS 4
+#define OFXS_GPU_FILTER_SIMON 5
+#define OFXS_GPU_FILTER_RIFMAN 6
+#define OFXS_GPU_FILTER_MITCHELL 7
+#define OFXS_GPU_FILTER_PARZEN 8
+#define OFXS_GPU_FILTER_NOTCH 9
+#define OFXS_GPU_FILTER_LANCZOS4 10
+#define OFXS_GPU_FILTER_LANCZOS6 11
+#define OFXS_GPU_FILTER_SINC4 12
+
+// OfxsGPUTransformParams::downscale, the values of FilterDownscaleEnum (ofxsFilter.h, checked in ofxsGPUTransform.h)
+#define OFXS_GPU_DOWNSCALE_EXACT 0
+#define OFXS_GPU_DOWNSCALE_ROWS 1
+#define OFXS_GPU_DOWNSCALE_ROWS_COMPAT 2
+#define OFXS_GPU_DOWNSCALE_FELINE 3
+#define OFXS_GPU_DOWNSCALE_SUPERSAMPLING 4
+#define OFXS_GPU_DOWNSCALE_NONE 5
+
 // A rectangle in pixels, x1 <= x < x2 and y1 <= y < y2: the launch window of a kernel, or an edge rectangle
 typedef struct OfxsGPUWindow
 {
@@ -146,6 +169,46 @@ typedef struct OfxsGPUGather2DParams
     int nTaps;
     float scaleUp;
 } OfxsGPUGather2DParams;
+
+// ofxsGPUTransformNone (doc/gpu-filters.md, Sections 3 to 5.1): one interpolated sample per output pixel, at the source
+// position of its centre. The inverse transform H (output to source pixel coordinates) is given by the homogeneous
+// image p0 of the centre of the pixel origin (the window's first) and H's first two columns hx and hy, each component a
+// float-float pair (hi, lo) that the host computes in double (Section 3.1).
+typedef struct OfxsGPUTransformParams
+{
+    OfxsGPUWindow win;
+    OfxsGPUImageDesc srcDesc;
+    OfxsGPUImageDesc dstDesc;
+    OfxsGPUWindow bounds; // the source's bounds, the rectangle of the edge mode of the taps
+    float p0[6]; // x, y, z, each hi then lo
+    float hx[6];
+    float hy[6];
+    float bc[32]; // the (B, C) filters' weight polynomials (ofxsFilterBCPolynomialsOf), [t][k] as hi then lo
+    int filter; // OFXS_GPU_FILTER_*
+    int blackOutside; // 1: taps outside the bounds are black; 0: they repeat the edge pixels
+    int deringing; // 1: each 1D interpolation of the filters with negative lobes (and Cubic) is clamped to its two
+                   // nearest taps (eFilterClampNegative's Deringing)
+    int clipNegative; // 1: negative results are 0 (eFilterClampNegative's Clamp)
+    // the downscale paths (doc/gpu-filters.md, Sections 3.2, 4.3 and 5)
+    float J[8]; // an affine transform's derivatives (Jxx, Jxy, Jyx, Jyy) (ofxsFilterHomographyJacobian), each hi then lo
+    float margin[2]; // the edge's margin, kOfxsFilterEdgeMargin, hi then lo
+    float scalesDown2[2]; // the square of the width that scales down, (1 + kOfxsFilterScalesDownTolerance)^2, hi then lo
+    OfxsGPUWindow edgeBox; // the output pixels that may get the filter at the edge (OfxsFilterEdge::box)
+    OfxsGPUWindow rod; // the source's region of definition, which the edge reaches (OfxsFilterEdge::rod), and beyond
+                       // which Exact's taps are black with Black Outside (ofxsFilterPrefilterTapIndex)
+    int levels[8]; // an affine transform's supersampling levels (isx, isy) for the derivatives that
+                   // ofxsFilterTransformPixel keeps, at 2 (xin + 2 yin): along x if xin, along y if yin
+    int affine; // 1: the last row of the transform is (0, 0, z): J and the levels are the host's
+    int edgeCut; // 1: Black Outside's antialiased edge (transform3x3EdgeCutOf), with edgeBox and rod
+    int edgeGrows; // OfxsFilterEdge::grows
+    float reach; // how far Supersampling's filter reaches beyond the footprint (ofxsFilterEdgeReach): 0 for Impulse and Box
+    float h2[6]; // H's third column, hi then lo, for the images of the pixels' corners (Box under a perspective)
+    int downscale; // OFXS_GPU_DOWNSCALE_*: the path whose edge (edgeBox, the reach) and kernel these are
+    int clampRange; // Exact with deringing: 1, the range of every tap (eFilterClampSourceRange's Clamp); 0, each pass
+                    // to its taps' range (eFilterClampNegative's Deringing)
+    int origin[2]; // the output pixel (x, y) whose centre's image is p0: the kernels' offsets are from it, so that a
+                   // launch over a band of the window computes the positions of the whole window's launch (Section 7.3)
+} OfxsGPUTransformParams;
 
 // ofxsGPUProbeSubnormals (Section 8.4): a launch of one work item
 typedef struct OfxsGPUProbeParams

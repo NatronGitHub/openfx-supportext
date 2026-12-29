@@ -297,6 +297,13 @@ checkDevice(const Functions* f,
 
         return d;
     }
+    // the error-free transformations of the float-float arithmetic are exact only when the device rounds to nearest
+    // (doc/gpu-layer.md, Section 8.1), which the full profile requires and the embedded profile doesn't
+    if ( !(fp & CL_FP_ROUND_TO_NEAREST) ) {
+        d.error = "no round to nearest (CL_FP_ROUND_TO_NEAREST)";
+
+        return d;
+    }
     if ( (f->getDeviceInfo(device, CL_DEVICE_MAX_MEM_ALLOC_SIZE, sizeof(d.maxAlloc), &d.maxAlloc, nullptr) != CL_SUCCESS) ||
          (f->getDeviceInfo(device, CL_DEVICE_GLOBAL_MEM_SIZE, sizeof(d.globalMem), &d.globalMem, nullptr) != CL_SUCCESS) ) {
         d.error = "no CL_DEVICE_MAX_MEM_ALLOC_SIZE or CL_DEVICE_GLOBAL_MEM_SIZE";
@@ -570,6 +577,8 @@ public:
     {
         return obtain(CL_MEM_READ_ONLY, bytes, data);
     }
+
+    void endGroup() override {} // each launch is a command of the in-order queue, which the watchdogs see alone
 
     void discard() noexcept override {}
 

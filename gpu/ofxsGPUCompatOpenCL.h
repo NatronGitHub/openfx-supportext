@@ -30,6 +30,8 @@
 #define OFXS_GPU_GLOBAL __global
 #define OFXS_GPU_CONSTANT __constant
 #define OFXS_GPU_PRIVATE
+// the zero initializer of a struct, T v = OFXS_GPU_ZERO; (C's universal one)
+#define OFXS_GPU_ZERO { 0 }
 // OFXS_GPU_KERNEL takes the name only: OpenCL C 1.2 has no variadic macros (Section 6.9, Restrictions)
 #define OFXS_GPU_KERNEL(name) __kernel void name
 #define OFXS_GPU_KERNEL_IDS

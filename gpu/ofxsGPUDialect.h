@@ -196,7 +196,7 @@ ofxsGPUFastTwoSum(float a,
 
 // x + y, the accurate double-word addition (Joldes, Muller and Popescu 2017, Algorithm 6 and Theorem 3.1): relative
 // error at most 3u^2 / (1 - 4u) < 3u^2 + 13u^3, u = 2^-24, whatever the signs (proven formally by Muller and Rideau
-// 2022, who also show that the bound is asymptotically optimal)
+// 2022, who also show that the bound is asymptotically optimal, Property 2.2)
 OFXS_GPU_FUNC OfxsGPUFF
 ofxsGPUFFAdd(OfxsGPUFF x,
              OfxsGPUFF y)
@@ -224,6 +224,88 @@ OFXS_GPU_FUNC float
 ofxsGPUFFToFloat(OfxsGPUFF x)
 {
     return x.hi + x.lo;
+}
+
+OFXS_GPU_FUNC OfxsGPUFF
+ofxsGPUFFNeg(OfxsGPUFF x)
+{
+    return ofxsGPUMakeFF(-x.hi, -x.lo);
+}
+
+// k h, for a float k and a float-float h: k h.hi exactly (ofxsGPUTwoProd), plus k h.lo and the product's error
+// rounded once, renormalized (DWTimesFP3, Joldes, Muller and Popescu 2017, Algorithm 9 and Theorem 4.3); its error
+// is at most u |k h.lo + e| <= 2u^2 |k h| (h normalized, e the product's error)
+OFXS_GPU_FUNC OfxsGPUFF
+ofxsGPUFFMulF(OfxsGPUFF h,
+              float k)
+{
+    const OfxsGPUFF p = ofxsGPUTwoProd(k, h.hi);
+    const float t = fma(k, h.lo, p.lo);
+
+    return ofxsGPUFastTwoSum(p.hi, t);
+}
+
+// x + k h, for a float k and a float-float h: ofxsGPUFFMulF, then the accurate double-word addition
+OFXS_GPU_FUNC OfxsGPUFF
+ofxsGPUFFAddScaled(OfxsGPUFF x,
+                   float k,
+                   OfxsGPUFF h)
+{
+    return ofxsGPUFFAdd( x, ofxsGPUFFMulF(h, k) );
+}
+
+// x y for float-float x and y: the exact product of the high parts plus the cross terms, renormalized (the
+// double-word product DWTimesDW3 of Joldes, Muller and Popescu 2017, Algorithm 12 and Theorem 5.4: relative error
+// below 5u^2; Muller and Rideau 2022, Theorem 2.9, correct that proof and lower the bound to
+// (4u^2 + u^3/2)/(1 + u)^2 < 4u^2 for p >= 5)
+OFXS_GPU_FUNC OfxsGPUFF
+ofxsGPUFFMul(OfxsGPUFF x,
+             OfxsGPUFF y)
+{
+    const OfxsGPUFF c = ofxsGPUTwoProd(x.hi, y.hi);
+    const float tl0 = x.lo * y.lo;
+    const float tl1 = fma(x.hi, y.lo, tl0);
+    const float cl2 = fma(x.lo, y.hi, tl1);
+    const float cl3 = c.lo + cl2;
+
+    return ofxsGPUFastTwoSum(c.hi, cl3);
+}
+
+// x / y in float-float, by two correction steps (an extension of DWDivDW2, Joldes, Muller and Popescu 2017,
+// Algorithm 17, with a double-word remainder and a second correction step; doc/gpu-filters.md, Section 3.1):
+// q1 = x.hi / y.hi; the remainder r1 = x - q1 y (the product by ofxsGPUFFMulF, the difference accurate),
+// q2 = r1.hi / y.hi; the high part of the second remainder r1 - q2 y, whose high parts cancel exactly (Sterbenz's
+// lemma), q3 = r2 / y.hi; then (q1 + q2) + q3. For normalized x and y (|lo| <= u |hi|), without overflow and without
+// subnormal intermediates, the relative error is at most 3u^2 + 79u^3, u = 2^-24 (the proof is in Section 3.1).
+// A non-finite float quotient is returned as is
+OFXS_GPU_FUNC OfxsGPUFF
+ofxsGPUFFDiv(OfxsGPUFF x,
+             OfxsGPUFF y)
+{
+    const float q1 = x.hi / y.hi;
+    if ( !isfinite(q1) ) {
+        return ofxsGPUMakeFF(q1, 0.f);
+    }
+    const OfxsGPUFF r1 = ofxsGPUFFAdd( x, ofxsGPUFFNeg( ofxsGPUFFMulF(y, q1) ) );
+    const float q2 = r1.hi / y.hi;
+    const OfxsGPUFF p2 = ofxsGPUFFMulF(y, q2);
+    const float r2 = (r1.hi - p2.hi) + (r1.lo - p2.lo);
+    const float q3 = r2 / y.hi;
+    // (q1 + q2) + q3: q3 added to the low part, then renormalized
+    const OfxsGPUFF s = ofxsGPUFastTwoSum(q1, q2);
+    const OfxsGPUFF a = ofxsGPUTwoSum(s.hi, q3);
+
+    return ofxsGPUFastTwoSum(a.hi, s.lo + a.lo);
+}
+
+// floor(x) of a float-float x, as a float: floor(hi), less 1 where hi is an integer and lo < 0 (x is then just below
+// it); x.hi is finite
+OFXS_GPU_FUNC float
+ofxsGPUFFFloor(OfxsGPUFF x)
+{
+    const float f = floor(x.hi);
+
+    return ( (f == x.hi) && (x.lo < 0.f) ) ? f - 1.f : f;
 }
 
 // The weighted sum of the filters (doc/gpu-layer.md, Section 8.2), in one pass over the taps: NaN if a tap is NaN;

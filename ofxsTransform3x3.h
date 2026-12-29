@@ -32,6 +32,7 @@
 #include <vector>
 
 #include "ofxsImageEffect.h"
+#include "ofxsGPUDecision.h"
 #include "ofxsTransform3x3Processor.h"
 #include "ofxsTime.h"
 #include "ofxsMacros.h"
@@ -322,6 +323,9 @@ protected:
     OFX::BooleanParam* _maskInvert;
     OFX::BooleanParam* _maskFringe; // NULL if the plug-in has no Fringe param (Transform3x3DescribeInContextEnd)
     OFX::OfxsProcessParams _process; // the channel selector of the masked plug-ins (NULLs if none)
+    // the instance's GPU "supported" properties and the render's check (doc/gpu-filters.md, Section 9): Rows (compat)
+    // needs the CPU; nothing while the plug-in's describe declares no GPU API
+    OFX::GPUInstanceDecision _gpu;
 
     // whether the channel selector leaves some channels of the output untransformed (they are the source's)
     bool processesSomeChannelsOnly(double time) const;

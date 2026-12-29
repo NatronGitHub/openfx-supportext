@@ -27,10 +27,12 @@
 #   LUT                 ofxsLut.cpp
 #   MULTIPLANE          ofxsMultiPlane.cpp ofxsMaskFromInput.cpp
 #   SHUTTER             ofxsShutter.cpp (the shutter functions of ofxsTime.h)
+#   GPU_DECISION        ofxsGPUDecision.cpp, OFX::GPUInstanceDecision (the instance's GPU "supported" properties
+#                       and the render's check, doc/gpu-filters.md Section 9; needs no GPU backend)
 #   TRANSFORM3X3        ofxsTransform3x3.cpp ofxsTransform3x3Describe.cpp ofxsTransform3x3Render1.cpp to
 #                       ofxsTransform3x3Render4.cpp, Transform3x3Plugin, its render (one source per number
-#                       of components, compiled in parallel) and its describe helpers (+ SHUTTER; adds
-#                       /bigobj with MSVC, -Wa,-mbig-obj with MinGW GCC); several plug-in targets can
+#                       of components, compiled in parallel) and its describe helpers (+ SHUTTER, GPU_DECISION;
+#                       adds /bigobj with MSVC, -Wa,-mbig-obj with MinGW GCC); several plug-in targets can
 #                       share one compilation of it (supportext_object_library(), below)
 #   TEXT                ofxsOGLTextRenderer.cpp ofxsOGLFontData.cpp (ofxsOGLTextRenderer.h)
 #   OVERLAY             no source, for plug-ins whose own code draws text with the
@@ -128,8 +130,9 @@
 # from another directory, the library would also get that directory's compile definitions, options and include
 # directories. OBJECTS <name> links <name>'s objects into <target> instead of compiling those components again: a later
 # COMPONENTS that lists one of them adds no source, and one that <target> already compiles is an error (its symbols
-# would be defined twice). GRAINFIT, OPENMP, OSMESA and the GPU components can't be shared: they also set up the target
-# that compiles them (ALL includes two of them). <target> must be a MODULE, a SHARED library or an executable. Every
+# would be defined twice). GRAINFIT, OPENMP, OSMESA and the GPU backends (GPU, GPU_REFERENCE, GPU_CUDA, GPU_HIP,
+# GPU_SYCL) can't be shared: they also set up the target that compiles them (ALL includes two of them); GPU_DECISION
+# can. <target> must be a MODULE, a SHARED library or an executable. Every
 # target that links the objects must be compiled with the same definitions that change class layouts, and the same ABI
 # options (-std, RTTI, exceptions), as <plug-in target> (the One Definition Rule, above): nothing checks it. Plug-in
 # targets of add_ofx_plugin() with the same openfx are, unless one of them adds or removes such a definition or option
@@ -390,7 +393,7 @@ function(supportext_add_sources TARGET)
   # component -> sources (relative to the SupportExt directory) and dependencies.
   # These are function variables, so the function works from any directory
   # (see above for the imported targets it links).
-  set(_components THREADS FILEOPEN LUT MULTIPLANE SHUTTER TRANSFORM3X3 TEXT OVERLAY
+  set(_components THREADS FILEOPEN LUT MULTIPLANE SHUTTER GPU_DECISION TRANSFORM3X3 TEXT OVERLAY
       POSITION_INTERACT TRANSFORM_INTERACT RECTANGLE_INTERACT GENERATOR RAMP TRACKING
       OGL_FUNCTIONS EGL PIN_LIBRARY OPENMP GRAINFIT)
   set(_internal GLAD OPENGL OSMESA)
@@ -403,7 +406,8 @@ function(supportext_add_sources TARGET)
   set(_SHUTTER_SOURCES            ofxsShutter.cpp)
   set(_TRANSFORM3X3_SOURCES       ofxsTransform3x3.cpp ofxsTransform3x3Describe.cpp ofxsTransform3x3Render1.cpp
                                   ofxsTransform3x3Render2.cpp ofxsTransform3x3Render3.cpp ofxsTransform3x3Render4.cpp)
-  set(_TRANSFORM3X3_DEPENDS       SHUTTER)
+  set(_GPU_DECISION_SOURCES       ofxsGPUDecision.cpp)
+  set(_TRANSFORM3X3_DEPENDS       SHUTTER GPU_DECISION)
   set(_TEXT_SOURCES               ofxsOGLTextRenderer.cpp ofxsOGLFontData.cpp)
   set(_OVERLAY_DEPENDS            TEXT)
   set(_POSITION_INTERACT_DEPENDS  OVERLAY)

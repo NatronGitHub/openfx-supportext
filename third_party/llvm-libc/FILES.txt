@@ -26,6 +26,7 @@ include/llvm-libc-types/wchar_t.h
 shared/libc_common.h
 shared/math/atan2f.h
 shared/math/cosf.h
+shared/math/cospif.h
 shared/math/exp2f.h
 shared/math/expf.h
 shared/math/fmodf.h
@@ -33,6 +34,7 @@ shared/math/log2f.h
 shared/math/logf.h
 shared/math/powf.h
 shared/math/sinf.h
+shared/math/sinpif.h
 src/__support/CPP/algorithm.h
 src/__support/CPP/array.h
 src/__support/CPP/bit.h
@@ -158,6 +160,7 @@ src/__support/math/check/exp_exceptions.h
 src/__support/math/common_constants.h
 src/__support/math/cosf.h
 src/__support/math/cosf_double_eval.h
+src/__support/math/cospif.h
 src/__support/math/exp10f.h
 src/__support/math/exp10f_double_eval.h
 src/__support/math/exp10f_utils.h
@@ -179,6 +182,7 @@ src/__support/math/range_reduction_fma.h
 src/__support/math/sincosf_utils.h
 src/__support/math/sinf.h
 src/__support/math/sinf_double_eval.h
+src/__support/math/sinpif.h
 src/__support/math_extras.h
 src/__support/number_pair.h
 src/__support/sign.h
