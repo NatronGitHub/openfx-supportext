@@ -36,13 +36,17 @@
 //   CPU's; the renders without motion blur on each path bit for bit against a direct launch of the path's kernel, and
 //   with Mix 0.6, a mask and an inverted mask, against that launch's output masked and mixed by the reference build's
 //   ofxsGPUCopyMaskMix, within R12 and the mix's term (SxGPUCompare::closeMix); an 8-bit output refused with
-//   kOfxStatGPURenderFailed.
+//   kOfxStatGPURenderFailed; and each path's kernel on a 61 x 53 window, which PoCL's CPU device would run as one
+//   work-group if the layer let it choose, at once and in bands of 4 rows, bit for bit (a failed launch a failed
+//   check);
+// - the OpenCL launches' local size (launchLocalSize), within the device's and the kernel's limits.
 //
 // Why: the motion blur adapts its count of samples to their variance, which the GPU computes in float-float where the
 // CPU has double, so a few pixels take another count; the test measures how many, and checks everything else exactly.
 //
 // Prints one line per failed check, the strict and twin counts per case, the expected failures (XFAIL), and exits with 0 if all passed.
 #include <algorithm>
+#include <array>
 #include <cfloat>
 #include <chrono>
 #include <cmath>
@@ -61,6 +65,7 @@
 #include "ofxsTransform3x3GPU.h"
 #endif
 #include "gpu_resample_cases.h"
+#include "ofxsGPUOpenCLAPI.h" // launchLocalSize
 #include "ofxsGPUTransform.h"
 #include "ofxsTransform3x3Processor.h"
 
@@ -906,6 +911,35 @@ checkMotionBlur(const Case& cs,
 #endif
 } // checkMotionBlur
 
+// the OpenCL launches' local size (launchLocalSize, doc/gpu-layer.md Section 6.3), without a device: 16 x 16, each
+// side within the device's CL_DEVICE_MAX_WORK_ITEM_SIZES (a CPU device of 1024 x 1 work-items), the larger side halved
+// (y first) to the kernel's CL_KERNEL_WORK_GROUP_SIZE, 1 x 1 at least; on a CPU device, 64 work-items at most
+void
+checkLocalSize()
+{
+    struct LocalCase
+    {
+        std::size_t kernelMost, deviceX, deviceY;
+        bool cpu;
+        std::size_t x, y;
+    };
+    static const LocalCase kLocal[] = {
+        { 256, 1024, 1024, false, 16, 16 }, { 1024, 1024, 1, false, 16, 1 }, { 128, 1024, 1024, false, 16, 8 },
+        { 64, 1024, 1024, false, 8, 8 }, { 32, 4, 1024, false, 4, 8 }, { 1, 1024, 1024, false, 1, 1 },
+        { 0, 1024, 1024, false, 1, 1 }, { 256, 0, 0, false, 1, 1 }, { 4096, 4096, 4096, false, 16, 16 },
+        { 4096, 4096, 4096, true, 8, 8 }, { 256, 1024, 1024, true, 8, 8 }, { 4096, 4096, 1, true, 16, 1 },
+        { 32, 4096, 4096, true, 8, 4 }, { 0, 4096, 4096, true, 1, 1 },
+    };
+    for (const LocalCase& c : kLocal) {
+        const std::array<std::size_t, 2> local = OFX::GPUOpenCL::launchLocalSize(c.kernelMost, c.deviceX, c.deviceY,
+                                                                                  c.cpu);
+        check( (local[0] == c.x) && (local[1] == c.y), "launchLocalSize(" + std::to_string(c.kernelMost) + ", " +
+               std::to_string(c.deviceX) + ", " + std::to_string(c.deviceY) + (c.cpu ? ", cpu" : ", gpu") + ") = " +
+               std::to_string(local[0]) + " x " + std::to_string(local[1]) + ", expected " + std::to_string(c.x) +
+               " x " + std::to_string(c.y) );
+    }
+}
+
 // ofxsGPUTransformMotionBlurBands on a 2000 x 1500 window under a perspective, with Exact: the bands cover the window
 // once, each launch within the budget, the batch within the samples, the bands of at least 2^16 pixels where the
 // budget allows it; with a small budget, several batches on bands of at most kOfxsGPUMotionBlurBandPixels pixels. The
@@ -1031,6 +1065,22 @@ checkPixelMap()
 }
 
 #ifdef SX_TRANSFORM3X3_DEVICE
+// the per-pixel kernel of a path (ofxsTransform3x3Kernels)
+const char*
+pathKernel(OFX::FilterDownscaleEnum path)
+{
+    switch (path) {
+    case OFX::eFilterDownscaleSupersampling:
+        return "ofxsGPUTransformSuper";
+    case OFX::eFilterDownscaleExact:
+        return "ofxsGPUTransformExact";
+    case OFX::eFilterDownscaleFeline:
+        return "ofxsGPUTransformFeline";
+    default:
+        return "ofxsGPUTransformNone";
+    }
+}
+
 // The entry point without motion blur, on each path: without a mask and Mix, its output is the path's per-pixel kernel
 // launched on its own, bit for bit; with Mix 0.6, a mask, and a mask inverted, it is that output mixed by the layer's
 // ofxsGPUCopyMaskMix of the C++ reference build (with the source, the mask and the legacy premultiplication rule),
@@ -1056,8 +1106,6 @@ checkEntry()
     SxMock::setImageProps(maskDevProps, maskBuffer, win, win, kOfxImageComponentAlpha, kOfxBitDepthFloat,
                           kOfxImageUnPreMultiplied, "mask");
     const OFX::Image maskDevImage( maskDevProps.handle() );
-    static const char* const kernels[] = { "ofxsGPUTransformNone", "ofxsGPUTransformSuper", "ofxsGPUTransformExact",
-                                           "ofxsGPUTransformFeline" };
     for (const Case& cs : kCases) {
         const std::vector<OFX::Matrix3x3> H(1, shutter(cs)[500]);
         // the path's kernel on its own (the shutter's transforms scale the paths other than None down, so that none
@@ -1072,9 +1120,7 @@ checkEntry()
                                                                       Case::kMode, true);
             {
                 OFX::GPURender r = SxGPU::gpuRender(gDev->api(), gArgs);
-                const int k = (cs.path == OFX::eFilterDownscaleSupersampling) ? 1 : (cs.path == OFX::eFilterDownscaleExact) ? 2 :
-                              (cs.path == OFX::eFilterDownscaleFeline) ? 3 : 0;
-                r.launch(OFX::GPUKernels::ofxsTransform3x3Kernels, kernels[k], p, { s, OFX::ofxsGPUOutput(d) }, win);
+                r.launch(OFX::GPUKernels::ofxsTransform3x3Kernels, pathKernel(cs.path), p, { s, OFX::ofxsGPUOutput(d) }, win);
             }
             plain.resize(di.bytes / sizeof(float));
             gDev->read( di.buffer, di.bytes, plain.data() );
@@ -1173,6 +1219,54 @@ checkEntry()
               "(kOfxStatGPURenderFailed)");
     }
 }
+
+// A window of 61 x 53 pixels (prime sides, below the 4096 work-items that PoCL's CPU device takes as one work-group),
+// on each path, launched at once and in bands of 4 rows, bit for bit (doc/gpu-layer.md, R10). With the driver's
+// choice of the local size, PoCL ran such a window as one work-group on one thread, each work-item's private arrays on
+// its stack (Exact's weights: 3 KB per work-item), and crashed; the layer now sets the local size (Section 6.3)
+void
+checkOneGroup()
+{
+    Plate src(kSrc);
+    fillPlate(src, PlateKind::eLDR);
+    const OfxRectI win = { 0, 0, 61, 53 };
+    for (const Case& cs : kCases) {
+        const OFX::Matrix3x3 H = shutter(cs)[500];
+        const char* const kernel = pathKernel(cs.path);
+        std::vector<float> out[2];
+        try {
+            for (int banded = 0; banded < 2; ++banded) {
+                DeviceImage si(*gDev, src.bounds, src.data.data());
+                DeviceImage di(*gDev, win, nullptr);
+                OFX::GPUImage s( si.image.get() ), d( di.image.get() );
+                OfxsGPUTransformParams p =
+                    OFX::ofxsGPUTransformParamsOf(src.image.get(), s.desc(), d.desc(), H, win, cs.filter, cs.blackOutside,
+                                                  cs.clampsRange(), cs.clips(), cs.path, Case::kMode, true);
+                {
+                    OFX::GPURender r = SxGPU::gpuRender(gDev->api(), gArgs);
+                    for (int y = win.y1; y < win.y2; y += banded ? 4 : win.y2 - win.y1) {
+                        const OfxRectI band = { win.x1, y, win.x2, banded ? (std::min)(y + 4, win.y2) : win.y2 };
+                        r.launch(OFX::GPUKernels::ofxsTransform3x3Kernels, kernel, p, { s, OFX::ofxsGPUOutput(d) },
+                                 band);
+                    }
+                }
+                out[banded].resize(di.bytes / sizeof(float));
+                gDev->read( di.buffer, di.bytes, out[banded].data() );
+            }
+        } catch (const OFX::GPUError& e) {
+            // a failed launch (an invalid local or global size) is a failed check, not the end of the test
+            check(false, std::string("one work-group's window, ") + kernel + " " + filterName(cs.filter) + ": " +
+                         e.what());
+            continue;
+        }
+        long differs = 0;
+        for (std::size_t i = 0; i < out[0].size(); ++i) {
+            differs += std::memcmp( &out[0][i], &out[1][i], sizeof(float) ) != 0;
+        }
+        check(differs == 0, std::string("one work-group's window, ") + kernel + " " + filterName(cs.filter) +
+              ": the bands' output bit for bit (" + std::to_string(differs) + " differ)");
+    }
+}
 #endif
 
 // the tie recogniser (Oracle::tie) on ties made on purpose: None Bilinear, Motion Blur 10, the bright plate (a case
@@ -1186,10 +1280,12 @@ checkTieRecogniser()
 void
 runChecks()
 {
+    checkLocalSize();
     checkBands();
     checkPixelMap();
 #ifdef SX_TRANSFORM3X3_DEVICE
     checkEntry();
+    checkOneGroup();
 #endif
     for (const Case& cs : kCases) {
         for (double mb : { 1., 10., 100. }) {

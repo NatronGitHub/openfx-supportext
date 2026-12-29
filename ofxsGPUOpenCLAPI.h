@@ -20,13 +20,16 @@
 /*
  * The subset of the OpenCL 1.2 API that SupportExt's GPU layer uses, declared from the Khronos OpenCL 1.2
  * specification (doc/gpu-layer.md, Section 6.2), so that no OpenCL SDK is needed at build time: the library is
- * loaded at run time and its functions looked up by name (ofxsGPUOpenCL.cpp). Internal to the component GPU and to
- * its tests; every constant cites the section of the specification that defines it.
+ * loaded at run time and its functions looked up by name (ofxsGPUOpenCL.cpp); and the layer's choice of a launch's
+ * local size (launchLocalSize()), here so that the tests check it without a device. Internal to the component GPU and
+ * to its tests; every constant cites the section of the specification that defines it.
  */
 
 #ifndef openfx_supportext_ofxsGPUOpenCLAPI_h
 #define openfx_supportext_ofxsGPUOpenCLAPI_h
 
+#include <algorithm>
+#include <array>
 #include <cstddef>
 #include <cstdint>
 
@@ -74,6 +77,7 @@ const cl_bitfield CL_DEVICE_TYPE_CPU = 1u << 1;
 const cl_bitfield CL_DEVICE_TYPE_GPU = 1u << 2;
 const cl_bitfield CL_DEVICE_TYPE_ALL = 0xFFFFFFFFu;
 const cl_uint CL_DEVICE_TYPE = 0x1000;
+const cl_uint CL_DEVICE_MAX_WORK_ITEM_SIZES = 0x1005; // size_t[CL_DEVICE_MAX_WORK_ITEM_DIMENSIONS], at least 3
 const cl_uint CL_DEVICE_MAX_MEM_ALLOC_SIZE = 0x1010;
 const cl_uint CL_DEVICE_GLOBAL_MEM_SIZE = 0x101F;
 const cl_uint CL_DEVICE_SINGLE_FP_CONFIG = 0x101B;
@@ -100,6 +104,7 @@ const cl_uint CL_MEM_SIZE = 0x1102;
 
 // programs (Section 5.6.7, Table 5.15) and events (Section 5.9, Table 5.21: a negative execution status is an error)
 const cl_uint CL_PROGRAM_BUILD_LOG = 0x1183;
+const cl_uint CL_KERNEL_WORK_GROUP_SIZE = 0x11B0; // kernels (Section 5.7.3, Table 5.17)
 const cl_uint CL_EVENT_COMMAND_EXECUTION_STATUS = 0x11D3;
 const cl_int CL_COMPLETE = 0x0;
 
@@ -126,6 +131,7 @@ typedef cl_int (OFXS_CL_API * PFN_clReleaseProgram)(cl_program);
 typedef cl_kernel (OFXS_CL_API * PFN_clCreateKernel)(cl_program, const char*, cl_int*);
 typedef cl_int (OFXS_CL_API * PFN_clSetKernelArg)(cl_kernel, cl_uint, std::size_t, const void*);
 typedef cl_int (OFXS_CL_API * PFN_clReleaseKernel)(cl_kernel);
+typedef cl_int (OFXS_CL_API * PFN_clGetKernelWorkGroupInfo)(cl_kernel, cl_device_id, cl_uint, std::size_t, void*, std::size_t*);
 typedef cl_int (OFXS_CL_API * PFN_clEnqueueNDRangeKernel)(cl_command_queue, cl_kernel, cl_uint, const std::size_t*, const std::size_t*,
                                                           const std::size_t*, cl_uint, const cl_event*, cl_event*);
 typedef cl_int (OFXS_CL_API * PFN_clEnqueueReadBuffer)(cl_command_queue, cl_mem, cl_bool, std::size_t, std::size_t, void*, cl_uint,
@@ -160,6 +166,7 @@ struct Functions
     PFN_clCreateKernel createKernel;
     PFN_clSetKernelArg setKernelArg;
     PFN_clReleaseKernel releaseKernel;
+    PFN_clGetKernelWorkGroupInfo getKernelWorkGroupInfo; // the launches' local size (doc/gpu-layer.md, Section 6.3)
     PFN_clEnqueueNDRangeKernel enqueueNDRangeKernel;
     PFN_clEnqueueReadBuffer enqueueReadBuffer;
     PFN_clEnqueueWriteBuffer enqueueWriteBuffer;
@@ -171,6 +178,36 @@ struct Functions
 
 /// The functions of the system's OpenCL library, or null if it can't be loaded or lacks one (ofxsGPUOpenCL.cpp)
 const Functions* functions();
+
+/// The local size of a launch (doc/gpu-layer.md, Section 6.3): 16 x 16 work-items, each side at most the device's
+/// CL_DEVICE_MAX_WORK_ITEM_SIZES for it (deviceMostX, deviceMostY), then the larger side (y first) halved until the
+/// product is at most kernelMost, the kernel's CL_KERNEL_WORK_GROUP_SIZE on that device, and on a CPU device (cpu:
+/// CL_DEVICE_TYPE_CPU) at most 64 (8 x 8); 1 x 1 at least.
+/// Never the driver's choice: PoCL's CPU device then takes the whole window as one work-group where the window is
+/// small, and runs it on one thread with each work-item's private arrays on that thread's stack (Exact's 386 weights
+/// per axis: about 3 KB per work-item, 7 MB for a 59 x 40 window), which overflows it; and it compiles the kernel again
+/// for each local size, so for each window size. The CPU bound keeps the group within Windows' default 1 MB thread
+/// stack: MotionBlur, the largest kernel, takes about 8.4 KB per work-item (NVIDIA's count), so 64 take about 0.54 MB.
+inline std::array<std::size_t, 2>
+launchLocalSize(std::size_t kernelMost,
+                std::size_t deviceMostX,
+                std::size_t deviceMostY,
+                bool cpu)
+{
+    const std::size_t side = 16;
+    const std::size_t cpuMost = 64;
+    if (cpu) {
+        kernelMost = (std::min)(kernelMost, cpuMost);
+    }
+    std::array<std::size_t, 2> local = { { (std::min)( side, (std::max)(deviceMostX, std::size_t(1)) ),
+                                           (std::min)( side, (std::max)(deviceMostY, std::size_t(1)) ) } };
+    while ( (local[0] * local[1] > kernelMost) && (local[0] * local[1] > 1) ) {
+        std::size_t& larger = (local[1] >= local[0]) ? local[1] : local[0];
+        larger /= 2;
+    }
+
+    return local;
+}
 } // namespace GPUOpenCL
 } // namespace OFX
 
