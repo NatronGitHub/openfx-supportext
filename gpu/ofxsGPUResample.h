@@ -602,16 +602,48 @@ ofxsGPUFootprintOf(OFXS_GPU_CONSTANT const OfxsGPUTransformParams* p,
     return fp;
 }
 
+// The class of Bilinear's or Cubic's plain evaluation in double (ofxsFilterLinear and ofxsFilterCubic without their
+// limit): the same formula and clamps on the taps' classes, each finite tap 0, the others as they are. The taps are
+// only added, subtracted and multiplied by nonzero constants, and the double sum of finite floats doesn't overflow, so
+// that the result is NaN or infinite exactly where the double one is (0 times an infinite tap is NaN in both).
+OFXS_GPU_FUNC float
+ofxsGPULinearCubicClass(OFXS_GPU_CONSTANT const OfxsGPUTransformParams* p,
+                        OFXS_GPU_GLOBAL const OFXS_GPU_UINT8* src,
+                        int cubic,
+                        OFXS_GPU_PRIVATE const OfxsGPUFootprint* fp,
+                        int c)
+{
+    const int clamp = cubic && p->deringing;
+    const float dx = ofxsGPUFFToFloat(fp->ax.d);
+    const float dy = ofxsGPUFFToFloat(fp->ay.d);
+    float r[2];
+
+    for (int j = 0; j < 2; ++j) {
+        float Ic = ofxsGPUResampleTap(p, src, fp->ax.c, fp->ay.c + j, c);
+        float In = ofxsGPUResampleTap(p, src, fp->ax.c + 1, fp->ay.c + j, c);
+        Ic = isfinite(Ic) ? 0.f : Ic;
+        In = isfinite(In) ? 0.f : In;
+        const float raw = ofxsGPULinearCubic(cubic, Ic, In, dx);
+        r[j] = clamp ? ofxsGPUClampVal(raw, Ic, In) : raw;
+    }
+    const float raw = ofxsGPULinearCubic(cubic, r[0], r[1], dy);
+
+    return clamp ? ofxsGPUClampVal(raw, r[0], r[1]) : raw;
+}
+
 // The per-pixel interpolation of channel c over the footprint fp (ofxsFilterInterpolate2D): Impulse and Box the
 // nearest pixel; Bilinear and Cubic per row, then along the column; the (B, C) and sinc filters separable. It
 // evaluates in float; where a pass's raw result isn't finite (an infinite or NaN tap, or an overflow where the CPU's
-// double doesn't overflow), the sample is evaluated again exactly (ofxsGPUInterpolateExt)
+// double doesn't overflow), the sample is evaluated again exactly (ofxsGPUInterpolateExt). plain: Bilinear and Cubic
+// without their limit, as the motion blur's samples are (transform3x3InterpolateRow with sample): NaN or infinite
+// where the CPU's double evaluation is (ofxsGPULinearCubicClass), else as without plain
 OFXS_GPU_FUNC float
-ofxsGPUInterpolate(OFXS_GPU_CONSTANT const OfxsGPUTransformParams* p,
-                   OFXS_GPU_GLOBAL const OFXS_GPU_UINT8* src,
-                   int filter,
-                   OFXS_GPU_PRIVATE const OfxsGPUFootprint* fp,
-                   int c)
+ofxsGPUInterpolateAs(OFXS_GPU_CONSTANT const OfxsGPUTransformParams* p,
+                     OFXS_GPU_GLOBAL const OFXS_GPU_UINT8* src,
+                     int filter,
+                     OFXS_GPU_PRIVATE const OfxsGPUFootprint* fp,
+                     int c,
+                     int plain)
 {
 
     if ( (filter == OFXS_GPU_FILTER_IMPULSE) || (filter == OFXS_GPU_FILTER_BOX) ) {
@@ -635,6 +667,12 @@ ofxsGPUInterpolate(OFXS_GPU_CONSTANT const OfxsGPUTransformParams* p,
         const float raw = ofxsGPULinearCubic(cubic, r[0], r[1], dy);
         finite = finite && isfinite(raw);
         I = clamp ? ofxsGPUClampVal(raw, r[0], r[1]) : raw;
+        if (plain && !finite) {
+            const float k = ofxsGPULinearCubicClass(p, src, cubic, fp, c);
+            if ( !isfinite(k) ) {
+                return k;
+            }
+        }
     } else {
         const int clamp = p->deringing && ofxsGPUFilterUsesClamp(filter);
         float rows[OFXS_GPU_RESAMPLE_MAX_TAPS];
@@ -649,6 +687,17 @@ ofxsGPUInterpolate(OFXS_GPU_CONSTANT const OfxsGPUTransformParams* p,
     }
 
     return finite ? I : ofxsGPUInterpolateExt(p, src, filter, fp->ax, fp->ay, &fp->tx, &fp->ty, c);
+}
+
+// ofxsGPUInterpolateAs with the limits, as the renders without motion blur evaluate
+OFXS_GPU_FUNC float
+ofxsGPUInterpolate(OFXS_GPU_CONSTANT const OfxsGPUTransformParams* p,
+                   OFXS_GPU_GLOBAL const OFXS_GPU_UINT8* src,
+                   int filter,
+                   OFXS_GPU_PRIVATE const OfxsGPUFootprint* fp,
+                   int c)
+{
+    return ofxsGPUInterpolateAs(p, src, filter, fp, c, 0);
 }
 
 // The homogeneous image t of the output point at offset (u, v) from the centre of the pixel p->origin: p0 + u hx +
@@ -1482,7 +1531,8 @@ ofxsGPUCornersBox(OFXS_GPU_PRIVATE const OfxsGPUTransformMatrix* m,
 }
 
 // Supersampling at the source position f with the derivatives J (ofxsFilterInterpolate2DSuper, and Box's corners under
-// a perspective, ofxsFilterInterpolate2DBoxCorners), for the output pixel (x, y), the n channels into v
+// a perspective, ofxsFilterInterpolate2DBoxCorners), for the output pixel (x, y), the n channels into v; plain: the
+// centre sample of Bilinear and Cubic without its limit (ofxsGPUInterpolateAs), as the motion blur's samples take it
 OFXS_GPU_FUNC void
 ofxsGPUSuper(OFXS_GPU_CONSTANT const OfxsGPUTransformParams* p,
              OFXS_GPU_PRIVATE const OfxsGPUTransformMatrix* m,
@@ -1494,7 +1544,8 @@ ofxsGPUSuper(OFXS_GPU_CONSTANT const OfxsGPUTransformParams* p,
              OFXS_GPU_PRIVATE const OfxsGPUFF* J,
              int jcase,
              int n,
-             OFXS_GPU_PRIVATE float* v)
+             OFXS_GPU_PRIVATE float* v,
+             int plain)
 {
     const int filter = p->filter;
     const int noJ = (J[0].hi == 0.f) && (J[1].hi == 0.f) && (J[2].hi == 0.f) && (J[3].hi == 0.f);
@@ -1514,7 +1565,7 @@ ofxsGPUSuper(OFXS_GPU_CONSTANT const OfxsGPUTransformParams* p,
         }
     }
     for (int c = 0; c < n; ++c) {
-        v[c] = ofxsGPUInterpolate(p, src, filter, &fp, c);
+        v[c] = ofxsGPUInterpolateAs(p, src, filter, &fp, c, plain);
     }
     if ( noJ || (filter == OFXS_GPU_FILTER_BOX) || (filter == OFXS_GPU_FILTER_IMPULSE) ) {
         return;
@@ -1948,7 +1999,7 @@ ofxsGPUExact(OFXS_GPU_CONSTANT const OfxsGPUTransformParams* p,
     const int filter = p->filter;
 
     if (ofxsGPUFilterRadius(filter) == 0) {
-        ofxsGPUSuper(p, m, src, x, y, fx, fy, J, jcase, n, v);
+        ofxsGPUSuper(p, m, src, x, y, fx, fy, J, jcase, n, v, 0);
 
         return;
     }
@@ -3024,7 +3075,7 @@ OFXS_GPU_KERNEL(ofxsGPUTransformSuper)(OFXS_GPU_ARG_PARAMS(OfxsGPUTransformParam
     OfxsGPUFF fx = OFXS_GPU_ZERO, fy = OFXS_GPU_ZERO, J[4] = OFXS_GPU_ZERO;
     int jcase = 0;
     if ( ofxsGPUDownscaleSetup(p, m, x, y, &fx, &fy, J, &jcase) ) {
-        ofxsGPUSuper(p, m, src, x, y, fx, fy, J, jcase, p->dstDesc.nComponents, v);
+        ofxsGPUSuper(p, m, src, x, y, fx, fy, J, jcase, p->dstDesc.nComponents, v, 0);
     }
     ofxsGPUDownscaleStore(p, dst, x, y, v);
 }
@@ -3089,7 +3140,7 @@ OFXS_GPU_KERNEL(ofxsGPUTransformRows)(OFXS_GPU_ARG_PARAMS(OfxsGPUTransformParams
     int jcase = 0;
     if ( ofxsGPUDownscaleSetup(p, m, x, y, &fx, &fy, J, &jcase) ) {
         if (p->filter == OFXS_GPU_FILTER_BOX) {
-            ofxsGPUSuper(p, m, src, x, y, fx, fy, J, jcase, p->dstDesc.nComponents, v);
+            ofxsGPUSuper(p, m, src, x, y, fx, fy, J, jcase, p->dstDesc.nComponents, v, 0);
         } else {
             ofxsGPURows(p, src, table, fx, fy, J, p->dstDesc.nComponents, v);
         }

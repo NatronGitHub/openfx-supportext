@@ -35,10 +35,14 @@
 #endif
 
 namespace SxGPUCompare {
-// R12 for a float sample: the same class, and a finite one within max(1e-5 |c|, 1e-6) (signs of NaN and 0 ignored)
+// R12 for a float sample: the same class, and a finite one within max(1e-5 |c|, 1e-6) (signs of NaN and 0 ignored);
+// rel and floor replace R12's 1e-5 and 1e-6 where a case's precision analysis says why (HUGE_VAL for both: the class
+// alone)
 inline bool
 closeFloat(float g,
-           float c)
+           float c,
+           double rel = 1e-5,
+           double floor = 1e-6)
 {
     if ( std::isnan(c) || std::isnan(g) ) {
         return std::isnan(c) && std::isnan(g);
@@ -47,7 +51,8 @@ closeFloat(float g,
         return g == c;
     }
 
-    return std::fabs( (double)g - (double)c ) <= (std::max)( 1e-5 * std::fabs( (double)c ), 1e-6 );
+    // (floor first: with rel = HUGE_VAL, rel |c| is NaN at c = 0, which std::max then ignores)
+    return std::fabs( (double)g - (double)c ) <= (std::max)( floor, rel * std::fabs( (double)c ) );
 }
 
 // R12 for a sample of any depth: an integer one within one code value

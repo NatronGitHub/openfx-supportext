@@ -217,6 +217,55 @@ typedef struct OfxsGPUTransformParams
     OfxsGPUTransformMatrix m; // the transform, which the kernels copy to private memory for the device functions
 } OfxsGPUTransformParams;
 
+// The state planes of ofxsGPUTransformMotionBlur, each 4 floats per pixel
+#define OFXS_GPU_MB_COUNTS 0 // the samples taken, the target count, the classes of the four channels (5 bits each)
+#define OFXS_GPU_MB_F_HI 1 // each channel's sum of its samples' limits, finite part, times 2^-12: hi
+#define OFXS_GPU_MB_F_LO 2 // lo
+#define OFXS_GPU_MB_Q_HI 3 // each channel's sum of the float squares of its finite plain samples, times 2^-12: hi
+#define OFXS_GPU_MB_Q_LO 4 // lo
+#define OFXS_GPU_MB_INF 5 // each channel's limits' coefficient of infinity (OfxsGPUSum::m): the +inf limits' count
+                          // minus the -inf ones', times 2^-12
+#define OFXS_GPU_MB_PLANES 6
+
+// ofxsGPUTransformMotionBlur (gpu/ofxsGPUTransform3x3.h, doc/gpu-filters.md, Section 8.2): one batch of the motion
+// blur's samples over the launch window, the transforms in a table (buffer 3), each pixel's state in a scratch buffer
+typedef struct OfxsGPUMotionBlurParams
+{
+    OfxsGPUWindow win;
+    OfxsGPUTransformParams t; // the filter, the images and the path of every sample; t.m and t.win are not used
+    int matrices; // the number of transforms in the table, N
+    int maxIt; // N_max, floor(40 Motion Blur)
+    int minIt; // N_min, max(13, floor(N_max / 3))
+    int seed; // the bits of the unsigned floor(65536 Motion Blur), the constant of the pixels' seeds
+    float maxErr2[2]; // the squared target error (Motion Blur / 1000)^2 times 2^-12, hi then lo (normalized samples)
+    int path; // OFXS_GPU_DOWNSCALE_NONE, _SUPERSAMPLING, _EXACT or _FELINE: the samples' path
+    int plain; // 1: Bilinear and Cubic without their limit (ofxsGPUInterpolateAs)
+    int batch; // the samples per pixel of this launch, at most
+    int first; // 1: the first launch: the state starts from no sample
+    int last; // 1: the last launch: the pixels are written to dst (t.dstDesc), the state is not
+    int stateX; // the pixel at index 0 of the state buffers
+    int stateY;
+    int stateStride; // the state's row stride, in pixels
+    int statePlane; // the floats of one plane of the state (OFXS_GPU_MB_*)
+} OfxsGPUMotionBlurParams;
+
+// ofxsGPUTransformPixelMap (gpu/ofxsGPUTransform3x3.h): the copy of a pixel map, the source pixel (xx x + xy y + x0,
+// yx x + yy y + y0) at output pixel (x, y) (Transform3x3PixelMap), clamped to the bounds without Black Outside
+typedef struct OfxsGPUPixelMapParams
+{
+    OfxsGPUWindow win;
+    OfxsGPUImageDesc srcDesc;
+    OfxsGPUImageDesc dstDesc;
+    int xx;
+    int xy;
+    int yx;
+    int yy;
+    int x0;
+    int y0;
+    int blackOutside;
+    int clipNegative;
+} OfxsGPUPixelMapParams;
+
 // ofxsGPUProbeSubnormals (Section 8.4): a launch of one work item
 typedef struct OfxsGPUProbeParams
 {

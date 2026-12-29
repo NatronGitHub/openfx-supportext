@@ -1,0 +1,999 @@
+// functional_gpu_transform3x3: Transform3x3's GPU kernels (gpu/ofxsGPUTransform3x3.h, doc/gpu-filters.md Section 8)
+// against its CPU render (Transform3x3Processor), in the C++ reference build of the kernels.
+//
+// What it checks, in the latest majors' Clamp mode (eFilterClampNegative: Clamp clips the negative outputs, Deringing
+// clamps the passes):
+// - the motion blur (ofxsGPUTransformMotionBlur, Section 8.2), on a transform that moves over the shutter (a rotation
+//   and a translation, and a perspective), at Motion Blur 1, 10 and 100, on low (in [0, 1]) and high dynamic range
+//   plates and, at 1 and 10, on a plate with NaN, +-inf and +-1e20 (whose float square overflows) and on a smooth
+//   bright plate (about 100, where the variance's target falls between N_min and N_max), for the paths None (Bilinear
+//   and Cubic, whose samples the CPU takes without their limit, then replays with it where the mean is NaN),
+//   Supersampling, Exact and Feline. The CPU side is an oracle, renderRowsMotionBlur's loop of one pixel on the
+//   plug-in's own sample functions (transform3x3InterpolateRow), which keeps every sample; it must give the processor's
+//   render bit for bit. Each case is a strict check and its twin (Section 8.2). The strict check: every GPU value is
+//   within max(1e-5 |c|, 1e-6) of the CPU's, of the same class (NaN, +inf, -inf, finite), ties included; where ties are
+//   measured (the bright plate at Motion Blur 1 and 10, Feline's classes on a build that fuses multiply-adds), it is an
+//   expected failure over the group of cases, which fails the test if it passes. The twin: where the GPU's float-float
+//   sums decided a check of the variance otherwise than the CPU's double, the GPU's value is the oracle's output at
+//   another count, which the loop reaches with each check's target moved by a little; those outputs and their largest
+//   move are counted against bounds per Motion Blur and plate, set just above the measurements, every other output is
+//   within the tolerance, and a perturbed e^2 checks that the ties are recognised. The outputs whose samples read a
+//   +-1e20 tap have an absolute floor of 2^-20 of it: the float sums of a sample are within 2^-18 of the CPU's double,
+//   and the taps' cancellation leaves it (Section 6); the deviations measured stay 3 times below 2^-20. For Feline on
+//   the special plate, the twin counts the outputs of another class, and those of their class past R12, against bounds
+//   (0 where the CPU doesn't fuse multiply-adds): its probes' limit ties (Section 10) set the class and value of a
+//   sample; the loop on the kernel's own samples must give each output, of its class and within R12, which bounds the
+//   outputs that the twin counts by the samples' own differences;
+// - the batches (Section 7.3): the samples taken a few at a time across launches, on bands of the window that start
+//   elsewhere than its corner, give the one launch's output bit for bit; ofxsGPUTransformMotionBlurBands' bands cover
+//   the window once, of at least 2^16 pixels where the budget allows, at most 2^20 where a pixel takes several batches,
+//   and its bounds per block of rows are at least each row's (the planning time is printed);
+// - the copy of a pixel map (ofxsGPUTransformPixelMap): integer translations, a quarter turn and a flip, plain, with
+//   Black Outside and with Clamp's clip, give the CPU's copy bit for bit, NaN and -0 included.
+//
+// Why: the motion blur adapts its count of samples to their variance, which the GPU computes in float-float where the
+// CPU has double, so a few pixels take another count; the test measures how many, and checks everything else exactly.
+//
+// Prints one line per failed check, the strict and twin counts per case, the expected failures (XFAIL), and exits with 0 if all passed.
+#include <algorithm>
+#include <cfloat>
+#include <chrono>
+#include <cmath>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <memory>
+#include <string>
+#include <vector>
+
+#include "SxCheck.h"
+#include "gpu_compare.h"
+#include "gpu_resample_cases.h"
+#include "ofxsGPUTransform.h"
+#include "ofxsTransform3x3Processor.h"
+
+#include "ofxsGPUReference.h"
+OFXS_GPU_REFERENCE_BEGIN
+#include "ofxsGPUBasics.h"
+#include "ofxsGPUTransform3x3.h"
+OFXS_GPU_REFERENCE_END
+
+
+namespace {
+using SxCheck::check;
+using namespace SxResample;
+namespace R = OFX::GPUReference;
+
+typedef OFX::Transform3x3Processor<float, 4, 1> Processor;
+constexpr int kTransforms = 1000; // the plug-in's kTransform3x3MotionBlurCount
+const OfxRectI kSrc = { 0, 0, 96, 72 };
+
+
+// An effect of the fake host for the processors (abort(), the threads)
+class BareEffect
+    : public OFX::ImageEffect
+{
+public:
+    using OFX::ImageEffect::ImageEffect;
+
+private:
+    void render(const OFX::RenderArguments& /*args*/) OVERRIDE {}
+};
+
+std::unique_ptr<SxMock::Effect> gMock;
+std::unique_ptr<BareEffect> gEffect;
+
+// the plates: low dynamic range (noise and gradients in [0, 1]), high dynamic range (the noise's exponential, up to
+// e^7, and one sample in 64 at 1e4), special (the low range's, one sample in 128 NaN, +-inf or +-1e20, whose float
+// square overflows), and bright (100 (1 + a (u - 1/2)) for the noise u: smooth and bright, where the variance's target
+// lies between N_min and N_max and the GPU's count may differ from the CPU's, Section 8.2's ties; at Motion Blur 10, the
+// amplitude a from 1e-4 to 1e-2 across the left half of the plate, then 1e-2; at Motion Blur 1, where the ties come in
+// a narrower band of amplitudes, a from 1.5e-4 to 6e-4 across the plate)
+enum class PlateKind { eLDR, eHDR, eSpecial, eBright };
+constexpr int kPlates = 4;
+
+const char*
+plateName(PlateKind k)
+{
+    return (k == PlateKind::eLDR) ? "LDR" : (k == PlateKind::eHDR) ? "HDR" : (k == PlateKind::eSpecial) ? "special" : "bright";
+}
+
+void
+fillPlate(Plate& p,
+          PlateKind kind,
+          double mb = 10.)
+{
+    fill(p, Content::eSmooth, 7);
+    Plate noise(p.bounds);
+    fill(noise, Content::eNoisy, 11);
+    static const float special[] = { NAN, HUGE_VALF, -HUGE_VALF, 1e20f, -1e20f };
+    for (int y = p.bounds.y1; y < p.bounds.y2; ++y) {
+        for (int x = p.bounds.x1; x < p.bounds.x2; ++x) {
+            for (int c = 0; c < 4; ++c) {
+                const float u = noise.at(x, y, c);
+                const std::uint32_t h = hash( (std::uint32_t)x, (std::uint32_t)y, 977u + (std::uint32_t)c );
+                float& v = p.at(x, y, c);
+                v = 0.5f * (v + u);
+                if (kind == PlateKind::eBright) {
+                    const double f = (x - p.bounds.x1) / (double)(p.bounds.x2 - p.bounds.x1);
+                    const double a = (mb < 5.) ? std::pow(10., -3.82 + 0.6 * f) : std::pow( 10., -4. + 2. * (std::min)(1., 2. * f) );
+                    v = (float)( 100. * ( 1. + a * (u - 0.5) ) );
+                } else if (kind == PlateKind::eHDR) {
+                    v = ( (h & 63u) == 0 ) ? 1e4f : std::exp(9.f * v - 2.f);
+                } else if ( (kind == PlateKind::eSpecial) && ( (h & 127u) == 0 ) ) {
+                    v = special[(h >> 7) % std::size(special)];
+                }
+            }
+        }
+    }
+}
+
+// a case of the motion blur
+struct Case
+{
+    OFX::FilterEnum filter;
+    OFX::FilterDownscaleEnum path;
+    bool blackOutside;
+    bool clamp; // in the latest majors' mode, eFilterClampNegative: the negative outputs set to 0
+    bool deringing;
+    bool perspective;
+
+    // the processor's Clamp of the range (Deringing), and its clip of the negative values
+    bool clampsRange() const { return OFX::ofxsFilterClampsRange(clamp, deringing, kMode); }
+    bool clips() const { return OFX::ofxsFilterClipsNegative(clamp, kMode); }
+
+    static constexpr OFX::FilterClampEnum kMode = OFX::FilterClampEnum::eFilterClampNegative;
+};
+
+const Case kCases[] = {
+    { OFX::eFilterBilinear, OFX::eFilterDownscaleNone, false, false, false, false },
+    { OFX::eFilterCubic, OFX::eFilterDownscaleNone, true, true, true, true },
+    { OFX::eFilterCubic, OFX::eFilterDownscaleSupersampling, true, false, true, false },
+    { OFX::eFilterKeys, OFX::eFilterDownscaleExact, false, true, true, true },
+    { OFX::eFilterCubic, OFX::eFilterDownscaleFeline, true, true, false, false },
+};
+
+const char*
+pathName(OFX::FilterDownscaleEnum path)
+{
+    return (path == OFX::eFilterDownscaleNone) ? "None" : (path == OFX::eFilterDownscaleSupersampling) ? "Supersampling" :
+           (path == OFX::eFilterDownscaleExact) ? "Exact" : "Feline";
+}
+
+// The inverse transforms of the shutter (output to source, pixel coordinates), at t = i / (kTransforms - 1): a rotation
+// by 0.3 t about the source's centre, a scale of 2 (the paths other than None, which then scale the picture down),
+// a translation by (7 t, 3 t), and with perspective a homogeneous row (6e-4 t, 3e-4, 1)
+std::vector<OFX::Matrix3x3>
+shutter(const Case& cs)
+{
+    std::vector<OFX::Matrix3x3> H(kTransforms);
+    const double scale = (cs.path == OFX::eFilterDownscaleNone) ? 1. : 2.;
+    const double cx = 0.5 * (kSrc.x2 - kSrc.x1), cy = 0.5 * (kSrc.y2 - kSrc.y1);
+    for (int i = 0; i < kTransforms; ++i) {
+        const double t = i / (double)(kTransforms - 1);
+        const double a = 0.3 * t, c = std::cos(a) * scale, s = std::sin(a) * scale;
+        // source = centre + scale R(a) (output - centre / scale) + (7 t, 3 t)
+        const double ox = cx / scale, oy = cy / scale;
+        H[i] = OFX::Matrix3x3(c, -s, cx - c * ox + s * oy + 7. * t,
+                              s, c, cy - s * ox - c * oy + 3. * t,
+                              cs.perspective ? 6e-4 * t : 0., cs.perspective ? 3e-4 : 0., 1.);
+        if (cs.perspective) {
+            // the homogeneous row scales the output; keep the window's centre where it was
+            const double w = 1. + H[i](2, 0) * ox + H[i](2, 1) * oy;
+            for (int k = 0; k < 6; ++k) {
+                H[i].m[k] *= w;
+            }
+        }
+    }
+
+    return H;
+}
+
+// The CPU's sample function of the filter: without the limit where sample (Bilinear and Cubic's _sampleRow), else
+// transform3x3InterpolateRow
+typedef void (*InterpolateRow)(const OFX::Transform3x3Sampling&, const OFX::Matrix3x3&, int, int, int, float*);
+
+InterpolateRow
+rowOf(OFX::FilterEnum filter,
+      bool sample)
+{
+    InterpolateRow r = nullptr;
+    const bool known = OFX::ofxsFilterDispatch<OFX::eFilterSetSinc>(filter, false, [&](auto f, auto /*c*/) {
+        constexpr OFX::FilterEnum F = decltype(f)::value;
+        if constexpr ( (F == OFX::eFilterBilinear) || (F == OFX::eFilterCubic) ) {
+            r = sample ? &OFX::transform3x3InterpolateRow<float, 4, F, true> : &OFX::transform3x3InterpolateRow<float, 4, F>;
+        } else {
+            r = &OFX::transform3x3InterpolateRow<float, 4, F>;
+        }
+    });
+    check(known, "the filter is dispatched");
+
+    return r;
+}
+
+// the processor of a case, as Transform3x3Plugin::renderInternalForBitDepth makes it (Clamp's range, no Deringing)
+std::unique_ptr<Processor>
+processorOf(const Case& cs,
+            bool masked)
+{
+    Processor::TwoPassRows twoPass = OFX::transform3x3TwoPassRowsOf<float, 4, OFX::eFilterImpulse>();
+    const bool known = OFX::ofxsFilterDispatch<OFX::eFilterSetSinc>(cs.filter, false, [&](auto f, auto /*c*/) {
+        twoPass = OFX::transform3x3TwoPassRowsOf<float, 4, decltype(f)::value>();
+    });
+    check(known, "the filter is dispatched");
+    InterpolateRow sample = rowOf(cs.filter, true);
+    InterpolateRow interpolate = rowOf(cs.filter, false);
+    std::unique_ptr<Processor> p( new Processor(*gEffect, cs.filter, interpolate, twoPass, masked,
+                                                cs.clampsRange(),
+                                                (sample != interpolate) ? sample : nullptr) );
+    p->setFilterClamp( Case::kMode, cs.clips() );
+    p->setDownscale(cs.path);
+
+    return p;
+}
+
+// the processor's render of win into out (an image of win), with Motion Blur mb over the transforms H, Mix mix
+void
+cpuRender(Processor& p,
+          const std::vector<OFX::Matrix3x3>& H,
+          double mb,
+          bool blackOutside,
+          double mix,
+          const OFX::Image* src,
+          OFX::Image* dst,
+          const OfxRectI& win)
+{
+    p.setSrcImg(src);
+    p.setDstImg(dst);
+    p.setRenderWindow( win, OfxPointD{ 1., 1. } );
+    p.setValues(H.data(), nullptr, H.size(), blackOutside, mb, mix);
+    p.process();
+}
+
+// One pixel of renderRowsMotionBlur, as its loop computes it: every sample of the shutter's sequence, plain and with
+// its limits, their running sums, and the count that the checks of the variance reach
+struct Oracle
+{
+    int samples = 0; // the samples kept, max(N_max, N_min)
+    int minIt = 0;
+    int maxIt = 0;
+    double maxErr2 = 0.;
+    int count = 0; // the CPU's count
+    std::vector<float> v; // the samples (4 per sample), plain
+    std::vector<float> l; // with their limits (the replay)
+    std::vector<double> acc, acc2; // the running sums of the plain samples and of their float squares, after each
+    bool clip = false; // the output's negative values set to 0 (row(), with Clamp)
+
+    // the running sums of the samples v, then the count
+    void resum()
+    {
+        acc.resize( (std::size_t)samples * 4 );
+        acc2.resize( (std::size_t)samples * 4 );
+        double accPix[4] = { 0., 0., 0., 0. }, accPix2[4] = { 0., 0., 0., 0. };
+        for (int k = 0; k < samples; ++k) {
+            for (int c = 0; c < 4; ++c) {
+                const float p = v[(std::size_t)k * 4 + c];
+                accPix[c] += p;
+                accPix2[c] += p * p;
+                acc[(std::size_t)k * 4 + c] = accPix[c];
+                acc2[(std::size_t)k * 4 + c] = accPix2[c];
+            }
+        }
+        count = countOf();
+    }
+
+    // the output of a channel from the sums of its first n samples, plain and of their limits: the plain mean, its
+    // limits' where it is NaN, then the clip
+    float output(double sum,
+                 const OFX::OfxsFilterLimit& lim,
+                 int n) const
+    {
+        const double mean = sum / n;
+        const float out = (float)( std::isnan(mean) ? ( lim / (double)n ).value() : mean );
+
+        return (clip && (out < 0.f)) ? 0.f : out;
+    }
+
+    // the output of channel c at count n
+    float outputAt(int c,
+                   int n) const
+    {
+        OFX::OfxsFilterLimit lim;
+        for (int k = 0; k < n; ++k) {
+            lim += OFX::OfxsFilterLimit(l[(std::size_t)k * 4 + c]);
+        }
+
+        return output(acc[(std::size_t)(n - 1) * 4 + c], lim, n);
+    }
+
+    // The count that renderRowsMotionBlur's checks reach, after each run of samples
+    int countOf() const
+    {
+        int sample = 0, maxsamples = minIt;
+        while (sample < maxsamples) {
+            sample = maxsamples;
+            for (int c = 0; (c < 4) && (sample > 1) && (maxsamples < maxIt); ++c) {
+                const std::size_t i = (std::size_t)(sample - 1) * 4 + c;
+                const double mean = acc[i] / sample;
+                const double n = ( (acc2[i] - mean * mean * sample) / (sample - 1) ) / maxErr2;
+                if ( n >= (double)maxIt ) {
+                    maxsamples = maxIt;
+                } else if ( n > (double)maxsamples ) {
+                    maxsamples = (int)n;
+                }
+            }
+        }
+
+        return sample;
+    }
+
+    // Whether the GPU's outputs g of the pixel are a tie (Section 8.2): the oracle's outputs, within the bound (floors
+    // per channel), at another count m that the loop reaches when the targets var / e^2 of its checks move by at most
+    // maxMove each; *d the smallest such move. A check at count k sets the next count from its targets n_c: N_max if
+    // one reaches N_max, else the largest floor(n_c) above k, else it stops at k; so the move that a step needs is
+    // known in closed form, and the smallest largest move to each count follows check by check (NaN targets, which
+    // decide nothing, stay NaN).
+    bool tie(const float* g,
+             const double* floors,
+             double maxMove,
+             double* d) const
+    {
+        const int top = (std::min)(maxIt, samples);
+        // reach[k]: the smallest largest move with which a check happens at count k; stop[k]: with which the loop ends
+        // at k
+        std::vector<double> reach( (std::size_t)top + 1, HUGE_VAL ), stop( (std::size_t)top + 1, HUGE_VAL );
+        reach[(std::size_t)minIt] = 0.;
+        for (int k = minIt; k < top; ++k) {
+            const double r = reach[(std::size_t)k];
+            if ( !(r <= maxMove) ) {
+                continue;
+            }
+            double n[4];
+            for (int c = 0; c < 4; ++c) {
+                const std::size_t i = (std::size_t)(k - 1) * 4 + c;
+                const double mean = acc[i] / k;
+                n[c] = ( (acc2[i] - mean * mean * k) / (k - 1) ) / maxErr2;
+            }
+            // the move that brings every target below s + 1, and the one that brings one into [s, s + 1)
+            const auto below = [&](double s) {
+                double m = 0.;
+                for (double nc : n) {
+                    if (nc >= s) {
+                        m = (std::max)(m, nc - s);
+                    }
+                }
+
+                return m;
+            };
+            const auto into = [&](int s) {
+                double m = HUGE_VAL;
+                for (double nc : n) {
+                    if ( std::isnan(nc) ) {
+                        continue;
+                    }
+                    m = (std::min)( m, (nc < s) ? s - nc : (nc >= s + 1) ? nc - (s + 1) : 0. );
+                }
+
+                return m;
+            };
+            stop[(std::size_t)k] = (std::max)( r, below(k + 1) );
+            for (int s = k + 1; s < top; ++s) {
+                const double m = (std::max)( r, (std::max)( below(s + 1), into(s) ) );
+                reach[(std::size_t)s] = (std::min)(reach[(std::size_t)s], m);
+            }
+            double up = HUGE_VAL; // one target to N_max
+            for (double nc : n) {
+                if ( !std::isnan(nc) ) {
+                    up = (std::min)( up, (std::max)(0., top - nc) );
+                }
+            }
+            reach[(std::size_t)top] = (std::min)( reach[(std::size_t)top], (std::max)(r, up) );
+        }
+        stop[(std::size_t)top] = reach[(std::size_t)top];
+        double best = HUGE_VAL;
+        for (int m = minIt; m <= top; ++m) {
+            if ( (m == count) || !(stop[(std::size_t)m] <= maxMove) || !(stop[(std::size_t)m] < best) ) {
+                continue;
+            }
+            bool all = true;
+            for (int c = 0; all && (c < 4); ++c) {
+                all = SxGPUCompare::closeFloat(g[c], outputAt(c, m), 1e-5, floors[c]);
+            }
+            if (all) {
+                best = stop[(std::size_t)m];
+            }
+        }
+        if ( !(best < HUGE_VAL) ) {
+            return false;
+        }
+        *d = best;
+
+        return true;
+    }
+
+    // whether a finite sample of channel c is beyond 1e6: its footprint holds a +-1e20 tap of the special plate
+    bool huge(int c) const
+    {
+        for (int k = 0; k < samples; ++k) {
+            for (float s : { v[(std::size_t)k * 4 + c], l[(std::size_t)k * 4 + c] }) {
+                if ( std::isfinite(s) && (std::fabs(s) > 1e6f) ) {
+                    return true;
+                }
+            }
+        }
+
+        return false;
+    }
+};
+
+struct Sampler
+{
+    OFX::Transform3x3Sampling s;
+    std::vector<OFX::Transform3x3EdgeCut> edgeCuts;
+    InterpolateRow sample;
+    InterpolateRow interpolate;
+    const std::vector<OFX::Matrix3x3>* H;
+};
+
+Sampler
+samplerOf(const Case& cs,
+          const std::vector<OFX::Matrix3x3>& H,
+          const Plate& src)
+{
+    Sampler sp{ { src.image.get(), src.bounds, cs.blackOutside,
+                  (cs.path == OFX::eFilterDownscaleExact) || (cs.path == OFX::eFilterDownscaleFeline),
+                  cs.clampsRange(), cs.path == OFX::eFilterDownscaleFeline }, {},
+                rowOf(cs.filter, true), rowOf(cs.filter, false), &H };
+    sp.s.none = (cs.path == OFX::eFilterDownscaleNone);
+    sp.s.clampMode = Case::kMode;
+    sp.s.clipNegative = cs.clips();
+    if (cs.blackOutside) {
+        for (const OFX::Matrix3x3& h : H) {
+            sp.edgeCuts.push_back( OFX::transform3x3EdgeCutOf(sp.s, h, cs.filter) );
+        }
+    }
+
+    return sp;
+}
+
+Oracle
+oracle(const Sampler& sp,
+       double mb,
+       int x,
+       int y)
+{
+    Oracle o;
+    const int maxIt = (int)(mb * 40);
+    o.minIt = (std::max)(13, maxIt / 3);
+    o.samples = (std::max)(maxIt, o.minIt);
+    o.v.resize( (std::size_t)o.samples * 4 );
+    o.l.resize( (std::size_t)o.samples * 4 );
+    const unsigned int seed0 = R::ofxsGPUMotionBlurHash( R::ofxsGPUMotionBlurHash( x + (unsigned int)(0x10000 * mb) ) + y );
+    const std::size_t N = sp.H->size();
+    for (int k = 0; k < o.samples; ++k) {
+        const unsigned int seed = seed0 + (unsigned int)k;
+        const int t = (k < o.minIt) ? (int)( ( k + OFX::ofxsTransform3x3VanDerCorput2(seed) ) * N / (double)o.minIt ) :
+                      (int)(OFX::ofxsTransform3x3VanDerCorput2(seed) * N);
+        OFX::Transform3x3Sampling s = sp.s;
+        s.edgeCut = sp.edgeCuts.empty() ? nullptr : &sp.edgeCuts[(std::size_t)t];
+        sp.sample(s, (*sp.H)[(std::size_t)t], y, x, x + 1, &o.v[(std::size_t)k * 4]);
+        sp.interpolate(s, (*sp.H)[(std::size_t)t], y, x, x + 1, &o.l[(std::size_t)k * 4]);
+    }
+    // the running sums, then the count: renderRowsMotionBlur's checks, after each run of samples
+    o.maxIt = maxIt;
+    o.maxErr2 = (mb / 1000.) * (mb / 1000.);
+    o.resum();
+    o.clip = sp.s.clipNegative;
+
+    return o;
+}
+
+// The motion blur's launches over win: batch samples per launch, on bands, into out (4 floats per pixel of win), in
+// the reference build or on the device
+void
+launchMotionBlur(OfxsGPUMotionBlurParams mb,
+                 const std::vector<OfxsGPUTransformMatrix>& table,
+                 const std::vector<OfxRectI>& bands,
+                 int samples,
+                 const Plate& src,
+                 const OfxRectI& win,
+                 std::vector<float>& out)
+{
+    const int launches = (samples + mb.batch - 1) / mb.batch;
+    int width = 1, height = 1;
+    for (const OfxRectI& b : bands) {
+        width = (std::max)(width, b.x2 - b.x1);
+        height = (std::max)(height, b.y2 - b.y1);
+    }
+    Plate dst(win);
+    mb.t.srcDesc = src.desc();
+    mb.t.dstDesc = dst.desc();
+    std::vector<float> st( (std::size_t)width * height * 4 * OFXS_GPU_MB_PLANES, -12345.f );
+    mb.stateStride = width;
+    mb.statePlane = width * height * 4;
+    const std::uint8_t* s = reinterpret_cast<const std::uint8_t*>( src.data.data() );
+    std::uint8_t* d = reinterpret_cast<std::uint8_t*>( dst.data.data() );
+    for (const OfxRectI& b : bands) {
+        mb.win = OfxsGPUWindow{ b.x1, b.y1, b.x2, b.y2 };
+        mb.stateX = b.x1;
+        mb.stateY = b.y1;
+        for (int l = 0; l < launches; ++l) {
+            mb.first = (l == 0);
+            mb.last = (l == launches - 1);
+            R::forEachPixel(b, [&](int ix, int iy) { R::ofxsGPUTransformMotionBlur(&mb, s, d, table.data(), st.data(), ix, iy); });
+        }
+    }
+    out = dst.data;
+}
+
+// the ties' bounds (Section 8.2), for Motion Blur 1, 10, 100 and each plate, just above the largest measured on the
+// reference builds (Apple clang arm64, GCC x86-64) and the devices (Metal on an Apple M5 Pro, OpenCL and CUDA on an
+// NVIDIA A10G; see the summary lines): the most tied outputs of one case, and the largest move of the targets
+// var / e^2 that a tie needs (at Motion Blur 1 on the bright plate, the CPU's float squares' rounding moves them by
+// tens and more, so that its twin admits every count and is a bound of their number only). A case whose bound allows
+// ties has a strict check that is an expected failure (strictXfails)
+struct TieBound
+{
+    double mb;
+    PlateKind plate;
+    long ties;
+    double distance;
+};
+
+const TieBound kTieBounds[] = {
+    { 1., PlateKind::eLDR, 0, 0. }, { 1., PlateKind::eHDR, 0, 0. }, { 1., PlateKind::eSpecial, 0, 0. },
+    { 1., PlateKind::eBright, 18, HUGE_VAL },
+    { 10., PlateKind::eLDR, 0, 0. }, { 10., PlateKind::eHDR, 0, 0. }, { 10., PlateKind::eSpecial, 0, 0. },
+    { 10., PlateKind::eBright, 25, 0.55 },
+    { 100., PlateKind::eLDR, 0, 0. }, { 100., PlateKind::eHDR, 0, 0. },
+};
+
+const TieBound&
+tieBound(double mb,
+         PlateKind plate)
+{
+    static const TieBound none = { 0., PlateKind::eLDR, 0, 0. };
+    for (const TieBound& b : kTieBounds) {
+        if ( (b.mb == mb) && (b.plate == plate) ) {
+            return b;
+        }
+    }
+
+    return none;
+}
+
+// Feline under motion blur on the special plate: its outputs of another class than the CPU's, and its finite outputs
+// of the CPU's class past R12, at most (the probes' limit ties, Section 10: a sample of another class or value, which
+// the mean of the samples and the count of samples carry). The CPU's own samples there depend on whether its compiler
+// fuses multiply-adds (Section 8.2): measured, 212 and 490 outputs of another class and 91 and 217 past R12 of a case's
+// 3840, at Motion Blur 1 and 10, with the CPU compiled by Apple clang for arm64 or by GCC for x86-64-v3, and none by GCC
+// for x86-64. The proxy for a build that fuses: __FMA__ (x86-64 with FMA enabled), __aarch64__ or _M_ARM64; there the
+// bounds are just above the largest measured, and the strict check is an expected failure; elsewhere the bounds are 0
+// and the strict check passes
+#if defined(__FMA__) || defined(__aarch64__) || defined(_M_ARM64)
+constexpr long kFelineClassDiffers = 500;
+constexpr long kFelineValueDiffers = 220;
+#else
+constexpr long kFelineClassDiffers = 0;
+constexpr long kFelineValueDiffers = 0;
+#endif
+
+// the most ties of one case, and their largest distance, per Motion Blur (1, 10, 100) and plate
+long gTiesMax[3][kPlates] = {};
+double gDistanceMax[3][kPlates] = {};
+long gFelineClassMax = 0, gFelineValueMax = 0;
+// the strict checks that are expected failures, per Motion Blur (1, 10, 100) and plate, and Feline's on the special
+// plate per Motion Blur: the cases run and their outputs past R12 (or of another class)
+struct StrictXfail
+{
+    int cases;
+    long past;
+};
+StrictXfail gStrictXfail[3][kPlates] = {};
+StrictXfail gFelineStrictXfail[3] = {};
+// the absolute bound of the outputs whose samples read a +-1e20 tap of the special plate: 2^-20 of that tap, within
+// the float sums' term of a sample's 36 taps (Section 6, 2^-18), which their cancellation leaves, where the output is
+// far smaller; about 3 times the largest deviation measured (3.2e-7 of the tap, with the CPU compiled for x86-64-v3)
+constexpr double kHugeFloor = 1e20 / 1048576.;
+long gOutputs = 0;
+long gTies = 0;
+double gHugeDeviation = 0.; // the largest |GPU - CPU| of an output under kHugeFloor, relative to 1e20
+
+// The motion blur of a case, Motion Blur mb, on plate: the oracle against the processor, the GPU against the oracle
+// (ties at another count), and the batches against the one launch. With perturb, the tie recogniser's own check: the
+// GPU's e^2 times 1 + perturb moves every target by about that much, so that the pixels whose output it changes
+// (their count changed) must all be ties within that distance, and some must change
+void
+checkMotionBlur(const Case& cs,
+                double mb,
+                PlateKind plate,
+                double perturb = 0.)
+{
+    char what[160];
+    std::snprintf(what, sizeof(what), "motion blur %g, %s %s, Black Outside %d, Clamp %d, Deringing %d%s, %s", mb,
+                  pathName(cs.path), filterName(cs.filter), (int)cs.blackOutside, (int)cs.clamp, (int)cs.deringing, cs.perspective ? ", perspective" : "",
+                  plateName(plate));
+    const OfxRectI win = (mb >= 100.) ? OfxRectI{ 6, 5, 26, 17 } : OfxRectI{ 4, 3, 44, 27 };
+    const int W = win.x2 - win.x1, Hh = win.y2 - win.y1;
+    Plate src(kSrc);
+    fillPlate(src, plate, mb);
+    const std::vector<OFX::Matrix3x3> H = shutter(cs);
+
+    // the oracle, and the processor's render
+    const Sampler sp = samplerOf(cs, H, src);
+    std::vector<Oracle> oracles( (std::size_t)W * Hh );
+    parallelFor(oracles.size(), [&](std::size_t i) {
+        oracles[i] = oracle(sp, mb, win.x1 + (int)(i % W), win.y1 + (int)(i / W));
+    });
+    Plate cpu(win);
+    std::unique_ptr<Processor> proc = processorOf(cs, false);
+    cpuRender(*proc, H, mb, cs.blackOutside, 1., src.image.get(), cpu.image.get(), win);
+    long oracleDiffers = 0;
+    for (std::size_t i = 0; i < oracles.size(); ++i) {
+        for (int c = 0; c < 4; ++c) {
+            const float a = cpu.data[i * 4 + c];
+            const float m = oracles[i].outputAt(c, oracles[i].count);
+            oracleDiffers += !( (a == m) || ( std::isnan(a) && std::isnan(m) ) );
+        }
+    }
+    check(oracleDiffers == 0, std::string(what) + ": the oracle gives the processor's render bit for bit (" +
+          std::to_string(oracleDiffers) + " differ)");
+
+    // the GPU: one launch
+    OfxsGPUTransformParams p = OFX::ofxsGPUTransformParamsOf(src.image.get(), src.desc(), src.desc(), H[0], win, cs.filter,
+                                                              cs.blackOutside, cs.clampsRange(), cs.clips(), cs.path,
+                                                              Case::kMode, true);
+    OfxsGPUMotionBlurParams mbp;
+    const int samples = OFX::ofxsGPUTransformMotionBlurSet(mbp, p, H.size(), mb, cs.path);
+    const std::vector<OfxsGPUTransformMatrix> table =
+        OFX::ofxsGPUTransformMotionBlurTable(H.data(), H.size(), win.x1, win.y1, src.bounds, cs.filter, cs.path, true,
+                                             cs.blackOutside);
+    std::vector<float> one, batched;
+    mbp.batch = samples;
+    launchMotionBlur(mbp, table, { win }, samples, src, win, one);
+    if (perturb != 0.) {
+        mbp.maxErr2[0] *= (float)(1. + perturb);
+        std::vector<float> g;
+        launchMotionBlur(mbp, table, { win }, samples, src, win, g);
+        long ties = 0, fails = 0;
+        double distance = 0.;
+        for (std::size_t i = 0; i < oracles.size(); ++i) {
+            const double floors[4] = { 1e-6, 1e-6, 1e-6, 1e-6 };
+            int differ = 0; // the outputs that the perturbation changed
+            for (int c = 0; c < 4; ++c) {
+                differ += !( (g[i * 4 + c] == one[i * 4 + c]) || ( std::isnan(g[i * 4 + c]) && std::isnan(one[i * 4 + c]) ) );
+            }
+            double d = 0.;
+            if ( (differ > 0) && oracles[i].tie(&g[i * 4], floors, 2. * perturb * mbp.maxIt, &d) ) {
+                ties += differ;
+                distance = (std::max)(distance, d);
+            } else {
+                fails += differ;
+            }
+        }
+        const double bound = 2. * perturb * mbp.maxIt;
+        std::printf("%s, e^2 times 1 + %g: %ld ties, largest move %.3g\n", what, perturb, ties, distance);
+        check( (fails == 0) && (ties > 0) && (distance <= bound), std::string(what) + ": the tie recogniser explains every "
+               "count that a perturbed e^2 changes (" + std::to_string(ties) + " ties, " + std::to_string(fails) +
+               " not, at distances up to " + std::to_string(distance) + ", at most " + std::to_string(bound) + ")" );
+
+        return;
+    }
+    // the batches: 7 samples per launch, the window in a band of rows and two pieces of a row
+    const int mid = win.y1 + Hh / 2;
+    mbp.batch = 7;
+    launchMotionBlur(mbp, table, { { win.x1, win.y1, win.x2, mid }, { win.x1, mid, win.x1 + W / 3, mid + 1 },
+                                   { win.x1 + W / 3, mid, win.x2, mid + 1 }, { win.x1, mid + 1, win.x2, win.y2 } },
+                     samples, src, win, batched);
+    long batchDiffers = 0;
+    for (std::size_t i = 0; i < one.size(); ++i) {
+        batchDiffers += !( (one[i] == batched[i]) || ( std::isnan(one[i]) && std::isnan(batched[i]) ) );
+    }
+    check(batchDiffers == 0, std::string(what) + ": the batches give the one launch's output bit for bit (" +
+          std::to_string(batchDiffers) + " differ)");
+
+    // the GPU against the oracle; Feline on the special plate, the class of each output only
+    const TieBound& bound = tieBound(mb, plate);
+    const bool classes = (plate == PlateKind::eSpecial) && (cs.path == OFX::eFilterDownscaleFeline);
+    long ties = 0, fails = 0, otherClass = 0, otherValue = 0;
+    double distance = 0.;
+    std::string firstFail;
+    for (std::size_t i = 0; i < oracles.size(); ++i) {
+        const Oracle& o = oracles[i];
+        const float* g = &one[i * 4];
+        const float* a = &cpu.data[i * 4];
+        double floors[4];
+        int differ = 0;
+        for (int c = 0; c < 4; ++c) {
+            floors[c] = o.huge(c) ? kHugeFloor : 1e-6;
+            ++gOutputs;
+            const bool close = SxGPUCompare::closeFloat(g[c], a[c], 1e-5, floors[c]);
+            // Feline on the special plate: an output of another class, or of its class past R12, goes to the twin
+            if (classes && !close) {
+                ++( SxGPUCompare::closeFloat(g[c], a[c], HUGE_VAL, HUGE_VAL) ? otherValue : otherClass );
+                continue;
+            }
+            differ += !close;
+            if ( close && o.huge(c) && std::isfinite(g[c]) && std::isfinite(a[c]) ) {
+                gHugeDeviation = (std::max)( gHugeDeviation, std::fabs( (double)g[c] - a[c] ) / 1e20 );
+            }
+        }
+        if (differ == 0) {
+            continue;
+        }
+        // a tie: the oracle's outputs at the count that one check's target moved across its integer gives
+        double d = 0.;
+        if ( !classes && o.tie(g, floors, bound.distance, &d) ) {
+            ties += differ;
+            distance = (std::max)(distance, d);
+            continue;
+        }
+        if ( firstFail.empty() ) {
+            int c = 0;
+            while ( (c < 3) && SxGPUCompare::closeFloat(g[c], a[c], 1e-5, floors[c]) ) {
+                ++c;
+            }
+            char b[160];
+            std::snprintf(b, sizeof(b), " (first: pixel (%d, %d) channel %d, GPU %.9g, CPU %.9g at %d samples)",
+                          win.x1 + (int)(i % W), win.y1 + (int)(i / W), c, g[c], a[c], o.count);
+            firstFail = b;
+        }
+        fails += differ;
+    }
+    if (classes) {
+        // each output is the one that the CPU's loop gives from the kernel's own samples, of its class and within R12:
+        // the motion blur's sums, classes and count add no difference of their own. The samples are the kernel's sample
+        // function (the per-pixel kernel's, whose limit ties functional_gpu_resample checks)
+        const auto indexOf = [&](int x, int y, int k) {
+            const unsigned int seed0 = R::ofxsGPUMotionBlurHash( R::ofxsGPUMotionBlurHash( x + (unsigned int)(0x10000 * mb) ) + y );
+
+            return (std::size_t)R::ofxsGPUMotionBlurIndex(k, seed0 + (unsigned int)k, mbp.matrices, mbp.minIt);
+        };
+        OfxsGPUTransformParams tp = mbp.t;
+        tp.srcDesc = src.desc();
+        const std::uint8_t* sb = reinterpret_cast<const std::uint8_t*>( src.data.data() );
+        std::vector<long> unexplained(oracles.size(), 0);
+        parallelFor(oracles.size(), [&](std::size_t i) {
+            Oracle o = oracles[i];
+            const int x = win.x1 + (int)(i % W), y = win.y1 + (int)(i / W);
+            for (int k = 0; k < o.samples; ++k) {
+                float* v = &o.v[(std::size_t)k * 4];
+                const OfxsGPUTransformMatrix m = table[indexOf(x, y, k)];
+                R::ofxsGPUMotionBlurSample(&tp, &m, sb, mbp.path, mbp.plain, x, y, 4, v);
+                std::copy_n(v, 4, &o.l[(std::size_t)k * 4]);
+            }
+            o.resum();
+            for (int c = 0; c < 4; ++c) {
+                unexplained[i] += !SxGPUCompare::closeFloat(one[i * 4 + c], o.outputAt(c, o.count), 1e-5, o.huge(c) ? kHugeFloor : 1e-6);
+            }
+        });
+        long n = 0;
+        for (long u : unexplained) {
+            n += u;
+        }
+        check(n == 0, std::string(what) + ": every output is the one that the CPU's loop gives from the kernel's samples (" +
+              std::to_string(n) + " aren't)");
+    }
+    // the strict check: every output within R12 of the CPU's, of its class, ties included; an expected failure where
+    // the twin's bound allows ties or classes to differ, checked over the group of cases (strictXfails), and a plain
+    // check elsewhere. The twin: no output past R12 but the ties (or, for Feline, the outputs of another class), and
+    // those within the case's bounds
+    const int m = (mb < 5.) ? 0 : (mb < 50.) ? 1 : 2;
+    const long past = fails + ties + otherClass + otherValue;
+    const bool xfail = classes ? (kFelineClassDiffers > 0) : (bound.ties > 0);
+    if (xfail) {
+        StrictXfail& x = classes ? gFelineStrictXfail[m] : gStrictXfail[m][(int)plate];
+        ++x.cases;
+        x.past += past;
+    } else {
+        check(past == 0, std::string(what) + ", strict: " + std::to_string(past) + " outputs past R12 of the CPU's" +
+              firstFail);
+    }
+    check(fails == 0, std::string(what) + ", twin: every output within R12 of the CPU's but the twin's " +
+          (classes ? "outputs of another class or value (" : "ties (") + std::to_string(fails) + " are neither" + firstFail + ")");
+    if (classes) {
+        gFelineClassMax = (std::max)(gFelineClassMax, otherClass);
+        gFelineValueMax = (std::max)(gFelineValueMax, otherValue);
+        std::printf("%s: %zu outputs; strict: %ld past R12%s; twin: %ld of another class, %ld of its class past R12\n", what,
+                    oracles.size() * 4, past, xfail ? " (expected failure)" : "", otherClass, otherValue);
+        check( (otherClass <= kFelineClassDiffers) && (otherValue <= kFelineValueDiffers), std::string(what) + ", twin: " +
+               std::to_string(otherClass) + " outputs of another class, at most " + std::to_string(kFelineClassDiffers) +
+               ", and " + std::to_string(otherValue) + " of its class past R12, at most " +
+               std::to_string(kFelineValueDiffers) );
+    } else {
+        gTies += ties;
+        gTiesMax[m][(int)plate] = (std::max)(gTiesMax[m][(int)plate], ties);
+        gDistanceMax[m][(int)plate] = (std::max)(gDistanceMax[m][(int)plate], distance);
+        std::printf("%s: %zu outputs; strict: %ld past R12%s; twin: %ld at another count, largest move %.3g\n", what,
+                    oracles.size() * 4, past, xfail ? " (expected failure)" : "", ties, distance);
+        check( (ties <= bound.ties) && (distance <= bound.distance), std::string(what) + ", twin: " + std::to_string(ties) +
+               " outputs at another count, at most " + std::to_string(bound.ties) + ", with targets moved by up to " +
+               std::to_string(distance) + ", at most " + std::to_string(bound.distance) );
+    }
+
+} // checkMotionBlur
+
+// ofxsGPUTransformMotionBlurBands on a 2000 x 1500 window under a perspective, with Exact: the bands cover the window
+// once, each launch within the budget, the batch within the samples, the bands of at least 2^16 pixels where the
+// budget allows it; with a small budget, several batches on bands of at most kOfxsGPUMotionBlurBandPixels pixels. The
+// block bounds are at least each row's (the rows of every 100th transform); the planning time is printed
+void
+checkBands()
+{
+    const Case cs = { OFX::eFilterCubic, OFX::eFilterDownscaleExact, false, false, false, true };
+    const std::vector<OFX::Matrix3x3> H = shutter(cs);
+    Plate src(kSrc);
+    const OfxRectI win = { -300, -200, 1700, 1300 };
+    const OfxsGPUTransformParams p = OFX::ofxsGPUTransformParamsOf(src.image.get(), src.desc(), src.desc(), H[0], win, cs.filter,
+                                                                    false, false, false, cs.path,
+                                                                    Case::kMode, true);
+    bool covers = true;
+    for (std::size_t t = 0; t < H.size(); t += 100) {
+        for (int ya = win.y1; ya < win.y2; ya += OFX::kOfxsGPUMotionBlurRowBlock) {
+            const int yb = (std::min)(ya + OFX::kOfxsGPUMotionBlurRowBlock, win.y2);
+            const double block = OFX::ofxsGPUTransformBlockPixelTaps(p, cs.path, H[t], ya, yb, win.x1, win.x2);
+            for (int y = ya; y < yb; ++y) {
+                covers = covers && ( OFX::ofxsGPUTransformRowPixelTaps(p, cs.path, H[t], y, win.x1, win.x2) <= block );
+            }
+        }
+    }
+    check(covers, "motion blur bands: each block's bound is at least each of its rows'");
+    const double windowPixels = (double)(win.x2 - win.x1) * (win.y2 - win.y1);
+    for (double budget : { OFX::kOfxsGPULaunchTapBudget, 1e5 }) {
+        int batch = 0;
+        std::vector<OfxRectI> bands;
+        const auto t0 = std::chrono::steady_clock::now();
+        const bool fits = OFX::ofxsGPUTransformMotionBlurBands(p, cs.path, H.data(), H.size(), win, 4000, budget, &batch, &bands);
+        const double ms = 1e3 * std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+        long long pixels = 0;
+        double smallest = HUGE_VAL;
+        bool inside = true, bounded = true;
+        for (const OfxRectI& b : bands) {
+            const double n = (double)(b.x2 - b.x1) * (b.y2 - b.y1);
+            pixels += (long long)n;
+            smallest = (std::min)(smallest, n);
+            inside = inside && (b.x1 >= win.x1) && (b.x2 <= win.x2) && (b.y1 >= win.y1) && (b.y2 <= win.y2);
+            bounded = bounded && ( (batch == 4000) || (n <= OFX::kOfxsGPUMotionBlurBandPixels) );
+        }
+        const long long launches = (long long)bands.size() * ( (4000 + batch - 1) / (std::max)(batch, 1) );
+        char what[192];
+        std::snprintf(what, sizeof(what), "motion blur bands, budget %g: batch %d, %zu bands (%.0f pixels on average, the "
+                      "smallest %.0f), %lld launches, planned in %.1f ms", budget, batch, bands.size(),
+                      windowPixels / (std::max)( (double)bands.size(), 1. ), smallest, launches, ms);
+        std::printf("%s\n", what);
+        check(fits && (batch >= 1) && (batch <= 4000) && inside && bounded && ( pixels == (long long)windowPixels ),
+              std::string(what) + ": the bands cover the window once, of at most 2^20 pixels where batched");
+        check( (budget > 1e6) || (batch < 4000), std::string(what) + ": the small budget batches" );
+        check( (budget < 1e6) || (windowPixels / bands.size() >= OFX::kOfxsGPUMotionBlurMinBandPixels / 2.),
+               std::string(what) + ": the bands hold 2^15 pixels or more on average" );
+    }
+}
+
+// the pixel map's copy (ofxsGPUTransformPixelMap) against the processor's renderPixelCopy, bit for bit
+void
+checkPixelMap()
+{
+    Plate src(kSrc);
+    fill(src, Content::eSpecial, 3);
+    const OfxRectI win = { -6, -4, 100, 76 };
+    const OFX::Matrix3x3 maps[] = {
+        OFX::Matrix3x3(1., 0., 3., 0., 1., -2., 0., 0., 1.), // a translation
+        OFX::Matrix3x3(0., -1., 70., 1., 0., 0., 0., 0., 1.), // a quarter turn
+        OFX::Matrix3x3(-1., 0., 95., 0., 1., 1., 0., 0., 1.), // a flip
+    };
+    for (const OFX::Matrix3x3& Hm : maps) {
+        for (int option = 0; option < 3; ++option) {
+            // Black Outside, then Clamp (the clip of the negative values)
+            const int blackOutside = (option == 1) ? 1 : 0;
+            const Case cs = { OFX::eFilterCubic, OFX::eFilterDownscaleSupersampling, blackOutside != 0, option == 2, false, false };
+            Plate cpu(win);
+            std::unique_ptr<Processor> proc = processorOf(cs, false);
+            const std::vector<OFX::Matrix3x3> H(1, Hm);
+            cpuRender(*proc, H, 0., cs.blackOutside, 1., src.image.get(), cpu.image.get(), win);
+            OFX::Transform3x3PixelMap map = { 1, 0, 0, 1, 0, 0 };
+            const bool copies = OFX::transform3x3PixelMapOf(Hm, &map);
+            OfxsGPUPixelMapParams c;
+            std::memset( &c, 0, sizeof(c) );
+            c.win = OfxsGPUWindow{ win.x1, win.y1, win.x2, win.y2 };
+            c.xx = map.xx;
+            c.xy = map.xy;
+            c.yx = map.yx;
+            c.yy = map.yy;
+            c.x0 = (int)map.x0;
+            c.y0 = (int)map.y0;
+            c.blackOutside = blackOutside;
+            c.clipNegative = cs.clips() ? 1 : 0;
+            std::vector<float> g;
+            Plate dst(win);
+            c.srcDesc = src.desc();
+            c.dstDesc = dst.desc();
+            const std::uint8_t* s = reinterpret_cast<const std::uint8_t*>( src.data.data() );
+            std::uint8_t* d = reinterpret_cast<std::uint8_t*>( dst.data.data() );
+            R::forEachPixel(win, [&](int ix, int iy) { R::ofxsGPUTransformPixelMap(&c, s, d, ix, iy); });
+            g = dst.data;
+            long differs = 0;
+            for (std::size_t i = 0; i < g.size(); ++i) {
+                differs += std::memcmp( &g[i], &cpu.data[i], sizeof(float) ) != 0;
+            }
+            char what[128];
+            std::snprintf(what, sizeof(what), "pixel map (%g %g %g, %g %g %g), Black Outside %d, Clamp %d", Hm(0, 0), Hm(0, 1),
+                          Hm(0, 2), Hm(1, 0), Hm(1, 1), Hm(1, 2), blackOutside, (int)cs.clamp);
+            check(copies && (differs == 0), std::string(what) + ": the CPU's copy bit for bit, NaN and -0 included (" +
+                  std::to_string(differs) + " differ)");
+        }
+    }
+}
+
+
+// the tie recogniser (Oracle::tie) on ties made on purpose: None Bilinear, Motion Blur 10, the bright plate (a case
+// without ties of its own), the GPU's e^2 times 1 + 2^-5, which moves each target by at most 2^-5 N_max, 12.5
+void
+checkTieRecogniser()
+{
+    checkMotionBlur(kCases[0], 10., PlateKind::eBright, std::ldexp(1., -5));
+}
+
+void
+runChecks()
+{
+    checkBands();
+    checkPixelMap();
+    for (const Case& cs : kCases) {
+        for (double mb : { 1., 10., 100. }) {
+            for (PlateKind plate : { PlateKind::eLDR, PlateKind::eHDR, PlateKind::eSpecial, PlateKind::eBright }) {
+                // at Motion Blur 100, neither the plate of special values (its samples are those of 10, 1333 per
+                // pixel) nor the bright one (every target is far below N_min, as on the low range)
+                if ( (mb >= 100.) && ( (plate == PlateKind::eSpecial) || (plate == PlateKind::eBright) ) ) {
+                    continue;
+                }
+                checkMotionBlur(cs, mb, plate);
+            }
+        }
+    }
+    checkTieRecogniser();
+    // the strict checks that are expected failures: each group of cases must fail, so that a change which removes the
+    // known difference shows (and its bound is lowered)
+    static const double kMotionBlurs[3] = { 1., 10., 100. };
+    for (int m = 0; m < 3; ++m) {
+        for (int p = -1; p < kPlates; ++p) {
+            const StrictXfail& x = (p < 0) ? gFelineStrictXfail[m] : gStrictXfail[m][p];
+            if (x.cases == 0) {
+                continue;
+            }
+            char what[128];
+            std::snprintf(what, sizeof(what), "motion blur %g, %s, strict, %d cases", kMotionBlurs[m],
+                          (p < 0) ? "Feline on the special plate" : plateName( (PlateKind)p ), x.cases);
+            std::printf("XFAIL: %s: %ld outputs past R12 of the CPU's (expected failure)\n", what, x.past);
+            check(x.past > 0, std::string(what) + ": expected to fail, but every output is within R12 of the CPU's");
+        }
+    }
+    std::printf("motion blur twins: %ld of %ld outputs at another count; the most of one case (and the largest move of "
+                "a target that a tie needs), Motion Blur 1, 10, 100:", gTies, gOutputs);
+    for (int p = 0; p < kPlates; ++p) {
+        std::printf( " %s %ld (%.3g) %ld (%.3g) %ld (%.3g);", plateName( (PlateKind)p ), gTiesMax[0][p], gDistanceMax[0][p],
+                     gTiesMax[1][p], gDistanceMax[1][p], gTiesMax[2][p], gDistanceMax[2][p] );
+    }
+    std::printf("\nFeline on the special plate: at most %ld outputs of another class and %ld of their class past R12 in a "
+                "case; the largest deviation within the 1e20 floor: %.3g of 1e20\n", gFelineClassMax, gFelineValueMax,
+                gHugeDeviation);
+}
+} // namespace
+
+int
+main()
+{
+    SxMock::install();
+    SxMock::Host host;
+    SxMock::currentHost() = &host;
+    // the processors' abort(), which the fake host doesn't have
+    static OfxImageEffectSuiteV1 es = *OFX::Private::gEffectSuite;
+    es.abort = [](OfxImageEffectHandle) { return 0; };
+    OFX::Private::gEffectSuite = &es;
+    gMock.reset( new SxMock::Effect(&host) );
+    gEffect.reset( new BareEffect( gMock->handle() ) );
+    const auto t0 = std::chrono::steady_clock::now();
+    runChecks();
+    std::printf( "time | %.1f s\n", std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count() );
+
+    return SxCheck::summary("gpu transform3x3");
+}

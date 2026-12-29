@@ -1021,6 +1021,16 @@ foreach(_d IN LISTS _sx_resample_devices)
   endif()
   set_tests_properties(${_t} PROPERTIES SKIP_REGULAR_EXPRESSION "SKIPPED: " TIMEOUT 900 PROCESSORS 4 ENVIRONMENT "${_env}")
 endforeach()
+# functional_gpu_transform3x3: Transform3x3's GPU render (gpu/ofxsGPUTransform3x3.h) in the C++ reference build against
+# its CPU render: the motion blur against renderRowsMotionBlur's loop, its ties at another count of samples bounded
+# (doc/gpu-filters.md, Section 8.2), its batches, and the copy of a pixel map (gpu_transform3x3.cpp); built with -O2, on
+# 4 threads under ctest
+sx_test_program(functional_gpu_transform3x3 gpu_transform3x3.cpp)
+supportext_add_sources(functional_gpu_transform3x3 COMPONENTS TRANSFORM3X3 GPU_REFERENCE)
+target_include_directories(functional_gpu_transform3x3 PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+target_link_libraries(functional_gpu_transform3x3 PRIVATE Threads::Threads)
+sx_test_optimise(functional_gpu_transform3x3)
+set_tests_properties(functional_gpu_transform3x3 PROPERTIES PROCESSORS 4 ENVIRONMENT "SX_GPU_RESAMPLE_THREADS=4")
 sx_test_program(functional_choice_by_id choice_by_id.cpp)
 supportext_add_sources(functional_choice_by_id COMPONENTS SHUTTER RAMP TRANSFORM_INTERACT GENERATOR)
 # the threads case runs the fake host's std::thread suite (SxMock::setThreads)

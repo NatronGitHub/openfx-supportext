@@ -36,6 +36,10 @@
 #include <vector>
 
 #include "SxCheck.h"
+#ifdef SX_RESAMPLE_DEVICE
+#include "ofxsGPU.h"
+#include "gpu_runtime_device.h" // (before gpu_resample_cases.h: DeviceImage)
+#endif
 #include "gpu_resample_cases.h"
 #include "ofxsTransform3x3Processor.h"
 
@@ -45,9 +49,6 @@ OFXS_GPU_REFERENCE_BEGIN
 OFXS_GPU_REFERENCE_END
 
 #ifdef SX_RESAMPLE_DEVICE
-#include "ofxsGPU.h"
-#include "gpu_runtime_device.h"
-
 OFXS_GPU_DECLARE_KERNELS(sxGPUResampleKernels)
 #endif
 
@@ -67,49 +68,6 @@ std::vector<float> gRowsTable( OFX::kOfxsGPURowsTableFloats, 0.f );
 // contraction of their products
 constexpr double kBoxCornerEta = 1.4210854715202004e-14; // 2^-46
 long gSuperTies = 0; // the ties of Box that the Supersampling and Exact checks found: its corners, its float integral's overflow
-
-// The checks' threads: $SX_GPU_RESAMPLE_THREADS, or one per hardware thread
-std::size_t
-checkThreads()
-{
-    const char* env = std::getenv("SX_GPU_RESAMPLE_THREADS");
-    const int n = env ? std::atoi(env) : 0;
-    const unsigned hw = std::thread::hardware_concurrency();
-
-    return (n > 0) ? (std::size_t)n : (hw > 0) ? (std::size_t)hw : 1;
-}
-
-// f(i) for each i in [0, n), on checkThreads() threads, this one included; the first exception is rethrown here
-template <class F>
-void
-parallelFor(std::size_t n,
-            const F& f)
-{
-    std::atomic<std::size_t> next(0);
-    std::mutex m;
-    std::exception_ptr error;
-    const auto worker = [&]() {
-        for (std::size_t i = next++; i < n; i = next++) {
-            try {
-                f(i);
-            } catch (...) {
-                const std::lock_guard<std::mutex> lock(m);
-                error = error ? error : std::current_exception();
-            }
-        }
-    };
-    std::vector<std::thread> threads;
-    for (std::size_t t = 1; t < (std::min)(checkThreads(), n); ++t) {
-        threads.emplace_back(worker);
-    }
-    worker();
-    for (std::thread& t : threads) {
-        t.join();
-    }
-    if (error) {
-        std::rethrow_exception(error);
-    }
-}
 
 #ifndef SX_RESAMPLE_DEVICE
 // one launch of the reference build of kernel (with table, Rows' filter table) over p.win, into d, the output image of
@@ -153,36 +111,6 @@ const char* const kKernelNames[kKernels] = { "ofxsGPUTransformNone", "ofxsGPUTra
                                              "ofxsGPUTransformRows", "ofxsGPUTransformFeline" };
 SxGPU::Device* gDev = nullptr;
 SxGPU::Args gArgs;
-
-// a float RGBA image of the fake host whose data is a device buffer
-struct DeviceImage
-{
-    SxGPU::Device& dev;
-    void* buffer;
-    std::size_t bytes;
-    SxMock::Props props;
-    std::unique_ptr<OFX::Image> image;
-
-    DeviceImage(SxGPU::Device& d,
-                const OfxRectI& b,
-                const float* init)
-        : dev(d)
-        , bytes( (std::size_t)(b.x2 - b.x1) * (std::size_t)(b.y2 - b.y1) * 4 * sizeof(float) )
-    {
-        std::vector<float> zero;
-        if (!init) {
-            zero.assign(bytes / sizeof(float), -12345.f);
-            init = zero.data();
-        }
-        buffer = dev.newBuffer(bytes, init);
-        SxMock::setImageProps(props, buffer, b, b, kOfxImageComponentRGBA, kOfxBitDepthFloat, kOfxImageUnPreMultiplied, "img");
-        image.reset( new OFX::Image( props.handle() ) );
-    }
-
-    ~DeviceImage() { dev.release(buffer); }
-    DeviceImage(const DeviceImage&) = delete;
-    DeviceImage& operator=(const DeviceImage&) = delete;
-};
 
 // K launches of kernel (with table, Rows' filter table) in one render, then the read back of the output: the time in
 // ms
