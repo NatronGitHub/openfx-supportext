@@ -1,0 +1,59 @@
+/* -*- mode: c++; tab-width: 4; indent-tabs-mode: nil; c-basic-offset: 4; -*- */
+/* ***** BEGIN LICENSE BLOCK *****
+ * This file is part of openfx-supportext <https://github.com/NatronGitHub/openfx-supportext>,
+ * (C) 2018-2026 The Natron Developers
+ *
+ * openfx-supportext is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation; either version 2 of the License, or
+ * (at your option) any later version.
+ *
+ * openfx-supportext is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with openfx-supportext.  If not, see <http://www.gnu.org/licenses/gpl-2.0.html>
+ * ***** END LICENSE BLOCK ***** */
+
+/*
+ * The GPU render of Transform3x3 (doc/gpu-filters.md, Section 8): transform3x3ProcessGPU renders what a
+ * Transform3x3Processor was set up with, on the GPU API of the render's arguments, with the kernels of
+ * gpu/ofxsGPUTransform3x3.h, gpu/ofxsGPUResample.h and gpu/ofxsGPUBasics.h (the component TRANSFORM3X3_GPU of
+ * cmake/SupportExt.cmake, which embeds them as ofxsTransform3x3Kernels).
+ */
+
+#ifndef openfx_supportext_ofxsTransform3x3GPU_h
+#define openfx_supportext_ofxsTransform3x3GPU_h
+
+#include <vector>
+
+#include "ofxsGPU.h"
+#include "ofxsGPUTransform.h"
+#include "ofxsTransform3x3Processor.h"
+
+namespace OFX {
+/// The render of processor's settings on the GPU API that args enable (Transform3x3Plugin::setupAndProcess calls it
+/// instead of processor.process()), each launch reading at most budget taps (the tests give smaller ones): the pixel
+/// map's copy, the per-pixel paths, or the motion blur, then the mask and Mix. Throws kOfxStatGPURenderFailed, before
+/// any GPU work, for what the GPU doesn't render: the directional blur's weights, Rows and Rows (compat), a channel
+/// selector that leaves channels out, an image that isn't float RGBA, RGB or Alpha, and the cost cap
+/// (doc/gpu-filters.md, Section 7.3); the GPUInstanceDecision of Transform3x3Plugin sends the frames of all but the
+/// last to the CPU before any GPU render (Section 9).
+void transform3x3ProcessGPU(const Transform3x3ProcessorBase& processor, const RenderArguments& args,
+                            double budget = kOfxsGPULaunchTapBudget);
+
+/// The motion blur's launches (ofxsGPUTransformMotionBlur) of mb, its fields but the launch's and the state's set
+/// (ofxsGPUTransformMotionBlurSet, its batch from ofxsGPUTransformMotionBlurBands): over each of bands in turn, batch
+/// after batch up to samples, each launch followed by GPURender::endGroup(), from src into out (whose descriptor
+/// mb.t.dstDesc is), with the transforms' table matrices (ofxsGPUTransformMotionBlurTable) and, where a pixel takes
+/// more than one launch, its state in a scratch buffer of the largest band
+void transform3x3MotionBlurLaunches(GPURender& render, OfxsGPUMotionBlurParams mb, const GPUImage& src, const GPUImage& out,
+                                    const GPUBuffer& matrices, const std::vector<OfxRectI>& bands, int samples);
+/// the same into a buffer (the mask and Mix's scratch)
+void transform3x3MotionBlurLaunches(GPURender& render, OfxsGPUMotionBlurParams mb, const GPUImage& src, const GPUBuffer& out,
+                                    const GPUBuffer& matrices, const std::vector<OfxRectI>& bands, int samples);
+} // namespace OFX
+
+#endif // openfx_supportext_ofxsTransform3x3GPU_h

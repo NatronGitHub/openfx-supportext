@@ -142,6 +142,10 @@ public:
     // override changedParam. note that the derived class MUST explicitly call this method after handling its own parameter changes
     virtual void changedParam(const OFX::InstanceChangedArgs &args, const std::string &paramName) OVERRIDE;
 
+    // override changedClip: a derived class that overrides it MUST call this method too (the GPU decision reads the
+    // output's depth and components)
+    virtual void changedClip(const OFX::InstanceChangedArgs &args, const std::string &clipName) OVERRIDE;
+
     // this method must be called by the derived class when the transform was changed
     void changedTransform(const OFX::InstanceChangedArgs &args);
 

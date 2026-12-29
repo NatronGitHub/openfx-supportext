@@ -79,6 +79,33 @@ protected:
     bool _rowsFormat; // setRowsFormat was called
     OfxRectI _rowsFormatBox; // the output format in pixels (Rows (compat) in perspective)
 
+    // Whether the render without motion blur of the inverse transform H renders None: with None, and with Supersampling
+    // whose grid is its centre sample alone at every pixel (#459): an affine inverse transform H, whose
+    // derivatives are the same everywhere, that scales no output axis below 1/sqrt(3) (ofxsFilterSuperLevel 0 on both),
+    // with a filter other than Box (which Supersampling integrates over the footprint). ofxsFilterInterpolate2DSuper is
+    // then the chosen filter's interpolation at the pixel's centre, None's render (within a few units in the last place
+    // where None renders in two passes), with Black Outside too
+    // (functional_transform3x3_paths, testNone): the render takes None's paths, which don't compute the derivatives.
+    bool rendersAsNone(const OFX::Matrix3x3& H) const
+    {
+        if (_downscale == eFilterDownscaleNone) {
+            return true;
+        }
+        if ( _prefilter || (_downscale != eFilterDownscaleSupersampling) || (_filter == eFilterBox) || !ofxsFilterIsAffine(H) ) {
+            return false;
+        }
+        double fx, fy, J[4];
+        if ( !ofxsFilterTransformPixel(H, 0, 0, kOfxsFilterAnywhere, false, &fx, &fy, J) ) {
+            return false;
+        }
+
+        return (ofxsFilterSuperLevel(J[0] * J[0] + J[2] * J[2]) == 0) && (ofxsFilterSuperLevel(J[1] * J[1] + J[3] * J[3]) == 0);
+    }
+
+    // the GPU render of the processor's settings (ofxsTransform3x3GPU.h, which gives budget its default)
+    friend void transform3x3ProcessGPU(const Transform3x3ProcessorBase& processor, const OFX::RenderArguments& args,
+                                       double budget);
+
 public:
 
     Transform3x3ProcessorBase(OFX::ImageEffect &instance,
@@ -1571,29 +1598,6 @@ private:
         }
 
         return false;
-    }
-
-    // Whether the render without motion blur of the inverse transform H renders None: with None, and with Supersampling
-    // whose grid is its centre sample alone at every pixel (#459): an affine inverse transform H, whose
-    // derivatives are the same everywhere, that scales no output axis below 1/sqrt(3) (ofxsFilterSuperLevel 0 on both),
-    // with a filter other than Box (which Supersampling integrates over the footprint). ofxsFilterInterpolate2DSuper is
-    // then the chosen filter's interpolation at the pixel's centre, None's render (within a few units in the last place
-    // where None renders in two passes), with Black Outside too
-    // (functional_transform3x3_paths, testNone): the render takes None's paths, which don't compute the derivatives.
-    bool rendersAsNone(const OFX::Matrix3x3& H) const
-    {
-        if (_downscale == eFilterDownscaleNone) {
-            return true;
-        }
-        if ( _prefilter || (_downscale != eFilterDownscaleSupersampling) || (_filter == eFilterBox) || !ofxsFilterIsAffine(H) ) {
-            return false;
-        }
-        double fx, fy, J[4];
-        if ( !ofxsFilterTransformPixel(H, 0, 0, kOfxsFilterAnywhere, false, &fx, &fy, J) ) {
-            return false;
-        }
-
-        return (ofxsFilterSuperLevel(J[0] * J[0] + J[2] * J[2]) == 0) && (ofxsFilterSuperLevel(J[1] * J[1] + J[3] * J[3]) == 0);
     }
 
     // the render without motion blur, row by row

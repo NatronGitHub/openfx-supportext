@@ -162,15 +162,15 @@ jobs:
           cmake -S tests/cmake -B "$RUNNER_TEMP/t" -G Ninja -DOPENFX_DIR="$PWD/openfx" -DSX_GPU_CUDA=ON \
             -DSUPPORTEXT_CUDA_CLANG="$(command -v clang++-${{ matrix.clang }})"
           cmake --build "$RUNNER_TEMP/t" -j"$(nproc)" --target functional_gpu_runtime_cuda functional_gpu_unload_cuda \
-            functional_gpu_unload_cuda_module functional_gpu_resample_device_cuda
-          ctest --test-dir "$RUNNER_TEMP/t" -R 'functional_gpu_(runtime|unload|resample_device)_cuda' --output-on-failure \
-            --no-tests=error
-          # the runner has no NVIDIA driver: the runtime, unload and resampling tests skip for that reason only, and for
-          # no other
+            functional_gpu_unload_cuda_module functional_gpu_resample_device_cuda functional_gpu_transform3x3_device_cuda
+          ctest --test-dir "$RUNNER_TEMP/t" -R 'functional_gpu_(runtime|unload|resample_device|transform3x3_device)_cuda' \
+            --output-on-failure --no-tests=error
+          # the runner has no NVIDIA driver: the runtime, unload, resampling and Transform3x3 tests skip for that reason
+          # only, and for no other
           log="$RUNNER_TEMP/t/Testing/Temporary/LastTest.log"
           # (the tests' own lines start with "SKIPPED: "; ctest's "Skip regular expression found" lines don't)
           grep '^SKIPPED: ' "$log"
-          test "$(grep -c '^SKIPPED: .*no CUDA driver (libcuda.so.1)' "$log")" -eq 3
+          test "$(grep -c '^SKIPPED: .*no CUDA driver (libcuda.so.1)' "$log")" -eq 4
           if grep '^SKIPPED: ' "$log" | grep -v 'no CUDA driver (libcuda.so.1)'; then exit 1; fi
 
   # GCC 14 on arm64 (aarch64), the compiler of Natron's Linux aarch64 packages, where ofxsFilter.h enables the
@@ -246,6 +246,13 @@ jobs:
         timeout-minutes: 2
         run: |
           grep -E "^[0-9]+/[0-9]+ Testing: functional_transform3x3_paths|NaN signs only|^infinite samples:|^transform3x3 paths: [0-9]+ checks" \
+            "$RUNNER_TEMP/supportext-cmake-tests/Testing/Temporary/LastTest.log"
+      - name: Transform3x3 motion blur twins
+        # as build-one.yml's step of the same name
+        if: ${{ !cancelled() }}
+        timeout-minutes: 2
+        run: |
+          grep -E "^[0-9]+/[0-9]+ Testing: functional_gpu_transform3x3|twin: [1-9]|, [1-9][0-9]* of its class past R12|^XFAIL: motion blur|^motion blur twins:|^Feline on the special plate:" \
             "$RUNNER_TEMP/supportext-cmake-tests/Testing/Temporary/LastTest.log"
       - name: Rows against the reference host
         # functional_rows_reference's largest difference per scene, from which its twins are set (just above the
@@ -385,6 +392,16 @@ jobs:
           $m = Select-String -Path "$env:RUNNER_TEMP/supportext-cmake-tests/Testing/Temporary/LastTest.log" `
             -Pattern '^[0-9]+/[0-9]+ Testing: functional_transform3x3_paths|^infinite samples:|^transform3x3 paths: [0-9]+ checks'
           if (-not $m) { echo "::error::no Feline lazy counts in ctest's log"; exit 1 }
+          $m | ForEach-Object { $_.Line }
+      - name: Transform3x3 motion blur twins
+        # as build-one.yml's step of the same name
+        if: ${{ !cancelled() && steps.functional.outcome != 'skipped' }}
+        timeout-minutes: 2
+        shell: pwsh
+        run: |
+          $m = Select-String -Path "$env:RUNNER_TEMP/supportext-cmake-tests/Testing/Temporary/LastTest.log" `
+            -Pattern '^[0-9]+/[0-9]+ Testing: functional_gpu_transform3x3|twin: [1-9]|, [1-9][0-9]* of its class past R12|^XFAIL: motion blur|^motion blur twins:|^Feline on the special plate:'
+          if (-not $m) { echo "::error::no Transform3x3 motion blur twins in ctest's log"; exit 1 }
           $m | ForEach-Object { $_.Line }
       - name: GPU reference cancellation counts
         # as build-one.yml's step of the same name

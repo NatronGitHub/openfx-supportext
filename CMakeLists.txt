@@ -56,7 +56,7 @@ if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
       OFX_EXTENSIONS_VEGAS OFX_EXTENSIONS_NUKE OFX_EXTENSIONS_NATRON OFX_EXTENSIONS_TUTTLE
       OFX_SUPPORTS_OPENGLRENDER $<$<BOOL:${APPLE}>:GL_SILENCE_DEPRECATION>)
   endforeach()
-  supportext_add_sources(SupportExtCheck ALL COMPONENTS GPU)
+  supportext_add_sources(SupportExtCheck ALL COMPONENTS GPU TRANSFORM3X3_GPU)
   supportext_add_sources(SupportExtGPUReferenceCheck COMPONENTS GPU_REFERENCE)
   # every public header on its own, in one generated source each, so that each is self-contained and
   # compiled in the standard of this check, also the header-only ones that no SupportExt source

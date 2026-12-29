@@ -3940,9 +3940,11 @@ testFoldedBlackOutside()
 
 } // namespace
 
-// The GPU decision (doc/gpu-filters.md Section 9, testGPUDecision): Rows (compat) has no GPU path, so an instance whose
-// descriptor declared OpenCL writes "false" while Downscale Filtering is constant on Rows (compat), "true" on another
-// option, and its render refuses a GPU render on Rows (compat) before any work; without a declared API, nothing is
+// The GPU decision (doc/gpu-filters.md Section 9, testGPUDecision): Rows (compat) and Rows have no GPU path, so an
+// instance whose descriptor declared OpenCL writes "false" while Downscale Filtering is constant on either, "true" on
+// another option, and its render refuses a GPU render on Rows (compat) before any work; the same for Directional Blur,
+// whose weighted samples have no GPU path, a channel selector that leaves a channel out, the DirBlur plug-in's
+// parameters type, and an 8-bit or XY output (followed through changedClip); without a declared API, nothing is
 // written and every GPU render is refused.
 void
 testGPUDecision()
@@ -3972,11 +3974,80 @@ testGPUDecision()
             status = e.status();
         }
         SxCheck::check(status == kOfxStatGPURenderFailed, "GPU decision: a GPU render on Rows (compat) fails before any work");
-        in.setDownscale(OFX::eFilterDownscaleRows);
         OFX::InstanceChangedArgs c = OFX::InstanceChangedArgs();
         c.reason = OFX::eChangeUserEdit;
+        in.setDownscale(OFX::eFilterDownscaleRows);
         in.plugin->changedParam(c, kParamFilterDownscale);
-        SxCheck::check(value() == (declared ? "true" : "none"), "GPU decision: Rows turns the declared OpenCL on again");
+        SxCheck::check(value() == (declared ? "false" : "none"), "GPU decision: Rows keeps the declared OpenCL off");
+        in.setDownscale(OFX::eFilterDownscaleExact);
+        in.plugin->changedParam(c, kParamFilterDownscale);
+        SxCheck::check(value() == (declared ? "true" : "none"), "GPU decision: Exact turns the declared OpenCL on again");
+    }
+    // Directional Blur, on an instance with motion blur
+    Instance in(false, true);
+    // (constant: a rule's parameter that varies keeps the declared API)
+    for (const char* name : { kParamTransform3x3DirectionalBlur, kParamFilterDownscale }) {
+        in.mock.params.params[name]->props.i[kOfxParamPropIsAnimating] = { 0 };
+    }
+    in.mock.props.s[prop] = { "true" };
+    in.setDownscale(OFX::eFilterDownscaleExact);
+    in.construct(false, true);
+    OFX::InstanceChangedArgs c = OFX::InstanceChangedArgs();
+    c.reason = OFX::eChangeUserEdit;
+    for (bool directional : { true, false }) {
+        in.setBool(kParamTransform3x3DirectionalBlur, directional);
+        in.plugin->changedParam(c, kParamTransform3x3DirectionalBlur);
+        SxCheck::check(in.mock.props.s[prop] == std::vector<std::string>{ directional ? "false" : "true" },
+                       directional ? "GPU decision: Directional Blur turns the declared OpenCL off" :
+                       "GPU decision: Directional Blur off turns the declared OpenCL on again");
+    }
+    // the channel selector of a masked instance: a channel left out turns the declared OpenCL off
+    {
+        Instance m(true);
+        for (const char* name : { kOfxsParamProcessR, kOfxsParamProcessG, kOfxsParamProcessB, kOfxsParamProcessA }) {
+            m.mock.addParam(name, kOfxParamTypeBoolean, V{1.});
+            m.mock.params.params[name]->props.i[kOfxParamPropIsAnimating] = { 0 };
+        }
+        for (const char* name : { kParamFilterDownscale, kParamMix, kParamMaskInvert }) {
+            m.mock.params.params[name]->props.i[kOfxParamPropIsAnimating] = { 0 };
+        }
+        m.mock.props.s[prop] = { "true" };
+        m.setDownscale(OFX::eFilterDownscaleExact);
+        m.construct(true);
+        SxCheck::check(m.mock.props.s[prop] == std::vector<std::string>{ "true" }, "GPU decision: every channel keeps the declared OpenCL");
+        for (bool processR : { false, true }) {
+            m.setBool(kOfxsParamProcessR, processR);
+            m.plugin->changedParam(c, kOfxsParamProcessR);
+            SxCheck::check(m.mock.props.s[prop] == std::vector<std::string>{ processR ? "true" : "false" },
+                           processR ? "GPU decision: R processed again turns the declared OpenCL on again" :
+                           "GPU decision: R left out turns the declared OpenCL off");
+        }
+    }
+    // the DirBlur plug-in's parameters type: always a directional blur
+    {
+        Instance d(false);
+        d.mock.params.params[kParamFilterDownscale]->props.i[kOfxParamPropIsAnimating] = { 0 };
+        d.mock.props.s[prop] = { "true" };
+        d.setDownscale(OFX::eFilterDownscaleExact);
+        d.plugin.reset( new TestTransform(d.mock.handle(), false, OFX::Transform3x3Plugin::eTransform3x3ParamsTypeDirBlur) );
+        SxCheck::check(d.mock.props.s[prop] == std::vector<std::string>{ "false" }, "GPU decision: DirBlur turns the declared OpenCL off");
+    }
+    // the output's depth and components: an integer depth or XY turns the declared OpenCL off, through changedClip
+    {
+        Instance o(false);
+        o.mock.params.params[kParamFilterDownscale]->props.i[kOfxParamPropIsAnimating] = { 0 };
+        o.mock.props.s[prop] = { "true" };
+        o.setDownscale(OFX::eFilterDownscaleExact);
+        SxMock::Props& out = *o.mock.clips[kOfxImageEffectOutputClipName];
+        out.s[kOfxImageEffectPropPixelDepth] = { kOfxBitDepthByte };
+        o.construct(false);
+        SxCheck::check(o.mock.props.s[prop] == std::vector<std::string>{ "false" }, "GPU decision: an 8-bit output turns the declared OpenCL off");
+        out.s[kOfxImageEffectPropPixelDepth] = { kOfxBitDepthFloat };
+        o.plugin->changedClip(c, kOfxImageEffectSimpleSourceClipName);
+        SxCheck::check(o.mock.props.s[prop] == std::vector<std::string>{ "true" }, "GPU decision: a float output turns it on again");
+        out.s[kOfxImageEffectPropComponents] = { kNatronOfxImageComponentXY };
+        o.plugin->changedClip(c, kOfxImageEffectSimpleSourceClipName);
+        SxCheck::check(o.mock.props.s[prop] == std::vector<std::string>{ "false" }, "GPU decision: an XY output turns it off");
     }
 }
 

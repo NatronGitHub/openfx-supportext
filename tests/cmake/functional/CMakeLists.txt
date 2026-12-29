@@ -1020,11 +1020,27 @@ foreach(_d IN LISTS _sx_resample_devices)
     endif()
   endif()
   set_tests_properties(${_t} PROPERTIES SKIP_REGULAR_EXPRESSION "SKIPPED: " TIMEOUT 900 PROCESSORS 4 ENVIRONMENT "${_env}")
+  # functional_gpu_transform3x3_device${_suffix}, on the same device (below)
+  set(_t3 functional_gpu_transform3x3_device${_suffix})
+  sx_test_program(${_t3} gpu_transform3x3.cpp ${_file})
+  supportext_add_sources(${_t3} COMPONENTS GPU ${_component} TRANSFORM3X3 TRANSFORM3X3_GPU GPU_REFERENCE)
+  target_compile_definitions(${_t3} PRIVATE SX_TRANSFORM3X3_DEVICE=1)
+  if(_component MATCHES "GPU_HIP|GPU_SYCL")
+    target_compile_definitions(${_t3} PRIVATE OFXS_GPU_PROVISIONAL_APIS=1)
+  endif()
+  target_include_directories(${_t3} PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+  target_link_libraries(${_t3} PRIVATE Threads::Threads ${CMAKE_DL_LIBS})
+  sx_test_optimise(${_t3})
+  if(TARGET sx_hip_nvidia_shim AND _component STREQUAL "GPU_HIP")
+    add_dependencies(${_t3} sx_hip_nvidia_shim)
+  endif()
+  set_tests_properties(${_t3} PROPERTIES SKIP_REGULAR_EXPRESSION "SKIPPED: " TIMEOUT 900 PROCESSORS 4 ENVIRONMENT "${_env}")
 endforeach()
 # functional_gpu_transform3x3: Transform3x3's GPU render (gpu/ofxsGPUTransform3x3.h) in the C++ reference build against
 # its CPU render: the motion blur against renderRowsMotionBlur's loop, its ties at another count of samples bounded
 # (doc/gpu-filters.md, Section 8.2), its batches, and the copy of a pixel map (gpu_transform3x3.cpp); built with -O2, on
-# 4 threads under ctest
+# 4 threads under ctest. functional_gpu_transform3x3_device (and _cuda, _hip, _sycl, as functional_gpu_resample_device):
+# the same on the device, and the entry point transform3x3ProcessGPU (component TRANSFORM3X3_GPU)
 sx_test_program(functional_gpu_transform3x3 gpu_transform3x3.cpp)
 supportext_add_sources(functional_gpu_transform3x3 COMPONENTS TRANSFORM3X3 GPU_REFERENCE)
 target_include_directories(functional_gpu_transform3x3 PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")

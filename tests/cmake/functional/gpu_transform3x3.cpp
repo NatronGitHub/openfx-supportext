@@ -1,5 +1,6 @@
-// functional_gpu_transform3x3: Transform3x3's GPU kernels (gpu/ofxsGPUTransform3x3.h, doc/gpu-filters.md Section 8)
-// against its CPU render (Transform3x3Processor), in the C++ reference build of the kernels.
+// functional_gpu_transform3x3: Transform3x3's GPU render (gpu/ofxsGPUTransform3x3.h, ofxsTransform3x3GPU.cpp,
+// doc/gpu-filters.md Section 8) against its CPU render (Transform3x3Processor), in the C++ reference build of the
+// kernels, and with _device, on a device.
 //
 // What it checks, in the latest majors' Clamp mode (eFilterClampNegative: Clamp clips the negative outputs, Deringing
 // clamps the passes):
@@ -22,14 +23,20 @@
 //   and the taps' cancellation leaves it (Section 6); the deviations measured stay 3 times below 2^-20. For Feline on
 //   the special plate, the twin counts the outputs of another class, and those of their class past R12, against bounds
 //   (0 where the CPU doesn't fuse multiply-adds): its probes' limit ties (Section 10) set the class and value of a
-//   sample; the loop on the kernel's own samples must give each output, of its class and within R12, which bounds the
-//   outputs that the twin counts by the samples' own differences;
+//   sample; the loop on the kernel's own samples (with _device, the device's) must give each output, of its class and
+//   within R12, which bounds the outputs that the twin counts by the samples' own differences;
 // - the batches (Section 7.3): the samples taken a few at a time across launches, on bands of the window that start
 //   elsewhere than its corner, give the one launch's output bit for bit; ofxsGPUTransformMotionBlurBands' bands cover
 //   the window once, of at least 2^16 pixels where the budget allows, at most 2^20 where a pixel takes several batches,
 //   and its bounds per block of rows are at least each row's (the planning time is printed);
 // - the copy of a pixel map (ofxsGPUTransformPixelMap): integer translations, a quarter turn and a flip, plain, with
-//   Black Outside and with Clamp's clip, give the CPU's copy bit for bit, NaN and -0 included.
+//   Black Outside and with Clamp's clip, give the CPU's copy bit for bit, NaN and -0 included;
+// - with _device, the entry point (transform3x3ProcessGPU): the motion blur, with the launches' budget and with one
+//   that takes several batches on several bands, bit for bit against the launches; the copy bit for bit against the
+//   CPU's; the renders without motion blur on each path bit for bit against a direct launch of the path's kernel, and
+//   with Mix 0.6, a mask and an inverted mask, against that launch's output masked and mixed by the reference build's
+//   ofxsGPUCopyMaskMix, within R12 and the mix's term (SxGPUCompare::closeMix); an 8-bit output refused with
+//   kOfxStatGPURenderFailed.
 //
 // Why: the motion blur adapts its count of samples to their variance, which the GPU computes in float-float where the
 // CPU has double, so a few pixels take another count; the test measures how many, and checks everything else exactly.
@@ -48,6 +55,11 @@
 
 #include "SxCheck.h"
 #include "gpu_compare.h"
+#ifdef SX_TRANSFORM3X3_DEVICE
+#include "ofxsGPU.h"
+#include "gpu_runtime_device.h" // (before gpu_resample_cases.h: DeviceImage)
+#include "ofxsTransform3x3GPU.h"
+#endif
 #include "gpu_resample_cases.h"
 #include "ofxsGPUTransform.h"
 #include "ofxsTransform3x3Processor.h"
@@ -58,6 +70,9 @@ OFXS_GPU_REFERENCE_BEGIN
 #include "ofxsGPUTransform3x3.h"
 OFXS_GPU_REFERENCE_END
 
+#ifdef SX_TRANSFORM3X3_DEVICE
+OFXS_GPU_DECLARE_KERNELS(ofxsTransform3x3Kernels)
+#endif
 
 namespace {
 using SxCheck::check;
@@ -68,6 +83,10 @@ typedef OFX::Transform3x3Processor<float, 4, 1> Processor;
 constexpr int kTransforms = 1000; // the plug-in's kTransform3x3MotionBlurCount
 const OfxRectI kSrc = { 0, 0, 96, 72 };
 
+#ifdef SX_TRANSFORM3X3_DEVICE
+SxGPU::Device* gDev = nullptr;
+SxGPU::Args gArgs;
+#endif
 
 // An effect of the fake host for the processors (abort(), the threads)
 class BareEffect
@@ -499,6 +518,20 @@ launchMotionBlur(OfxsGPUMotionBlurParams mb,
                  const OfxRectI& win,
                  std::vector<float>& out)
 {
+#ifdef SX_TRANSFORM3X3_DEVICE
+    DeviceImage si(*gDev, src.bounds, src.data.data());
+    DeviceImage di(*gDev, win, nullptr);
+    OFX::GPUImage s( si.image.get() ), d( di.image.get() );
+    mb.t.srcDesc = s.desc();
+    mb.t.dstDesc = d.desc();
+    {
+        OFX::GPURender r = SxGPU::gpuRender(gDev->api(), gArgs);
+        const OFX::GPUBuffer matrices = r.upload( table.data(), table.size() );
+        OFX::transform3x3MotionBlurLaunches(r, mb, s, d, matrices, bands, samples);
+    }
+    out.resize(di.bytes / sizeof(float));
+    gDev->read( di.buffer, di.bytes, out.data() );
+#else
     const int launches = (samples + mb.batch - 1) / mb.batch;
     int width = 1, height = 1;
     for (const OfxRectI& b : bands) {
@@ -524,6 +557,7 @@ launchMotionBlur(OfxsGPUMotionBlurParams mb,
         }
     }
     out = dst.data;
+#endif
 }
 
 // the ties' bounds (Section 8.2), for Motion Blur 1, 10, 100 and each plate, just above the largest measured on the
@@ -569,7 +603,8 @@ tieBound(double mb,
 // 3840, at Motion Blur 1 and 10, with the CPU compiled by Apple clang for arm64 or by GCC for x86-64-v3, and none by GCC
 // for x86-64. The proxy for a build that fuses: __FMA__ (x86-64 with FMA enabled), __aarch64__ or _M_ARM64; there the
 // bounds are just above the largest measured, and the strict check is an expected failure; elsewhere the bounds are 0
-// and the strict check passes
+// and the strict check passes. A CI platform that measures a little more raises the bound to just above its count; the
+// bound is not held down only so that a mutation keeps failing on the builds that fuse
 #if defined(__FMA__) || defined(__aarch64__) || defined(_M_ARM64)
 constexpr long kFelineClassDiffers = 500;
 constexpr long kFelineValueDiffers = 220;
@@ -600,9 +635,9 @@ long gTies = 0;
 double gHugeDeviation = 0.; // the largest |GPU - CPU| of an output under kHugeFloor, relative to 1e20
 
 // The motion blur of a case, Motion Blur mb, on plate: the oracle against the processor, the GPU against the oracle
-// (ties at another count), and the batches against the one launch. With perturb, the tie recogniser's own check: the
-// GPU's e^2 times 1 + perturb moves every target by about that much, so that the pixels whose output it changes
-// (their count changed) must all be ties within that distance, and some must change
+// (ties at another count), the batches against the one launch, and with _device the entry point. With perturb, the
+// tie recogniser's own check: the GPU's e^2 times 1 + perturb moves every target by about that much, so that the
+// pixels whose output it changes (their count changed) must all be ties within that distance, and some must change
 void
 checkMotionBlur(const Case& cs,
                 double mb,
@@ -692,7 +727,8 @@ checkMotionBlur(const Case& cs,
     check(batchDiffers == 0, std::string(what) + ": the batches give the one launch's output bit for bit (" +
           std::to_string(batchDiffers) + " differ)");
 
-    // the GPU against the oracle; Feline on the special plate, the class of each output only
+    // the GPU against the oracle; Feline on the special plate: its outputs of another class, or of their class past
+    // R12, go to its twin
     const TieBound& bound = tieBound(mb, plate);
     const bool classes = (plate == PlateKind::eSpecial) && (cs.path == OFX::eFilterDownscaleFeline);
     long ties = 0, fails = 0, otherClass = 0, otherValue = 0;
@@ -743,23 +779,58 @@ checkMotionBlur(const Case& cs,
     if (classes) {
         // each output is the one that the CPU's loop gives from the kernel's own samples, of its class and within R12:
         // the motion blur's sums, classes and count add no difference of their own. The samples are the kernel's sample
-        // function (the per-pixel kernel's, whose limit ties functional_gpu_resample checks)
+        // function (the per-pixel kernel's, whose limit ties functional_gpu_resample checks), in the reference build
+        // and, with _device, on the device, through the per-pixel kernel launched with each matrix of the table
         const auto indexOf = [&](int x, int y, int k) {
             const unsigned int seed0 = R::ofxsGPUMotionBlurHash( R::ofxsGPUMotionBlurHash( x + (unsigned int)(0x10000 * mb) ) + y );
 
             return (std::size_t)R::ofxsGPUMotionBlurIndex(k, seed0 + (unsigned int)k, mbp.matrices, mbp.minIt);
         };
+#ifdef SX_TRANSFORM3X3_DEVICE
+        std::vector<char> used(table.size(), 0);
+        for (std::size_t i = 0; i < oracles.size(); ++i) {
+            for (int k = 0; k < oracles[i].samples; ++k) {
+                used[indexOf(win.x1 + (int)(i % W), win.y1 + (int)(i / W), k)] = 1;
+            }
+        }
+        std::vector<std::vector<float> > deviceSamples( table.size() );
+        DeviceImage si(*gDev, src.bounds, src.data.data());
+        for (std::size_t t = 0; t < table.size(); ++t) {
+            if (!used[t]) {
+                continue;
+            }
+            DeviceImage di(*gDev, win, nullptr);
+            OFX::GPUImage sg( si.image.get() ), dg( di.image.get() );
+            OfxsGPUTransformParams tp = mbp.t;
+            tp.srcDesc = sg.desc();
+            tp.dstDesc = dg.desc();
+            tp.win = OfxsGPUWindow{ win.x1, win.y1, win.x2, win.y2 };
+            tp.clipNegative = 0; // the motion blur clips the mean, not the samples
+            tp.m = table[t];
+            {
+                OFX::GPURender r = SxGPU::gpuRender(gDev->api(), gArgs);
+                r.launch(OFX::GPUKernels::ofxsTransform3x3Kernels, "ofxsGPUTransformFeline", tp, { sg, OFX::ofxsGPUOutput(dg) }, win);
+            }
+            deviceSamples[t].resize(di.bytes / sizeof(float));
+            gDev->read( di.buffer, di.bytes, deviceSamples[t].data() );
+        }
+#else
         OfxsGPUTransformParams tp = mbp.t;
         tp.srcDesc = src.desc();
         const std::uint8_t* sb = reinterpret_cast<const std::uint8_t*>( src.data.data() );
+#endif
         std::vector<long> unexplained(oracles.size(), 0);
         parallelFor(oracles.size(), [&](std::size_t i) {
             Oracle o = oracles[i];
             const int x = win.x1 + (int)(i % W), y = win.y1 + (int)(i / W);
             for (int k = 0; k < o.samples; ++k) {
                 float* v = &o.v[(std::size_t)k * 4];
+#ifdef SX_TRANSFORM3X3_DEVICE
+                std::copy_n(&deviceSamples[indexOf(x, y, k)][i * 4], 4, v);
+#else
                 const OfxsGPUTransformMatrix m = table[indexOf(x, y, k)];
                 R::ofxsGPUMotionBlurSample(&tp, &m, sb, mbp.path, mbp.plain, x, y, 4, v);
+#endif
                 std::copy_n(v, 4, &o.l[(std::size_t)k * 4]);
             }
             o.resum();
@@ -811,6 +882,28 @@ checkMotionBlur(const Case& cs,
                std::to_string(distance) + ", at most " + std::to_string(bound.distance) );
     }
 
+#ifdef SX_TRANSFORM3X3_DEVICE
+    // the entry point, the same render through the processor: with the launches' budget, and with a budget of 3e5
+    // taps, which takes a few samples per launch (a batch that doesn't divide the samples) on several bands
+    for (double budget : { OFX::kOfxsGPULaunchTapBudget, 3e5 }) {
+        DeviceImage si(*gDev, src.bounds, src.data.data());
+        DeviceImage di(*gDev, win, nullptr);
+        std::unique_ptr<Processor> gp = processorOf(cs, false);
+        gp->setSrcImg( si.image.get() );
+        gp->setDstImg( di.image.get() );
+        gp->setRenderWindow( win, OfxPointD{ 1., 1. } );
+        gp->setValues(H.data(), nullptr, H.size(), cs.blackOutside, mb, 1.);
+        OFX::transform3x3ProcessGPU(*gp, gArgs, budget);
+        std::vector<float> e(di.bytes / sizeof(float));
+        gDev->read( di.buffer, di.bytes, e.data() );
+        long differs = 0;
+        for (std::size_t i = 0; i < e.size(); ++i) {
+            differs += !( (e[i] == one[i]) || ( std::isnan(e[i]) && std::isnan(one[i]) ) );
+        }
+        check(differs == 0, std::string(what) + ", budget " + std::to_string(budget) +
+              ": transform3x3ProcessGPU gives the launches' output bit for bit (" + std::to_string(differs) + " differ)");
+    }
+#endif
 } // checkMotionBlur
 
 // ofxsGPUTransformMotionBlurBands on a 2000 x 1500 window under a perspective, with Exact: the bands cover the window
@@ -904,6 +997,18 @@ checkPixelMap()
             c.blackOutside = blackOutside;
             c.clipNegative = cs.clips() ? 1 : 0;
             std::vector<float> g;
+#ifdef SX_TRANSFORM3X3_DEVICE
+            DeviceImage si(*gDev, src.bounds, src.data.data());
+            DeviceImage di(*gDev, win, nullptr);
+            std::unique_ptr<Processor> gp = processorOf(cs, false);
+            gp->setSrcImg( si.image.get() );
+            gp->setDstImg( di.image.get() );
+            gp->setRenderWindow( win, OfxPointD{ 1., 1. } );
+            gp->setValues(H.data(), nullptr, 1, cs.blackOutside, 0., 1.);
+            OFX::transform3x3ProcessGPU(*gp, gArgs);
+            g.resize(di.bytes / sizeof(float));
+            gDev->read( di.buffer, di.bytes, g.data() );
+#else
             Plate dst(win);
             c.srcDesc = src.desc();
             c.dstDesc = dst.desc();
@@ -911,6 +1016,7 @@ checkPixelMap()
             std::uint8_t* d = reinterpret_cast<std::uint8_t*>( dst.data.data() );
             R::forEachPixel(win, [&](int ix, int iy) { R::ofxsGPUTransformPixelMap(&c, s, d, ix, iy); });
             g = dst.data;
+#endif
             long differs = 0;
             for (std::size_t i = 0; i < g.size(); ++i) {
                 differs += std::memcmp( &g[i], &cpu.data[i], sizeof(float) ) != 0;
@@ -924,6 +1030,150 @@ checkPixelMap()
     }
 }
 
+#ifdef SX_TRANSFORM3X3_DEVICE
+// The entry point without motion blur, on each path: without a mask and Mix, its output is the path's per-pixel kernel
+// launched on its own, bit for bit; with Mix 0.6, a mask, and a mask inverted, it is that output mixed by the layer's
+// ofxsGPUCopyMaskMix of the C++ reference build (with the source, the mask and the legacy premultiplication rule),
+// within R12 and the mix's term (SxGPUCompare::closeMix), since the device may contract the mix otherwise; and an 8-bit
+// output is refused with kOfxStatGPURenderFailed
+void
+checkEntry()
+{
+    Plate src(kSrc);
+    fillPlate(src, PlateKind::eLDR);
+    const OfxRectI win = { -3, -2, 41, 31 };
+    const int W = win.x2 - win.x1, Hh = win.y2 - win.y1;
+    // the mask: an Alpha ramp over the window, from -0.25 to 1.25 (both clamps' ranges)
+    std::vector<float> maskData( (std::size_t)W * Hh );
+    for (std::size_t i = 0; i < maskData.size(); ++i) {
+        maskData[i] = -0.25f + 1.5f * (float)(i % W) / (float)W;
+    }
+    SxMock::Props maskProps, maskDevProps;
+    SxMock::setImageProps(maskProps, maskData.data(), win, win, kOfxImageComponentAlpha, kOfxBitDepthFloat,
+                          kOfxImageUnPreMultiplied, "mask");
+    const OFX::Image maskImage( maskProps.handle() );
+    void* const maskBuffer = gDev->newBuffer(maskData.size() * sizeof(float), maskData.data());
+    SxMock::setImageProps(maskDevProps, maskBuffer, win, win, kOfxImageComponentAlpha, kOfxBitDepthFloat,
+                          kOfxImageUnPreMultiplied, "mask");
+    const OFX::Image maskDevImage( maskDevProps.handle() );
+    static const char* const kernels[] = { "ofxsGPUTransformNone", "ofxsGPUTransformSuper", "ofxsGPUTransformExact",
+                                           "ofxsGPUTransformFeline" };
+    for (const Case& cs : kCases) {
+        const std::vector<OFX::Matrix3x3> H(1, shutter(cs)[500]);
+        // the path's kernel on its own (the shutter's transforms scale the paths other than None down, so that none
+        // renders as None)
+        std::vector<float> plain;
+        {
+            DeviceImage si(*gDev, src.bounds, src.data.data());
+            DeviceImage di(*gDev, win, nullptr);
+            OFX::GPUImage s( si.image.get() ), d( di.image.get() );
+            OfxsGPUTransformParams p = OFX::ofxsGPUTransformParamsOf(src.image.get(), s.desc(), d.desc(), H[0], win, cs.filter,
+                                                                      cs.blackOutside, cs.clampsRange(), cs.clips(), cs.path,
+                                                                      Case::kMode, true);
+            {
+                OFX::GPURender r = SxGPU::gpuRender(gDev->api(), gArgs);
+                const int k = (cs.path == OFX::eFilterDownscaleSupersampling) ? 1 : (cs.path == OFX::eFilterDownscaleExact) ? 2 :
+                              (cs.path == OFX::eFilterDownscaleFeline) ? 3 : 0;
+                r.launch(OFX::GPUKernels::ofxsTransform3x3Kernels, kernels[k], p, { s, OFX::ofxsGPUOutput(d) }, win);
+            }
+            plain.resize(di.bytes / sizeof(float));
+            gDev->read( di.buffer, di.bytes, plain.data() );
+        }
+        for (int variant = 0; variant < 4; ++variant) {
+            // Mix 1, Mix 0.6, the mask, the mask inverted
+            const double mix = (variant == 1) ? 0.6 : 1.;
+            const bool masked = (variant >= 2), invert = (variant == 3);
+            DeviceImage si(*gDev, src.bounds, src.data.data());
+            DeviceImage di(*gDev, win, nullptr);
+            std::unique_ptr<Processor> gp = processorOf(cs, variant > 0);
+            gp->setSrcImg( si.image.get() );
+            gp->setDstImg( di.image.get() );
+            gp->setRenderWindow( win, OfxPointD{ 1., 1. } );
+            gp->setValues(H.data(), nullptr, 1, cs.blackOutside, 0., mix);
+            gp->doMasking(masked);
+            if (masked) {
+                gp->setMaskImg(&maskDevImage, invert);
+            }
+            OFX::transform3x3ProcessGPU(*gp, gArgs);
+            std::vector<float> g(di.bytes / sizeof(float));
+            gDev->read( di.buffer, di.bytes, g.data() );
+            char what[128];
+            std::snprintf(what, sizeof(what), "entry %s %s, Black Outside %d, %s", pathName(cs.path), filterName(cs.filter),
+                          (int)cs.blackOutside, (variant == 0) ? "Mix 1" : (variant == 1) ? "Mix 0.6" : invert ? "mask inverted" : "mask");
+            long differs = 0;
+            if (variant == 0) {
+                for (std::size_t i = 0; i < g.size(); ++i) {
+                    differs += !( (g[i] == plain[i]) || ( std::isnan(g[i]) && std::isnan(plain[i]) ) );
+                }
+                check(differs == 0, std::string(what) + ": the path's kernel bit for bit (" + std::to_string(differs) + " differ)");
+                continue;
+            }
+            // the reference build's mask and Mix of the kernel's output
+            Plate unmixed(win), mixed(win);
+            unmixed.data = plain;
+            OfxsGPUCopyParams c;
+            std::memset( &c, 0, sizeof(c) );
+            c.win = OfxsGPUWindow{ win.x1, win.y1, win.x2, win.y2 };
+            c.srcDesc = unmixed.desc();
+            c.origDesc = src.desc();
+            c.maskDesc = masked ? OFX::GPUImage(&maskImage).desc() : OfxsGPUImageDesc();
+            c.dstDesc = mixed.desc();
+            c.mm.premultRule = OFXS_GPU_PREMULT_RULE_LEGACY;
+            c.mm.domask = masked ? 1 : 0;
+            c.mm.maskInvert = invert ? 1 : 0;
+            c.mm.maskClamp = OFXS_GPU_MASK_CLAMP_NONE;
+            c.mm.mixClamp = OFXS_GPU_MIX_CLAMP;
+            c.mm.mix = (float)mix;
+            const std::uint8_t* const ub = reinterpret_cast<const std::uint8_t*>( unmixed.data.data() );
+            const std::uint8_t* const ob = reinterpret_cast<const std::uint8_t*>( src.data.data() );
+            const std::uint8_t* const mbuf = masked ? reinterpret_cast<const std::uint8_t*>( maskData.data() ) : nullptr;
+            std::uint8_t* const db = reinterpret_cast<std::uint8_t*>( mixed.data.data() );
+            R::forEachPixel(win, [&](int ix, int iy) { R::ofxsGPUCopyMaskMix(&c, ub, ob, mbuf, db, ix, iy); });
+            int cancelled = 0;
+            for (int y = win.y1; y < win.y2; ++y) {
+                for (int x = win.x1; x < win.x2; ++x) {
+                    const bool inside = (x >= src.bounds.x1) && (x < src.bounds.x2) && (y >= src.bounds.y1) && (y < src.bounds.y2);
+                    const float* sp = inside ? &src.at(x, y, 0) : nullptr;
+                    const float m = masked ? maskData[(std::size_t)(y - win.y1) * W + (x - win.x1)] : 1.f;
+                    for (int k = 0; k < 4; ++k) {
+                        const std::size_t i = ( (std::size_t)(y - win.y1) * W + (x - win.x1) ) * 4 + k;
+                        const double scale = SxGPUCompare::mixScale({ &unmixed.data[i - k], sp }, k, mix, m);
+                        differs += !SxGPUCompare::closeMix(g[i], mixed.data[i], scale, &cancelled);
+                    }
+                }
+            }
+            check(differs == 0, std::string(what) + ": the kernel's output, masked and mixed (" + std::to_string(differs) +
+                  " differ)");
+        }
+    }
+    gDev->release(maskBuffer);
+    // the entry refuses an 8-bit image, which the instance decision keeps on the CPU, with kOfxStatGPURenderFailed
+    {
+        DeviceImage si(*gDev, src.bounds, src.data.data());
+        const std::vector<unsigned char> bytes( (std::size_t)W * Hh * 4, 0 );
+        void* const byteBuffer = gDev->newBuffer( bytes.size(), bytes.data() );
+        SxMock::Props byteProps;
+        SxMock::setImageProps(byteProps, byteBuffer, win, win, kOfxImageComponentRGBA, kOfxBitDepthByte,
+                              kOfxImageUnPreMultiplied, "img");
+        const std::unique_ptr<OFX::Image> byteImage( new OFX::Image( byteProps.handle() ) );
+        std::unique_ptr<Processor> gp = processorOf(kCases[0], false);
+        const std::vector<OFX::Matrix3x3> H(1, shutter(kCases[0])[500]);
+        gp->setSrcImg( si.image.get() );
+        gp->setDstImg( byteImage.get() );
+        gp->setRenderWindow( win, OfxPointD{ 1., 1. } );
+        gp->setValues(H.data(), nullptr, 1, kCases[0].blackOutside, 0., 1.);
+        OfxStatus status = kOfxStatOK;
+        try {
+            OFX::transform3x3ProcessGPU(*gp, gArgs);
+        } catch (const OFX::Exception::Suite& e) {
+            status = e.status();
+        }
+        gDev->release(byteBuffer);
+        check(status == kOfxStatGPURenderFailed, "entry, an 8-bit output: transform3x3ProcessGPU refuses it "
+              "(kOfxStatGPURenderFailed)");
+    }
+}
+#endif
 
 // the tie recogniser (Oracle::tie) on ties made on purpose: None Bilinear, Motion Blur 10, the bright plate (a case
 // without ties of its own), the GPU's e^2 times 1 + 2^-5, which moves each target by at most 2^-5 N_max, 12.5
@@ -938,6 +1188,9 @@ runChecks()
 {
     checkBands();
     checkPixelMap();
+#ifdef SX_TRANSFORM3X3_DEVICE
+    checkEntry();
+#endif
     for (const Case& cs : kCases) {
         for (double mb : { 1., 10., 100. }) {
             for (PlateKind plate : { PlateKind::eLDR, PlateKind::eHDR, PlateKind::eSpecial, PlateKind::eBright }) {
@@ -991,9 +1244,48 @@ main()
     OFX::Private::gEffectSuite = &es;
     gMock.reset( new SxMock::Effect(&host) );
     gEffect.reset( new BareEffect( gMock->handle() ) );
+#ifdef SX_TRANSFORM3X3_DEVICE
+    const auto noDevice = [](const std::string& why) {
+        const char* require = std::getenv("SX_GPU_REQUIRE_DEVICE");
+        if ( require && (std::string(require) == "1") ) {
+            std::printf("FAIL: no GPU device, and SX_GPU_REQUIRE_DEVICE=1: %s\n", why.c_str());
+
+            return 1;
+        }
+        std::printf("SKIPPED: %s\n", why.c_str());
+
+        return 0;
+    };
+    std::string why;
+    std::unique_ptr<SxGPU::Device> dev = SxGPU::openDevice(&why);
+    if (!dev) {
+        return noDevice(why);
+    }
+    OFX::ofxsGPULoad();
+    {
+        // the plug-in's describe, which declares the device's API (ofxsGPUApiFromArgs)
+        SxMock::Effect d(NULL);
+        OFX::ImageEffectDescriptor desc( d.handle() );
+        OFX::ofxsGPUDescribe( desc, OFX::GPUApiSet{ dev->api() } );
+    }
+    gDev = dev.get();
+    gArgs = SxGPU::renderArgs( *dev, dev->queue() );
+    try {
+        OFX::GPURender r = SxGPU::gpuRender(dev->api(), gArgs);
+        std::printf( "device: %s\n", r.deviceName().c_str() );
+    } catch (const OFX::GPUError& e) {
+        OFX::ofxsGPUUnload();
+
+        return noDevice( std::string("the layer refuses the device: ") + e.what() );
+    }
+#endif
     const auto t0 = std::chrono::steady_clock::now();
     runChecks();
     std::printf( "time | %.1f s\n", std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count() );
+#ifdef SX_TRANSFORM3X3_DEVICE
+    gEffect.reset();
+    OFX::ofxsGPUUnload();
+#endif
 
     return SxCheck::summary("gpu transform3x3");
 }
