@@ -223,7 +223,8 @@ add_subdirectory(otherdir)
 #      blur at its Amount, and its fold with a rotation (#364), and motion blur over a shutter that doesn't contain the
 #      current time, with a transform that is the identity only at that time (its render, isIdentity, RoI and RoD,
 #      #419), and the GPU decision (Rows (compat) turns a declared GPU API off, and its GPU render fails before any
-#      work, doc/gpu-filters.md Section 9); also built as functional_transform3x3_roi_sanitize, see below;
+#      work, doc/gpu-filters.md Section 9), and purgeCaches (the GPU layer's purge on an instance that declared a GPU
+#      API only); also built as functional_transform3x3_roi_sanitize, see below;
 #    - generator_choices: GeneratorPlugin's RoD and clip preferences with Extent and Output Components values
 #      that are not options (#327), and its From Source checkbox, which disables Frame Range and keeps it at the
 #      Source's range, 1-1 without one, its time domain included, in the general and generator contexts (#425),

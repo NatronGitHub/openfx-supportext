@@ -98,7 +98,7 @@ using std::string;
 
 namespace OFX {
 namespace Transform3x3Detail {
-GPUFunctions gGPU = { nullptr }; // (constant-initialized, before any dynamic initialization)
+GPUFunctions gGPU = { nullptr, nullptr }; // (constant-initialized, before any dynamic initialization)
 } // namespace Transform3x3Detail
 
 // The amount of the single transform, when the blur is not sampled (Motion Blur 0, or a draft render folded by the host):
@@ -1809,6 +1809,16 @@ Transform3x3Plugin::changedClip(const InstanceChangedArgs &args,
 {
     (void)clipName;
     _gpu.changedClip(args);
+}
+
+void
+Transform3x3Plugin::purgeCaches()
+{
+    // the layer's buffers are the binary's, not the instance's (kOfxActionPurgeCaches is sent per instance): any
+    // instance that may render on the GPU releases them; the next GPU render allocates again
+    if (Transform3x3Detail::gGPU.purge && _gpu.declaresAny()) {
+        Transform3x3Detail::gGPU.purge();
+    }
 }
 
 // override changedParam

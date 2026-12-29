@@ -219,12 +219,13 @@ transform3x3ProcessGPU(const Transform3x3ProcessorBase& t,
 } // transform3x3ProcessGPU
 
 namespace {
-// Transform3x3Plugin's GPU render, set when the binary is loaded (Transform3x3Detail::gGPU, which is
+// Transform3x3Plugin's GPU functions, set when the binary is loaded (Transform3x3Detail::gGPU, which is
 // constant-initialized before): this source is compiled into each target with TRANSFORM3X3_GPU, never shared, so that
 // a target that links a shared compilation of TRANSFORM3X3 still renders on the GPU
 [[maybe_unused]] const bool kTransform3x3GPURegistered = [] {
     Transform3x3Detail::gGPU.render = [](const Transform3x3ProcessorBase& processor,
                                          const RenderArguments& args) { transform3x3ProcessGPU(processor, args); };
+    Transform3x3Detail::gGPU.purge = &ofxsGPUPurge;
 
     return true;
 }();

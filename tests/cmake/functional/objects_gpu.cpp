@@ -2,7 +2,7 @@
 // (the object library functional_objects, supportext_object_library), the first with TRANSFORM3X3_GPU of its own
 // (SX_OBJECTS_GPU), the second without. The shared ofxsTransform3x3.cpp reaches the GPU render through
 // Transform3x3Detail::gGPU, which ofxsTransform3x3GPU.cpp sets when the binary is loaded: with TRANSFORM3X3_GPU, its
-// render is set; without, it is null, and Transform3x3Plugin refuses a GPU
+// render and purge are set (the purge is ofxsGPUPurge); without, both are null, and Transform3x3Plugin refuses a GPU
 // render with kOfxStatGPURenderFailed.
 //
 // Why: openfx-misc compiles TRANSFORM3X3 once for its Misc bundle, which renders on the GPU, and its Test bundle,
@@ -12,17 +12,20 @@
 #include <cstdio>
 
 #include "ofxsTransform3x3.h"
+#ifdef SX_OBJECTS_GPU
+#include "ofxsGPU.h"
+#endif
 
 int
 main()
 {
     const OFX::Transform3x3Detail::GPUFunctions& f = OFX::Transform3x3Detail::gGPU;
 #ifdef SX_OBJECTS_GPU
-    const bool ok = f.render != nullptr;
-    std::printf("%s: with TRANSFORM3X3_GPU, the GPU render is set\n", ok ? "ok" : "FAIL");
+    const bool ok = (f.render != nullptr) && (f.purge == &OFX::ofxsGPUPurge);
+    std::printf("%s: with TRANSFORM3X3_GPU, the GPU render and purge are set\n", ok ? "ok" : "FAIL");
 #else
-    const bool ok = f.render == nullptr;
-    std::printf("%s: without TRANSFORM3X3_GPU, no GPU render\n", ok ? "ok" : "FAIL");
+    const bool ok = (f.render == nullptr) && (f.purge == nullptr);
+    std::printf("%s: without TRANSFORM3X3_GPU, no GPU render or purge\n", ok ? "ok" : "FAIL");
 #endif
 
     return ok ? 0 : 1;

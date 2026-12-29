@@ -71,7 +71,8 @@
 // whole shutter renders translated, and the isIdentity action, the RoI and the RoD (with Extend Edges) agree.
 //
 // The GPU render's dispatch (testGPUDispatch): a GPU render calls the registered GPU render function, and is refused
-// without one.
+// without one. purgeCaches (testPurgeCaches): it purges the GPU layer on an instance whose describe declared a GPU API
+// (OpenCL, Metal or CUDA), never on one that declared none.
 //
 // Prints one line per failed check, and exits with 0 if all passed.
 #include <algorithm>
@@ -4054,7 +4055,38 @@ testGPUDecision()
     }
 }
 
+// purgeCaches (Transform3x3Plugin's): it calls the GPU layer's purge (Transform3x3Detail::gGPU.purge, ofxsGPUPurge() in a
+// binary with TRANSFORM3X3_GPU, which this test lacks: a counter stands in for it) on an instance whose descriptor
+// declared a GPU API, once per call, and never on one that declared none; without the purge (no TRANSFORM3X3_GPU), it
+// does nothing
 namespace {
+int gPurges = 0;
+
+void
+testPurgeCaches()
+{
+    OFX::Transform3x3Detail::GPUFunctions& gpu = OFX::Transform3x3Detail::gGPU;
+    const OFX::Transform3x3Detail::GPUFunctions saved = gpu;
+    SxCheck::check(!gpu.render && !gpu.purge, "purgeCaches: no GPU render or purge without TRANSFORM3X3_GPU");
+    // no API, then each of those that the plug-ins may declare
+    for (const char* api : { (const char*)nullptr, kOfxImageEffectPropOpenCLRenderSupported, kOfxImageEffectPropMetalRenderSupported,
+                             kOfxImageEffectPropCudaRenderSupported }) {
+        Instance in(false);
+        if (api) {
+            in.mock.props.s[api] = { "true" };
+            in.construct(false);
+        }
+        gPurges = 0;
+        in.plugin->purgeCaches(); // without the purge: nothing
+        gpu.purge = [] { ++gPurges; };
+        in.plugin->purgeCaches();
+        in.plugin->purgeCaches();
+        gpu = saved;
+        SxCheck::check(gPurges == (api ? 2 : 0), api ? std::string("purgeCaches: a declared ") + api + " purges the GPU layer, once per call" :
+                       std::string("purgeCaches: no declared GPU API, no purge"));
+    }
+}
+
 // The GPU render's dispatch (Transform3x3Plugin::setupAndProcess): a GPU render of an instance that declared OpenCL,
 // on Exact, calls the GPU render function (Transform3x3Detail::gGPU.render, transform3x3ProcessGPU() in a binary with
 // TRANSFORM3X3_GPU, which this test lacks: a counter stands in for it) once, with the processor set up and the
@@ -4150,5 +4182,6 @@ main()
     testBoxRoICoversCorners();
     testGPUDecision();
     testGPUDispatch();
+    testPurgeCaches();
     return SxCheck::summary("transform3x3 roi");
 }

@@ -96,6 +96,12 @@ public:
     /// args) whose time needs the CPU, or whose API the instance doesn't declare; nothing for a CPU render
     void checkRender(const RenderArguments& args) const;
 
+    /// Whether the instance may declare a GPU API (its describe declared one; Transform3x3Plugin::purgeCaches() asks)
+    bool declaresAny() const
+    {
+        return _openCL || _openCLImages || _metal || _metalTexture || _cuda || _cudaStream || _hip || _sycl;
+    }
+
     /// the declared APIs, for the tests
     bool declaresOpenCL() const { return _openCL; }
     bool declaresOpenCLImages() const { return _openCLImages; }

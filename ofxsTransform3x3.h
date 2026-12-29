@@ -72,13 +72,14 @@
 
 namespace OFX {
 namespace Transform3x3Detail {
-// The GPU render of Transform3x3Plugin, null unless the binary builds the component TRANSFORM3X3_GPU, whose
+// The GPU functions of Transform3x3Plugin, null unless the binary builds the component TRANSFORM3X3_GPU, whose
 // ofxsTransform3x3GPU.cpp sets them when the binary is loaded: TRANSFORM3X3's own sources then compile the same in
 // every target, and one compilation of them can serve targets with and without the GPU render
-// (supportext_object_library()). render: transform3x3ProcessGPU().
+// (supportext_object_library()). render: transform3x3ProcessGPU(); purge: ofxsGPUPurge().
 struct GPUFunctions
 {
     void (*render)(const Transform3x3ProcessorBase& processor, const RenderArguments& args);
+    void (*purge)();
 };
 
 extern GPUFunctions gGPU;
@@ -158,6 +159,11 @@ public:
     // override changedClip: a derived class that overrides it MUST call this method too (the GPU decision reads the
     // output's depth and components)
     virtual void changedClip(const OFX::InstanceChangedArgs &args, const std::string &clipName) OVERRIDE;
+
+    // override purgeCaches: releases the buffers that the GPU layer keeps for reuse (ofxsGPUPurge()) in a binary with
+    // the component TRANSFORM3X3_GPU, if the instance may render on the GPU (its describe declared a GPU API); else
+    // nothing. A derived class that overrides it MUST call this method too
+    virtual void purgeCaches() OVERRIDE;
 
     // this method must be called by the derived class when the transform was changed
     void changedTransform(const OFX::InstanceChangedArgs &args);

@@ -473,7 +473,7 @@ The interface in `ofxsGPU.h`, in namespace `OFX`, is plain C++ ([C++ Core Guidel
 
 The plug-in's render keeps its CPU branch. If `ofxsGPUApiFromArgs` gives `eGPUApiNone`, the plug-in renders on the CPU as before. Otherwise it fetches its images, whose data are then GPU handles, builds a `GPURender`, and calls the GPU functions of its kernels. A plug-in declares GPU support only for its latest major version, and never for compat options ([R15](#1-requirements)).
 
-A separable blur, for example, renders its two passes like this; its factory calls `ofxsGPULoad()` last in `load()` and `ofxsGPUUnload()` in `unload()`, its effect overrides `purgeCaches()` to call `ofxsGPUPurge()` (every GPU plug-in does, so that a host's low-memory purge reaches the layer's buffers), and its describe `ofxsGPUDescribe(desc, GPUApiSet{GPUApiEnum::eGPUApiOpenCL, GPUApiEnum::eGPUApiMetal})`:
+A separable blur, for example, renders its two passes like this; its factory calls `ofxsGPULoad()` last in `load()` and `ofxsGPUUnload()` in `unload()`, its effect overrides `purgeCaches()` to call `ofxsGPUPurge()` (every GPU plug-in does, so that a host's low-memory purge reaches the layer's buffers; `Transform3x3Plugin` does it for its subclasses), and its describe `ofxsGPUDescribe(desc, GPUApiSet{GPUApiEnum::eGPUApiOpenCL, GPUApiEnum::eGPUApiMetal})`:
 
 ```cpp
 const GPUApiEnum api = ofxsGPUApiFromArgs(args);
