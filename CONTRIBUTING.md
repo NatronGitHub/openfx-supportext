@@ -223,10 +223,11 @@ architectures).
   ```sh
   HOSTDEMO=<install dir>/bin/hostDemo .github/tools/strchoice-renders.sh <install dir>
   ```
-- CI runs no CUDA kernel on a GPU: its `cuda` job checks that the CUDA tests
-  skip without a driver. A change to the GPU kernels (`gpu/*.h`) or to the
-  CUDA dialect runs `functional_gpu_runtime_cuda` and
-  `functional_gpu_resample_device_cuda` on a host with an NVIDIA GPU
+- Every change to the CUDA kernels (`gpu/*.h`) or to the CUDA dialect is
+  tested on a machine with an NVIDIA GPU before its push, because CI's CUDA
+  tests can only skip: CI has no NVIDIA GPU, and its `cuda` job checks that
+  the CUDA tests skip without a driver. The test runs
+  `functional_gpu_runtime_cuda` and `functional_gpu_resample_device_cuda`
   (`tests/cmake` configured with `-DSX_GPU_CUDA=ON` and
   `-DSUPPORTEXT_CUDA_CLANG=<clang++>`), and the pull request records the GPU,
   the driver's version and the CUDA version that `nvidia-smi` reports: the
