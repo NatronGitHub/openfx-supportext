@@ -308,8 +308,9 @@ add_subdirectory(otherdir)
 #      defaults the former results; the runtime channel selector helpers of ofxsRGBAProcessing.h
 #      (openfx-misc#271); the default (un)premult of an infinite alpha, which gives a finite colour; an
 #      infinite or overflowing unpremultiplied colour, which stays +-inf, with and without Invert; the mask
-#      clamp (eMaskClampWeight) gives the weights measured on the reference host (but Fringe with Invert Mask,
-#      the complement of Fringe for every mask, continuous at 1), and its default the former ones (#358), and
+#      clamp (eMaskClampWeight) gives the weights measured on the reference host, Fringe on the raw mask then
+#      Invert Mask included (but not its 0 on runs of masks of 1 or more at a row's ends), and its default the
+#      former ones (#358), and
 #      ofxsMaskClampFromMajor picks it from a first major version on; the mask clamped before Mix
 #      (eMaskClampMask) gives clamp(mask) x Mix, as openfx-misc's Dissolve needs; the mix keeps infinities and gives
 #      opposite infinities the one with the larger weight (0 for equal weights), and an infinite product beside a
@@ -706,7 +707,8 @@ set_tests_properties(functional_gpu_one_writer_planted PROPERTIES
                      PASS_REGULAR_EXPRESSION "ofxsPlanted.cpp: void f.*setSupportsMetalRender.*outside the GPU layer")
 # functional_gpu_reference: the C++ reference build of the GPU kernels (GPU_REFERENCE, doc/gpu-layer.md) against
 # SupportExt's CPU functions (see gpu_reference.cpp): ofxsGPUCopyMaskMix against PixelCopierPremultMaskMix, the pixel
-# functions against ofxsUnPremult, ofxsPremultMaskMixPix and ofxsMaskMixPix, the 1D pass, the two-pass filter and the 2D
+# functions against ofxsUnPremult, ofxsPremultMaskMixPix and ofxsMaskMixPix, the mask weight helpers against
+# ofxsMaskClampedWeight and the Fringe functions, the 1D pass, the two-pass filter and the 2D
 # gather against the CPU filters' 1D rule and its limit arithmetic, the parameter blocks, the IEEE semantics and the
 # subnormal probe; header-only, built with -O2. functional_gpu_dialect_opencl and functional_gpu_dialect_metal: the same
 # kernels compile as OpenCL C 1.2 and (on macOS only) MSL 3.0, warnings as errors (gpu_dialect.cmake); each is defined

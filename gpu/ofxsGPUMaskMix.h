@@ -190,15 +190,22 @@ ofxsGPUPremult(OFXS_GPU_PRIVATE const float* unp,
     }
 }
 
-// ofxsMaskFringe: 4 c (1 - c) for the mask m clamped to [0, 1] (NaN gives 0), its complement with Invert Mask
+// ofxsMaskFringeUnclamped: 4 m (1 - m) on the raw mask m, its complement with Invert Mask
+OFXS_GPU_FUNC float
+ofxsGPUMaskFringeUnclamped(float m,
+                           int maskInvert)
+{
+    const float f = 4.f * m * (1.f - m);
+
+    return maskInvert ? 1.f - f : f;
+}
+
+// ofxsMaskFringe: ofxsGPUMaskFringeUnclamped of the mask m clamped to [0, 1] (NaN gives 0)
 OFXS_GPU_FUNC float
 ofxsGPUMaskFringe(float m,
                   int maskInvert)
 {
-    const float c = ofxsGPUMaxF( 0.f, ofxsGPUMinF(m, 1.f) );
-    const float f = 4.f * c * (1.f - c);
-
-    return maskInvert ? 1.f - f : f;
+    return ofxsGPUMaskFringeUnclamped(ofxsGPUMaxF( 0.f, ofxsGPUMinF(m, 1.f) ), maskInvert);
 }
 
 // ofxsMixClamped (float): [0, 1] with OFXS_GPU_MIX_CLAMP and OFXS_GPU_MIX_CLAMP_WEIGHT (NaN gives 0), unchanged with
@@ -210,7 +217,8 @@ ofxsGPUMixClamped(float mix,
     return (mixClamp == OFXS_GPU_MIX_CLAMP_NONE) ? mix : ofxsGPUMaxF( 0.f, ofxsGPUMinF(mix, 1.f) );
 }
 
-// ofxsMaskClampedWeight
+// ofxsMaskClampedWeight: with OFXS_GPU_MASK_CLAMP_WEIGHT, Fringe on the raw mask (ofxsGPUMaskFringeUnclamped), else on
+// the mask clamped to [0, 1] (ofxsGPUMaskFringe)
 OFXS_GPU_FUNC float
 ofxsGPUMaskClampedWeight(float m,
                          int maskInvert,
@@ -218,7 +226,9 @@ ofxsGPUMaskClampedWeight(float m,
                          float mix,
                          int maskClamp)
 {
-    const float v = maskFringe ? ofxsGPUMaskFringe(m, maskInvert) : (maskInvert ? 1.f - m : m);
+    const int rawFringe = (maskClamp == OFXS_GPU_MASK_CLAMP_WEIGHT);
+    const float v = !maskFringe ? (maskInvert ? 1.f - m : m) :
+                    rawFringe ? ofxsGPUMaskFringeUnclamped(m, maskInvert) : ofxsGPUMaskFringe(m, maskInvert);
 
     if (maskClamp == OFXS_GPU_MASK_CLAMP_NONE) {
         return v * mix;
@@ -227,7 +237,7 @@ ofxsGPUMaskClampedWeight(float m,
         return ofxsGPUMaxF( 0.f, ofxsGPUMinF(v, 1.f) ) * mix;
     }
 
-    return ofxsGPUMaxF( 0.f, ofxsGPUMinF(v * mix, 1.f) );
+    return ofxsGPUMaxF( 0.f, ofxsGPUMinF(v * ofxsGPUMaxF(0.f, mix), 1.f) );
 }
 
 // ofxsMaskMixWeight, with the mask sample maskValue (ofxsGPUMaskSample; not read without mm->domask)
