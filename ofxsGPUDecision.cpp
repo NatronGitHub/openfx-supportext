@@ -56,21 +56,43 @@ void
 GPUInstanceDecision::cpuWhen(ChoiceParam& param,
                              std::initializer_list<int> options)
 {
-    _rules.push_back( Rule{ &param, std::vector<int>(options) } );
+    ChoiceParam* const c = &param;
+    std::vector<int> o(options);
+    cpuWhen( { c }, [c, o](double time) {
+        int v = 0;
+        c->getValueAtTime(time, v);
+
+        return std::find(o.begin(), o.end(), v) != o.end();
+    } );
+}
+
+void
+GPUInstanceDecision::cpuWhen(std::initializer_list<ValueParam*> params,
+                             std::function<bool(double)> needs)
+{
+    Rule r{ {}, std::move(needs) };
+    for (ValueParam* param : params) {
+        if (param) {
+            r.params.push_back(param);
+        }
+    }
+    _rules.push_back( std::move(r) );
 }
 
 bool
 GPUInstanceDecision::varies() const
 {
     for (const Rule& r : _rules) {
-        // a host that doesn't know kOfxParamPropIsAnimating: the parameter may vary (the decision is conservative)
-        bool animating = true;
-        try {
-            animating = r.param->getIsAnimating();
-        } catch (const Exception::PropertyUnknownToHost&) {
-        }
-        if ( animating || (r.param->getNumKeys() > 0) ) {
-            return true;
+        for (ValueParam* param : r.params) {
+            // a host that doesn't know kOfxParamPropIsAnimating: the parameter may vary (the decision is conservative)
+            bool animating = true;
+            try {
+                animating = param->getIsAnimating();
+            } catch (const Exception::PropertyUnknownToHost&) {
+            }
+            if ( animating || (param->getNumKeys() > 0) ) {
+                return true;
+            }
         }
     }
 
@@ -80,15 +102,7 @@ GPUInstanceDecision::varies() const
 bool
 GPUInstanceDecision::needsCPU(double time) const
 {
-    for (const Rule& r : _rules) {
-        int v = 0;
-        r.param->getValueAtTime(time, v);
-        if ( std::find(r.options.begin(), r.options.end(), v) != r.options.end() ) {
-            return true;
-        }
-    }
-
-    return false;
+    return std::any_of( _rules.begin(), _rules.end(), [time](const Rule& r) { return r.needs(time); } );
 }
 
 void
@@ -130,12 +144,20 @@ GPUInstanceDecision::changedParam(const InstanceChangedArgs& args,
                                   const std::string& name)
 {
     for (const Rule& r : _rules) {
-        if (r.param->getName() == name) {
-            update(args.time);
+        for (const ValueParam* param : r.params) {
+            if (param->getName() == name) {
+                update(args.time);
 
-            return;
+                return;
+            }
         }
     }
+}
+
+void
+GPUInstanceDecision::changedClip(const InstanceChangedArgs& args)
+{
+    update(args.time);
 }
 
 void

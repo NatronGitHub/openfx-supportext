@@ -20,7 +20,7 @@
 /*
  * OFX::GPUInstanceDecision (doc/gpu-filters.md, Section 9): the one writer of an instance's GPU "supported"
  * properties, and the render's per-frame check, both from declared rules: a Choice parameter and the options that
- * need the CPU. Needs only the Support library (no GPU backend), so that a plug-in base class such as
+ * need the CPU, or a predicate of the render time and the parameters that it reads. Needs only the Support library (no GPU backend), so that a plug-in base class such as
  * Transform3x3Plugin holds one whether or not its plug-ins link the GPU layer.
  *
  * The instance turns its GPU APIs off only while no rule's parameter varies (neither animated, keyed nor driven by an
@@ -33,6 +33,7 @@
 #ifndef openfx_supportext_ofxsGPUDecision_h
 #define openfx_supportext_ofxsGPUDecision_h
 
+#include <functional>
 #include <initializer_list>
 #include <string>
 #include <type_traits>
@@ -71,6 +72,12 @@ public:
     /// The CPU is needed where param has one of these option indices
     void cpuWhen(ChoiceParam& param, std::initializer_list<int> options);
 
+    /// The CPU is needed where needs(time) is true. params: the parameters that needs reads, which keep the GPU
+    /// declared while one of them varies, and whose changes changedParam() follows (null entries, parameters that the
+    /// plug-in doesn't have, are left out). A predicate that reads a clip (its components, say) is followed by
+    /// changedClip().
+    void cpuWhen(std::initializer_list<ValueParam*> params, std::function<bool(double)> needs);
+
     /// Sets the instance's properties from the rules: "false" for every declared API, both of its modes, while no
     /// rule's parameter varies and a rule matches at time; else "true" for the declared ones. Nothing without rules
     /// or declared APIs.
@@ -78,6 +85,9 @@ public:
 
     /// update(args.time) if name is the name of a rule's parameter
     void changedParam(const InstanceChangedArgs& args, const std::string& name);
+
+    /// update(args.time), for the plug-in's changedClip(): a predicate may read the clips
+    void changedClip(const InstanceChangedArgs& args);
 
     /// Whether the rules need the CPU at time
     bool needsCPU(double time) const;
@@ -102,8 +112,8 @@ public:
 private:
     struct Rule
     {
-        ChoiceParam* param;
-        std::vector<int> options;
+        std::vector<ValueParam*> params; // (not owned)
+        std::function<bool(double)> needs;
     };
 
     bool varies() const;

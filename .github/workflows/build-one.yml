@@ -249,6 +249,18 @@ jobs:
           tmp=$(cygpath -u "$RUNNER_TEMP" 2>/dev/null || echo "$RUNNER_TEMP")
           grep -E "^[0-9]+/[0-9]+ Testing: functional_transform3x3_paths|^infinite samples:|^transform3x3 paths: [0-9]+ checks" \
             "$tmp/supportext-cmake-tests/Testing/Temporary/LastTest.log"
+      - name: Transform3x3 motion blur twins
+        # functional_gpu_transform3x3 (and its _device build) count the motion blur's outputs at another sample count
+        # and Feline's outputs of another class, under twin bounds set just above the largest count of the CI
+        # platforms, and print the strict checks that are expected failures (doc/gpu-filters.md Section 8.2): printed
+        # here, since ctest shows a passing test's output only on failure, from ctest's log of the run above
+        if: ${{ !cancelled() && steps.functional.outcome != 'skipped' }}
+        timeout-minutes: 2
+        run: |
+          set -eo pipefail
+          tmp=$(cygpath -u "$RUNNER_TEMP" 2>/dev/null || echo "$RUNNER_TEMP")
+          grep -E "^[0-9]+/[0-9]+ Testing: functional_gpu_transform3x3|twin: [1-9]|, [1-9][0-9]* of its class past R12|^XFAIL: motion blur|^motion blur twins:|^Feline on the special plate:" \
+            "$tmp/supportext-cmake-tests/Testing/Temporary/LastTest.log"
       - name: GPU reference cancellation counts
         # functional_gpu_reference counts the samples that only its cancellation terms accept, under a ceiling set
         # just above the largest count of the CI platforms: printed here, since ctest shows a passing test's output

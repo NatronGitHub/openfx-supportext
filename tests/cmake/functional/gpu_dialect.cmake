@@ -1,5 +1,6 @@
 # functional_gpu_dialect_opencl and functional_gpu_dialect_metal: the basic kernels (gpu/ofxsGPUBasics.h), the
-# resampling kernels (gpu/ofxsGPUResample.h, with program-scope tables) and the test kernels (gpu_test_kernels.h)
+# resampling kernels (gpu/ofxsGPUResample.h, with program-scope tables), Transform3x3's (gpu/ofxsGPUTransform3x3.h) and
+# the test kernels (gpu_test_kernels.h)
 # compile as OpenCL C 1.2 (with a clang that compiles OpenCL C: -x cl -cl-std=CL1.2, warnings as errors, so that an
 # unsuffixed floating literal, a double constant in OpenCL C, fails, and -pedantic, so
 # that a clang extension such as a variadic macro, which other OpenCL compilers reject, fails) and as MSL 3.0
@@ -12,7 +13,7 @@ if(NOT COMPILER)
 endif()
 file(MAKE_DIRECTORY "${WORK}")
 set(_src "${WORK}/kernels_${BACKEND}.src")
-file(WRITE "${_src}" "#include \"ofxsGPUBasics.h\"\n#include \"ofxsGPUResample.h\"\n#include \"gpu_test_kernels.h\"\n")
+file(WRITE "${_src}" "#include \"ofxsGPUBasics.h\"\n#include \"ofxsGPUResample.h\"\n#include \"ofxsGPUTransform3x3.h\"\n#include \"gpu_test_kernels.h\"\n")
 set(_includes "-I${SUPPORTEXT}/gpu" "-I${TESTS}")
 if(BACKEND STREQUAL "opencl")
   set(_cmd "${COMPILER}" -x cl -cl-std=CL1.2 -Xclang -finclude-default-header -fsyntax-only -Wall -pedantic -Werror

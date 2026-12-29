@@ -68,6 +68,10 @@
 #include "ofxsCoords.h"
 #include "ofxsTime.h"
 #include "ofxsRGBAProcessing.h" // ofxsMaskRoDExcludesRenderWindow
+#include "ofxGPURender.h" // kOfxStatGPURenderFailed
+#ifdef OFXS_TRANSFORM3X3_GPU
+#include "ofxsTransform3x3GPU.h"
+#endif
 
 // the parameter ranges and default coordinate systems left to Support (DaVinci Resolve clamps params without a range)
 #ifndef OFXS_SUPPORT_HAS_SPEC_PARAM_DEFAULTS
@@ -208,9 +212,37 @@ Transform3x3Plugin::Transform3x3Plugin(OfxImageEffectHandle handle,
             _shuttercustomoffset->setEnabled(!directionalBlur);
         }
     }
-    // Rows (compat) has no GPU path (a compat option): its index in the set of all the options is its enum value
+    // What the GPU doesn't render (transform3x3ProcessGPU, doc/gpu-filters.md, Section 8.1). Rows: its row buffer has no
+    // GPU path yet, and the per-pixel Rows differs from it beyond rounding (Section 5.4); Rows (compat), a compat option,
+    // has none. Their indices in the set of all the options are their enum values.
     if ( _downscale && (_downscaleOptions == eFilterDownscaleSetAll) ) {
-        _gpu.cpuWhen(*_downscale, { static_cast<int>(eFilterDownscaleRowsCompat) });
+        _gpu.cpuWhen( *_downscale, { static_cast<int>(eFilterDownscaleRows), static_cast<int>(eFilterDownscaleRowsCompat) } );
+    }
+    // the directional blur, whose samples have weights
+    if (_directionalBlur) {
+        BooleanParam* const directionalBlur = _directionalBlur;
+        _gpu.cpuWhen( { directionalBlur }, [directionalBlur](double time) { return directionalBlur->getValueAtTime(time); } );
+    } else if (_paramsType == eTransform3x3ParamsTypeDirBlur) {
+        _gpu.cpuWhen( {}, [](double) { return true; } );
+    }
+    // a channel selector that leaves channels out: the GPU's mask and Mix copy no channel back
+    if (_process.r || _process.g || _process.b || _process.a) {
+        const OfxsProcessParams process = _process;
+        _gpu.cpuWhen( { process.r, process.g, process.b, process.a }, [process](double time) {
+            const OfxsProcessChannels c = process.atTime(time);
+
+            return !(c.r && c.g && c.b && c.a);
+        } );
+    }
+    // an integer depth or two components (XY): the kernels are tested on float RGBA, RGB and Alpha only (an unconnected
+    // output has no depth yet); changedClip follows them
+    {
+        Clip* const dst = _dstClip;
+        _gpu.cpuWhen( {}, [dst](double) {
+            const BitDepthEnum depth = dst->getPixelDepth();
+
+            return ( (depth != eBitDepthFloat) && (depth != eBitDepthNone) ) || (dst->getPixelComponentCount() == 2);
+        } );
     }
     _gpu.update(0.); // while it turns the GPU off, the parameters are constant, so any time gives the same
 }
@@ -546,6 +578,17 @@ Transform3x3Plugin::setupAndProcess(Transform3x3ProcessorBase &processor,
         }
     }
 
+    // a GPU render (Section 9.3 of doc/gpu-filters.md: render() checked the API and the parameters first) renders what
+    // the processor was set up with on the GPU, in a build with the component TRANSFORM3X3_GPU; else it is refused
+    if (args.isEnabledOpenCLRender || args.isEnabledMetalRender || args.isEnabledMetalTextureRender || args.isEnabledCudaRender) {
+#ifdef OFXS_TRANSFORM3X3_GPU
+        transform3x3ProcessGPU(processor, args);
+
+        return;
+#else
+        throwSuiteStatusException(kOfxStatGPURenderFailed);
+#endif
+    }
     // Call the base class process member, this will call the derived templated process code
     processor.process();
 } // setupAndProcess
@@ -1758,6 +1801,14 @@ Transform3x3Plugin::getInverseTransformsBlur(double time,
     }
 
     return invtransformsize;
+}
+
+void
+Transform3x3Plugin::changedClip(const InstanceChangedArgs &args,
+                                const string &clipName)
+{
+    (void)clipName;
+    _gpu.changedClip(args);
 }
 
 // override changedParam

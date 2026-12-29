@@ -13,6 +13,9 @@
 // - a descriptor that declares no GPU API, or a host without the GPU properties: nothing is written;
 // - the provisional HIP and SYCL properties (OFXS_GPU_PROVISIONAL_APIS) follow the rules, and an undeclared one is
 //   never written;
+// - predicate rules (cpuWhen with the parameters that a predicate reads): a predicate on a Boolean param follows it as
+//   the Choice rule does (changedParam(), keys), and a predicate that reads no parameter, such as the source clip's
+//   components, is followed by changedClip();
 // - the render's check passes a CPU render at any time, refuses a GPU API that the descriptor didn't declare (a
 //   Metal texture render where only Metal buffers are declared too), and passes an OpenCL render where only OpenCL
 //   images are declared (an OpenCL host enables the API when either of its modes is "true").
@@ -55,6 +58,29 @@ public:
     }
 
     OFX::GPUInstanceDecision gpu;
+
+private:
+    void render(const OFX::RenderArguments& /*args*/) OVERRIDE {}
+};
+
+// predicate rules: the CPU where the Boolean param "flag" is true, or where the source is "gray" (what a plug-in reads
+// of its source clip, here set by the test)
+class PredicateEffect
+    : public OFX::ImageEffect
+{
+public:
+    explicit PredicateEffect(OfxImageEffectHandle handle)
+        : OFX::ImageEffect(handle)
+        , gpu(*this)
+    {
+        OFX::BooleanParam* flag = fetchBooleanParam("flag");
+        // a null entry, a parameter that the plug-in doesn't have, is left out
+        gpu.cpuWhen( { flag, nullptr }, [flag](double time) { return flag->getValueAtTime(time); } );
+        gpu.cpuWhen( {}, [this](double) { return gray; } );
+    }
+
+    OFX::GPUInstanceDecision gpu;
+    bool gray = false;
 
 private:
     void render(const OFX::RenderArguments& /*args*/) OVERRIDE {}
@@ -111,9 +137,10 @@ struct Instance
 const std::vector<std::string> kAll(6, "true");
 const std::vector<std::string> kOff(6, "false");
 
-// the status that the render's check throws (0: none)
+// the status that the render's check throws (0: none); E: TestEffect or PredicateEffect
+template <class E>
 int
-checkStatus(const TestEffect& e,
+checkStatus(const E& e,
             double time,
             bool openCL,
             bool metal = false,
@@ -237,6 +264,54 @@ main()
         e.gpu.changedParam(a, "filter");
         check(mock.props.s[kOfxImageEffectPropHIPRenderSupported] == std::vector<std::string>{ "true" },
               "another option: HIP true again");
+    }
+
+    // predicate rules: a Boolean param, and what the plug-in reads of a clip
+    {
+        SxMock::Effect mock(NULL);
+        for (const char* m : kModes) {
+            mock.props.s[m] = { "true" };
+        }
+        SxMock::Param& flag = mock.addParam("flag", kOfxParamTypeBoolean, V{0.});
+        flag.props.i[kOfxParamPropIsAnimating] = { 0 };
+        mock.addParam("other", kOfxParamTypeChoice, V{0.});
+        PredicateEffect e( mock.handle() );
+        const auto modes = [&mock]() {
+            std::vector<std::string> r;
+            for (const char* m : kModes) {
+                r.push_back(mock.props.s[m].empty() ? std::string() : mock.props.s[m][0]);
+            }
+
+            return r;
+        };
+        OFX::InstanceChangedArgs a = OFX::InstanceChangedArgs();
+        a.reason = OFX::eChangeUserEdit;
+        e.gpu.update(0.);
+        check(modes() == kAll, "predicates: neither holds, every declared mode is true");
+        check(checkStatus(e, 0., true) == 0, "predicates: neither holds, a GPU render passes");
+        flag.value[0] = 1.;
+        e.gpu.changedParam(a, "other");
+        check(modes() == kAll, "predicates: a change of a param that no predicate reads writes nothing");
+        e.gpu.changedParam(a, "flag");
+        check(modes() == kOff, "predicates: the Boolean param on, every declared mode is false");
+        check(checkStatus(e, 0., true) == kOfxStatGPURenderFailed, "predicates: the Boolean param on, a GPU render is refused");
+        flag.value[0] = 0.;
+        e.gpu.changedParam(a, "flag");
+        check(modes() == kAll, "predicates: the Boolean param off again, true");
+        e.gray = true;
+        check(modes() == kAll && checkStatus(e, 0., true) == kOfxStatGPURenderFailed,
+              "predicates: the clip predicate holds, the render's check refuses before any update");
+        e.gpu.changedClip(a);
+        check(modes() == kOff, "predicates: changedClip() follows the clip predicate");
+        e.gray = false;
+        e.gpu.changedClip(a);
+        check(modes() == kAll, "predicates: changedClip() turns the GPU on again");
+        flag.value[0] = 1.;
+        flag.keys = { 0., 10. };
+        flag.rate = { -0.1 }; // true at time 0, false after it
+        e.gpu.update(0.);
+        check(modes() == kAll, "predicates: the Boolean param keyed, the GPU stays declared");
+        check(e.gpu.needsCPU(0.) && !e.gpu.needsCPU(6.), "predicates: keyed, needsCPU follows the time");
     }
 
     return SxCheck::summary("gpu decision");

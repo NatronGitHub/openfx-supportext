@@ -174,15 +174,28 @@ typedef struct OfxsGPUGather2DParams
 // position of its centre. The inverse transform H (output to source pixel coordinates) is given by the homogeneous
 // image p0 of the centre of the pixel origin (the window's first) and H's first two columns hx and hy, each component a
 // float-float pair (hi, lo) that the host computes in double (Section 3.1).
+// The inverse transform of a launch (output to source, pixel coordinates) and what depends on it alone: the fields
+// that the motion blur's samples change (doc/gpu-filters.md, Section 8.1), one table entry per transform
+typedef struct OfxsGPUTransformMatrix
+{
+    float p0[6]; // the homogeneous image of the centre of the pixel OfxsGPUTransformParams::origin: x, y, z, each hi then lo
+    float hx[6]; // H's first column, hi then lo
+    float hy[6]; // H's second column
+    float h2[6]; // H's third column, for the images of the pixels' corners (Box under a perspective)
+    float J[8]; // an affine transform's derivatives (Jxx, Jxy, Jyx, Jyy) (ofxsFilterHomographyJacobian), each hi then lo
+    int levels[8]; // an affine transform's supersampling levels (isx, isy) for the derivatives that
+                   // ofxsFilterTransformPixel keeps, at 2 (xin + 2 yin): along x if xin, along y if yin
+    int affine; // 1: the last row of the transform is (0, 0, z): J and the levels are the host's
+    int edgeCut; // 1: Black Outside's antialiased edge (transform3x3EdgeCutOf), with edgeBox and the RoD
+    OfxsGPUWindow edgeBox; // the output pixels that may get the filter at the edge (OfxsFilterEdge::box)
+} OfxsGPUTransformMatrix;
+
 typedef struct OfxsGPUTransformParams
 {
     OfxsGPUWindow win;
     OfxsGPUImageDesc srcDesc;
     OfxsGPUImageDesc dstDesc;
     OfxsGPUWindow bounds; // the source's bounds, the rectangle of the edge mode of the taps
-    float p0[6]; // x, y, z, each hi then lo
-    float hx[6];
-    float hy[6];
     float bc[32]; // the (B, C) filters' weight polynomials (ofxsFilterBCPolynomialsOf), [t][k] as hi then lo
     int filter; // OFXS_GPU_FILTER_*
     int blackOutside; // 1: taps outside the bounds are black; 0: they repeat the edge pixels
@@ -190,25 +203,68 @@ typedef struct OfxsGPUTransformParams
                    // nearest taps (eFilterClampNegative's Deringing)
     int clipNegative; // 1: negative results are 0 (eFilterClampNegative's Clamp)
     // the downscale paths (doc/gpu-filters.md, Sections 3.2, 4.3 and 5)
-    float J[8]; // an affine transform's derivatives (Jxx, Jxy, Jyx, Jyy) (ofxsFilterHomographyJacobian), each hi then lo
     float margin[2]; // the edge's margin, kOfxsFilterEdgeMargin, hi then lo
     float scalesDown2[2]; // the square of the width that scales down, (1 + kOfxsFilterScalesDownTolerance)^2, hi then lo
-    OfxsGPUWindow edgeBox; // the output pixels that may get the filter at the edge (OfxsFilterEdge::box)
     OfxsGPUWindow rod; // the source's region of definition, which the edge reaches (OfxsFilterEdge::rod), and beyond
                        // which Exact's taps are black with Black Outside (ofxsFilterPrefilterTapIndex)
-    int levels[8]; // an affine transform's supersampling levels (isx, isy) for the derivatives that
-                   // ofxsFilterTransformPixel keeps, at 2 (xin + 2 yin): along x if xin, along y if yin
-    int affine; // 1: the last row of the transform is (0, 0, z): J and the levels are the host's
-    int edgeCut; // 1: Black Outside's antialiased edge (transform3x3EdgeCutOf), with edgeBox and rod
     int edgeGrows; // OfxsFilterEdge::grows
     float reach; // how far Supersampling's filter reaches beyond the footprint (ofxsFilterEdgeReach): 0 for Impulse and Box
-    float h2[6]; // H's third column, hi then lo, for the images of the pixels' corners (Box under a perspective)
     int downscale; // OFXS_GPU_DOWNSCALE_*: the path whose edge (edgeBox, the reach) and kernel these are
     int clampRange; // Exact with deringing: 1, the range of every tap (eFilterClampSourceRange's Clamp); 0, each pass
                     // to its taps' range (eFilterClampNegative's Deringing)
-    int origin[2]; // the output pixel (x, y) whose centre's image is p0: the kernels' offsets are from it, so that a
+    int origin[2]; // the output pixel (x, y) whose centre's image is m.p0: the kernels' offsets are from it, so that a
                    // launch over a band of the window computes the positions of the whole window's launch (Section 7.3)
+    OfxsGPUTransformMatrix m; // the transform, which the kernels copy to private memory for the device functions
 } OfxsGPUTransformParams;
+
+// The state planes of ofxsGPUTransformMotionBlur, each 4 floats per pixel
+#define OFXS_GPU_MB_COUNTS 0 // the samples taken, the target count, the classes of the four channels (5 bits each)
+#define OFXS_GPU_MB_F_HI 1 // each channel's sum of its samples' limits, finite part, times 2^-12: hi
+#define OFXS_GPU_MB_F_LO 2 // lo
+#define OFXS_GPU_MB_Q_HI 3 // each channel's sum of the float squares of its finite plain samples, times 2^-12: hi
+#define OFXS_GPU_MB_Q_LO 4 // lo
+#define OFXS_GPU_MB_INF 5 // each channel's limits' coefficient of infinity (OfxsGPUSum::m): the +inf limits' count
+                          // minus the -inf ones', times 2^-12
+#define OFXS_GPU_MB_PLANES 6
+
+// ofxsGPUTransformMotionBlur (gpu/ofxsGPUTransform3x3.h, doc/gpu-filters.md, Section 8.2): one batch of the motion
+// blur's samples over the launch window, the transforms in a table (buffer 3), each pixel's state in a scratch buffer
+typedef struct OfxsGPUMotionBlurParams
+{
+    OfxsGPUWindow win;
+    OfxsGPUTransformParams t; // the filter, the images and the path of every sample; t.m and t.win are not used
+    int matrices; // the number of transforms in the table, N
+    int maxIt; // N_max, floor(40 Motion Blur)
+    int minIt; // N_min, max(13, floor(N_max / 3))
+    int seed; // the bits of the unsigned floor(65536 Motion Blur), the constant of the pixels' seeds
+    float maxErr2[2]; // the squared target error (Motion Blur / 1000)^2 times 2^-12, hi then lo (normalized samples)
+    int path; // OFXS_GPU_DOWNSCALE_NONE, _SUPERSAMPLING, _EXACT or _FELINE: the samples' path
+    int plain; // 1: Bilinear and Cubic without their limit (ofxsGPUInterpolateAs)
+    int batch; // the samples per pixel of this launch, at most
+    int first; // 1: the first launch: the state starts from no sample
+    int last; // 1: the last launch: the pixels are written to dst (t.dstDesc), the state is not
+    int stateX; // the pixel at index 0 of the state buffers
+    int stateY;
+    int stateStride; // the state's row stride, in pixels
+    int statePlane; // the floats of one plane of the state (OFXS_GPU_MB_*)
+} OfxsGPUMotionBlurParams;
+
+// ofxsGPUTransformPixelMap (gpu/ofxsGPUTransform3x3.h): the copy of a pixel map, the source pixel (xx x + xy y + x0,
+// yx x + yy y + y0) at output pixel (x, y) (Transform3x3PixelMap), clamped to the bounds without Black Outside
+typedef struct OfxsGPUPixelMapParams
+{
+    OfxsGPUWindow win;
+    OfxsGPUImageDesc srcDesc;
+    OfxsGPUImageDesc dstDesc;
+    int xx;
+    int xy;
+    int yx;
+    int yy;
+    int x0;
+    int y0;
+    int blackOutside;
+    int clipNegative;
+} OfxsGPUPixelMapParams;
 
 // ofxsGPUProbeSubnormals (Section 8.4): a launch of one work item
 typedef struct OfxsGPUProbeParams

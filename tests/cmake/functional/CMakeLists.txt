@@ -828,6 +828,15 @@ if(SX_GPU_CUDA AND NOT APPLE AND NOT WIN32)
   add_test(NAME functional_gpu_runtime_cuda_disabled COMMAND functional_gpu_runtime_cuda --disabled)
   set_tests_properties(functional_gpu_runtime_cuda_disabled PROPERTIES ENVIRONMENT "OFXS_GPU_DISABLE=OpenCL, CUDA"
                        FIXTURES_REQUIRED functional_gpu_runtime_cuda)
+  # the PTX compile is up to date once built: its depfile names the command's output (with Ninja, the only generator
+  # that reads depfiles here); a dry run of the target then has no work
+  if(CMAKE_GENERATOR MATCHES "Ninja")
+    add_test(NAME functional_gpu_runtime_cuda_ptx_uptodate
+             COMMAND "${CMAKE_COMMAND}" --build "${CMAKE_BINARY_DIR}" --target functional_gpu_runtime_cuda -- -n -d explain)
+    set_tests_properties(functional_gpu_runtime_cuda_ptx_uptodate PROPERTIES PASS_REGULAR_EXPRESSION "no work to do"
+                         FAIL_REGULAR_EXPRESSION "ptx" RESOURCE_LOCK sx_build_tree
+                         FIXTURES_REQUIRED functional_gpu_runtime_cuda)
+  endif()
   sx_test_module(functional_gpu_unload_cuda_module gpu_unload_module.cpp)
   supportext_add_sources(functional_gpu_unload_cuda_module COMPONENTS GPU GPU_CUDA)
   supportext_gpu_kernels(functional_gpu_unload_cuda_module sxGPUTestKernels SOURCES gpu_test_kernels.h
@@ -1011,7 +1020,33 @@ foreach(_d IN LISTS _sx_resample_devices)
     endif()
   endif()
   set_tests_properties(${_t} PROPERTIES SKIP_REGULAR_EXPRESSION "SKIPPED: " TIMEOUT 900 PROCESSORS 4 ENVIRONMENT "${_env}")
+  # functional_gpu_transform3x3_device${_suffix}, on the same device (below)
+  set(_t3 functional_gpu_transform3x3_device${_suffix})
+  sx_test_program(${_t3} gpu_transform3x3.cpp ${_file})
+  supportext_add_sources(${_t3} COMPONENTS GPU ${_component} TRANSFORM3X3 TRANSFORM3X3_GPU GPU_REFERENCE)
+  target_compile_definitions(${_t3} PRIVATE SX_TRANSFORM3X3_DEVICE=1)
+  if(_component MATCHES "GPU_HIP|GPU_SYCL")
+    target_compile_definitions(${_t3} PRIVATE OFXS_GPU_PROVISIONAL_APIS=1)
+  endif()
+  target_include_directories(${_t3} PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+  target_link_libraries(${_t3} PRIVATE Threads::Threads ${CMAKE_DL_LIBS})
+  sx_test_optimise(${_t3})
+  if(TARGET sx_hip_nvidia_shim AND _component STREQUAL "GPU_HIP")
+    add_dependencies(${_t3} sx_hip_nvidia_shim)
+  endif()
+  set_tests_properties(${_t3} PROPERTIES SKIP_REGULAR_EXPRESSION "SKIPPED: " TIMEOUT 900 PROCESSORS 4 ENVIRONMENT "${_env}")
 endforeach()
+# functional_gpu_transform3x3: Transform3x3's GPU render (gpu/ofxsGPUTransform3x3.h) in the C++ reference build against
+# its CPU render: the motion blur against renderRowsMotionBlur's loop, its ties at another count of samples bounded
+# (doc/gpu-filters.md, Section 8.2), its batches, and the copy of a pixel map (gpu_transform3x3.cpp); built with -O2, on
+# 4 threads under ctest. functional_gpu_transform3x3_device (and _cuda, _hip, _sycl, as functional_gpu_resample_device):
+# the same on the device, and the entry point transform3x3ProcessGPU (component TRANSFORM3X3_GPU)
+sx_test_program(functional_gpu_transform3x3 gpu_transform3x3.cpp)
+supportext_add_sources(functional_gpu_transform3x3 COMPONENTS TRANSFORM3X3 GPU_REFERENCE)
+target_include_directories(functional_gpu_transform3x3 PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+target_link_libraries(functional_gpu_transform3x3 PRIVATE Threads::Threads)
+sx_test_optimise(functional_gpu_transform3x3)
+set_tests_properties(functional_gpu_transform3x3 PROPERTIES PROCESSORS 4 ENVIRONMENT "SX_GPU_RESAMPLE_THREADS=4")
 sx_test_program(functional_choice_by_id choice_by_id.cpp)
 supportext_add_sources(functional_choice_by_id COMPONENTS SHUTTER RAMP TRANSFORM_INTERACT GENERATOR)
 # the threads case runs the fake host's std::thread suite (SxMock::setThreads)

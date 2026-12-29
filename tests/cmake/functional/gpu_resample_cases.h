@@ -1,7 +1,8 @@
 // The cases of the GPU resampling tests (doc/gpu-filters.md, Sections 6 and 10), shared by functional_gpu_resample
-// (the C++ reference build) and functional_gpu_resample_runtime (a device): the source plates, the CPU render of
-// Downscale Filtering None (ofxsFilterTransformCentre and ofxsFilterInterpolate2D, the plug-ins' own functions), the
-// threshold of Section 6 per output sample, and the statistics of a comparison.
+// (the C++ reference build) and functional_gpu_resample_device (a device), and the plates and device images of
+// functional_gpu_transform3x3: the source plates, the device's images, the CPU render of Downscale Filtering None
+// (ofxsFilterTransformCentre and ofxsFilterInterpolate2D, the plug-ins' own functions), the threshold of Section 6 per
+// output sample, and the statistics of a comparison.
 //
 // The threshold: R12, max(1e-5 |c|, 1e-6), plus T_path of the per-pixel interpolation, the two passes' float
 // weights (2^-20 times the sum of the absolute values of a pass) and float sums (2 n u times the sum of the absolute
@@ -12,14 +13,19 @@
 #define SX_TEST_GPU_RESAMPLE_CASES_H
 
 #include <algorithm>
+#include <atomic>
 #include <cfloat>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
+#include <exception>
 #include <limits>
 #include <memory>
+#include <mutex>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include "MockHost.h"
@@ -44,6 +50,50 @@ filterName(OFX::FilterEnum f)
                                             "Mitchell", "Parzen", "Notch", "Lanczos4", "Lanczos6", "Sinc4" };
 
     return names[(int)f];
+}
+
+// The checks' threads (both GPU resampling tests and functional_gpu_transform3x3): $SX_GPU_RESAMPLE_THREADS, or one per
+// hardware thread
+inline std::size_t
+checkThreads()
+{
+    const char* env = std::getenv("SX_GPU_RESAMPLE_THREADS");
+    const int n = env ? std::atoi(env) : 0;
+    const unsigned hw = std::thread::hardware_concurrency();
+
+    return (n > 0) ? (std::size_t)n : (hw > 0) ? (std::size_t)hw : 1;
+}
+
+// f(i) for each i in [0, n), on checkThreads() threads, this one included; the first exception is rethrown here
+template <class F>
+void
+parallelFor(std::size_t n,
+            const F& f)
+{
+    std::atomic<std::size_t> next(0);
+    std::mutex m;
+    std::exception_ptr error;
+    const auto worker = [&]() {
+        for (std::size_t i = next++; i < n; i = next++) {
+            try {
+                f(i);
+            } catch (...) {
+                const std::lock_guard<std::mutex> lock(m);
+                error = error ? error : std::current_exception();
+            }
+        }
+    };
+    std::vector<std::thread> threads;
+    for (std::size_t t = 1; t < (std::min)(checkThreads(), n); ++t) {
+        threads.emplace_back(worker);
+    }
+    worker();
+    for (std::thread& t : threads) {
+        t.join();
+    }
+    if (error) {
+        std::rethrow_exception(error);
+    }
 }
 
 // An RGBA float plate of the fake host
@@ -169,6 +219,39 @@ fill(Plate& p,
         }
     }
 }
+
+#ifdef SX_GPU_RUNTIME_DEVICE_H
+// (with gpu_runtime_device.h, included first: the device programs)
+// a float RGBA image of the fake host whose data is a device buffer
+struct DeviceImage
+{
+    SxGPU::Device& dev;
+    void* buffer;
+    std::size_t bytes;
+    SxMock::Props props;
+    std::unique_ptr<OFX::Image> image;
+
+    DeviceImage(SxGPU::Device& d,
+                const OfxRectI& b,
+                const float* init)
+        : dev(d)
+        , bytes( (std::size_t)(b.x2 - b.x1) * (std::size_t)(b.y2 - b.y1) * 4 * sizeof(float) )
+    {
+        std::vector<float> zero;
+        if (!init) {
+            zero.assign(bytes / sizeof(float), -12345.f);
+            init = zero.data();
+        }
+        buffer = dev.newBuffer(bytes, init);
+        SxMock::setImageProps(props, buffer, b, b, kOfxImageComponentRGBA, kOfxBitDepthFloat, kOfxImageUnPreMultiplied, "img");
+        image.reset( new OFX::Image( props.handle() ) );
+    }
+
+    ~DeviceImage() { dev.release(buffer); }
+    DeviceImage(const DeviceImage&) = delete;
+    DeviceImage& operator=(const DeviceImage&) = delete;
+};
+#endif
 
 // the CPU render of Downscale Filtering None: the source position of each pixel's centre, interpolated
 template <OFX::FilterEnum filter, bool clamp>

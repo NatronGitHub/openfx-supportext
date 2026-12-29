@@ -91,6 +91,12 @@
 #                       time; OFX has no SYCL properties yet: the target must define OFXS_GPU_PROVISIONAL_APIS
 #                       (ofxsGPUProvisional.h); on platforms other than Apple's; call supportext_add_sources() with it
 #                       before supportext_gpu_kernels(); not in ALL
+#   TRANSFORM3X3_GPU    ofxsTransform3x3GPU.cpp, the GPU render of Transform3x3Plugin (doc/gpu-filters.md, Section 8),
+#                       with its kernels (gpu/ofxsGPUTransform3x3.h, gpu/ofxsGPUBasics.h) embedded by
+#                       supportext_gpu_kernels() as ofxsTransform3x3Kernels, and OFXS_TRANSFORM3X3_GPU, with which
+#                       Transform3x3Plugin renders on the GPU (+ TRANSFORM3X3, GPU); the target compiles TRANSFORM3X3
+#                       itself (not from supportext_object_library(), which refuses this component); give GPU_CUDA,
+#                       GPU_HIP and GPU_SYCL in the same supportext_add_sources() call or an earlier one; not in ALL
 # Options:
 #   ALL     every component above but GPU and GPU_REFERENCE, plus OPENGL (not OSMESA); GRAINFIT downloads pocketfft
 #           unless -DSUPPORTEXT_POCKETFFT=<path> gives it (offline builds)
@@ -130,9 +136,9 @@
 # from another directory, the library would also get that directory's compile definitions, options and include
 # directories. OBJECTS <name> links <name>'s objects into <target> instead of compiling those components again: a later
 # COMPONENTS that lists one of them adds no source, and one that <target> already compiles is an error (its symbols
-# would be defined twice). GRAINFIT, OPENMP, OSMESA and the GPU backends (GPU, GPU_REFERENCE, GPU_CUDA, GPU_HIP,
-# GPU_SYCL) can't be shared: they also set up the target that compiles them (ALL includes two of them); GPU_DECISION
-# can. <target> must be a MODULE, a SHARED library or an executable. Every
+# would be defined twice). GRAINFIT, OPENMP, OSMESA, the GPU backends (GPU, GPU_REFERENCE, GPU_CUDA, GPU_HIP,
+# GPU_SYCL) and TRANSFORM3X3_GPU can't be shared: they also set up the target that compiles them (ALL includes two of
+# them); GPU_DECISION can. <target> must be a MODULE, a SHARED library or an executable. Every
 # target that links the objects must be compiled with the same definitions that change class layouts, and the same ABI
 # options (-std, RTTI, exceptions), as <plug-in target> (the One Definition Rule, above): nothing checks it. Plug-in
 # targets of add_ofx_plugin() with the same openfx are, unless one of them adds or removes such a definition or option
@@ -398,7 +404,7 @@ function(supportext_add_sources TARGET)
       OGL_FUNCTIONS EGL PIN_LIBRARY OPENMP GRAINFIT)
   set(_internal GLAD OPENGL OSMESA)
   # components that ALL leaves out
-  set(_optional GPU GPU_REFERENCE GPU_CUDA GPU_HIP GPU_SYCL)
+  set(_optional GPU GPU_REFERENCE GPU_CUDA GPU_HIP GPU_SYCL TRANSFORM3X3_GPU)
   set(_THREADS_SOURCES            ofxsThreadSuite.cpp)
   set(_FILEOPEN_SOURCES           ofxsFileOpen.cpp)
   set(_LUT_SOURCES                ofxsLut.cpp)
@@ -443,6 +449,8 @@ function(supportext_add_sources TARGET)
   set(_GPU_HIP_DEPENDS            GPU)
   set(_GPU_SYCL_SOURCES           ofxsGPUSYCL.cpp)
   set(_GPU_SYCL_DEPENDS           GPU)
+  set(_TRANSFORM3X3_GPU_SOURCES   ofxsTransform3x3GPU.cpp)
+  set(_TRANSFORM3X3_GPU_DEPENDS   TRANSFORM3X3 GPU)
   # components that call OpenGL, or use dlopen (glad, EGL)
   set(_gl_components TEXT OVERLAY POSITION_INTERACT TRANSFORM_INTERACT RECTANGLE_INTERACT
       GENERATOR RAMP TRACKING GLAD OGL_FUNCTIONS OPENGL)
@@ -570,6 +578,22 @@ function(supportext_add_sources TARGET)
     target_compile_definitions(${TARGET} PRIVATE OFXS_GPU_HAVE_SYCL=1)
   endif()
 
+  if("TRANSFORM3X3_GPU" IN_LIST _done AND NOT "TRANSFORM3X3_GPU" IN_LIST _added)
+    # OFXS_TRANSFORM3X3_GPU must reach ofxsTransform3x3.cpp: an object library compiled it without
+    get_property(_linked TARGET ${TARGET} PROPERTY SUPPORTEXT_OBJECTS)
+    foreach(_o ${_linked})
+      get_property(_components TARGET ${_o} PROPERTY SUPPORTEXT_COMPONENTS)
+      if("TRANSFORM3X3" IN_LIST _components)
+        message(FATAL_ERROR "supportext_add_sources(${TARGET} TRANSFORM3X3_GPU): ${_o} compiles TRANSFORM3X3 without "
+          "OFXS_TRANSFORM3X3_GPU: leave TRANSFORM3X3 out of the object library of a target that renders on the GPU")
+      endif()
+    endforeach()
+    # after the backends above, whose compilers supportext_gpu_kernels() needs
+    target_compile_definitions(${TARGET} PRIVATE OFXS_TRANSFORM3X3_GPU=1)
+    supportext_gpu_kernels(${TARGET} ofxsTransform3x3Kernels
+                           SOURCES "${_dir}/gpu/ofxsGPUTransform3x3.h" "${_dir}/gpu/ofxsGPUBasics.h")
+  endif()
+
   if("GPU_REFERENCE" IN_LIST _done AND NOT "GPU_REFERENCE" IN_LIST _added)
     target_include_directories(${TARGET} PRIVATE "${_dir}/gpu")
     target_compile_definitions(${TARGET} PRIVATE OFXS_GPU_BACKEND_CPP=1)
@@ -622,7 +646,7 @@ function(supportext_object_library NAME)
   endif()
   # the components that also set up the target that compiles them (pocketfft's download and include directory,
   # OpenMP's flags, HAVE_OSMESA, the GPU backends' compilers and definitions), refused before any of that setup runs
-  set(_refused GRAINFIT OPENMP OSMESA GPU GPU_REFERENCE GPU_CUDA GPU_HIP GPU_SYCL)
+  set(_refused GRAINFIT OPENMP OSMESA GPU GPU_REFERENCE GPU_CUDA GPU_HIP GPU_SYCL TRANSFORM3X3_GPU)
   foreach(_c ${_arg_COMPONENTS})
     string(TOUPPER "${_c}" _c)
     if(_c STREQUAL "ALL")
@@ -949,6 +973,11 @@ function(_supportext_cuda_ptx TARGET NAME PTX WRAPPER SOURCES DIRS GPU_DIR)
     list(APPEND _inc "-I${_d}")
   endforeach()
   _supportext_device_depends("${PTX}.raw" "${DIRS}" "${GPU_DIR}")
+  if(_depargs)
+    # the depfile's target is the custom command's OUTPUT, not the intermediate file that clang writes: Ninja otherwise
+    # finds the depfile naming another output and runs the command at every build
+    list(APPEND _depargs -MT "${PTX}")
+  endif()
   # precise math, each option at clang's CUDA default but spelled out: subnormals kept, no approximate
   # transcendental functions, contraction into fma as nvcc's -fmad=true; division and the square root are the
   # correctly rounded div.rn and sqrt.rn, clang's default; never fast math
