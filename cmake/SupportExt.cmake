@@ -949,6 +949,11 @@ function(_supportext_cuda_ptx TARGET NAME PTX WRAPPER SOURCES DIRS GPU_DIR)
     list(APPEND _inc "-I${_d}")
   endforeach()
   _supportext_device_depends("${PTX}.raw" "${DIRS}" "${GPU_DIR}")
+  if(_depargs)
+    # the depfile's target is the custom command's OUTPUT, not the intermediate file that clang writes: Ninja otherwise
+    # finds the depfile naming another output and runs the command at every build
+    list(APPEND _depargs -MT "${PTX}")
+  endif()
   # precise math, each option at clang's CUDA default but spelled out: subnormals kept, no approximate
   # transcendental functions, contraction into fma as nvcc's -fmad=true; division and the square root are the
   # correctly rounded div.rn and sqrt.rn, clang's default; never fast math

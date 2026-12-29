@@ -828,6 +828,15 @@ if(SX_GPU_CUDA AND NOT APPLE AND NOT WIN32)
   add_test(NAME functional_gpu_runtime_cuda_disabled COMMAND functional_gpu_runtime_cuda --disabled)
   set_tests_properties(functional_gpu_runtime_cuda_disabled PROPERTIES ENVIRONMENT "OFXS_GPU_DISABLE=OpenCL, CUDA"
                        FIXTURES_REQUIRED functional_gpu_runtime_cuda)
+  # the PTX compile is up to date once built: its depfile names the command's output (with Ninja, the only generator
+  # that reads depfiles here); a dry run of the target then has no work
+  if(CMAKE_GENERATOR MATCHES "Ninja")
+    add_test(NAME functional_gpu_runtime_cuda_ptx_uptodate
+             COMMAND "${CMAKE_COMMAND}" --build "${CMAKE_BINARY_DIR}" --target functional_gpu_runtime_cuda -- -n -d explain)
+    set_tests_properties(functional_gpu_runtime_cuda_ptx_uptodate PROPERTIES PASS_REGULAR_EXPRESSION "no work to do"
+                         FAIL_REGULAR_EXPRESSION "ptx" RESOURCE_LOCK sx_build_tree
+                         FIXTURES_REQUIRED functional_gpu_runtime_cuda)
+  endif()
   sx_test_module(functional_gpu_unload_cuda_module gpu_unload_module.cpp)
   supportext_add_sources(functional_gpu_unload_cuda_module COMPONENTS GPU GPU_CUDA)
   supportext_gpu_kernels(functional_gpu_unload_cuda_module sxGPUTestKernels SOURCES gpu_test_kernels.h
