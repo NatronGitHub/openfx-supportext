@@ -51,16 +51,21 @@ static_assert(eFilterImpulse == OFXS_GPU_FILTER_IMPULSE && eFilterBox == OFXS_GP
               eFilterParzen == OFXS_GPU_FILTER_PARZEN && eFilterNotch == OFXS_GPU_FILTER_NOTCH &&
               eFilterLanczos4 == OFXS_GPU_FILTER_LANCZOS4 && eFilterLanczos6 == OFXS_GPU_FILTER_LANCZOS6 &&
               eFilterSinc4 == OFXS_GPU_FILTER_SINC4, "the kernels' filter codes are FilterEnum's");
-static_assert(sizeof(OfxsGPUTransformParams) == 480 && offsetof(OfxsGPUTransformParams, origin) == 472 &&
-              offsetof(OfxsGPUTransformParams, h2) == 440 && offsetof(OfxsGPUTransformParams, downscale) == 464 &&
-              offsetof(OfxsGPUTransformParams, clampRange) == 468 && offsetof(OfxsGPUTransformParams, J) == 312 &&
-              offsetof(OfxsGPUTransformParams, edgeBox) == 360 && offsetof(OfxsGPUTransformParams, levels) == 392 &&
-              offsetof(OfxsGPUTransformParams, reach) == 436 && offsetof(OfxsGPUTransformParams, srcDesc) == 16 &&
+static_assert(sizeof(OfxsGPUTransformMatrix) == 184 && offsetof(OfxsGPUTransformMatrix, hx) == 24 &&
+              offsetof(OfxsGPUTransformMatrix, hy) == 48 && offsetof(OfxsGPUTransformMatrix, h2) == 72 &&
+              offsetof(OfxsGPUTransformMatrix, J) == 96 && offsetof(OfxsGPUTransformMatrix, levels) == 128 &&
+              offsetof(OfxsGPUTransformMatrix, affine) == 160 && offsetof(OfxsGPUTransformMatrix, edgeCut) == 164 &&
+              offsetof(OfxsGPUTransformMatrix, edgeBox) == 168,
+              "OfxsGPUTransformMatrix layout");
+static_assert(sizeof(OfxsGPUTransformParams) == 480 && offsetof(OfxsGPUTransformParams, srcDesc) == 16 &&
               offsetof(OfxsGPUTransformParams, dstDesc) == 48 && offsetof(OfxsGPUTransformParams, bounds) == 80 &&
-              offsetof(OfxsGPUTransformParams, p0) == 96 && offsetof(OfxsGPUTransformParams, hx) == 120 &&
-              offsetof(OfxsGPUTransformParams, hy) == 144 && offsetof(OfxsGPUTransformParams, bc) == 168 &&
-              offsetof(OfxsGPUTransformParams, filter) == 296 && offsetof(OfxsGPUTransformParams, blackOutside) == 300 &&
-              offsetof(OfxsGPUTransformParams, deringing) == 304 && offsetof(OfxsGPUTransformParams, clipNegative) == 308,
+              offsetof(OfxsGPUTransformParams, bc) == 96 && offsetof(OfxsGPUTransformParams, filter) == 224 &&
+              offsetof(OfxsGPUTransformParams, blackOutside) == 228 && offsetof(OfxsGPUTransformParams, deringing) == 232 &&
+              offsetof(OfxsGPUTransformParams, clipNegative) == 236 && offsetof(OfxsGPUTransformParams, margin) == 240 &&
+              offsetof(OfxsGPUTransformParams, scalesDown2) == 248 && offsetof(OfxsGPUTransformParams, rod) == 256 &&
+              offsetof(OfxsGPUTransformParams, edgeGrows) == 272 && offsetof(OfxsGPUTransformParams, reach) == 276 &&
+              offsetof(OfxsGPUTransformParams, downscale) == 280 && offsetof(OfxsGPUTransformParams, clampRange) == 284 &&
+              offsetof(OfxsGPUTransformParams, origin) == 288 && offsetof(OfxsGPUTransformParams, m) == 296,
               "OfxsGPUTransformParams layout");
 
 /// v as the float pair hi + lo: hi = v rounded to float, lo = the remainder rounded to float (Section 3.1)
@@ -70,6 +75,66 @@ ofxsGPUSplitDouble(double v,
 {
     pair[0] = (float)v;
     pair[1] = (float)(v - (double)pair[0]);
+}
+
+/// The transform m of H (output to source, pixel coordinates) for kernels whose offsets are from the output pixel
+/// (originX, originY): the homogeneous image of that pixel's centre, H's columns, and for an affine transform its
+/// derivatives, the same at every pixel (t.z is H(2, 2)), and the supersampling levels for the derivatives that
+/// ofxsFilterTransformPixel keeps. No antialiased edge: ofxsGPUTransformMatrixEdgeSet sets it.
+inline void
+ofxsGPUTransformMatrixSet(OfxsGPUTransformMatrix& m,
+                          const Matrix3x3& H,
+                          int originX,
+                          int originY)
+{
+    const double x0 = (double)originX + 0.5;
+    const double y0 = (double)originY + 0.5;
+
+    for (int k = 0; k < 3; ++k) {
+        const double* r = H.m + 3 * k;
+        ofxsGPUSplitDouble(r[0] * x0 + r[1] * y0 + r[2], m.p0 + 2 * k);
+        ofxsGPUSplitDouble(r[0], m.hx + 2 * k);
+        ofxsGPUSplitDouble(r[1], m.hy + 2 * k);
+        ofxsGPUSplitDouble(r[2], m.h2 + 2 * k);
+    }
+    m.affine = ( (H(2,0) == 0.) && (H(2,1) == 0.) ) ? 1 : 0;
+    double J[4] = { 0., 0., 0., 0. };
+    if (m.affine) {
+        ofxsFilterHomographyJacobian( H, H * Point3D(x0, y0, 1.), J );
+    }
+    for (int k = 0; k < 4; ++k) {
+        ofxsGPUSplitDouble(J[k], m.J + 2 * k);
+    }
+    for (int c = 0; c < 4; ++c) {
+        const double Jx[2] = { (c & 1) ? J[0] : 0., (c & 1) ? J[1] : 0. }; // fx's derivatives, kept if x is inside
+        const double Jy[2] = { (c & 2) ? J[2] : 0., (c & 2) ? J[3] : 0. };
+        m.levels[2 * c] = ofxsFilterSuperLevel(Jx[0] * Jx[0] + Jy[0] * Jy[0]);
+        m.levels[2 * c + 1] = ofxsFilterSuperLevel(Jx[1] * Jx[1] + Jy[1] * Jy[1]);
+    }
+    m.edgeCut = 0;
+    m.edgeBox.x1 = m.edgeBox.y1 = m.edgeBox.x2 = m.edgeBox.y2 = 0;
+}
+
+/// Black Outside's antialiased edge of m for H, as transform3x3EdgeCutOf computes it: none without blackOutside, for
+/// Impulse, or where ofxsFilterEdgeBox finds no box (a corner of the source behind the camera), for the source's
+/// region of definition rod, the downscale path and grows (OfxsFilterEdge::grows)
+inline void
+ofxsGPUTransformMatrixEdgeSet(OfxsGPUTransformMatrix& m,
+                              const Matrix3x3& H,
+                              const OfxRectI& rod,
+                              FilterEnum filter,
+                              FilterDownscaleEnum downscale,
+                              bool grows,
+                              bool blackOutside)
+{
+    OfxsFilterEdge edge;
+
+    m.edgeCut = ( blackOutside && (filter != eFilterImpulse) &&
+                  ofxsFilterEdgeBox(H, rod, filter, downscale, grows, &edge) ) ? 1 : 0;
+    m.edgeBox.x1 = edge.box.x1;
+    m.edgeBox.y1 = edge.box.y1;
+    m.edgeBox.x2 = edge.box.x2;
+    m.edgeBox.y2 = edge.box.y2;
 }
 
 /// The transform and filter fields of p (not its window, images and bounds): the homogeneous image of the centre of
@@ -84,18 +149,9 @@ ofxsGPUTransformParamsSet(OfxsGPUTransformParams& p,
                           bool deringing,
                           bool clipNegative)
 {
-    const double x0 = (double)window.x1 + 0.5;
-    const double y0 = (double)window.y1 + 0.5;
-
     p.origin[0] = window.x1;
     p.origin[1] = window.y1;
-    for (int k = 0; k < 3; ++k) {
-        const double* r = H.m + 3 * k;
-        ofxsGPUSplitDouble(r[0] * x0 + r[1] * y0 + r[2], p.p0 + 2 * k);
-        ofxsGPUSplitDouble(r[0], p.hx + 2 * k);
-        ofxsGPUSplitDouble(r[1], p.hy + 2 * k);
-        ofxsGPUSplitDouble(r[2], p.h2 + 2 * k);
-    }
+    ofxsGPUTransformMatrixSet(p.m, H, window.x1, window.y1);
     std::memset( p.bc, 0, sizeof(p.bc) );
     if ( ofxsFilterIsBC(filter) ) {
         const OfxsFilterBCPolynomials b =
@@ -106,25 +162,8 @@ ofxsGPUTransformParamsSet(OfxsGPUTransformParams& p,
             }
         }
     }
-    // the derivatives of an affine transform, the same at every pixel (t.z is H(2, 2)), and the supersampling levels
-    // for the derivatives that ofxsFilterTransformPixel keeps
-    p.affine = ( (H(2,0) == 0.) && (H(2,1) == 0.) ) ? 1 : 0;
-    double J[4] = { 0., 0., 0., 0. };
-    if (p.affine) {
-        ofxsFilterHomographyJacobian( H, H * Point3D(x0, y0, 1.), J );
-    }
-    for (int k = 0; k < 4; ++k) {
-        ofxsGPUSplitDouble(J[k], p.J + 2 * k);
-    }
-    for (int c = 0; c < 4; ++c) {
-        const double Jx[2] = { (c & 1) ? J[0] : 0., (c & 1) ? J[1] : 0. }; // fx's derivatives, kept if x is inside
-        const double Jy[2] = { (c & 2) ? J[2] : 0., (c & 2) ? J[3] : 0. };
-        p.levels[2 * c] = ofxsFilterSuperLevel(Jx[0] * Jx[0] + Jy[0] * Jy[0]);
-        p.levels[2 * c + 1] = ofxsFilterSuperLevel(Jx[1] * Jx[1] + Jy[1] * Jy[1]);
-    }
     ofxsGPUSplitDouble(kOfxsFilterEdgeMargin, p.margin);
     ofxsGPUSplitDouble( (1. + kOfxsFilterScalesDownTolerance) * (1. + kOfxsFilterScalesDownTolerance), p.scalesDown2 );
-    p.edgeCut = 0;
     p.edgeGrows = 1;
     // ofxsFilterEdgeReach: 0 for Impulse and Box (no kernel), else the larger of a bilinear sample's and the support
     p.reach = (ofxsFilterRadius(filter) == 0) ? 0.f : (float)(std::max)( 0.5, ofxsFilterSupport(filter) );
@@ -154,17 +193,10 @@ ofxsGPUTransformDownscaleSet(OfxsGPUTransformParams& p,
 {
     assert( (downscale == eFilterDownscaleSupersampling) || (downscale == eFilterDownscaleExact) ||
             (downscale == eFilterDownscaleRows) || (downscale == eFilterDownscaleFeline) );
-    OfxsFilterEdge edge;
-    const FilterEnum filter = (FilterEnum)p.filter;
     p.downscale = (int)downscale;
     p.clampRange = (clampMode == FilterClampEnum::eFilterClampSourceRange) ? 1 : 0;
-    p.edgeCut = ( p.blackOutside && (filter != eFilterImpulse) &&
-                  ofxsFilterEdgeBox(H, rod, filter, downscale, grows, &edge) ) ? 1 : 0;
+    ofxsGPUTransformMatrixEdgeSet(p.m, H, rod, (FilterEnum)p.filter, downscale, grows, p.blackOutside != 0);
     p.edgeGrows = grows ? 1 : 0;
-    p.edgeBox.x1 = edge.box.x1;
-    p.edgeBox.y1 = edge.box.y1;
-    p.edgeBox.x2 = edge.box.x2;
-    p.edgeBox.y2 = edge.box.y2;
     p.rod.x1 = rod.x1;
     p.rod.y1 = rod.y1;
     p.rod.x2 = rod.x2;

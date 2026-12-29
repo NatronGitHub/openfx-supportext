@@ -654,31 +654,31 @@ ofxsGPUInterpolate(OFXS_GPU_CONSTANT const OfxsGPUTransformParams* p,
 // The homogeneous image t of the output point at offset (u, v) from the centre of the pixel p->origin: p0 + u hx +
 // v hy in float-float (u and v are exact floats: integers, or the half-integers of a pixel's corners)
 OFXS_GPU_FUNC void
-ofxsGPUHomogeneous(OFXS_GPU_CONSTANT const OfxsGPUTransformParams* p,
+ofxsGPUHomogeneous(OFXS_GPU_PRIVATE const OfxsGPUTransformMatrix* m,
                    float u,
                    float v,
                    OFXS_GPU_PRIVATE OfxsGPUFF* t)
 {
     for (int k = 0; k < 3; ++k) {
-        OfxsGPUFF w = ofxsGPUMakeFF(p->p0[2 * k], p->p0[2 * k + 1]);
-        w = ofxsGPUFFAddScaled( w, u, ofxsGPUMakeFF(p->hx[2 * k], p->hx[2 * k + 1]) );
-        w = ofxsGPUFFAddScaled( w, v, ofxsGPUMakeFF(p->hy[2 * k], p->hy[2 * k + 1]) );
+        OfxsGPUFF w = ofxsGPUMakeFF(m->p0[2 * k], m->p0[2 * k + 1]);
+        w = ofxsGPUFFAddScaled( w, u, ofxsGPUMakeFF(m->hx[2 * k], m->hx[2 * k + 1]) );
+        w = ofxsGPUFFAddScaled( w, v, ofxsGPUMakeFF(m->hy[2 * k], m->hy[2 * k + 1]) );
         t[k] = w;
     }
 }
 
-// The source position of the centre of the output pixel at offset (i, j) from p->origin, and its
+// The source position of the centre of the output pixel at offset (i, j) from the transform's origin, and its
 // homogeneous image t: the division by t's third component; 0 where that component is not positive (behind the
 // camera: the pixel is black)
 OFXS_GPU_FUNC int
-ofxsGPUSourcePosition(OFXS_GPU_CONSTANT const OfxsGPUTransformParams* p,
+ofxsGPUSourcePosition(OFXS_GPU_PRIVATE const OfxsGPUTransformMatrix* m,
                       int i,
                       int j,
                       OFXS_GPU_PRIVATE OfxsGPUFF* fx,
                       OFXS_GPU_PRIVATE OfxsGPUFF* fy,
                       OFXS_GPU_PRIVATE OfxsGPUFF* t)
 {
-    ofxsGPUHomogeneous(p, (float)i, (float)j, t);
+    ofxsGPUHomogeneous(m, (float)i, (float)j, t);
     if ( !(t[2].hi > 0.f) ) {
         *fx = *fy = ofxsGPUMakeFF(0.f, 0.f);
 
@@ -701,12 +701,14 @@ OFXS_GPU_KERNEL(ofxsGPUTransformNone)(OFXS_GPU_ARG_PARAMS(OfxsGPUTransformParams
     if ( (x >= p->win.x2) || (y >= p->win.y2) ) {
         return;
     }
+    const OfxsGPUTransformMatrix mat = p->m; // the transform, in private memory for the device functions
+    OFXS_GPU_PRIVATE const OfxsGPUTransformMatrix* m = &mat;
     const int n = p->dstDesc.nComponents;
     const float dstMax = ofxsGPUMaxValue(p->dstDesc.depth);
     OfxsGPUFF fx;
     OfxsGPUFF fy;
     OfxsGPUFF t[3];
-    const int front = ofxsGPUSourcePosition(p, x - p->origin[0], y - p->origin[1], &fx, &fy, t);
+    const int front = ofxsGPUSourcePosition(m, x - p->origin[0], y - p->origin[1], &fx, &fy, t);
     const OfxsGPUFootprint fp = ofxsGPUFootprintOf(p, p->filter, fx, fy); // (at 0, 0 behind the camera, unused)
     for (int c = 0; c < n; ++c) {
         float v = front ? ofxsGPUInterpolate(p, src, p->filter, &fp, c) : 0.f;
@@ -763,22 +765,22 @@ ofxsGPUFFScale(OfxsGPUFF a,
 // t_z in float-float, which is the CPU's (H(r, k) t_z - t_r H(2, k)) / t_z^2 with t_r = f_r t_z, and doesn't underflow
 // where t_z^2 would in float
 OFXS_GPU_FUNC void
-ofxsGPUJacobian(OFXS_GPU_CONSTANT const OfxsGPUTransformParams* p,
+ofxsGPUJacobian(OFXS_GPU_PRIVATE const OfxsGPUTransformMatrix* m,
                 OFXS_GPU_PRIVATE const OfxsGPUFF* t,
                 OfxsGPUFF fx,
                 OfxsGPUFF fy,
                 OFXS_GPU_PRIVATE OfxsGPUFF* J)
 {
-    if (p->affine) {
+    if (m->affine) {
         for (int k = 0; k < 4; ++k) {
-            J[k] = ofxsGPUMakeFF(p->J[2 * k], p->J[2 * k + 1]);
+            J[k] = ofxsGPUMakeFF(m->J[2 * k], m->J[2 * k + 1]);
         }
 
         return;
     }
     for (int k = 0; k < 2; ++k) {
         // column k of H: (H(0, k), H(1, k), H(2, k))
-        OFXS_GPU_CONSTANT const float* col = k ? p->hy : p->hx;
+        OFXS_GPU_PRIVATE const float* col = k ? m->hy : m->hx;
         const OfxsGPUFF h2 = ofxsGPUMakeFF(col[4], col[5]);
         J[k] = ofxsGPUFFDiv( ofxsGPUFFAdd( ofxsGPUMakeFF(col[0], col[1]), ofxsGPUFFNeg( ofxsGPUFFMul(fx, h2) ) ), t[2] );
         J[2 + k] = ofxsGPUFFDiv( ofxsGPUFFAdd( ofxsGPUMakeFF(col[2], col[3]), ofxsGPUFFNeg( ofxsGPUFFMul(fy, h2) ) ), t[2] );
@@ -954,13 +956,14 @@ ofxsGPUScalesDown(OFXS_GPU_CONSTANT const OfxsGPUTransformParams* p,
 // grows, meets the source's region of definition
 OFXS_GPU_FUNC int
 ofxsGPUEdgeCovers(OFXS_GPU_CONSTANT const OfxsGPUTransformParams* p,
+                  OFXS_GPU_PRIVATE const OfxsGPUTransformMatrix* m,
                   int x,
                   int y,
                   OfxsGPUFF fx,
                   OfxsGPUFF fy,
                   OFXS_GPU_PRIVATE const OfxsGPUFF* J)
 {
-    if ( (x < p->edgeBox.x1) || (x >= p->edgeBox.x2) || (y < p->edgeBox.y1) || (y >= p->edgeBox.y2) ) {
+    if ( (x < m->edgeBox.x1) || (x >= m->edgeBox.x2) || (y < m->edgeBox.y1) || (y >= m->edgeBox.y2) ) {
         return 0;
     }
     const OfxsGPUFF halfMargin = ofxsGPUFFScale(ofxsGPUMakeFF(p->margin[0], p->margin[1]), 0.5f);
@@ -1447,7 +1450,7 @@ ofxsGPUFootprintBox(OfxsGPUFF fx,
 // H (X, Y, 1), from H's columns and the integer corner (X, Y), exact where the CPU's double is (a corner on a source
 // pixel's edge stays on it); 0 where a corner is behind the camera or at infinity, or not finite
 OFXS_GPU_FUNC int
-ofxsGPUCornersBox(OFXS_GPU_CONSTANT const OfxsGPUTransformParams* p,
+ofxsGPUCornersBox(OFXS_GPU_PRIVATE const OfxsGPUTransformMatrix* m,
                   int x,
                   int y,
                   OFXS_GPU_PRIVATE OfxsGPUFF* box)
@@ -1457,9 +1460,9 @@ ofxsGPUCornersBox(OFXS_GPU_CONSTANT const OfxsGPUTransformParams* p,
         const float Y = (float)(y + (k >> 1));
         OfxsGPUFF t[3];
         for (int r = 0; r < 3; ++r) {
-            const OfxsGPUFF a = ofxsGPUFFMulF(ofxsGPUMakeFF(p->hx[2 * r], p->hx[2 * r + 1]), X);
-            const OfxsGPUFF b = ofxsGPUFFMulF(ofxsGPUMakeFF(p->hy[2 * r], p->hy[2 * r + 1]), Y);
-            t[r] = ofxsGPUFFAdd( ofxsGPUFFAdd(a, b), ofxsGPUMakeFF(p->h2[2 * r], p->h2[2 * r + 1]) );
+            const OfxsGPUFF a = ofxsGPUFFMulF(ofxsGPUMakeFF(m->hx[2 * r], m->hx[2 * r + 1]), X);
+            const OfxsGPUFF b = ofxsGPUFFMulF(ofxsGPUMakeFF(m->hy[2 * r], m->hy[2 * r + 1]), Y);
+            t[r] = ofxsGPUFFAdd( ofxsGPUFFAdd(a, b), ofxsGPUMakeFF(m->h2[2 * r], m->h2[2 * r + 1]) );
         }
         if ( !(t[2].hi > 0.f) ) {
             return 0;
@@ -1482,6 +1485,7 @@ ofxsGPUCornersBox(OFXS_GPU_CONSTANT const OfxsGPUTransformParams* p,
 // a perspective, ofxsFilterInterpolate2DBoxCorners), for the output pixel (x, y), the n channels into v
 OFXS_GPU_FUNC void
 ofxsGPUSuper(OFXS_GPU_CONSTANT const OfxsGPUTransformParams* p,
+             OFXS_GPU_PRIVATE const OfxsGPUTransformMatrix* m,
              OFXS_GPU_GLOBAL const OFXS_GPU_UINT8* src,
              int x,
              int y,
@@ -1499,8 +1503,8 @@ ofxsGPUSuper(OFXS_GPU_CONSTANT const OfxsGPUTransformParams* p,
     if (filter == OFXS_GPU_FILTER_BOX && !noJ) {
         OfxsGPUFF box[4];
         int boxed = 0;
-        if ( !p->affine && !( (J[0].hi == 0.f) && (J[1].hi == 0.f) ) && !( (J[2].hi == 0.f) && (J[3].hi == 0.f) ) ) {
-            boxed = ofxsGPUCornersBox(p, x, y, box);
+        if ( !m->affine && !( (J[0].hi == 0.f) && (J[1].hi == 0.f) ) && !( (J[2].hi == 0.f) && (J[3].hi == 0.f) ) ) {
+            boxed = ofxsGPUCornersBox(m, x, y, box);
         }
         if (!boxed) {
             ofxsGPUFootprintBox(fx, fy, J, box);
@@ -1524,9 +1528,9 @@ ofxsGPUSuper(OFXS_GPU_CONSTANT const OfxsGPUTransformParams* p,
         }
     }
     int lx, ly;
-    if (p->affine) {
-        lx = p->levels[2 * jcase];
-        ly = p->levels[2 * jcase + 1];
+    if (m->affine) {
+        lx = m->levels[2 * jcase];
+        ly = m->levels[2 * jcase + 1];
     } else {
         lx = ofxsGPUSuperLevel( ofxsGPUNorm2(J[0], J[2]) );
         ly = ofxsGPUSuperLevel( ofxsGPUNorm2(J[1], J[3]) );
@@ -1929,6 +1933,7 @@ ofxsGPUPrefilterSum(OFXS_GPU_CONSTANT const OfxsGPUTransformParams* p,
 // CPU's default)
 OFXS_GPU_FUNC void
 ofxsGPUExact(OFXS_GPU_CONSTANT const OfxsGPUTransformParams* p,
+             OFXS_GPU_PRIVATE const OfxsGPUTransformMatrix* m,
              OFXS_GPU_GLOBAL const OFXS_GPU_UINT8* src,
              int x,
              int y,
@@ -1943,7 +1948,7 @@ ofxsGPUExact(OFXS_GPU_CONSTANT const OfxsGPUTransformParams* p,
     const int filter = p->filter;
 
     if (ofxsGPUFilterRadius(filter) == 0) {
-        ofxsGPUSuper(p, src, x, y, fx, fy, J, jcase, n, v);
+        ofxsGPUSuper(p, m, src, x, y, fx, fy, J, jcase, n, v);
 
         return;
     }
@@ -2845,6 +2850,7 @@ ofxsGPUFelineProbeClamped(OFXS_GPU_CONSTANT const OfxsGPUTransformParams* p,
 // samples, which are the CPU's double sums where those have no NaN, and its recomputation on the limits where they do.
 OFXS_GPU_FUNC void
 ofxsGPUFeline(OFXS_GPU_CONSTANT const OfxsGPUTransformParams* p,
+              OFXS_GPU_PRIVATE const OfxsGPUTransformMatrix* m,
               OFXS_GPU_GLOBAL const OFXS_GPU_UINT8* src,
               int x,
               int y,
@@ -2860,7 +2866,7 @@ ofxsGPUFeline(OFXS_GPU_CONSTANT const OfxsGPUTransformParams* p,
     OfxsGPUFelineFootprint fp = OFXS_GPU_ZERO;
 
     if ( (ofxsGPUFilterRadius(filter) == 0) || !ofxsGPUFelineFootprintOf(filter, J, &fp) ) {
-        ofxsGPUExact(p, src, x, y, fx, fy, J, jcase, 1, n, v);
+        ofxsGPUExact(p, m, src, x, y, fx, fy, J, jcase, 1, n, v);
 
         return;
     }
@@ -2874,7 +2880,7 @@ ofxsGPUFeline(OFXS_GPU_CONSTANT const OfxsGPUTransformParams* p,
         float kx[OFXS_GPU_FELINE_AXIS_TAPS], ky[OFXS_GPU_FELINE_AXIS_TAPS];
         if ( !ofxsGPUFelineAxisTaps(p, 0, fx, wx, wy, &fp.line, N, g, &tx, kx) ||
              !ofxsGPUFelineAxisTaps(p, 1, fy, wy, wx, &fp.line, N, g, &ty, ky) ) {
-            ofxsGPUExact(p, src, x, y, fx, fy, J, jcase, 1, n, v);
+            ofxsGPUExact(p, m, src, x, y, fx, fy, J, jcase, 1, n, v);
 
             return;
         }
@@ -2946,6 +2952,7 @@ ofxsGPUFeline(OFXS_GPU_CONSTANT const OfxsGPUTransformParams* p,
 // its own filter with J. 0 where the pixel is black (behind the camera, or beyond the edge).
 OFXS_GPU_FUNC int
 ofxsGPUDownscaleSetup(OFXS_GPU_CONSTANT const OfxsGPUTransformParams* p,
+                      OFXS_GPU_PRIVATE const OfxsGPUTransformMatrix* m,
                       int x,
                       int y,
                       OFXS_GPU_PRIVATE OfxsGPUFF* fx,
@@ -2955,20 +2962,20 @@ ofxsGPUDownscaleSetup(OFXS_GPU_CONSTANT const OfxsGPUTransformParams* p,
 {
     OfxsGPUFF t[3];
 
-    if ( !ofxsGPUSourcePosition(p, x - p->origin[0], y - p->origin[1], fx, fy, t) ) {
+    if ( !ofxsGPUSourcePosition(m, x - p->origin[0], y - p->origin[1], fx, fy, t) ) {
         return 0;
     }
-    ofxsGPUJacobian(p, t, *fx, *fy, J);
+    ofxsGPUJacobian(m, t, *fx, *fy, J);
     const int rows = (p->downscale == OFXS_GPU_DOWNSCALE_ROWS);
     const OFXS_GPU_INT64 lo = -2147483647 - 1, hi = 2147483647; // kOfxsFilterAnywhere
-    *jcase = (p->edgeCut || rows) ? ofxsGPUKeepJacobian(*fx, *fy, lo, lo, hi, hi, 0, J) :
+    *jcase = (m->edgeCut || rows) ? ofxsGPUKeepJacobian(*fx, *fy, lo, lo, hi, hi, 0, J) :
              ofxsGPUKeepJacobian(*fx, *fy, p->bounds.x1, p->bounds.y1, p->bounds.x2, p->bounds.y2, p->blackOutside, J);
-    if ( p->edgeCut && !ofxsGPUEdgeCovers(p, x, y, *fx, *fy, J) ) {
+    if ( m->edgeCut && !ofxsGPUEdgeCovers(p, m, x, y, *fx, *fy, J) ) {
         if ( p->edgeGrows && ofxsGPUScalesDown(p, J) ) {
             return 0;
         }
         if (!rows) {
-            ofxsGPUJacobian(p, t, *fx, *fy, J);
+            ofxsGPUJacobian(m, t, *fx, *fy, J);
             *jcase = ofxsGPUKeepJacobian(*fx, *fy, p->bounds.x1, p->bounds.y1, p->bounds.x2, p->bounds.y2, p->blackOutside, J);
         }
     }
@@ -3011,11 +3018,13 @@ OFXS_GPU_KERNEL(ofxsGPUTransformSuper)(OFXS_GPU_ARG_PARAMS(OfxsGPUTransformParam
     if ( (x >= p->win.x2) || (y >= p->win.y2) ) {
         return;
     }
+    const OfxsGPUTransformMatrix mat = p->m; // the transform, in private memory for the device functions
+    OFXS_GPU_PRIVATE const OfxsGPUTransformMatrix* m = &mat;
     float v[4] = { 0.f, 0.f, 0.f, 0.f };
     OfxsGPUFF fx = OFXS_GPU_ZERO, fy = OFXS_GPU_ZERO, J[4] = OFXS_GPU_ZERO;
     int jcase = 0;
-    if ( ofxsGPUDownscaleSetup(p, x, y, &fx, &fy, J, &jcase) ) {
-        ofxsGPUSuper(p, src, x, y, fx, fy, J, jcase, p->dstDesc.nComponents, v);
+    if ( ofxsGPUDownscaleSetup(p, m, x, y, &fx, &fy, J, &jcase) ) {
+        ofxsGPUSuper(p, m, src, x, y, fx, fy, J, jcase, p->dstDesc.nComponents, v);
     }
     ofxsGPUDownscaleStore(p, dst, x, y, v);
 }
@@ -3030,11 +3039,13 @@ OFXS_GPU_KERNEL(ofxsGPUTransformExact)(OFXS_GPU_ARG_PARAMS(OfxsGPUTransformParam
     if ( (x >= p->win.x2) || (y >= p->win.y2) ) {
         return;
     }
+    const OfxsGPUTransformMatrix mat = p->m; // the transform, in private memory for the device functions
+    OFXS_GPU_PRIVATE const OfxsGPUTransformMatrix* m = &mat;
     float v[4] = { 0.f, 0.f, 0.f, 0.f };
     OfxsGPUFF fx = OFXS_GPU_ZERO, fy = OFXS_GPU_ZERO, J[4] = OFXS_GPU_ZERO;
     int jcase = 0;
-    if ( ofxsGPUDownscaleSetup(p, x, y, &fx, &fy, J, &jcase) ) {
-        ofxsGPUExact(p, src, x, y, fx, fy, J, jcase, p->clampRange, p->dstDesc.nComponents, v);
+    if ( ofxsGPUDownscaleSetup(p, m, x, y, &fx, &fy, J, &jcase) ) {
+        ofxsGPUExact(p, m, src, x, y, fx, fy, J, jcase, p->clampRange, p->dstDesc.nComponents, v);
     }
     ofxsGPUDownscaleStore(p, dst, x, y, v);
 }
@@ -3049,11 +3060,13 @@ OFXS_GPU_KERNEL(ofxsGPUTransformFeline)(OFXS_GPU_ARG_PARAMS(OfxsGPUTransformPara
     if ( (x >= p->win.x2) || (y >= p->win.y2) ) {
         return;
     }
+    const OfxsGPUTransformMatrix mat = p->m; // the transform, in private memory for the device functions
+    OFXS_GPU_PRIVATE const OfxsGPUTransformMatrix* m = &mat;
     float v[4] = { 0.f, 0.f, 0.f, 0.f };
     OfxsGPUFF fx = OFXS_GPU_ZERO, fy = OFXS_GPU_ZERO, J[4] = OFXS_GPU_ZERO;
     int jcase = 0;
-    if ( ofxsGPUDownscaleSetup(p, x, y, &fx, &fy, J, &jcase) ) {
-        ofxsGPUFeline(p, src, x, y, fx, fy, J, jcase, p->dstDesc.nComponents, v);
+    if ( ofxsGPUDownscaleSetup(p, m, x, y, &fx, &fy, J, &jcase) ) {
+        ofxsGPUFeline(p, m, src, x, y, fx, fy, J, jcase, p->dstDesc.nComponents, v);
     }
     ofxsGPUDownscaleStore(p, dst, x, y, v);
 }
@@ -3069,12 +3082,14 @@ OFXS_GPU_KERNEL(ofxsGPUTransformRows)(OFXS_GPU_ARG_PARAMS(OfxsGPUTransformParams
     if ( (x >= p->win.x2) || (y >= p->win.y2) ) {
         return;
     }
+    const OfxsGPUTransformMatrix mat = p->m; // the transform, in private memory for the device functions
+    OFXS_GPU_PRIVATE const OfxsGPUTransformMatrix* m = &mat;
     float v[4] = { 0.f, 0.f, 0.f, 0.f };
     OfxsGPUFF fx = OFXS_GPU_ZERO, fy = OFXS_GPU_ZERO, J[4] = OFXS_GPU_ZERO;
     int jcase = 0;
-    if ( ofxsGPUDownscaleSetup(p, x, y, &fx, &fy, J, &jcase) ) {
+    if ( ofxsGPUDownscaleSetup(p, m, x, y, &fx, &fy, J, &jcase) ) {
         if (p->filter == OFXS_GPU_FILTER_BOX) {
-            ofxsGPUSuper(p, src, x, y, fx, fy, J, jcase, p->dstDesc.nComponents, v);
+            ofxsGPUSuper(p, m, src, x, y, fx, fy, J, jcase, p->dstDesc.nComponents, v);
         } else {
             ofxsGPURows(p, src, table, fx, fy, J, p->dstDesc.nComponents, v);
         }

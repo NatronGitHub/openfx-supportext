@@ -1472,7 +1472,7 @@ compareDownscale(Kernel kernel,
             bool overflowCandidate[4] = { false, false, false, false };
             if (filter == OFX::eFilterBox) {
                 R::OfxsGPUFF gb[4];
-                if ( !p.affine && R::ofxsGPUCornersBox(&p, x, y, gb) ) {
+                if ( !p.m.affine && R::ofxsGPUCornersBox(&p.m, x, y, gb) ) {
                     for (int e = 0; e < 4; ++e) {
                         const double v = (double)gb[e].hi + (double)gb[e].lo;
                         cornerCandidate = cornerCandidate ||
@@ -1545,12 +1545,12 @@ compareDownscale(Kernel kernel,
                     }
                 }
                 const bool beyond = bad; // (past the threshold or of another class, before the decision ties)
-                if ( bad && (filter == OFX::eFilterBox) && !p.affine ) {
+                if ( bad && (filter == OFX::eFilterBox) && !p.m.affine ) {
                     // a decision tie of Box's corners (Section 3.3): a corner within the positions' error of a pixel
                     // edge, which the two sides round to either side; the CPU's integral over the GPU's box must then
                     // give the GPU's value
                     R::OfxsGPUFF gb[4];
-                    if ( R::ofxsGPUCornersBox(&p, x, y, gb) ) {
+                    if ( R::ofxsGPUCornersBox(&p.m, x, y, gb) ) {
                         const OfxRectD box = { (double)gb[0].hi + gb[0].lo, (double)gb[1].hi + gb[1].lo,
                                                (double)gb[2].hi + gb[2].lo, (double)gb[3].hi + gb[3].lo };
                         float at[4];
@@ -1571,7 +1571,7 @@ compareDownscale(Kernel kernel,
                     R::OfxsGPUFF gx, gy, GJ[4];
                     int jcase = 0;
                     float at[4] = { 0.f, 0.f, 0.f, 0.f };
-                    if ( R::ofxsGPUDownscaleSetup(&p, x, y, &gx, &gy, GJ, &jcase) ) {
+                    if ( R::ofxsGPUDownscaleSetup(&p, &p.m, x, y, &gx, &gy, GJ, &jcase) ) {
                         const auto d = [](const R::OfxsGPUFF& v) { return (double)v.hi + (double)v.lo; };
                         (void)OFX::ofxsFilterDispatch<OFX::eFilterSetSinc>(filter, o.clamp, [&](auto f, auto cl) {
                             OFX::ofxsFilterInterpolate2DRows<float, 4, decltype(f)::value, decltype(cl)::value>(
