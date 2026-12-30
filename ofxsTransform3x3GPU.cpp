@@ -218,10 +218,16 @@ transform3x3ProcessGPU(const Transform3x3ProcessorBase& t,
     render.launch(kKernels, "ofxsGPUCopyMaskMix", c, { *out, s, mask, ofxsGPUOutput(d) }, window);
 } // transform3x3ProcessGPU
 
+GPUApiSet
+Transform3x3GPUApis()
+{
+    return ofxsGPUAvailable( GPUApiSet{ GPUApiEnum::eGPUApiOpenCL, GPUApiEnum::eGPUApiMetal } );
+}
+
 void
 Transform3x3DescribeGPU(ImageEffectDescriptor& desc)
 {
-    ofxsGPUDescribe( desc, GPUApiSet{ GPUApiEnum::eGPUApiOpenCL, GPUApiEnum::eGPUApiMetal } );
+    ofxsGPUDescribe( desc, Transform3x3GPUApis() );
 }
 
 namespace {

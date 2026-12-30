@@ -39,7 +39,7 @@
 //   kOfxStatGPURenderFailed; and each path's kernel on a 61 x 53 window, which PoCL's CPU device would run as one
 //   work-group if the layer let it choose, at once and in bands of 4 rows, bit for bit (a failed launch a failed
 //   check); and, before the device opens, Transform3x3DescribeGPU declares OpenCL and Metal where the build has them,
-//   and never CUDA;
+//   and never CUDA, which are the APIs of Transform3x3GPUApis();
 // - the OpenCL launches' local size (launchLocalSize), within the device's and the kernel's limits;
 // - with _device, a GPU error is a failed check, never an abort; the one known refusal of a device, the virtual GPU of
 //   GitHub's macOS runners refusing the motion blur's Metal pipeline, is reported (REFUSED) instead, and the motion
@@ -1427,6 +1427,12 @@ main()
         SxCheck::check( (d.props.s[kOfxImageEffectPropMetalRenderSupported] == yes) ==
                         built.contains(OFX::GPUApiEnum::eGPUApiMetal), "Transform3x3DescribeGPU declares Metal" );
         SxCheck::check(d.props.s[kOfxImageEffectPropCudaRenderSupported] != yes, "Transform3x3DescribeGPU doesn't declare CUDA");
+        // Transform3x3GPUApis(), which the plug-ins give their instances' GPU decision, is what the describe declared
+        const OFX::GPUApiSet apis = OFX::Transform3x3GPUApis();
+        SxCheck::check( apis.contains(OFX::GPUApiEnum::eGPUApiOpenCL) == (d.props.s[kOfxImageEffectPropOpenCLRenderSupported] == yes) &&
+                        apis.contains(OFX::GPUApiEnum::eGPUApiMetal) == (d.props.s[kOfxImageEffectPropMetalRenderSupported] == yes) &&
+                        apis.contains(OFX::GPUApiEnum::eGPUApiCUDA) == (d.props.s[kOfxImageEffectPropCudaRenderSupported] == yes),
+                        "Transform3x3GPUApis() is what Transform3x3DescribeGPU declares" );
     }
     std::string why;
     std::unique_ptr<SxGPU::Device> dev = SxGPU::openDevice(&why);

@@ -113,7 +113,8 @@ singleTransformAmount(bool directionalBlur,
 
 Transform3x3Plugin::Transform3x3Plugin(OfxImageEffectHandle handle,
                                        bool masked,
-                                       Transform3x3ParamsTypeEnum paramsType)
+                                       Transform3x3ParamsTypeEnum paramsType,
+                                       const GPUApiSet& gpuApis)
     : ImageEffect(handle)
     , _dstClip(NULL)
     , _srcClip(NULL)
@@ -141,7 +142,7 @@ Transform3x3Plugin::Transform3x3Plugin(OfxImageEffectHandle handle,
     , _maskInvert(NULL)
     , _maskFringe(NULL)
     , _process()
-    , _gpu(*this)
+    , _gpu(*this, gpuApis)
     , _exactRoDMargins(false)
     , _maskClamp(MaskClampEnum::eMaskClampNone)
     , _mixClamp(MixClampEnum::eMixClamp)

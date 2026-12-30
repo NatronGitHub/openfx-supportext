@@ -27,28 +27,10 @@
 #include "ofxsGPUProvisional.h" // the HIP and SYCL properties, with OFXS_GPU_PROVISIONAL_APIS
 
 namespace OFX {
-namespace {
-// the inherited value of an instance's "supported" property: "true" declares; a host that lacks it declares nothing
-bool
-declared(ImageEffect& effect,
-         const char* property)
-{
-    return effect.getPropertySet().propGetString(property, false) == "true";
-}
-} // namespace
-
-GPUInstanceDecision::GPUInstanceDecision(ImageEffect& effect)
+GPUInstanceDecision::GPUInstanceDecision(ImageEffect& effect,
+                                         const GPUApiSet& apis)
     : _effect(&effect)
-    , _openCL( declared(effect, kOfxImageEffectPropOpenCLRenderSupported) )
-    , _openCLImages( declared(effect, kOfxImageEffectPropOpenCLSupported) )
-    , _metal( declared(effect, kOfxImageEffectPropMetalRenderSupported) )
-    , _metalTexture( declared(effect, kOfxImageEffectPropMetalTextureSupported) )
-    , _cuda( declared(effect, kOfxImageEffectPropCudaRenderSupported) )
-    , _cudaStream( declared(effect, kOfxImageEffectPropCudaStreamSupported) )
-#ifdef OFXS_GPU_PROVISIONAL_APIS
-    , _hip( declared(effect, kOfxImageEffectPropHIPRenderSupported) )
-    , _sycl( declared(effect, kOfxImageEffectPropSYCLRenderSupported) )
-#endif
+    , _apis(apis)
 {
 }
 
@@ -108,32 +90,31 @@ GPUInstanceDecision::needsCPU(double time) const
 void
 GPUInstanceDecision::update(double time)
 {
-    if ( _rules.empty() || !(_openCL || _openCLImages || _metal || _metalTexture || _cuda || _hip || _sycl) ) {
+    if ( _apis.empty() ) {
         return;
     }
     // the parameters are constant when this turns the GPU off, so the time doesn't matter then
     const bool on = varies() || !needsCPU(time);
-    // off: every mode of every declared API, since HostSupport and Natron enable an API when either of its modes is
-    // "true" (the setters' documentation); on: each mode as the descriptor declared it
-    if (_openCL || _openCLImages) {
-        _effect->setSupportsOpenCLRender(on && _openCL);
-        _effect->setSupportsOpenCLImagesRender(on && _openCLImages);
+    // written whether the host gave the instance the descriptor's value, its own default or no property at all (the
+    // setters don't throw then): what the plug-in declared, not what the instance holds, is what may be on
+    if ( _apis.contains(GPUApiEnum::eGPUApiOpenCL) ) {
+        _effect->setSupportsOpenCLRender(on);
     }
-    if (_metal || _metalTexture) {
-        _effect->setSupportsMetalRender(on && _metal);
-        _effect->setSupportsMetalTextureRender(on && _metalTexture);
+    if ( _apis.contains(GPUApiEnum::eGPUApiMetal) ) {
+        _effect->setSupportsMetalRender(on);
     }
-    if (_cuda) {
+    if ( _apis.contains(GPUApiEnum::eGPUApiCUDA) ) {
+        // with its stream, as ofxsGPUDescribe() declares it
         _effect->setSupportsCudaRender(on);
-        _effect->setSupportsCudaStream(on && _cudaStream);
+        _effect->setSupportsCudaStream(on);
     }
 #ifdef OFXS_GPU_PROVISIONAL_APIS
     // the provisional properties have no setter in the Support library: set directly, without throwing on a host that
     // doesn't know them (every host, for now)
-    if (_hip) {
+    if ( _apis.contains(GPUApiEnum::eGPUApiHIP) ) {
         _effect->getPropertySet().propSetString(kOfxImageEffectPropHIPRenderSupported, on ? "true" : "false", false);
     }
-    if (_sycl) {
+    if ( _apis.contains(GPUApiEnum::eGPUApiSYCL) ) {
         _effect->getPropertySet().propSetString(kOfxImageEffectPropSYCLRenderSupported, on ? "true" : "false", false);
     }
 #endif
@@ -170,8 +151,8 @@ GPUInstanceDecision::checkRender(const RenderArguments& args) const
     if ( !(openCL || metal || texture || cuda) ) {
         return;
     }
-    if ( (openCL && !_openCL && !_openCLImages) || (metal && !_metal) || (texture && !_metalTexture) || (cuda && !_cuda) ||
-         needsCPU(args.time) ) {
+    if ( (openCL && !_apis.contains(GPUApiEnum::eGPUApiOpenCL)) || (metal && !_apis.contains(GPUApiEnum::eGPUApiMetal)) ||
+         texture || (cuda && !_apis.contains(GPUApiEnum::eGPUApiCUDA)) || needsCPU(args.time) ) {
         throwSuiteStatusException(kOfxStatGPURenderFailed);
     }
 }
