@@ -8,6 +8,10 @@
 // - through the test kernel sxGPUTestPixel (gpu_test_kernels.h), ofxsGPUUnPremult, ofxsGPUPremultMaskMixPix and
 //   ofxsGPUMaskMixPix against loops over ofxsUnPremult, ofxsPremultMaskMixPix and ofxsMaskMixPix, with the three
 //   Mix clamps, over 1 to 4 components;
+// - ofxsGPUMaskClampedWeight, ofxsGPUMaskFringe and ofxsGPUMaskFringeUnclamped against ofxsMaskClampedWeight,
+//   ofxsMaskFringe and ofxsMaskFringeUnclamped, on masks in [-1, 3] (Fringe on the raw mask with the mask clamp
+//   "weight", on the clamped mask with the others), +-inf, +-FLT_MAX and NaN, with and without Fringe and Invert Mask,
+//   every mask clamp, and Mix in {0, 0.5, 1, 2, -0.5, -1, NaN};
 // - ofxsGPUFilter1D's sum against the CPU 1D rule (a double sum, and where it is NaN the limit arithmetic
 //   OFX::OfxsFilterLimit of ofxsFilter.h), with +-inf taps of different weights, a zero weight on an infinite tap, weights
 //   above 1 on taps near FLT_MAX, and mixed-sign data; its minimum and maximum against std::min and std::max folds,
@@ -1297,6 +1301,37 @@ checkIEEEAndProbe()
 }
 } // namespace
 
+// the mask weight, function by function: the GPU helpers against the CPU functions they reproduce
+void
+checkMaskWeight()
+{
+    Family fam("ofxsGPUMaskClampedWeight");
+    std::vector<float> masks = { -0.1f, 1.001f, 1.5f, 2.f, 3.f, 0.999f, 0.001f, kNaN, kInf, -kInf, FLT_MAX, -FLT_MAX };
+    for (int i = -64; i <= 192; ++i) {
+        masks.push_back(i / 64.f);
+    }
+    for (const float m : masks) {
+        for (int maskInvert = 0; maskInvert < 2; ++maskInvert) {
+            fam.check(closeFloat( R::ofxsGPUMaskFringe(m, maskInvert), OFX::ofxsMaskFringe(m, maskInvert) ),
+                      [&] { return fmt("ofxsGPUMaskFringe, mask %g", m) + fmt(" invert %g", maskInvert); });
+            fam.check(closeFloat( R::ofxsGPUMaskFringeUnclamped(m, maskInvert), OFX::ofxsMaskFringeUnclamped(m, maskInvert) ),
+                      [&] { return fmt("ofxsGPUMaskFringeUnclamped, mask %g", m) + fmt(" invert %g", maskInvert); });
+            for (int maskFringe = 0; maskFringe < 2; ++maskFringe) {
+                for (int maskClamp = 0; maskClamp < 3; ++maskClamp) {
+                    for (const float mix : { 0.f, 0.5f, 1.f, 2.f, -0.5f, -1.f, kNaN }) {
+                        const float g = R::ofxsGPUMaskClampedWeight(m, maskInvert, maskFringe, mix, maskClamp);
+                        const float c = OFX::ofxsMaskClampedWeight(m, maskInvert, maskFringe, mix, static_cast<OFX::MaskClampEnum>(maskClamp));
+                        fam.check(closeFloat(g, c), [&] {
+                            return fmt("mask %g", m) + fmt(" invert %g", maskInvert) + fmt(" fringe %g", maskFringe) +
+                                   fmt(" maskClamp %g", maskClamp) + fmt(" mix %g", mix) + fmt(": GPU %g", g) + fmt(", CPU %g", c);
+                        });
+                    }
+                }
+            }
+        }
+    }
+}
+
 int
 main()
 {
@@ -1311,6 +1346,7 @@ main()
     checkLayout();
     checkTable();
     checkIEEEAndProbe();
+    checkMaskWeight();
     {
         SxMock::Effect mock(NULL);
         mock.addClip(kOfxImageEffectOutputClipName);

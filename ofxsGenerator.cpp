@@ -105,7 +105,7 @@ GeneratorPlugin::GeneratorPlugin(OfxImageEffectHandle handle,
     , _outputBitDepth(NULL)
     , _range(NULL)
     , _rangeFromSource(NULL)
-    , _rangeSrcClip(NULL)
+    , _sourceClip(NULL)
     , _recenter(NULL)
     , _useOutputComponentsAndDepth(useOutputComponentsAndDepth)
     , _supportsByte(supportsBitDepthByte)
@@ -151,20 +151,22 @@ GeneratorPlugin::GeneratorPlugin(OfxImageEffectHandle handle,
     if (getContext() == eContextGeneral) {
         _range   = fetchInt2DParam(kParamGeneratorRange);
         assert(_range);
-        // From Source, if the plug-in describes it (generatorDescribeFrameRange)
+        // From Source, if the plug-in describes it (generatorDescribeFrameRange); its Enabled state is set by
+        // updateParamsVisibility(), through syncPrivateData() below
         if ( paramExists(kParamGeneratorRangeFromSource) ) {
-            // its Enabled state is set by updateParamsVisibility(), through syncPrivateData() below
             _rangeFromSource = fetchBooleanParam(kParamGeneratorRangeFromSource);
-            // the Source clip, if the plug-in defines one (most generators do, as an optional input), whether or not
-            // getSrcClip() returns it: asking the host first, since fetchClip throws for an unknown clip
-            const OfxImageEffectSuiteV1* suite =
-                static_cast<const OfxImageEffectSuiteV1*>( fetchSuite(kOfxImageEffectSuite, 1, true) );
-            OfxImageClipHandle clip = NULL;
-            OfxPropertySetHandle clipProps = NULL;
-            if ( suite && suite->clipGetHandle &&
-                 (suite->clipGetHandle(getHandle(), kOfxImageEffectSimpleSourceClipName, &clip, &clipProps) == kOfxStatOK) ) {
-                _rangeSrcClip = fetchClip(kOfxImageEffectSimpleSourceClipName);
-            }
+        }
+    }
+    // the Source clip, if the plug-in defines one (most generators do, as an optional input), whether or not
+    // getSrcClip() returns it: asking the host first, since fetchClip throws for an unknown clip
+    {
+        const OfxImageEffectSuiteV1* suite =
+            static_cast<const OfxImageEffectSuiteV1*>( fetchSuite(kOfxImageEffectSuite, 1, true) );
+        OfxImageClipHandle clip = NULL;
+        OfxPropertySetHandle clipProps = NULL;
+        if ( suite && suite->clipGetHandle &&
+             (suite->clipGetHandle(getHandle(), kOfxImageEffectSimpleSourceClipName, &clip, &clipProps) == kOfxStatOK) ) {
+            _sourceClip = fetchClip(kOfxImageEffectSimpleSourceClipName);
         }
     }
 
@@ -328,10 +330,10 @@ OfxRangeI
 GeneratorPlugin::sourceFrameRange() const
 {
     OfxRangeI range = {1, 1};
-    if ( !_rangeSrcClip || !_rangeSrcClip->isConnected() ) {
+    if ( !_sourceClip || !_sourceClip->isConnected() ) {
         return range;
     }
-    const OfxRangeD r = _rangeSrcClip->getFrameRange();
+    const OfxRangeD r = _sourceClip->getFrameRange();
     // the int frames that contain the range, within int (an infinite range, INT_MIN to INT_MAX in Natron, included);
     // NaN gives 1
     const auto toInt = [](double v) {
@@ -540,7 +542,16 @@ GeneratorPlugin::getClipPreferences(ClipPreferencesSetter &clipPreferences)
         }
     }
     if (par != 0.) {
-        clipPreferences.setPixelAspectRatio(*_dstClip, par);
+        if (getImageEffectHostDescription()->supportsMultipleClipPARs) {
+            clipPreferences.setPixelAspectRatio(*_dstClip, par);
+        } else {
+            // only a host that supports multiple clip PARs lets the plug-in set the output PAR (ofxClipPreferences.rst,
+            // Specifying Pixel Aspect Ratios); elsewhere the output has the smallest PAR on the inputs, and the format
+            // uses it. Only the Source is considered (else the project's PAR): a Mask connected alone, with another
+            // PAR, is not, so the format then disagrees with the host's PAR (HostSupport takes the Mask's)
+            par = Coords::parOrOne( ( _sourceClip && _sourceClip->isConnected() ) ? _sourceClip->getPixelAspectRatio()
+                                    : getProjectPixelAspectRatio() );
+        }
 #ifdef OFX_EXTENSIONS_NATRON
         OfxRectD rod;
         // get the format from time = 0

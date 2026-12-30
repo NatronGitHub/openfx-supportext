@@ -965,8 +965,9 @@ Each GPU helper reproduces one CPU function:
 | `ofxsGPUPremultReferenceFactor` | `ofxsPremultReferenceFactor` | [ofxsMaskMix.h:124-131](#ref-supportext) |
 | `ofxsGPUPremult` | `ofxsPremult` (legacy, with Invert) and its reference-rule overload, through `ofxsPremultByInput`: multiply back and denormalize, with the signed zeros of `copysign` | [ofxsMaskMix.h:688-752](#ref-supportext), [766-793](#ref-supportext), [800-822](#ref-supportext) |
 | `ofxsGPUMaskFringe` | `ofxsMaskFringe` | [ofxsMaskMix.h:310-317](#ref-supportext) |
+| `ofxsGPUMaskFringeUnclamped` | `ofxsMaskFringeUnclamped`, Fringe on the raw mask, for the mask clamp "weight" (added after the cited commit) | `ofxsMaskMix.h` |
 | `ofxsGPUMixClamped` | `ofxsMixClamped` (float) | [ofxsMaskMix.h:403-415](#ref-supportext) |
-| `ofxsGPUMaskClampedWeight` | `ofxsMaskClampedWeight` | [ofxsMaskMix.h:432-450](#ref-supportext) |
+| `ofxsGPUMaskClampedWeight` | `ofxsMaskClampedWeight` (since the cited commit, Fringe applies to the raw mask with the mask clamp "weight") | [ofxsMaskMix.h:432-450](#ref-supportext) |
 | `ofxsGPUMaskMixWeight` | `ofxsMaskMixWeight`, with the mask sample of [Section 9.2](#92-the-mask-sample) | [ofxsMaskMix.h:1021-1051](#ref-supportext) |
 | `ofxsGPUMixValue`, `ofxsGPUMixNoSourceValue` | `ofxsMixValue` (by the method of [Section 8.3](#83-the-mix-near-the-float-overflow)) and `ofxsMixNoSourceValue` | [ofxsMaskMix.h:921-957](#ref-supportext) |
 | `ofxsGPUMaskMixPix` | `ofxsMixPix` (no mask) and `ofxsMaskMixPix`: the shortcuts for weight 0 (the source, or 0 without a source pixel) and weight 1 (the processed pixel), and the mix otherwise | [ofxsMaskMix.h:962-1002](#ref-supportext), [1056-1102](#ref-supportext) |
