@@ -40,7 +40,10 @@
 //   work-group if the layer let it choose, at once and in bands of 4 rows, bit for bit (a failed launch a failed
 //   check); and, before the device opens, Transform3x3DescribeGPU declares OpenCL and Metal where the build has them,
 //   and never CUDA;
-// - the OpenCL launches' local size (launchLocalSize), within the device's and the kernel's limits.
+// - the OpenCL launches' local size (launchLocalSize), within the device's and the kernel's limits;
+// - with _device, a GPU error is a failed check, never an abort; the one known refusal of a device, the virtual GPU of
+//   GitHub's macOS runners refusing the motion blur's Metal pipeline, is reported (REFUSED) instead, and the motion
+//   blur's device checks left out (knownRefusal).
 //
 // Why: the motion blur adapts its count of samples to their variance, which the GPU computes in float-float where the
 // CPU has double, so a few pixels take another count; the test measures how many, and checks everything else exactly.
@@ -93,7 +96,35 @@ const OfxRectI kSrc = { 0, 0, 96, 72 };
 #ifdef SX_TRANSFORM3X3_DEVICE
 SxGPU::Device* gDev = nullptr;
 SxGPU::Args gArgs;
+std::string gDeviceName; // the layer's name for the device (GPURender::deviceName())
 #endif
+
+// A device whose compiler refuses a kernel that every other device builds: GitHub's macOS runners have a virtual GPU,
+// "Apple Paravirtual device", whose Metal compiler refuses the pipeline of ofxsGPUTransformMotionBlur ("Compilation
+// failed") and builds the other kernels. The layer then fails the render with kOfxStatGPURenderFailed, and a host
+// that follows the specification retries on the CPU. On that device, that refusal is reported (REFUSED) and the
+// motion blur's device checks are left out; any other error, and any refusal on another device, is a failed check
+const char* const kVirtualGPU = "Apple Paravirtual device";
+const char* const kMotionBlurRefusal = "no Metal pipeline for ofxsGPUTransformMotionBlur";
+
+bool
+knownRefusal(const std::string& device,
+             const std::string& error)
+{
+    return (device == kVirtualGPU) && (error == kMotionBlurRefusal);
+}
+
+// knownRefusal, without a device: only that refusal on that device
+void
+checkKnownRefusal()
+{
+    check(knownRefusal(kVirtualGPU, kMotionBlurRefusal), "knownRefusal: the virtual GPU's refusal of the motion blur");
+    check(!knownRefusal("Apple M5 Pro", kMotionBlurRefusal), "knownRefusal: not on another device");
+    check(!knownRefusal(kVirtualGPU, "no Metal pipeline for ofxsGPUTransformExact"),
+          "knownRefusal: not for another kernel");
+    check(!knownRefusal(kVirtualGPU, "the Metal library did not build on Apple Paravirtual device"),
+          "knownRefusal: not for another error");
+}
 
 // An effect of the fake host for the processors (abort(), the threads)
 class BareEffect
@@ -1279,16 +1310,37 @@ checkTieRecogniser()
     checkMotionBlur(kCases[0], 10., PlateKind::eBright, std::ldexp(1., -5));
 }
 
+void checkMotionBlurs();
+
 void
 runChecks()
 {
     checkLocalSize();
+    checkKnownRefusal();
     checkBands();
     checkPixelMap();
 #ifdef SX_TRANSFORM3X3_DEVICE
     checkEntry();
     checkOneGroup();
+    try {
+        checkMotionBlurs();
+    } catch (const OFX::GPUError& e) {
+        if ( knownRefusal( gDeviceName, e.what() ) ) {
+            std::printf("REFUSED: the motion blur on %s: %s (a known limit of this device: its checks are left out)\n",
+                        gDeviceName.c_str(), e.what());
+        } else {
+            check(false, std::string("the motion blur: ") + e.what());
+        }
+    }
+#else
+    checkMotionBlurs();
 #endif
+}
+
+// the motion blur's cases, the tie recogniser, the expected failures of the strict checks and the twins' counts
+void
+checkMotionBlurs()
+{
     for (const Case& cs : kCases) {
         for (double mb : { 1., 10., 100. }) {
             for (PlateKind plate : { PlateKind::eLDR, PlateKind::eHDR, PlateKind::eSpecial, PlateKind::eBright }) {
@@ -1392,7 +1444,8 @@ main()
     gArgs = SxGPU::renderArgs( *dev, dev->queue() );
     try {
         OFX::GPURender r = SxGPU::gpuRender(dev->api(), gArgs);
-        std::printf( "device: %s\n", r.deviceName().c_str() );
+        gDeviceName = r.deviceName();
+        std::printf( "device: %s\n", gDeviceName.c_str() );
     } catch (const OFX::GPUError& e) {
         OFX::ofxsGPUUnload();
 
@@ -1400,7 +1453,16 @@ main()
     }
 #endif
     const auto t0 = std::chrono::steady_clock::now();
+#ifdef SX_TRANSFORM3X3_DEVICE
+    try {
+        runChecks();
+    } catch (const OFX::GPUError& e) {
+        // a check that a GPU error ended is a failed check, not an abort
+        check(false, std::string("a GPU error ended the checks: ") + e.what());
+    }
+#else
     runChecks();
+#endif
     std::printf( "time | %.1f s\n", std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count() );
 #ifdef SX_TRANSFORM3X3_DEVICE
     gEffect.reset();
