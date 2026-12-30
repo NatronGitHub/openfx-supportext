@@ -304,7 +304,11 @@ jobs:
     # no CI on draft pull requests (run it on demand instead); runs with the ci:skip label too
     if: github.event_name != 'pull_request' || !github.event.pull_request.draft
     runs-on: windows-2022
-    timeout-minutes: 45
+    # since the GPU Transform3x3 tests, the job takes 31 to over 45 minutes on these runners (its functional
+    # tests alone more than 43 on a slow one; functional_transform3x3_paths took 866 s on master after #529); 90
+    # minutes, as in build-one.yml, leave a margin. A hung test ends earlier, at ctest's --timeout 900 (1800 for
+    # functional_transform3x3_paths, whose TIMEOUT property overrides it)
+    timeout-minutes: 90
     steps:
       - name: Checkout openfx-supportext
         uses: actions/checkout@v7
