@@ -71,6 +71,20 @@
 #define kParamTransform3x3DirectionalBlurHint "Motion blur is computed from the original image to the transformed image, each parameter being interpolated linearly. The motionBlur parameter must be set to a nonzero value, and the blackOutside parameter may have an important effect on the result."
 
 namespace OFX {
+namespace Transform3x3Detail {
+// The GPU functions of Transform3x3Plugin, null unless the binary builds the component TRANSFORM3X3_GPU, whose
+// ofxsTransform3x3GPU.cpp sets them when the binary is loaded: TRANSFORM3X3's own sources then compile the same in
+// every target, and one compilation of them can serve targets with and without the GPU render
+// (supportext_object_library()). render: transform3x3ProcessGPU(); purge: ofxsGPUPurge().
+struct GPUFunctions
+{
+    void (*render)(const Transform3x3ProcessorBase& processor, const RenderArguments& args);
+    void (*purge)();
+};
+
+extern GPUFunctions gGPU;
+} // namespace Transform3x3Detail
+
 ////////////////////////////////////////////////////////////////////////////////
 /** @brief The plugin that does our work */
 class Transform3x3Plugin
@@ -145,6 +159,11 @@ public:
     // override changedClip: a derived class that overrides it MUST call this method too (the GPU decision reads the
     // output's depth and components)
     virtual void changedClip(const OFX::InstanceChangedArgs &args, const std::string &clipName) OVERRIDE;
+
+    // override purgeCaches: releases the buffers that the GPU layer keeps for reuse (ofxsGPUPurge()) in a binary with
+    // the component TRANSFORM3X3_GPU, if the instance may render on the GPU (its describe declared a GPU API); else
+    // nothing. A derived class that overrides it MUST call this method too
+    virtual void purgeCaches() OVERRIDE;
 
     // this method must be called by the derived class when the transform was changed
     void changedTransform(const OFX::InstanceChangedArgs &args);
@@ -345,6 +364,17 @@ private:
 
 // The describe helpers (ofxsTransform3x3Describe.cpp, in the TRANSFORM3X3 component).
 void Transform3x3Describe(OFX::ImageEffectDescriptor &desc, bool masked);
+
+#ifdef OFXS_TRANSFORM3X3_GPU
+// Declares the GPU render of Transform3x3Plugin (ofxsTransform3x3GPU.cpp, in the TRANSFORM3X3_GPU component, which
+// defines OFXS_TRANSFORM3X3_GPU): ofxsGPUDescribe() with OpenCL and Metal, of which it keeps the APIs that the build
+// has. Not CUDA, although the render runs on it: the plug-ins build no GPU_CUDA, and whether they will (the CUDA
+// toolchain and its licence) is still to be decided. A plug-in that builds GPU_CUDA may add it with
+// ofxsGPUDescribe(desc, GPUApiSet{ GPUApiEnum::eGPUApiCUDA }), which adds to the APIs declared. Call it in the describe
+// of the plug-in versions that render on the GPU; the instance then declares them unless its parameters need the CPU
+// (Transform3x3Plugin's GPU decision).
+void Transform3x3DescribeGPU(OFX::ImageEffectDescriptor &desc);
+#endif
 
 OFX::PageParamDescriptor * Transform3x3DescribeInContextBegin(OFX::ImageEffectDescriptor &desc, OFX::ContextEnum context, bool masked);
 

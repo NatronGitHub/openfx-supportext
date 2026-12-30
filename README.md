@@ -26,7 +26,8 @@ adds the selected sources, their dependencies and SupportExt's include
 directories to `<target>`, and links the libraries they need. A project with
 several plug-in targets can compile a slow component such as TRANSFORM3X3 once
 for all of them, with `supportext_object_library(<name> LIKE <plug-in target>
-COMPONENTS <name>...)`, and give `OBJECTS <name>` to each target. The header of
+COMPONENTS <name>...)`, and give `OBJECTS <name>` to each target, also to the
+targets that add TRANSFORM3X3_GPU, Transform3x3's GPU render, of their own. The header of
 [cmake/SupportExt.cmake](cmake/SupportExt.cmake) documents every component and
 option, what is linked, and the rules for calls from another directory than
 the target's. [cmake/SupportExtDownload.cmake](cmake/SupportExtDownload.cmake)'s

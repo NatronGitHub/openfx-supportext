@@ -137,6 +137,21 @@ get_property(_pic TARGET functional_objects PROPERTY POSITION_INDEPENDENT_CODE)
 if(NOT _pic)
   message(FATAL_ERROR "functional_objects: no position-independent code")
 endif()
+# 4c. The same objects in two programs run by ctest (objects_gpu.cpp): functional_objects_gpu with TRANSFORM3X3_GPU
+#     of its own, whose GPU render the shared ofxsTransform3x3.cpp reaches, and functional_objects_cpu without it,
+#     which has none
+sx_test_program(functional_objects_gpu objects_gpu.cpp)
+supportext_add_sources(functional_objects_gpu OBJECTS functional_objects COMPONENTS THREADS TRANSFORM3X3 TRANSFORM3X3_GPU)
+target_compile_definitions(functional_objects_gpu PRIVATE SX_OBJECTS_GPU=1)
+sx_expect_components(functional_objects_gpu TRANSFORM3X3 TRANSFORM3X3_GPU GPU)
+sx_test_program(functional_objects_cpu objects_gpu.cpp)
+supportext_add_sources(functional_objects_cpu OBJECTS functional_objects COMPONENTS THREADS TRANSFORM3X3)
+foreach(_t functional_objects_gpu functional_objects_cpu)
+  get_property(_sources TARGET ${_t} PROPERTY SOURCES)
+  if(_sources MATCHES "ofxsTransform3x3(\\.cpp|Describe|Render)")
+    message(FATAL_ERROR "${_t} compiles the sources of functional_objects: ${_sources}")
+  endif()
+endforeach()
 
 # 5. The helper include()d from two sibling directories, as with several SupportExt copies
 #    in one tree (failed with "unknown component", #46).
@@ -208,7 +223,8 @@ add_subdirectory(otherdir)
 #      blur at its Amount, and its fold with a rotation (#364), and motion blur over a shutter that doesn't contain the
 #      current time, with a transform that is the identity only at that time (its render, isIdentity, RoI and RoD,
 #      #419), and the GPU decision (Rows (compat) turns a declared GPU API off, and its GPU render fails before any
-#      work, doc/gpu-filters.md Section 9); also built as functional_transform3x3_roi_sanitize, see below;
+#      work, doc/gpu-filters.md Section 9), and purgeCaches (the GPU layer's purge on an instance that declared a GPU
+#      API only); also built as functional_transform3x3_roi_sanitize, see below;
 #    - generator_choices: GeneratorPlugin's RoD and clip preferences with Extent and Output Components values
 #      that are not options (#327), and its From Source checkbox, which disables Frame Range and keeps it at the
 #      Source's range, 1-1 without one, its time domain included, in the general and generator contexts (#425),

@@ -27,6 +27,7 @@
 #include "ofxsGPUOpenCLAPI.h"
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <cstdint>
 #include <cstdlib> // strtol
@@ -109,6 +110,7 @@ load()
         lookUp(lib, "clBuildProgram", &f.buildProgram) && lookUp(lib, "clGetProgramBuildInfo", &f.getProgramBuildInfo) &&
         lookUp(lib, "clReleaseProgram", &f.releaseProgram) && lookUp(lib, "clCreateKernel", &f.createKernel) &&
         lookUp(lib, "clSetKernelArg", &f.setKernelArg) && lookUp(lib, "clReleaseKernel", &f.releaseKernel) &&
+        lookUp(lib, "clGetKernelWorkGroupInfo", &f.getKernelWorkGroupInfo) &&
         lookUp(lib, "clEnqueueNDRangeKernel", &f.enqueueNDRangeKernel) &&
         lookUp(lib, "clEnqueueReadBuffer", &f.enqueueReadBuffer) &&
         lookUp(lib, "clEnqueueWriteBuffer", &f.enqueueWriteBuffer) && lookUp(lib, "clFinish", &f.finish) &&
@@ -241,6 +243,8 @@ struct DeviceInfo
     std::string name;
     cl_ulong maxAlloc;
     cl_ulong globalMem;
+    std::size_t maxItems[2]; // CL_DEVICE_MAX_WORK_ITEM_SIZES in x and y: the local size's bounds (launchLocalSize())
+    bool cpu; // CL_DEVICE_TYPE_CPU: a smaller work-group (launchLocalSize())
 };
 
 // a program of the cache: built once, by the first render that needs it, while the renders that need another
@@ -275,6 +279,8 @@ checkDevice(const Functions* f,
     d.ok = false;
     d.maxAlloc = 0;
     d.globalMem = 0;
+    d.maxItems[0] = d.maxItems[1] = 1;
+    d.cpu = false;
     d.name = deviceString(f, device, CL_DEVICE_NAME);
     if (deviceString(f, device, CL_DEVICE_PROFILE) != "FULL_PROFILE") {
         d.error = "not a full-profile OpenCL device";
@@ -310,6 +316,29 @@ checkDevice(const Functions* f,
 
         return d;
     }
+    // one value per dimension, at least 3 (OpenCL 1.2, Table 4.3); a launch's local size must not exceed them
+    // (clEnqueueNDRangeKernel's CL_INVALID_WORK_ITEM_SIZE), and some CPU devices allow 1 in y
+    std::size_t n = 0;
+    std::vector<std::size_t> items;
+    if ( (f->getDeviceInfo(device, CL_DEVICE_MAX_WORK_ITEM_SIZES, 0, nullptr, &n) == CL_SUCCESS) &&
+         (n >= 2 * sizeof(std::size_t)) ) {
+        items.resize(n / sizeof(std::size_t));
+        if (f->getDeviceInfo(device, CL_DEVICE_MAX_WORK_ITEM_SIZES, n, items.data(), nullptr) != CL_SUCCESS) {
+            items.clear();
+        }
+    }
+    if ( items.empty() ) {
+        d.error = "no CL_DEVICE_MAX_WORK_ITEM_SIZES";
+
+        return d;
+    }
+    d.maxItems[0] = items[0];
+    d.maxItems[1] = items[1];
+    cl_bitfield type = 0;
+    if (f->getDeviceInfo(device, CL_DEVICE_TYPE, sizeof(type), &type, nullptr) != CL_SUCCESS) {
+        type = CL_DEVICE_TYPE_CPU; // unknown: the bound that is safe everywhere
+    }
+    d.cpu = (type & CL_DEVICE_TYPE_CPU) != 0;
     d.ok = true;
 
     return d;
@@ -606,10 +635,18 @@ public:
             err = _f->setKernelArg(kernel.get(), static_cast<cl_uint>(i + 1), sizeof(cl_mem), m ? &m : nullptr);
         }
         cl_event event = nullptr;
+        std::size_t most = 0; // the kernel's CL_KERNEL_WORK_GROUP_SIZE on this device
         if (err == CL_SUCCESS) {
-            const std::size_t global[2] = { static_cast<std::size_t>(width), static_cast<std::size_t>(height) };
+            err = _f->getKernelWorkGroupInfo(kernel.get(), _device, CL_KERNEL_WORK_GROUP_SIZE, sizeof(most), &most, nullptr);
+        }
+        if (err == CL_SUCCESS) {
+            // the window rounded up to whole work-groups (OpenCL 1.2 has no partial work-group): the kernels return
+            // beyond the window (Section 3.2)
+            const std::array<std::size_t, 2> local = launchLocalSize(most, _info.maxItems[0], _info.maxItems[1],
+                                                                     _info.cpu);
+            const std::size_t global[2] = { roundUp(width, local[0]), roundUp(height, local[1]) };
             err = takeFailure(gFailEnqueues) ? CL_MEM_OBJECT_ALLOCATION_FAILURE :
-                  _f->enqueueNDRangeKernel(_queue, kernel.get(), 2, nullptr, global, nullptr, 0, nullptr, &event);
+                  _f->enqueueNDRangeKernel(_queue, kernel.get(), 2, nullptr, global, local.data(), 0, nullptr, &event);
         }
         if (err != CL_SUCCESS) {
             failOpenCL(err, std::string("the OpenCL launch of ") + kernelName);
@@ -618,6 +655,12 @@ public:
     }
 
 private:
+    static std::size_t roundUp(int n,
+                               std::size_t m)
+    {
+        return (static_cast<std::size_t>(n) + m - 1) / m * m;
+    }
+
     // a buffer of flags, of bytes or more (its size class, Pool::sizeClass()), from the pool if it has one for this
     // queue, else new (Section 4.3), holding a copy of data if not null: written by a non-blocking write, which reads a
     // host copy that the render's submission keeps. Never CL_MEM_COPY_HOST_PTR: NVIDIA's enqueue of a kernel that takes

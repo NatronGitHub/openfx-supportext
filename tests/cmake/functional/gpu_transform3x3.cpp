@@ -36,13 +36,21 @@
 //   CPU's; the renders without motion blur on each path bit for bit against a direct launch of the path's kernel, and
 //   with Mix 0.6, a mask and an inverted mask, against that launch's output masked and mixed by the reference build's
 //   ofxsGPUCopyMaskMix, within R12 and the mix's term (SxGPUCompare::closeMix); an 8-bit output refused with
-//   kOfxStatGPURenderFailed.
+//   kOfxStatGPURenderFailed; and each path's kernel on a 61 x 53 window, which PoCL's CPU device would run as one
+//   work-group if the layer let it choose, at once and in bands of 4 rows, bit for bit (a failed launch a failed
+//   check); and, before the device opens, Transform3x3DescribeGPU declares OpenCL and Metal where the build has them,
+//   and never CUDA;
+// - the OpenCL launches' local size (launchLocalSize), within the device's and the kernel's limits;
+// - with _device, a GPU error is a failed check, never an abort; the one known refusal of a device, the virtual GPU of
+//   GitHub's macOS runners refusing the motion blur's Metal pipeline, is reported (REFUSED) instead, and the motion
+//   blur's device checks left out (knownRefusal).
 //
 // Why: the motion blur adapts its count of samples to their variance, which the GPU computes in float-float where the
 // CPU has double, so a few pixels take another count; the test measures how many, and checks everything else exactly.
 //
 // Prints one line per failed check, the strict and twin counts per case, the expected failures (XFAIL), and exits with 0 if all passed.
 #include <algorithm>
+#include <array>
 #include <cfloat>
 #include <chrono>
 #include <cmath>
@@ -59,8 +67,10 @@
 #include "ofxsGPU.h"
 #include "gpu_runtime_device.h" // (before gpu_resample_cases.h: DeviceImage)
 #include "ofxsTransform3x3GPU.h"
+#include "ofxsTransform3x3.h" // Transform3x3DescribeGPU
 #endif
 #include "gpu_resample_cases.h"
+#include "ofxsGPUOpenCLAPI.h" // launchLocalSize
 #include "ofxsGPUTransform.h"
 #include "ofxsTransform3x3Processor.h"
 
@@ -86,7 +96,35 @@ const OfxRectI kSrc = { 0, 0, 96, 72 };
 #ifdef SX_TRANSFORM3X3_DEVICE
 SxGPU::Device* gDev = nullptr;
 SxGPU::Args gArgs;
+std::string gDeviceName; // the layer's name for the device (GPURender::deviceName())
 #endif
+
+// A device whose compiler refuses a kernel that every other device builds: GitHub's macOS runners have a virtual GPU,
+// "Apple Paravirtual device", whose Metal compiler refuses the pipeline of ofxsGPUTransformMotionBlur ("Compilation
+// failed") and builds the other kernels. The layer then fails the render with kOfxStatGPURenderFailed, and a host
+// that follows the specification retries on the CPU. On that device, that refusal is reported (REFUSED) and the
+// motion blur's device checks are left out; any other error, and any refusal on another device, is a failed check
+const char* const kVirtualGPU = "Apple Paravirtual device";
+const char* const kMotionBlurRefusal = "no Metal pipeline for ofxsGPUTransformMotionBlur";
+
+bool
+knownRefusal(const std::string& device,
+             const std::string& error)
+{
+    return (device == kVirtualGPU) && (error == kMotionBlurRefusal);
+}
+
+// knownRefusal, without a device: only that refusal on that device
+void
+checkKnownRefusal()
+{
+    check(knownRefusal(kVirtualGPU, kMotionBlurRefusal), "knownRefusal: the virtual GPU's refusal of the motion blur");
+    check(!knownRefusal("Apple M5 Pro", kMotionBlurRefusal), "knownRefusal: not on another device");
+    check(!knownRefusal(kVirtualGPU, "no Metal pipeline for ofxsGPUTransformExact"),
+          "knownRefusal: not for another kernel");
+    check(!knownRefusal(kVirtualGPU, "the Metal library did not build on Apple Paravirtual device"),
+          "knownRefusal: not for another error");
+}
 
 // An effect of the fake host for the processors (abort(), the threads)
 class BareEffect
@@ -906,6 +944,35 @@ checkMotionBlur(const Case& cs,
 #endif
 } // checkMotionBlur
 
+// the OpenCL launches' local size (launchLocalSize, doc/gpu-layer.md Section 6.3), without a device: 16 x 16, each
+// side within the device's CL_DEVICE_MAX_WORK_ITEM_SIZES (a CPU device of 1024 x 1 work-items), the larger side halved
+// (y first) to the kernel's CL_KERNEL_WORK_GROUP_SIZE, 1 x 1 at least; on a CPU device, 64 work-items at most
+void
+checkLocalSize()
+{
+    struct LocalCase
+    {
+        std::size_t kernelMost, deviceX, deviceY;
+        bool cpu;
+        std::size_t x, y;
+    };
+    static const LocalCase kLocal[] = {
+        { 256, 1024, 1024, false, 16, 16 }, { 1024, 1024, 1, false, 16, 1 }, { 128, 1024, 1024, false, 16, 8 },
+        { 64, 1024, 1024, false, 8, 8 }, { 32, 4, 1024, false, 4, 8 }, { 1, 1024, 1024, false, 1, 1 },
+        { 0, 1024, 1024, false, 1, 1 }, { 256, 0, 0, false, 1, 1 }, { 4096, 4096, 4096, false, 16, 16 },
+        { 4096, 4096, 4096, true, 8, 8 }, { 256, 1024, 1024, true, 8, 8 }, { 4096, 4096, 1, true, 16, 1 },
+        { 32, 4096, 4096, true, 8, 4 }, { 0, 4096, 4096, true, 1, 1 },
+    };
+    for (const LocalCase& c : kLocal) {
+        const std::array<std::size_t, 2> local = OFX::GPUOpenCL::launchLocalSize(c.kernelMost, c.deviceX, c.deviceY,
+                                                                                  c.cpu);
+        check( (local[0] == c.x) && (local[1] == c.y), "launchLocalSize(" + std::to_string(c.kernelMost) + ", " +
+               std::to_string(c.deviceX) + ", " + std::to_string(c.deviceY) + (c.cpu ? ", cpu" : ", gpu") + ") = " +
+               std::to_string(local[0]) + " x " + std::to_string(local[1]) + ", expected " + std::to_string(c.x) +
+               " x " + std::to_string(c.y) );
+    }
+}
+
 // ofxsGPUTransformMotionBlurBands on a 2000 x 1500 window under a perspective, with Exact: the bands cover the window
 // once, each launch within the budget, the batch within the samples, the bands of at least 2^16 pixels where the
 // budget allows it; with a small budget, several batches on bands of at most kOfxsGPUMotionBlurBandPixels pixels. The
@@ -1031,6 +1098,22 @@ checkPixelMap()
 }
 
 #ifdef SX_TRANSFORM3X3_DEVICE
+// the per-pixel kernel of a path (ofxsTransform3x3Kernels)
+const char*
+pathKernel(OFX::FilterDownscaleEnum path)
+{
+    switch (path) {
+    case OFX::eFilterDownscaleSupersampling:
+        return "ofxsGPUTransformSuper";
+    case OFX::eFilterDownscaleExact:
+        return "ofxsGPUTransformExact";
+    case OFX::eFilterDownscaleFeline:
+        return "ofxsGPUTransformFeline";
+    default:
+        return "ofxsGPUTransformNone";
+    }
+}
+
 // The entry point without motion blur, on each path: without a mask and Mix, its output is the path's per-pixel kernel
 // launched on its own, bit for bit; with Mix 0.6, a mask, and a mask inverted, it is that output mixed by the layer's
 // ofxsGPUCopyMaskMix of the C++ reference build (with the source, the mask and the legacy premultiplication rule),
@@ -1056,8 +1139,6 @@ checkEntry()
     SxMock::setImageProps(maskDevProps, maskBuffer, win, win, kOfxImageComponentAlpha, kOfxBitDepthFloat,
                           kOfxImageUnPreMultiplied, "mask");
     const OFX::Image maskDevImage( maskDevProps.handle() );
-    static const char* const kernels[] = { "ofxsGPUTransformNone", "ofxsGPUTransformSuper", "ofxsGPUTransformExact",
-                                           "ofxsGPUTransformFeline" };
     for (const Case& cs : kCases) {
         const std::vector<OFX::Matrix3x3> H(1, shutter(cs)[500]);
         // the path's kernel on its own (the shutter's transforms scale the paths other than None down, so that none
@@ -1072,9 +1153,7 @@ checkEntry()
                                                                       Case::kMode, true);
             {
                 OFX::GPURender r = SxGPU::gpuRender(gDev->api(), gArgs);
-                const int k = (cs.path == OFX::eFilterDownscaleSupersampling) ? 1 : (cs.path == OFX::eFilterDownscaleExact) ? 2 :
-                              (cs.path == OFX::eFilterDownscaleFeline) ? 3 : 0;
-                r.launch(OFX::GPUKernels::ofxsTransform3x3Kernels, kernels[k], p, { s, OFX::ofxsGPUOutput(d) }, win);
+                r.launch(OFX::GPUKernels::ofxsTransform3x3Kernels, pathKernel(cs.path), p, { s, OFX::ofxsGPUOutput(d) }, win);
             }
             plain.resize(di.bytes / sizeof(float));
             gDev->read( di.buffer, di.bytes, plain.data() );
@@ -1173,6 +1252,54 @@ checkEntry()
               "(kOfxStatGPURenderFailed)");
     }
 }
+
+// A window of 61 x 53 pixels (prime sides, below the 4096 work-items that PoCL's CPU device takes as one work-group),
+// on each path, launched at once and in bands of 4 rows, bit for bit (doc/gpu-layer.md, R10). With the driver's
+// choice of the local size, PoCL ran such a window as one work-group on one thread, each work-item's private arrays on
+// its stack (Exact's weights: 3 KB per work-item), and crashed; the layer now sets the local size (Section 6.3)
+void
+checkOneGroup()
+{
+    Plate src(kSrc);
+    fillPlate(src, PlateKind::eLDR);
+    const OfxRectI win = { 0, 0, 61, 53 };
+    for (const Case& cs : kCases) {
+        const OFX::Matrix3x3 H = shutter(cs)[500];
+        const char* const kernel = pathKernel(cs.path);
+        std::vector<float> out[2];
+        try {
+            for (int banded = 0; banded < 2; ++banded) {
+                DeviceImage si(*gDev, src.bounds, src.data.data());
+                DeviceImage di(*gDev, win, nullptr);
+                OFX::GPUImage s( si.image.get() ), d( di.image.get() );
+                OfxsGPUTransformParams p =
+                    OFX::ofxsGPUTransformParamsOf(src.image.get(), s.desc(), d.desc(), H, win, cs.filter, cs.blackOutside,
+                                                  cs.clampsRange(), cs.clips(), cs.path, Case::kMode, true);
+                {
+                    OFX::GPURender r = SxGPU::gpuRender(gDev->api(), gArgs);
+                    for (int y = win.y1; y < win.y2; y += banded ? 4 : win.y2 - win.y1) {
+                        const OfxRectI band = { win.x1, y, win.x2, banded ? (std::min)(y + 4, win.y2) : win.y2 };
+                        r.launch(OFX::GPUKernels::ofxsTransform3x3Kernels, kernel, p, { s, OFX::ofxsGPUOutput(d) },
+                                 band);
+                    }
+                }
+                out[banded].resize(di.bytes / sizeof(float));
+                gDev->read( di.buffer, di.bytes, out[banded].data() );
+            }
+        } catch (const OFX::GPUError& e) {
+            // a failed launch (an invalid local or global size) is a failed check, not the end of the test
+            check(false, std::string("one work-group's window, ") + kernel + " " + filterName(cs.filter) + ": " +
+                         e.what());
+            continue;
+        }
+        long differs = 0;
+        for (std::size_t i = 0; i < out[0].size(); ++i) {
+            differs += std::memcmp( &out[0][i], &out[1][i], sizeof(float) ) != 0;
+        }
+        check(differs == 0, std::string("one work-group's window, ") + kernel + " " + filterName(cs.filter) +
+              ": the bands' output bit for bit (" + std::to_string(differs) + " differ)");
+    }
+}
 #endif
 
 // the tie recogniser (Oracle::tie) on ties made on purpose: None Bilinear, Motion Blur 10, the bright plate (a case
@@ -1183,14 +1310,37 @@ checkTieRecogniser()
     checkMotionBlur(kCases[0], 10., PlateKind::eBright, std::ldexp(1., -5));
 }
 
+void checkMotionBlurs();
+
 void
 runChecks()
 {
+    checkLocalSize();
+    checkKnownRefusal();
     checkBands();
     checkPixelMap();
 #ifdef SX_TRANSFORM3X3_DEVICE
     checkEntry();
+    checkOneGroup();
+    try {
+        checkMotionBlurs();
+    } catch (const OFX::GPUError& e) {
+        if ( knownRefusal( gDeviceName, e.what() ) ) {
+            std::printf("REFUSED: the motion blur on %s: %s (a known limit of this device: its checks are left out)\n",
+                        gDeviceName.c_str(), e.what());
+        } else {
+            check(false, std::string("the motion blur: ") + e.what());
+        }
+    }
+#else
+    checkMotionBlurs();
 #endif
+}
+
+// the motion blur's cases, the tie recogniser, the expected failures of the strict checks and the twins' counts
+void
+checkMotionBlurs()
+{
     for (const Case& cs : kCases) {
         for (double mb : { 1., 10., 100. }) {
             for (PlateKind plate : { PlateKind::eLDR, PlateKind::eHDR, PlateKind::eSpecial, PlateKind::eBright }) {
@@ -1252,10 +1402,32 @@ main()
 
             return 1;
         }
+        if (SxCheck::gFailures > 0) {
+            // the checks made before the device (Transform3x3DescribeGPU's) failed: no "SKIPPED: ", whose match ctest
+            // takes for a skip whatever the exit status (SKIP_REGULAR_EXPRESSION)
+            std::printf("FAIL: no GPU device (%s), after %d failed checks\n", why.c_str(), SxCheck::gFailures);
+
+            return 1;
+        }
         std::printf("SKIPPED: %s\n", why.c_str());
 
         return 0;
     };
+    {
+        // Transform3x3DescribeGPU, which needs no device (so that it runs where the device test skips): it declares
+        // OpenCL and Metal, those of them that the build has, and never CUDA
+        SxMock::Effect d(NULL);
+        OFX::ImageEffectDescriptor desc( d.handle() );
+        OFX::Transform3x3DescribeGPU(desc);
+        const OFX::GPUApiSet built = OFX::ofxsGPUAvailable( OFX::GPUApiSet{ OFX::GPUApiEnum::eGPUApiOpenCL,
+                                                                            OFX::GPUApiEnum::eGPUApiMetal } );
+        const std::vector<std::string> yes{ "true" };
+        SxCheck::check( (d.props.s[kOfxImageEffectPropOpenCLRenderSupported] == yes) ==
+                        built.contains(OFX::GPUApiEnum::eGPUApiOpenCL), "Transform3x3DescribeGPU declares OpenCL" );
+        SxCheck::check( (d.props.s[kOfxImageEffectPropMetalRenderSupported] == yes) ==
+                        built.contains(OFX::GPUApiEnum::eGPUApiMetal), "Transform3x3DescribeGPU declares Metal" );
+        SxCheck::check(d.props.s[kOfxImageEffectPropCudaRenderSupported] != yes, "Transform3x3DescribeGPU doesn't declare CUDA");
+    }
     std::string why;
     std::unique_ptr<SxGPU::Device> dev = SxGPU::openDevice(&why);
     if (!dev) {
@@ -1272,7 +1444,8 @@ main()
     gArgs = SxGPU::renderArgs( *dev, dev->queue() );
     try {
         OFX::GPURender r = SxGPU::gpuRender(dev->api(), gArgs);
-        std::printf( "device: %s\n", r.deviceName().c_str() );
+        gDeviceName = r.deviceName();
+        std::printf( "device: %s\n", gDeviceName.c_str() );
     } catch (const OFX::GPUError& e) {
         OFX::ofxsGPUUnload();
 
@@ -1280,7 +1453,16 @@ main()
     }
 #endif
     const auto t0 = std::chrono::steady_clock::now();
+#ifdef SX_TRANSFORM3X3_DEVICE
+    try {
+        runChecks();
+    } catch (const OFX::GPUError& e) {
+        // a check that a GPU error ended is a failed check, not an abort
+        check(false, std::string("a GPU error ended the checks: ") + e.what());
+    }
+#else
     runChecks();
+#endif
     std::printf( "time | %.1f s\n", std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count() );
 #ifdef SX_TRANSFORM3X3_DEVICE
     gEffect.reset();

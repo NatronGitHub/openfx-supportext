@@ -93,10 +93,13 @@
 #                       before supportext_gpu_kernels(); not in ALL
 #   TRANSFORM3X3_GPU    ofxsTransform3x3GPU.cpp, the GPU render of Transform3x3Plugin (doc/gpu-filters.md, Section 8),
 #                       with its kernels (gpu/ofxsGPUTransform3x3.h, gpu/ofxsGPUBasics.h) embedded by
-#                       supportext_gpu_kernels() as ofxsTransform3x3Kernels, and OFXS_TRANSFORM3X3_GPU, with which
-#                       Transform3x3Plugin renders on the GPU (+ TRANSFORM3X3, GPU); the target compiles TRANSFORM3X3
-#                       itself (not from supportext_object_library(), which refuses this component); give GPU_CUDA,
-#                       GPU_HIP and GPU_SYCL in the same supportext_add_sources() call or an earlier one; not in ALL
+#                       supportext_gpu_kernels() as ofxsTransform3x3Kernels (+ TRANSFORM3X3, GPU): Transform3x3Plugin
+#                       then renders on the GPU, its source registering the render when the binary is loaded, so
+#                       that TRANSFORM3X3 may come from the objects of supportext_object_library() (which refuses
+#                       this component itself: it sets up its target's GPU backends and kernels); defines
+#                       OFXS_TRANSFORM3X3_GPU for the target's own sources; not for a STATIC library, whose
+#                       registering object the linker would leave out; give GPU_CUDA, GPU_HIP and GPU_SYCL in the
+#                       same supportext_add_sources() call or an earlier one; not in ALL
 # Options:
 #   ALL     every component above but GPU and GPU_REFERENCE, plus OPENGL (not OSMESA); GRAINFIT downloads pocketfft
 #           unless -DSUPPORTEXT_POCKETFFT=<path> gives it (offline builds)
@@ -138,7 +141,13 @@
 # COMPONENTS that lists one of them adds no source, and one that <target> already compiles is an error (its symbols
 # would be defined twice). GRAINFIT, OPENMP, OSMESA, the GPU backends (GPU, GPU_REFERENCE, GPU_CUDA, GPU_HIP,
 # GPU_SYCL) and TRANSFORM3X3_GPU can't be shared: they also set up the target that compiles them (ALL includes two of
-# them); GPU_DECISION can. <target> must be a MODULE, a SHARED library or an executable. Every
+# them); GPU_DECISION can, and so can TRANSFORM3X3 for targets with and without TRANSFORM3X3_GPU:
+#
+#   supportext_object_library(T3x3 LIKE Misc COMPONENTS TRANSFORM3X3)
+#   supportext_add_sources(Misc OBJECTS T3x3 COMPONENTS THREADS TRANSFORM3X3 TRANSFORM3X3_GPU)  # renders on the GPU
+#   supportext_add_sources(Test OBJECTS T3x3 COMPONENTS THREADS TRANSFORM3X3)                   # on the CPU only
+#
+# <target> must be a MODULE, a SHARED library or an executable. Every
 # target that links the objects must be compiled with the same definitions that change class layouts, and the same ABI
 # options (-std, RTTI, exceptions), as <plug-in target> (the One Definition Rule, above): nothing checks it. Plug-in
 # targets of add_ofx_plugin() with the same openfx are, unless one of them adds or removes such a definition or option
@@ -579,15 +588,13 @@ function(supportext_add_sources TARGET)
   endif()
 
   if("TRANSFORM3X3_GPU" IN_LIST _done AND NOT "TRANSFORM3X3_GPU" IN_LIST _added)
-    # OFXS_TRANSFORM3X3_GPU must reach ofxsTransform3x3.cpp: an object library compiled it without
-    get_property(_linked TARGET ${TARGET} PROPERTY SUPPORTEXT_OBJECTS)
-    foreach(_o ${_linked})
-      get_property(_components TARGET ${_o} PROPERTY SUPPORTEXT_COMPONENTS)
-      if("TRANSFORM3X3" IN_LIST _components)
-        message(FATAL_ERROR "supportext_add_sources(${TARGET} TRANSFORM3X3_GPU): ${_o} compiles TRANSFORM3X3 without "
-          "OFXS_TRANSFORM3X3_GPU: leave TRANSFORM3X3 out of the object library of a target that renders on the GPU")
-      endif()
-    endforeach()
+    # ofxsTransform3x3GPU.cpp registers the render when the binary is loaded, and nothing refers to its object: a static
+    # library's link would leave it out, and Transform3x3Plugin would refuse every GPU render
+    get_property(_type TARGET ${TARGET} PROPERTY TYPE)
+    if(_type STREQUAL "STATIC_LIBRARY")
+      message(FATAL_ERROR "supportext_add_sources(${TARGET} TRANSFORM3X3_GPU): ${TARGET} is a STATIC_LIBRARY, whose "
+        "link would leave out the object that registers the GPU render: give TRANSFORM3X3_GPU to the plug-in target")
+    endif()
     # after the backends above, whose compilers supportext_gpu_kernels() needs
     target_compile_definitions(${TARGET} PRIVATE OFXS_TRANSFORM3X3_GPU=1)
     supportext_gpu_kernels(${TARGET} ofxsTransform3x3Kernels

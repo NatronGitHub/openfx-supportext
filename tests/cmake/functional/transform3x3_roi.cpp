@@ -70,6 +70,10 @@
 // testShutterOffTimeIdentity): a transform that is the identity at the current time but the same translation over the
 // whole shutter renders translated, and the isIdentity action, the RoI and the RoD (with Extend Edges) agree.
 //
+// The GPU render's dispatch (testGPUDispatch): a GPU render calls the registered GPU render function, and is refused
+// without one. purgeCaches (testPurgeCaches): it purges the GPU layer on an instance whose describe declared a GPU API
+// (OpenCL, Metal or CUDA), never on one that declared none.
+//
 // Prints one line per failed check, and exits with 0 if all passed.
 #include <algorithm>
 #include <array>
@@ -4051,6 +4055,101 @@ testGPUDecision()
     }
 }
 
+// purgeCaches (Transform3x3Plugin's): it calls the GPU layer's purge (Transform3x3Detail::gGPU.purge, ofxsGPUPurge() in a
+// binary with TRANSFORM3X3_GPU, which this test lacks: a counter stands in for it) on an instance whose descriptor
+// declared a GPU API, once per call, and never on one that declared none; without the purge (no TRANSFORM3X3_GPU), it
+// does nothing
+namespace {
+int gPurges = 0;
+
+void
+testPurgeCaches()
+{
+    OFX::Transform3x3Detail::GPUFunctions& gpu = OFX::Transform3x3Detail::gGPU;
+    const OFX::Transform3x3Detail::GPUFunctions saved = gpu;
+    SxCheck::check(!gpu.render && !gpu.purge, "purgeCaches: no GPU render or purge without TRANSFORM3X3_GPU");
+    // no API, then each of those that the plug-ins may declare
+    for (const char* api : { (const char*)nullptr, kOfxImageEffectPropOpenCLRenderSupported, kOfxImageEffectPropMetalRenderSupported,
+                             kOfxImageEffectPropCudaRenderSupported }) {
+        Instance in(false);
+        if (api) {
+            in.mock.props.s[api] = { "true" };
+            in.construct(false);
+        }
+        gPurges = 0;
+        in.plugin->purgeCaches(); // without the purge: nothing
+        gpu.purge = [] { ++gPurges; };
+        in.plugin->purgeCaches();
+        in.plugin->purgeCaches();
+        gpu = saved;
+        SxCheck::check(gPurges == (api ? 2 : 0), api ? std::string("purgeCaches: a declared ") + api + " purges the GPU layer, once per call" :
+                       std::string("purgeCaches: no declared GPU API, no purge"));
+    }
+}
+
+// The GPU render's dispatch (Transform3x3Plugin::setupAndProcess): a GPU render of an instance that declared OpenCL,
+// on Exact, calls the GPU render function (Transform3x3Detail::gGPU.render, transform3x3ProcessGPU() in a binary with
+// TRANSFORM3X3_GPU, which this test lacks: a counter stands in for it) once, with the processor set up and the
+// render's arguments, and leaves the output to it; without that function (no TRANSFORM3X3_GPU), the same render is
+// refused with kOfxStatGPURenderFailed
+int gRenders = 0;
+
+void
+testGPUDispatch()
+{
+    static OfxImageEffectSuiteV1 es = *OFX::Private::gEffectSuite;
+    es.clipGetRegionOfDefinition = clipGetRegionOfDefinition;
+    es.clipGetImage = clipGetImage;
+    es.abort = neverAbort;
+    OfxImageEffectSuiteV1* const savedEffectSuite = OFX::Private::gEffectSuite;
+    OFX::Private::gEffectSuite = &es;
+    OFX::Transform3x3Detail::GPUFunctions& gpu = OFX::Transform3x3Detail::gGPU;
+    const OFX::Transform3x3Detail::GPUFunctions saved = gpu;
+    for (int registered = 0; registered < 2; ++registered) {
+        Instance in(false);
+        in.mock.params.params[kParamFilterDownscale]->props.i[kOfxParamPropIsAnimating] = { 0 };
+        in.mock.props.s[kOfxImageEffectPropOpenCLRenderSupported] = { "true" };
+        in.setDownscale(OFX::eFilterDownscaleExact);
+        in.construct(false);
+        in.plugin->inverse = rotation(1., 0.);
+        const OfxRectI win = { 0, 0, 4, 4 };
+        RenderImage src( win, [](int x, int y) { return 0.25f * x + 0.0625f * y; } );
+        RenderImage dst( win, [](int, int) { return -1.f; } );
+        gImages[in.mock.clips[kOfxImageEffectOutputClipName].get()] = &dst.props;
+        gImages[in.mock.clips[kOfxImageEffectSimpleSourceClipName].get()] = &src.props;
+        OFX::RenderArguments args = OFX::RenderArguments();
+        args.time = 0.;
+        args.renderScale.x = args.renderScale.y = 1.;
+        args.renderWindow = win;
+        args.fieldToRender = OFX::eFieldNone;
+        args.renderQualityDraft = false;
+        args.isEnabledOpenCLRender = true;
+        gRenders = 0;
+        if (registered) {
+            gpu.render = [](const OFX::Transform3x3ProcessorBase&, const OFX::RenderArguments& a) {
+                gRenders += a.isEnabledOpenCLRender ? 1 : 100;
+            };
+        }
+        OfxStatus status = kOfxStatOK;
+        try {
+            static_cast<OFX::ImageEffect&>(*in.plugin).render(args);
+        } catch (const OFX::Exception::Suite& e) {
+            status = e.status();
+        }
+        gpu = saved;
+        gImages.clear();
+        if (registered) {
+            SxCheck::check( (status == kOfxStatOK) && (gRenders == 1),
+                            "GPU dispatch: a GPU render calls the registered GPU render once (" + std::to_string(gRenders) + " calls)" );
+            SxCheck::check(dst.at(win, 1, 1) == -1.f, "GPU dispatch: the CPU doesn't render a GPU render");
+        } else {
+            SxCheck::check(status == kOfxStatGPURenderFailed, "GPU dispatch: without a GPU render, a GPU render is refused");
+        }
+    }
+    OFX::Private::gEffectSuite = savedEffectSuite;
+}
+} // namespace
+
 int
 main()
 {
@@ -4082,5 +4181,7 @@ main()
     testFieldedSupportRoI();
     testBoxRoICoversCorners();
     testGPUDecision();
+    testGPUDispatch();
+    testPurgeCaches();
     return SxCheck::summary("transform3x3 roi");
 }

@@ -110,7 +110,8 @@ set(_objects_refused "the component GRAINFIT can't be shared")
 set(_objects_static "is a STATIC_LIBRARY. OBJECTS needs a MODULE")
 set(_objects_noname "OBJECTS needs the name of an object library")
 set(_objects_notobjects "is not an object library")
-foreach(_case twice refused static noname notobjects)
+set(_objects_gpustatic "is a STATIC_LIBRARY, whose link would leave out the object that registers the GPU render")
+foreach(_case twice refused static noname notobjects gpustatic)
   add_test(NAME functional_objects_${_case}
            COMMAND "${CMAKE_COMMAND}" -S "${CMAKE_CURRENT_SOURCE_DIR}/objects"
                    -B "${CMAKE_CURRENT_BINARY_DIR}/objects_test/${_case}" -G "${CMAKE_GENERATOR}"

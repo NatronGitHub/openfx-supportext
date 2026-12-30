@@ -69,9 +69,6 @@
 #include "ofxsTime.h"
 #include "ofxsRGBAProcessing.h" // ofxsMaskRoDExcludesRenderWindow
 #include "ofxGPURender.h" // kOfxStatGPURenderFailed
-#ifdef OFXS_TRANSFORM3X3_GPU
-#include "ofxsTransform3x3GPU.h"
-#endif
 
 // the parameter ranges and default coordinate systems left to Support (DaVinci Resolve clamps params without a range)
 #ifndef OFXS_SUPPORT_HAS_SPEC_PARAM_DEFAULTS
@@ -100,6 +97,10 @@ using std::string;
 #define kTransform3x3MotionBlurCount 1000 // number of transforms used in the motion
 
 namespace OFX {
+namespace Transform3x3Detail {
+GPUFunctions gGPU = { nullptr, nullptr }; // (constant-initialized, before any dynamic initialization)
+} // namespace Transform3x3Detail
+
 // The amount of the single transform, when the blur is not sampled (Motion Blur 0, or a draft render folded by the host):
 // with directional blur, the Amount (amountTo, not the 0.999 of it that sampling the blur would give), else 1. The
 // render, the RoI and getTransform use it.
@@ -579,15 +580,14 @@ Transform3x3Plugin::setupAndProcess(Transform3x3ProcessorBase &processor,
     }
 
     // a GPU render (Section 9.3 of doc/gpu-filters.md: render() checked the API and the parameters first) renders what
-    // the processor was set up with on the GPU, in a build with the component TRANSFORM3X3_GPU; else it is refused
+    // the processor was set up with on the GPU, in a binary with the component TRANSFORM3X3_GPU; else it is refused
     if (args.isEnabledOpenCLRender || args.isEnabledMetalRender || args.isEnabledMetalTextureRender || args.isEnabledCudaRender) {
-#ifdef OFXS_TRANSFORM3X3_GPU
-        transform3x3ProcessGPU(processor, args);
+        if (!Transform3x3Detail::gGPU.render) {
+            throwSuiteStatusException(kOfxStatGPURenderFailed);
+        }
+        Transform3x3Detail::gGPU.render(processor, args);
 
         return;
-#else
-        throwSuiteStatusException(kOfxStatGPURenderFailed);
-#endif
     }
     // Call the base class process member, this will call the derived templated process code
     processor.process();
@@ -1809,6 +1809,16 @@ Transform3x3Plugin::changedClip(const InstanceChangedArgs &args,
 {
     (void)clipName;
     _gpu.changedClip(args);
+}
+
+void
+Transform3x3Plugin::purgeCaches()
+{
+    // the layer's buffers are the binary's, not the instance's (kOfxActionPurgeCaches is sent per instance): any
+    // instance that may render on the GPU releases them; the next GPU render allocates again
+    if (Transform3x3Detail::gGPU.purge && _gpu.declaresAny()) {
+        Transform3x3Detail::gGPU.purge();
+    }
 }
 
 // override changedParam
