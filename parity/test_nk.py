@@ -1068,6 +1068,7 @@ TRANSFORM_2D = {  # ofxsTransformInteract, Transform3x3
     'translate': [0.0, 0.0],
     'rotate': [0.0],
     'scale': [1.0, 1.0],
+    'uniform': [False],
     'skewX': [0.0],
     'skewY': [0.0],
     'skewOrder': ('option', 'XY'),
@@ -1101,8 +1102,9 @@ DEFAULTS = {
            for n in ('Saturation', 'Contrast', 'Gamma', 'Gain', 'Offset')}),
         ('Source', 'Mask')),
     'net.sf.cimg.CImgBlur': (5, 'GroupBody', dict(
-        MASK_MIX, **PREMULT, size=[0.0, 0.0], boundary=('option', 'black'),
-        filter=('option', 'firgaussian'), cropToFormat=[True]),
+        MASK_MIX, **PREMULT, size=[0.0, 0.0], uniform=[False],
+        boundary=('option', 'black'), filter=('option', 'firgaussian'),
+        cropToFormat=[True]),
         ('Source', 'Mask')),
     'net.sf.cimg.CImgDilate': (3, 'Dilate', dict(MASK_MIX, size=[0, 0]),
                                ('Source', 'Mask')),
@@ -1189,6 +1191,7 @@ DEFAULTS = {
         'replace': [False], 'rampType': ('option', 'none'),
         'rampColor1': rgba(1.0), 'transformTranslate': [0.0, 0.0],
         'transformRotate': [0.0], 'transformScale': [1.0, 1.0],
+        'transformScaleUniform': [False],
         'transformSkewX': [0.0], 'transformSkewY': [0.0],
         'transformCenter': [W / 2, H / 2], 'transformAmount': [1.0],
     }, ()),
@@ -1342,6 +1345,43 @@ class ParametersKeptTest(unittest.TestCase):
         refused_at_defaults(self, 'GodRays clamp', plugin, clamp=[True])
         refused_at_defaults(self, 'GodRays deringing', plugin,
                             deringing=[True])
+
+    def test_uniform_scale(self):
+        # Uniform: the x scale for both, whatever the y scale is
+        for plugin in ('net.sf.openfx.TransformPlugin',
+                       'net.sf.openfx.GodRays'):
+            for on, expected in ((True, '2'), (False, '{2 0.5}')):
+                with self.subTest(plugin=plugin, uniform=on):
+                    knobs = at_defaults(plugin, scale=[2.0, 0.5],
+                                        uniform=[on])[1]
+                    self.assertEqual(knobs['scale'], expected)
+                with self.subTest(plugin='SeNoise', uniform=on):
+                    group = at_defaults(
+                        'net.sf.openfx.SeNoise', transformScale=[2.0, 0.5],
+                        transformScaleUniform=[on])[1]['_g']
+                    self.assertEqual(group.nodes[0][2]['scale'], expected)
+        # Blur's size is canonical: x in pixels is divided by the pixel aspect
+        # ratio, y is not
+        plugin = 'net.sf.cimg.CImgBlur'
+        for par, on, expected in (
+            (1.0, True, '4'),
+            (1.0, False, '{4 1}'),
+            (2.0, True, '{2 4}'),
+            (2.0, False, '{2 1}'),
+        ):
+            with self.subTest(plugin=plugin, par=par, uniform=on):
+                params = dict(DEFAULTS[plugin][2], size=[4.0, 1.0],
+                              uniform=[on], filter=('option', 'box'),
+                              cropToFormat=[False],
+                              boundary=('option', 'nearest'))
+                ctx = DefaultsCtx({'N': (plugin, params, {})}, {'N': 5}, {})
+                ctx.par = par
+                self.assertEqual(nk.convert(ctx, 'N')[1]['size'], expected)
+        # the y scale that Uniform ignores scales nothing down
+        ctx = DefaultsCtx({'N': ('net.sf.openfx.TransformPlugin', dict(
+            TRANSFORM_2D, scale=[2.0, 0.5], uniform=[True]), {})}, {}, {})
+        self.assertFalse(nk.transform_scales_down(ctx, 'N'))
+        self.assertTrue(nk.table_exact(ctx, 'N'))
 
     def test_hsvtool_output_alpha(self):
         # each Output Alpha option, as the reference cases of openfx-misc
@@ -1558,13 +1598,14 @@ IGNORED = {
     'premultChannel': 'only with premult on',
     'premultInvert': 'only with premult on',
     'skewOrder': 'only with a skew',
+    'uniform': 'only with different scales (test_uniform_scale)',
+    'transformScaleUniform':
+        'only with different scales (test_uniform_scale)',
     'shutter': 'only with motion blur',
     ('net.sf.openfx.TransformPlugin', 'shutterOffset'):
         'only with motion blur',
     ('net.sf.openfx.TransformPlugin', 'downscaleFiltering'):
         'only when the transform scales down',
-    ('net.sf.openfx.NoisePlugin', 'transformScaleUniform'):
-        'only with a non-uniform scale',
     ('net.sf.openfx.NoisePlugin', 'color0'): 'only with a ramp',
     ('net.sf.openfx.NoisePlugin', 'p0'): 'only with a ramp',
     ('net.sf.openfx.NoisePlugin', 'p1'): 'only with a ramp',

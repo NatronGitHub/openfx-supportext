@@ -49,6 +49,7 @@ curve format, its node names) reaches nk.py through it. The context provides:
   values of the plug-in's parameters (the context applies the pixel aspect
   ratio: x of the canonical 2D parameters of canonical_xy() is in pixels); opt()
   gives a choice as the plug-in's option ID (such as 'cubic'), not its label;
+- par: that pixel aspect ratio;
 - inputs(node): {input label: source node}; input_slots(node): [(index, label,
   source or None)]; the labels are the plug-in's clip names;
 - plugin(node), saved_plugin(node): the plug-in ID (as rendered, and as
@@ -226,6 +227,18 @@ def ref_filter(ctx, node, names=REF_FILTERS):
     if f not in names:
         raise Refused('filter %s not converted: %s' % (f, node))
     return names[f]
+
+
+def scale_dims(ctx, node, uniform='uniform'):
+    """The dimensions of the scale that x and y use: x for both when Uniform."""
+    return (0, 0) if ctx.v(node, uniform) else (0, 1)
+
+
+def scale_knob(ctx, node, scale='scale', uniform='uniform'):
+    """The scale knob: one value with Uniform, which ignores the y scale."""
+    if ctx.v(node, uniform):
+        return ctx.scalar(node, scale)
+    return ctx.vec(node, scale, 2)
 
 
 def mask_knobs(ctx, node, knobs):
@@ -873,6 +886,9 @@ REF_SIZE_PER_PLUGIN = (
 def conv_blur(ctx, node):
     """Converts a net.sf.cimg.CImgBlur node (see the module docstring)."""
     sx, sy = ctx.v(node, 'size', 0), ctx.v(node, 'size', 1)
+    if ctx.v(node, 'uniform'):
+        # the canonical x size for both: only x is in pixels in sx
+        sy = sx * ctx.par
     nx, ny = sx * REF_SIZE_PER_PLUGIN, sy * REF_SIZE_PER_PLUGIN
     knobs = {
         'channels': ctx.process_channels(node, 'rgba'),
@@ -1095,7 +1111,7 @@ def conv_transform(ctx, node):
     knobs = {
         'translate': ctx.vec(node, 'translate', 2),
         'rotate': ctx.scalar(node, 'rotate'),
-        'scale': ctx.vec(node, 'scale', 2),
+        'scale': scale_knob(ctx, node),
         'skewX': ctx.scalar(node, 'skewX'),
         'skewY': ctx.scalar(node, 'skewY'),
         'skew_order': ctx.opt(node, 'skewOrder'),
@@ -1117,7 +1133,7 @@ def conv_transform(ctx, node):
         and not ctx.v(node, 'rotate')
         and all(
             not ctx.animated(node, 'scale', d) and ctx.v(node, 'scale', d) == 1
-            for d in range(2)
+            for d in scale_dims(ctx, node)
         )
         and all(
             not ctx.animated(node, s) and not ctx.v(node, s)
@@ -1212,12 +1228,14 @@ def transform_scales_down(ctx, node):
     A still transform without skew whose scales are all at least 1 (at most 1
     with Invert) scales nothing down: its rotation keeps the distances.
     """
-    names = (('scale', 2), ('rotate', 1), ('skewX', 1), ('skewY', 1))
-    if any(ctx.animated(node, n, d) for n, k in names for d in range(k)):
+    dims = scale_dims(ctx, node)
+    if any(ctx.animated(node, 'scale', d) for d in dims) or any(
+        ctx.animated(node, n) for n in ('rotate', 'skewX', 'skewY')
+    ):
         return True
     if ctx.v(node, 'skewX') or ctx.v(node, 'skewY'):
         return True
-    scales = [abs(ctx.v(node, 'scale', d)) for d in range(2)]
+    scales = [abs(ctx.v(node, 'scale', d)) for d in dims]
     if ctx.v(node, 'invert'):
         return any(s > 1 for s in scales)
     return any(s < 1 for s in scales)
@@ -1236,19 +1254,18 @@ def table_exact(ctx, node):
     0.5).
     """
 
-    def still(name, dims):
-        return not any(ctx.animated(node, name, d) for d in range(dims))
-
-    if not all(
-        still(n, k)
+    dims = scale_dims(ctx, node)
+    if any(
+        ctx.animated(node, n, d)
         for n, k in (
-            ('rotate', 1),
-            ('skewX', 1),
-            ('skewY', 1),
-            ('scale', 2),
-            ('translate', 2),
-            ('center', 2),
+            ('rotate', (0,)),
+            ('skewX', (0,)),
+            ('skewY', (0,)),
+            ('scale', dims),
+            ('translate', (0, 1)),
+            ('center', (0, 1)),
         )
+        for d in k
     ):
         return False
     if ctx.v(node, 'rotate') or ctx.v(node, 'skewX') or ctx.v(node, 'skewY'):
@@ -1258,7 +1275,8 @@ def table_exact(ctx, node):
         return abs(v - round(v)) < 1e-9
 
     for d in range(2):
-        s, tr, c = (ctx.v(node, n, d) for n in ('scale', 'translate', 'center'))
+        s = ctx.v(node, 'scale', dims[d])
+        tr, c = (ctx.v(node, n, d) for n in ('translate', 'center'))
         if not s or not whole(64 / s) or (s < 1 and not whole(64 * s)):
             return False
         # the offset of the samples from the pixel centres, in table entries:
@@ -2096,7 +2114,7 @@ def conv_godrays(ctx, node):
         knobs['translate'] = ctx.vec(node, 'translate', 2)
     knobs.update({
         'rotate': ctx.scalar(node, 'rotate'),
-        'scale': ctx.vec(node, 'scale', 2),
+        'scale': scale_knob(ctx, node),
         'center': ctx.vec(node, 'center', 2),
         'from_color': (
             '{%s}'
@@ -2504,7 +2522,9 @@ def conv_senoise(ctx, node):
         'yrotate': ctx.scalar(node, 'YRotate'),
         'translate': ctx.vec(node, 'transformTranslate', 2),
         'rotate': ctx.scalar(node, 'transformRotate'),
-        'scale': ctx.vec(node, 'transformScale', 2),
+        'scale': scale_knob(
+            ctx, node, 'transformScale', 'transformScaleUniform'
+        ),
         'center': ctx.vec(node, 'transformCenter', 2),
     }
     # the SENOISE_QUANTILES key; values not in the table keep the Grade
@@ -2777,10 +2797,7 @@ def conv_noiseofx(ctx, node):
         # without a mask, neither writes anything into mask.a
         knobs['inject'] = 'true'
         mask_rows.append('inject: the mask is also written into mask.a')
-    if ctx.v(node, 'transformScaleUniform'):
-        scale = ctx.scalar(node, 'transformScale')
-    else:
-        scale = ctx.vec(node, 'transformScale', 2)
+    scale = scale_knob(ctx, node, 'transformScale', 'transformScaleUniform')
     knobs.update({
         'type': 'fBm' if ctx.opt(node, 'type') == 'fbm' else 'turbulence',
         'size': ctx.vec(node, 'noiseSize', 2),
