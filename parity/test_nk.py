@@ -894,6 +894,19 @@ class MaskTest(unittest.TestCase):
                          [('R', 'net.sf.openfx.Ramp refused (mask not'
                                 ' converted: R)')])
 
+        # so does a mask that the context itself refuses, which the converter
+        # never read
+        def refused_mask(node):
+            raise nk.Refused('mask channel Z of %s' % node)
+
+        ctx.placeholders = []
+        ctx.mask = refused_mask
+        _, conv, _ = nk.emit(ctx, ['Src', 'Matte', 'R'])
+        self.assertEqual(conv['R'][0], 'NoOp')
+        self.assertEqual(ctx.placeholders,
+                         [('R', 'net.sf.openfx.Ramp refused (mask channel Z of'
+                                ' R)')])
+
 
 class PlaneTest(unittest.TestCase):
     """A node on a layer: an Expression reads it into rgba, a Copy writes it."""

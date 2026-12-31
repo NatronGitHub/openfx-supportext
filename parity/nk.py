@@ -58,7 +58,8 @@ curve format, its node names) reaches nk.py through it. The context provides:
   named 'constant', 'linear', 'smooth', 'catmull-rom', 'cubic', 'horizontal',
   'free' or 'broken'; or None;
 - mask(node): the mask channel ('R', 'G', 'B' or 'A' of the mask input's
-  colour plane), or None when the node is not masked;
+  colour plane), or None when the node is not masked; it raises Refused for a
+  mask that has no counterpart;
 - plane(node, label): the plane that the node reads from its input label, or
   writes (label None); None for the colour plane;
 - layer(plane): the reference layer of a plane ('rgba' for the colour plane);
@@ -3016,17 +3017,18 @@ def convert(ctx, n):
         return placeholder(ctx, n, plugin)
     try:
         res = plane_wrap(ctx, n, converters[plugin](ctx, n))
+        mask_lab = res[2].get('mask')
+        # ctx.mask() too refuses a mask channel that the host can't map
+        if (
+            mask_lab
+            and mask_lab in ctx.inputs(n)
+            and 'maskChannelInput' not in res[1]
+            and ctx.mask(n) is not None
+        ):
+            raise Refused('mask not converted: %s' % n)
     except Refused as e:
         # a refused value: the conversion goes on, and lists the reason
         return placeholder(ctx, n, plugin, str(e))
-    mask_lab = res[2].get('mask')
-    if (
-        mask_lab
-        and ctx.mask(n) is not None
-        and mask_lab in ctx.inputs(n)
-        and 'maskChannelInput' not in res[1]
-    ):
-        return placeholder(ctx, n, plugin, 'mask not converted: %s' % n)
     return res
 
 
