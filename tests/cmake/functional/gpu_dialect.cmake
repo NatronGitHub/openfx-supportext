@@ -1,7 +1,7 @@
 # functional_gpu_dialect_opencl and functional_gpu_dialect_metal: the basic kernels (gpu/ofxsGPUBasics.h), the
 # resampling functions (gpu/ofxsGPUResample.h, with program-scope tables) and kernels (gpu/ofxsGPUTransformNone.h to
-# ofxsGPUTransformRows.h), Transform3x3's (gpu/ofxsGPUTransform3x3.h, ofxsGPUTransformMotionBlur.h and
-# ofxsGPUTransformPixelMap.h) and the test kernels (gpu_test_kernels.h)
+# ofxsGPUTransformRows.h), Transform3x3's (gpu/ofxsGPUTransform3x3.h, ofxsGPUTransformMotionBlurNone.h and
+# the other paths', ofxsGPUTransformPixelMap.h) and the test kernels (gpu_test_kernels.h)
 # compile as OpenCL C 1.2 (with a clang that compiles OpenCL C: -x cl -cl-std=CL1.2, warnings as errors, so that an
 # unsuffixed floating literal, a double constant in OpenCL C, fails, and -pedantic, so
 # that a clang extension such as a variadic macro, which other OpenCL compilers reject, fails) and as MSL 3.0
@@ -15,7 +15,8 @@ endif()
 file(MAKE_DIRECTORY "${WORK}")
 set(_src "${WORK}/kernels_${BACKEND}.src")
 set(_headers ofxsGPUBasics.h ofxsGPUResample.h ofxsGPUTransformNone.h ofxsGPUTransformSuper.h ofxsGPUTransformExact.h
-             ofxsGPUTransformFeline.h ofxsGPUTransformRows.h ofxsGPUTransform3x3.h ofxsGPUTransformMotionBlur.h
+             ofxsGPUTransformFeline.h ofxsGPUTransformRows.h ofxsGPUTransform3x3.h ofxsGPUTransformMotionBlurNone.h
+             ofxsGPUTransformMotionBlurSuper.h ofxsGPUTransformMotionBlurExact.h ofxsGPUTransformMotionBlurFeline.h
              ofxsGPUTransformPixelMap.h gpu_test_kernels.h)
 set(_text "")
 foreach(_h ${_headers})

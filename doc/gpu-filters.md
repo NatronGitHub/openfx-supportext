@@ -271,6 +271,33 @@ A launch that runs too long is stopped: Windows resets a GPU that doesn't finish
 
 **Divergence.** On SIMT hardware, a group of 32 or so work items takes the time of its slowest. The adaptive loop makes neighbouring pixels of a noisy area take different counts, so a noisy plate costs more on the GPU, relative to a smooth one, than the CPU's ratio of 2.3. Two-dimensional work-groups (16 × 8 in the benchmark), whose pixels have correlated counts, limit this. It is not measured yet (Section 12).
 
+### 7.4 Program builds
+
+A render builds a program at its first launch of one of its kernels, once per process and device ([doc/gpu-layer.md](gpu-layer.md), Section 5). OpenCL compiles the programs from source at run time, and NVIDIA's OpenCL compiler is slow on these kernels: built as one program, Transform3x3's kernels took 78 s on a Tesla T4 and 95 s on an A10G with an empty driver cache, whichever path the render took (the driver then keeps the result in its disk cache, so that later processes build nothing). In an earlier run, on the same devices with busier hosts, where the whole program took 131 to 148 s, each kernel alone showed where the time goes: the motion blur's kernel, which then compiled every path behind a run-time switch, took 78 to 84 s, Feline's 34 to 44 s, Exact's 18 to 24 s, Rows' 19 to 22 s (a kernel that the render never launches, since Rows renders on the CPU) and Supersampling's 13 to 17 s, and the small kernels, None, the pixel map's copy and the basic kernels, about 3 to 5 s together. Kernels in one program share only a part of their cost: Feline's kernel and a motion blur of Feline only took 57 to 72 s together, against 34 to 48 s each.
+
+So each of the slow kernels has a program of its own, Rows' kernel is in none, and the motion blur has a kernel per path (`ofxsGPUTransformMotionBlurNone` and the others, which call `ofxsGPUMotionBlurPixel` with their path as a constant, where the one kernel read it from its parameters), so that its program compiles one path. The small kernels, None, the pixel map's copy and the basic kernels with the mask and Mix's copy, share one program. `transform3x3Kernels()` (`ofxsTransform3x3GPU.h`) gives the program of a kernel, and refuses a name that no program has. The programs' builds, with an empty driver cache, one run each:
+
+| Program | Tesla T4 | A10G |
+| --- | ---: | ---: |
+| all the kernels, before the split | 77.9 s | 94.7 s |
+| None, the pixel map's copy, the basic kernels | 1.9 s | 1.8 s |
+| Supersampling | 7.1 s | 8.2 s |
+| Exact | 9.6 s | 11.5 s |
+| Feline | 20.5 s | 24.5 s |
+| motion blur, None | 5.6 s | 7.9 s |
+| motion blur, Supersampling | 9.8 s | 12.5 s |
+| motion blur, Exact | 11.9 s | 16.9 s |
+| motion blur, Feline | 24.5 s | 33.7 s |
+| the eight programs together | 90.9 s | 117.0 s |
+
+A render builds at most one slow program, that of its path, with or without motion blur, and the small one, which it builds at its launch of the copy with the mask and Mix, after its path's launch, or for None and the pixel map's copy at their own launch. The wait is then per Downscale Filtering and motion blur: a session that renders another path, turns motion blur on, or animates into a downscale (None renders the frames that need no downscale) waits again at its first render of each. A session that uses every path waits longer in all than before, 90.9 s against 77.9 s on the T4 and 117.0 s against 94.7 s on the A10G, and NVIDIA's OpenCL builds one program at a time in a process ([doc/gpu-layer.md](gpu-layer.md), Section 6.3), so that a render can also wait for another node's build of another path. The kernel text that a plug-in with Transform3x3's GPU render embeds grows from 208 KB to 1.41 MB, since each program carries the functions that its kernel calls.
+
+Building the small program after the path's launch was enqueued has two effects that one program didn't have. A failed build of it fails the render after work was enqueued, which the layer unwinds as it does any later failure ([doc/gpu-layer.md](gpu-layer.md), Section 6.8), and that work writes only a scratch buffer. On CUDA, the load of the second module waits for the first launch to finish ([doc/gpu-layer.md](gpu-layer.md), Section 6.5, "The waits that remain"), once per context.
+
+Metal and CUDA use the same programs. On an Apple M5 Pro, Metal compiled each library from source in 0.13 to 0.36 s, and the pipeline of each slow kernel in 0.7 to 1.3 s, as before the split, since Metal already made a pipeline only for a kernel that a render launches: the split saves it about 0.1 to 0.2 s of library. CUDA's driver compiles the PTX that the build embedded at the first load of each program's module: on the A10G, with the driver's cache disabled and a busy host, the one module of all the kernels took 285 s, and the modules now take 0.8 s (the small kernels), 5.9, 8.9 and 25.5 s (Supersampling, Exact and Feline), and 2.4, 16.8, 26.6 and 94.4 s (the motion blur of None, Supersampling, Exact and Feline).
+
+The output is the same: with the same inputs, the renders of every path, with and without motion blur, mask and Mix, on low range, high range and special-value plates (2,444 renders, the high range plate without motion blur only), and every buffer that the transform3x3 and resampling device tests read back, motion blur on high range included, gave the same floats, bit for bit, before and after the split, on Metal (Apple M5 Pro), OpenCL and CUDA (A10G).
+
 ## 8. The Transform3x3 path
 
 With the filters and their costs known, the Transform3x3 render can use them. This section follows its CPU flow and says what each step becomes, starting with motion blur, the case that pays off.

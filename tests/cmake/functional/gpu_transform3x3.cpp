@@ -4,27 +4,27 @@
 //
 // What it checks, in the latest majors' Clamp mode (eFilterClampNegative: Clamp clips the negative outputs, Deringing
 // clamps the passes):
-// - the motion blur (ofxsGPUTransformMotionBlur, Section 8.2), on a transform that moves over the shutter (a rotation
-//   and a translation, and a perspective), at Motion Blur 1, 10 and 100, on low (in [0, 1]) and high dynamic range
-//   plates and, at 1 and 10, on a plate with NaN, +-inf and +-1e20 (whose float square overflows) and on a smooth
-//   bright plate (about 100, where the variance's target falls between N_min and N_max), for the paths None (Bilinear
-//   and Cubic, whose samples the CPU takes without their limit, then replays with it where the mean is NaN),
-//   Supersampling, Exact and Feline. The CPU side is an oracle, renderRowsMotionBlur's loop of one pixel on the
-//   plug-in's own sample functions (transform3x3InterpolateRow), which keeps every sample; it must give the processor's
-//   render bit for bit. Each case is a strict check and its twin (Section 8.2). The strict check: every GPU value is
-//   within max(1e-5 |c|, 1e-6) of the CPU's, of the same class (NaN, +inf, -inf, finite), ties included; where ties are
-//   measured (the bright plate at Motion Blur 1 and 10, Feline's classes on a build that fuses multiply-adds), it is an
-//   expected failure over the group of cases, which fails the test if it passes. The twin: where the GPU's float-float
-//   sums decided a check of the variance otherwise than the CPU's double, the GPU's value is the oracle's output at
-//   another count, which the loop reaches with each check's target moved by a little; those outputs and their largest
-//   move are counted against bounds per Motion Blur and plate, set just above the measurements, every other output is
-//   within the tolerance, and a perturbed e^2 checks that the ties are recognised. The outputs whose samples read a
-//   +-1e20 tap have an absolute floor of 2^-20 of it: the float sums of a sample are within 2^-18 of the CPU's double,
-//   and the taps' cancellation leaves it (Section 6); the deviations measured stay 3 times below 2^-20. For Feline on
-//   the special plate, the twin counts the outputs of another class, and those of their class past R12, against bounds
-//   (0 where the CPU doesn't fuse multiply-adds): its probes' limit ties (Section 10) set the class and value of a
-//   sample; the loop on the kernel's own samples (with _device, the device's) must give each output, of its class and
-//   within R12, which bounds the outputs that the twin counts by the samples' own differences;
+// - the motion blur (ofxsGPUTransformMotionBlurNone and the other paths' kernels, Section 8.2), on a transform that
+//   moves over the shutter (a rotation and a translation, and a perspective), at Motion Blur 1, 10 and 100, on low (in
+//   [0, 1]) and high dynamic range plates and, at 1 and 10, on a plate with NaN, +-inf and +-1e20 (whose float square
+//   overflows) and on a smooth bright plate (about 100, where the variance's target falls between N_min and N_max), for
+//   the paths None (Bilinear and Cubic, whose samples the CPU takes without their limit, then replays with it where the
+//   mean is NaN), Supersampling, Exact and Feline. The CPU side is an oracle, renderRowsMotionBlur's loop of one pixel
+//   on the plug-in's own sample functions (transform3x3InterpolateRow), which keeps every sample; it must give the
+//   processor's render bit for bit. Each case is a strict check and its twin (Section 8.2). The strict check: every GPU
+//   value is within max(1e-5 |c|, 1e-6) of the CPU's, of the same class (NaN, +inf, -inf, finite), ties included; where
+//   ties are measured (the bright plate at Motion Blur 1 and 10, Feline's classes on a build that fuses multiply-adds),
+//   it is an expected failure over the group of cases, which fails the test if it passes. The twin: where the GPU's
+//   float-float sums decided a check of the variance otherwise than the CPU's double, the GPU's value is the oracle's
+//   output at another count, which the loop reaches with each check's target moved by a little; those outputs and their
+//   largest move are counted against bounds per Motion Blur and plate, set just above the measurements, every other
+//   output is within the tolerance, and a perturbed e^2 checks that the ties are recognised. The outputs whose samples
+//   read a +-1e20 tap have an absolute floor of 2^-20 of it: the float sums of a sample are within 2^-18 of the CPU's
+//   double, and the taps' cancellation leaves it (Section 6); the deviations measured stay 3 times below 2^-20. For
+//   Feline on the special plate, the twin counts the outputs of another class, and those of their class past R12,
+//   against bounds (0 where the CPU doesn't fuse multiply-adds): its probes' limit ties (Section 10) set the class and
+//   value of a sample; the loop on the kernel's own samples (with _device, the device's) must give each output, of its
+//   class and within R12, which bounds the outputs that the twin counts by the samples' own differences;
 // - the batches (Section 7.3): the samples taken a few at a time across launches, on bands of the window that start
 //   elsewhere than its corner, give the one launch's output bit for bit; ofxsGPUTransformMotionBlurBands' bands cover
 //   the window once, of at least 2^16 pixels where the budget allows, at most 2^20 where a pixel takes several batches,
@@ -39,11 +39,15 @@
 //   kOfxStatGPURenderFailed; and each path's kernel on a 61 x 53 window, which PoCL's CPU device would run as one
 //   work-group if the layer let it choose, at once and in bands of 4 rows, bit for bit (a failed launch a failed
 //   check); and, before the device opens, Transform3x3GPUApis() has OpenCL and Metal where the build has them, and
-//   never CUDA, and ofxsGPUDescribe() declares exactly that set;
+//   never CUDA, and ofxsGPUDescribe() declares exactly that set; and the programs (transform3x3Kernels): each of the
+//   per-pixel paths but None and each motion blur's kernel alone in its program, the small kernels (None, the pixel
+//   map's copy, the mask and Mix's copy and the other basic kernels) together, so that a render builds only what it
+//   launches (Section 7.4);
 // - the OpenCL launches' local size (launchLocalSize), within the device's and the kernel's limits;
 // - with _device, a GPU error is a failed check, never an abort; the one known refusal of a device, the virtual GPU of
-//   GitHub's macOS runners refusing the motion blur's Metal pipeline, is reported (REFUSED) instead, and the motion
-//   blur's device checks left out (knownRefusal).
+//   GitHub's macOS runners refusing a motion blur kernel's Metal pipeline, is reported instead: the cases of that
+//   path are left out, and one REFUSED line per refused path counts them, while the other paths' cases run
+//   (knownRefusal, runMotionBlur).
 //
 // Why: the motion blur adapts its count of samples to their variance, which the GPU computes in float-float where the
 // CPU has double, so a few pixels take another count; the test measures how many, and checks everything else exactly.
@@ -57,8 +61,10 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <map>
 #include <memory>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "SxCheck.h"
@@ -82,13 +88,12 @@ OFXS_GPU_REFERENCE_BEGIN
 #include "ofxsGPUTransformSuper.h"
 #include "ofxsGPUTransformExact.h"
 #include "ofxsGPUTransformFeline.h"
-#include "ofxsGPUTransformMotionBlur.h"
+#include "ofxsGPUTransformMotionBlurNone.h"
+#include "ofxsGPUTransformMotionBlurSuper.h"
+#include "ofxsGPUTransformMotionBlurExact.h"
+#include "ofxsGPUTransformMotionBlurFeline.h"
 #include "ofxsGPUTransformPixelMap.h"
 OFXS_GPU_REFERENCE_END
-
-#ifdef SX_TRANSFORM3X3_DEVICE
-OFXS_GPU_DECLARE_KERNELS(ofxsTransform3x3Kernels)
-#endif
 
 namespace {
 using SxCheck::check;
@@ -106,18 +111,29 @@ std::string gDeviceName; // the layer's name for the device (GPURender::deviceNa
 #endif
 
 // A device whose compiler refuses a kernel that every other device builds: GitHub's macOS runners have a virtual GPU,
-// "Apple Paravirtual device", whose Metal compiler refuses the pipeline of ofxsGPUTransformMotionBlur ("Compilation
-// failed") and builds the other kernels. The layer then fails the render with kOfxStatGPURenderFailed, and a host
-// that follows the specification retries on the CPU. On that device, that refusal is reported (REFUSED) and the
-// motion blur's device checks are left out; any other error, and any refusal on another device, is a failed check
+// "Apple Paravirtual device", whose Metal compiler refused the pipeline of the motion blur ("Compilation failed"), one
+// kernel for every path before each path had its own (ofxsGPUTransformMotionBlurNone and the others), and builds the
+// other kernels. The layer then fails the render with kOfxStatGPURenderFailed, and a host
+// that follows the specification retries on the CPU. On that device, that refusal of a path's kernel is reported
+// (REFUSED) and that path's motion blur cases are left out (runMotionBlur); any other error, and any refusal on
+// another device, is a failed check. Which of the four kernels that device refuses is known only from its CI runs
 const char* const kVirtualGPU = "Apple Paravirtual device";
-const char* const kMotionBlurRefusal = "no Metal pipeline for ofxsGPUTransformMotionBlur";
+const char* const kMotionBlurRefusal = "no Metal pipeline for ofxsGPUTransformMotionBlurFeline";
 
 bool
 knownRefusal(const std::string& device,
              const std::string& error)
 {
-    return (device == kVirtualGPU) && (error == kMotionBlurRefusal);
+    if (device != kVirtualGPU) {
+        return false;
+    }
+    for (const char* path : { "None", "Super", "Exact", "Feline" }) {
+        if ( error == std::string("no Metal pipeline for ofxsGPUTransformMotionBlur") + path ) {
+            return true;
+        }
+    }
+
+    return false;
 }
 
 // knownRefusal, without a device: only that refusal on that device
@@ -126,6 +142,8 @@ checkKnownRefusal()
 {
     check(knownRefusal(kVirtualGPU, kMotionBlurRefusal), "knownRefusal: the virtual GPU's refusal of the motion blur");
     check(!knownRefusal("Apple M5 Pro", kMotionBlurRefusal), "knownRefusal: not on another device");
+    check(knownRefusal(kVirtualGPU, "no Metal pipeline for ofxsGPUTransformMotionBlurNone"),
+          "knownRefusal: the virtual GPU's refusal of another path's motion blur");
     check(!knownRefusal(kVirtualGPU, "no Metal pipeline for ofxsGPUTransformExact"),
           "knownRefusal: not for another kernel");
     check(!knownRefusal(kVirtualGPU, "the Metal library did not build on Apple Paravirtual device"),
@@ -590,6 +608,11 @@ launchMotionBlur(OfxsGPUMotionBlurParams mb,
     mb.statePlane = width * height * 4;
     const std::uint8_t* s = reinterpret_cast<const std::uint8_t*>( src.data.data() );
     std::uint8_t* d = reinterpret_cast<std::uint8_t*>( dst.data.data() );
+    // the kernel of the samples' path, as transform3x3MotionBlurLaunches picks it
+    const auto kernel = (mb.path == OFXS_GPU_DOWNSCALE_EXACT) ? &R::ofxsGPUTransformMotionBlurExact :
+                        (mb.path == OFXS_GPU_DOWNSCALE_FELINE) ? &R::ofxsGPUTransformMotionBlurFeline :
+                        (mb.path == OFXS_GPU_DOWNSCALE_SUPERSAMPLING) ? &R::ofxsGPUTransformMotionBlurSuper :
+                        &R::ofxsGPUTransformMotionBlurNone;
     for (const OfxRectI& b : bands) {
         mb.win = OfxsGPUWindow{ b.x1, b.y1, b.x2, b.y2 };
         mb.stateX = b.x1;
@@ -597,7 +620,7 @@ launchMotionBlur(OfxsGPUMotionBlurParams mb,
         for (int l = 0; l < launches; ++l) {
             mb.first = (l == 0);
             mb.last = (l == launches - 1);
-            R::forEachPixel(b, [&](int ix, int iy) { R::ofxsGPUTransformMotionBlur(&mb, s, d, table.data(), st.data(), ix, iy); });
+            R::forEachPixel(b, [&](int ix, int iy) { kernel(&mb, s, d, table.data(), st.data(), ix, iy); });
         }
     }
     out = dst.data;
@@ -667,6 +690,7 @@ struct StrictXfail
 {
     int cases;
     long past;
+    int refused; // the cases of the group that the device refused (knownRefusal), left out
 };
 StrictXfail gStrictXfail[3][kPlates] = {};
 StrictXfail gFelineStrictXfail[3] = {};
@@ -678,6 +702,34 @@ long gOutputs = 0;
 long gTies = 0;
 double gHugeDeviation = 0.; // the largest |GPU - CPU| of an output under kHugeFloor, relative to 1e20
 
+std::string
+motionBlurName(const Case& cs,
+               double mb,
+               PlateKind plate)
+{
+    char what[160];
+    std::snprintf(what, sizeof(what), "motion blur %g, %s %s, Black Outside %d, Clamp %d, Deringing %d%s, %s", mb,
+                  pathName(cs.path), filterName(cs.filter), (int)cs.blackOutside, (int)cs.clamp, (int)cs.deringing,
+                  cs.perspective ? ", perspective" : "", plateName(plate));
+
+    return what;
+}
+
+// the strict checks' group of a case (checkMotionBlur), or nullptr where its strict check is a plain one
+StrictXfail*
+strictXfailOf(const Case& cs,
+              double mb,
+              PlateKind plate)
+{
+    const int m = (mb < 5.) ? 0 : (mb < 50.) ? 1 : 2;
+    const bool classes = (plate == PlateKind::eSpecial) && (cs.path == OFX::eFilterDownscaleFeline);
+    if ( classes ? (kFelineClassDiffers > 0) : (tieBound(mb, plate).ties > 0) ) {
+        return classes ? &gFelineStrictXfail[m] : &gStrictXfail[m][(int)plate];
+    }
+
+    return nullptr;
+}
+
 // The motion blur of a case, Motion Blur mb, on plate: the oracle against the processor, the GPU against the oracle
 // (ties at another count), the batches against the one launch, and with _device the entry point. With perturb, the
 // tie recogniser's own check: the GPU's e^2 times 1 + perturb moves every target by about that much, so that the
@@ -688,10 +740,7 @@ checkMotionBlur(const Case& cs,
                 PlateKind plate,
                 double perturb = 0.)
 {
-    char what[160];
-    std::snprintf(what, sizeof(what), "motion blur %g, %s %s, Black Outside %d, Clamp %d, Deringing %d%s, %s", mb,
-                  pathName(cs.path), filterName(cs.filter), (int)cs.blackOutside, (int)cs.clamp, (int)cs.deringing, cs.perspective ? ", perspective" : "",
-                  plateName(plate));
+    const std::string what = motionBlurName(cs, mb, plate);
     const OfxRectI win = (mb >= 100.) ? OfxRectI{ 6, 5, 26, 17 } : OfxRectI{ 4, 3, 44, 27 };
     const int W = win.x2 - win.x1, Hh = win.y2 - win.y1;
     Plate src(kSrc);
@@ -715,7 +764,7 @@ checkMotionBlur(const Case& cs,
             oracleDiffers += !( (a == m) || ( std::isnan(a) && std::isnan(m) ) );
         }
     }
-    check(oracleDiffers == 0, std::string(what) + ": the oracle gives the processor's render bit for bit (" +
+    check(oracleDiffers == 0, what + ": the oracle gives the processor's render bit for bit (" +
           std::to_string(oracleDiffers) + " differ)");
 
     // the GPU: one launch
@@ -751,8 +800,8 @@ checkMotionBlur(const Case& cs,
             }
         }
         const double bound = 2. * perturb * mbp.maxIt;
-        std::printf("%s, e^2 times 1 + %g: %ld ties, largest move %.3g\n", what, perturb, ties, distance);
-        check( (fails == 0) && (ties > 0) && (distance <= bound), std::string(what) + ": the tie recogniser explains every "
+        std::printf("%s, e^2 times 1 + %g: %ld ties, largest move %.3g\n", what.c_str(), perturb, ties, distance);
+        check( (fails == 0) && (ties > 0) && (distance <= bound), what + ": the tie recogniser explains every "
                "count that a perturbed e^2 changes (" + std::to_string(ties) + " ties, " + std::to_string(fails) +
                " not, at distances up to " + std::to_string(distance) + ", at most " + std::to_string(bound) + ")" );
 
@@ -768,7 +817,7 @@ checkMotionBlur(const Case& cs,
     for (std::size_t i = 0; i < one.size(); ++i) {
         batchDiffers += !( (one[i] == batched[i]) || ( std::isnan(one[i]) && std::isnan(batched[i]) ) );
     }
-    check(batchDiffers == 0, std::string(what) + ": the batches give the one launch's output bit for bit (" +
+    check(batchDiffers == 0, what + ": the batches give the one launch's output bit for bit (" +
           std::to_string(batchDiffers) + " differ)");
 
     // the GPU against the oracle; Feline on the special plate: its outputs of another class, or of their class past
@@ -853,7 +902,7 @@ checkMotionBlur(const Case& cs,
             tp.m = table[t];
             {
                 OFX::GPURender r = SxGPU::gpuRender(gDev->api(), gArgs);
-                r.launch(OFX::GPUKernels::ofxsTransform3x3Kernels, "ofxsGPUTransformFeline", tp, { sg, OFX::ofxsGPUOutput(dg) }, win);
+                r.launch(OFX::transform3x3Kernels("ofxsGPUTransformFeline"), "ofxsGPUTransformFeline", tp, { sg, OFX::ofxsGPUOutput(dg) }, win);
             }
             deviceSamples[t].resize(di.bytes / sizeof(float));
             gDev->read( di.buffer, di.bytes, deviceSamples[t].data() );
@@ -886,7 +935,7 @@ checkMotionBlur(const Case& cs,
         for (long u : unexplained) {
             n += u;
         }
-        check(n == 0, std::string(what) + ": every output is the one that the CPU's loop gives from the kernel's samples (" +
+        check(n == 0, what + ": every output is the one that the CPU's loop gives from the kernel's samples (" +
               std::to_string(n) + " aren't)");
     }
     // the strict check: every output within R12 of the CPU's, of its class, ties included; an expected failure where
@@ -895,23 +944,23 @@ checkMotionBlur(const Case& cs,
     // those within the case's bounds
     const int m = (mb < 5.) ? 0 : (mb < 50.) ? 1 : 2;
     const long past = fails + ties + otherClass + otherValue;
-    const bool xfail = classes ? (kFelineClassDiffers > 0) : (bound.ties > 0);
+    StrictXfail* const group = strictXfailOf(cs, mb, plate);
+    const bool xfail = (group != nullptr);
     if (xfail) {
-        StrictXfail& x = classes ? gFelineStrictXfail[m] : gStrictXfail[m][(int)plate];
-        ++x.cases;
-        x.past += past;
+        ++group->cases;
+        group->past += past;
     } else {
-        check(past == 0, std::string(what) + ", strict: " + std::to_string(past) + " outputs past R12 of the CPU's" +
+        check(past == 0, what + ", strict: " + std::to_string(past) + " outputs past R12 of the CPU's" +
               firstFail);
     }
-    check(fails == 0, std::string(what) + ", twin: every output within R12 of the CPU's but the twin's " +
+    check(fails == 0, what + ", twin: every output within R12 of the CPU's but the twin's " +
           (classes ? "outputs of another class or value (" : "ties (") + std::to_string(fails) + " are neither" + firstFail + ")");
     if (classes) {
         gFelineClassMax = (std::max)(gFelineClassMax, otherClass);
         gFelineValueMax = (std::max)(gFelineValueMax, otherValue);
-        std::printf("%s: %zu outputs; strict: %ld past R12%s; twin: %ld of another class, %ld of its class past R12\n", what,
+        std::printf("%s: %zu outputs; strict: %ld past R12%s; twin: %ld of another class, %ld of its class past R12\n", what.c_str(),
                     oracles.size() * 4, past, xfail ? " (expected failure)" : "", otherClass, otherValue);
-        check( (otherClass <= kFelineClassDiffers) && (otherValue <= kFelineValueDiffers), std::string(what) + ", twin: " +
+        check( (otherClass <= kFelineClassDiffers) && (otherValue <= kFelineValueDiffers), what + ", twin: " +
                std::to_string(otherClass) + " outputs of another class, at most " + std::to_string(kFelineClassDiffers) +
                ", and " + std::to_string(otherValue) + " of its class past R12, at most " +
                std::to_string(kFelineValueDiffers) );
@@ -919,9 +968,9 @@ checkMotionBlur(const Case& cs,
         gTies += ties;
         gTiesMax[m][(int)plate] = (std::max)(gTiesMax[m][(int)plate], ties);
         gDistanceMax[m][(int)plate] = (std::max)(gDistanceMax[m][(int)plate], distance);
-        std::printf("%s: %zu outputs; strict: %ld past R12%s; twin: %ld at another count, largest move %.3g\n", what,
+        std::printf("%s: %zu outputs; strict: %ld past R12%s; twin: %ld at another count, largest move %.3g\n", what.c_str(),
                     oracles.size() * 4, past, xfail ? " (expected failure)" : "", ties, distance);
-        check( (ties <= bound.ties) && (distance <= bound.distance), std::string(what) + ", twin: " + std::to_string(ties) +
+        check( (ties <= bound.ties) && (distance <= bound.distance), what + ", twin: " + std::to_string(ties) +
                " outputs at another count, at most " + std::to_string(bound.ties) + ", with targets moved by up to " +
                std::to_string(distance) + ", at most " + std::to_string(bound.distance) );
     }
@@ -944,7 +993,7 @@ checkMotionBlur(const Case& cs,
         for (std::size_t i = 0; i < e.size(); ++i) {
             differs += !( (e[i] == one[i]) || ( std::isnan(e[i]) && std::isnan(one[i]) ) );
         }
-        check(differs == 0, std::string(what) + ", budget " + std::to_string(budget) +
+        check(differs == 0, what + ", budget " + std::to_string(budget) +
               ": transform3x3ProcessGPU gives the launches' output bit for bit (" + std::to_string(differs) + " differ)");
     }
 #endif
@@ -1104,7 +1153,7 @@ checkPixelMap()
 }
 
 #ifdef SX_TRANSFORM3X3_DEVICE
-// the per-pixel kernel of a path (ofxsTransform3x3Kernels)
+// the per-pixel kernel of a path (in its program: OFX::transform3x3Kernels)
 const char*
 pathKernel(OFX::FilterDownscaleEnum path)
 {
@@ -1159,7 +1208,7 @@ checkEntry()
                                                                       Case::kMode, true);
             {
                 OFX::GPURender r = SxGPU::gpuRender(gDev->api(), gArgs);
-                r.launch(OFX::GPUKernels::ofxsTransform3x3Kernels, pathKernel(cs.path), p, { s, OFX::ofxsGPUOutput(d) }, win);
+                r.launch(OFX::transform3x3Kernels( pathKernel(cs.path) ), pathKernel(cs.path), p, { s, OFX::ofxsGPUOutput(d) }, win);
             }
             plain.resize(di.bytes / sizeof(float));
             gDev->read( di.buffer, di.bytes, plain.data() );
@@ -1285,7 +1334,7 @@ checkOneGroup()
                     OFX::GPURender r = SxGPU::gpuRender(gDev->api(), gArgs);
                     for (int y = win.y1; y < win.y2; y += banded ? 4 : win.y2 - win.y1) {
                         const OfxRectI band = { win.x1, y, win.x2, banded ? (std::min)(y + 4, win.y2) : win.y2 };
-                        r.launch(OFX::GPUKernels::ofxsTransform3x3Kernels, kernel, p, { s, OFX::ofxsGPUOutput(d) },
+                        r.launch(OFX::transform3x3Kernels(kernel), kernel, p, { s, OFX::ofxsGPUOutput(d) },
                                  band);
                     }
                 }
@@ -1316,7 +1365,97 @@ checkTieRecogniser()
     checkMotionBlur(kCases[0], 10., PlateKind::eBright, std::ldexp(1., -5));
 }
 
+#ifdef SX_TRANSFORM3X3_DEVICE
+// the cases left out per path, after the device's known refusal of that path's motion blur kernel (knownRefusal), and
+// its message
+std::map<std::string, std::pair<int, std::string> > gRefused;
+#endif
+
+// run, the checks of a case (checkMotionBlur), or with _device, on the device's known refusal of the case's kernel,
+// the case left out and counted (gRefused, and the refused cases of group, its group of strict checks if any), and on
+// any other GPU error a failed check
+template <typename Check>
+void
+runMotionBlur(const Case& cs,
+              double mb,
+              PlateKind plate,
+              StrictXfail* group,
+              Check run)
+{
+#ifdef SX_TRANSFORM3X3_DEVICE
+    try {
+        run();
+    } catch (const OFX::GPUError& e) {
+        if ( !knownRefusal( gDeviceName, e.what() ) ) {
+            check(false, motionBlurName(cs, mb, plate) + ": " + e.what());
+
+            return;
+        }
+        std::pair<int, std::string>& r = gRefused[pathName(cs.path)];
+        ++r.first;
+        r.second = e.what();
+        if (group) {
+            ++group->refused;
+        }
+    }
+#else
+    (void)cs;
+    (void)mb;
+    (void)plate;
+    (void)group;
+    run();
+#endif
+}
+
 void checkMotionBlurs();
+
+#ifdef SX_TRANSFORM3X3_DEVICE
+// the kernels that a program defines, sorted: its lines that begin with OFXS_GPU_KERNEL(name)
+std::vector<std::string>
+kernelsOf(const OFX::GPUKernelSource& source)
+{
+    const std::string text(source.text, source.length);
+    const std::string tag = "OFXS_GPU_KERNEL(";
+    std::vector<std::string> names;
+    for (std::size_t i = text.find(tag); i != std::string::npos; i = text.find(tag, i + 1)) {
+        if ( (i == 0) || (text[i - 1] == '\n') ) {
+            const std::size_t end = text.find(')', i);
+            names.push_back( text.substr( i + tag.size(), end - i - tag.size() ) );
+        }
+    }
+    std::sort( names.begin(), names.end() );
+
+    return names;
+}
+
+// The render's programs (transform3x3Kernels, doc/gpu-filters.md Section 7.4): the program of each kernel that
+// builds slowly holds it alone, and the small kernels share one, so that a render builds only what it launches
+void
+checkPrograms()
+{
+    const std::vector<std::string> smallKernels = { "ofxsGPUCopyMaskMix", "ofxsGPUFilter1D", "ofxsGPUGather2D",
+                                                    "ofxsGPUProbeSubnormals", "ofxsGPUTransformNone",
+                                                    "ofxsGPUTransformPixelMap" };
+    for (const std::string& k : smallKernels) {
+        check(kernelsOf( OFX::transform3x3Kernels( k.c_str() ) ) == smallKernels,
+              "programs: " + k + " with the small kernels");
+    }
+    for (const char* k : { "ofxsGPUTransformSuper", "ofxsGPUTransformExact", "ofxsGPUTransformFeline",
+                           "ofxsGPUTransformMotionBlurNone", "ofxsGPUTransformMotionBlurSuper",
+                           "ofxsGPUTransformMotionBlurExact", "ofxsGPUTransformMotionBlurFeline" }) {
+        check(kernelsOf( OFX::transform3x3Kernels(k) ) == std::vector<std::string>{ k },
+              std::string("programs: ") + k + " alone in its program");
+    }
+    // a name that no program has (Rows' kernel, which Transform3x3 never launches) is an error, not the small program
+    bool refused = false;
+    try {
+        OFX::transform3x3Kernels("ofxsGPUTransformRows");
+    } catch (const OFX::GPUError&) {
+        refused = true;
+    }
+    check(refused, "programs: no program for ofxsGPUTransformRows, a GPUError");
+}
+#endif
 
 void
 runChecks()
@@ -1328,19 +1467,8 @@ runChecks()
 #ifdef SX_TRANSFORM3X3_DEVICE
     checkEntry();
     checkOneGroup();
-    try {
-        checkMotionBlurs();
-    } catch (const OFX::GPUError& e) {
-        if ( knownRefusal( gDeviceName, e.what() ) ) {
-            std::printf("REFUSED: the motion blur on %s: %s (a known limit of this device: its checks are left out)\n",
-                        gDeviceName.c_str(), e.what());
-        } else {
-            check(false, std::string("the motion blur: ") + e.what());
-        }
-    }
-#else
-    checkMotionBlurs();
 #endif
+    checkMotionBlurs();
 }
 
 // the motion blur's cases, the tie recogniser, the expected failures of the strict checks and the twins' counts
@@ -1355,13 +1483,20 @@ checkMotionBlurs()
                 if ( (mb >= 100.) && ( (plate == PlateKind::eSpecial) || (plate == PlateKind::eBright) ) ) {
                     continue;
                 }
-                checkMotionBlur(cs, mb, plate);
+                runMotionBlur(cs, mb, plate, strictXfailOf(cs, mb, plate), [&]() { checkMotionBlur(cs, mb, plate); });
             }
         }
     }
-    checkTieRecogniser();
+    runMotionBlur(kCases[0], 10., PlateKind::eBright, nullptr, [&]() { checkTieRecogniser(); });
+#ifdef SX_TRANSFORM3X3_DEVICE
+    for (const auto& r : gRefused) {
+        std::printf("REFUSED: the motion blur of %s on %s: %s (a known limit of this device: its %d cases are left "
+                    "out)\n", r.first.c_str(), gDeviceName.c_str(), r.second.second.c_str(), r.second.first);
+    }
+#endif
     // the strict checks that are expected failures: each group of cases must fail, so that a change which removes the
-    // known difference shows (and its bound is lowered)
+    // known difference shows (and its bound is lowered); a group with cases that the device refused is only reported,
+    // since the refused cases may be those that fail
     static const double kMotionBlurs[3] = { 1., 10., 100. };
     for (int m = 0; m < 3; ++m) {
         for (int p = -1; p < kPlates; ++p) {
@@ -1372,6 +1507,11 @@ checkMotionBlurs()
             char what[128];
             std::snprintf(what, sizeof(what), "motion blur %g, %s, strict, %d cases", kMotionBlurs[m],
                           (p < 0) ? "Feline on the special plate" : plateName( (PlateKind)p ), x.cases);
+            if (x.refused > 0) {
+                std::printf("XFAIL: %s (%d refused): %ld outputs past R12 of the CPU's (expected failure, not checked)\n",
+                            what, x.refused, x.past);
+                continue;
+            }
             std::printf("XFAIL: %s: %ld outputs past R12 of the CPU's (expected failure)\n", what, x.past);
             check(x.past > 0, std::string(what) + ": expected to fail, but every output is within R12 of the CPU's");
         }
@@ -1431,6 +1571,7 @@ main()
         SxCheck::check(apis.contains(OFX::GPUApiEnum::eGPUApiMetal) == built.contains(OFX::GPUApiEnum::eGPUApiMetal),
                        "Transform3x3GPUApis() has Metal where the build has it");
         SxCheck::check(!apis.contains(OFX::GPUApiEnum::eGPUApiCUDA), "Transform3x3GPUApis() has no CUDA");
+        checkPrograms();
         // the describe declares exactly that set
         SxMock::Effect d(NULL);
         OFX::ImageEffectDescriptor desc( d.handle() );

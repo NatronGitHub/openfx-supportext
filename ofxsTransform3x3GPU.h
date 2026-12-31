@@ -21,8 +21,8 @@
  * The GPU render of Transform3x3 (doc/gpu-filters.md, Section 8): transform3x3ProcessGPU renders what a
  * Transform3x3Processor was set up with, on the GPU API of the render's arguments, with the kernels of
  * gpu/ofxsGPUTransformNone.h, ofxsGPUTransformSuper.h, ofxsGPUTransformExact.h, ofxsGPUTransformFeline.h,
- * ofxsGPUTransformMotionBlur.h, ofxsGPUTransformPixelMap.h and gpu/ofxsGPUBasics.h (the component TRANSFORM3X3_GPU of
- * cmake/SupportExt.cmake, which embeds them as ofxsTransform3x3Kernels).
+ * ofxsGPUTransformMotionBlurNone.h (and Super, Exact, Feline), ofxsGPUTransformPixelMap.h and gpu/ofxsGPUBasics.h, in
+ * the programs of transform3x3Kernels() (the component TRANSFORM3X3_GPU of cmake/SupportExt.cmake embeds them).
  */
 
 #ifndef openfx_supportext_ofxsTransform3x3GPU_h
@@ -45,11 +45,18 @@ namespace OFX {
 void transform3x3ProcessGPU(const Transform3x3ProcessorBase& processor, const RenderArguments& args,
                             double budget = kOfxsGPULaunchTapBudget);
 
-/// The motion blur's launches (ofxsGPUTransformMotionBlur) of mb, its fields but the launch's and the state's set
-/// (ofxsGPUTransformMotionBlurSet, its batch from ofxsGPUTransformMotionBlurBands): over each of bands in turn, batch
-/// after batch up to samples, each launch followed by GPURender::endGroup(), from src into out (whose descriptor
-/// mb.t.dstDesc is), with the transforms' table matrices (ofxsGPUTransformMotionBlurTable) and, where a pixel takes
-/// more than one launch, its state in a scratch buffer of the largest band
+/// The program of the render's kernel (gpu/ofxsGPUTransform<name>.h for the kernel ofxsGPUTransform<name>): each
+/// kernel that builds slowly has a program of its own, so that a render builds no slow kernel that it doesn't launch,
+/// and ofxsGPUTransformNone, ofxsGPUTransformPixelMap and the basic kernels (gpu/ofxsGPUBasics.h) share
+/// ofxsTransform3x3Kernels. Throws a GPUError for a name that no program has.
+const GPUKernelSource& transform3x3Kernels(const char* kernel);
+
+/// The motion blur's launches (the kernel of the samples' path mb.path, ofxsGPUTransformMotionBlurNone and the
+/// others) of mb, its fields but the launch's and the state's set (ofxsGPUTransformMotionBlurSet, its batch from
+/// ofxsGPUTransformMotionBlurBands): over each of bands in turn, batch after batch up to samples, each launch followed
+/// by GPURender::endGroup(), from src into out (whose descriptor mb.t.dstDesc is), with the transforms' table matrices
+/// (ofxsGPUTransformMotionBlurTable) and, where a pixel takes more than one launch, its state in a scratch buffer of
+/// the largest band
 void transform3x3MotionBlurLaunches(GPURender& render, OfxsGPUMotionBlurParams mb, const GPUImage& src, const GPUImage& out,
                                     const GPUBuffer& matrices, const std::vector<OfxRectI>& bands, int samples);
 /// the same into a buffer (the mask and Mix's scratch)

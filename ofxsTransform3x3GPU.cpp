@@ -27,14 +27,21 @@
 #include <cmath>
 #include <cstring>
 #include <optional>
+#include <string>
 #include <vector>
 
+// the render's programs (the component TRANSFORM3X3_GPU of cmake/SupportExt.cmake, transform3x3Kernels())
 OFXS_GPU_DECLARE_KERNELS(ofxsTransform3x3Kernels)
+OFXS_GPU_DECLARE_KERNELS(ofxsTransform3x3KernelsSuper)
+OFXS_GPU_DECLARE_KERNELS(ofxsTransform3x3KernelsExact)
+OFXS_GPU_DECLARE_KERNELS(ofxsTransform3x3KernelsFeline)
+OFXS_GPU_DECLARE_KERNELS(ofxsTransform3x3KernelsMotionBlurNone)
+OFXS_GPU_DECLARE_KERNELS(ofxsTransform3x3KernelsMotionBlurSuper)
+OFXS_GPU_DECLARE_KERNELS(ofxsTransform3x3KernelsMotionBlurExact)
+OFXS_GPU_DECLARE_KERNELS(ofxsTransform3x3KernelsMotionBlurFeline)
 
 namespace OFX {
 namespace {
-const GPUKernelSource& kKernels = GPUKernels::ofxsTransform3x3Kernels;
-
 // the per-pixel kernel of path
 const char*
 kernelOf(FilterDownscaleEnum path)
@@ -51,6 +58,22 @@ kernelOf(FilterDownscaleEnum path)
     }
 }
 
+// the motion blur's kernel of the samples' path (OfxsGPUMotionBlurParams::path)
+const char*
+motionBlurKernelOf(int path)
+{
+    switch (path) {
+    case OFXS_GPU_DOWNSCALE_EXACT:
+        return "ofxsGPUTransformMotionBlurExact";
+    case OFXS_GPU_DOWNSCALE_FELINE:
+        return "ofxsGPUTransformMotionBlurFeline";
+    case OFXS_GPU_DOWNSCALE_SUPERSAMPLING:
+        return "ofxsGPUTransformMotionBlurSuper";
+    default:
+        return "ofxsGPUTransformMotionBlurNone";
+    }
+}
+
 template <class Out>
 void
 motionBlurLaunches(GPURender& render,
@@ -61,6 +84,7 @@ motionBlurLaunches(GPURender& render,
                    const std::vector<OfxRectI>& bands,
                    int samples)
 {
+    const char* const kernel = motionBlurKernelOf(mb.path);
     const int launches = (samples + mb.batch - 1) / mb.batch;
     int width = 1, height = 1;
     if (launches > 1) {
@@ -79,12 +103,44 @@ motionBlurLaunches(GPURender& render,
         for (int l = 0; l < launches; ++l) {
             mb.first = (l == 0) ? 1 : 0;
             mb.last = (l == launches - 1) ? 1 : 0;
-            render.launch(kKernels, "ofxsGPUTransformMotionBlur", mb, { src, ofxsGPUOutput(out), matrices, state }, band);
+            render.launch(transform3x3Kernels(kernel), kernel, mb, { src, ofxsGPUOutput(out), matrices, state }, band);
             render.endGroup();
         }
     }
 }
 } // namespace
+
+const GPUKernelSource&
+transform3x3Kernels(const char* kernel)
+{
+    struct Program
+    {
+        const char* kernel;
+        const GPUKernelSource* source;
+    };
+    static const Program kPrograms[] = {
+        { "ofxsGPUTransformNone", &GPUKernels::ofxsTransform3x3Kernels },
+        { "ofxsGPUTransformPixelMap", &GPUKernels::ofxsTransform3x3Kernels },
+        { "ofxsGPUCopyMaskMix", &GPUKernels::ofxsTransform3x3Kernels },
+        { "ofxsGPUFilter1D", &GPUKernels::ofxsTransform3x3Kernels },
+        { "ofxsGPUGather2D", &GPUKernels::ofxsTransform3x3Kernels },
+        { "ofxsGPUProbeSubnormals", &GPUKernels::ofxsTransform3x3Kernels },
+        { "ofxsGPUTransformSuper", &GPUKernels::ofxsTransform3x3KernelsSuper },
+        { "ofxsGPUTransformExact", &GPUKernels::ofxsTransform3x3KernelsExact },
+        { "ofxsGPUTransformFeline", &GPUKernels::ofxsTransform3x3KernelsFeline },
+        { "ofxsGPUTransformMotionBlurNone", &GPUKernels::ofxsTransform3x3KernelsMotionBlurNone },
+        { "ofxsGPUTransformMotionBlurSuper", &GPUKernels::ofxsTransform3x3KernelsMotionBlurSuper },
+        { "ofxsGPUTransformMotionBlurExact", &GPUKernels::ofxsTransform3x3KernelsMotionBlurExact },
+        { "ofxsGPUTransformMotionBlurFeline", &GPUKernels::ofxsTransform3x3KernelsMotionBlurFeline },
+    };
+
+    for (const Program& p : kPrograms) {
+        if (std::strcmp(p.kernel, kernel) == 0) {
+            return *p.source;
+        }
+    }
+    throw GPUError(kOfxStatGPURenderFailed, std::string("no Transform3x3 program has the kernel ") + kernel);
+}
 
 void
 transform3x3MotionBlurLaunches(GPURender& render,
@@ -175,12 +231,12 @@ transform3x3ProcessGPU(const Transform3x3ProcessorBase& t,
         c.y0 = (int)map.y0;
         c.blackOutside = t._blackOutside ? 1 : 0;
         c.clipNegative = t._clipNegative ? 1 : 0;
-        render.launch(kKernels, "ofxsGPUTransformPixelMap", c, { s, output() }, window);
+        render.launch(transform3x3Kernels("ofxsGPUTransformPixelMap"), "ofxsGPUTransformPixelMap", c, { s, output() }, window);
         render.endGroup();
     } else if (!blur) {
         p.dstDesc = outDesc;
         for (const OfxRectI& band : bands) {
-            render.launch(kKernels, kernelOf(path), p, { s, output() }, band);
+            render.launch(transform3x3Kernels(kernelOf(path)), kernelOf(path), p, { s, output() }, band);
             render.endGroup();
         }
     } else {
@@ -215,7 +271,7 @@ transform3x3ProcessGPU(const Transform3x3ProcessorBase& t,
     c.mm.maskClamp = (int)t._maskClamp;
     c.mm.mixClamp = (int)t._mixClamp;
     c.mm.mix = (float)t._mix;
-    render.launch(kKernels, "ofxsGPUCopyMaskMix", c, { *out, s, mask, ofxsGPUOutput(d) }, window);
+    render.launch(transform3x3Kernels("ofxsGPUCopyMaskMix"), "ofxsGPUCopyMaskMix", c, { *out, s, mask, ofxsGPUOutput(d) }, window);
 } // transform3x3ProcessGPU
 
 GPUApiSet
