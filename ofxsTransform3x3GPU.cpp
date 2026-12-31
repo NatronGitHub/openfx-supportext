@@ -224,12 +224,6 @@ Transform3x3GPUApis()
     return ofxsGPUAvailable( GPUApiSet{ GPUApiEnum::eGPUApiOpenCL, GPUApiEnum::eGPUApiMetal } );
 }
 
-void
-Transform3x3DescribeGPU(ImageEffectDescriptor& desc)
-{
-    ofxsGPUDescribe( desc, Transform3x3GPUApis() );
-}
-
 namespace {
 // Transform3x3Plugin's GPU functions, set when the binary is loaded (Transform3x3Detail::gGPU, which is
 // constant-initialized before): this source is compiled into each target with TRANSFORM3X3_GPU, never shared, so that

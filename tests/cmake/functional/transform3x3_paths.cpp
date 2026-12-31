@@ -140,7 +140,7 @@ class TestTransform
 public:
     TestTransform(OfxImageEffectHandle handle,
                   bool masked)
-        : OFX::Transform3x3Plugin(handle, masked, eTransform3x3ParamsTypeMotionBlur)
+        : OFX::Transform3x3Plugin(handle, masked, eTransform3x3ParamsTypeMotionBlur, OFX::GPUApiSet())
     {
     }
 

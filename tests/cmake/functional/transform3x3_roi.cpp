@@ -123,8 +123,8 @@ class TestTransform
 public:
     TestTransform(OfxImageEffectHandle handle,
                   bool masked,
-                  Transform3x3ParamsTypeEnum paramsType = eTransform3x3ParamsTypeNone,
-                  const OFX::GPUApiSet& gpuApis = OFX::GPUApiSet())
+                  Transform3x3ParamsTypeEnum paramsType,
+                  const OFX::GPUApiSet& gpuApis)
         : OFX::Transform3x3Plugin(handle, masked, paramsType, gpuApis)
     {
     }
@@ -2851,7 +2851,8 @@ setDirBlur(Instance& in,
     in.mock.addParam(kParamTransform3x3DirBlurCentered, kOfxParamTypeBoolean, V{centered ? 1. : 0.});
     in.mock.addParam(kParamTransform3x3DirBlurFading, kOfxParamTypeDouble, V{0.});
     in.mock.params.params[kParamTransform3x3MotionBlur]->value[0] = motionBlur;
-    in.plugin.reset( new TestTransform(in.mock.handle(), false, OFX::Transform3x3Plugin::eTransform3x3ParamsTypeDirBlur) );
+    in.plugin.reset( new TestTransform(in.mock.handle(), false, OFX::Transform3x3Plugin::eTransform3x3ParamsTypeDirBlur,
+                                       OFX::GPUApiSet()) );
     in.plugin->fetchDirBlur();
     in.plugin->inverse = H;
 }
