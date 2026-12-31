@@ -20,7 +20,8 @@
 /*
  * The GPU render of Transform3x3 (doc/gpu-filters.md, Section 8): transform3x3ProcessGPU renders what a
  * Transform3x3Processor was set up with, on the GPU API of the render's arguments, with the kernels of
- * gpu/ofxsGPUTransform3x3.h, gpu/ofxsGPUResample.h and gpu/ofxsGPUBasics.h (the component TRANSFORM3X3_GPU of
+ * gpu/ofxsGPUTransformNone.h, ofxsGPUTransformSuper.h, ofxsGPUTransformExact.h, ofxsGPUTransformFeline.h,
+ * ofxsGPUTransformMotionBlur.h, ofxsGPUTransformPixelMap.h and gpu/ofxsGPUBasics.h (the component TRANSFORM3X3_GPU of
  * cmake/SupportExt.cmake, which embeds them as ofxsTransform3x3Kernels).
  */
 

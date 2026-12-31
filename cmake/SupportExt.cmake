@@ -92,7 +92,8 @@
 #                       (ofxsGPUProvisional.h); on platforms other than Apple's; call supportext_add_sources() with it
 #                       before supportext_gpu_kernels(); not in ALL
 #   TRANSFORM3X3_GPU    ofxsTransform3x3GPU.cpp, the GPU render of Transform3x3Plugin (doc/gpu-filters.md, Section 8),
-#                       with its kernels (gpu/ofxsGPUTransform3x3.h, gpu/ofxsGPUBasics.h) embedded by
+#                       with the kernels that it launches (gpu/ofxsGPUTransformNone.h, Super, Exact, Feline,
+#                       MotionBlur and PixelMap, gpu/ofxsGPUBasics.h) embedded by
 #                       supportext_gpu_kernels() as ofxsTransform3x3Kernels (+ TRANSFORM3X3, GPU): Transform3x3Plugin
 #                       then renders on the GPU, its source registering the render when the binary is loaded, so
 #                       that TRANSFORM3X3 may come from the objects of supportext_object_library() (which refuses
@@ -597,8 +598,11 @@ function(supportext_add_sources TARGET)
     endif()
     # after the backends above, whose compilers supportext_gpu_kernels() needs
     target_compile_definitions(${TARGET} PRIVATE OFXS_TRANSFORM3X3_GPU=1)
+    # the kernels that the render launches (ofxsTransform3x3GPU.cpp), not Rows' (gpu/ofxsGPUTransformRows.h)
+    set(_k "${_dir}/gpu/ofxsGPUTransform")
     supportext_gpu_kernels(${TARGET} ofxsTransform3x3Kernels
-                           SOURCES "${_dir}/gpu/ofxsGPUTransform3x3.h" "${_dir}/gpu/ofxsGPUBasics.h")
+                           SOURCES "${_k}None.h" "${_k}Super.h" "${_k}Exact.h" "${_k}Feline.h" "${_k}MotionBlur.h"
+                                   "${_k}PixelMap.h" "${_dir}/gpu/ofxsGPUBasics.h")
   endif()
 
   if("GPU_REFERENCE" IN_LIST _done AND NOT "GPU_REFERENCE" IN_LIST _added)

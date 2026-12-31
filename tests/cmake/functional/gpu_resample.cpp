@@ -1,6 +1,7 @@
 // functional_gpu_resample: the C++ reference build of the GPU resampling kernel ofxsGPUTransformNone
-// (gpu/ofxsGPUResample.h, doc/gpu-filters.md Sections 3 to 6 and 10) against the CPU render of Downscale Filtering
-// None (gpu_resample_cases.h: ofxsFilterTransformCentre and ofxsFilterInterpolate2D).
+// (gpu/ofxsGPUResample.h and the kernel headers gpu/ofxsGPUTransformNone.h to ofxsGPUTransformRows.h,
+// doc/gpu-filters.md Sections 3 to 6 and 10) against the CPU render of Downscale Filtering None (gpu_resample_cases.h:
+// ofxsFilterTransformCentre and ofxsFilterInterpolate2D).
 //
 // What it checks, for the 13 filters, with and without Deringing and Black Outside: every output sample within R12
 // plus the per-pixel path's term of Section 6, and of the CPU's class (NaN, +-inf, finite) but for class ties at the
@@ -45,7 +46,11 @@
 
 #include "ofxsGPUReference.h"
 OFXS_GPU_REFERENCE_BEGIN
-#include "ofxsGPUResample.h"
+#include "ofxsGPUTransformNone.h"
+#include "ofxsGPUTransformSuper.h"
+#include "ofxsGPUTransformExact.h"
+#include "ofxsGPUTransformFeline.h"
+#include "ofxsGPUTransformRows.h"
 OFXS_GPU_REFERENCE_END
 
 #ifdef SX_RESAMPLE_DEVICE

@@ -19,7 +19,8 @@
 
 
 /*
- * The host side of the GPU resampling kernels (gpu/ofxsGPUResample.h, doc/gpu-filters.md): the parameter block of
+ * The host side of the GPU resampling kernels (gpu/ofxsGPUTransformNone.h and the other per-pixel kernel headers,
+ * over gpu/ofxsGPUResample.h; doc/gpu-filters.md): the parameter block of
  * ofxsGPUTransformNone from the inverse transform H in double, the filter and its options. Header-only; needs
  * ofxsFilter.h, not the GPU backends.
  */

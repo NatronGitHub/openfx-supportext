@@ -249,8 +249,8 @@ typedef struct OfxsGPUMotionBlurParams
     int statePlane; // the floats of one plane of the state (OFXS_GPU_MB_*)
 } OfxsGPUMotionBlurParams;
 
-// ofxsGPUTransformPixelMap (gpu/ofxsGPUTransform3x3.h): the copy of a pixel map, the source pixel (xx x + xy y + x0,
-// yx x + yy y + y0) at output pixel (x, y) (Transform3x3PixelMap), clamped to the bounds without Black Outside
+// ofxsGPUTransformPixelMap (gpu/ofxsGPUTransformPixelMap.h): the copy of a pixel map, the source pixel (xx x + xy y
+// + x0, yx x + yy y + y0) at output pixel (x, y) (Transform3x3PixelMap), clamped to the bounds without Black Outside
 typedef struct OfxsGPUPixelMapParams
 {
     OfxsGPUWindow win;

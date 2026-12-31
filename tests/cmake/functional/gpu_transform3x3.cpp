@@ -78,6 +78,12 @@
 OFXS_GPU_REFERENCE_BEGIN
 #include "ofxsGPUBasics.h"
 #include "ofxsGPUTransform3x3.h"
+#include "ofxsGPUTransformNone.h"
+#include "ofxsGPUTransformSuper.h"
+#include "ofxsGPUTransformExact.h"
+#include "ofxsGPUTransformFeline.h"
+#include "ofxsGPUTransformMotionBlur.h"
+#include "ofxsGPUTransformPixelMap.h"
 OFXS_GPU_REFERENCE_END
 
 #ifdef SX_TRANSFORM3X3_DEVICE
