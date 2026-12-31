@@ -249,8 +249,10 @@ add_subdirectory(otherdir)
 #      ranges, unrounded, skips unconnected and null clips and NaN or empty ranges, is infinite on a side when a
 #      counted clip is, and returns false (range unchanged) when no clip counts; ofxsFrameIsInfiniteMin/Max() tell
 #      the infinite flags (Natron#3010). Header-only;
-#    - coords_par: Coords::parOrOne() and formatToCanonical() give what the plug-ins' copies compute, bit for
-#      bit, and 1 for a PAR that is not > 0. Header-only, as prefilter_roi;
+#    - coords_par: Coords::parOrOne() and formatToCanonical() give what the plug-ins' copies compute (bit for
+#      bit, or within 2 ulp inside where that would round to one pixel more), a format's own pixels back through
+#      toPixelEnclosing for every width up to 8192 at seven PARs and three offsets, and 1 for a PAR that is not > 0. Header-only, as
+#      prefilter_roi;
 #    - noise: ofxsNoise.h's hash and gradient noise give their recorded values, the 1D and 2D gradients have the
 #      reference's distributions, the noise is within its bounds, continuous, not periodic along z (at 16 or
 #      32), and 0 at the lattice points, a NoisePeriod repeats it bit for bit (on exact grid points) along its

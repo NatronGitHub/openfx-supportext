@@ -71,8 +71,8 @@
 // whole shutter renders translated, and the isIdentity action, the RoI and the RoD (with Extend Edges) agree.
 //
 // The GPU render's dispatch (testGPUDispatch): a GPU render calls the registered GPU render function, and is refused
-// without one. purgeCaches (testPurgeCaches): it purges the GPU layer on an instance whose describe declared a GPU API
-// (OpenCL, Metal or CUDA), never on one that declared none.
+// without one. purgeCaches (testPurgeCaches): it purges the GPU layer on an instance constructed with a GPU API (OpenCL,
+// Metal or CUDA), never on one constructed with none.
 //
 // Prints one line per failed check, and exits with 0 if all passed.
 #include <algorithm>
@@ -86,6 +86,7 @@
 #include <iterator>
 #include <memory>
 #include <string>
+#include <utility>
 #include <type_traits>
 #include <vector>
 
@@ -122,8 +123,9 @@ class TestTransform
 public:
     TestTransform(OfxImageEffectHandle handle,
                   bool masked,
-                  Transform3x3ParamsTypeEnum paramsType = eTransform3x3ParamsTypeNone)
-        : OFX::Transform3x3Plugin(handle, masked, paramsType)
+                  Transform3x3ParamsTypeEnum paramsType = eTransform3x3ParamsTypeNone,
+                  const OFX::GPUApiSet& gpuApis = OFX::GPUApiSet())
+        : OFX::Transform3x3Plugin(handle, masked, paramsType, gpuApis)
     {
     }
 
@@ -217,6 +219,7 @@ struct Instance
 {
     SxMock::Effect mock;
     std::unique_ptr<TestTransform> plugin;
+    OFX::GPUApiSet gpu; // the GPU APIs that construct() gives the plug-in (its version's describe declared them)
 
     // motionBlur: the plug-in has the motion blur params (a shutter of 0.5 and Motion Blur 1, at the Shutter Offset
     // shutterOffset); extendEdges: the value of the opt-in Extend Edges param (-1: the plug-in has none)
@@ -262,7 +265,7 @@ struct Instance
     {
         plugin.reset( new TestTransform(mock.handle(), masked,
                                         motionBlur ? OFX::Transform3x3Plugin::eTransform3x3ParamsTypeMotionBlur
-                                        : OFX::Transform3x3Plugin::eTransform3x3ParamsTypeNone) );
+                                        : OFX::Transform3x3Plugin::eTransform3x3ParamsTypeNone, gpu) );
     }
 
     void setBool(const char* name,
@@ -3945,47 +3948,63 @@ testFoldedBlackOutside()
 } // namespace
 
 // The GPU decision (doc/gpu-filters.md Section 9, testGPUDecision): Rows (compat) and Rows have no GPU path, so an
-// instance whose descriptor declared OpenCL writes "false" while Downscale Filtering is constant on either, "true" on
-// another option, and its render refuses a GPU render on Rows (compat) before any work; the same for Directional Blur,
-// whose weighted samples have no GPU path, a channel selector that leaves a channel out, the DirBlur plug-in's
-// parameters type, and an 8-bit or XY output (followed through changedClip); without a declared API, nothing is
-// written and every GPU render is refused.
+// instance constructed with OpenCL (its version's describe declared it) writes "false" while Downscale Filtering is
+// constant on either, "true" on another option, and its render refuses a GPU render on Rows (compat) before any work;
+// the same whether the host put the descriptor's "true", a default "false" or nothing on the instance. The same for
+// Directional Blur, whose weighted samples have no GPU path, a channel selector that leaves a channel out, the DirBlur
+// plug-in's parameters type, and an 8-bit or XY output (followed through changedClip). Without a GPU API (an obsolete
+// version), nothing is written and every GPU render is refused, even where the instance holds "true".
+namespace {
+// the status of a GPU (OpenCL) render of plugin at time 0 (0: none)
+int
+openCLRenderStatus(TestTransform& plugin)
+{
+    OFX::RenderArguments a = OFX::RenderArguments();
+    a.isEnabledOpenCLRender = true;
+    try {
+        plugin.render(a);
+    } catch (const OFX::Exception::Suite& e) {
+        return e.status();
+    }
+
+    return 0;
+}
+} // namespace
+
 void
 testGPUDecision()
 {
     const char* const prop = kOfxImageEffectPropOpenCLRenderSupported;
-    for (int declared = 0; declared < 2; ++declared) {
-        Instance in(false);
-        SxMock::Param& down = *in.mock.params.params[kParamFilterDownscale];
-        down.props.i[kOfxParamPropIsAnimating] = { 0 };
-        if (declared) {
-            in.mock.props.s[prop] = { "true" };
-        }
-        in.setDownscale(OFX::eFilterDownscaleRowsCompat);
-        in.construct(false);
-        const auto value = [&] {
-            const auto it = in.mock.props.s.find(prop);
+    const OFX::GPUApiSet openCL{ OFX::GPUApiEnum::eGPUApiOpenCL };
+    // what the host put on the instance: "true" (the descriptor's), "false" (a default), "none" (no property)
+    for (const char* held : { "true", "false", "none" }) {
+        for (int declared = 0; declared < 2; ++declared) {
+            const std::string what = std::string("GPU decision, instance ") + held + (declared ? ", OpenCL declared: " : ", none declared: ");
+            Instance in(false);
+            SxMock::Param& down = *in.mock.params.params[kParamFilterDownscale];
+            down.props.i[kOfxParamPropIsAnimating] = { 0 };
+            if (std::string(held) != "none") {
+                in.mock.props.s[prop] = { held };
+            }
+            in.gpu = declared ? openCL : OFX::GPUApiSet();
+            in.setDownscale(OFX::eFilterDownscaleRowsCompat);
+            in.construct(false);
+            const auto value = [&] {
+                const auto it = in.mock.props.s.find(prop);
 
-            return ( it == in.mock.props.s.end() || it->second.empty() ) ? std::string("none") : it->second[0];
-        };
-        SxCheck::check(value() == (declared ? "false" : "none"), "GPU decision: Rows (compat) turns the declared OpenCL off");
-        OFX::RenderArguments a = OFX::RenderArguments();
-        a.isEnabledOpenCLRender = true;
-        int status = 0;
-        try {
-            in.plugin->render(a);
-        } catch (const OFX::Exception::Suite& e) {
-            status = e.status();
+                return ( it == in.mock.props.s.end() || it->second.empty() ) ? std::string("none") : it->second[0];
+            };
+            SxCheck::check(value() == (declared ? "false" : held), what + "Rows (compat) turns OpenCL off");
+            SxCheck::check(openCLRenderStatus(*in.plugin) == kOfxStatGPURenderFailed, what + "a GPU render on Rows (compat) fails before any work");
+            OFX::InstanceChangedArgs c = OFX::InstanceChangedArgs();
+            c.reason = OFX::eChangeUserEdit;
+            in.setDownscale(OFX::eFilterDownscaleRows);
+            in.plugin->changedParam(c, kParamFilterDownscale);
+            SxCheck::check(value() == (declared ? "false" : held), what + "Rows keeps OpenCL off");
+            in.setDownscale(OFX::eFilterDownscaleExact);
+            in.plugin->changedParam(c, kParamFilterDownscale);
+            SxCheck::check(value() == (declared ? "true" : held), what + "Exact turns OpenCL on again");
         }
-        SxCheck::check(status == kOfxStatGPURenderFailed, "GPU decision: a GPU render on Rows (compat) fails before any work");
-        OFX::InstanceChangedArgs c = OFX::InstanceChangedArgs();
-        c.reason = OFX::eChangeUserEdit;
-        in.setDownscale(OFX::eFilterDownscaleRows);
-        in.plugin->changedParam(c, kParamFilterDownscale);
-        SxCheck::check(value() == (declared ? "false" : "none"), "GPU decision: Rows keeps the declared OpenCL off");
-        in.setDownscale(OFX::eFilterDownscaleExact);
-        in.plugin->changedParam(c, kParamFilterDownscale);
-        SxCheck::check(value() == (declared ? "true" : "none"), "GPU decision: Exact turns the declared OpenCL on again");
     }
     // Directional Blur, on an instance with motion blur
     Instance in(false, true);
@@ -3993,7 +4012,7 @@ testGPUDecision()
     for (const char* name : { kParamTransform3x3DirectionalBlur, kParamFilterDownscale }) {
         in.mock.params.params[name]->props.i[kOfxParamPropIsAnimating] = { 0 };
     }
-    in.mock.props.s[prop] = { "true" };
+    in.gpu = OFX::GPUApiSet{ OFX::GPUApiEnum::eGPUApiOpenCL };
     in.setDownscale(OFX::eFilterDownscaleExact);
     in.construct(false, true);
     OFX::InstanceChangedArgs c = OFX::InstanceChangedArgs();
@@ -4015,7 +4034,7 @@ testGPUDecision()
         for (const char* name : { kParamFilterDownscale, kParamMix, kParamMaskInvert }) {
             m.mock.params.params[name]->props.i[kOfxParamPropIsAnimating] = { 0 };
         }
-        m.mock.props.s[prop] = { "true" };
+        m.gpu = OFX::GPUApiSet{ OFX::GPUApiEnum::eGPUApiOpenCL };
         m.setDownscale(OFX::eFilterDownscaleExact);
         m.construct(true);
         SxCheck::check(m.mock.props.s[prop] == std::vector<std::string>{ "true" }, "GPU decision: every channel keeps the declared OpenCL");
@@ -4031,16 +4050,16 @@ testGPUDecision()
     {
         Instance d(false);
         d.mock.params.params[kParamFilterDownscale]->props.i[kOfxParamPropIsAnimating] = { 0 };
-        d.mock.props.s[prop] = { "true" };
         d.setDownscale(OFX::eFilterDownscaleExact);
-        d.plugin.reset( new TestTransform(d.mock.handle(), false, OFX::Transform3x3Plugin::eTransform3x3ParamsTypeDirBlur) );
+        d.plugin.reset( new TestTransform(d.mock.handle(), false, OFX::Transform3x3Plugin::eTransform3x3ParamsTypeDirBlur,
+                                          OFX::GPUApiSet{ OFX::GPUApiEnum::eGPUApiOpenCL }) );
         SxCheck::check(d.mock.props.s[prop] == std::vector<std::string>{ "false" }, "GPU decision: DirBlur turns the declared OpenCL off");
     }
     // the output's depth and components: an integer depth or XY turns the declared OpenCL off, through changedClip
     {
         Instance o(false);
         o.mock.params.params[kParamFilterDownscale]->props.i[kOfxParamPropIsAnimating] = { 0 };
-        o.mock.props.s[prop] = { "true" };
+        o.gpu = OFX::GPUApiSet{ OFX::GPUApiEnum::eGPUApiOpenCL };
         o.setDownscale(OFX::eFilterDownscaleExact);
         SxMock::Props& out = *o.mock.clips[kOfxImageEffectOutputClipName];
         out.s[kOfxImageEffectPropPixelDepth] = { kOfxBitDepthByte };
@@ -4056,9 +4075,9 @@ testGPUDecision()
 }
 
 // purgeCaches (Transform3x3Plugin's): it calls the GPU layer's purge (Transform3x3Detail::gGPU.purge, ofxsGPUPurge() in a
-// binary with TRANSFORM3X3_GPU, which this test lacks: a counter stands in for it) on an instance whose descriptor
-// declared a GPU API, once per call, and never on one that declared none; without the purge (no TRANSFORM3X3_GPU), it
-// does nothing
+// binary with TRANSFORM3X3_GPU, which this test lacks: a counter stands in for it) on an instance constructed with a GPU
+// API, once per call, whatever the instance's properties hold, and never on one constructed with none, even where the
+// instance holds "true"; without the purge (no TRANSFORM3X3_GPU), it does nothing
 namespace {
 int gPurges = 0;
 
@@ -4068,26 +4087,34 @@ testPurgeCaches()
     OFX::Transform3x3Detail::GPUFunctions& gpu = OFX::Transform3x3Detail::gGPU;
     const OFX::Transform3x3Detail::GPUFunctions saved = gpu;
     SxCheck::check(!gpu.render && !gpu.purge, "purgeCaches: no GPU render or purge without TRANSFORM3X3_GPU");
-    // no API, then each of those that the plug-ins may declare
-    for (const char* api : { (const char*)nullptr, kOfxImageEffectPropOpenCLRenderSupported, kOfxImageEffectPropMetalRenderSupported,
-                             kOfxImageEffectPropCudaRenderSupported }) {
+    // no API (on an instance that holds "true" for OpenCL, which doesn't declare), then each of those that the
+    // plug-ins may declare, with its label
+    const std::pair<OFX::GPUApiEnum, const char*> apis[] = {
+        { OFX::GPUApiEnum::eGPUApiNone, "" },
+        { OFX::GPUApiEnum::eGPUApiOpenCL, "OpenCL" }, { OFX::GPUApiEnum::eGPUApiMetal, "Metal" }, { OFX::GPUApiEnum::eGPUApiCUDA, "CUDA" },
+    };
+    const char* const held = kOfxImageEffectPropOpenCLRenderSupported;
+    for (const auto& ap : apis) {
+        const bool api = (ap.first != OFX::GPUApiEnum::eGPUApiNone);
         Instance in(false);
         if (api) {
-            in.mock.props.s[api] = { "true" };
-            in.construct(false);
+            in.gpu = OFX::GPUApiSet{ ap.first };
+        } else {
+            in.mock.props.s[held] = { "true" };
         }
+        in.construct(false);
         gPurges = 0;
         in.plugin->purgeCaches(); // without the purge: nothing
         gpu.purge = [] { ++gPurges; };
         in.plugin->purgeCaches();
         in.plugin->purgeCaches();
         gpu = saved;
-        SxCheck::check(gPurges == (api ? 2 : 0), api ? std::string("purgeCaches: a declared ") + api + " purges the GPU layer, once per call" :
+        SxCheck::check(gPurges == (api ? 2 : 0), api ? std::string("purgeCaches: a declared ") + ap.second + " purges the GPU layer, once per call" :
                        std::string("purgeCaches: no declared GPU API, no purge"));
     }
 }
 
-// The GPU render's dispatch (Transform3x3Plugin::setupAndProcess): a GPU render of an instance that declared OpenCL,
+// The GPU render's dispatch (Transform3x3Plugin::setupAndProcess): a GPU render of an instance constructed with OpenCL,
 // on Exact, calls the GPU render function (Transform3x3Detail::gGPU.render, transform3x3ProcessGPU() in a binary with
 // TRANSFORM3X3_GPU, which this test lacks: a counter stands in for it) once, with the processor set up and the
 // render's arguments, and leaves the output to it; without that function (no TRANSFORM3X3_GPU), the same render is
@@ -4108,7 +4135,7 @@ testGPUDispatch()
     for (int registered = 0; registered < 2; ++registered) {
         Instance in(false);
         in.mock.params.params[kParamFilterDownscale]->props.i[kOfxParamPropIsAnimating] = { 0 };
-        in.mock.props.s[kOfxImageEffectPropOpenCLRenderSupported] = { "true" };
+        in.gpu = OFX::GPUApiSet{ OFX::GPUApiEnum::eGPUApiOpenCL };
         in.setDownscale(OFX::eFilterDownscaleExact);
         in.construct(false);
         in.plugin->inverse = rotation(1., 0.);

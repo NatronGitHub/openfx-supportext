@@ -49,6 +49,7 @@
 #include "ofxCore.h" // OfxRectI
 #include "ofxGPURender.h" // the statuses and properties of GPU renders
 #include "ofxsImageEffect.h"
+#include "ofxsGPUApi.h" // GPUApiEnum, GPUApiSet
 #include "ofxsMaskMix.h" // the enums whose codes the blocks carry
 
 #include "gpu/ofxsGPUParams.h"
@@ -308,43 +309,6 @@ struct GPUKernelSource
 /// Declares OFX::GPUKernels::name, embedded by supportext_gpu_kernels(<target> name SOURCES ...); at global scope
 #define OFXS_GPU_DECLARE_KERNELS(name) \
     namespace OFX { namespace GPUKernels { extern const ::OFX::GPUKernelSource name; } }
-
-/// The GPU APIs (Section 6.1). The provisional ones exist only where OFXS_GPU_PROVISIONAL_APIS is defined, which a
-/// target defines on all its sources (cmake/SupportExt.cmake, GPU_HIP)
-enum class GPUApiEnum
-{
-    eGPUApiNone,
-    eGPUApiOpenCL,
-    eGPUApiMetal,
-    eGPUApiCUDA,
-#ifdef OFXS_GPU_PROVISIONAL_APIS
-    eGPUApiHIP, ///< provisional: OFX has no HIP properties yet (ofxsGPUProvisional.h, Section 6.6)
-    eGPUApiSYCL ///< provisional: OFX has no SYCL properties yet (ofxsGPUProvisional.h, Section 6.7)
-#endif
-};
-
-/// A set of GPU APIs: GPUApiSet{GPUApiEnum::eGPUApiOpenCL, GPUApiEnum::eGPUApiMetal}
-class GPUApiSet
-{
-public:
-    GPUApiSet() = default;
-    GPUApiSet(std::initializer_list<GPUApiEnum> apis)
-    {
-        for (GPUApiEnum a : apis) {
-            insert(a);
-        }
-    }
-
-    void insert(GPUApiEnum a) { _bits |= bit(a); }
-    void erase(GPUApiEnum a) { _bits &= ~bit(a); }
-    bool contains(GPUApiEnum a) const { return (a != GPUApiEnum::eGPUApiNone) && ( (_bits & bit(a)) != 0 ); }
-    bool empty() const { return _bits == 0; }
-
-private:
-    static unsigned bit(GPUApiEnum a) { return (a == GPUApiEnum::eGPUApiNone) ? 0u : ( 1u << static_cast<unsigned>(a) ); }
-
-    unsigned _bits = 0;
-};
 
 /// A GPU render that can't be done, with kOfxStatGPURenderFailed or kOfxStatGPUOutOfMemory (Section 7): the Support
 /// library returns the status to the host, which then renders on the CPU

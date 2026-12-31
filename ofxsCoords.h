@@ -365,14 +365,33 @@ toCanonical(const OfxRectD & rect,
 
 /// A format (in pixels at render scale 1: kOfxImageClipPropFormat, a Format param, or (0, 0, width,
 /// height)) in canonical coordinates: x times par (parOrOne(par)), y unchanged; an empty format gives
-/// (0, 0, 0, 0). The same values as toCanonical(format, {1, 1}, par, &r) for a PAR > 0.
+/// (0, 0, 0, 0). Each x edge is the double nearest to x times par, from the format's side, whose division by par
+/// doesn't cross the format's edge, so that the enclosing pixels (the floor and ceil of x / par:
+/// toPixelEnclosing() at render scale 1, or a host that divides by the PAR and rounds outwards) are the format's:
+/// x times par rounded to the nearest double can divide back just past the edge (above 1920 at PAR 1.33, above
+/// 480 at PAR 16/11), and be rounded out to one pixel more. That is toCanonical(format, {1, 1}, par, &r) where
+/// its x edges don't cross, and one or two units in the last place inside it where they do (one, in every case
+/// measured); the edge then divides back to just inside the format's, not exactly to it.
 inline OfxRectD
 formatToCanonical(const OfxRectI & format,
                   double par)
 {
     const OfxPointD rs1 = {1., 1.};
     OfxRectD r;
-    toCanonical(format, rs1, parOrOne(par), &r);
+    par = parOrOne(par);
+    toCanonical(format, rs1, par, &r);
+    if ( rectIsEmpty(r) ) {
+        return r;
+    }
+    // division by par is monotonic (correctly rounded), so each loop moves its edge by one or two units in the
+    // last place; an infinite edge (an infinite PAR, or one too large for a double) divides back to infinity or
+    // NaN and is left as it is
+    while ( (r.x2 > r.x1) && (r.x2 / par > format.x2) && (r.x2 < HUGE_VAL) ) {
+        r.x2 = std::nextafter(r.x2, -HUGE_VAL);
+    }
+    while ( (r.x1 < r.x2) && (r.x1 / par < format.x1) && (r.x1 > -HUGE_VAL) ) {
+        r.x1 = std::nextafter(r.x1, HUGE_VAL);
+    }
 
     return r;
 }
