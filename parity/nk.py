@@ -1236,7 +1236,9 @@ def conv_radial(ctx, node):
     with the edge antialiased by the pixel corners. So the reference's Radial
     is used for version 3 with the smooth falloff and colour 0 black; otherwise
     an Expression computes the plug-in's falloff, whatever its choice, from
-    openfx-misc's Radial.cpp. An Expression with an input is refused.
+    openfx-misc's Radial.cpp. An Expression with an input, and a rotated
+    ellipse, are refused. The Expression assumes a pixel aspect ratio of 1
+    (Radial.cpp divides the x radius by it).
     """
     x, y = ctx.v(node, 'bottomLeft', 0), ctx.v(node, 'bottomLeft', 1)
     w, h = ctx.v(node, 'size', 0), ctx.v(node, 'size', 1)
@@ -1247,6 +1249,10 @@ def conv_radial(ctx, node):
     )
     if falloff not in RADIAL_FALLOFFS:
         raise Refused('Radial falloff %s: %s' % (falloff, node))
+    # the plug-in's Angle (version 2.2 and later) turns the ellipse; the
+    # reference's Radial has no rotation, and neither has the Expression
+    if ctx.animated(node, 'rectangleAngle') or ctx.v(node, 'rectangleAngle'):
+        raise Refused('Radial rectangleAngle not converted: %s' % node)
     knobs = {
         'area': '{%s %s %s %s}' % (fmt(x), fmt(y), fmt(x + w), fmt(y + h)),
         'softness': fmt(ctx.v(node, 'softness')),

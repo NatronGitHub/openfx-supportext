@@ -539,6 +539,15 @@ class RadialTest(unittest.TestCase):
                                  falloff=('option', 'quadratic'))
                 self.assertIn(where, nk.convert(ctx, 'R')[3][0])
 
+    def test_rotated_ellipse_refused(self):
+        # the plug-in's Angle; neither conversion rotates the ellipse
+        for version, falloff in ((3, 'smooth'), (3, 'quadratic'),
+                                 (2, 'quadratic')):
+            with self.subTest(version=version, falloff=falloff):
+                ctx = radial_ctx(version, rectangleAngle=[30.0],
+                                 falloff=('option', falloff))
+                assert_refused(self, ctx, 'R', 'rectangleAngle')
+
     def test_version_3_with_an_input_refused(self):
         ctx = radial_ctx(3, inputs={'Source': 'S'},
                          falloff=('option', 'quadratic'))
@@ -947,7 +956,7 @@ DEFAULTS = {
     'net.sf.openfx.Radial': (3, 'Radial', {
         'bottomLeft': [0.0, 0.0], 'size': [W, H], 'softness': [1.0],
         'plinear': [False], 'falloff': ('option', 'smooth'),
-        'color0': rgba(0.0), 'color1': rgba(1.0),
+        'color0': rgba(0.0), 'color1': rgba(1.0), 'rectangleAngle': [0.0],
     }, ('Source',)),
     'net.sf.openfx.ConstantPlugin': (1, 'Constant', {
         'color': rgba(0.0), 'size': [W, H]}, ()),
