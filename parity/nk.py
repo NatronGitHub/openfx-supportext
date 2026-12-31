@@ -339,22 +339,25 @@ SCREEN = '(A{c}<=1 || B{c}<=1) ? A{c}+B{c}-A{c}*B{c} : max(A{c}, B{c})'
 
 
 # The plug-in's formula of the merges whose reference counterpart differs, and
-# why.
+# why, in Merge 1 and 2. Merge 3's operators are the reference's (openfx-misc
+# Merge.cpp, its 3.0 notes, and MergeV3.h, which matches the reference's
+# renders of every operator that openfx-misc's reference cases cover,
+# tests/nuke/cases/Merge.py): it has none.
 MERGE_EXPRESSIONS = {
     'soft-light': (
         SOFT_LIGHT,
         (
-            'the reference\'s soft-light uses the SVG 1.2 (2004) formula and'
-            ' gives alpha a+b; the plug-in uses the SVG Compositing (2009/2015)'
-            ' formula'
+            'Merge 1 and 2 use the SVG Compositing (2009/2015) formula; the'
+            ' reference\'s soft-light uses the SVG 1.2 (2004) formula and gives'
+            ' alpha a+b'
         ),
     ),
     'screen': (
         SCREEN,
         (
-            'the plug-in computes A+B-AB when A or B is at most 1 and max(A, B)'
-            ' otherwise; the reference takes max(A, B) as soon as A or B is'
-            ' outside [0, 1]'
+            'Merge 1 and 2 compute A+B-AB when A or B is at most 1 and'
+            ' max(A, B) otherwise; the reference takes max(A, B) as soon as A'
+            ' or B is outside [0, 1]'
         ),
     ),
 }
@@ -398,10 +401,66 @@ def merge_expression(ctx, node, op):
     )
 
 
+# Merge 1 and 2's operators whose formula differs from the reference's (and
+# Merge 3's) outside [0, 1], and those whose alpha weighs the inputs, which
+# Merge 3 and the reference clamp to [0, 1] there (openfx-misc Merge.cpp, its
+# 3.0 notes; MergeV3.h)
+MERGE_V12_OUTSIDE_UNIT = (
+    'color-burn',
+    'color-dodge',
+    'exclusion',
+    'geometric',
+    'hard-light',
+    'overlay',
+)
+MERGE_ALPHA_WEIGHTED = (
+    'atop',
+    'conjoint-over',
+    'disjoint-over',
+    'in',
+    'mask',
+    'matte',
+    'out',
+    'over',
+    'stencil',
+    'under',
+    'xor',
+)
+
+
+def merge_v12_differences(op, masking):
+    """Where Merge 1 and 2's op differs from the reference's, and exactness.
+
+    Returns:
+        (the differences, the exactness), or ([], 'exact').
+    """
+    diffs = []
+    if op == 'divide':
+        diffs.append('divide gives 0 where B <= 0, the reference A')
+    if op in MERGE_V12_OUTSIDE_UNIT:
+        diffs.append('the %s formula differs outside [0, 1]' % op)
+    if op in MERGE_ALPHA_WEIGHTED:
+        diffs.append(
+            'an alpha outside [0, 1] is not clamped where it weighs the inputs'
+        )
+    if masking:
+        diffs.append(
+            'alpha masking only sets the output alpha, where the reference\'s'
+            ' also leaves each input unchanged where the other one has zero'
+            ' alpha'
+        )
+    if not diffs:
+        return [], 'exact'
+    if masking or op == 'divide':
+        return diffs, 'approximate'
+    return diffs, 'approximate (exact with colours and alphas in [0, 1])'
+
+
 def conv_merge(ctx, node):
     """Converts a net.sf.openfx.MergePlugin node (see the module docstring)."""
     op = ctx.opt(node, 'operation')
-    if op in MERGE_EXPRESSIONS:
+    version = ctx.version(node)
+    if op in MERGE_EXPRESSIONS and version < 3:
         return merge_expression(ctx, node, op)
     knobs = {'operation': op}
     if ctx.v(node, 'screenAlpha'):
@@ -415,13 +474,28 @@ def conv_merge(ctx, node):
         'operation %s, alpha masking %s, bbox %s, mix %s'
         % (op, bool(ctx.v(node, 'screenAlpha')), bbox, knobs.get('mix', 1))
     ]
+    if op in MERGE_EXPRESSIONS:
+        rows.append(
+            'version %d: Merge 3\'s %s is the reference\'s (%s)'
+            % (version, op, MERGE_EXPRESSIONS[op][1])
+        )
+    exact = 'exact'
+    if version < 3:
+        diffs, exact = merge_v12_differences(
+            op, bool(ctx.v(node, 'screenAlpha'))
+        )
+        if diffs:
+            rows.append(
+                'version %d: Merge 1 and 2 differ from the reference (Merge 3'
+                ' follows it): %s' % (version, '; '.join(diffs))
+            )
     note = ctx.note(node)
     if note:
         rows.append(note)
     return conv_merge_planes(
         ctx,
         node,
-        ('Merge2', knobs, {0: 'B', 1: 'A', 'mask': 'Mask'}, rows + ['exact']),
+        ('Merge2', knobs, {0: 'B', 1: 'A', 'mask': 'Mask'}, rows + [exact]),
     )
 
 

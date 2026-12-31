@@ -840,6 +840,45 @@ def merge_ctx(**params):
     })
 
 
+class MergeOperatorTest(unittest.TestCase):
+    """Merge 1 and 2's operators against Merge 3's, the reference's."""
+
+    def test_formulas_by_version(self):
+        for op in ('soft-light', 'screen'):
+            for version, cls in ((1, 'MergeExpression'), (2, 'MergeExpression'),
+                                 (3, 'Merge2')):
+                with self.subTest(operation=op, version=version):
+                    ctx = DefaultsCtx(merge_ctx(
+                        operation=('option', op)).nodes, {'M': version}, {})
+                    got, knobs, _, rows = nk.convert(ctx, 'M')
+                    self.assertEqual(got, cls)
+                    self.assertEqual(rows[-1], 'exact')
+                    if cls == 'Merge2':
+                        self.assertEqual(knobs['operation'], op)
+                        self.assertIn('is the reference\'s', rows[1])
+
+    def test_merge_1_and_2_differences(self):
+        # Merge 3 follows the reference where Merge 1 and 2 differ: outside
+        # [0, 1], at divide's B <= 0, and with alpha masking
+        in_unit = 'approximate (exact with colours and alphas in [0, 1])'
+        for op, masking, exact in (
+                ('over', False, in_unit), ('overlay', False, in_unit),
+                ('divide', False, 'approximate'), ('plus', False, 'exact'),
+                ('plus', True, 'approximate')):
+            for version in (2, 3):
+                with self.subTest(operation=op, masking=masking,
+                                  version=version):
+                    ctx = DefaultsCtx(merge_ctx(
+                        operation=('option', op),
+                        screenAlpha=[masking]).nodes, {'M': version}, {})
+                    _, _, _, rows = nk.convert(ctx, 'M')
+                    self.assertEqual(rows[-1],
+                                     exact if version < 3 else 'exact')
+                    self.assertEqual(
+                        any('Merge 1 and 2 differ' in r for r in rows),
+                        version < 3 and exact != 'exact')
+
+
 class MergeChannelsTest(unittest.TestCase):
     """Unchecked channels: zeroed by an Expression, or refused."""
 
