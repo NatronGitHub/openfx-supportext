@@ -711,9 +711,10 @@ find_package(Threads REQUIRED)
 target_link_libraries(functional_gpu_resample PRIVATE Threads::Threads)
 sx_test_optimise(functional_gpu_resample)
 set_tests_properties(functional_gpu_resample PROPERTIES PROCESSORS 4 ENVIRONMENT "SX_GPU_RESAMPLE_THREADS=4")
-# functional_gpu_one_writer: no SupportExt source writes or names the GPU "supported" properties outside ofxsGPU and
-# ofxsGPUDecision (gpu_one_writer.cmake, doc/gpu-filters.md Section 9.4); functional_gpu_one_writer_planted: the
-# same scan stops on a copy of a source with one use planted
+# functional_gpu_one_writer: no SupportExt source writes or names the GPU "supported" properties outside
+# ofxsGPUDescribe and GPUInstanceDecision (gpu_one_writer.cmake, doc/gpu-filters.md Section 9.4);
+# functional_gpu_one_writer_planted: the same scan stops on a copy of a source with one use planted, and
+# functional_gpu_one_writer_planted_layer on an instance's write planted in ofxsGPU.cpp
 add_test(NAME functional_gpu_one_writer
          COMMAND "${CMAKE_COMMAND}" "-DROOT=${SX_SUPPORTEXT_DIR}" -P "${CMAKE_CURRENT_SOURCE_DIR}/gpu_one_writer.cmake")
 file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/gpu_one_writer_planted/ofxsPlanted.cpp"
@@ -723,6 +724,16 @@ add_test(NAME functional_gpu_one_writer_planted
                  -P "${CMAKE_CURRENT_SOURCE_DIR}/gpu_one_writer.cmake")
 set_tests_properties(functional_gpu_one_writer_planted PROPERTIES
                      PASS_REGULAR_EXPRESSION "ofxsPlanted.cpp: void f.*setSupportsMetalRender.*outside the GPU layer")
+file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/gpu_one_writer_planted_layer/ofxsGPU.cpp"
+     "// setSupportsMetalRender: a comment\n"
+     "void d(OFX::ImageEffectDescriptor& desc)\n{\n    desc.setSupportsMetalRender(true);\n}\n"
+     "void f(OFX::ImageEffect& effect)\n{\n    effect.setSupportsMetalRender(false);\n}\n")
+add_test(NAME functional_gpu_one_writer_planted_layer
+         COMMAND "${CMAKE_COMMAND}" "-DROOT=${CMAKE_CURRENT_BINARY_DIR}/gpu_one_writer_planted_layer"
+                 -P "${CMAKE_CURRENT_SOURCE_DIR}/gpu_one_writer.cmake")
+set_tests_properties(functional_gpu_one_writer_planted_layer PROPERTIES
+                     PASS_REGULAR_EXPRESSION "ofxsGPU.cpp: effect.setSupportsMetalRender.*outside the GPU layer"
+                     FAIL_REGULAR_EXPRESSION "desc.setSupportsMetalRender|a comment")
 # functional_gpu_reference: the C++ reference build of the GPU kernels (GPU_REFERENCE, doc/gpu-layer.md) against
 # SupportExt's CPU functions (see gpu_reference.cpp): ofxsGPUCopyMaskMix against PixelCopierPremultMaskMix, the pixel
 # functions against ofxsUnPremult, ofxsPremultMaskMixPix and ofxsMaskMixPix, the mask weight helpers against

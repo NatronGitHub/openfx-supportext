@@ -3,7 +3,8 @@
 // file linked), standing in for the host:
 // - the kernels embedded by supportext_gpu_kernels() (the basic kernels and gpu_test_kernels.h): inlined, with
 //   #line directives, their length and SHA-256;
-// - the API of a render (ofxsGPUApiFromArgs), the "supported" properties of the descriptor and of an instance;
+// - the API of a render (ofxsGPUApiFromArgs), the "supported" properties of the descriptor (an instance's:
+//   functional_gpu_decision);
 // - ofxsGPUCopyMaskMix, the two passes of a separable filter through a scratch buffer, the 2D gather and the pixel
 //   functions, rendered through GPURender on the device and compared with the C++ reference build of the same
 //   kernels (R12: relative 1e-5, absolute 1e-6, the same NaN and infinity class, one code value for 8 and 16 bits;
@@ -64,7 +65,6 @@
 #include "ofxsGPU.h"
 #include "ofxsGPUProvisional.h" // the HIP properties (OFXS_GPU_PROVISIONAL_APIS)
 #include "ofxsGPUBackend.h" // GPUDetail::programBuilds(), openCLBuildOptions(), the submissions: internal, for these tests
-#include "ofxsMacros.h" // OVERRIDE
 
 #include "ofxsGPUReference.h"
 OFXS_GPU_REFERENCE_BEGIN
@@ -403,9 +403,7 @@ checkEmbedding()
 }
 
 void
-checkApis(SxGPU::Device& dev,
-          SxMock::Effect& mock,
-          OFX::ImageEffect& effect)
+checkApis(SxGPU::Device& dev)
 {
     const GPUApiEnum api = dev.api();
     OFX::RenderArguments none = OFX::RenderArguments();
@@ -438,11 +436,6 @@ checkApis(SxGPU::Device& dev,
     OFX::RenderArguments tex = OFX::RenderArguments();
     tex.isEnabledMetalTextureRender = true;
     check(statusOf([&] { OFX::ofxsGPUApiFromArgs(tex); }) == kOfxStatGPURenderFailed, "a Metal texture render fails");
-    const char* prop = supportedProperty(api);
-    OFX::ofxsGPUSetInstanceSupport( effect, OFX::GPUApiSet() );
-    check(mock.props.s[prop] == std::vector<std::string>{ "false" }, "ofxsGPUSetInstanceSupport: a CPU-only instance");
-    OFX::ofxsGPUSetInstanceSupport( effect, OFX::GPUApiSet{api} );
-    check(mock.props.s[prop] == std::vector<std::string>{ "true" }, "ofxsGPUSetInstanceSupport: a GPU instance again");
 }
 
 // ofxsGPUCopyMaskMix on the device against the reference: the C++ reference build, or, for float on a device that
@@ -1876,18 +1869,6 @@ checkReturnTime(SxGPU::Device& dev,
     }
 }
 
-class TestEffect
-    : public OFX::ImageEffect
-{
-public:
-    explicit TestEffect(OfxImageEffectHandle handle)
-        : OFX::ImageEffect(handle)
-    {
-    }
-
-private:
-    void render(const OFX::RenderArguments& /*args*/) OVERRIDE {}
-};
 } // namespace
 
 int
@@ -1979,12 +1960,7 @@ main(int argc,
         }
         check(expectRefusal.empty(), "SX_GPU_EXPECT_REFUSAL: the layer refuses the device");
     }
-    guarded("the render arguments", [&] {
-        SxMock::Effect mock(NULL);
-        mock.addClip(kOfxImageEffectOutputClipName);
-        TestEffect effect( mock.handle() );
-        checkApis(*dev, mock, effect);
-    });
+    guarded("the render arguments", [&] { checkApis(*dev); });
     const Args args = renderArgs( *dev, dev->queue() );
     // the first render builds the program (the time is printed for the design document's record, Section 13)
     const auto t0 = std::chrono::steady_clock::now();
