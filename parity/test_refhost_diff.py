@@ -21,17 +21,21 @@ parity/test_refhost_diff.py.
 
 They need neither the reference host nor OpenImageIO: the .nk parsers, the
 bake of the Roto curves, the summaries of the differences and the runner are
-checked on synthetic input. The check of diff_row() needs numpy and is
-skipped without it.
+checked on synthetic input. The check of diff_row() needs numpy, and that of
+same_pixels() numpy and OpenImageIO: they are skipped without them.
 """
 
 import argparse
+import contextlib
+import io
+import json
 import math
 import os
 import stat
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import refhost  # pylint: disable=wrong-import-position
@@ -41,6 +45,10 @@ try:
     import numpy as np
 except ImportError:
     np = None
+try:
+    import OpenImageIO as oiio
+except ImportError:
+    oiio = None
 
 NK = '''Root {
  inputs 0
@@ -265,6 +273,189 @@ class RunnerTest(unittest.TestCase):
             with self.assertRaises(SystemExit) as e:
                 refhost.run_checked('s.py', log, 10, 'tool', 'it')
             self.assertIn('tool: set REFHOST_RUN', str(e.exception))
+
+
+class ProbeImagesTest(unittest.TestCase):
+    """A probe run first removes the images that it will write."""
+
+    def test_stale_images_removed(self):
+        with tempfile.TemporaryDirectory() as d:
+            nk, out = os.path.join(d, 'x.nk'), os.path.join(d, 'out')
+            with open(nk, 'w', encoding='utf-8') as f:
+                f.write(NK)
+            os.makedirs(out)
+            stale = ['ref_Read1.0001.exr', 'ref_Grade1.0002.exr']
+            kept = ['ref_Roto1.0001.exr', 'ref_Read1.0003.exr']
+            for name in stale + kept:
+                with open(os.path.join(out, name), 'w', encoding='utf-8'):
+                    pass
+            args = argparse.Namespace(
+                work=d, nk=nk, nknc=None, roto=os.path.join(d, 'r.json'),
+                tiles='t.json', ocio='c.ocio', project_dir=d, width=8,
+                height=8, non_commercial=True, timeout=10)
+            # a reference run whose probes all fail: they write nothing
+            runner = os.path.join(d, 'run')
+            with open(runner, 'w', encoding='utf-8') as f:
+                f.write('#!/bin/sh\necho LOADER DONE > "$2"\n')
+            os.chmod(runner, stat.S_IRWXU)
+            # no tiles or OCIO copy to make
+            prepared = {'key': (d, 't.json', 'c.ocio'), 'inputs': (d, 'c.ocio')}
+            with mock.patch.dict(os.environ, {'REFHOST_RUN': runner}), \
+                    mock.patch.dict(rd._PREPARED, prepared, clear=True), \
+                    contextlib.redirect_stdout(io.StringIO()):
+                rc = rd.run_loader(args, 'probe', ['Read1', 'Grade1'],
+                                   [1, 2], 'ref.log')
+            self.assertEqual(rc, 0)
+            self.assertEqual(sorted(os.listdir(out)), sorted(kept))
+
+
+def text_same(path_a, path_b, width, height):
+    """same_pixels() for images written as text: the same text."""
+    del width, height
+    if not (os.path.exists(path_a) and os.path.exists(path_b)):
+        return False
+    with open(path_a, encoding='utf-8') as fa:
+        with open(path_b, encoding='utf-8') as fb:
+            return fa.read() == fb.read()
+
+
+class ReprobeTest(unittest.TestCase):
+    """A probe whose first image is the previous probe's last: probed alone."""
+
+    # Blur's frame 1 is Glow's frame 2 (stale); NoOp is a pass-through of
+    # Blur, whose frame 2 it legitimately repeats; Grade's frame 1 differs
+    # from NoOp's frame 2
+    BATCH = {'Glow': ['g1', 'g2'], 'Blur': ['g2', 'b2'], 'NoOp': ['b2', 'b2'],
+             'Grade': ['x1', 'x2']}
+    ALONE = {'Blur': 'b1', 'NoOp': 'b2'}
+
+    def run_probes(self, work, step):
+        """Runs step() with a fake reference host that writes text images.
+
+        The first loader run writes BATCH, the next ones ALONE's image of the
+        node they probe. Returns the loader calls and the printed text.
+        """
+        out = os.path.join(work, 'out')
+        os.makedirs(out, exist_ok=True)
+
+        def write(name, fr, text):
+            path = os.path.join(out, 'ref_%s.%04d.exr' % (name, fr))
+            with open(path, 'w', encoding='utf-8') as f:
+                f.write(text)
+
+        calls = []
+
+        def fake_run_loader(args, mode, nodes, frames, log):
+            del args
+            calls.append((nodes, frames, log))
+            if len(calls) == 1:
+                for name in nodes:
+                    for fr, text in zip(frames, self.BATCH[name]):
+                        write(name, fr, text)
+            else:
+                write(nodes[0], frames[0], self.ALONE[nodes[0]])
+            return 0
+
+        with mock.patch.object(rd, 'run_loader', fake_run_loader), \
+                mock.patch.object(rd, 'same_pixels', text_same), \
+                contextlib.redirect_stdout(io.StringIO()) as log:
+            step()
+        return calls, log.getvalue()
+
+    def read(self, work, name, fr):
+        path = os.path.join(work, 'out', 'ref_%s.%04d.exr' % (name, fr))
+        with open(path, encoding='utf-8') as f:
+            return f.read()
+
+    def test_stale_first_frame_reprobed(self):
+        with tempfile.TemporaryDirectory() as d:
+            args = argparse.Namespace(work=d, width=8, height=8)
+            result = {}
+
+            def step():
+                rd.run_loader(args, 'open', list(self.BATCH), [1, 2], 'r.log')
+                result['retries'] = rd.reprobe_stale(
+                    args, 'open', list(self.BATCH), [1, 2])
+
+            calls, log = self.run_probes(d, step)
+            # Grade, whose frame 1 differs from NoOp's frame 2, is left alone
+            self.assertEqual(calls[1:], [
+                (['Blur'], [1], 'ref_retry_Blur.log'),
+                (['NoOp'], [1], 'ref_retry_NoOp.log'),
+            ])
+            self.assertEqual(result['retries'], {
+                'Blur': {'previous': 'Glow', 'frame': 1, 'alone': 'differs'},
+                'NoOp': {'previous': 'Blur', 'frame': 1, 'alone': 'same'},
+            })
+            self.assertIn('RETRY Blur', log)
+            self.assertNotIn('RETRY Grade', log)
+            # both new images are kept, the same one included
+            self.assertEqual(self.read(d, 'Blur', 1), 'b1')
+            self.assertEqual(self.read(d, 'NoOp', 1), 'b2')
+            self.assertEqual(self.read(d, 'Grade', 1), 'x1')
+
+    def test_retries_recorded(self):
+        # the ref step writes retries.json, and the cmp step's MAPPING.md
+        # notes the retry in the node's row
+        with tempfile.TemporaryDirectory() as d:
+            nk, roto = os.path.join(d, 'x.nk'), os.path.join(d, 'r.json')
+            mapping = os.path.join(d, 'in.md')
+            for path, text in ((nk, NK), (roto, '{}'), (mapping, (
+                    '| node | class | difference |\n'
+                    '| --- | --- | --- |\n'
+                    '| Blur | Blur | {diff:Blur} |\n'
+                    '| Grade | Grade | {diff:Grade} |\n'))):
+                with open(path, 'w', encoding='utf-8') as f:
+                    f.write(text)
+            args = argparse.Namespace(
+                work=d, nk=nk, nknc=None, roto=roto, non_commercial=False,
+                mapping=mapping, width=8, height=8)
+            self.run_probes(d, lambda: rd.run_ref(args, list(self.BATCH),
+                                                   [1, 2]))
+            with open(os.path.join(d, 'retries.json'), encoding='utf-8') as f:
+                self.assertEqual(sorted(json.load(f)), ['Blur', 'NoOp'])
+            same = row(1, (0, 0, 0, 0), (0, 0, 0, 0))
+            rd.fill_mapping(args, {'Blur': [same], 'Grade': [same]})
+            with open(os.path.join(d, 'MAPPING.md'), encoding='utf-8') as f:
+                lines = f.read().splitlines()
+        self.assertIn('(frame 1 probed again alone: the batch gave the pixels'
+                      ' of Glow; alone, another image, kept)', lines[2])
+        self.assertNotIn('probed again', lines[3])
+
+
+@unittest.skipIf(np is None or oiio is None, 'needs numpy and OpenImageIO')
+class SamePixelsTest(unittest.TestCase):
+    """same_pixels() on EXR files: NaN equal, any other difference not."""
+
+    def write(self, path, pixels):
+        spec = oiio.ImageSpec(4, 3, pixels.shape[2], 'float')
+        buf = oiio.ImageBuf(spec)
+        buf.set_pixels(oiio.ROI(), np.ascontiguousarray(pixels))
+        self.assertTrue(buf.write(path), buf.geterror())
+
+    def test_same_pixels(self):
+        base = np.full((3, 4, 4), 0.5, np.float32)
+        base[0, 0, 0] = np.nan
+        changed = base.copy()
+        changed[2, 3, 1] += 1e-6
+        rgb_a0 = base.copy()
+        rgb_a0[:, :, 3] = 0.0
+        with tempfile.TemporaryDirectory() as d:
+            paths = {}
+            for name, pixels in (('a', base), ('b', base.copy()),
+                                 ('changed', changed), ('alpha0', rgb_a0),
+                                 ('rgb', rgb_a0[:, :, :3].copy())):
+                paths[name] = os.path.join(d, name + '.exr')
+                self.write(paths[name], pixels)
+            missing = os.path.join(d, 'missing.exr')
+            for other, same in (('b', True), ('changed', False)):
+                with self.subTest(other=other):
+                    self.assertEqual(
+                        rd.same_pixels(paths['a'], paths[other], 4, 3), same)
+            # an RGBA image with alpha 0 is not an RGB image
+            self.assertFalse(
+                rd.same_pixels(paths['alpha0'], paths['rgb'], 4, 3))
+            self.assertFalse(rd.same_pixels(paths['a'], missing, 4, 3))
 
 
 if __name__ == '__main__':

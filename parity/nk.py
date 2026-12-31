@@ -69,7 +69,9 @@ curve format, its node names) reaches nk.py through it. The context provides:
   read their planes themselves): the host's own nodes, which the caller
   registers there;
 - used ({node: parameter names read}), layers ({reference layer: channels}),
-  placeholders ([(node, plug-in ID)] of the nodes without a converter) and
+  placeholders ([(node, plug-in ID)] of the nodes without a converter, and
+  [(node, 'plug-in ID refused (reason)')] of those whose converter refused a
+  value: both become placeholders, and the conversion goes on) and
   non_commercial (the free edition of the reference host).
 
 No reference-host defect is reproduced: a known difference is a note in the
@@ -86,11 +88,19 @@ FORMAT_NAME = 'ProjectFormat'
 PSEUDO_CLASSES = ('GroupBody', 'RawGroup', 'ReadPremult', 'TiledRead')
 
 
+class Refused(ValueError):
+    """A converter's refusal of a value that it can't convert.
+
+    convert() makes the node a placeholder with the message as its reason; any
+    other exception is an error of the converter and stops the conversion.
+    """
+
+
 def fmt(x):
     """Formats a number for .nk text: an integer when it is one, else repr.
 
     Raises:
-        ValueError: x is not finite.
+        Refused: x is not finite.
     """
     if isinstance(x, bool):
         return 'true' if x else 'false'
@@ -98,7 +108,7 @@ def fmt(x):
         return str(x)
     x = float(x)
     if not math.isfinite(x):
-        raise ValueError('non-finite value %r' % x)
+        raise Refused('non-finite value %r' % x)
     if x == int(x) and abs(x) < 2**53:
         return str(int(x))
     return repr(x)
@@ -209,11 +219,11 @@ def ref_filter(ctx, node, names=REF_FILTERS):
     """The reference name of the plug-in's filter.
 
     Raises:
-        ValueError: the filter has no reference counterpart in names.
+        Refused: the filter has no reference counterpart in names.
     """
     f = ctx.opt(node, 'filter')
     if f not in names:
-        raise ValueError('filter %s not converted: %s' % (f, node))
+        raise Refused('filter %s not converted: %s' % (f, node))
     return names[f]
 
 
@@ -329,22 +339,25 @@ SCREEN = '(A{c}<=1 || B{c}<=1) ? A{c}+B{c}-A{c}*B{c} : max(A{c}, B{c})'
 
 
 # The plug-in's formula of the merges whose reference counterpart differs, and
-# why.
+# why, in Merge 1 and 2. Merge 3's operators are the reference's (openfx-misc
+# Merge.cpp, its 3.0 notes, and MergeV3.h, which matches the reference's
+# renders of every operator that openfx-misc's reference cases cover,
+# tests/nuke/cases/Merge.py): it has none.
 MERGE_EXPRESSIONS = {
     'soft-light': (
         SOFT_LIGHT,
         (
-            'the reference\'s soft-light uses the SVG 1.2 (2004) formula and'
-            ' gives alpha a+b; the plug-in uses the SVG Compositing (2009/2015)'
-            ' formula'
+            'Merge 1 and 2 use the SVG Compositing (2009/2015) formula; the'
+            ' reference\'s soft-light uses the SVG 1.2 (2004) formula and gives'
+            ' alpha a+b'
         ),
     ),
     'screen': (
         SCREEN,
         (
-            'the plug-in computes A+B-AB when A or B is at most 1 and max(A, B)'
-            ' otherwise; the reference takes max(A, B) as soon as A or B is'
-            ' outside [0, 1]'
+            'Merge 1 and 2 compute A+B-AB when A or B is at most 1 and'
+            ' max(A, B) otherwise; the reference takes max(A, B) as soon as A'
+            ' or B is outside [0, 1]'
         ),
     ),
 }
@@ -388,10 +401,109 @@ def merge_expression(ctx, node, op):
     )
 
 
+# The reference's Merge2 operations, as openfx-misc's reference cases list them
+# (tests/nuke/cases/Merge.py, MERGE_OPERATORS); the plug-in's other operators
+# (freeze, grain-extract, grain-merge, pinlight, reflect, and the HSL modes hue,
+# saturation, color and luminosity) have no counterpart
+MERGE_REFERENCE_OPERATORS = (
+    'atop',
+    'average',
+    'color-burn',
+    'color-dodge',
+    'conjoint-over',
+    'copy',
+    'difference',
+    'disjoint-over',
+    'divide',
+    'exclusion',
+    'from',
+    'geometric',
+    'hard-light',
+    'hypot',
+    'in',
+    'mask',
+    'matte',
+    'max',
+    'min',
+    'minus',
+    'multiply',
+    'out',
+    'over',
+    'overlay',
+    'plus',
+    'screen',
+    'soft-light',
+    'stencil',
+    'under',
+    'xor',
+)
+
+
+# Merge 1 and 2's operators whose formula differs from the reference's (and
+# Merge 3's) outside [0, 1], and those whose alpha weighs the inputs, which
+# Merge 3 and the reference clamp to [0, 1] there (openfx-misc Merge.cpp, its
+# 3.0 notes; MergeV3.h)
+MERGE_V12_OUTSIDE_UNIT = (
+    'color-burn',
+    'color-dodge',
+    'exclusion',
+    'geometric',
+    'hard-light',
+    'overlay',
+)
+MERGE_ALPHA_WEIGHTED = (
+    'atop',
+    'conjoint-over',
+    'disjoint-over',
+    'in',
+    'mask',
+    'matte',
+    'out',
+    'over',
+    'stencil',
+    'under',
+    'xor',
+)
+
+
+def merge_v12_differences(op, masking):
+    """Where Merge 1 and 2's op differs from the reference's, and exactness.
+
+    Returns:
+        (the differences, the exactness), or ([], 'exact').
+    """
+    diffs = []
+    if op == 'divide':
+        diffs.append('divide gives 0 where B <= 0, the reference A')
+    if op in MERGE_V12_OUTSIDE_UNIT:
+        diffs.append('the %s formula differs outside [0, 1]' % op)
+    if op in MERGE_ALPHA_WEIGHTED:
+        diffs.append(
+            'an alpha outside [0, 1] is not clamped where it weighs the inputs'
+        )
+    if masking:
+        diffs.append(
+            'alpha masking only sets the output alpha, where the reference\'s'
+            ' also leaves each input unchanged where the other one has zero'
+            ' alpha'
+        )
+    if not diffs:
+        return [], 'exact'
+    if masking or op == 'divide':
+        return diffs, 'approximate'
+    return diffs, 'approximate (exact with colours and alphas in [0, 1])'
+
+
 def conv_merge(ctx, node):
     """Converts a net.sf.openfx.MergePlugin node (see the module docstring)."""
     op = ctx.opt(node, 'operation')
-    if op in MERGE_EXPRESSIONS:
+    if op not in MERGE_REFERENCE_OPERATORS:
+        raise Refused(
+            'Merge operation %s not converted (no reference operator): %s'
+            % (op, node)
+        )
+    version = ctx.version(node)
+    if op in MERGE_EXPRESSIONS and version < 3:
         return merge_expression(ctx, node, op)
     knobs = {'operation': op}
     if ctx.v(node, 'screenAlpha'):
@@ -405,13 +517,28 @@ def conv_merge(ctx, node):
         'operation %s, alpha masking %s, bbox %s, mix %s'
         % (op, bool(ctx.v(node, 'screenAlpha')), bbox, knobs.get('mix', 1))
     ]
+    if op in MERGE_EXPRESSIONS:
+        rows.append(
+            'version %d: Merge 3\'s %s is the reference\'s (%s)'
+            % (version, op, MERGE_EXPRESSIONS[op][1])
+        )
+    exact = 'exact'
+    if version < 3:
+        diffs, exact = merge_v12_differences(
+            op, bool(ctx.v(node, 'screenAlpha'))
+        )
+        if diffs:
+            rows.append(
+                'version %d: Merge 1 and 2 differ from the reference (Merge 3'
+                ' follows it): %s' % (version, '; '.join(diffs))
+            )
     note = ctx.note(node)
     if note:
         rows.append(note)
     return conv_merge_planes(
         ctx,
         node,
-        ('Merge2', knobs, {0: 'B', 1: 'A', 'mask': 'Mask'}, rows + ['exact']),
+        ('Merge2', knobs, {0: 'B', 1: 'A', 'mask': 'Mask'}, rows + [exact]),
     )
 
 
@@ -596,13 +723,13 @@ def conv_colorcorrect(ctx, node):
     mix_knob(ctx, node, knobs)
     mask_knobs(ctx, node, knobs)
     if ctx.v(node, 'clampWhite'):
-        raise ValueError('ColorCorrect clamp white: %s' % node)
+        raise Refused('ColorCorrect clamp white: %s' % node)
     clamp = bool(ctx.v(node, 'clampBlack'))
     if [ctx.v(node, 'range', d) for d in range(2)] not in (
         [0, 1],
         [None, None],
     ):
-        raise ValueError(
+        raise Refused(
             'ColorCorrect tone range %s: %s'
             % ([ctx.v(node, 'range', d) for d in range(2)], node)
         )
@@ -700,14 +827,14 @@ def tone_lookup(ctx, node, clamp_black):
                 for k in keys
             )
         ):
-            raise ValueError(
+            raise Refused(
                 'ColorCorrect tone range not a default or a straight line: %s'
                 % node
             )
         keys = [(k[0], k[1], chords[0]) for k in keys]
         if clamp_black:
             if any(k[1] < 0 for k in keys):
-                raise ValueError(
+                raise Refused(
                     'ColorCorrect clamp black with a negative tone range: %s'
                     % node
                 )
@@ -716,7 +843,7 @@ def tone_lookup(ctx, node, clamp_black):
             if (keys[0][2] > 0 and keys[0][1] != 0) or (
                 keys[-1][2] < 0 and keys[-1][1] != 0
             ):
-                raise ValueError(
+                raise Refused(
                     'ColorCorrect clamp black with a tone range crossing 0: %s'
                     % node
                 )
@@ -799,7 +926,7 @@ def conv_blur(ctx, node):
         ctx.opt(node, 'premultChannel') not in (None, 'a', 'A')
         or ctx.v(node, 'mix') not in (None, 1)
     ):
-        raise ValueError(
+        raise Refused(
             'CImg Blur premult on %s, mix %s: %s'
             % (ctx.opt(node, 'premultChannel'), ctx.v(node, 'mix'), node)
         )
@@ -906,7 +1033,7 @@ def conv_noise(ctx, node):
     sigma = ctx.v(node, 'sigma')
     ch = ctx.process_channels(node, 'rgba')
     if ctx.opt(node, 'type') not in (None, 'gaussian', 'Gaussian'):
-        raise ValueError(
+        raise Refused(
             'CImgNoise type %s: %s' % (ctx.opt(node, 'type'), node)
         )
     # CImg's premult (ofxsPremult): the noise is added to the colour divided
@@ -917,7 +1044,7 @@ def conv_noise(ctx, node):
         ctx.opt(node, 'premultChannel') not in (None, 'a', 'A')
         or ctx.v(node, 'premultInvert')
     ):
-        raise ValueError(
+        raise Refused(
             'CImgNoise premult on %s%s: %s'
             % (
                 ctx.opt(node, 'premultChannel'),
@@ -1000,28 +1127,36 @@ def conv_transform(ctx, node):
         ctx.animated(node, 'translate', d) or ctx.v(node, 'translate', d) % 1
         for d in range(2)
     )
-    downscale = ctx.opt(node, 'downscaleFiltering')
+    # Downscale Filtering; a plug-in older than the parameter supersamples
+    downscale = ctx.opt(node, 'downscaleFiltering') or 'supersampling'
     if (
         knobs['filter'] != 'impulse'
         and downscale not in ('rows', 'rowsCompat')
-        and not table_exact(ctx, node)
+        and not (
+            table_exact(ctx, node)
+            and (downscale == 'exact' or not transform_scales_down(ctx, node))
+        )
     ):
         # the same kernel in both hosts (cubic: B = 0, C = 0, bit-identical
-        # weights)
+        # weights), read from the reference's table
         rows.append(
-            'downscale filtering %s: the plug-in evaluates the filter at the'
-            ' exact positions, and widens it by exactly 1 / scale when scaling'
-            ' down; the reference reads the same kernel from a table of 64'
-            ' entries per pixel, along the output rows, every round(64 x scale)'
-            ' entries when scaling down, as the plug-in\'s downscale filtering'
-            ' "rows" does (which matches it to about 1e-08), and "rowsCompat"'
-            ' with its defects'
-            % (downscale or 'absent (an older plug-in: exact)')
+            'the reference reads the kernel from a table of 64 entries per'
+            ' pixel, along the output rows, every round(64 x scale) entries'
+            ' when scaling down, as the plug-in\'s downscale filtering "rows"'
+            ' does (which matches it to about 1e-08), and "rowsCompat" with its'
+            ' defects; the plug-in\'s downscale filtering %s evaluates the'
+            ' filter at the exact positions, %s'
+            % (downscale, DOWNSCALE_WHEN_SCALED_DOWN[downscale])
         )
         exact = (
             'approximate (filter sampled exactly, the reference through a'
             ' 1/64-pixel table)'
         )
+        if downscale != 'exact' and transform_scales_down(ctx, node):
+            exact = (
+                'approximate (downscale filtering %s, which the reference'
+                ' doesn\'t have, scales down)' % downscale
+            )
     # (Rows (compat) repeats the edge on these as the reference does)
     if (
         pure_translation
@@ -1046,8 +1181,45 @@ def conv_transform(ctx, node):
         )
         exact = 'approximate (motion blur samples)'
     if ctx.v(node, 'transformAmount') != 1.0:
-        raise ValueError('transformAmount')
+        raise Refused('transformAmount')
     return ('Transform', knobs, {0: 'Source'}, rows + [exact])
+
+
+# What the plug-in's Downscale Filtering options do where the transform scales
+# down (SupportExt doc/filtering.md), besides Rows and Rows (compat)
+DOWNSCALE_WHEN_SCALED_DOWN = {
+    'exact': 'and widens it by exactly 1 / scale when scaling down',
+    'supersampling': (
+        'and when scaling down averages a grid of 1 to 81 samples per axis'
+        ' over each pixel\'s footprint (one unwidened sample down to a scale'
+        ' of 0.577), which the reference doesn\'t do'
+    ),
+    'feline': (
+        'and when scaling down filters each pixel\'s footprint with an'
+        ' elliptical Gaussian (Feline), which the reference doesn\'t do'
+    ),
+    'none': (
+        'and when scaling down takes one unwidened sample per pixel, which the'
+        ' reference doesn\'t do'
+    ),
+}
+
+
+def transform_scales_down(ctx, node):
+    """True unless the Transform is known not to scale anything down.
+
+    A still transform without skew whose scales are all at least 1 (at most 1
+    with Invert) scales nothing down: its rotation keeps the distances.
+    """
+    names = (('scale', 2), ('rotate', 1), ('skewX', 1), ('skewY', 1))
+    if any(ctx.animated(node, n, d) for n, k in names for d in range(k)):
+        return True
+    if ctx.v(node, 'skewX') or ctx.v(node, 'skewY'):
+        return True
+    scales = [abs(ctx.v(node, 'scale', d)) for d in range(2)]
+    if ctx.v(node, 'invert'):
+        return any(s > 1 for s in scales)
+    return any(s < 1 for s in scales)
 
 
 def table_exact(ctx, node):
@@ -1169,7 +1341,7 @@ def conv_ramp(ctx, node):
             ' to p1)' % (c0, c0)
         )
     else:
-        raise ValueError(
+        raise Refused(
             'Ramp with two non-zero colours, color0 %s and color1 %s: %s'
             % (c0, c1, node)
         )
@@ -1221,12 +1393,14 @@ def conv_radial(ctx, node):
 
     The reference's Radial has one falloff: a smoothstep of the distance at the
     pixel centres (measured to 2e-07). The plug-in's version 3 draws its
-    softness at the pixel centres too; before version 3, at the pixel corner
-    closest to the centre, with the edge antialiased by the pixel corners. So
-    the reference's Radial is used for version 3 with the smooth falloff and
-    colour 0 black; before version 3, an Expression computes the plug-in's
-    falloff, whatever its choice; version 3 with another falloff, or an
-    Expression with an input, is refused.
+    softness at the pixel centres too, and a softness narrower than a pixel as
+    softness 0; before version 3, at the pixel corner closest to the centre,
+    with the edge antialiased by the pixel corners. So the reference's Radial
+    is used for version 3 with the smooth falloff and colour 0 black; otherwise
+    an Expression computes the plug-in's falloff, whatever its choice, from
+    openfx-misc's Radial.cpp. An Expression with an input, and a rotated
+    ellipse, are refused. The Expression assumes a pixel aspect ratio of 1
+    (Radial.cpp divides the x radius by it).
     """
     x, y = ctx.v(node, 'bottomLeft', 0), ctx.v(node, 'bottomLeft', 1)
     w, h = ctx.v(node, 'size', 0), ctx.v(node, 'size', 1)
@@ -1236,19 +1410,18 @@ def conv_radial(ctx, node):
         'smooth' if version >= 3 else 'quadratic'
     )
     if falloff not in RADIAL_FALLOFFS:
-        raise ValueError('Radial falloff %s: %s' % (falloff, node))
+        raise Refused('Radial falloff %s: %s' % (falloff, node))
+    # the plug-in's Angle (version 2.2 and later) turns the ellipse; the
+    # reference's Radial has no rotation, and neither has the Expression
+    if ctx.animated(node, 'rectangleAngle') or ctx.v(node, 'rectangleAngle'):
+        raise Refused('Radial rectangleAngle not converted: %s' % node)
     knobs = {
         'area': '{%s %s %s %s}' % (fmt(x), fmt(y), fmt(x + w), fmt(y + h)),
         'softness': fmt(ctx.v(node, 'softness')),
         'plinear': fmt(bool(ctx.v(node, 'plinear'))),
         'color': '{%s}' % ' '.join(map(fmt, c1)),
     }
-    if version >= 3:
-        if falloff != 'smooth' or any(c0):
-            raise ValueError(
-                'Radial version %d, falloff %s, color0 %s: %s'
-                % (version, falloff, c0, node)
-            )
+    if version >= 3 and falloff == 'smooth' and not any(c0):
         return (
             'Radial',
             knobs,
@@ -1265,37 +1438,65 @@ def conv_radial(ctx, node):
             ],
         )
     if 'Source' in ctx.inputs(node):
-        raise ValueError('Radial before version 3 with an input: %s' % node)
+        raise Refused(
+            'Radial version %d with an input, falloff %s, color0 %s: %s'
+            % (version, falloff, c0, node)
+        )
     # the plug-in's own falloff, in an Expression (pixel indices x y; centre and
-    # radius in pixels): d at the pixel corner closest to (dc) and farthest from
-    # (df) the centre, t = the falloff of (1 - dc) / softness, antialiased by (1
-    # - dc) / (df - dc) on the edge
+    # radius in pixels), where s is the falloff of t = (1 - d) / softness:
+    # - version 3 with a softness of a pixel or more (Radial.cpp:
+    #   pixelCenterSoftness()): d at the pixel centre, no other antialiasing;
+    # - otherwise, d at the pixel corner closest to (dc) and farthest from (df)
+    #   the centre, t of dc, antialiased by (1 - dc) / (df - dc) on the edge
+    #   (version 3 draws a softness narrower than a pixel as softness 0)
     cx, cy, rx, ry = x + w / 2.0 - 0.5, y + h / 2.0 - 0.5, w / 2.0, h / 2.0
     soft = ctx.v(node, 'softness')
+    centre = version >= 3 and soft * min(rx, ry) >= 1
+    if version >= 3 and not centre:
+        soft = 0
 
-    def dist(off):
-        return (
-            'sqrt(pow(max(abs(x - %s) %s 0.5, 0) / %s, 2) + '
-            'pow(max(abs(y - %s) %s 0.5, 0) / %s, 2))'
-            % (fmt(cx), off, fmt(rx), fmt(cy), off, fmt(ry))
+    def centre_dist():
+        return 'sqrt(pow((x - %s) / %s, 2) + pow((y - %s) / %s, 2))' % (
+            fmt(cx),
+            fmt(rx),
+            fmt(cy),
+            fmt(ry),
         )
+
+    def corner_dist(op):
+        # Radial.cpp: a coordinate moves half a pixel towards (op '-') or away
+        # from (op '+') the centre only when it is half a pixel from it or more
+        def axis(v, c, r):
+            u = 'abs(%s - %s)' % (v, fmt(c))
+            return 'pow((%s >= 0.5 ? %s %s 0.5 : %s) / %s, 2)' % (
+                u,
+                u,
+                op,
+                u,
+                fmt(r),
+            )
+
+        return 'sqrt(%s + %s)' % (axis('x', cx, rx), axis('y', cy, ry))
 
     lin = 'clamp((1 - dc) / %s)' % fmt(soft) if soft > 0 else '1'
     smooth = RADIAL_FALLOFFS[falloff].format(t=lin)
     if bool(ctx.v(node, 'plinear')):
         smooth = 'pow(%s, 3)' % smooth
-    v = '(dc >= 1 ? 0 : s * (df <= 1 ? 1 : (1 - dc) / (df - dc)))'
+    v = (
+        's'
+        if centre
+        else '(dc >= 1 ? 0 : s * (df <= 1 ? 1 : (1 - dc) / (df - dc)))'
+    )
     knobs_e = expr_knobs(
         ['%s + %s * %s' % (fmt(a), fmt(b - a), v) for a, b in zip(c0, c1)]
     )
-    knobs_e.update({
-        'temp_name0': 'dc',
-        'temp_expr0': '"%s"' % dist('-'),
-        'temp_name1': 'df',
-        'temp_expr1': '"%s"' % dist('+'),
-        'temp_name2': 's',
-        'temp_expr2': '"%s"' % smooth,
-    })
+    temps = [('dc', centre_dist() if centre else corner_dist('-'))]
+    if not centre:
+        temps.append(('df', corner_dist('+')))
+    temps.append(('s', smooth))
+    for i, (name, expr) in enumerate(temps):
+        knobs_e['temp_name%d' % i] = name
+        knobs_e['temp_expr%d' % i] = '"%s"' % expr
     g = GroupBody(0)
     g.add(
         'black',
@@ -1304,12 +1505,18 @@ def conv_radial(ctx, node):
         [],
     )
     g.add('color', 'Expression', knobs_e, ['black'])
+    if centre:
+        where = 'at the pixel centres'
+    else:
+        where = 'at the pixel corner closest to the centre, antialiased edge'
+        if version >= 3:
+            where += ', the softness narrower than a pixel drawn as 0'
     rows = [
         'area = bottom-left + size %s, softness %s, falloff %s, plinear %s;'
         ' color0 %s and color1 %s: an Expression computing the plug-in\'s'
-        ' falloff (version %d: at the pixel corner closest to the centre,'
-        ' antialiased edge) on a Constant, since the reference\'s Radial has a'
-        ' smoothstep falloff at the pixel centres'
+        ' falloff (version %d: %s) on a Constant, since the reference\'s'
+        ' Radial has a smoothstep falloff at the pixel centres from a black'
+        ' colour 0'
         % (
             knobs['area'],
             knobs['softness'],
@@ -1318,6 +1525,7 @@ def conv_radial(ctx, node):
             c0,
             c1,
             version,
+            where,
         )
     ]
     return ('GroupBody', {'_g': g}, {}, rows + ['exact up to float rounding'])
@@ -1376,10 +1584,10 @@ def conv_shuffle(ctx, node):
         zip(srcs, ('red', 'green', 'blue', 'alpha'))
     ):
         if inp is None:
-            raise ValueError('Shuffle constant with two inputs: %s' % node)
+            raise Refused('Shuffle constant with two inputs: %s' % node)
         layer, chan = c.split('.')
         if layer != 'rgba':
-            raise ValueError('Shuffle2 from a layer: %s' % node)
+            raise Refused('Shuffle2 from a layer: %s' % node)
         ci = ['red', 'green', 'blue', 'alpha'].index(chan)
         maps.append(
             'rgba.%s %d %d rgba.%s 0 %d' % (chan, slot[inp], ci, dst, i)
@@ -1433,7 +1641,7 @@ def conv_ocio_look(ctx, node):
     if ctx.v(node, 'singleLook') is False or (
         ctx.v(node, 'singleLook') is None and ctx.v(node, 'lookCombination')
     ):
-        raise ValueError(
+        raise Refused(
             'OCIOLookTransform singleLook off, look combination %r: %s'
             % (ctx.v(node, 'lookCombination'), node)
         )
@@ -1554,7 +1762,7 @@ def conv_merge_planes(ctx, node, res):
     ):
         # the plug-in blends with B and keeps B's unchecked output channels
         # unzeroed; the reference Merge would see the zeroed B
-        raise ValueError(
+        raise Refused(
             'Merge with unchecked B channels and a mix, a mask or the same'
             ' output channels unchecked: %s' % node
         )
@@ -1642,7 +1850,7 @@ def conv_hsvtool(ctx, node):
     if output_alpha != 'source' and ctx.v(node, 'outputAlphaInvert'):
         refused.append('outputAlphaInvert')
     if refused:
-        raise ValueError(
+        raise Refused(
             'HSVTool %s not converted: %s' % (', '.join(refused), node)
         )
     hr = [ctx.v(node, 'hueRange', d) for d in range(2)]
@@ -1680,11 +1888,11 @@ def conv_hsvtool(ctx, node):
         'brightnessAdjustmentGain',
     ):
         if ctx.v(node, nat) != 1.0:
-            raise ValueError('HSVTool %s: %s' % (nat, node))
+            raise Refused('HSVTool %s: %s' % (nat, node))
     clamp = bool(ctx.v(node, 'clampBlack'))
     premult = bool(ctx.v(node, 'premult'))
     if premult and ctx.opt(node, 'premultChannel') not in (None, 'a', 'A'):
-        raise ValueError(
+        raise Refused(
             'HSVTool premult on %s: %s'
             % (ctx.opt(node, 'premultChannel'), node)
         )
@@ -1693,7 +1901,7 @@ def conv_hsvtool(ctx, node):
         # a layer: (un)premult by its own alpha; an RGB layer is opaque, so it
         # changes nothing
         if len(ctx.layers.get(ctx.layer(src), ())) == 4:
-            raise ValueError('HSVTool premult on an RGBA layer: %s' % node)
+            raise Refused('HSVTool premult on an RGBA layer: %s' % node)
         premult = False
     rows = [
         'hue range %s, rotation %s, rolloff %s; saturation range %s,'
@@ -1802,8 +2010,8 @@ def conv_multiply(ctx, node):
     alpha out of the operation and re-multiplies the colour by the input's
     alpha, with the reference's (un)premult rule
     (PremultRuleEnum::ePremultRuleReference in ofxsMaskMix.h, measured on
-    Nuke 17.1's Multiply with unpremult by alpha, its edges included: alpha
-    <= 0, subnormal, above 1, infinite or NaN), so the node converts as it
+    the reference host's Multiply with unpremult by alpha, its edges included:
+    alpha <= 0, subnormal, above 1, infinite or NaN), so the node converts as it
     is. Major 2 leaves A unchecked by default, and with (Un)premult on it
     processes the alpha when A is checked and premultiplies by the new alpha,
     with the legacy rule (PremultRuleEnum::ePremultRuleLegacy), which the
@@ -1817,14 +2025,14 @@ def conv_multiply(ctx, node):
         The converted node, as the converters return it.
 
     Raises:
-        ValueError: (Un)premult is on with Invert.
+        Refused: (Un)premult is on with Invert.
     """
     major = ctx.version(node)
     premult = bool(ctx.v(node, 'premult'))
     # The plug-in applies Invert (MultiplyProcessor's ofxsUnPremult and
     # ofxsPremultMaskMixPix by 1 - alpha), which no unpremult knob does.
     if premult and ctx.v(node, 'premultInvert'):
-        raise ValueError('Multiply premult on inverted: %s' % node)
+        raise Refused('Multiply premult on inverted: %s' % node)
     # premultChannel is ignored: it is a secret parameter that Multiply passes
     # to ofxsUnPremult and ofxsPremultMaskMixPix (ofxsMaskMix.h), which leave
     # it unused, so they always use the alpha.
@@ -1853,7 +2061,7 @@ def conv_multiply(ctx, node):
                 ' the input\'s alpha, as the plug-in does',
             )
             rows[-1] = (
-                'exact (measured on Nuke 17.1 at the edges of the'
+                'exact (measured on the reference host at the edges of the'
                 ' (un)premult rule too: alpha <= 0, subnormal, above 1,'
                 ' infinite and NaN; mix and mask were not measured)'
             )
@@ -1864,18 +2072,19 @@ def conv_multiply(ctx, node):
 def conv_godrays(ctx, node):
     """Converts a net.sf.openfx.GodRays node (see the module docstring)."""
     refused = [n for n in ('skewX', 'skewY', 'invert') if ctx.v(node, n)]
-    # the filter's clamp and black outside, off their version 2 defaults: the
-    # reference GodRays has its own sampling, without them. Version 1 (Black
-    # Outside off by default) converts as before, approximate at the edges.
+    # the filter's clamp and deringing, off their version 2 defaults: the
+    # reference GodRays has its own sampling, without them. Black Outside off
+    # (version 1's default, which the upgrade of a version 1 node keeps)
+    # repeats the edge pixels where the reference is black: approximate at the
+    # edges, in every version
     major = ctx.version(node)
     black_outside = ctx.v(node, 'black_outside')
+    if black_outside is None:
+        black_outside = major >= 2
     if major >= 2:
-        if ctx.v(node, 'clamp'):
-            refused.append('clamp')
-        if black_outside is not None and not black_outside:
-            refused.append('black_outside')
+        refused += [n for n in ('clamp', 'deringing') if ctx.v(node, n)]
     if refused:
-        raise ValueError(
+        raise Refused(
             'GodRays %s not converted: %s' % (', '.join(refused), node)
         )
     knobs = {'channels': ctx.process_channels(node, 'rgba')}
@@ -1924,11 +2133,11 @@ def conv_godrays(ctx, node):
         ),
         'approximate (sampling)',
     ]
-    if major < 2 and not black_outside:
+    if not black_outside:
         rows.insert(
             1,
-            'version 1: approximate at the frame edges (no black outside: the'
-            ' plug-in repeats the edge pixels, the reference is black there)',
+            'approximate at the frame edges (black_outside off: the plug-in'
+            ' repeats the edge pixels, the reference is black there)',
         )
     return ('GodRays', knobs, {0: 'Source', 'mask': 'Mask'}, rows)
 
@@ -1936,7 +2145,17 @@ def conv_godrays(ctx, node):
 def conv_lensdistortion(ctx, node):
     """Converts a net.sf.openfx.LensDistortion node.
 
-    See the module docstring.
+    Version 5's model named after the reference host is the model of the
+    reference's LensDistortion2 (its classic model), with the knob mapping of
+    openfx-misc's parity cases (tests/nuke/cases/LensDistortion.py); versions
+    2 to 4 convert to the reference's LensDistortion, as measured on
+    Natron-Tests' projects. The plug-in normalises the distortion over its
+    input format from version 3, unless Use Source RoD is on, and over its
+    input's region of definition before; the reference over its input format,
+    which below a TiledRead is the last tile's. So the reference node is always
+    after a Reformat to the project format: it gives the reference the
+    plug-in's input format, and the region of definition of a full-frame
+    input.
     """
     refused = [
         '%s %s' % (name, ctx.opt(node, name))
@@ -1944,45 +2163,80 @@ def conv_lensdistortion(ctx, node):
         if ctx.opt(node, name) != default
     ]
     if refused:
-        raise ValueError(
+        raise Refused(
             'LensDistortion %s not converted: %s' % (', '.join(refused), node)
         )
+    version = ctx.version(node)
     squeeze = ctx.v(node, 'anamorphicSqueeze')
     asym = [ctx.v(node, 'asymmetricDistortion', d) for d in range(2)]
-    knobs = {
-        'lensType': (
-            'Anamorphic' if squeeze != 1.0 or any(asym) else 'Spherical'
-        ),
-        'distortion1': ctx.scalar(node, 'k1'),
-        'distortion2': ctx.scalar(node, 'k2'),
-        'distortionCenter': ctx.vec(node, 'center', 2),
-        'anamorphicSqueeze': fmt(squeeze),
-        'asymmetricDistortion': '{%s %s}' % tuple(map(fmt, asym)),
-        'invertDistortion': fmt(ctx.opt(node, 'direction') != 'Distort'),
-        'filter': ref_filter(ctx, node, REF_LENS_FILTERS),
-    }
-    rows = [
-        'the plug-in\'s model named after the reference host: k1 ->'
-        ' distortion1, k2 -> distortion2, center -> distortion center, squeeze,'
-        ' asymmetric distortion %s (the reference applies it to anamorphic'
-        ' lenses only: lens type %s); direction %s; filter %s'
-        % (
-            asym,
-            knobs['lensType'],
-            ctx.opt(node, 'direction'),
-            knobs['filter'],
-        ),
-        'approximate (distortion model)',
-    ]
-    if ctx.version(node) >= 3:
-        rows.insert(
-            -1, 'version 3: both normalise the distortion over the input format'
-        )
-        return ('LensDistortion', knobs, {0: 'Source'}, rows)
-    # Before version 3, the plug-in normalises the distortion over the input's
-    # region of definition, the reference over its input format, which below a
-    # TiledRead is the last tile's: a Reformat to the project format first (the
-    # region of definition of a full-frame input)
+    undistort = ctx.opt(node, 'direction') != 'Distort'
+    filt = ref_filter(ctx, node, REF_LENS_FILTERS)
+    if version >= 5:
+        # a spherical lens has no squeeze, twist, scale or asymmetry
+        anamorphic = ctx.opt(node, 'lens') == 'anamorphic'
+        knobs = {
+            'output': 'Undistort' if undistort else 'Redistort',
+            'distortionDenominator0': ctx.scalar(node, 'k1'),
+            'distortionDenominator1': ctx.scalar(node, 'k2'),
+            'centre': ctx.vec(node, 'center', 2),
+            'lens': 'Anamorphic' if anamorphic else 'Spherical',
+        }
+        if anamorphic:
+            knobs.update({
+                'anamorphicSqueeze': ctx.scalar(node, 'anamorphicSqueeze'),
+                'anamorphicTwist': ctx.scalar(node, 'anamorphicTwist'),
+                'anamorphicScale': ctx.vec(node, 'anamorphicScale', 2),
+                'distortionDenominatorX00': fmt(asym[0]),
+                'distortionDenominatorY00': fmt(asym[1]),
+            })
+        cls = 'LensDistortion2'
+        rows = [
+            'the plug-in\'s model named after the reference host is the'
+            ' reference\'s LensDistortion2 classic model: k1, k2 ->'
+            ' distortionDenominator0, 1, center -> centre, lens %s%s; direction'
+            ' %s -> output %s; filter %s (the reference\'s default, as in'
+            ' openfx-misc\'s parity cases)'
+            % (
+                knobs['lens'],
+                ' (squeeze, twist, scale, asymmetric -> distortionDenominator'
+                'X00, Y00)' if anamorphic else
+                ' (squeeze, twist, scale and asymmetric have no effect)',
+                ctx.opt(node, 'direction'),
+                knobs['output'],
+                filt,
+            ),
+            'approximate (%s)' % (
+                'the reference inverts the model approximately: up to 0.012'
+                ' in openfx-misc\'s parity cases' if undistort
+                else 'filtering: 2e-3 in openfx-misc\'s parity cases'),
+        ]
+    else:
+        knobs = {
+            'lensType': (
+                'Anamorphic' if squeeze != 1.0 or any(asym) else 'Spherical'
+            ),
+            'distortion1': ctx.scalar(node, 'k1'),
+            'distortion2': ctx.scalar(node, 'k2'),
+            'distortionCenter': ctx.vec(node, 'center', 2),
+            'anamorphicSqueeze': fmt(squeeze),
+            'asymmetricDistortion': '{%s %s}' % tuple(map(fmt, asym)),
+            'invertDistortion': fmt(undistort),
+            'filter': filt,
+        }
+        cls = 'LensDistortion'
+        rows = [
+            'the plug-in\'s model named after the reference host: k1 ->'
+            ' distortion1, k2 -> distortion2, center -> distortion center,'
+            ' squeeze, asymmetric distortion %s (the reference applies it to'
+            ' anamorphic lenses only: lens type %s); direction %s; filter %s'
+            % (
+                asym,
+                knobs['lensType'],
+                ctx.opt(node, 'direction'),
+                knobs['filter'],
+            ),
+            'approximate (distortion model)',
+        ]
     g = GroupBody(1)
     g.add(
         'format',
@@ -1995,15 +2249,27 @@ def conv_lensdistortion(ctx, node):
         },
         ['in0'],
     )
-    g.add('lens', 'LensDistortion', knobs, ['format'])
-    rows.insert(
-        -1,
-        'version 2: the plug-in normalises the distortion over the region of'
-        ' definition of its input, the reference over its input format: a'
-        ' Reformat to the project format first (no resize, the pixels kept in'
-        ' place, the bounding box kept), which gives the same domain when the'
-        ' input covers the project format',
-    )
+    g.add('lens', cls, knobs, ['format'])
+    if version >= 3 and not ctx.v(node, 'useRoD'):
+        domain = (
+            'version %d, Use Source RoD (useRoD) off: both normalise the'
+            ' distortion over the input format,'
+            ' which below a TiledRead is the last tile\'s in the reference: a'
+            ' Reformat to the project format first (no resize, the pixels kept'
+            ' in place, the bounding box kept) gives the reference the'
+            ' plug-in\'s, the same when the input\'s format is the project'
+            ' format' % version
+        )
+    else:
+        domain = (
+            '%s: the plug-in normalises the distortion over the region of'
+            ' definition of its input, the reference over its input format: a'
+            ' Reformat to the project format first (no resize, the pixels kept'
+            ' in place, the bounding box kept), which gives the same domain'
+            ' when the input covers the project format'
+            % ('version 2' if version < 3 else 'Use Source RoD (useRoD) on')
+        )
+    rows.insert(-1, domain)
     return ('GroupBody', {'_g': g}, {0: 'Source'}, rows)
 
 
@@ -2026,10 +2292,12 @@ TURBULENCE_SCALE, TURBULENCE_OFFSET = 1.2866, 0.0180
 # and translation do not change them: a size of 40 against one of 9.1 moves the
 # quantiles by about 0.006 at the ends (4 standard deviations), 0.003 against
 # the pooled entry, which is the sampling spread there. The reference is
-# measured only at the rotations of the key; on SeNoise's side, X/Y Rotate 2 to
-# 80 moves the quantiles by at most 0.005. A ColorLookup maps the first onto the
-# second instead of the Grade. For other parameters, the Grade (below) matches
-# the mean and the standard deviation only.
+# measured only at the rotations of the key, which are SeNoise version 1's
+# (senoise_quantiles_key() matches other rotations by their plane); on
+# SeNoise's side, X/Y Rotate 2 to 80 moves the quantiles by at most 0.005. A
+# ColorLookup maps the first onto the second instead of the Grade. For other
+# parameters, the Grade (below) matches the mean and the standard deviation
+# only.
 SENOISE_QUANTILES = {
     ('fbm', 10, 0.32, 2.0, 27.0, 27.0): (
         (
@@ -2092,6 +2360,54 @@ SENOISE_QUANTILES = {
 }
 
 
+def senoise_plane_normal(version, x_rotate, y_rotate):
+    """The normal of the plane of the lattice that SeNoise samples.
+
+    The noise at a pixel is that of a point of a plane through the 3D lattice;
+    X/Y Rotate turn that plane, by version (openfx-io SeNoise.cpp): version 1
+    by rotY rotX, with rotX = Rx(-X Rotate) and rotY a rotation about y with
+    permuted axes; version 2 by Rx(-X Rotate) Ry(-Y Rotate) (SupportExt's
+    noisePlane()). Two rotations with the same normal (and the same Z) sample
+    the same plane, turned about the normal: another window of the same noise,
+    for which a measured histogram holds as it does for another size or
+    translation.
+    """
+    sx, cx = math.sin(math.radians(x_rotate)), math.cos(math.radians(x_rotate))
+    sy, cy = math.sin(math.radians(y_rotate)), math.cos(math.radians(y_rotate))
+    if version < 2:
+        return (sx, cy * cx, -sy * cx)
+    return (-sy, sx * cy, cx * cy)
+
+
+def senoise_quantiles_key(ctx, node, noise_type):
+    """The SENOISE_QUANTILES key of the SeNoise node, or None.
+
+    The keys' X/Y Rotate are version 1's: a node of another version, or other
+    rotations, matches a key whose plane has the same normal (to 1e-9).
+    Animated octaves, gain or lacunarity match none (conv_senoise() refuses
+    animated rotations).
+    """
+    names = ('fbmOctaves', 'fbmGain', 'fbmLacunarity')
+    if any(ctx.animated(node, n) for n in names):
+        return None
+    params = (
+        noise_type,
+        int(ctx.v(node, 'fbmOctaves')),
+        round(ctx.v(node, 'fbmGain'), 6),
+        round(ctx.v(node, 'fbmLacunarity'), 6),
+    )
+    normal = senoise_plane_normal(
+        ctx.version(node), ctx.v(node, 'XRotate'), ctx.v(node, 'YRotate')
+    )
+    for key in SENOISE_QUANTILES:
+        if key[:4] == params and all(
+            abs(a - b) < 1e-9
+            for a, b in zip(normal, senoise_plane_normal(1, *key[4:]))
+        ):
+            return key
+    return None
+
+
 def quantile_curve(ref, senoise):
     """The ColorLookup curve mapping each reference quantile onto SeNoise's.
 
@@ -2134,7 +2450,7 @@ def conv_senoise(ctx, node):
     """
     noise_type = ctx.opt(node, 'noiseType')
     if noise_type not in ('fbm', 'turbulence') or ctx.v(node, 'noiseColored'):
-        raise ValueError(
+        raise Refused(
             'SeNoise type %s%s: %s'
             % (
                 noise_type,
@@ -2170,7 +2486,7 @@ def conv_senoise(ctx, node):
         ):
             refused.append(name)
     if refused:
-        raise ValueError(
+        raise Refused(
             'SeNoise %s not converted: %s' % (', '.join(refused), node)
         )
     knobs = {
@@ -2190,21 +2506,8 @@ def conv_senoise(ctx, node):
         'scale': ctx.vec(node, 'transformScale', 2),
         'center': ctx.vec(node, 'transformCenter', 2),
     }
-    # the SENOISE_QUANTILES key; animated octaves, gain or lacunarity, or values
-    # not in the table, keep the Grade
-    key = None
-    if not any(
-        ctx.animated(node, n)
-        for n in ('fbmOctaves', 'fbmGain', 'fbmLacunarity')
-    ):
-        key = (
-            noise_type,
-            int(ctx.v(node, 'fbmOctaves')),
-            round(ctx.v(node, 'fbmGain'), 6),
-            round(ctx.v(node, 'fbmLacunarity'), 6),
-            round(ctx.v(node, 'XRotate'), 6),
-            round(ctx.v(node, 'YRotate'), 6),
-        )
+    # the SENOISE_QUANTILES key; values not in the table keep the Grade
+    key = senoise_quantiles_key(ctx, node, noise_type)
     rows = [
         '%s, size %s, z %s, octaves %s, lacunarity %s, gain %s, x/y rotate %s'
         ' %s, transform: the same values; gamma 1 (SeNoise has no'
@@ -2220,9 +2523,22 @@ def conv_senoise(ctx, node):
             knobs['yrotate'],
         )
     ]
+    if key is not None and tuple(map(fmt, key[4:])) != (
+        knobs['xrotate'],
+        knobs['yrotate'],
+    ):
+        # the reference's noise at the rotations it was measured at; the
+        # node's own sample the same plane of SeNoise's lattice
+        knobs['xrotate'], knobs['yrotate'] = map(fmt, key[4:])
+        rows.append(
+            'x/y rotate %s %s on the reference: the rotations of the measured'
+            ' histogram, whose SeNoise version 1 plane is this version %d'
+            ' node\'s (the same normal: the same noise, turned about it)'
+            % (knobs['xrotate'], knobs['yrotate'], ctx.version(node))
+        )
     g = GroupBody(0)
     g.add('noise', 'Noise', knobs, [])
-    if key in SENOISE_QUANTILES:
+    if key is not None:
         ref, senoise = SENOISE_QUANTILES[key]
         g.add(
             'histogram',
@@ -2256,7 +2572,7 @@ def conv_senoise(ctx, node):
         )
     else:
         if ctx.animated(node, 'fbmOctaves') or ctx.animated(node, 'fbmGain'):
-            raise ValueError(
+            raise Refused(
                 'SeNoise turbulence with animated octaves or gain: %s' % node
             )
         octaves, gain = int(ctx.v(node, 'fbmOctaves')), ctx.v(node, 'fbmGain')
@@ -2323,7 +2639,7 @@ def noise_mask_channel(ctx, node, name):
         The channel, such as 'rgba.alpha', or None for the option none.
 
     Raises:
-        ValueError: the channel is in another layer than the colour plane.
+        Refused: the channel is in another layer than the colour plane.
     """
     option = ctx.opt(node, name)
     if option in (None, 'none'):
@@ -2331,7 +2647,7 @@ def noise_mask_channel(ctx, node, name):
     prefix = COLOUR_PLANE + '.'
     channel = option[len(prefix) :] if option.startswith(prefix) else option
     if channel.upper() not in NK_CHANNEL:
-        raise ValueError(
+        raise Refused(
             'NoiseOFX %s %s not converted: %s' % (name, option, node)
         )
     return 'rgba.' + NK_CHANNEL[channel.upper()]
@@ -2414,14 +2730,14 @@ def conv_noiseofx(ctx, node):
     the same pixels.
 
     Raises:
-        ValueError: an Extent other than Default (the reference has no area),
+        Refused: an Extent other than Default (the reference has no area),
             a mask channel in another layer than the colour plane, or a mask
             on a node that reads or writes another plane than the colour
             plane (plane_wrap() would take the mask knobs off the Noise).
     """
     extent = ctx.opt(node, 'extent')
     if extent not in (None, 'default'):
-        raise ValueError(
+        raise Refused(
             'NoiseOFX extent %s not converted (the reference\'s Noise has no'
             ' area): %s' % (extent, node)
         )
@@ -2449,7 +2765,7 @@ def conv_noiseofx(ctx, node):
     if mask_rows:
         planes = [ctx.plane(node, 'Source'), ctx.plane(node, None)]
         if not all(is_colour(ctx, plane) for plane in planes):
-            raise ValueError(
+            raise Refused(
                 'NoiseOFX mask with planes %s (Source, output): %s'
                 % (planes, node)
             )
@@ -2687,7 +3003,10 @@ def topo(nodes, deps):
 def convert(ctx, n):
     """The reference node of node n.
 
-    It is made by its converter, wrapped for the planes it reads.
+    It is made by its converter, wrapped for the planes it reads. A node
+    without a converter, or whose converter refuses a value (Refused, a masked
+    node whose mask the converter doesn't map included), is a placeholder(), so
+    that the conversion goes on; any other error stops it.
     """
     converters = dict(CONVERTERS, **ctx.converters)
     plugin = ctx.plugin(n)
@@ -2696,33 +3015,55 @@ def convert(ctx, n):
     if plugin not in converters:
         return placeholder(ctx, n, plugin)
     try:
-        return plane_wrap(ctx, n, converters[plugin](ctx, n))
-    except ValueError as e:
-        if n in str(e):
-            raise
-        raise ValueError('%s: %s' % (n, e)) from e
+        res = plane_wrap(ctx, n, converters[plugin](ctx, n))
+    except Refused as e:
+        # a refused value: the conversion goes on, and lists the reason
+        return placeholder(ctx, n, plugin, str(e))
+    mask_lab = res[2].get('mask')
+    if (
+        mask_lab
+        and ctx.mask(n) is not None
+        and mask_lab in ctx.inputs(n)
+        and 'maskChannelInput' not in res[1]
+    ):
+        return placeholder(ctx, n, plugin, 'mask not converted: %s' % n)
+    return res
 
 
-def placeholder(ctx, node, plugin):
+def placeholder(ctx, node, plugin, refused=None):
     """Converts a node without a conversion into a placeholder.
 
     The placeholder is a labelled NoOp on its first connected input.
+
+    Args:
+        ctx: the context.
+        node: the node.
+        plugin: its plug-in ID.
+        refused: why its converter refused it (the ValueError's message), or
+            None when the plug-in has no converter.
     """
-    ctx.placeholders.append((node, plugin))
+    what = (
+        'no conversion of %s' % plugin
+        if refused is None
+        else '%s refused (%s)' % (plugin, refused)
+    )
+    ctx.placeholders.append((node, plugin if refused is None else what))
     inputs = sorted((i, lab) for i, lab, src in ctx.input_slots(node) if src)
     knobs = {
         'tile_color': '0xff0000ff',
-        'label': tcl_quote(
-            'PLACEHOLDER: no conversion of %s' % plugin, always=True
-        ),
+        'label': tcl_quote('PLACEHOLDER: %s' % what, always=True),
     }
     return (
         'NoOp',
         knobs,
         {0: inputs[0][1]} if inputs else {},
         [
-            'PLACEHOLDER: the converter has no mapping for %s; a NoOp passes'
-            ' its first input through' % plugin,
+            'PLACEHOLDER: %s; a NoOp passes its first input through'
+            % (
+                'the converter has no mapping for %s' % plugin
+                if refused is None
+                else 'the converter of %s refused it: %s' % (plugin, refused)
+            ),
             'not converted',
         ],
     )
@@ -2806,8 +3147,6 @@ def emit(ctx, nodes, prefix=''):
             if lab2idx.get(lab) == 'mask' and ctx.mask(n) is None:
                 rows.insert(0, 'mask input %s not used (the mask is off)' % src)
                 continue
-            if lab2idx.get(lab) == 'mask' and 'maskChannelInput' not in knobs:
-                raise ValueError('mask not converted: %s' % n)
             if lab not in lab2idx:
                 rows.insert(
                     0,

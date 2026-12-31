@@ -99,10 +99,15 @@ node class or one of four pseudo-classes (`PSEUDO_CLASSES`) that `emit()`
 writes as a group or a gizmo: `GroupBody` (a group of several reference
 nodes), `RawGroup` (a group of ready script text), `ReadPremult` (a Read and
 a Premult) and `TiledRead` (the gizmo below); the module docstring gives the
-knobs of each. A value that a script can't hold (a NaN, an infinity) or a node
-name that is not a valid reference-host name stops the conversion with a
-`ValueError` naming the node, and the values that contain spaces or TCL's
-special characters are quoted (`tcl_quote()`). A known difference
+knobs of each. A node whose plug-in has no converter, or whose converter
+refuses one of its values (it raises `Refused`, a `ValueError`, for a choice
+that the reference node lacks, or a value that a script can't hold: a NaN, an
+infinity), becomes a placeholder, a labelled NoOp on its first input: the
+conversion goes on, and the placeholder's row and the context's
+`placeholders` give the reason. Any other error of a converter stops the
+conversion, as does a node name that is not a valid reference-host name (a
+`ValueError`); the values that contain spaces or TCL's special characters are
+quoted (`tcl_quote()`). A known difference
 between the plug-in and the reference node is written as a row of that table,
 never reproduced (the reference host's defects included), so the measured
 difference stays visible.
@@ -120,11 +125,11 @@ interpolations (`curves`), the host's mask channel and planes (`mask`, `plane`,
 and the caller's own note on a node for its mapping row (`note`). Its
 attributes hold the host's own converters and the plug-ins that read their
 planes themselves (`converters`, `planes_handled`), the parameters read so far
-(`used`), the layers, the placeholders written for unknown nodes, and whether
-the target is the free non-commercial edition (`non_commercial`). `layout()`
-and `backdrop_text()` take the width of the host's default node, which scales
-its positions. The module docstring lists the methods with their arguments, and
-`test_nk.py` has a minimal context made of dictionaries.
+(`used`), the layers, the placeholders written for unknown and refused nodes,
+and whether the target is the free non-commercial edition (`non_commercial`).
+`layout()` and `backdrop_text()` take the width of the host's default node,
+which scales its positions. The module docstring lists the methods with their
+arguments, and `test_nk.py` has a minimal context made of dictionaries.
 
 The script names its paths through placeholders: `@NK_DIR@/tiles` for the
 tiles and `@PROJECT_DIR@/...` for the project's files, as the caller's Read
@@ -137,20 +142,29 @@ directory (or a TCL expression for it), and `refhost_diff.py` replaces the
 `refhost_diff.py` renders the script in the reference host and compares it
 with the host under test, node by node. For every node on the rendered path,
 the reference host writes `WORK/out/ref_<node>.<frame>.exr` (32-bit float,
-linear, cropped to the project format), and the host under test is expected
-to have written `WORK/out/<test>_<node>.<frame>.exr` the same way. The `cmp`
-step gives the mean and maximum absolute difference per channel of each pair,
-over the pixels that are finite in both images, counts apart the pixels that
-are not finite in one image (a NaN in both is equal), and runs `idiff` on the
-nodes of `--idiff-nodes`. It then writes `WORK/MAPPING.md`, a copy of the
-mapping table of `--mapping` with the measured differences, the non-finite
-mismatches and the missing frames in its last column; `--mapping` itself is
-left as it is. The `bake` step makes the Roto shapes of `--roto` through the
-reference host's Python roto API, writes their curves into the script and, for
-the free edition, saves its `.nknc` copy; the module docstring gives the
-schema of the `--roto` file. A caller that renders its own side can import the module and reuse its
-options (`add_arguments()`) and steps (`bake()`, `run_ref()`, `compare()`),
-as Natron-Tests does for Natron:
+linear, cropped to the project format), and the host under test is expected to
+have written `WORK/out/<test>_<node>.<frame>.exr` the same way. Before
+rendering, the `ref` step removes the reference images of the nodes and frames
+it probes, so that a probe that fails leaves a missing frame, not an image of
+an earlier run. In a batched run, the reference host sometimes writes the
+image of the previous probe's last frame as a probe's first frame, not every
+time; after the batch, a probe whose first image has the same pixels as the
+previous probe's last image is probed again alone on that frame, and its new
+image is kept (two nodes may legitimately give the same image). The step
+prints a `RETRY` line for each, writes them to `WORK/retries.json`, and the
+`cmp` step notes them in `WORK/MAPPING.md`. The `cmp` step gives the mean and
+maximum absolute difference per channel of each pair, over the pixels that are
+finite in both images, counts apart the pixels that are not finite in one
+image (a NaN in both is equal), and runs `idiff` on the nodes of
+`--idiff-nodes`. It then writes `WORK/MAPPING.md`, a copy of the mapping table
+of `--mapping` with the measured differences, the non-finite mismatches and
+the missing frames in its last column; `--mapping` itself is left as it is.
+The `bake` step makes the Roto shapes of `--roto` through the reference host's
+Python roto API, writes their curves into the script and, for the free
+edition, saves its `.nknc` copy; the module docstring gives the schema of the
+`--roto` file. A caller that renders its own side can import the module and
+reuse its options (`add_arguments()`) and steps (`bake()`, `run_ref()`,
+`compare()`), as Natron-Tests does for Natron:
 
     python3 SupportExt/parity/refhost_diff.py --project-dir DIR \
         --nk SCRIPT.nk --roto ROTO.json --tiles TILES.json --ocio CONFIG \
@@ -213,7 +227,12 @@ table from SeExpr's `SeNoiseTables.h`, and renders the reference host's Noise
 headless at the same parameters. Each noise is sampled at two sizes and
 sixteen z slices. The tool prints one JSON entry, with the parameters as its
 key and both noises' values at the same 26 ranks (`ref` and `senoise`). The
-reference host runs through `refhost.py`, as for `refhost_diff.py` above.
+key's X/Y Rotate are SeNoise version 1's, which turns the lattice otherwise
+than version 2: `nk.py` uses an entry for a node of either version whose
+lattice plane has the entry's normal (the same plane: the entry holds as it
+does for another size or translation), with the reference's Noise at the
+entry's rotations. The reference host runs through `refhost.py`, as for
+`refhost_diff.py` above.
 
 ## Grain statistics: grainstats.py
 

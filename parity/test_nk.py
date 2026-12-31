@@ -22,6 +22,7 @@ The context here is the smallest one that nk.py's interface needs: constant
 parameter values, given per node, with no host behind them.
 """
 
+import math
 import os
 import re
 import sys
@@ -130,6 +131,22 @@ class DictCtx:
         return None
 
 
+def assert_refused(test, ctx, node, regex):
+    """Checks that nk.convert() makes node a placeholder that says why.
+
+    The converter refuses a value (Refused) with a message matching regex:
+    the node becomes a labelled NoOp, and the reason is in its mapping row and
+    in ctx.placeholders.
+    """
+    cls, knobs, _, rows = nk.convert(ctx, node)
+    test.assertEqual(cls, 'NoOp')
+    test.assertEqual(rows[-1], 'not converted')
+    test.assertRegex(rows[0], 'refused it: .*' + regex)
+    test.assertRegex(knobs['label'], 'PLACEHOLDER: .* refused')
+    test.assertEqual(ctx.placeholders[-1][0], node)
+    test.assertRegex(ctx.placeholders[-1][1], 'refused .*' + regex)
+
+
 TRANSFORM = {
     'translate': [0.0, 0.0],
     'center': [320.0, 240.0],
@@ -190,6 +207,48 @@ class TransformTest(unittest.TestCase):
                 self.assertEqual(
                     any('exact positions' in r for r in rows), noted)
 
+    def test_downscale_options(self):
+        # where the transform scales down, only Exact widens the filter as the
+        # reference does; a plug-in without the parameter supersamples
+        for option in ('exact', 'supersampling', 'feline', 'none', None):
+            for scale, invert, down in ((0.5, False, True), (2.0, True, True),
+                                        (1.0, False, False),
+                                        (2.0, False, False)):
+                with self.subTest(downscale=option, scale=scale,
+                                  invert=invert):
+                    params = dict(scale=[scale, scale], invert=[invert])
+                    if option:
+                        params['downscaleFiltering'] = ('option', option)
+                    ctx = transform_ctx(**params)
+                    rows = nk.conv_transform(ctx, 'Transform1')[3]
+                    name = option or 'supersampling'
+                    if down and name != 'exact':
+                        self.assertIn('downscale filtering %s' % name, rows[1])
+                        self.assertEqual(
+                            rows[-1], 'approximate (downscale filtering %s,'
+                            ' which the reference doesn\'t have, scales down)'
+                            % name)
+                    else:
+                        # on the reference's table entries
+                        self.assertEqual(rows[-1], 'exact')
+
+    def test_scales_down(self):
+        # a scale of 2 scales nothing down, unless it is skewed or animated
+        # (an animated rotation included): the values then change
+        for change, down in (({}, False), ({'skewX': [0.2]}, True),
+                             ({'skewY': [0.2]}, True), ('scale', True),
+                             ('rotate', True)):
+            with self.subTest(change=change):
+                params = dict(scale=[2.0, 2.0])
+                if isinstance(change, dict):
+                    params.update(change)
+                ctx = transform_ctx(**params)
+                if isinstance(change, str):
+                    ctx.animated = lambda node, name, dim=0, c=change: (
+                        name == c)
+                self.assertEqual(nk.transform_scales_down(ctx, 'Transform1'),
+                                 down)
+
     def test_border_pixels(self):
         # a sub-pixel translation with black outside: the reference repeats
         # the edge, as Rows (compat) does, not the other options
@@ -245,8 +304,11 @@ class QuantileCurveTest(unittest.TestCase):
             nk.quantile_curve([0.1, 0.1, 0.5], [0.2, 0.3, 0.4])
 
 
-def senoise_ctx(rotate):
-    """A context with one fBm SeNoise (10 octaves, gain 0.32) at X/Y Rotate."""
+def senoise_ctx(rotate, y_rotate=None, version=1):
+    """A context with one fBm SeNoise (10 octaves, gain 0.32) at X/Y Rotate.
+
+    y_rotate defaults to rotate.
+    """
     params = {
         'noiseType': ('option', 'fbm'),
         'noiseColored': [False],
@@ -256,27 +318,347 @@ def senoise_ctx(rotate):
         'fbmGain': [0.32],
         'fbmLacunarity': [2.0],
         'XRotate': [rotate],
-        'YRotate': [rotate],
+        'YRotate': [rotate if y_rotate is None else y_rotate],
         'transformTranslate': [0.0, 0.0],
         'transformRotate': [0.0],
         'transformScale': [1.0, 1.0],
         'transformCenter': [0.0, 0.0],
     }
-    return DictCtx({'SeNoise1': ('net.sf.openfx.SeNoise', params, {})})
+    return DefaultsCtx({'SeNoise1': ('net.sf.openfx.SeNoise', params, {})},
+                       {'SeNoise1': version}, {})
+
+
+def senoise_rotation(version, x_rotate, y_rotate):
+    """The rotation of SeNoise's noise lattice (rows), as openfx-io SeNoise.cpp.
+
+    Version 1: rotY rotX; version 2: SupportExt's noisePlane(), applied to the
+    unit vectors.
+    """
+    ax, ay = math.radians(x_rotate), math.radians(y_rotate)
+    if version < 2:
+        sx, cx, sy, cy = math.sin(ax), math.cos(ax), math.sin(ay), math.cos(ay)
+        rot_x = ((1, 0, 0), (0, cx, sx), (0, -sx, cx))
+        rot_y = ((0, 1, 0), (sy, 0, cy), (cy, 0, -sy))
+        return [[sum(rot_y[i][k] * rot_x[k][j] for k in range(3))
+                 for j in range(3)] for i in range(3)]
+    sy, cy = math.sin(-ay), math.cos(-ay)
+    sx, cx = math.sin(-ax), math.cos(-ax)
+    cols = []
+    for x, y, z in ((1, 0, 0), (0, 1, 0), (0, 0, 1)):
+        x1, z1 = cy * x + sy * z, -sy * x + cy * z
+        cols.append((x1, cx * y - sx * z1, sx * y + cx * z1))
+    return [[cols[j][i] for j in range(3)] for i in range(3)]
 
 
 class SeNoiseTest(unittest.TestCase):
     """The histogram table is used only at the parameters it was measured at."""
 
-    def classes(self, rotate):
-        group = nk.conv_senoise(senoise_ctx(rotate), 'SeNoise1')[1]['_g']
-        return [cls for _, cls, _, _ in group.nodes]
+    def classes(self, rotate, y_rotate=None, version=1):
+        knobs = nk.conv_senoise(senoise_ctx(rotate, y_rotate, version),
+                                'SeNoise1')[1]
+        return [cls for _, cls, _, _ in knobs['_g'].nodes]
+
+    def test_plane_normal(self):
+        # the image of the z axis by each version's rotation
+        for version in (1, 2):
+            for xr, yr in ((27, 27), (117, -27), (10, 70)):
+                with self.subTest(version=version, rotate=(xr, yr)):
+                    rot = senoise_rotation(version, xr, yr)
+                    normal = nk.senoise_plane_normal(version, xr, yr)
+                    for i in range(3):
+                        self.assertAlmostEqual(normal[i], rot[i][2], places=12)
+
+    def test_version_2_rotations_of_the_table(self):
+        # version 2's X Rotate 117 and Y Rotate -27 sample version 1's plane of
+        # 27 and 27 (the Natron 2.6 upgrade of Natron-Tests' BayMax): the
+        # table, with the reference's Noise at its measured rotations
+        self.assertEqual(self.classes(117.0, -27.0, 2),
+                         ['Noise', 'ColorLookup'])
+        knobs = nk.conv_senoise(senoise_ctx(117.0, -27.0, 2), 'SeNoise1')[1]
+        noise = knobs['_g'].nodes[0][2]
+        self.assertEqual((noise['xrotate'], noise['yrotate']), ('27', '27'))
+        # version 2 at 27 and 27 is another plane: the Grade
+        self.assertEqual(self.classes(27.0, 27.0, 2), ['Noise', 'Grade'])
+        # version 1 at the table's rotations keeps them
+        noise = nk.conv_senoise(senoise_ctx(27.0), 'SeNoise1')[1][
+            '_g'].nodes[0][2]
+        self.assertEqual((noise['xrotate'], noise['yrotate']), ('27', '27'))
+        # an animated X or Y Rotate is refused; an animated gain matches no
+        # entry
+        for name in ('XRotate', 'YRotate', 'fbmGain'):
+            with self.subTest(animated=name):
+                ctx = senoise_ctx(117.0, -27.0, 2)
+                ctx.animated = lambda node, n, dim=0, a=name: n == a
+                if name == 'fbmGain':
+                    self.assertIsNone(nk.senoise_quantiles_key(
+                        ctx, 'SeNoise1', 'fbm'))
+                else:
+                    assert_refused(self, ctx, 'SeNoise1', name)
 
     def test_measured_rotation_uses_the_table(self):
         self.assertEqual(self.classes(27.0), ['Noise', 'ColorLookup'])
 
     def test_other_rotation_keeps_the_grade(self):
         self.assertEqual(self.classes(45.0), ['Noise', 'Grade'])
+
+
+_TOKEN = re.compile(
+    r'\s*(\d+\.?\d*(?:e[-+]?\d+)?|[A-Za-z_]\w*|<=|>=|\|\||&&|.)')
+
+
+def eval_expr(expr, env):
+    """The value of a reference Expression (the subset that nk.py writes).
+
+    Numbers, the names of env, + - * /, comparisons, || and &&, the ternary
+    c ? a : b and the functions pow, sqrt, abs, max, min and clamp (to
+    [0, 1]); evaluated in double. Both branches of a ternary are evaluated, so
+    a division by 0 gives an infinity (or NaN for 0 / 0), as in the reference.
+    """
+    tokens = [t for t in _TOKEN.findall(expr) if t.strip()]
+
+    def divide(a, b):
+        if b:
+            return a / b
+        if not a:
+            return math.nan
+        return math.copysign(math.inf, a) * math.copysign(1, b)
+    pos = [0]
+    funcs = {'pow': math.pow, 'sqrt': math.sqrt, 'abs': abs, 'max': max,
+             'min': min, 'clamp': lambda v: min(max(v, 0.0), 1.0)}
+    binary = [('||', '&&'), ('<', '<=', '>', '>='), ('+', '-'), ('*', '/')]
+    ops = {'||': lambda a, b: a or b, '&&': lambda a, b: a and b,
+           '<': lambda a, b: a < b, '<=': lambda a, b: a <= b,
+           '>': lambda a, b: a > b, '>=': lambda a, b: a >= b,
+           '+': lambda a, b: a + b, '-': lambda a, b: a - b,
+           '*': lambda a, b: a * b, '/': divide}
+
+    def peek():
+        return tokens[pos[0]] if pos[0] < len(tokens) else None
+
+    def take(expected=None):
+        tok = tokens[pos[0]]
+        assert expected is None or tok == expected, (tok, expected)
+        pos[0] += 1
+        return tok
+
+    def ternary():
+        cond = level(0)
+        if peek() != '?':
+            return cond
+        take('?')
+        a = ternary()
+        take(':')
+        b = ternary()
+        return a if cond else b
+
+    def level(i):
+        if i == len(binary):
+            return unary()
+        v = level(i + 1)
+        while peek() in binary[i]:
+            op = take()
+            v = ops[op](v, level(i + 1))
+        return v
+
+    def unary():
+        tok = take()
+        if tok == '-':
+            return -unary()
+        if tok == '(':
+            v = ternary()
+            take(')')
+            return v
+        if tok in funcs:
+            take('(')
+            args = [ternary()]
+            while peek() == ',':
+                take(',')
+                args.append(ternary())
+            take(')')
+            return float(funcs[tok](*args))
+        if tok in env:
+            return float(env[tok])
+        return float(tok)
+
+    v = ternary()
+    assert pos[0] == len(tokens), expr
+    return v
+
+
+def expression_pixel(knobs, x, y):
+    """The four channels of an Expression node's knobs at the pixel (x, y)."""
+    env = {'x': x, 'y': y}
+    i = 0
+    while 'temp_name%d' % i in knobs:
+        env[knobs['temp_name%d' % i]] = eval_expr(
+            knobs['temp_expr%d' % i].strip('"'), env)
+        i += 1
+    return [eval_expr(knobs['expr%d' % c].strip('"'), env) for c in range(4)]
+
+
+def radial_ctx(version, inputs=None, **params):
+    """A context with one Radial of the given version, params changed."""
+    _, _, base, _ = DEFAULTS['net.sf.openfx.Radial']
+    nodes = {src: ('host.Read', {}, {}) for src in (inputs or {}).values()}
+    nodes['R'] = ('net.sf.openfx.Radial', dict(base, **params), inputs or {})
+    return DefaultsCtx(nodes, {'R': version}, {})
+
+
+def radial_v3(x, y, c, r, softness, curve, plinear, c0, c1):
+    """openfx-misc Radial.cpp, version 3, no angle, at the pixel (x, y).
+
+    c and r are the centre and radius in pixels (c from toPixelSub, so the
+    pixel x is centred on x); softness of at least a pixel.
+    """
+    d = math.hypot((x - c[0]) / r[0], (y - c[1]) / r[1])
+    t = (1 - d) / softness
+    w = 0.0 if not t > 0 else 1.0 if t >= 1 else curve(t)
+    if plinear:
+        w = w * w * w
+    return [a * (1 - w) + b * w for a, b in zip(c0, c1)]
+
+
+def radial_corner(x, y, c, r, softness, curve, plinear, c0, c1):
+    """openfx-misc Radial.cpp's corner path, no angle, at the pixel (x, y).
+
+    Before version 3, and in version 3 with a softness narrower than a pixel
+    (then softness 0): the falloff at the pixel corner closest to the centre,
+    antialiased between it and the farthest one. A coordinate moves to a
+    corner only when it is half a pixel from the centre or more.
+    """
+    closer, farther = [x, y], [x, y]
+    for i in range(2):
+        if closer[i] <= c[i] - 0.5:
+            closer[i] += 0.5
+            farther[i] -= 0.5
+        elif closer[i] >= c[i] + 0.5:
+            closer[i] -= 0.5
+            farther[i] += 0.5
+    dxc, dyc = [(closer[i] - c[i]) / r[i] for i in range(2)]
+    dxf, dyf = [(farther[i] - c[i]) / r[i] for i in range(2)]
+    dsq_c, dsq_f = dxc * dxc + dyc * dyc, dxf * dxf + dyf * dyf
+    if dxc >= 1 or dyc >= 1 or dsq_c >= 1:
+        return list(c0)
+    t = 1.0
+    if dsq_c > 0 and softness != 0:
+        t = (1 - math.sqrt(dsq_c)) / softness
+        t = 1.0 if t >= 1 else curve(t)
+        if plinear:
+            t = t * t * t
+    inside = [a * (1 - t) + b * t for a, b in zip(c0, c1)]
+    a = 1.0
+    if dsq_f > 1:
+        a = (1 - math.sqrt(dsq_c)) / (math.sqrt(dsq_f) - math.sqrt(dsq_c))
+    return [p * (1 - a) + q * a for p, q in zip(c0, inside)]
+
+
+class RadialTest(unittest.TestCase):
+    """Radial 3 off the reference's smoothstep: an Expression of Radial.cpp."""
+
+    CURVES = {
+        'quadratic': lambda t: 2 * t * t if t < 0.5 else 1 - 2 * (1 - t) ** 2,
+        'linear': lambda t: t,
+        'smooth0': lambda t: t * t * (2 - t),
+        'smooth1': lambda t: t * (1 + t * (1 - t)),
+        'smooth': lambda t: t * t * (3 - 2 * t),
+    }
+
+    def test_smooth_black_is_the_reference_radial(self):
+        self.assertEqual(nk.conv_radial(radial_ctx(3), 'R')[0], 'Radial')
+
+    def test_version_3_expression_at_pixel_centres(self):
+        c0, c1 = [0.25, 0.0, 0.5, 1.0], [1.0, 0.5, 0.0, 1.0]
+        for falloff, plinear, color0 in (
+                ('quadratic', False, rgba(0.0)), ('linear', True, rgba(0.0)),
+                ('smooth0', False, c0), ('smooth1', False, c0),
+                ('smooth', False, c0)):
+            with self.subTest(falloff=falloff, plinear=plinear):
+                ctx = radial_ctx(
+                    3, bottomLeft=[10.0, 20.0], size=[40.0, 30.0],
+                    softness=[0.6], plinear=[plinear],
+                    falloff=('option', falloff), color0=color0, color1=c1)
+                cls, knobs, inmap, rows = nk.convert(ctx, 'R')
+                self.assertEqual((cls, inmap), ('GroupBody', {}))
+                self.assertIn('at the pixel centres', rows[0])
+                self.assertEqual(rows[-1], 'exact up to float rounding')
+                (_, ccls, cknobs, _), = [
+                    e for e in knobs['_g'].nodes if e[0] == 'color']
+                self.assertEqual(ccls, 'Expression')
+                for x, y in ((0, 0), (29, 34), (36, 27), (15, 22), (45, 40),
+                             (29.5, 34.5)):
+                    got = expression_pixel(cknobs, x, y)
+                    want = radial_v3(x, y, (29.5, 34.5), (20.0, 15.0), 0.6,
+                                     self.CURVES[falloff], plinear, color0, c1)
+                    for g, e in zip(got, want):
+                        self.assertAlmostEqual(g, e, places=12)
+
+    def test_corner_path(self):
+        # version 2, and version 3 with a softness narrower than a pixel
+        # (0.01 x 8.5 < 1, drawn as softness 0). At a centre off the pixel
+        # grid (13.3, 12.6), the pixels within half a pixel of the centre's
+        # row or column keep their own coordinate; at a centre on a pixel
+        # corner (an even size at a whole position: 22.5, 19.5), the
+        # pixels next to it are exactly half a pixel from it
+        c0, c1 = [0.25, 0.0, 0.5, 1.0], [1.0, 0.5, 0.0, 1.0]
+        for version, softness, falloff, plinear, shape in (
+                (2, 0.3, 'quadratic', False, 'off'),
+                (2, 1.0, 'linear', True, 'off'),
+                (3, 0.01, 'quadratic', False, 'off'),
+                (2, 0.3, 'quadratic', False, 'corner'),
+                (3, 0.01, 'quadratic', False, 'corner')):
+            bottom_left, size, c, r = {
+                'off': ([3.3, 4.6], [21.0, 17.0], (13.3, 12.6), (10.5, 8.5)),
+                'corner': ([10.0, 10.0], [26.0, 20.0], (22.5, 19.5),
+                           (13.0, 10.0)),
+            }[shape]
+            with self.subTest(version=version, softness=softness,
+                              shape=shape):
+                ctx = radial_ctx(
+                    version, bottomLeft=bottom_left, size=size,
+                    softness=[softness], plinear=[plinear],
+                    falloff=('option', falloff), color0=c0, color1=c1)
+                cls, knobs, _, rows = nk.convert(ctx, 'R')
+                self.assertEqual(cls, 'GroupBody')
+                self.assertIn('corner closest to the centre', rows[0])
+                (_, _, cknobs, _), = [
+                    e for e in knobs['_g'].nodes if e[0] == 'color']
+                drawn = softness if version < 3 else 0.0
+                for y in range(int(c[1] - r[1]) - 2, int(c[1] + r[1]) + 3):
+                    for x in range(int(c[0] - r[0]) - 2,
+                                   int(c[0] + r[0]) + 3):
+                        got = expression_pixel(cknobs, x, y)
+                        want = radial_corner(
+                            x, y, c, r, drawn,
+                            self.CURVES[falloff], plinear, c0, c1)
+                        for g, e in zip(got, want):
+                            # Radial.cpp computes the falloff in float
+                            self.assertAlmostEqual(g, e, delta=1e-6,
+                                                   msg=(x, y))
+
+    def test_pixel_centre_threshold(self):
+        # version 3 draws the softness at the pixel centres from a softness
+        # of one pixel (0.1 x 10), and as softness 0 just below
+        for softness, where in ((0.1, 'version 3: at the pixel centres'),
+                                (0.0999, 'version 3: at the pixel corner')):
+            with self.subTest(softness=softness):
+                ctx = radial_ctx(3, size=[40.0, 20.0], softness=[softness],
+                                 falloff=('option', 'quadratic'))
+                self.assertIn(where, nk.convert(ctx, 'R')[3][0])
+
+    def test_rotated_ellipse_refused(self):
+        # the plug-in's Angle; neither conversion rotates the ellipse
+        for version, falloff in ((3, 'smooth'), (3, 'quadratic'),
+                                 (2, 'quadratic')):
+            with self.subTest(version=version, falloff=falloff):
+                ctx = radial_ctx(version, rectangleAngle=[30.0],
+                                 falloff=('option', falloff))
+                assert_refused(self, ctx, 'R', 'rectangleAngle')
+
+    def test_version_3_with_an_input_refused(self):
+        ctx = radial_ctx(3, inputs={'Source': 'S'},
+                         falloff=('option', 'quadratic'))
+        with self.assertRaisesRegex(ValueError, 'with an input'):
+            nk.conv_radial(ctx, 'R')
 
 
 class EmitTest(unittest.TestCase):
@@ -302,6 +684,49 @@ class EmitTest(unittest.TestCase):
             ' label "PLACEHOLDER: no conversion of host.Unknown"\n name Op\n}\n'
             'set NOp [stack 0]\n',
         )
+
+    def test_refused_node_becomes_a_placeholder(self):
+        # a converter that refuses a value no longer ends the conversion: the
+        # node is a placeholder on its input, the nodes after it are converted,
+        # and its row and ctx.placeholders give the reason
+        def conv_source(ctx, node):
+            return ('Constant', {}, {}, ['a host node', 'exact'])
+
+        def conv_refusing(ctx, node):
+            raise nk.Refused('Op falloff quadratic not converted: %s' % node)
+
+        ctx = DictCtx({
+            'Src': ('host.Source', {}, {}),
+            'Op': ('host.Refusing', {}, {'Source': 'Src'}),
+            'Out': ('host.Source', {}, {'Source': 'Op'}),
+        })
+        ctx.converters = {'host.Source': conv_source,
+                          'host.Refusing': conv_refusing}
+        text, conv, order = nk.emit(ctx, ['Src', 'Op', 'Out'])
+        self.assertEqual([conv[n][0] for n in order],
+                         ['Constant', 'NoOp', 'Constant'])
+        reason = 'Op falloff quadratic not converted: Op'
+        self.assertEqual(ctx.placeholders,
+                         [('Op', 'host.Refusing refused (%s)' % reason)])
+        self.assertIn('label "PLACEHOLDER: host.Refusing refused (%s)"'
+                      % reason, text)
+        table = nk.mapping_table(ctx, conv, order)
+        self.assertIn('| Op | host.Refusing | NoOp | PLACEHOLDER: the converter'
+                      ' of host.Refusing refused it: %s; a NoOp passes its'
+                      ' first input through | not converted |' % reason, table)
+
+    def test_converter_error_stops_the_conversion(self):
+        # only a Refused value makes a placeholder: another error, a bug of
+        # the converter, propagates
+        def conv_failing(ctx, node):
+            return float('not a number')
+
+        ctx = DictCtx({'Op': ('host.Failing', {}, {})})
+        ctx.converters = {'host.Failing': conv_failing}
+        with self.assertRaises(ValueError) as cm:
+            nk.emit(ctx, ['Op'])
+        self.assertNotIsInstance(cm.exception, nk.Refused)
+        self.assertEqual(ctx.placeholders, [])
 
     def test_layout_keeps_positions(self):
         text = 'Dot {\n name D\n}\n'
@@ -462,8 +887,12 @@ class MaskTest(unittest.TestCase):
             {0: 'Source', 'mask': 'Mask'},
             ['a ramp', 'exact'],
         )
-        with self.assertRaisesRegex(ValueError, 'mask not converted: R'):
-            nk.emit(ctx, ['Src', 'Matte', 'R'])
+        # the node becomes a placeholder, and the conversion goes on
+        _, conv, _ = nk.emit(ctx, ['Src', 'Matte', 'R'])
+        self.assertEqual(conv['R'][0], 'NoOp')
+        self.assertEqual(ctx.placeholders,
+                         [('R', 'net.sf.openfx.Ramp refused (mask not'
+                                ' converted: R)')])
 
 
 class PlaneTest(unittest.TestCase):
@@ -517,6 +946,60 @@ def merge_ctx(**params):
     })
 
 
+class MergeOperatorTest(unittest.TestCase):
+    """Merge 1 and 2's operators against Merge 3's, the reference's."""
+
+    def test_formulas_by_version(self):
+        for op in ('soft-light', 'screen'):
+            for version, cls in ((1, 'MergeExpression'), (2, 'MergeExpression'),
+                                 (3, 'Merge2')):
+                with self.subTest(operation=op, version=version):
+                    ctx = DefaultsCtx(merge_ctx(
+                        operation=('option', op)).nodes, {'M': version}, {})
+                    got, knobs, _, rows = nk.convert(ctx, 'M')
+                    self.assertEqual(got, cls)
+                    self.assertEqual(rows[-1], 'exact')
+                    if cls == 'Merge2':
+                        self.assertEqual(knobs['operation'], op)
+                        self.assertIn('is the reference\'s', rows[1])
+
+    def test_merge_1_and_2_differences(self):
+        # Merge 3 follows the reference where Merge 1 and 2 differ: outside
+        # [0, 1], at divide's B <= 0, and with alpha masking
+        in_unit = 'approximate (exact with colours and alphas in [0, 1])'
+        for op, masking, exact in (
+                ('over', False, in_unit), ('overlay', False, in_unit),
+                ('divide', False, 'approximate'), ('plus', False, 'exact'),
+                ('plus', True, 'approximate')):
+            for version in (2, 3):
+                with self.subTest(operation=op, masking=masking,
+                                  version=version):
+                    ctx = DefaultsCtx(merge_ctx(
+                        operation=('option', op),
+                        screenAlpha=[masking]).nodes, {'M': version}, {})
+                    _, _, _, rows = nk.convert(ctx, 'M')
+                    self.assertEqual(rows[-1],
+                                     exact if version < 3 else 'exact')
+                    self.assertEqual(
+                        any('Merge 1 and 2 differ' in r for r in rows),
+                        version < 3 and exact != 'exact')
+
+    def test_operators_not_in_the_reference_refused(self):
+        # the plug-in's operators that the reference's Merge2 lacks
+        # (openfx-misc tests/nuke/cases/Merge.py lists the reference's)
+        for op in ('freeze', 'grain-extract', 'grain-merge', 'pinlight',
+                   'reflect', 'hue', 'saturation', 'color', 'luminosity'):
+            with self.subTest(operation=op):
+                assert_refused(self, merge_ctx(operation=('option', op)), 'M',
+                               'operation %s' % op)
+        self.assertEqual(len(nk.MERGE_REFERENCE_OPERATORS), 30)
+        for op in ('over', 'plus', 'difference', 'hypot', 'xor'):
+            with self.subTest(operation=op):
+                self.assertEqual(
+                    nk.convert(merge_ctx(operation=('option', op)), 'M')[0],
+                    'Merge2')
+
+
 class MergeChannelsTest(unittest.TestCase):
     """Unchecked channels: zeroed by an Expression, or refused."""
 
@@ -531,12 +1014,11 @@ class MergeChannelsTest(unittest.TestCase):
 
     def test_unchecked_b_and_output(self):
         ctx = merge_ctx(BChannelsR=[False], OutputChannelsR=[False])
-        with self.assertRaises(ValueError):
-            nk.convert(ctx, 'M')
+        assert_refused(self, ctx, 'M', '')
 
     def test_unchecked_b_with_mix(self):
-        with self.assertRaises(ValueError):
-            nk.convert(merge_ctx(BChannelsR=[False], mix=[0.5]), 'M')
+        assert_refused(self, merge_ctx(BChannelsR=[False], mix=[0.5]), 'M',
+                       '')
 
 
 class MappingTableTest(unittest.TestCase):
@@ -634,7 +1116,7 @@ DEFAULTS = {
     'net.sf.openfx.Radial': (3, 'Radial', {
         'bottomLeft': [0.0, 0.0], 'size': [W, H], 'softness': [1.0],
         'plinear': [False], 'falloff': ('option', 'smooth'),
-        'color0': rgba(0.0), 'color1': rgba(1.0),
+        'color0': rgba(0.0), 'color1': rgba(1.0), 'rectangleAngle': [0.0],
     }, ('Source',)),
     'net.sf.openfx.ConstantPlugin': (1, 'Constant', {
         'color': rgba(0.0), 'size': [W, H]}, ()),
@@ -676,12 +1158,15 @@ DEFAULTS = {
         ('Source', 'Mask')),
     'net.sf.openfx.GodRays': (2, 'GodRays', dict(
         TRANSFORM_2D, **MASK_MIX, fromColor=rgba(1.0), toColor=rgba(1.0),
-        gamma=rgba(1.0), steps=[5], max=[False]), ('Source', 'Mask')),
-    'net.sf.openfx.LensDistortion': (5, 'LensDistortion', {
+        gamma=rgba(1.0), steps=[5], max=[False], deringing=[False]),
+        ('Source', 'Mask')),
+    'net.sf.openfx.LensDistortion': (5, 'GroupBody', {
         'model': ('option', 'nuke'), 'outputMode': ('option', 'Image'),
         'direction': ('option', 'Undistort'), 'k1': [0.0], 'k2': [0.0],
-        'center': [0.0, 0.0], 'anamorphicSqueeze': [1.0],
-        'asymmetricDistortion': [0.0, 0.0], 'filter': ('option', 'cubic'),
+        'center': [0.0, 0.0], 'lens': ('option', 'spherical'),
+        'anamorphicSqueeze': [1.0], 'anamorphicTwist': [0.0],
+        'anamorphicScale': [1.0, 1.0], 'asymmetricDistortion': [0.0, 0.0],
+        'filter': ('option', 'cubic'), 'useRoD': [False],
     }, ('Source',)),
     'net.sf.openfx.SeNoise': (1, 'GroupBody', {
         'noiseType': ('option', 'fbm'), 'noiseColored': [False],
@@ -804,6 +1289,14 @@ def at_defaults(plugin, **params):
     return nk.convert(ctx, 'N')
 
 
+def refused_at_defaults(test, regex, plugin, **params):
+    """Checks that at_defaults() refuses the values: a placeholder (regex)."""
+    version, _, base, _ = DEFAULTS[plugin]
+    ctx = DefaultsCtx({'N': (plugin, dict(base, **params), {})},
+                      {'N': version}, {})
+    assert_refused(test, ctx, 'N', regex)
+
+
 class ParametersKeptTest(unittest.TestCase):
     """Parameters that a converter once left out: kept, or refused."""
 
@@ -814,22 +1307,28 @@ class ParametersKeptTest(unittest.TestCase):
         self.assertEqual(knobs['translate'], '{3 -2}')
         self.assertEqual(list(knobs)[:2], ['channels', 'translate'])
 
-    def test_godrays_version_1(self):
-        # version 1: Black Outside off by default, converted as before, with
-        # a row for the frame edges; refused by name from version 2
+    def test_godrays_black_outside_off(self):
+        # Black Outside off (version 1's default, kept by the upgrade to
+        # version 2): converted the same way in both versions, with a row for
+        # the frame edges; Clamp and Deringing are refused by name from
+        # version 2
         plugin = 'net.sf.openfx.GodRays'
         _, _, base, _ = DEFAULTS[plugin]
-        v1 = dict(base, black_outside=[False])
-        ctx = DefaultsCtx({'N': (plugin, v1, {})}, {'N': 1}, {})
-        cls, _, _, rows = nk.convert(ctx, 'N')
-        self.assertEqual(cls, 'GodRays')
-        self.assertIn('version 1: approximate at the frame edges', rows[1])
-        self.assertEqual(rows[-1], 'approximate (sampling)')
+        off = dict(base, black_outside=[False])
+        convs = []
+        for version in (1, 2):
+            with self.subTest(version=version):
+                ctx = DefaultsCtx({'N': (plugin, off, {})}, {'N': version}, {})
+                cls, knobs, _, rows = nk.convert(ctx, 'N')
+                self.assertEqual(cls, 'GodRays')
+                self.assertIn('approximate at the frame edges', rows[1])
+                self.assertEqual(rows[-1], 'approximate (sampling)')
+                convs.append((knobs, rows))
+        self.assertEqual(convs[0], convs[1])
         self.assertNotIn('frame edges', ' '.join(at_defaults(plugin)[3]))
-        with self.assertRaisesRegex(ValueError, 'GodRays black_outside'):
-            at_defaults(plugin, black_outside=[False])
-        with self.assertRaisesRegex(ValueError, 'GodRays clamp'):
-            at_defaults(plugin, clamp=[True])
+        refused_at_defaults(self, 'GodRays clamp', plugin, clamp=[True])
+        refused_at_defaults(self, 'GodRays deringing', plugin,
+                            deringing=[True])
 
     def test_hsvtool_output_alpha(self):
         # each Output Alpha option, as the reference cases of openfx-misc
@@ -864,9 +1363,8 @@ class ParametersKeptTest(unittest.TestCase):
             premult = [kn for n, _, kn, _ in knobs['_g'].nodes
                        if n == 'premult']
             self.assertEqual(premult[0]['expr0'], expr)
-        with self.assertRaisesRegex(
-                ValueError, 'HSVTool outputAlphaInvert not converted'):
-            at_defaults(plugin, outputAlphaInvert=[True])
+        refused_at_defaults(self, 'HSVTool outputAlphaInvert not converted',
+                            plugin, outputAlphaInvert=[True])
         # no effect with Source: converted
         self.assertEqual(at_defaults(
             plugin, outputAlphaInvert=[True],
@@ -919,9 +1417,8 @@ class ParametersKeptTest(unittest.TestCase):
             [('unpremult', 'Expression'), ('op', 'Expression'),
              ('premult', 'Expression'), ('mix', 'Merge2')],
         )
-        with self.assertRaisesRegex(ValueError, 'CImgNoise premult on r: N'):
-            at_defaults(plugin, premult=[True],
-                        premultChannel=('option', 'r'))
+        refused_at_defaults(self, 'CImgNoise premult on r: N', plugin,
+                            premult=[True], premultChannel=('option', 'r'))
 
     def test_multiply_versions(self):
         # version 3: A on by default, and the reference's own unpremult (it
@@ -940,7 +1437,8 @@ class ParametersKeptTest(unittest.TestCase):
             (knobs['channels'], knobs['unpremult'], knobs['mix']),
             ('rgba', 'rgba.alpha', '0.5'))
         self.assertIn('version 3: the reference\'s own unpremult', rows[1])
-        self.assertTrue(rows[-1].startswith('exact (measured on Nuke 17.1'))
+        self.assertTrue(rows[-1].startswith(
+            'exact (measured on the reference host'))
         self.assertIn('edges of the (un)premult rule', rows[-1])
         self.assertIn('not measured', rows[-1])
         # Invert is refused with (Un)premult on, premultChannel is ignored
@@ -949,8 +1447,7 @@ class ParametersKeptTest(unittest.TestCase):
                 {'N': (plugin, dict(base, premult=[True],
                                     premultInvert=[True]), {})},
                 {'N': version}, {})
-            with self.assertRaisesRegex(ValueError, 'Multiply premult on'):
-                nk.convert(ctx, 'N')
+            assert_refused(self, ctx, 'N', 'Multiply premult on')
         self.assertEqual(
             at_defaults(plugin, premult=[True],
                         premultChannel=('option', 'r'))[1]['unpremult'],
@@ -997,6 +1494,7 @@ OFF_CHOICES = {
     ('net.sf.openfx.HSVToolPlugin', 'outputAlpha'): 'saturation',
     ('net.sf.openfx.LensDistortion', 'direction'): 'Distort',
     ('net.sf.openfx.LensDistortion', 'filter'): 'impulse',
+    ('net.sf.openfx.LensDistortion', 'lens'): 'anamorphic',
     ('net.sf.openfx.LensDistortion', 'model'): 'pfbarrel',
     ('net.sf.openfx.LensDistortion', 'outputMode'): 'STMap',
     ('net.sf.openfx.MergePlugin', 'bbox'): 'intersection',
@@ -1057,6 +1555,14 @@ IGNORED = {
     ('net.sf.openfx.NoisePlugin', 'color0'): 'only with a ramp',
     ('net.sf.openfx.NoisePlugin', 'p0'): 'only with a ramp',
     ('net.sf.openfx.NoisePlugin', 'p1'): 'only with a ramp',
+    ('net.sf.openfx.LensDistortion', 'anamorphicSqueeze'):
+        'only with an anamorphic lens (LensDistortionTest)',
+    ('net.sf.openfx.LensDistortion', 'anamorphicTwist'):
+        'only with an anamorphic lens (LensDistortionTest)',
+    ('net.sf.openfx.LensDistortion', 'anamorphicScale'):
+        'only with an anamorphic lens (LensDistortionTest)',
+    ('net.sf.openfx.LensDistortion', 'asymmetricDistortion'):
+        'only with an anamorphic lens (LensDistortionTest)',
     ('fr.inria.openfx.OCIOLookTransform', 'lookCombination'):
         'ignored with a single look (singleLook on)',
 }
@@ -1068,8 +1574,9 @@ class OffDefaultsTest(unittest.TestCase):
     Booleans, numbers and strings are moved by off_default(), choices to
     their OFF_CHOICES option; IGNORED lists the parameters left out, with
     why. A moved parameter changes the .nk text, or the mapping rows that
-    name it (a known difference), or the converter refuses it with an error
-    that names it. Parameters that are not in the table are not checked.
+    name it (a known difference), or the converter refuses it with a reason
+    that names it (the node is a placeholder). Parameters that are not in the
+    table are not checked.
     """
 
     @staticmethod
@@ -1094,16 +1601,39 @@ class OffDefaultsTest(unittest.TestCase):
                 self.assertIsNotNone(
                     values, 'no OFF_CHOICES option: %s %s' % (plugin, name))
                 with self.subTest(plugin=plugin, parameter=name):
-                    try:
-                        text2, rows2, _ = self.emit(
-                            plugin, dict(params, **{name: values}))
-                    except ValueError as e:
-                        self.assertIn(plain(name), plain(str(e)))
+                    text2, rows2, _ = self.emit(
+                        plugin, dict(params, **{name: values}))
+                    if rows2.startswith('PLACEHOLDER'):
+                        # refused: the reason names the parameter
+                        self.assertIn(plain(name), plain(rows2))
                         continue
                     self.assertTrue(
                         text2 != text
                         or (rows2 != rows and plain(name) in plain(rows2)),
                         'ignored: %s' % name)
+
+
+class RowsNameNoProductTest(unittest.TestCase):
+    """The mapping rows say "the reference host", never its product's name.
+
+    They go into the committed MAPPING.md files, text about the parity checks;
+    paths such as tests/nuke/ may stay.
+    """
+
+    def test_rows(self):
+        product = re.compile(r'\bnuke(x)?\b', re.I)
+        for plugin, (_, _, params, _) in sorted(DEFAULTS.items()):
+            variants = [params] + [
+                dict(params, **{name: off_default(plugin, name, value)})
+                for name, value in sorted(params.items())
+                if off_default(plugin, name, value) is not None
+            ]
+            for variant in variants:
+                rows = OffDefaultsTest.emit(plugin, variant)[1]
+                with self.subTest(plugin=plugin):
+                    self.assertIsNone(
+                        product.search(re.sub(r'tests/nuke/\S*', '', rows)),
+                        rows)
 
 
 NOISE = 'net.sf.openfx.NoisePlugin'
@@ -1182,10 +1712,10 @@ class NoiseOFXTest(unittest.TestCase):
                            maskInvert=[True])[1][1]
         self.assertEqual(knobs['maskChannelInput'], 'rgba.alpha')
         self.assertEqual(knobs['invert_mask'], 'true')
-        with self.assertRaisesRegex(
-                ValueError, 'maskChannelMask Backward.Motion.U not converted'):
-            noise_conv(inputs=mask, maskChannelMask=(
-                'option', 'Backward.Motion.U'))
+        ctx, _ = noise_conv(inputs=mask, maskChannelMask=(
+            'option', 'Backward.Motion.U'))
+        assert_refused(self, ctx, 'N',
+                       'maskChannelMask Backward.Motion.U not converted')
 
     def test_mask_on_another_plane_refused(self):
         # plane_wrap() would take invert_mask off the Noise: refused
@@ -1197,9 +1727,7 @@ class NoiseOFXTest(unittest.TestCase):
                                {'Mask': 'M'})}
                 ctx = DefaultsCtx(nodes, {'N': 1}, {})
                 ctx.planes = {('N', label): 'depth'}
-                with self.assertRaisesRegex(
-                        ValueError, 'NoiseOFX mask with planes'):
-                    nk.convert(ctx, 'N')
+                assert_refused(self, ctx, 'N', 'NoiseOFX mask with planes')
 
     def test_inject(self):
         knobs, _, rows = noise_conv(inputs={'Mask': 'M'},
@@ -1308,14 +1836,80 @@ class FilterNamesTest(unittest.TestCase):
             with self.subTest(filter=fid):
                 knobs = at_defaults(plugin, filter=('option', fid))[1]
                 self.assertEqual(knobs['filter'], name)
-        with self.assertRaisesRegex(ValueError, 'filter box not converted'):
-            at_defaults(plugin, filter=('option', 'box'))
+        refused_at_defaults(self, 'filter box not converted', plugin,
+                            filter=('option', 'box'))
 
     def test_lensdistortion_default_only(self):
+        # version 5 leaves the reference's default filter, version 4 names it
         plugin = 'net.sf.openfx.LensDistortion'
-        self.assertEqual(at_defaults(plugin)[1]['filter'], 'cubic')
-        with self.assertRaisesRegex(ValueError, 'filter keys not converted'):
-            at_defaults(plugin, filter=('option', 'keys'))
+        self.assertNotIn('filter', lens_knobs(at_defaults(plugin)))
+        _, _, base, _ = DEFAULTS[plugin]
+        ctx = DefaultsCtx({'N': (plugin, base, {})}, {'N': 4}, {})
+        self.assertEqual(lens_knobs(nk.convert(ctx, 'N'))['filter'], 'cubic')
+        refused_at_defaults(self, 'filter keys not converted', plugin,
+                            filter=('option', 'keys'))
+
+
+def lens_knobs(conv):
+    """The knobs of the reference node in a converted LensDistortion."""
+    (_, _, knobs, _), = [e for e in conv[1]['_g'].nodes if e[0] == 'lens']
+    return knobs
+
+
+class LensDistortionTest(unittest.TestCase):
+    """Version 5 as the reference's LensDistortion2; each version's domain."""
+
+    @staticmethod
+    def conv(version, **params):
+        plugin = 'net.sf.openfx.LensDistortion'
+        _, _, base, _ = DEFAULTS[plugin]
+        nodes = {'S': ('host.Read', {}, {}),
+                 'N': (plugin, dict(base, **params), {'Source': 'S'})}
+        ctx = DefaultsCtx(nodes, {'N': version}, {})
+        return nk.convert(ctx, 'N')
+
+    def test_version_5_knobs(self):
+        # the knobs of openfx-misc's parity cases (tests/nuke/cases)
+        anamorphic = dict(lens=('option', 'anamorphic'), k1=[0.1], k2=[0.05],
+                          center=[0.1, 0.2], anamorphicSqueeze=[2.0],
+                          anamorphicTwist=[20.0], anamorphicScale=[1.2, 0.9],
+                          asymmetricDistortion=[0.1, 0.05],
+                          direction=('option', 'Distort'))
+        conv = self.conv(5, **anamorphic)
+        knobs, rows = lens_knobs(conv), conv[3]
+        self.assertEqual(knobs, {
+            'output': 'Redistort', 'distortionDenominator0': '0.1',
+            'distortionDenominator1': '0.05', 'centre': '{0.1 0.2}',
+            'lens': 'Anamorphic', 'anamorphicSqueeze': '2',
+            'anamorphicTwist': '20', 'anamorphicScale': '{1.2 0.9}',
+            'distortionDenominatorX00': '0.1',
+            'distortionDenominatorY00': '0.05'})
+        self.assertIn('input format', rows[1])
+        # a spherical lens ignores the anamorphic parameters, as in the plug-in
+        anamorphic['lens'] = ('option', 'spherical')
+        knobs = lens_knobs(self.conv(5, **anamorphic))
+        self.assertEqual(knobs['lens'], 'Spherical')
+        self.assertNotIn('anamorphicSqueeze', knobs)
+
+    def test_domain(self):
+        # a Reformat to the project format first, in every case: the region of
+        # definition (version 2, or Use Source RoD on), or the input format,
+        # which below a TiledRead is the last tile's in the reference
+        for version, use_rod, domain in (
+                (5, True, 'Use Source RoD (useRoD) on: '),
+                (5, False, 'version 5, Use Source RoD (useRoD) off: both'),
+                (4, True, 'Use Source RoD (useRoD) on: '),
+                (4, False, 'version 4, Use Source RoD (useRoD) off: both'),
+                (2, False, 'version 2: ')):
+            with self.subTest(version=version, useRoD=use_rod):
+                got, knobs, _, rows = self.conv(version, useRoD=[use_rod])
+                self.assertEqual(got, 'GroupBody')
+                self.assertEqual(
+                    [c for _, c, _, _ in knobs['_g'].nodes],
+                    ['Reformat',
+                     'LensDistortion2' if version >= 5 else 'LensDistortion'])
+                self.assertIn('Reformat to the project format', rows[-2])
+                self.assertTrue(rows[-2].startswith(domain), rows[-2])
 
 
 if __name__ == '__main__':
