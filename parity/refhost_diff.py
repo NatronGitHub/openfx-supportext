@@ -23,7 +23,9 @@ host under test. For every node on the rendered path, the reference host writes
 the node's output for each frame as a 32-bit float, linear (no colour
 conversion) OpenEXR file cropped to the project format,
 WORK/out/ref_<node>.<frame>.exr (removed first, so that a failed probe leaves
-no image of an earlier run); the host under test writes
+no image of an earlier run; a probe whose first image has the pixels of the
+previous probe's last one is probed again alone, see reprobe_stale()); the
+host under test writes
 WORK/out/<test>_<node>.<frame>.exr the same way (with that host's own tools).
 The images are then compared per node and per frame (mean and
 max absolute difference per channel, with idiff for the nodes of --idiff-nodes).
@@ -770,7 +772,77 @@ def run_ref(args, nodes, frames):
     else:
         ready = baked
     mode = 'open' if ready else 'probe'
-    return run_loader(args, mode, nodes, frames, 'ref.log')
+    rc = run_loader(args, mode, nodes, frames, 'ref.log')
+    retries = reprobe_stale(args, mode, nodes, frames)
+    write_text(
+        os.path.join(args.work, 'retries.json'), json.dumps(retries, indent=1)
+    )
+    return rc
+
+
+def same_pixels(path_a, path_b, width, height):
+    """Whether two EXR files exist and have the same pixels, NaN included."""
+    import numpy as np
+
+    a, b = load(path_a, width, height), load(path_b, width, height)
+    return (
+        a is not None
+        and b is not None
+        and a[1] == b[1]
+        and np.array_equal(a[0], b[0], equal_nan=True)
+    )
+
+
+def reprobe_stale(args, mode, nodes, frames):
+    """Probes again, alone, the nodes whose first frame may be stale.
+
+    In a batched run, the reference host sometimes writes the image of the
+    previous probe's last frame as a probe's first frame (an intermittent
+    defect: the same run renders it correctly other times). A probe whose first
+    image has the same pixels as the previous probe's last image is probed
+    again, alone, on that frame; its new image is kept, even when it is the
+    same (two nodes can legitimately give the same image).
+
+    Args:
+        args: the parsed options.
+        mode: the batched run's loader mode.
+        nodes: the probed nodes, in the batch's order.
+        frames: their frames.
+
+    Returns:
+        {node: {'previous': node, 'frame': frame, 'alone': 'same', 'differs'
+        or 'missing'}}, for the nodes probed again.
+    """
+    outdir = os.path.join(args.work, 'out')
+
+    def path(name, fr):
+        return '%s/ref_%s.%04d.exr' % (outdir, name, fr)
+
+    first, last = frames[0], frames[-1]
+    stale = [
+        (prev, name)
+        for prev, name in zip(nodes, nodes[1:])
+        if same_pixels(
+            path(name, first), path(prev, last), args.width, args.height
+        )
+    ]
+    retries = {}
+    for prev, name in stale:
+        run_loader(args, mode, [name], [first], 'ref_retry_%s.log' % name)
+        if not os.path.exists(path(name, first)):
+            alone = 'missing'
+        elif same_pixels(
+            path(name, first), path(prev, last), args.width, args.height
+        ):
+            alone = 'same'
+        else:
+            alone = 'differs'
+        retries[name] = {'previous': prev, 'frame': first, 'alone': alone}
+        print(
+            'RETRY %s: frame %d had the pixels of %s frame %d; probed alone: %s'
+            % (name, first, prev, last, alone)
+        )
+    return retries
 
 
 def checks(log):
@@ -1032,6 +1104,20 @@ def extra_note(nonfinite, missing):
     return ' (%s)' % '; '.join(notes) if notes else ''
 
 
+def retry_note(retry):
+    """The note on a node probed again alone (see reprobe_stale()), or ''."""
+    if not retry:
+        return ''
+    return (
+        ' (frame %d probed again alone: the batch gave the pixels of %s; '
+        'alone, %s)' % (retry['frame'], retry['previous'], {
+            'same': 'the same image, kept',
+            'differs': 'another image, kept',
+            'missing': 'no image',
+        }[retry['alone']])
+    )
+
+
 def worst(rows):
     """Worst mean and max over the frames, RGB and alpha, and the mismatches.
 
@@ -1064,6 +1150,8 @@ def fill_mapping(args, results):
     worst differences (see worst()), with the non-finite mismatches and the
     missing frames.
     """
+    path = os.path.join(args.work, 'retries.json')
+    retries = read_json(path) if os.path.exists(path) else {}
     out = []
     with open(args.mapping, encoding='utf-8') as f:
         for line in f:
@@ -1076,7 +1164,7 @@ def fill_mapping(args, results):
                     if w is None
                     else 'RGB %.1e / %.1e, A %.1e / %.1e' % w[:4]
                     + extra_note(w[4], missing_frames(results[name]))
-                ) + ' |'
+                ) + retry_note(retries.get(name)) + ' |'
                 line = ' | '.join(cells) + '\n'
             out.append(line)
     write_text(os.path.join(args.work, 'MAPPING.md'), ''.join(out))

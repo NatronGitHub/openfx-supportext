@@ -81,8 +81,8 @@ jobs:
   # The unit tests of the parity tools (every parity/test_*.py: the .nk writer and the reference-host
   # side of the comparison, without the reference host, the grain statistics, the grain fit's numpy
   # twin, and the transforms and render step of rows_compat.py), run isolated (-I) on the system
-  # Python, with numpy. test_grainfit.py's comparison with the C++ program runs in ctest
-  # (functional_grain_fit_twin); here it skips.
+  # Python, with numpy and OpenImageIO. test_grainfit.py's comparison with the C++ program runs in
+  # ctest (functional_grain_fit_twin); here it skips.
   parity:
     name: Parity tools (Python unit tests)
     # not on drafts, nor on pull requests labelled ci:skip (only Windows runs then)
@@ -92,8 +92,8 @@ jobs:
     steps:
       - name: Checkout openfx-supportext
         uses: actions/checkout@v7
-      - name: Install numpy
-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends python3-numpy
+      - name: Install numpy and OpenImageIO
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends python3-numpy python3-openimageio
       - name: parity/test_*.py
         run: |
           # every file runs, even after a failure; the step fails at the end if one failed
