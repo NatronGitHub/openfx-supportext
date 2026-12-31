@@ -2100,7 +2100,17 @@ def conv_godrays(ctx, node):
 def conv_lensdistortion(ctx, node):
     """Converts a net.sf.openfx.LensDistortion node.
 
-    See the module docstring.
+    Version 5's model named after the reference host is the model of the
+    reference's LensDistortion2 (its classic model), with the knob mapping of
+    openfx-misc's parity cases (tests/nuke/cases/LensDistortion.py); versions
+    2 to 4 convert to the reference's LensDistortion, as measured on
+    Natron-Tests' projects. The plug-in normalises the distortion over its
+    input format from version 3, unless Use Source RoD is on, and over its
+    input's region of definition before; the reference over its input format,
+    which below a TiledRead is the last tile's. So the reference node is always
+    after a Reformat to the project format: it gives the reference the
+    plug-in's input format, and the region of definition of a full-frame
+    input.
     """
     refused = [
         '%s %s' % (name, ctx.opt(node, name))
@@ -2111,42 +2121,77 @@ def conv_lensdistortion(ctx, node):
         raise Refused(
             'LensDistortion %s not converted: %s' % (', '.join(refused), node)
         )
+    version = ctx.version(node)
     squeeze = ctx.v(node, 'anamorphicSqueeze')
     asym = [ctx.v(node, 'asymmetricDistortion', d) for d in range(2)]
-    knobs = {
-        'lensType': (
-            'Anamorphic' if squeeze != 1.0 or any(asym) else 'Spherical'
-        ),
-        'distortion1': ctx.scalar(node, 'k1'),
-        'distortion2': ctx.scalar(node, 'k2'),
-        'distortionCenter': ctx.vec(node, 'center', 2),
-        'anamorphicSqueeze': fmt(squeeze),
-        'asymmetricDistortion': '{%s %s}' % tuple(map(fmt, asym)),
-        'invertDistortion': fmt(ctx.opt(node, 'direction') != 'Distort'),
-        'filter': ref_filter(ctx, node, REF_LENS_FILTERS),
-    }
-    rows = [
-        'the plug-in\'s model named after the reference host: k1 ->'
-        ' distortion1, k2 -> distortion2, center -> distortion center, squeeze,'
-        ' asymmetric distortion %s (the reference applies it to anamorphic'
-        ' lenses only: lens type %s); direction %s; filter %s'
-        % (
-            asym,
-            knobs['lensType'],
-            ctx.opt(node, 'direction'),
-            knobs['filter'],
-        ),
-        'approximate (distortion model)',
-    ]
-    if ctx.version(node) >= 3:
-        rows.insert(
-            -1, 'version 3: both normalise the distortion over the input format'
-        )
-        return ('LensDistortion', knobs, {0: 'Source'}, rows)
-    # Before version 3, the plug-in normalises the distortion over the input's
-    # region of definition, the reference over its input format, which below a
-    # TiledRead is the last tile's: a Reformat to the project format first (the
-    # region of definition of a full-frame input)
+    undistort = ctx.opt(node, 'direction') != 'Distort'
+    filt = ref_filter(ctx, node, REF_LENS_FILTERS)
+    if version >= 5:
+        # a spherical lens has no squeeze, twist, scale or asymmetry
+        anamorphic = ctx.opt(node, 'lens') == 'anamorphic'
+        knobs = {
+            'output': 'Undistort' if undistort else 'Redistort',
+            'distortionDenominator0': ctx.scalar(node, 'k1'),
+            'distortionDenominator1': ctx.scalar(node, 'k2'),
+            'centre': ctx.vec(node, 'center', 2),
+            'lens': 'Anamorphic' if anamorphic else 'Spherical',
+        }
+        if anamorphic:
+            knobs.update({
+                'anamorphicSqueeze': ctx.scalar(node, 'anamorphicSqueeze'),
+                'anamorphicTwist': ctx.scalar(node, 'anamorphicTwist'),
+                'anamorphicScale': ctx.vec(node, 'anamorphicScale', 2),
+                'distortionDenominatorX00': fmt(asym[0]),
+                'distortionDenominatorY00': fmt(asym[1]),
+            })
+        cls = 'LensDistortion2'
+        rows = [
+            'the plug-in\'s model named after the reference host is the'
+            ' reference\'s LensDistortion2 classic model: k1, k2 ->'
+            ' distortionDenominator0, 1, center -> centre, lens %s%s; direction'
+            ' %s -> output %s; filter %s (the reference\'s default, as in'
+            ' openfx-misc\'s parity cases)'
+            % (
+                knobs['lens'],
+                ' (squeeze, twist, scale, asymmetric -> distortionDenominator'
+                'X00, Y00)' if anamorphic else
+                ' (squeeze, twist, scale and asymmetric have no effect)',
+                ctx.opt(node, 'direction'),
+                knobs['output'],
+                filt,
+            ),
+            'approximate (%s)' % (
+                'the reference inverts the model approximately: up to 0.012'
+                ' in openfx-misc\'s parity cases' if undistort
+                else 'filtering: 2e-3 in openfx-misc\'s parity cases'),
+        ]
+    else:
+        knobs = {
+            'lensType': (
+                'Anamorphic' if squeeze != 1.0 or any(asym) else 'Spherical'
+            ),
+            'distortion1': ctx.scalar(node, 'k1'),
+            'distortion2': ctx.scalar(node, 'k2'),
+            'distortionCenter': ctx.vec(node, 'center', 2),
+            'anamorphicSqueeze': fmt(squeeze),
+            'asymmetricDistortion': '{%s %s}' % tuple(map(fmt, asym)),
+            'invertDistortion': fmt(undistort),
+            'filter': filt,
+        }
+        cls = 'LensDistortion'
+        rows = [
+            'the plug-in\'s model named after the reference host: k1 ->'
+            ' distortion1, k2 -> distortion2, center -> distortion center,'
+            ' squeeze, asymmetric distortion %s (the reference applies it to'
+            ' anamorphic lenses only: lens type %s); direction %s; filter %s'
+            % (
+                asym,
+                knobs['lensType'],
+                ctx.opt(node, 'direction'),
+                knobs['filter'],
+            ),
+            'approximate (distortion model)',
+        ]
     g = GroupBody(1)
     g.add(
         'format',
@@ -2159,15 +2204,27 @@ def conv_lensdistortion(ctx, node):
         },
         ['in0'],
     )
-    g.add('lens', 'LensDistortion', knobs, ['format'])
-    rows.insert(
-        -1,
-        'version 2: the plug-in normalises the distortion over the region of'
-        ' definition of its input, the reference over its input format: a'
-        ' Reformat to the project format first (no resize, the pixels kept in'
-        ' place, the bounding box kept), which gives the same domain when the'
-        ' input covers the project format',
-    )
+    g.add('lens', cls, knobs, ['format'])
+    if version >= 3 and not ctx.v(node, 'useRoD'):
+        domain = (
+            'version %d, Use Source RoD (useRoD) off: both normalise the'
+            ' distortion over the input format,'
+            ' which below a TiledRead is the last tile\'s in the reference: a'
+            ' Reformat to the project format first (no resize, the pixels kept'
+            ' in place, the bounding box kept) gives the reference the'
+            ' plug-in\'s, the same when the input\'s format is the project'
+            ' format' % version
+        )
+    else:
+        domain = (
+            '%s: the plug-in normalises the distortion over the region of'
+            ' definition of its input, the reference over its input format: a'
+            ' Reformat to the project format first (no resize, the pixels kept'
+            ' in place, the bounding box kept), which gives the same domain'
+            ' when the input covers the project format'
+            % ('version 2' if version < 3 else 'Use Source RoD (useRoD) on')
+        )
+    rows.insert(-1, domain)
     return ('GroupBody', {'_g': g}, {0: 'Source'}, rows)
 
 

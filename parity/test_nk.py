@@ -1054,11 +1054,13 @@ DEFAULTS = {
         TRANSFORM_2D, **MASK_MIX, fromColor=rgba(1.0), toColor=rgba(1.0),
         gamma=rgba(1.0), steps=[5], max=[False], deringing=[False]),
         ('Source', 'Mask')),
-    'net.sf.openfx.LensDistortion': (5, 'LensDistortion', {
+    'net.sf.openfx.LensDistortion': (5, 'GroupBody', {
         'model': ('option', 'nuke'), 'outputMode': ('option', 'Image'),
         'direction': ('option', 'Undistort'), 'k1': [0.0], 'k2': [0.0],
-        'center': [0.0, 0.0], 'anamorphicSqueeze': [1.0],
-        'asymmetricDistortion': [0.0, 0.0], 'filter': ('option', 'cubic'),
+        'center': [0.0, 0.0], 'lens': ('option', 'spherical'),
+        'anamorphicSqueeze': [1.0], 'anamorphicTwist': [0.0],
+        'anamorphicScale': [1.0, 1.0], 'asymmetricDistortion': [0.0, 0.0],
+        'filter': ('option', 'cubic'), 'useRoD': [False],
     }, ('Source',)),
     'net.sf.openfx.SeNoise': (1, 'GroupBody', {
         'noiseType': ('option', 'fbm'), 'noiseColored': [False],
@@ -1385,6 +1387,7 @@ OFF_CHOICES = {
     ('net.sf.openfx.HSVToolPlugin', 'outputAlpha'): 'saturation',
     ('net.sf.openfx.LensDistortion', 'direction'): 'Distort',
     ('net.sf.openfx.LensDistortion', 'filter'): 'impulse',
+    ('net.sf.openfx.LensDistortion', 'lens'): 'anamorphic',
     ('net.sf.openfx.LensDistortion', 'model'): 'pfbarrel',
     ('net.sf.openfx.LensDistortion', 'outputMode'): 'STMap',
     ('net.sf.openfx.MergePlugin', 'bbox'): 'intersection',
@@ -1445,6 +1448,14 @@ IGNORED = {
     ('net.sf.openfx.NoisePlugin', 'color0'): 'only with a ramp',
     ('net.sf.openfx.NoisePlugin', 'p0'): 'only with a ramp',
     ('net.sf.openfx.NoisePlugin', 'p1'): 'only with a ramp',
+    ('net.sf.openfx.LensDistortion', 'anamorphicSqueeze'):
+        'only with an anamorphic lens (LensDistortionTest)',
+    ('net.sf.openfx.LensDistortion', 'anamorphicTwist'):
+        'only with an anamorphic lens (LensDistortionTest)',
+    ('net.sf.openfx.LensDistortion', 'anamorphicScale'):
+        'only with an anamorphic lens (LensDistortionTest)',
+    ('net.sf.openfx.LensDistortion', 'asymmetricDistortion'):
+        'only with an anamorphic lens (LensDistortionTest)',
     ('fr.inria.openfx.OCIOLookTransform', 'lookCombination'):
         'ignored with a single look (singleLook on)',
 }
@@ -1699,10 +1710,76 @@ class FilterNamesTest(unittest.TestCase):
                             filter=('option', 'box'))
 
     def test_lensdistortion_default_only(self):
+        # version 5 leaves the reference's default filter, version 4 names it
         plugin = 'net.sf.openfx.LensDistortion'
-        self.assertEqual(at_defaults(plugin)[1]['filter'], 'cubic')
+        self.assertNotIn('filter', lens_knobs(at_defaults(plugin)))
+        _, _, base, _ = DEFAULTS[plugin]
+        ctx = DefaultsCtx({'N': (plugin, base, {})}, {'N': 4}, {})
+        self.assertEqual(lens_knobs(nk.convert(ctx, 'N'))['filter'], 'cubic')
         refused_at_defaults(self, 'filter keys not converted', plugin,
                             filter=('option', 'keys'))
+
+
+def lens_knobs(conv):
+    """The knobs of the reference node in a converted LensDistortion."""
+    (_, _, knobs, _), = [e for e in conv[1]['_g'].nodes if e[0] == 'lens']
+    return knobs
+
+
+class LensDistortionTest(unittest.TestCase):
+    """Version 5 as the reference's LensDistortion2; each version's domain."""
+
+    @staticmethod
+    def conv(version, **params):
+        plugin = 'net.sf.openfx.LensDistortion'
+        _, _, base, _ = DEFAULTS[plugin]
+        nodes = {'S': ('host.Read', {}, {}),
+                 'N': (plugin, dict(base, **params), {'Source': 'S'})}
+        ctx = DefaultsCtx(nodes, {'N': version}, {})
+        return nk.convert(ctx, 'N')
+
+    def test_version_5_knobs(self):
+        # the knobs of openfx-misc's parity cases (tests/nuke/cases)
+        anamorphic = dict(lens=('option', 'anamorphic'), k1=[0.1], k2=[0.05],
+                          center=[0.1, 0.2], anamorphicSqueeze=[2.0],
+                          anamorphicTwist=[20.0], anamorphicScale=[1.2, 0.9],
+                          asymmetricDistortion=[0.1, 0.05],
+                          direction=('option', 'Distort'))
+        conv = self.conv(5, **anamorphic)
+        knobs, rows = lens_knobs(conv), conv[3]
+        self.assertEqual(knobs, {
+            'output': 'Redistort', 'distortionDenominator0': '0.1',
+            'distortionDenominator1': '0.05', 'centre': '{0.1 0.2}',
+            'lens': 'Anamorphic', 'anamorphicSqueeze': '2',
+            'anamorphicTwist': '20', 'anamorphicScale': '{1.2 0.9}',
+            'distortionDenominatorX00': '0.1',
+            'distortionDenominatorY00': '0.05'})
+        self.assertIn('input format', rows[1])
+        # a spherical lens ignores the anamorphic parameters, as in the plug-in
+        anamorphic['lens'] = ('option', 'spherical')
+        knobs = lens_knobs(self.conv(5, **anamorphic))
+        self.assertEqual(knobs['lens'], 'Spherical')
+        self.assertNotIn('anamorphicSqueeze', knobs)
+
+    def test_domain(self):
+        # a Reformat to the project format first, in every case: the region of
+        # definition (version 2, or Use Source RoD on), or the input format,
+        # which below a TiledRead is the last tile's in the reference
+        for version, use_rod, domain in (
+                (5, True, 'Use Source RoD (useRoD) on: '),
+                (5, False, 'version 5, Use Source RoD (useRoD) off: both'),
+                (4, True, 'Use Source RoD (useRoD) on: '),
+                (4, False, 'version 4, Use Source RoD (useRoD) off: both'),
+                (2, False, 'version 2: ')):
+            with self.subTest(version=version, useRoD=use_rod):
+                got, knobs, _, rows = self.conv(version, useRoD=[use_rod])
+                self.assertEqual(got, 'GroupBody')
+                self.assertEqual(
+                    [c for _, c, _, _ in knobs['_g'].nodes],
+                    ['Reformat',
+                     'LensDistortion2' if version >= 5 else 'LensDistortion'])
+                self.assertIn('Reformat to the project format', rows[-2])
+                self.assertTrue(rows[-2].startswith(domain), rows[-2])
 
 
 if __name__ == '__main__':
