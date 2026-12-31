@@ -1231,12 +1231,12 @@ def conv_radial(ctx, node):
 
     The reference's Radial has one falloff: a smoothstep of the distance at the
     pixel centres (measured to 2e-07). The plug-in's version 3 draws its
-    softness at the pixel centres too; before version 3, at the pixel corner
-    closest to the centre, with the edge antialiased by the pixel corners. So
-    the reference's Radial is used for version 3 with the smooth falloff and
-    colour 0 black; before version 3, an Expression computes the plug-in's
-    falloff, whatever its choice; version 3 with another falloff, or an
-    Expression with an input, is refused.
+    softness at the pixel centres too, and a softness narrower than a pixel as
+    softness 0; before version 3, at the pixel corner closest to the centre,
+    with the edge antialiased by the pixel corners. So the reference's Radial
+    is used for version 3 with the smooth falloff and colour 0 black; otherwise
+    an Expression computes the plug-in's falloff, whatever its choice, from
+    openfx-misc's Radial.cpp. An Expression with an input is refused.
     """
     x, y = ctx.v(node, 'bottomLeft', 0), ctx.v(node, 'bottomLeft', 1)
     w, h = ctx.v(node, 'size', 0), ctx.v(node, 'size', 1)
@@ -1253,12 +1253,7 @@ def conv_radial(ctx, node):
         'plinear': fmt(bool(ctx.v(node, 'plinear'))),
         'color': '{%s}' % ' '.join(map(fmt, c1)),
     }
-    if version >= 3:
-        if falloff != 'smooth' or any(c0):
-            raise Refused(
-                'Radial version %d, falloff %s, color0 %s: %s'
-                % (version, falloff, c0, node)
-            )
+    if version >= 3 and falloff == 'smooth' and not any(c0):
         return (
             'Radial',
             knobs,
@@ -1275,37 +1270,65 @@ def conv_radial(ctx, node):
             ],
         )
     if 'Source' in ctx.inputs(node):
-        raise Refused('Radial before version 3 with an input: %s' % node)
+        raise Refused(
+            'Radial version %d with an input, falloff %s, color0 %s: %s'
+            % (version, falloff, c0, node)
+        )
     # the plug-in's own falloff, in an Expression (pixel indices x y; centre and
-    # radius in pixels): d at the pixel corner closest to (dc) and farthest from
-    # (df) the centre, t = the falloff of (1 - dc) / softness, antialiased by (1
-    # - dc) / (df - dc) on the edge
+    # radius in pixels), where s is the falloff of t = (1 - d) / softness:
+    # - version 3 with a softness of a pixel or more (Radial.cpp:
+    #   pixelCenterSoftness()): d at the pixel centre, no other antialiasing;
+    # - otherwise, d at the pixel corner closest to (dc) and farthest from (df)
+    #   the centre, t of dc, antialiased by (1 - dc) / (df - dc) on the edge
+    #   (version 3 draws a softness narrower than a pixel as softness 0)
     cx, cy, rx, ry = x + w / 2.0 - 0.5, y + h / 2.0 - 0.5, w / 2.0, h / 2.0
     soft = ctx.v(node, 'softness')
+    centre = version >= 3 and soft * min(rx, ry) >= 1
+    if version >= 3 and not centre:
+        soft = 0
 
-    def dist(off):
-        return (
-            'sqrt(pow(max(abs(x - %s) %s 0.5, 0) / %s, 2) + '
-            'pow(max(abs(y - %s) %s 0.5, 0) / %s, 2))'
-            % (fmt(cx), off, fmt(rx), fmt(cy), off, fmt(ry))
+    def centre_dist():
+        return 'sqrt(pow((x - %s) / %s, 2) + pow((y - %s) / %s, 2))' % (
+            fmt(cx),
+            fmt(rx),
+            fmt(cy),
+            fmt(ry),
         )
+
+    def corner_dist(op):
+        # Radial.cpp: a coordinate moves half a pixel towards (op '-') or away
+        # from (op '+') the centre only when it is half a pixel from it or more
+        def axis(v, c, r):
+            u = 'abs(%s - %s)' % (v, fmt(c))
+            return 'pow((%s >= 0.5 ? %s %s 0.5 : %s) / %s, 2)' % (
+                u,
+                u,
+                op,
+                u,
+                fmt(r),
+            )
+
+        return 'sqrt(%s + %s)' % (axis('x', cx, rx), axis('y', cy, ry))
 
     lin = 'clamp((1 - dc) / %s)' % fmt(soft) if soft > 0 else '1'
     smooth = RADIAL_FALLOFFS[falloff].format(t=lin)
     if bool(ctx.v(node, 'plinear')):
         smooth = 'pow(%s, 3)' % smooth
-    v = '(dc >= 1 ? 0 : s * (df <= 1 ? 1 : (1 - dc) / (df - dc)))'
+    v = (
+        's'
+        if centre
+        else '(dc >= 1 ? 0 : s * (df <= 1 ? 1 : (1 - dc) / (df - dc)))'
+    )
     knobs_e = expr_knobs(
         ['%s + %s * %s' % (fmt(a), fmt(b - a), v) for a, b in zip(c0, c1)]
     )
-    knobs_e.update({
-        'temp_name0': 'dc',
-        'temp_expr0': '"%s"' % dist('-'),
-        'temp_name1': 'df',
-        'temp_expr1': '"%s"' % dist('+'),
-        'temp_name2': 's',
-        'temp_expr2': '"%s"' % smooth,
-    })
+    temps = [('dc', centre_dist() if centre else corner_dist('-'))]
+    if not centre:
+        temps.append(('df', corner_dist('+')))
+    temps.append(('s', smooth))
+    for i, (name, expr) in enumerate(temps):
+        knobs_e['temp_name%d' % i] = name
+        knobs_e['temp_expr%d' % i] = '"%s"' % expr
     g = GroupBody(0)
     g.add(
         'black',
@@ -1314,12 +1337,18 @@ def conv_radial(ctx, node):
         [],
     )
     g.add('color', 'Expression', knobs_e, ['black'])
+    if centre:
+        where = 'at the pixel centres'
+    else:
+        where = 'at the pixel corner closest to the centre, antialiased edge'
+        if version >= 3:
+            where += ', the softness narrower than a pixel drawn as 0'
     rows = [
         'area = bottom-left + size %s, softness %s, falloff %s, plinear %s;'
         ' color0 %s and color1 %s: an Expression computing the plug-in\'s'
-        ' falloff (version %d: at the pixel corner closest to the centre,'
-        ' antialiased edge) on a Constant, since the reference\'s Radial has a'
-        ' smoothstep falloff at the pixel centres'
+        ' falloff (version %d: %s) on a Constant, since the reference\'s'
+        ' Radial has a smoothstep falloff at the pixel centres from a black'
+        ' colour 0'
         % (
             knobs['area'],
             knobs['softness'],
@@ -1328,6 +1357,7 @@ def conv_radial(ctx, node):
             c0,
             c1,
             version,
+            where,
         )
     ]
     return ('GroupBody', {'_g': g}, {}, rows + ['exact up to float rounding'])

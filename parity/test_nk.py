@@ -22,6 +22,7 @@ The context here is the smallest one that nk.py's interface needs: constant
 parameter values, given per node, with no host behind them.
 """
 
+import math
 import os
 import re
 import sys
@@ -293,6 +294,256 @@ class SeNoiseTest(unittest.TestCase):
 
     def test_other_rotation_keeps_the_grade(self):
         self.assertEqual(self.classes(45.0), ['Noise', 'Grade'])
+
+
+_TOKEN = re.compile(
+    r'\s*(\d+\.?\d*(?:e[-+]?\d+)?|[A-Za-z_]\w*|<=|>=|\|\||&&|.)')
+
+
+def eval_expr(expr, env):
+    """The value of a reference Expression (the subset that nk.py writes).
+
+    Numbers, the names of env, + - * /, comparisons, || and &&, the ternary
+    c ? a : b and the functions pow, sqrt, abs, max, min and clamp (to
+    [0, 1]); evaluated in double. Both branches of a ternary are evaluated, so
+    a division by 0 gives an infinity (or NaN for 0 / 0), as in the reference.
+    """
+    tokens = [t for t in _TOKEN.findall(expr) if t.strip()]
+
+    def divide(a, b):
+        if b:
+            return a / b
+        if not a:
+            return math.nan
+        return math.copysign(math.inf, a) * math.copysign(1, b)
+    pos = [0]
+    funcs = {'pow': math.pow, 'sqrt': math.sqrt, 'abs': abs, 'max': max,
+             'min': min, 'clamp': lambda v: min(max(v, 0.0), 1.0)}
+    binary = [('||', '&&'), ('<', '<=', '>', '>='), ('+', '-'), ('*', '/')]
+    ops = {'||': lambda a, b: a or b, '&&': lambda a, b: a and b,
+           '<': lambda a, b: a < b, '<=': lambda a, b: a <= b,
+           '>': lambda a, b: a > b, '>=': lambda a, b: a >= b,
+           '+': lambda a, b: a + b, '-': lambda a, b: a - b,
+           '*': lambda a, b: a * b, '/': divide}
+
+    def peek():
+        return tokens[pos[0]] if pos[0] < len(tokens) else None
+
+    def take(expected=None):
+        tok = tokens[pos[0]]
+        assert expected is None or tok == expected, (tok, expected)
+        pos[0] += 1
+        return tok
+
+    def ternary():
+        cond = level(0)
+        if peek() != '?':
+            return cond
+        take('?')
+        a = ternary()
+        take(':')
+        b = ternary()
+        return a if cond else b
+
+    def level(i):
+        if i == len(binary):
+            return unary()
+        v = level(i + 1)
+        while peek() in binary[i]:
+            op = take()
+            v = ops[op](v, level(i + 1))
+        return v
+
+    def unary():
+        tok = take()
+        if tok == '-':
+            return -unary()
+        if tok == '(':
+            v = ternary()
+            take(')')
+            return v
+        if tok in funcs:
+            take('(')
+            args = [ternary()]
+            while peek() == ',':
+                take(',')
+                args.append(ternary())
+            take(')')
+            return float(funcs[tok](*args))
+        if tok in env:
+            return float(env[tok])
+        return float(tok)
+
+    v = ternary()
+    assert pos[0] == len(tokens), expr
+    return v
+
+
+def expression_pixel(knobs, x, y):
+    """The four channels of an Expression node's knobs at the pixel (x, y)."""
+    env = {'x': x, 'y': y}
+    i = 0
+    while 'temp_name%d' % i in knobs:
+        env[knobs['temp_name%d' % i]] = eval_expr(
+            knobs['temp_expr%d' % i].strip('"'), env)
+        i += 1
+    return [eval_expr(knobs['expr%d' % c].strip('"'), env) for c in range(4)]
+
+
+def radial_ctx(version, inputs=None, **params):
+    """A context with one Radial of the given version, params changed."""
+    _, _, base, _ = DEFAULTS['net.sf.openfx.Radial']
+    nodes = {src: ('host.Read', {}, {}) for src in (inputs or {}).values()}
+    nodes['R'] = ('net.sf.openfx.Radial', dict(base, **params), inputs or {})
+    return DefaultsCtx(nodes, {'R': version}, {})
+
+
+def radial_v3(x, y, c, r, softness, curve, plinear, c0, c1):
+    """openfx-misc Radial.cpp, version 3, no angle, at the pixel (x, y).
+
+    c and r are the centre and radius in pixels (c from toPixelSub, so the
+    pixel x is centred on x); softness of at least a pixel.
+    """
+    d = math.hypot((x - c[0]) / r[0], (y - c[1]) / r[1])
+    t = (1 - d) / softness
+    w = 0.0 if not t > 0 else 1.0 if t >= 1 else curve(t)
+    if plinear:
+        w = w * w * w
+    return [a * (1 - w) + b * w for a, b in zip(c0, c1)]
+
+
+def radial_corner(x, y, c, r, softness, curve, plinear, c0, c1):
+    """openfx-misc Radial.cpp's corner path, no angle, at the pixel (x, y).
+
+    Before version 3, and in version 3 with a softness narrower than a pixel
+    (then softness 0): the falloff at the pixel corner closest to the centre,
+    antialiased between it and the farthest one. A coordinate moves to a
+    corner only when it is half a pixel from the centre or more.
+    """
+    closer, farther = [x, y], [x, y]
+    for i in range(2):
+        if closer[i] <= c[i] - 0.5:
+            closer[i] += 0.5
+            farther[i] -= 0.5
+        elif closer[i] >= c[i] + 0.5:
+            closer[i] -= 0.5
+            farther[i] += 0.5
+    dxc, dyc = [(closer[i] - c[i]) / r[i] for i in range(2)]
+    dxf, dyf = [(farther[i] - c[i]) / r[i] for i in range(2)]
+    dsq_c, dsq_f = dxc * dxc + dyc * dyc, dxf * dxf + dyf * dyf
+    if dxc >= 1 or dyc >= 1 or dsq_c >= 1:
+        return list(c0)
+    t = 1.0
+    if dsq_c > 0 and softness != 0:
+        t = (1 - math.sqrt(dsq_c)) / softness
+        t = 1.0 if t >= 1 else curve(t)
+        if plinear:
+            t = t * t * t
+    inside = [a * (1 - t) + b * t for a, b in zip(c0, c1)]
+    a = 1.0
+    if dsq_f > 1:
+        a = (1 - math.sqrt(dsq_c)) / (math.sqrt(dsq_f) - math.sqrt(dsq_c))
+    return [p * (1 - a) + q * a for p, q in zip(c0, inside)]
+
+
+class RadialTest(unittest.TestCase):
+    """Radial 3 off the reference's smoothstep: an Expression of Radial.cpp."""
+
+    CURVES = {
+        'quadratic': lambda t: 2 * t * t if t < 0.5 else 1 - 2 * (1 - t) ** 2,
+        'linear': lambda t: t,
+        'smooth0': lambda t: t * t * (2 - t),
+        'smooth1': lambda t: t * (1 + t * (1 - t)),
+        'smooth': lambda t: t * t * (3 - 2 * t),
+    }
+
+    def test_smooth_black_is_the_reference_radial(self):
+        self.assertEqual(nk.conv_radial(radial_ctx(3), 'R')[0], 'Radial')
+
+    def test_version_3_expression_at_pixel_centres(self):
+        c0, c1 = [0.25, 0.0, 0.5, 1.0], [1.0, 0.5, 0.0, 1.0]
+        for falloff, plinear, color0 in (
+                ('quadratic', False, rgba(0.0)), ('linear', True, rgba(0.0)),
+                ('smooth0', False, c0), ('smooth1', False, c0),
+                ('smooth', False, c0)):
+            with self.subTest(falloff=falloff, plinear=plinear):
+                ctx = radial_ctx(
+                    3, bottomLeft=[10.0, 20.0], size=[40.0, 30.0],
+                    softness=[0.6], plinear=[plinear],
+                    falloff=('option', falloff), color0=color0, color1=c1)
+                cls, knobs, inmap, rows = nk.convert(ctx, 'R')
+                self.assertEqual((cls, inmap), ('GroupBody', {}))
+                self.assertIn('at the pixel centres', rows[0])
+                self.assertEqual(rows[-1], 'exact up to float rounding')
+                (_, ccls, cknobs, _), = [
+                    e for e in knobs['_g'].nodes if e[0] == 'color']
+                self.assertEqual(ccls, 'Expression')
+                for x, y in ((0, 0), (29, 34), (36, 27), (15, 22), (45, 40),
+                             (29.5, 34.5)):
+                    got = expression_pixel(cknobs, x, y)
+                    want = radial_v3(x, y, (29.5, 34.5), (20.0, 15.0), 0.6,
+                                     self.CURVES[falloff], plinear, color0, c1)
+                    for g, e in zip(got, want):
+                        self.assertAlmostEqual(g, e, places=12)
+
+    def test_corner_path(self):
+        # version 2, and version 3 with a softness narrower than a pixel
+        # (0.01 x 8.5 < 1, drawn as softness 0). At a centre off the pixel
+        # grid (13.3, 12.6), the pixels within half a pixel of the centre's
+        # row or column keep their own coordinate; at a centre on a pixel
+        # corner (an even size at a whole position: 22.5, 19.5), the
+        # pixels next to it are exactly half a pixel from it
+        c0, c1 = [0.25, 0.0, 0.5, 1.0], [1.0, 0.5, 0.0, 1.0]
+        for version, softness, falloff, plinear, shape in (
+                (2, 0.3, 'quadratic', False, 'off'),
+                (2, 1.0, 'linear', True, 'off'),
+                (3, 0.01, 'quadratic', False, 'off'),
+                (2, 0.3, 'quadratic', False, 'corner'),
+                (3, 0.01, 'quadratic', False, 'corner')):
+            bottom_left, size, c, r = {
+                'off': ([3.3, 4.6], [21.0, 17.0], (13.3, 12.6), (10.5, 8.5)),
+                'corner': ([10.0, 10.0], [26.0, 20.0], (22.5, 19.5),
+                           (13.0, 10.0)),
+            }[shape]
+            with self.subTest(version=version, softness=softness,
+                              shape=shape):
+                ctx = radial_ctx(
+                    version, bottomLeft=bottom_left, size=size,
+                    softness=[softness], plinear=[plinear],
+                    falloff=('option', falloff), color0=c0, color1=c1)
+                cls, knobs, _, rows = nk.convert(ctx, 'R')
+                self.assertEqual(cls, 'GroupBody')
+                self.assertIn('corner closest to the centre', rows[0])
+                (_, _, cknobs, _), = [
+                    e for e in knobs['_g'].nodes if e[0] == 'color']
+                drawn = softness if version < 3 else 0.0
+                for y in range(int(c[1] - r[1]) - 2, int(c[1] + r[1]) + 3):
+                    for x in range(int(c[0] - r[0]) - 2,
+                                   int(c[0] + r[0]) + 3):
+                        got = expression_pixel(cknobs, x, y)
+                        want = radial_corner(
+                            x, y, c, r, drawn,
+                            self.CURVES[falloff], plinear, c0, c1)
+                        for g, e in zip(got, want):
+                            # Radial.cpp computes the falloff in float
+                            self.assertAlmostEqual(g, e, delta=1e-6,
+                                                   msg=(x, y))
+
+    def test_pixel_centre_threshold(self):
+        # version 3 draws the softness at the pixel centres from a softness
+        # of one pixel (0.1 x 10), and as softness 0 just below
+        for softness, where in ((0.1, 'version 3: at the pixel centres'),
+                                (0.0999, 'version 3: at the pixel corner')):
+            with self.subTest(softness=softness):
+                ctx = radial_ctx(3, size=[40.0, 20.0], softness=[softness],
+                                 falloff=('option', 'quadratic'))
+                self.assertIn(where, nk.convert(ctx, 'R')[3][0])
+
+    def test_version_3_with_an_input_refused(self):
+        ctx = radial_ctx(3, inputs={'Source': 'S'},
+                         falloff=('option', 'quadratic'))
+        with self.assertRaisesRegex(ValueError, 'with an input'):
+            nk.conv_radial(ctx, 'R')
 
 
 class EmitTest(unittest.TestCase):
