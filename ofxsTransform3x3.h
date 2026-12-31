@@ -105,12 +105,13 @@ public:
         eTransform3x3ParamsTypeMotionBlur
     };
 
-    /** @brief ctor. gpuApis: the GPU APIs that the plug-in version's describe declared, Transform3x3GPUApis() for a
-        version whose describe calls Transform3x3DescribeGPU(), none for the others (the GPU decision, _gpu) */
+    /** @brief ctor. gpuApis: the GPU APIs that the plug-in version's describe gave to ofxsGPUDescribe(), the same set
+        (Transform3x3GPUApis() for a version that renders on the GPU), and the empty set GPUApiSet() for a version that
+        declares none (the GPU decision, _gpu). No default: every subclass passes its set */
     Transform3x3Plugin(OfxImageEffectHandle handle,
                        bool masked,
                        Transform3x3ParamsTypeEnum paramsType,
-                       const OFX::GPUApiSet& gpuApis = OFX::GPUApiSet());
+                       const OFX::GPUApiSet& gpuApis);
 
     /** @brief destructor */
     virtual ~Transform3x3Plugin();
@@ -372,14 +373,13 @@ void Transform3x3Describe(OFX::ImageEffectDescriptor &desc, bool masked);
 // OFXS_TRANSFORM3X3_GPU). Transform3x3GPUApis() is the one list of its APIs: OpenCL and Metal, of which it keeps those
 // that the build has and OFXS_GPU_DISABLE leaves on (ofxsGPUAvailable()). Not CUDA, although the render runs on it:
 // the plug-ins build no GPU_CUDA, and whether they will (the CUDA toolchain and its licence) is still to be decided.
-// Transform3x3DescribeGPU() declares them (ofxsGPUDescribe()). A plug-in version that renders on the GPU calls it in
-// its describe, and passes Transform3x3GPUApis() to the Transform3x3Plugin constructor of its instances, whose GPU
-// decision then declares them on the instance unless its parameters need the CPU, and refuses a GPU render of any
-// other API; the other versions do neither. A plug-in that builds GPU_CUDA may add CUDA to both: its own
-// ofxsGPUDescribe(desc, GPUApiSet{ GPUApiEnum::eGPUApiCUDA }), which adds to the APIs declared, and the same API in
-// the set that its instances get.
+// A plug-in version that renders on the GPU gives one set, Transform3x3GPUApis(), to ofxsGPUDescribe() in its describe
+// and to the Transform3x3Plugin constructor of its instances, whose GPU decision then declares those APIs on the
+// instance unless its parameters need the CPU, and refuses a GPU render of any other API; the other versions give
+// the empty set to their instances. A plug-in that builds GPU_CUDA may add CUDA to that one set, through
+// ofxsGPUAvailable() as Transform3x3GPUApis() does (the GPU decision doesn't filter the set that it is given), and
+// give it to both.
 OFX::GPUApiSet Transform3x3GPUApis();
-void Transform3x3DescribeGPU(OFX::ImageEffectDescriptor &desc);
 #endif
 
 OFX::PageParamDescriptor * Transform3x3DescribeInContextBegin(OFX::ImageEffectDescriptor &desc, OFX::ContextEnum context, bool masked);

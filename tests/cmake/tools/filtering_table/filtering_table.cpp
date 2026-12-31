@@ -55,7 +55,7 @@ class TestTransform
 {
 public:
     explicit TestTransform(OfxImageEffectHandle handle)
-        : OFX::Transform3x3Plugin(handle, false, eTransform3x3ParamsTypeMotionBlur)
+        : OFX::Transform3x3Plugin(handle, false, eTransform3x3ParamsTypeMotionBlur, OFX::GPUApiSet())
     {
     }
 

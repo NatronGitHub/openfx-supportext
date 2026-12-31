@@ -352,40 +352,6 @@ ofxsGPUDescribe(ImageEffectDescriptor& desc,
     }
 }
 
-void
-ofxsGPUSetInstanceSupport(ImageEffect& effect,
-                          const GPUApiSet& apis)
-{
-    const GPUApiSet available = ofxsGPUAvailable(apis);
-    const GPUApiSet compiled = compiledApis();
-    const auto on = [&](GPUApiEnum a) { return available.contains(a); };
-
-    // through the Support library's instance setters, as GPUInstanceDecision::update(): one write path (they don't
-    // throw on an OFX 1.4 host, which doesn't know the properties)
-    if ( compiled.contains(GPUApiEnum::eGPUApiOpenCL) ) {
-        effect.setSupportsOpenCLRender( on(GPUApiEnum::eGPUApiOpenCL) );
-    }
-    if ( compiled.contains(GPUApiEnum::eGPUApiMetal) ) {
-        effect.setSupportsMetalRender( on(GPUApiEnum::eGPUApiMetal) );
-    }
-    if ( compiled.contains(GPUApiEnum::eGPUApiCUDA) ) {
-        effect.setSupportsCudaRender( on(GPUApiEnum::eGPUApiCUDA) );
-        effect.setSupportsCudaStream( on(GPUApiEnum::eGPUApiCUDA) );
-    }
-#ifdef OFXS_GPU_PROVISIONAL_APIS
-    // the provisional properties have no setter in the Support library: set directly, without throwing on a host that
-    // doesn't know them (every host, for now)
-    if ( compiled.contains(GPUApiEnum::eGPUApiHIP) ) {
-        effect.getPropertySet().propSetString(kOfxImageEffectPropHIPRenderSupported,
-                                              on(GPUApiEnum::eGPUApiHIP) ? "true" : "false", false);
-    }
-    if ( compiled.contains(GPUApiEnum::eGPUApiSYCL) ) {
-        effect.getPropertySet().propSetString(kOfxImageEffectPropSYCLRenderSupported,
-                                              on(GPUApiEnum::eGPUApiSYCL) ? "true" : "false", false);
-    }
-#endif
-}
-
 GPUApiEnum
 ofxsGPUApiFromArgs(const RenderArguments& args)
 {

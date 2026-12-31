@@ -347,10 +347,6 @@ GPUApiSet ofxsGPUAvailable(const GPUApiSet& apis);
 /// kOfxImageEffectPropMetalRenderSupported); the CPU render stays supported
 void ofxsGPUDescribe(ImageEffectDescriptor& desc, const GPUApiSet& apis);
 
-/// On an instance (its constructor, changedParam): the same properties, true for the APIs of ofxsGPUAvailable(apis)
-/// and false for the others that the build has; the empty set for parameters that select a CPU-only path (R17)
-void ofxsGPUSetInstanceSupport(ImageEffect& effect, const GPUApiSet& apis);
-
 /// In render: the API that the host enabled, or eGPUApiNone for a CPU render. Throws a GPUError with
 /// kOfxStatGPURenderFailed if more than one API is enabled, for a Metal texture render, and for an API that no
 /// ofxsGPUDescribe() of this binary declared or that ofxsGPUAvailable() leaves out.

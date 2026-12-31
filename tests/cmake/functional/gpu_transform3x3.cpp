@@ -38,8 +38,8 @@
 //   ofxsGPUCopyMaskMix, within R12 and the mix's term (SxGPUCompare::closeMix); an 8-bit output refused with
 //   kOfxStatGPURenderFailed; and each path's kernel on a 61 x 53 window, which PoCL's CPU device would run as one
 //   work-group if the layer let it choose, at once and in bands of 4 rows, bit for bit (a failed launch a failed
-//   check); and, before the device opens, Transform3x3DescribeGPU declares OpenCL and Metal where the build has them,
-//   and never CUDA, which are the APIs of Transform3x3GPUApis();
+//   check); and, before the device opens, Transform3x3GPUApis() has OpenCL and Metal where the build has them, and
+//   never CUDA, and ofxsGPUDescribe() declares exactly that set;
 // - the OpenCL launches' local size (launchLocalSize), within the device's and the kernel's limits;
 // - with _device, a GPU error is a failed check, never an abort; the one known refusal of a device, the virtual GPU of
 //   GitHub's macOS runners refusing the motion blur's Metal pipeline, is reported (REFUSED) instead, and the motion
@@ -67,7 +67,7 @@
 #include "ofxsGPU.h"
 #include "gpu_runtime_device.h" // (before gpu_resample_cases.h: DeviceImage)
 #include "ofxsTransform3x3GPU.h"
-#include "ofxsTransform3x3.h" // Transform3x3DescribeGPU
+#include "ofxsTransform3x3.h" // Transform3x3GPUApis
 #endif
 #include "gpu_resample_cases.h"
 #include "ofxsGPUOpenCLAPI.h" // launchLocalSize
@@ -1403,7 +1403,7 @@ main()
             return 1;
         }
         if (SxCheck::gFailures > 0) {
-            // the checks made before the device (Transform3x3DescribeGPU's) failed: no "SKIPPED: ", whose match ctest
+            // the checks made before the device (Transform3x3GPUApis()'s) failed: no "SKIPPED: ", whose match ctest
             // takes for a skip whatever the exit status (SKIP_REGULAR_EXPRESSION)
             std::printf("FAIL: no GPU device (%s), after %d failed checks\n", why.c_str(), SxCheck::gFailures);
 
@@ -1414,25 +1414,26 @@ main()
         return 0;
     };
     {
-        // Transform3x3DescribeGPU, which needs no device (so that it runs where the device test skips): it declares
-        // OpenCL and Metal, those of them that the build has, and never CUDA
-        SxMock::Effect d(NULL);
-        OFX::ImageEffectDescriptor desc( d.handle() );
-        OFX::Transform3x3DescribeGPU(desc);
+        // Transform3x3GPUApis(), the one set that a plug-in version gives to ofxsGPUDescribe() and to its instances'
+        // GPU decision, which needs no device (so that it runs where the device test skips): OpenCL and Metal, those
+        // of them that the build has, and never CUDA
+        const OFX::GPUApiSet apis = OFX::Transform3x3GPUApis();
         const OFX::GPUApiSet built = OFX::ofxsGPUAvailable( OFX::GPUApiSet{ OFX::GPUApiEnum::eGPUApiOpenCL,
                                                                             OFX::GPUApiEnum::eGPUApiMetal } );
+        SxCheck::check(apis.contains(OFX::GPUApiEnum::eGPUApiOpenCL) == built.contains(OFX::GPUApiEnum::eGPUApiOpenCL),
+                       "Transform3x3GPUApis() has OpenCL where the build has it");
+        SxCheck::check(apis.contains(OFX::GPUApiEnum::eGPUApiMetal) == built.contains(OFX::GPUApiEnum::eGPUApiMetal),
+                       "Transform3x3GPUApis() has Metal where the build has it");
+        SxCheck::check(!apis.contains(OFX::GPUApiEnum::eGPUApiCUDA), "Transform3x3GPUApis() has no CUDA");
+        // the describe declares exactly that set
+        SxMock::Effect d(NULL);
+        OFX::ImageEffectDescriptor desc( d.handle() );
+        OFX::ofxsGPUDescribe(desc, apis);
         const std::vector<std::string> yes{ "true" };
-        SxCheck::check( (d.props.s[kOfxImageEffectPropOpenCLRenderSupported] == yes) ==
-                        built.contains(OFX::GPUApiEnum::eGPUApiOpenCL), "Transform3x3DescribeGPU declares OpenCL" );
-        SxCheck::check( (d.props.s[kOfxImageEffectPropMetalRenderSupported] == yes) ==
-                        built.contains(OFX::GPUApiEnum::eGPUApiMetal), "Transform3x3DescribeGPU declares Metal" );
-        SxCheck::check(d.props.s[kOfxImageEffectPropCudaRenderSupported] != yes, "Transform3x3DescribeGPU doesn't declare CUDA");
-        // Transform3x3GPUApis(), which the plug-ins give their instances' GPU decision, is what the describe declared
-        const OFX::GPUApiSet apis = OFX::Transform3x3GPUApis();
         SxCheck::check( apis.contains(OFX::GPUApiEnum::eGPUApiOpenCL) == (d.props.s[kOfxImageEffectPropOpenCLRenderSupported] == yes) &&
                         apis.contains(OFX::GPUApiEnum::eGPUApiMetal) == (d.props.s[kOfxImageEffectPropMetalRenderSupported] == yes) &&
-                        apis.contains(OFX::GPUApiEnum::eGPUApiCUDA) == (d.props.s[kOfxImageEffectPropCudaRenderSupported] == yes),
-                        "Transform3x3GPUApis() is what Transform3x3DescribeGPU declares" );
+                        d.props.s[kOfxImageEffectPropCudaRenderSupported] != yes,
+                        "ofxsGPUDescribe(desc, Transform3x3GPUApis()) declares that set" );
     }
     std::string why;
     std::unique_ptr<SxGPU::Device> dev = SxGPU::openDevice(&why);
