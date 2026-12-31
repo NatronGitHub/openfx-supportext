@@ -2088,6 +2088,29 @@ def conv_multiply(ctx, node):
     return premult_group(ctx, node, res)
 
 
+def godrays_1_colour_differs(ctx, node, dim):
+    """True if GodRays 1's ray colours may differ from the reference's.
+
+    Version 1 takes a power mean of From and To Color in the space of Gamma,
+    each at least 0.001. The reference's colours, and version 2's, go
+    geometrically, each at least 0.001^(1/Gamma), or 0 for a Gamma of 0 or
+    less. Both are the same at Gamma 1, and for equal colours above the floors.
+    """
+    gamma = None if ctx.animated(node, 'gamma', dim) else ctx.v(
+        node, 'gamma', dim
+    )
+    if gamma == 1:
+        return False
+    if any(ctx.animated(node, n, dim) for n in ('fromColor', 'toColor')):
+        return True
+    start, end = (ctx.v(node, n, dim) for n in ('fromColor', 'toColor'))
+    if gamma is None:
+        floor = 1.0  # above the floor of any Gamma
+    else:
+        floor = max(0.001, 0.001 ** (1 / gamma) if gamma > 0 else 0.0)
+    return start != end or start < floor
+
+
 def conv_godrays(ctx, node):
     """Converts a net.sf.openfx.GodRays node (see the module docstring)."""
     refused = [n for n in ('skewX', 'skewY', 'invert') if ctx.v(node, n)]
@@ -2152,6 +2175,25 @@ def conv_godrays(ctx, node):
         ),
         'approximate (sampling)',
     ]
+    if major < 2 and any(
+        godrays_1_colour_differs(ctx, node, d) for d in range(4)
+    ):
+        rows[1:] = [
+            "approximate colours of the rays (version 1: a power mean of From"
+            ' and To Color in the space of Gamma, each at least 0.001; the'
+            " reference's go geometrically, each at least 0.001^(1/Gamma), as"
+            ' in version 2)',
+            'approximate (colours, sampling)',
+        ]
+    if major < 2 and any(
+        ctx.animated(node, 'scale', d) or ctx.v(node, 'scale', d) <= 0
+        for d in scale_dims(ctx, node)
+    ):
+        rows.insert(
+            1,
+            'approximate where the scale is 0 or less (version 1: the rays'
+            ' flip through the centre; the reference takes the absolute value)',
+        )
     if not black_outside:
         rows.insert(
             1,

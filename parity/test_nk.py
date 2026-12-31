@@ -1305,6 +1305,14 @@ def at_defaults(plugin, **params):
     return nk.convert(ctx, 'N')
 
 
+def godrays_rows(version, **params):
+    """The mapping rows of a GodRays, Black Outside on, params changed."""
+    plugin = 'net.sf.openfx.GodRays'
+    base = {**DEFAULTS[plugin][2], 'black_outside': [True], **params}
+    ctx = DefaultsCtx({'N': (plugin, base, {})}, {'N': version}, {})
+    return nk.convert(ctx, 'N')[3]
+
+
 def refused_at_defaults(test, regex, plugin, **params):
     """Checks that at_defaults() refuses the values: a placeholder (regex)."""
     version, _, base, _ = DEFAULTS[plugin]
@@ -1345,6 +1353,54 @@ class ParametersKeptTest(unittest.TestCase):
         refused_at_defaults(self, 'GodRays clamp', plugin, clamp=[True])
         refused_at_defaults(self, 'GodRays deringing', plugin,
                             deringing=[True])
+
+    def test_godrays_version_1_colours(self):
+        # version 1's colours are the reference's at Gamma 1, and for equal
+        # colours above the floors, 0.001 and 0.001^(1/Gamma)
+        for version, gamma, start, end, differs in (
+            (1, 2.0, 1.0, 0.5, True),
+            (1, 1.0, 1.0, 0.5, False),
+            (1, 2.0, 1.0, 1.0, False),
+            (1, 2.0, 0.0, 0.0, True),
+            (1, 2.0, 0.02, 0.02, True),
+            (1, 1.0, 0.0, 0.0, False),
+            (1, 0.0, 0.5, 0.5, False),
+            (1, 0.0, 0.0, 0.0, True),
+            (2, 2.0, 1.0, 0.5, False),
+        ):
+            with self.subTest(version=version, gamma=gamma, start=start,
+                              end=end):
+                rows = godrays_rows(version, gamma=[gamma] * 4,
+                                    fromColor=[start] * 4, toColor=[end] * 4)
+                self.assertEqual('power mean' in ' '.join(rows), differs)
+                self.assertEqual(
+                    rows[-1],
+                    'approximate (colours, sampling)' if differs
+                    else 'approximate (sampling)')
+
+        # each component counts, and so does an animated Gamma, even one that
+        # is 1 at the converted frame
+        rows = godrays_rows(1, gamma=[1.0, 1.0, 2.0, 1.0], toColor=[0.5] * 4)
+        self.assertIn('power mean', ' '.join(rows))
+        plugin = 'net.sf.openfx.GodRays'
+        params = dict(DEFAULTS[plugin][2], toColor=[0.5] * 4)
+        ctx = DefaultsCtx({'N': (plugin, params, {})}, {'N': 1}, {})
+        ctx.animated = lambda node, name, dim=0: name == 'gamma'
+        self.assertIn('power mean', ' '.join(nk.convert(ctx, 'N')[3]))
+
+    def test_godrays_version_1_scale(self):
+        # version 1's rays flip through the centre at a scale of 0 or less; a
+        # y scale that Uniform ignores doesn't count
+        for version, scale, uniform, differs in (
+            (1, [-0.5, 1.0], False, True),
+            (1, [1.0, 0.0], False, True),
+            (1, [0.5, -1.0], True, False),
+            (1, [0.5, 0.5], False, False),
+            (2, [-0.5, 1.0], False, False),
+        ):
+            with self.subTest(version=version, scale=scale, uniform=uniform):
+                rows = godrays_rows(version, scale=scale, uniform=[uniform])
+                self.assertEqual('flip through' in ' '.join(rows), differs)
 
     def test_uniform_scale(self):
         # Uniform: the x scale for both, whatever the y scale is
