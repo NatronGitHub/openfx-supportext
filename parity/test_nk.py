@@ -1331,7 +1331,8 @@ class ParametersKeptTest(unittest.TestCase):
             (knobs['channels'], knobs['unpremult'], knobs['mix']),
             ('rgba', 'rgba.alpha', '0.5'))
         self.assertIn('version 3: the reference\'s own unpremult', rows[1])
-        self.assertTrue(rows[-1].startswith('exact (measured on Nuke 17.1'))
+        self.assertTrue(rows[-1].startswith(
+            'exact (measured on the reference host'))
         self.assertIn('edges of the (un)premult rule', rows[-1])
         self.assertIn('not measured', rows[-1])
         # Invert is refused with (Un)premult on, premultChannel is ignored
@@ -1504,6 +1505,29 @@ class OffDefaultsTest(unittest.TestCase):
                         text2 != text
                         or (rows2 != rows and plain(name) in plain(rows2)),
                         'ignored: %s' % name)
+
+
+class RowsNameNoProductTest(unittest.TestCase):
+    """The mapping rows say "the reference host", never its product's name.
+
+    They go into the committed MAPPING.md files, text about the parity checks;
+    paths such as tests/nuke/ may stay.
+    """
+
+    def test_rows(self):
+        product = re.compile(r'\bnuke(x)?\b', re.I)
+        for plugin, (_, _, params, _) in sorted(DEFAULTS.items()):
+            variants = [params] + [
+                dict(params, **{name: off_default(plugin, name, value)})
+                for name, value in sorted(params.items())
+                if off_default(plugin, name, value) is not None
+            ]
+            for variant in variants:
+                rows = OffDefaultsTest.emit(plugin, variant)[1]
+                with self.subTest(plugin=plugin):
+                    self.assertIsNone(
+                        product.search(re.sub(r'tests/nuke/\S*', '', rows)),
+                        rows)
 
 
 NOISE = 'net.sf.openfx.NoisePlugin'

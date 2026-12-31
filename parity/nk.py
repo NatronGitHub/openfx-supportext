@@ -1965,8 +1965,8 @@ def conv_multiply(ctx, node):
     alpha out of the operation and re-multiplies the colour by the input's
     alpha, with the reference's (un)premult rule
     (PremultRuleEnum::ePremultRuleReference in ofxsMaskMix.h, measured on
-    Nuke 17.1's Multiply with unpremult by alpha, its edges included: alpha
-    <= 0, subnormal, above 1, infinite or NaN), so the node converts as it
+    the reference host's Multiply with unpremult by alpha, its edges included:
+    alpha <= 0, subnormal, above 1, infinite or NaN), so the node converts as it
     is. Major 2 leaves A unchecked by default, and with (Un)premult on it
     processes the alpha when A is checked and premultiplies by the new alpha,
     with the legacy rule (PremultRuleEnum::ePremultRuleLegacy), which the
@@ -2016,7 +2016,7 @@ def conv_multiply(ctx, node):
                 ' the input\'s alpha, as the plug-in does',
             )
             rows[-1] = (
-                'exact (measured on Nuke 17.1 at the edges of the'
+                'exact (measured on the reference host at the edges of the'
                 ' (un)premult rule too: alpha <= 0, subnormal, above 1,'
                 ' infinite and NaN; mix and mask were not measured)'
             )
