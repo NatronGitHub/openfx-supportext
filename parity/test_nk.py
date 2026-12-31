@@ -207,6 +207,48 @@ class TransformTest(unittest.TestCase):
                 self.assertEqual(
                     any('exact positions' in r for r in rows), noted)
 
+    def test_downscale_options(self):
+        # where the transform scales down, only Exact widens the filter as the
+        # reference does; a plug-in without the parameter supersamples
+        for option in ('exact', 'supersampling', 'feline', 'none', None):
+            for scale, invert, down in ((0.5, False, True), (2.0, True, True),
+                                        (1.0, False, False),
+                                        (2.0, False, False)):
+                with self.subTest(downscale=option, scale=scale,
+                                  invert=invert):
+                    params = dict(scale=[scale, scale], invert=[invert])
+                    if option:
+                        params['downscaleFiltering'] = ('option', option)
+                    ctx = transform_ctx(**params)
+                    rows = nk.conv_transform(ctx, 'Transform1')[3]
+                    name = option or 'supersampling'
+                    if down and name != 'exact':
+                        self.assertIn('downscale filtering %s' % name, rows[1])
+                        self.assertEqual(
+                            rows[-1], 'approximate (downscale filtering %s,'
+                            ' which the reference doesn\'t have, scales down)'
+                            % name)
+                    else:
+                        # on the reference's table entries
+                        self.assertEqual(rows[-1], 'exact')
+
+    def test_scales_down(self):
+        # a scale of 2 scales nothing down, unless it is skewed or animated
+        # (an animated rotation included): the values then change
+        for change, down in (({}, False), ({'skewX': [0.2]}, True),
+                             ({'skewY': [0.2]}, True), ('scale', True),
+                             ('rotate', True)):
+            with self.subTest(change=change):
+                params = dict(scale=[2.0, 2.0])
+                if isinstance(change, dict):
+                    params.update(change)
+                ctx = transform_ctx(**params)
+                if isinstance(change, str):
+                    ctx.animated = lambda node, name, dim=0, c=change: (
+                        name == c)
+                self.assertEqual(nk.transform_scales_down(ctx, 'Transform1'),
+                                 down)
+
     def test_border_pixels(self):
         # a sub-pixel translation with black outside: the reference repeats
         # the edge, as Rows (compat) does, not the other options

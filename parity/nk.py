@@ -1127,28 +1127,36 @@ def conv_transform(ctx, node):
         ctx.animated(node, 'translate', d) or ctx.v(node, 'translate', d) % 1
         for d in range(2)
     )
-    downscale = ctx.opt(node, 'downscaleFiltering')
+    # Downscale Filtering; a plug-in older than the parameter supersamples
+    downscale = ctx.opt(node, 'downscaleFiltering') or 'supersampling'
     if (
         knobs['filter'] != 'impulse'
         and downscale not in ('rows', 'rowsCompat')
-        and not table_exact(ctx, node)
+        and not (
+            table_exact(ctx, node)
+            and (downscale == 'exact' or not transform_scales_down(ctx, node))
+        )
     ):
         # the same kernel in both hosts (cubic: B = 0, C = 0, bit-identical
-        # weights)
+        # weights), read from the reference's table
         rows.append(
-            'downscale filtering %s: the plug-in evaluates the filter at the'
-            ' exact positions, and widens it by exactly 1 / scale when scaling'
-            ' down; the reference reads the same kernel from a table of 64'
-            ' entries per pixel, along the output rows, every round(64 x scale)'
-            ' entries when scaling down, as the plug-in\'s downscale filtering'
-            ' "rows" does (which matches it to about 1e-08), and "rowsCompat"'
-            ' with its defects'
-            % (downscale or 'absent (an older plug-in: exact)')
+            'the reference reads the kernel from a table of 64 entries per'
+            ' pixel, along the output rows, every round(64 x scale) entries'
+            ' when scaling down, as the plug-in\'s downscale filtering "rows"'
+            ' does (which matches it to about 1e-08), and "rowsCompat" with its'
+            ' defects; the plug-in\'s downscale filtering %s evaluates the'
+            ' filter at the exact positions, %s'
+            % (downscale, DOWNSCALE_WHEN_SCALED_DOWN[downscale])
         )
         exact = (
             'approximate (filter sampled exactly, the reference through a'
             ' 1/64-pixel table)'
         )
+        if downscale != 'exact' and transform_scales_down(ctx, node):
+            exact = (
+                'approximate (downscale filtering %s, which the reference'
+                ' doesn\'t have, scales down)' % downscale
+            )
     # (Rows (compat) repeats the edge on these as the reference does)
     if (
         pure_translation
@@ -1175,6 +1183,43 @@ def conv_transform(ctx, node):
     if ctx.v(node, 'transformAmount') != 1.0:
         raise Refused('transformAmount')
     return ('Transform', knobs, {0: 'Source'}, rows + [exact])
+
+
+# What the plug-in's Downscale Filtering options do where the transform scales
+# down (SupportExt doc/filtering.md), besides Rows and Rows (compat)
+DOWNSCALE_WHEN_SCALED_DOWN = {
+    'exact': 'and widens it by exactly 1 / scale when scaling down',
+    'supersampling': (
+        'and when scaling down averages a grid of 1 to 81 samples per axis'
+        ' over each pixel\'s footprint (one unwidened sample down to a scale'
+        ' of 0.577), which the reference doesn\'t do'
+    ),
+    'feline': (
+        'and when scaling down filters each pixel\'s footprint with an'
+        ' elliptical Gaussian (Feline), which the reference doesn\'t do'
+    ),
+    'none': (
+        'and when scaling down takes one unwidened sample per pixel, which the'
+        ' reference doesn\'t do'
+    ),
+}
+
+
+def transform_scales_down(ctx, node):
+    """True unless the Transform is known not to scale anything down.
+
+    A still transform without skew whose scales are all at least 1 (at most 1
+    with Invert) scales nothing down: its rotation keeps the distances.
+    """
+    names = (('scale', 2), ('rotate', 1), ('skewX', 1), ('skewY', 1))
+    if any(ctx.animated(node, n, d) for n, k in names for d in range(k)):
+        return True
+    if ctx.v(node, 'skewX') or ctx.v(node, 'skewY'):
+        return True
+    scales = [abs(ctx.v(node, 'scale', d)) for d in range(2)]
+    if ctx.v(node, 'invert'):
+        return any(s > 1 for s in scales)
+    return any(s < 1 for s in scales)
 
 
 def table_exact(ctx, node):
