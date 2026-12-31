@@ -217,7 +217,7 @@ typedef struct OfxsGPUTransformParams
     OfxsGPUTransformMatrix m; // the transform, which the kernels copy to private memory for the device functions
 } OfxsGPUTransformParams;
 
-// The state planes of ofxsGPUTransformMotionBlur, each 4 floats per pixel
+// The state planes of the motion blur (ofxsGPUMotionBlurPixel), each 4 floats per pixel
 #define OFXS_GPU_MB_COUNTS 0 // the samples taken, the target count, the classes of the four channels (5 bits each)
 #define OFXS_GPU_MB_F_HI 1 // each channel's sum of its samples' limits, finite part, times 2^-12: hi
 #define OFXS_GPU_MB_F_LO 2 // lo
@@ -227,7 +227,7 @@ typedef struct OfxsGPUTransformParams
                           // minus the -inf ones', times 2^-12
 #define OFXS_GPU_MB_PLANES 6
 
-// ofxsGPUTransformMotionBlur (gpu/ofxsGPUTransform3x3.h, doc/gpu-filters.md, Section 8.2): one batch of the motion
+// ofxsGPUMotionBlurPixel (gpu/ofxsGPUTransform3x3.h, doc/gpu-filters.md, Section 8.2): one batch of the motion
 // blur's samples over the launch window, the transforms in a table (buffer 3), each pixel's state in a scratch buffer
 typedef struct OfxsGPUMotionBlurParams
 {
@@ -238,7 +238,7 @@ typedef struct OfxsGPUMotionBlurParams
     int minIt; // N_min, max(13, floor(N_max / 3))
     int seed; // the bits of the unsigned floor(65536 Motion Blur), the constant of the pixels' seeds
     float maxErr2[2]; // the squared target error (Motion Blur / 1000)^2 times 2^-12, hi then lo (normalized samples)
-    int path; // OFXS_GPU_DOWNSCALE_NONE, _SUPERSAMPLING, _EXACT or _FELINE: the samples' path
+    int path; // OFXS_GPU_DOWNSCALE_NONE, _SUPERSAMPLING, _EXACT or _FELINE: the samples' path, whose kernel runs
     int plain; // 1: Bilinear and Cubic without their limit (ofxsGPUInterpolateAs)
     int batch; // the samples per pixel of this launch, at most
     int first; // 1: the first launch: the state starts from no sample
@@ -249,8 +249,8 @@ typedef struct OfxsGPUMotionBlurParams
     int statePlane; // the floats of one plane of the state (OFXS_GPU_MB_*)
 } OfxsGPUMotionBlurParams;
 
-// ofxsGPUTransformPixelMap (gpu/ofxsGPUTransform3x3.h): the copy of a pixel map, the source pixel (xx x + xy y + x0,
-// yx x + yy y + y0) at output pixel (x, y) (Transform3x3PixelMap), clamped to the bounds without Black Outside
+// ofxsGPUTransformPixelMap (gpu/ofxsGPUTransformPixelMap.h): the copy of a pixel map, the source pixel (xx x + xy y
+// + x0, yx x + yy y + y0) at output pixel (x, y) (Transform3x3PixelMap), clamped to the bounds without Black Outside
 typedef struct OfxsGPUPixelMapParams
 {
     OfxsGPUWindow win;

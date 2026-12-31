@@ -18,12 +18,15 @@
  * ***** END LICENSE BLOCK ***** */
 
 /*
- * The kernels of Transform3x3's GPU render (doc/gpu-filters.md, Section 8), in the kernel dialect, besides the
- * per-pixel paths of ofxsGPUResample.h:
- * - ofxsGPUTransformMotionBlur, the motion blur's adaptive sampling of the shutter (renderRowsMotionBlur, Section
- *   8.2), in batches of samples across launches (Section 7.3);
- * - ofxsGPUTransformPixelMap, the copy of a pixel map (renderPixelCopy): integer translations, quarter turns and
- *   flips, and the pass-through.
+ * The functions of the motion blur of Transform3x3's GPU render (doc/gpu-filters.md, Section 8.2), in the kernel
+ * dialect: the samples' seeds and indices, one sample by any of the per-pixel paths, and the motion blur of a pixel. It
+ * defines no kernel: the render's kernels are those of ofxsGPUTransformMotionBlurNone.h,
+ * ofxsGPUTransformMotionBlurSuper.h, ofxsGPUTransformMotionBlurExact.h and ofxsGPUTransformMotionBlurFeline.h, the
+ * motion blur's adaptive sampling of the shutter (renderRowsMotionBlur) with each per-pixel path, in batches of samples
+ * across launches (Section 7.3);
+ * ofxsGPUTransformPixelMap.h, the copy of a pixel map (renderPixelCopy): integer translations, quarter turns and flips,
+ * and the pass-through; and the per-pixel paths, ofxsGPUTransformNone.h, ofxsGPUTransformSuper.h,
+ * ofxsGPUTransformExact.h and ofxsGPUTransformFeline.h.
  */
 
 #ifndef openfx_supportext_gpu_ofxsGPUTransform3x3_h
@@ -126,22 +129,23 @@ ofxsGPUMotionBlurSample(OFXS_GPU_CONSTANT const OfxsGPUTransformParams* p,
     }
 }
 
-// The motion blur of the output pixels (renderRowsMotionBlur without weights), one batch of at most p->batch samples
-// per pixel. buffers: 1 src, 2 dst (t.dstDesc, written by the last launch), 3 the N transforms, 4 the state: plane k
-// (OFXS_GPU_MB_*) of the pixel (x, y) at k statePlane + ((y - stateY) stateStride + x - stateX) 4. A pixel is done when
-// its count reaches the target and the check of the variance doesn't raise it; the later launches skip it.
-OFXS_GPU_KERNEL(ofxsGPUTransformMotionBlur)(OFXS_GPU_ARG_PARAMS(OfxsGPUMotionBlurParams, p),
-                                            OFXS_GPU_ARG_BUFFER(const OFXS_GPU_UINT8, src, 1),
-                                            OFXS_GPU_ARG_BUFFER(OFXS_GPU_UINT8, dst, 2),
-                                            OFXS_GPU_ARG_BUFFER(const OfxsGPUTransformMatrix, table, 3),
-                                            OFXS_GPU_ARG_BUFFER(float, st, 4) OFXS_GPU_KERNEL_IDS)
+// The motion blur of the output pixel (x, y) of the window (renderRowsMotionBlur without weights) by the per-pixel path
+// path (OFXS_GPU_DOWNSCALE_NONE, _SUPERSAMPLING, _EXACT or _FELINE), one batch of at most p->batch samples. buffers:
+// src, dst (t.dstDesc, written by the last launch), table the N transforms, st the state: plane k (OFXS_GPU_MB_*) of
+// the pixel (x, y) at k statePlane + ((y - stateY) stateStride + x - stateX) 4. A pixel is done when its count reaches
+// the target and the check of the variance doesn't raise it; the later launches skip it. Each path has its kernel,
+// whose path is a constant (ofxsGPUTransformMotionBlurNone.h and the others), so that its program builds that path
+// only.
+OFXS_GPU_FUNC void
+ofxsGPUMotionBlurPixel(OFXS_GPU_CONSTANT const OfxsGPUMotionBlurParams* p,
+                       OFXS_GPU_GLOBAL const OFXS_GPU_UINT8* src,
+                       OFXS_GPU_GLOBAL OFXS_GPU_UINT8* dst,
+                       OFXS_GPU_GLOBAL const OfxsGPUTransformMatrix* table,
+                       OFXS_GPU_GLOBAL float* st,
+                       int path,
+                       int x,
+                       int y)
 {
-    const int x = p->win.x1 + OFXS_GPU_ID_X;
-    const int y = p->win.y1 + OFXS_GPU_ID_Y;
-
-    if ( (x >= p->win.x2) || (y >= p->win.y2) ) {
-        return;
-    }
     OFXS_GPU_CONSTANT const OfxsGPUTransformParams* t = &p->t;
     const int n = t->dstDesc.nComponents;
     const OFXS_GPU_INT64 i = ( (OFXS_GPU_INT64)(y - p->stateY) * p->stateStride + (x - p->stateX) ) * 4;
@@ -176,7 +180,7 @@ OFXS_GPU_KERNEL(ofxsGPUTransformMotionBlur)(OFXS_GPU_ARG_PARAMS(OfxsGPUMotionBlu
         const int ti = ofxsGPUMotionBlurIndex(k, seed0 + (unsigned int)k, p->matrices, p->minIt);
         const OfxsGPUTransformMatrix mat = table[ti];
         float v[4];
-        ofxsGPUMotionBlurSample(t, &mat, src, p->path, p->plain, x, y, n, v);
+        ofxsGPUMotionBlurSample(t, &mat, src, path, p->plain, x, y, n, v);
         // the limits of a NaN plain sample: the limit-aware sample (the CPU's replay)
         int nan = 0;
         for (int c = 0; c < n; ++c) {
@@ -184,7 +188,7 @@ OFXS_GPU_KERNEL(ofxsGPUTransformMotionBlur)(OFXS_GPU_ARG_PARAMS(OfxsGPUMotionBlu
         }
         float l[4] = { v[0], v[1], v[2], v[3] };
         if (nan && p->plain) {
-            ofxsGPUMotionBlurSample(t, &mat, src, p->path, 0, x, y, n, l);
+            ofxsGPUMotionBlurSample(t, &mat, src, path, 0, x, y, n, l);
         }
         for (int c = 0; c < n; ++c) {
             const float s = v[c];
@@ -277,36 +281,6 @@ OFXS_GPU_KERNEL(ofxsGPUTransformMotionBlur)(OFXS_GPU_ARG_PARAMS(OfxsGPUMotionBlu
             w = 0.f;
         }
         ofxsGPUStore(&t->dstDesc, dst, x, y, c, w * dstMax);
-    }
-}
-
-// The copy of the pixel map of an inverse transform (renderPixelCopy): output pixel (x, y) is source pixel (xx x + xy y
-// + x0, yx x + yy y + y0), clamped to the source's bounds without Black Outside, black outside them, as stored (NaN and
-// -0 included), then the clip of the negative values. buffers: 1 src, 2 dst (with src's depth and components).
-OFXS_GPU_KERNEL(ofxsGPUTransformPixelMap)(OFXS_GPU_ARG_PARAMS(OfxsGPUPixelMapParams, p),
-                                          OFXS_GPU_ARG_BUFFER(const OFXS_GPU_UINT8, src, 1),
-                                          OFXS_GPU_ARG_BUFFER(OFXS_GPU_UINT8, dst, 2) OFXS_GPU_KERNEL_IDS)
-{
-    const int x = p->win.x1 + OFXS_GPU_ID_X;
-    const int y = p->win.y1 + OFXS_GPU_ID_Y;
-
-    if ( (x >= p->win.x2) || (y >= p->win.y2) ) {
-        return;
-    }
-    OFXS_GPU_INT64 sx = (OFXS_GPU_INT64)p->xx * x + (OFXS_GPU_INT64)p->xy * y + p->x0;
-    OFXS_GPU_INT64 sy = (OFXS_GPU_INT64)p->yx * x + (OFXS_GPU_INT64)p->yy * y + p->y0;
-    if (!p->blackOutside) {
-        sx = ofxsGPUClampI64(sx, p->srcDesc.x1, (OFXS_GPU_INT64)p->srcDesc.x2 - 1);
-        sy = ofxsGPUClampI64(sy, p->srcDesc.y1, (OFXS_GPU_INT64)p->srcDesc.y2 - 1);
-    }
-    float v[4];
-    ofxsGPUFetchPixelRaw(&p->srcDesc, src, sx, sy, v);
-    for (int c = 0; c < p->dstDesc.nComponents; ++c) {
-        float w = v[c];
-        if ( p->clipNegative && (w < 0.f) ) {
-            w = 0.f;
-        }
-        ofxsGPUStore(&p->dstDesc, dst, x, y, c, w);
     }
 }
 

@@ -21,8 +21,10 @@
 /*
  * The per-pixel interpolation of the resampling filters of ofxsFilter.h on the GPU (doc/gpu-filters.md, Sections 3
  * to 5.1), in the kernel dialect: the source position in float-float, the weights of the 13 filters, the separable
- * sums of the taps, the clamps, and the CPU's limit rule and overflow recomputation for non-finite results. The
- * kernel ofxsGPUTransformNone renders Downscale Filtering None: one sample per output pixel.
+ * sums of the taps, the clamps, and the CPU's limit rule and overflow recomputation for non-finite results. It defines
+ * no kernel: the per-pixel kernels are in headers of their own (ofxsGPUTransformNone.h, ofxsGPUTransformSuper.h,
+ * ofxsGPUTransformExact.h, ofxsGPUTransformFeline.h and ofxsGPUTransformRows.h), so that a program that includes only
+ * this header builds none of them (doc/gpu-layer.md, Section 5).
  *
  * The arithmetic is mixed (Sections 4 and 7.2): float-float positions, float weights and float sums of the taps in the
  * CPU's order (Section 4.2), and the exact evaluation in float-float where a float sum isn't finite.
@@ -737,35 +739,6 @@ ofxsGPUSourcePosition(OFXS_GPU_PRIVATE const OfxsGPUTransformMatrix* m,
     *fy = ofxsGPUFFDiv(t[1], t[2]);
 
     return 1;
-}
-
-// buffers: 1 src, 2 dst; dst has src's components
-OFXS_GPU_KERNEL(ofxsGPUTransformNone)(OFXS_GPU_ARG_PARAMS(OfxsGPUTransformParams, p),
-                                      OFXS_GPU_ARG_BUFFER(const OFXS_GPU_UINT8, src, 1),
-                                      OFXS_GPU_ARG_BUFFER(OFXS_GPU_UINT8, dst, 2) OFXS_GPU_KERNEL_IDS)
-{
-    const int x = p->win.x1 + OFXS_GPU_ID_X;
-    const int y = p->win.y1 + OFXS_GPU_ID_Y;
-
-    if ( (x >= p->win.x2) || (y >= p->win.y2) ) {
-        return;
-    }
-    const OfxsGPUTransformMatrix mat = p->m; // the transform, in private memory for the device functions
-    OFXS_GPU_PRIVATE const OfxsGPUTransformMatrix* m = &mat;
-    const int n = p->dstDesc.nComponents;
-    const float dstMax = ofxsGPUMaxValue(p->dstDesc.depth);
-    OfxsGPUFF fx;
-    OfxsGPUFF fy;
-    OfxsGPUFF t[3];
-    const int front = ofxsGPUSourcePosition(m, x - p->origin[0], y - p->origin[1], &fx, &fy, t);
-    const OfxsGPUFootprint fp = ofxsGPUFootprintOf(p, p->filter, fx, fy); // (at 0, 0 behind the camera, unused)
-    for (int c = 0; c < n; ++c) {
-        float v = front ? ofxsGPUInterpolate(p, src, p->filter, &fp, c) : 0.f;
-        if ( p->clipNegative && (v < 0.f) ) {
-            v = 0.f;
-        }
-        ofxsGPUStore(&p->dstDesc, dst, x, y, c, v * dstMax);
-    }
 }
 
 // ---- Supersampling with Box, and Black Outside's antialiased edge (doc/gpu-filters.md, Sections 3.2, 4.3, 5.2) ----
@@ -3051,101 +3024,6 @@ ofxsGPUDownscaleStore(OFXS_GPU_CONSTANT const OfxsGPUTransformParams* p,
         }
         ofxsGPUStore(&p->dstDesc, dst, x, y, c, w * dstMax);
     }
-}
-
-// The kernels of the per-pixel downscale paths (ofxsGPUDownscaleSetup, then the path, then clipNegative), as
-// transform3x3InterpolateRow renders them. buffers: 1 src, 2 dst (with src's components), and for Rows 3 the filter's
-// table. ofxsGPUTransformSuper: Downscale Filtering Supersampling (ofxsFilterInterpolate2DSuper with Box's corners);
-// ofxsGPUTransformExact: Exact (ofxsFilterInterpolate2DPrefilter); ofxsGPUTransformFeline: Feline per pixel
-// (ofxsFilterInterpolate2DFeline); ofxsGPUTransformRows: Rows per pixel (ofxsFilterInterpolate2DRows), Box
-// supersampled. p->downscale says which, for the edge.
-OFXS_GPU_KERNEL(ofxsGPUTransformSuper)(OFXS_GPU_ARG_PARAMS(OfxsGPUTransformParams, p),
-                                       OFXS_GPU_ARG_BUFFER(const OFXS_GPU_UINT8, src, 1),
-                                       OFXS_GPU_ARG_BUFFER(OFXS_GPU_UINT8, dst, 2) OFXS_GPU_KERNEL_IDS)
-{
-    const int x = p->win.x1 + OFXS_GPU_ID_X;
-    const int y = p->win.y1 + OFXS_GPU_ID_Y;
-
-    if ( (x >= p->win.x2) || (y >= p->win.y2) ) {
-        return;
-    }
-    const OfxsGPUTransformMatrix mat = p->m; // the transform, in private memory for the device functions
-    OFXS_GPU_PRIVATE const OfxsGPUTransformMatrix* m = &mat;
-    float v[4] = { 0.f, 0.f, 0.f, 0.f };
-    OfxsGPUFF fx = OFXS_GPU_ZERO, fy = OFXS_GPU_ZERO, J[4] = OFXS_GPU_ZERO;
-    int jcase = 0;
-    if ( ofxsGPUDownscaleSetup(p, m, x, y, &fx, &fy, J, &jcase) ) {
-        ofxsGPUSuper(p, m, src, x, y, fx, fy, J, jcase, p->dstDesc.nComponents, v, 0);
-    }
-    ofxsGPUDownscaleStore(p, dst, x, y, v);
-}
-
-OFXS_GPU_KERNEL(ofxsGPUTransformExact)(OFXS_GPU_ARG_PARAMS(OfxsGPUTransformParams, p),
-                                       OFXS_GPU_ARG_BUFFER(const OFXS_GPU_UINT8, src, 1),
-                                       OFXS_GPU_ARG_BUFFER(OFXS_GPU_UINT8, dst, 2) OFXS_GPU_KERNEL_IDS)
-{
-    const int x = p->win.x1 + OFXS_GPU_ID_X;
-    const int y = p->win.y1 + OFXS_GPU_ID_Y;
-
-    if ( (x >= p->win.x2) || (y >= p->win.y2) ) {
-        return;
-    }
-    const OfxsGPUTransformMatrix mat = p->m; // the transform, in private memory for the device functions
-    OFXS_GPU_PRIVATE const OfxsGPUTransformMatrix* m = &mat;
-    float v[4] = { 0.f, 0.f, 0.f, 0.f };
-    OfxsGPUFF fx = OFXS_GPU_ZERO, fy = OFXS_GPU_ZERO, J[4] = OFXS_GPU_ZERO;
-    int jcase = 0;
-    if ( ofxsGPUDownscaleSetup(p, m, x, y, &fx, &fy, J, &jcase) ) {
-        ofxsGPUExact(p, m, src, x, y, fx, fy, J, jcase, p->clampRange, p->dstDesc.nComponents, v);
-    }
-    ofxsGPUDownscaleStore(p, dst, x, y, v);
-}
-
-OFXS_GPU_KERNEL(ofxsGPUTransformFeline)(OFXS_GPU_ARG_PARAMS(OfxsGPUTransformParams, p),
-                                        OFXS_GPU_ARG_BUFFER(const OFXS_GPU_UINT8, src, 1),
-                                        OFXS_GPU_ARG_BUFFER(OFXS_GPU_UINT8, dst, 2) OFXS_GPU_KERNEL_IDS)
-{
-    const int x = p->win.x1 + OFXS_GPU_ID_X;
-    const int y = p->win.y1 + OFXS_GPU_ID_Y;
-
-    if ( (x >= p->win.x2) || (y >= p->win.y2) ) {
-        return;
-    }
-    const OfxsGPUTransformMatrix mat = p->m; // the transform, in private memory for the device functions
-    OFXS_GPU_PRIVATE const OfxsGPUTransformMatrix* m = &mat;
-    float v[4] = { 0.f, 0.f, 0.f, 0.f };
-    OfxsGPUFF fx = OFXS_GPU_ZERO, fy = OFXS_GPU_ZERO, J[4] = OFXS_GPU_ZERO;
-    int jcase = 0;
-    if ( ofxsGPUDownscaleSetup(p, m, x, y, &fx, &fy, J, &jcase) ) {
-        ofxsGPUFeline(p, m, src, x, y, fx, fy, J, jcase, p->dstDesc.nComponents, v);
-    }
-    ofxsGPUDownscaleStore(p, dst, x, y, v);
-}
-
-OFXS_GPU_KERNEL(ofxsGPUTransformRows)(OFXS_GPU_ARG_PARAMS(OfxsGPUTransformParams, p),
-                                      OFXS_GPU_ARG_BUFFER(const OFXS_GPU_UINT8, src, 1),
-                                      OFXS_GPU_ARG_BUFFER(OFXS_GPU_UINT8, dst, 2),
-                                      OFXS_GPU_ARG_BUFFER(const float, table, 3) OFXS_GPU_KERNEL_IDS)
-{
-    const int x = p->win.x1 + OFXS_GPU_ID_X;
-    const int y = p->win.y1 + OFXS_GPU_ID_Y;
-
-    if ( (x >= p->win.x2) || (y >= p->win.y2) ) {
-        return;
-    }
-    const OfxsGPUTransformMatrix mat = p->m; // the transform, in private memory for the device functions
-    OFXS_GPU_PRIVATE const OfxsGPUTransformMatrix* m = &mat;
-    float v[4] = { 0.f, 0.f, 0.f, 0.f };
-    OfxsGPUFF fx = OFXS_GPU_ZERO, fy = OFXS_GPU_ZERO, J[4] = OFXS_GPU_ZERO;
-    int jcase = 0;
-    if ( ofxsGPUDownscaleSetup(p, m, x, y, &fx, &fy, J, &jcase) ) {
-        if (p->filter == OFXS_GPU_FILTER_BOX) {
-            ofxsGPUSuper(p, m, src, x, y, fx, fy, J, jcase, p->dstDesc.nComponents, v, 0);
-        } else {
-            ofxsGPURows(p, src, table, fx, fy, J, p->dstDesc.nComponents, v);
-        }
-    }
-    ofxsGPUDownscaleStore(p, dst, x, y, v);
 }
 
 #endif // openfx_supportext_gpu_ofxsGPUResample_h

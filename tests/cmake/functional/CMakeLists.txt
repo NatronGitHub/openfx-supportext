@@ -711,6 +711,43 @@ find_package(Threads REQUIRED)
 target_link_libraries(functional_gpu_resample PRIVATE Threads::Threads)
 sx_test_optimise(functional_gpu_resample)
 set_tests_properties(functional_gpu_resample PROPERTIES PROCESSORS 4 ENVIRONMENT "SX_GPU_RESAMPLE_THREADS=4")
+# functional_gpu_kernel_headers: each header of gpu/ defines no kernel or one named after it, but ofxsGPUBasics.h,
+# and none includes a header that defines a kernel (gpu_kernel_headers.cmake, doc/gpu-layer.md Section 5), so that a
+# program builds only the kernels whose headers it lists. The same scan stops on planted copies:
+# functional_gpu_kernel_headers_planted on a header of two kernels (the second written with a blank before its
+# parenthesis), _planted_include on a header of functions that includes a kernel header (as "./header"),
+# _planted_basics on an ofxsGPUBasics.h with a fifth kernel, _planted_empty on a directory without headers and
+# _planted_missing on one that doesn't exist
+add_test(NAME functional_gpu_kernel_headers
+         COMMAND "${CMAKE_COMMAND}" "-DDIR=${SX_SUPPORTEXT_DIR}/gpu" -P "${CMAKE_CURRENT_SOURCE_DIR}/gpu_kernel_headers.cmake")
+set(_planted "${CMAKE_CURRENT_BINARY_DIR}/gpu_kernel_headers_planted")
+file(WRITE "${_planted}/two/ofxsGPUTransformNone.h"
+     "OFXS_GPU_KERNEL(ofxsGPUTransformNone)(int a)\n{\n}\nOFXS_GPU_KERNEL (ofxsGPUTransformRows)(int a)\n{\n}\n")
+file(WRITE "${_planted}/include/ofxsGPUTransformNone.h" "OFXS_GPU_KERNEL(ofxsGPUTransformNone)(int a)\n{\n}\n")
+file(WRITE "${_planted}/include/ofxsGPUResample.h" "#include \"./ofxsGPUTransformNone.h\"\n")
+file(WRITE "${_planted}/basics/ofxsGPUBasics.h"
+     "OFXS_GPU_KERNEL(ofxsGPUCopyMaskMix)(int a)\n{\n}\nOFXS_GPU_KERNEL(ofxsGPUFilter1D)(int a)\n{\n}\n"
+     "OFXS_GPU_KERNEL(ofxsGPUGather2D)(int a)\n{\n}\nOFXS_GPU_KERNEL(ofxsGPUProbeSubnormals)(int a)\n{\n}\n"
+     "OFXS_GPU_KERNEL(ofxsGPUTransformFeline)(int a)\n{\n}\n")
+file(MAKE_DIRECTORY "${_planted}/empty")
+foreach(_case two include basics empty missing)
+  set(_name functional_gpu_kernel_headers_planted)
+  if(NOT _case STREQUAL "two")
+    string(APPEND _name "_${_case}")
+  endif()
+  add_test(NAME ${_name}
+           COMMAND "${CMAKE_COMMAND}" "-DDIR=${_planted}/${_case}" -P "${CMAKE_CURRENT_SOURCE_DIR}/gpu_kernel_headers.cmake")
+endforeach()
+set_tests_properties(functional_gpu_kernel_headers_planted PROPERTIES
+                     PASS_REGULAR_EXPRESSION "ofxsGPUTransformNone.h: ofxsGPUTransformNone;ofxsGPUTransformRows\n")
+set_tests_properties(functional_gpu_kernel_headers_planted_include PROPERTIES
+                     PASS_REGULAR_EXPRESSION "ofxsGPUResample.h: includes ofxsGPUTransformNone.h\n")
+set_tests_properties(functional_gpu_kernel_headers_planted_basics PROPERTIES
+                     PASS_REGULAR_EXPRESSION "ofxsGPUBasics.h:[ \n]+ofxsGPUCopyMaskMix;[^\n]*ofxsGPUTransformFeline")
+set_tests_properties(functional_gpu_kernel_headers_planted_empty PROPERTIES PASS_REGULAR_EXPRESSION "/empty:[ \n]+no header")
+set_tests_properties(functional_gpu_kernel_headers_planted_missing PROPERTIES
+                     PASS_REGULAR_EXPRESSION "/missing:[ \n]+no header")
+
 # functional_gpu_one_writer: no SupportExt source writes or names the GPU "supported" properties outside
 # ofxsGPUDescribe and GPUInstanceDecision (gpu_one_writer.cmake, doc/gpu-filters.md Section 9.4);
 # functional_gpu_one_writer_planted: the same scan stops on a copy of a source with one use planted, and
@@ -1036,7 +1073,9 @@ foreach(_d IN LISTS _sx_resample_devices)
   set(_t functional_gpu_resample_device${_suffix})
   sx_test_program(${_t} gpu_resample.cpp ${_file})
   supportext_add_sources(${_t} COMPONENTS GPU ${_component} GPU_REFERENCE)
-  supportext_gpu_kernels(${_t} sxGPUResampleKernels SOURCES "${SX_SUPPORTEXT_DIR}/gpu/ofxsGPUResample.h")
+  set(_k "${SX_SUPPORTEXT_DIR}/gpu/ofxsGPUTransform")
+  supportext_gpu_kernels(${_t} sxGPUResampleKernels
+                         SOURCES "${_k}None.h" "${_k}Super.h" "${_k}Exact.h" "${_k}Feline.h" "${_k}Rows.h")
   target_compile_definitions(${_t} PRIVATE SX_RESAMPLE_DEVICE=1)
   if(_component MATCHES "GPU_HIP|GPU_SYCL")
     target_compile_definitions(${_t} PRIVATE OFXS_GPU_PROVISIONAL_APIS=1)

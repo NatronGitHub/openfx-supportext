@@ -894,6 +894,19 @@ class MaskTest(unittest.TestCase):
                          [('R', 'net.sf.openfx.Ramp refused (mask not'
                                 ' converted: R)')])
 
+        # so does a mask that the context itself refuses, which the converter
+        # never read
+        def refused_mask(node):
+            raise nk.Refused('mask channel Z of %s' % node)
+
+        ctx.placeholders = []
+        ctx.mask = refused_mask
+        _, conv, _ = nk.emit(ctx, ['Src', 'Matte', 'R'])
+        self.assertEqual(conv['R'][0], 'NoOp')
+        self.assertEqual(ctx.placeholders,
+                         [('R', 'net.sf.openfx.Ramp refused (mask channel Z of'
+                                ' R)')])
+
 
 class PlaneTest(unittest.TestCase):
     """A node on a layer: an Expression reads it into rgba, a Copy writes it."""
@@ -1055,6 +1068,7 @@ TRANSFORM_2D = {  # ofxsTransformInteract, Transform3x3
     'translate': [0.0, 0.0],
     'rotate': [0.0],
     'scale': [1.0, 1.0],
+    'uniform': [False],
     'skewX': [0.0],
     'skewY': [0.0],
     'skewOrder': ('option', 'XY'),
@@ -1088,8 +1102,9 @@ DEFAULTS = {
            for n in ('Saturation', 'Contrast', 'Gamma', 'Gain', 'Offset')}),
         ('Source', 'Mask')),
     'net.sf.cimg.CImgBlur': (5, 'GroupBody', dict(
-        MASK_MIX, **PREMULT, size=[0.0, 0.0], boundary=('option', 'black'),
-        filter=('option', 'firgaussian'), cropToFormat=[True]),
+        MASK_MIX, **PREMULT, size=[0.0, 0.0], uniform=[False],
+        boundary=('option', 'black'), filter=('option', 'firgaussian'),
+        cropToFormat=[True]),
         ('Source', 'Mask')),
     'net.sf.cimg.CImgDilate': (3, 'Dilate', dict(MASK_MIX, size=[0, 0]),
                                ('Source', 'Mask')),
@@ -1176,6 +1191,7 @@ DEFAULTS = {
         'replace': [False], 'rampType': ('option', 'none'),
         'rampColor1': rgba(1.0), 'transformTranslate': [0.0, 0.0],
         'transformRotate': [0.0], 'transformScale': [1.0, 1.0],
+        'transformScaleUniform': [False],
         'transformSkewX': [0.0], 'transformSkewY': [0.0],
         'transformCenter': [W / 2, H / 2], 'transformAmount': [1.0],
     }, ()),
@@ -1289,6 +1305,14 @@ def at_defaults(plugin, **params):
     return nk.convert(ctx, 'N')
 
 
+def godrays_rows(version, **params):
+    """The mapping rows of a GodRays, Black Outside on, params changed."""
+    plugin = 'net.sf.openfx.GodRays'
+    base = {**DEFAULTS[plugin][2], 'black_outside': [True], **params}
+    ctx = DefaultsCtx({'N': (plugin, base, {})}, {'N': version}, {})
+    return nk.convert(ctx, 'N')[3]
+
+
 def refused_at_defaults(test, regex, plugin, **params):
     """Checks that at_defaults() refuses the values: a placeholder (regex)."""
     version, _, base, _ = DEFAULTS[plugin]
@@ -1329,6 +1353,91 @@ class ParametersKeptTest(unittest.TestCase):
         refused_at_defaults(self, 'GodRays clamp', plugin, clamp=[True])
         refused_at_defaults(self, 'GodRays deringing', plugin,
                             deringing=[True])
+
+    def test_godrays_version_1_colours(self):
+        # version 1's colours are the reference's at Gamma 1, and for equal
+        # colours above the floors, 0.001 and 0.001^(1/Gamma)
+        for version, gamma, start, end, differs in (
+            (1, 2.0, 1.0, 0.5, True),
+            (1, 1.0, 1.0, 0.5, False),
+            (1, 2.0, 1.0, 1.0, False),
+            (1, 2.0, 0.0, 0.0, True),
+            (1, 2.0, 0.02, 0.02, True),
+            (1, 1.0, 0.0, 0.0, False),
+            (1, 0.0, 0.5, 0.5, False),
+            (1, 0.0, 0.0, 0.0, True),
+            (2, 2.0, 1.0, 0.5, False),
+        ):
+            with self.subTest(version=version, gamma=gamma, start=start,
+                              end=end):
+                rows = godrays_rows(version, gamma=[gamma] * 4,
+                                    fromColor=[start] * 4, toColor=[end] * 4)
+                self.assertEqual('power mean' in ' '.join(rows), differs)
+                self.assertEqual(
+                    rows[-1],
+                    'approximate (colours, sampling)' if differs
+                    else 'approximate (sampling)')
+
+        # each component counts, and so does an animated Gamma, even one that
+        # is 1 at the converted frame
+        rows = godrays_rows(1, gamma=[1.0, 1.0, 2.0, 1.0], toColor=[0.5] * 4)
+        self.assertIn('power mean', ' '.join(rows))
+        plugin = 'net.sf.openfx.GodRays'
+        params = dict(DEFAULTS[plugin][2], toColor=[0.5] * 4)
+        ctx = DefaultsCtx({'N': (plugin, params, {})}, {'N': 1}, {})
+        ctx.animated = lambda node, name, dim=0: name == 'gamma'
+        self.assertIn('power mean', ' '.join(nk.convert(ctx, 'N')[3]))
+
+    def test_godrays_version_1_scale(self):
+        # version 1's rays flip through the centre at a scale of 0 or less; a
+        # y scale that Uniform ignores doesn't count
+        for version, scale, uniform, differs in (
+            (1, [-0.5, 1.0], False, True),
+            (1, [1.0, 0.0], False, True),
+            (1, [0.5, -1.0], True, False),
+            (1, [0.5, 0.5], False, False),
+            (2, [-0.5, 1.0], False, False),
+        ):
+            with self.subTest(version=version, scale=scale, uniform=uniform):
+                rows = godrays_rows(version, scale=scale, uniform=[uniform])
+                self.assertEqual('flip through' in ' '.join(rows), differs)
+
+    def test_uniform_scale(self):
+        # Uniform: the x scale for both, whatever the y scale is
+        for plugin in ('net.sf.openfx.TransformPlugin',
+                       'net.sf.openfx.GodRays'):
+            for on, expected in ((True, '2'), (False, '{2 0.5}')):
+                with self.subTest(plugin=plugin, uniform=on):
+                    knobs = at_defaults(plugin, scale=[2.0, 0.5],
+                                        uniform=[on])[1]
+                    self.assertEqual(knobs['scale'], expected)
+                with self.subTest(plugin='SeNoise', uniform=on):
+                    group = at_defaults(
+                        'net.sf.openfx.SeNoise', transformScale=[2.0, 0.5],
+                        transformScaleUniform=[on])[1]['_g']
+                    self.assertEqual(group.nodes[0][2]['scale'], expected)
+        # Blur's size is canonical: x in pixels is divided by the pixel aspect
+        # ratio, y is not
+        plugin = 'net.sf.cimg.CImgBlur'
+        for par, on, expected in (
+            (1.0, True, '4'),
+            (1.0, False, '{4 1}'),
+            (2.0, True, '{2 4}'),
+            (2.0, False, '{2 1}'),
+        ):
+            with self.subTest(plugin=plugin, par=par, uniform=on):
+                params = dict(DEFAULTS[plugin][2], size=[4.0, 1.0],
+                              uniform=[on], filter=('option', 'box'),
+                              cropToFormat=[False],
+                              boundary=('option', 'nearest'))
+                ctx = DefaultsCtx({'N': (plugin, params, {})}, {'N': 5}, {})
+                ctx.par = par
+                self.assertEqual(nk.convert(ctx, 'N')[1]['size'], expected)
+        # the y scale that Uniform ignores scales nothing down
+        ctx = DefaultsCtx({'N': ('net.sf.openfx.TransformPlugin', dict(
+            TRANSFORM_2D, scale=[2.0, 0.5], uniform=[True]), {})}, {}, {})
+        self.assertFalse(nk.transform_scales_down(ctx, 'N'))
+        self.assertTrue(nk.table_exact(ctx, 'N'))
 
     def test_hsvtool_output_alpha(self):
         # each Output Alpha option, as the reference cases of openfx-misc
@@ -1545,13 +1654,14 @@ IGNORED = {
     'premultChannel': 'only with premult on',
     'premultInvert': 'only with premult on',
     'skewOrder': 'only with a skew',
+    'uniform': 'only with different scales (test_uniform_scale)',
+    'transformScaleUniform':
+        'only with different scales (test_uniform_scale)',
     'shutter': 'only with motion blur',
     ('net.sf.openfx.TransformPlugin', 'shutterOffset'):
         'only with motion blur',
     ('net.sf.openfx.TransformPlugin', 'downscaleFiltering'):
         'only when the transform scales down',
-    ('net.sf.openfx.NoisePlugin', 'transformScaleUniform'):
-        'only with a non-uniform scale',
     ('net.sf.openfx.NoisePlugin', 'color0'): 'only with a ramp',
     ('net.sf.openfx.NoisePlugin', 'p0'): 'only with a ramp',
     ('net.sf.openfx.NoisePlugin', 'p1'): 'only with a ramp',

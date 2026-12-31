@@ -19,7 +19,8 @@
 
 
 /*
- * The host side of the GPU resampling kernels (gpu/ofxsGPUResample.h, doc/gpu-filters.md): the parameter block of
+ * The host side of the GPU resampling kernels (gpu/ofxsGPUTransformNone.h and the other per-pixel kernel headers,
+ * over gpu/ofxsGPUResample.h; doc/gpu-filters.md): the parameter block of
  * ofxsGPUTransformNone from the inverse transform H in double, the filter and its options. Header-only; needs
  * ofxsFilter.h, not the GPU backends.
  */
@@ -541,14 +542,14 @@ constexpr double kOfxsGPUMotionBlurMinBandPixels = 65536.; // 2^16
 /// The rows of a block over which ofxsGPUTransformMotionBlurBands bounds the taps of a sample under a perspective
 constexpr int kOfxsGPUMotionBlurRowBlock = 32;
 
-/// The launches of the motion blur (ofxsGPUTransformMotionBlur, doc/gpu-filters.md, Section 7.3) over window, for the
-/// n inverse transforms H of its samples, at most samples per pixel, with the path (as ofxsGPUTransformPixelTaps takes
-/// it). Each row's count of one sample's taps is the largest over the transforms of ofxsGPUTransformBlockPixelTaps,
-/// over blocks of kOfxsGPUMotionBlurRowBlock rows (one bound per transform for an affine one): *batch, the samples per
-/// pixel of each launch, is the most that leaves bands of at least kOfxsGPUMotionBlurMinBandPixels pixels (or the
-/// window) within budget, at least 1, at most samples; the bands are each launched batch after batch, and hold at most
-/// kOfxsGPUMotionBlurBandPixels pixels where a pixel takes more than one batch. False, the cost cap, where one sample of
-/// one pixel exceeds budget.
+/// The launches of the motion blur (ofxsGPUTransformMotionBlurNone and the other paths', doc/gpu-filters.md, Section
+/// 7.3) over window, for the n inverse transforms H of its samples, at most samples per pixel, with the path (as
+/// ofxsGPUTransformPixelTaps takes it). Each row's count of one sample's taps is the largest over the transforms of
+/// ofxsGPUTransformBlockPixelTaps, over blocks of kOfxsGPUMotionBlurRowBlock rows (one bound per transform for an
+/// affine one): *batch, the samples per pixel of each launch, is the most that leaves bands of at least
+/// kOfxsGPUMotionBlurMinBandPixels pixels (or the window) within budget, at least 1, at most samples; the bands are
+/// each launched batch after batch, and hold at most kOfxsGPUMotionBlurBandPixels pixels where a pixel takes more than
+/// one batch. False, the cost cap, where one sample of one pixel exceeds budget.
 inline bool
 ofxsGPUTransformMotionBlurBands(const OfxsGPUTransformParams& p,
                                 FilterDownscaleEnum path,
@@ -597,7 +598,7 @@ ofxsGPUTransformMotionBlurBands(const OfxsGPUTransformParams& p,
     }, bands);
 }
 
-/// The transforms of the motion blur's table (buffer 3 of ofxsGPUTransformMotionBlur): each of the n inverse transforms
+/// The transforms of the motion blur's table (buffer 3 of the motion blur's kernels): each of the n inverse transforms
 /// H for the kernels whose offsets are from the output pixel (originX, originY), and with a path other than None, its
 /// antialiased edge (ofxsGPUTransformMatrixEdgeSet) on the source's rod, as renderRowsMotionBlur takes it per sample
 inline std::vector<OfxsGPUTransformMatrix>
@@ -622,7 +623,7 @@ ofxsGPUTransformMotionBlurTable(const Matrix3x3* H,
     return table;
 }
 
-/// The motion blur's fields of mb (ofxsGPUTransformMotionBlur) but its window, launch and state: the samples' fields t
+/// The motion blur's fields of mb (ofxsGPUMotionBlurPixel) but its window, launch and state: the samples' fields t
 /// (ofxsGPUTransformParamsSet, and with a path other than None ofxsGPUTransformDownscaleSet), the n transforms, the
 /// counts and the seed of Motion Blur motionblur (renderRowsMotionBlur's N_max, N_min and target error), the path,
 /// and Bilinear and Cubic's samples without their limit on the paths where the CPU takes them so (its _sampleRow); the
