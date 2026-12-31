@@ -69,7 +69,9 @@ curve format, its node names) reaches nk.py through it. The context provides:
   read their planes themselves): the host's own nodes, which the caller
   registers there;
 - used ({node: parameter names read}), layers ({reference layer: channels}),
-  placeholders ([(node, plug-in ID)] of the nodes without a converter) and
+  placeholders ([(node, plug-in ID)] of the nodes without a converter, and
+  [(node, 'plug-in ID refused (reason)')] of those whose converter refused a
+  value: both become placeholders, and the conversion goes on) and
   non_commercial (the free edition of the reference host).
 
 No reference-host defect is reproduced: a known difference is a note in the
@@ -86,11 +88,19 @@ FORMAT_NAME = 'ProjectFormat'
 PSEUDO_CLASSES = ('GroupBody', 'RawGroup', 'ReadPremult', 'TiledRead')
 
 
+class Refused(ValueError):
+    """A converter's refusal of a value that it can't convert.
+
+    convert() makes the node a placeholder with the message as its reason; any
+    other exception is an error of the converter and stops the conversion.
+    """
+
+
 def fmt(x):
     """Formats a number for .nk text: an integer when it is one, else repr.
 
     Raises:
-        ValueError: x is not finite.
+        Refused: x is not finite.
     """
     if isinstance(x, bool):
         return 'true' if x else 'false'
@@ -98,7 +108,7 @@ def fmt(x):
         return str(x)
     x = float(x)
     if not math.isfinite(x):
-        raise ValueError('non-finite value %r' % x)
+        raise Refused('non-finite value %r' % x)
     if x == int(x) and abs(x) < 2**53:
         return str(int(x))
     return repr(x)
@@ -209,11 +219,11 @@ def ref_filter(ctx, node, names=REF_FILTERS):
     """The reference name of the plug-in's filter.
 
     Raises:
-        ValueError: the filter has no reference counterpart in names.
+        Refused: the filter has no reference counterpart in names.
     """
     f = ctx.opt(node, 'filter')
     if f not in names:
-        raise ValueError('filter %s not converted: %s' % (f, node))
+        raise Refused('filter %s not converted: %s' % (f, node))
     return names[f]
 
 
@@ -596,13 +606,13 @@ def conv_colorcorrect(ctx, node):
     mix_knob(ctx, node, knobs)
     mask_knobs(ctx, node, knobs)
     if ctx.v(node, 'clampWhite'):
-        raise ValueError('ColorCorrect clamp white: %s' % node)
+        raise Refused('ColorCorrect clamp white: %s' % node)
     clamp = bool(ctx.v(node, 'clampBlack'))
     if [ctx.v(node, 'range', d) for d in range(2)] not in (
         [0, 1],
         [None, None],
     ):
-        raise ValueError(
+        raise Refused(
             'ColorCorrect tone range %s: %s'
             % ([ctx.v(node, 'range', d) for d in range(2)], node)
         )
@@ -700,14 +710,14 @@ def tone_lookup(ctx, node, clamp_black):
                 for k in keys
             )
         ):
-            raise ValueError(
+            raise Refused(
                 'ColorCorrect tone range not a default or a straight line: %s'
                 % node
             )
         keys = [(k[0], k[1], chords[0]) for k in keys]
         if clamp_black:
             if any(k[1] < 0 for k in keys):
-                raise ValueError(
+                raise Refused(
                     'ColorCorrect clamp black with a negative tone range: %s'
                     % node
                 )
@@ -716,7 +726,7 @@ def tone_lookup(ctx, node, clamp_black):
             if (keys[0][2] > 0 and keys[0][1] != 0) or (
                 keys[-1][2] < 0 and keys[-1][1] != 0
             ):
-                raise ValueError(
+                raise Refused(
                     'ColorCorrect clamp black with a tone range crossing 0: %s'
                     % node
                 )
@@ -799,7 +809,7 @@ def conv_blur(ctx, node):
         ctx.opt(node, 'premultChannel') not in (None, 'a', 'A')
         or ctx.v(node, 'mix') not in (None, 1)
     ):
-        raise ValueError(
+        raise Refused(
             'CImg Blur premult on %s, mix %s: %s'
             % (ctx.opt(node, 'premultChannel'), ctx.v(node, 'mix'), node)
         )
@@ -906,7 +916,7 @@ def conv_noise(ctx, node):
     sigma = ctx.v(node, 'sigma')
     ch = ctx.process_channels(node, 'rgba')
     if ctx.opt(node, 'type') not in (None, 'gaussian', 'Gaussian'):
-        raise ValueError(
+        raise Refused(
             'CImgNoise type %s: %s' % (ctx.opt(node, 'type'), node)
         )
     # CImg's premult (ofxsPremult): the noise is added to the colour divided
@@ -917,7 +927,7 @@ def conv_noise(ctx, node):
         ctx.opt(node, 'premultChannel') not in (None, 'a', 'A')
         or ctx.v(node, 'premultInvert')
     ):
-        raise ValueError(
+        raise Refused(
             'CImgNoise premult on %s%s: %s'
             % (
                 ctx.opt(node, 'premultChannel'),
@@ -1046,7 +1056,7 @@ def conv_transform(ctx, node):
         )
         exact = 'approximate (motion blur samples)'
     if ctx.v(node, 'transformAmount') != 1.0:
-        raise ValueError('transformAmount')
+        raise Refused('transformAmount')
     return ('Transform', knobs, {0: 'Source'}, rows + [exact])
 
 
@@ -1169,7 +1179,7 @@ def conv_ramp(ctx, node):
             ' to p1)' % (c0, c0)
         )
     else:
-        raise ValueError(
+        raise Refused(
             'Ramp with two non-zero colours, color0 %s and color1 %s: %s'
             % (c0, c1, node)
         )
@@ -1236,7 +1246,7 @@ def conv_radial(ctx, node):
         'smooth' if version >= 3 else 'quadratic'
     )
     if falloff not in RADIAL_FALLOFFS:
-        raise ValueError('Radial falloff %s: %s' % (falloff, node))
+        raise Refused('Radial falloff %s: %s' % (falloff, node))
     knobs = {
         'area': '{%s %s %s %s}' % (fmt(x), fmt(y), fmt(x + w), fmt(y + h)),
         'softness': fmt(ctx.v(node, 'softness')),
@@ -1245,7 +1255,7 @@ def conv_radial(ctx, node):
     }
     if version >= 3:
         if falloff != 'smooth' or any(c0):
-            raise ValueError(
+            raise Refused(
                 'Radial version %d, falloff %s, color0 %s: %s'
                 % (version, falloff, c0, node)
             )
@@ -1265,7 +1275,7 @@ def conv_radial(ctx, node):
             ],
         )
     if 'Source' in ctx.inputs(node):
-        raise ValueError('Radial before version 3 with an input: %s' % node)
+        raise Refused('Radial before version 3 with an input: %s' % node)
     # the plug-in's own falloff, in an Expression (pixel indices x y; centre and
     # radius in pixels): d at the pixel corner closest to (dc) and farthest from
     # (df) the centre, t = the falloff of (1 - dc) / softness, antialiased by (1
@@ -1376,10 +1386,10 @@ def conv_shuffle(ctx, node):
         zip(srcs, ('red', 'green', 'blue', 'alpha'))
     ):
         if inp is None:
-            raise ValueError('Shuffle constant with two inputs: %s' % node)
+            raise Refused('Shuffle constant with two inputs: %s' % node)
         layer, chan = c.split('.')
         if layer != 'rgba':
-            raise ValueError('Shuffle2 from a layer: %s' % node)
+            raise Refused('Shuffle2 from a layer: %s' % node)
         ci = ['red', 'green', 'blue', 'alpha'].index(chan)
         maps.append(
             'rgba.%s %d %d rgba.%s 0 %d' % (chan, slot[inp], ci, dst, i)
@@ -1433,7 +1443,7 @@ def conv_ocio_look(ctx, node):
     if ctx.v(node, 'singleLook') is False or (
         ctx.v(node, 'singleLook') is None and ctx.v(node, 'lookCombination')
     ):
-        raise ValueError(
+        raise Refused(
             'OCIOLookTransform singleLook off, look combination %r: %s'
             % (ctx.v(node, 'lookCombination'), node)
         )
@@ -1554,7 +1564,7 @@ def conv_merge_planes(ctx, node, res):
     ):
         # the plug-in blends with B and keeps B's unchecked output channels
         # unzeroed; the reference Merge would see the zeroed B
-        raise ValueError(
+        raise Refused(
             'Merge with unchecked B channels and a mix, a mask or the same'
             ' output channels unchecked: %s' % node
         )
@@ -1642,7 +1652,7 @@ def conv_hsvtool(ctx, node):
     if output_alpha != 'source' and ctx.v(node, 'outputAlphaInvert'):
         refused.append('outputAlphaInvert')
     if refused:
-        raise ValueError(
+        raise Refused(
             'HSVTool %s not converted: %s' % (', '.join(refused), node)
         )
     hr = [ctx.v(node, 'hueRange', d) for d in range(2)]
@@ -1680,11 +1690,11 @@ def conv_hsvtool(ctx, node):
         'brightnessAdjustmentGain',
     ):
         if ctx.v(node, nat) != 1.0:
-            raise ValueError('HSVTool %s: %s' % (nat, node))
+            raise Refused('HSVTool %s: %s' % (nat, node))
     clamp = bool(ctx.v(node, 'clampBlack'))
     premult = bool(ctx.v(node, 'premult'))
     if premult and ctx.opt(node, 'premultChannel') not in (None, 'a', 'A'):
-        raise ValueError(
+        raise Refused(
             'HSVTool premult on %s: %s'
             % (ctx.opt(node, 'premultChannel'), node)
         )
@@ -1693,7 +1703,7 @@ def conv_hsvtool(ctx, node):
         # a layer: (un)premult by its own alpha; an RGB layer is opaque, so it
         # changes nothing
         if len(ctx.layers.get(ctx.layer(src), ())) == 4:
-            raise ValueError('HSVTool premult on an RGBA layer: %s' % node)
+            raise Refused('HSVTool premult on an RGBA layer: %s' % node)
         premult = False
     rows = [
         'hue range %s, rotation %s, rolloff %s; saturation range %s,'
@@ -1817,14 +1827,14 @@ def conv_multiply(ctx, node):
         The converted node, as the converters return it.
 
     Raises:
-        ValueError: (Un)premult is on with Invert.
+        Refused: (Un)premult is on with Invert.
     """
     major = ctx.version(node)
     premult = bool(ctx.v(node, 'premult'))
     # The plug-in applies Invert (MultiplyProcessor's ofxsUnPremult and
     # ofxsPremultMaskMixPix by 1 - alpha), which no unpremult knob does.
     if premult and ctx.v(node, 'premultInvert'):
-        raise ValueError('Multiply premult on inverted: %s' % node)
+        raise Refused('Multiply premult on inverted: %s' % node)
     # premultChannel is ignored: it is a secret parameter that Multiply passes
     # to ofxsUnPremult and ofxsPremultMaskMixPix (ofxsMaskMix.h), which leave
     # it unused, so they always use the alpha.
@@ -1875,7 +1885,7 @@ def conv_godrays(ctx, node):
         if black_outside is not None and not black_outside:
             refused.append('black_outside')
     if refused:
-        raise ValueError(
+        raise Refused(
             'GodRays %s not converted: %s' % (', '.join(refused), node)
         )
     knobs = {'channels': ctx.process_channels(node, 'rgba')}
@@ -1944,7 +1954,7 @@ def conv_lensdistortion(ctx, node):
         if ctx.opt(node, name) != default
     ]
     if refused:
-        raise ValueError(
+        raise Refused(
             'LensDistortion %s not converted: %s' % (', '.join(refused), node)
         )
     squeeze = ctx.v(node, 'anamorphicSqueeze')
@@ -2134,7 +2144,7 @@ def conv_senoise(ctx, node):
     """
     noise_type = ctx.opt(node, 'noiseType')
     if noise_type not in ('fbm', 'turbulence') or ctx.v(node, 'noiseColored'):
-        raise ValueError(
+        raise Refused(
             'SeNoise type %s%s: %s'
             % (
                 noise_type,
@@ -2170,7 +2180,7 @@ def conv_senoise(ctx, node):
         ):
             refused.append(name)
     if refused:
-        raise ValueError(
+        raise Refused(
             'SeNoise %s not converted: %s' % (', '.join(refused), node)
         )
     knobs = {
@@ -2256,7 +2266,7 @@ def conv_senoise(ctx, node):
         )
     else:
         if ctx.animated(node, 'fbmOctaves') or ctx.animated(node, 'fbmGain'):
-            raise ValueError(
+            raise Refused(
                 'SeNoise turbulence with animated octaves or gain: %s' % node
             )
         octaves, gain = int(ctx.v(node, 'fbmOctaves')), ctx.v(node, 'fbmGain')
@@ -2323,7 +2333,7 @@ def noise_mask_channel(ctx, node, name):
         The channel, such as 'rgba.alpha', or None for the option none.
 
     Raises:
-        ValueError: the channel is in another layer than the colour plane.
+        Refused: the channel is in another layer than the colour plane.
     """
     option = ctx.opt(node, name)
     if option in (None, 'none'):
@@ -2331,7 +2341,7 @@ def noise_mask_channel(ctx, node, name):
     prefix = COLOUR_PLANE + '.'
     channel = option[len(prefix) :] if option.startswith(prefix) else option
     if channel.upper() not in NK_CHANNEL:
-        raise ValueError(
+        raise Refused(
             'NoiseOFX %s %s not converted: %s' % (name, option, node)
         )
     return 'rgba.' + NK_CHANNEL[channel.upper()]
@@ -2414,14 +2424,14 @@ def conv_noiseofx(ctx, node):
     the same pixels.
 
     Raises:
-        ValueError: an Extent other than Default (the reference has no area),
+        Refused: an Extent other than Default (the reference has no area),
             a mask channel in another layer than the colour plane, or a mask
             on a node that reads or writes another plane than the colour
             plane (plane_wrap() would take the mask knobs off the Noise).
     """
     extent = ctx.opt(node, 'extent')
     if extent not in (None, 'default'):
-        raise ValueError(
+        raise Refused(
             'NoiseOFX extent %s not converted (the reference\'s Noise has no'
             ' area): %s' % (extent, node)
         )
@@ -2449,7 +2459,7 @@ def conv_noiseofx(ctx, node):
     if mask_rows:
         planes = [ctx.plane(node, 'Source'), ctx.plane(node, None)]
         if not all(is_colour(ctx, plane) for plane in planes):
-            raise ValueError(
+            raise Refused(
                 'NoiseOFX mask with planes %s (Source, output): %s'
                 % (planes, node)
             )
@@ -2687,7 +2697,10 @@ def topo(nodes, deps):
 def convert(ctx, n):
     """The reference node of node n.
 
-    It is made by its converter, wrapped for the planes it reads.
+    It is made by its converter, wrapped for the planes it reads. A node
+    without a converter, or whose converter refuses a value (Refused, a masked
+    node whose mask the converter doesn't map included), is a placeholder(), so
+    that the conversion goes on; any other error stops it.
     """
     converters = dict(CONVERTERS, **ctx.converters)
     plugin = ctx.plugin(n)
@@ -2696,33 +2709,55 @@ def convert(ctx, n):
     if plugin not in converters:
         return placeholder(ctx, n, plugin)
     try:
-        return plane_wrap(ctx, n, converters[plugin](ctx, n))
-    except ValueError as e:
-        if n in str(e):
-            raise
-        raise ValueError('%s: %s' % (n, e)) from e
+        res = plane_wrap(ctx, n, converters[plugin](ctx, n))
+    except Refused as e:
+        # a refused value: the conversion goes on, and lists the reason
+        return placeholder(ctx, n, plugin, str(e))
+    mask_lab = res[2].get('mask')
+    if (
+        mask_lab
+        and ctx.mask(n) is not None
+        and mask_lab in ctx.inputs(n)
+        and 'maskChannelInput' not in res[1]
+    ):
+        return placeholder(ctx, n, plugin, 'mask not converted: %s' % n)
+    return res
 
 
-def placeholder(ctx, node, plugin):
+def placeholder(ctx, node, plugin, refused=None):
     """Converts a node without a conversion into a placeholder.
 
     The placeholder is a labelled NoOp on its first connected input.
+
+    Args:
+        ctx: the context.
+        node: the node.
+        plugin: its plug-in ID.
+        refused: why its converter refused it (the ValueError's message), or
+            None when the plug-in has no converter.
     """
-    ctx.placeholders.append((node, plugin))
+    what = (
+        'no conversion of %s' % plugin
+        if refused is None
+        else '%s refused (%s)' % (plugin, refused)
+    )
+    ctx.placeholders.append((node, plugin if refused is None else what))
     inputs = sorted((i, lab) for i, lab, src in ctx.input_slots(node) if src)
     knobs = {
         'tile_color': '0xff0000ff',
-        'label': tcl_quote(
-            'PLACEHOLDER: no conversion of %s' % plugin, always=True
-        ),
+        'label': tcl_quote('PLACEHOLDER: %s' % what, always=True),
     }
     return (
         'NoOp',
         knobs,
         {0: inputs[0][1]} if inputs else {},
         [
-            'PLACEHOLDER: the converter has no mapping for %s; a NoOp passes'
-            ' its first input through' % plugin,
+            'PLACEHOLDER: %s; a NoOp passes its first input through'
+            % (
+                'the converter has no mapping for %s' % plugin
+                if refused is None
+                else 'the converter of %s refused it: %s' % (plugin, refused)
+            ),
             'not converted',
         ],
     )
@@ -2806,8 +2841,6 @@ def emit(ctx, nodes, prefix=''):
             if lab2idx.get(lab) == 'mask' and ctx.mask(n) is None:
                 rows.insert(0, 'mask input %s not used (the mask is off)' % src)
                 continue
-            if lab2idx.get(lab) == 'mask' and 'maskChannelInput' not in knobs:
-                raise ValueError('mask not converted: %s' % n)
             if lab not in lab2idx:
                 rows.insert(
                     0,

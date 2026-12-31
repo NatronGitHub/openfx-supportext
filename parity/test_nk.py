@@ -130,6 +130,22 @@ class DictCtx:
         return None
 
 
+def assert_refused(test, ctx, node, regex):
+    """Checks that nk.convert() makes node a placeholder that says why.
+
+    The converter refuses a value (Refused) with a message matching regex:
+    the node becomes a labelled NoOp, and the reason is in its mapping row and
+    in ctx.placeholders.
+    """
+    cls, knobs, _, rows = nk.convert(ctx, node)
+    test.assertEqual(cls, 'NoOp')
+    test.assertEqual(rows[-1], 'not converted')
+    test.assertRegex(rows[0], 'refused it: .*' + regex)
+    test.assertRegex(knobs['label'], 'PLACEHOLDER: .* refused')
+    test.assertEqual(ctx.placeholders[-1][0], node)
+    test.assertRegex(ctx.placeholders[-1][1], 'refused .*' + regex)
+
+
 TRANSFORM = {
     'translate': [0.0, 0.0],
     'center': [320.0, 240.0],
@@ -303,6 +319,49 @@ class EmitTest(unittest.TestCase):
             'set NOp [stack 0]\n',
         )
 
+    def test_refused_node_becomes_a_placeholder(self):
+        # a converter that refuses a value no longer ends the conversion: the
+        # node is a placeholder on its input, the nodes after it are converted,
+        # and its row and ctx.placeholders give the reason
+        def conv_source(ctx, node):
+            return ('Constant', {}, {}, ['a host node', 'exact'])
+
+        def conv_refusing(ctx, node):
+            raise nk.Refused('Op falloff quadratic not converted: %s' % node)
+
+        ctx = DictCtx({
+            'Src': ('host.Source', {}, {}),
+            'Op': ('host.Refusing', {}, {'Source': 'Src'}),
+            'Out': ('host.Source', {}, {'Source': 'Op'}),
+        })
+        ctx.converters = {'host.Source': conv_source,
+                          'host.Refusing': conv_refusing}
+        text, conv, order = nk.emit(ctx, ['Src', 'Op', 'Out'])
+        self.assertEqual([conv[n][0] for n in order],
+                         ['Constant', 'NoOp', 'Constant'])
+        reason = 'Op falloff quadratic not converted: Op'
+        self.assertEqual(ctx.placeholders,
+                         [('Op', 'host.Refusing refused (%s)' % reason)])
+        self.assertIn('label "PLACEHOLDER: host.Refusing refused (%s)"'
+                      % reason, text)
+        table = nk.mapping_table(ctx, conv, order)
+        self.assertIn('| Op | host.Refusing | NoOp | PLACEHOLDER: the converter'
+                      ' of host.Refusing refused it: %s; a NoOp passes its'
+                      ' first input through | not converted |' % reason, table)
+
+    def test_converter_error_stops_the_conversion(self):
+        # only a Refused value makes a placeholder: another error, a bug of
+        # the converter, propagates
+        def conv_failing(ctx, node):
+            return float('not a number')
+
+        ctx = DictCtx({'Op': ('host.Failing', {}, {})})
+        ctx.converters = {'host.Failing': conv_failing}
+        with self.assertRaises(ValueError) as cm:
+            nk.emit(ctx, ['Op'])
+        self.assertNotIsInstance(cm.exception, nk.Refused)
+        self.assertEqual(ctx.placeholders, [])
+
     def test_layout_keeps_positions(self):
         text = 'Dot {\n name D\n}\n'
         gui = {'D': {'x': 0, 'y': 0, 'w': 104, 'h': 30}}
@@ -462,8 +521,12 @@ class MaskTest(unittest.TestCase):
             {0: 'Source', 'mask': 'Mask'},
             ['a ramp', 'exact'],
         )
-        with self.assertRaisesRegex(ValueError, 'mask not converted: R'):
-            nk.emit(ctx, ['Src', 'Matte', 'R'])
+        # the node becomes a placeholder, and the conversion goes on
+        _, conv, _ = nk.emit(ctx, ['Src', 'Matte', 'R'])
+        self.assertEqual(conv['R'][0], 'NoOp')
+        self.assertEqual(ctx.placeholders,
+                         [('R', 'net.sf.openfx.Ramp refused (mask not'
+                                ' converted: R)')])
 
 
 class PlaneTest(unittest.TestCase):
@@ -531,12 +594,11 @@ class MergeChannelsTest(unittest.TestCase):
 
     def test_unchecked_b_and_output(self):
         ctx = merge_ctx(BChannelsR=[False], OutputChannelsR=[False])
-        with self.assertRaises(ValueError):
-            nk.convert(ctx, 'M')
+        assert_refused(self, ctx, 'M', '')
 
     def test_unchecked_b_with_mix(self):
-        with self.assertRaises(ValueError):
-            nk.convert(merge_ctx(BChannelsR=[False], mix=[0.5]), 'M')
+        assert_refused(self, merge_ctx(BChannelsR=[False], mix=[0.5]), 'M',
+                       '')
 
 
 class MappingTableTest(unittest.TestCase):
@@ -804,6 +866,14 @@ def at_defaults(plugin, **params):
     return nk.convert(ctx, 'N')
 
 
+def refused_at_defaults(test, regex, plugin, **params):
+    """Checks that at_defaults() refuses the values: a placeholder (regex)."""
+    version, _, base, _ = DEFAULTS[plugin]
+    ctx = DefaultsCtx({'N': (plugin, dict(base, **params), {})},
+                      {'N': version}, {})
+    assert_refused(test, ctx, 'N', regex)
+
+
 class ParametersKeptTest(unittest.TestCase):
     """Parameters that a converter once left out: kept, or refused."""
 
@@ -826,10 +896,9 @@ class ParametersKeptTest(unittest.TestCase):
         self.assertIn('version 1: approximate at the frame edges', rows[1])
         self.assertEqual(rows[-1], 'approximate (sampling)')
         self.assertNotIn('frame edges', ' '.join(at_defaults(plugin)[3]))
-        with self.assertRaisesRegex(ValueError, 'GodRays black_outside'):
-            at_defaults(plugin, black_outside=[False])
-        with self.assertRaisesRegex(ValueError, 'GodRays clamp'):
-            at_defaults(plugin, clamp=[True])
+        refused_at_defaults(self, 'GodRays black_outside', plugin,
+                            black_outside=[False])
+        refused_at_defaults(self, 'GodRays clamp', plugin, clamp=[True])
 
     def test_hsvtool_output_alpha(self):
         # each Output Alpha option, as the reference cases of openfx-misc
@@ -864,9 +933,8 @@ class ParametersKeptTest(unittest.TestCase):
             premult = [kn for n, _, kn, _ in knobs['_g'].nodes
                        if n == 'premult']
             self.assertEqual(premult[0]['expr0'], expr)
-        with self.assertRaisesRegex(
-                ValueError, 'HSVTool outputAlphaInvert not converted'):
-            at_defaults(plugin, outputAlphaInvert=[True])
+        refused_at_defaults(self, 'HSVTool outputAlphaInvert not converted',
+                            plugin, outputAlphaInvert=[True])
         # no effect with Source: converted
         self.assertEqual(at_defaults(
             plugin, outputAlphaInvert=[True],
@@ -919,9 +987,8 @@ class ParametersKeptTest(unittest.TestCase):
             [('unpremult', 'Expression'), ('op', 'Expression'),
              ('premult', 'Expression'), ('mix', 'Merge2')],
         )
-        with self.assertRaisesRegex(ValueError, 'CImgNoise premult on r: N'):
-            at_defaults(plugin, premult=[True],
-                        premultChannel=('option', 'r'))
+        refused_at_defaults(self, 'CImgNoise premult on r: N', plugin,
+                            premult=[True], premultChannel=('option', 'r'))
 
     def test_multiply_versions(self):
         # version 3: A on by default, and the reference's own unpremult (it
@@ -949,8 +1016,7 @@ class ParametersKeptTest(unittest.TestCase):
                 {'N': (plugin, dict(base, premult=[True],
                                     premultInvert=[True]), {})},
                 {'N': version}, {})
-            with self.assertRaisesRegex(ValueError, 'Multiply premult on'):
-                nk.convert(ctx, 'N')
+            assert_refused(self, ctx, 'N', 'Multiply premult on')
         self.assertEqual(
             at_defaults(plugin, premult=[True],
                         premultChannel=('option', 'r'))[1]['unpremult'],
@@ -1068,8 +1134,9 @@ class OffDefaultsTest(unittest.TestCase):
     Booleans, numbers and strings are moved by off_default(), choices to
     their OFF_CHOICES option; IGNORED lists the parameters left out, with
     why. A moved parameter changes the .nk text, or the mapping rows that
-    name it (a known difference), or the converter refuses it with an error
-    that names it. Parameters that are not in the table are not checked.
+    name it (a known difference), or the converter refuses it with a reason
+    that names it (the node is a placeholder). Parameters that are not in the
+    table are not checked.
     """
 
     @staticmethod
@@ -1094,11 +1161,11 @@ class OffDefaultsTest(unittest.TestCase):
                 self.assertIsNotNone(
                     values, 'no OFF_CHOICES option: %s %s' % (plugin, name))
                 with self.subTest(plugin=plugin, parameter=name):
-                    try:
-                        text2, rows2, _ = self.emit(
-                            plugin, dict(params, **{name: values}))
-                    except ValueError as e:
-                        self.assertIn(plain(name), plain(str(e)))
+                    text2, rows2, _ = self.emit(
+                        plugin, dict(params, **{name: values}))
+                    if rows2.startswith('PLACEHOLDER'):
+                        # refused: the reason names the parameter
+                        self.assertIn(plain(name), plain(rows2))
                         continue
                     self.assertTrue(
                         text2 != text
@@ -1182,10 +1249,10 @@ class NoiseOFXTest(unittest.TestCase):
                            maskInvert=[True])[1][1]
         self.assertEqual(knobs['maskChannelInput'], 'rgba.alpha')
         self.assertEqual(knobs['invert_mask'], 'true')
-        with self.assertRaisesRegex(
-                ValueError, 'maskChannelMask Backward.Motion.U not converted'):
-            noise_conv(inputs=mask, maskChannelMask=(
-                'option', 'Backward.Motion.U'))
+        ctx, _ = noise_conv(inputs=mask, maskChannelMask=(
+            'option', 'Backward.Motion.U'))
+        assert_refused(self, ctx, 'N',
+                       'maskChannelMask Backward.Motion.U not converted')
 
     def test_mask_on_another_plane_refused(self):
         # plane_wrap() would take invert_mask off the Noise: refused
@@ -1197,9 +1264,7 @@ class NoiseOFXTest(unittest.TestCase):
                                {'Mask': 'M'})}
                 ctx = DefaultsCtx(nodes, {'N': 1}, {})
                 ctx.planes = {('N', label): 'depth'}
-                with self.assertRaisesRegex(
-                        ValueError, 'NoiseOFX mask with planes'):
-                    nk.convert(ctx, 'N')
+                assert_refused(self, ctx, 'N', 'NoiseOFX mask with planes')
 
     def test_inject(self):
         knobs, _, rows = noise_conv(inputs={'Mask': 'M'},
@@ -1308,14 +1373,14 @@ class FilterNamesTest(unittest.TestCase):
             with self.subTest(filter=fid):
                 knobs = at_defaults(plugin, filter=('option', fid))[1]
                 self.assertEqual(knobs['filter'], name)
-        with self.assertRaisesRegex(ValueError, 'filter box not converted'):
-            at_defaults(plugin, filter=('option', 'box'))
+        refused_at_defaults(self, 'filter box not converted', plugin,
+                            filter=('option', 'box'))
 
     def test_lensdistortion_default_only(self):
         plugin = 'net.sf.openfx.LensDistortion'
         self.assertEqual(at_defaults(plugin)[1]['filter'], 'cubic')
-        with self.assertRaisesRegex(ValueError, 'filter keys not converted'):
-            at_defaults(plugin, filter=('option', 'keys'))
+        refused_at_defaults(self, 'filter keys not converted', plugin,
+                            filter=('option', 'keys'))
 
 
 if __name__ == '__main__':

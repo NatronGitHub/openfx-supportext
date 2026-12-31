@@ -99,10 +99,15 @@ node class or one of four pseudo-classes (`PSEUDO_CLASSES`) that `emit()`
 writes as a group or a gizmo: `GroupBody` (a group of several reference
 nodes), `RawGroup` (a group of ready script text), `ReadPremult` (a Read and
 a Premult) and `TiledRead` (the gizmo below); the module docstring gives the
-knobs of each. A value that a script can't hold (a NaN, an infinity) or a node
-name that is not a valid reference-host name stops the conversion with a
-`ValueError` naming the node, and the values that contain spaces or TCL's
-special characters are quoted (`tcl_quote()`). A known difference
+knobs of each. A node whose plug-in has no converter, or whose converter
+refuses one of its values (it raises `Refused`, a `ValueError`, for a choice
+that the reference node lacks, or a value that a script can't hold: a NaN, an
+infinity), becomes a placeholder, a labelled NoOp on its first input: the
+conversion goes on, and the placeholder's row and the context's
+`placeholders` give the reason. Any other error of a converter stops the
+conversion, as does a node name that is not a valid reference-host name (a
+`ValueError`); the values that contain spaces or TCL's special characters are
+quoted (`tcl_quote()`). A known difference
 between the plug-in and the reference node is written as a row of that table,
 never reproduced (the reference host's defects included), so the measured
 difference stays visible.
@@ -120,11 +125,11 @@ interpolations (`curves`), the host's mask channel and planes (`mask`, `plane`,
 and the caller's own note on a node for its mapping row (`note`). Its
 attributes hold the host's own converters and the plug-ins that read their
 planes themselves (`converters`, `planes_handled`), the parameters read so far
-(`used`), the layers, the placeholders written for unknown nodes, and whether
-the target is the free non-commercial edition (`non_commercial`). `layout()`
-and `backdrop_text()` take the width of the host's default node, which scales
-its positions. The module docstring lists the methods with their arguments, and
-`test_nk.py` has a minimal context made of dictionaries.
+(`used`), the layers, the placeholders written for unknown and refused nodes,
+and whether the target is the free non-commercial edition (`non_commercial`).
+`layout()` and `backdrop_text()` take the width of the host's default node,
+which scales its positions. The module docstring lists the methods with their
+arguments, and `test_nk.py` has a minimal context made of dictionaries.
 
 The script names its paths through placeholders: `@NK_DIR@/tiles` for the
 tiles and `@PROJECT_DIR@/...` for the project's files, as the caller's Read
