@@ -998,7 +998,8 @@ DEFAULTS = {
         ('Source', 'Mask')),
     'net.sf.openfx.GodRays': (2, 'GodRays', dict(
         TRANSFORM_2D, **MASK_MIX, fromColor=rgba(1.0), toColor=rgba(1.0),
-        gamma=rgba(1.0), steps=[5], max=[False]), ('Source', 'Mask')),
+        gamma=rgba(1.0), steps=[5], max=[False], deringing=[False]),
+        ('Source', 'Mask')),
     'net.sf.openfx.LensDistortion': (5, 'LensDistortion', {
         'model': ('option', 'nuke'), 'outputMode': ('option', 'Image'),
         'direction': ('option', 'Undistort'), 'k1': [0.0], 'k2': [0.0],
@@ -1144,21 +1145,28 @@ class ParametersKeptTest(unittest.TestCase):
         self.assertEqual(knobs['translate'], '{3 -2}')
         self.assertEqual(list(knobs)[:2], ['channels', 'translate'])
 
-    def test_godrays_version_1(self):
-        # version 1: Black Outside off by default, converted as before, with
-        # a row for the frame edges; refused by name from version 2
+    def test_godrays_black_outside_off(self):
+        # Black Outside off (version 1's default, kept by the upgrade to
+        # version 2): converted the same way in both versions, with a row for
+        # the frame edges; Clamp and Deringing are refused by name from
+        # version 2
         plugin = 'net.sf.openfx.GodRays'
         _, _, base, _ = DEFAULTS[plugin]
-        v1 = dict(base, black_outside=[False])
-        ctx = DefaultsCtx({'N': (plugin, v1, {})}, {'N': 1}, {})
-        cls, _, _, rows = nk.convert(ctx, 'N')
-        self.assertEqual(cls, 'GodRays')
-        self.assertIn('version 1: approximate at the frame edges', rows[1])
-        self.assertEqual(rows[-1], 'approximate (sampling)')
+        off = dict(base, black_outside=[False])
+        convs = []
+        for version in (1, 2):
+            with self.subTest(version=version):
+                ctx = DefaultsCtx({'N': (plugin, off, {})}, {'N': version}, {})
+                cls, knobs, _, rows = nk.convert(ctx, 'N')
+                self.assertEqual(cls, 'GodRays')
+                self.assertIn('approximate at the frame edges', rows[1])
+                self.assertEqual(rows[-1], 'approximate (sampling)')
+                convs.append((knobs, rows))
+        self.assertEqual(convs[0], convs[1])
         self.assertNotIn('frame edges', ' '.join(at_defaults(plugin)[3]))
-        refused_at_defaults(self, 'GodRays black_outside', plugin,
-                            black_outside=[False])
         refused_at_defaults(self, 'GodRays clamp', plugin, clamp=[True])
+        refused_at_defaults(self, 'GodRays deringing', plugin,
+                            deringing=[True])
 
     def test_hsvtool_output_alpha(self):
         # each Output Alpha option, as the reference cases of openfx-misc

@@ -1910,16 +1910,17 @@ def conv_multiply(ctx, node):
 def conv_godrays(ctx, node):
     """Converts a net.sf.openfx.GodRays node (see the module docstring)."""
     refused = [n for n in ('skewX', 'skewY', 'invert') if ctx.v(node, n)]
-    # the filter's clamp and black outside, off their version 2 defaults: the
-    # reference GodRays has its own sampling, without them. Version 1 (Black
-    # Outside off by default) converts as before, approximate at the edges.
+    # the filter's clamp and deringing, off their version 2 defaults: the
+    # reference GodRays has its own sampling, without them. Black Outside off
+    # (version 1's default, which the upgrade of a version 1 node keeps)
+    # repeats the edge pixels where the reference is black: approximate at the
+    # edges, in every version
     major = ctx.version(node)
     black_outside = ctx.v(node, 'black_outside')
+    if black_outside is None:
+        black_outside = major >= 2
     if major >= 2:
-        if ctx.v(node, 'clamp'):
-            refused.append('clamp')
-        if black_outside is not None and not black_outside:
-            refused.append('black_outside')
+        refused += [n for n in ('clamp', 'deringing') if ctx.v(node, n)]
     if refused:
         raise Refused(
             'GodRays %s not converted: %s' % (', '.join(refused), node)
@@ -1970,11 +1971,11 @@ def conv_godrays(ctx, node):
         ),
         'approximate (sampling)',
     ]
-    if major < 2 and not black_outside:
+    if not black_outside:
         rows.insert(
             1,
-            'version 1: approximate at the frame edges (no black outside: the'
-            ' plug-in repeats the edge pixels, the reference is black there)',
+            'approximate at the frame edges (black_outside off: the plug-in'
+            ' repeats the edge pixels, the reference is black there)',
         )
     return ('GodRays', knobs, {0: 'Source', 'mask': 'Mask'}, rows)
 
