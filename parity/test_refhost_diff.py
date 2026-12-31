@@ -26,12 +26,15 @@ skipped without it.
 """
 
 import argparse
+import contextlib
+import io
 import math
 import os
 import stat
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import refhost  # pylint: disable=wrong-import-position
@@ -265,6 +268,40 @@ class RunnerTest(unittest.TestCase):
             with self.assertRaises(SystemExit) as e:
                 refhost.run_checked('s.py', log, 10, 'tool', 'it')
             self.assertIn('tool: set REFHOST_RUN', str(e.exception))
+
+
+class ProbeImagesTest(unittest.TestCase):
+    """A probe run first removes the images that it will write."""
+
+    def test_stale_images_removed(self):
+        with tempfile.TemporaryDirectory() as d:
+            nk, out = os.path.join(d, 'x.nk'), os.path.join(d, 'out')
+            with open(nk, 'w', encoding='utf-8') as f:
+                f.write(NK)
+            os.makedirs(out)
+            stale = ['ref_Read1.0001.exr', 'ref_Grade1.0002.exr']
+            kept = ['ref_Roto1.0001.exr', 'ref_Read1.0003.exr']
+            for name in stale + kept:
+                with open(os.path.join(out, name), 'w', encoding='utf-8'):
+                    pass
+            args = argparse.Namespace(
+                work=d, nk=nk, nknc=None, roto=os.path.join(d, 'r.json'),
+                tiles='t.json', ocio='c.ocio', project_dir=d, width=8,
+                height=8, non_commercial=True, timeout=10)
+            # a reference run whose probes all fail: they write nothing
+            runner = os.path.join(d, 'run')
+            with open(runner, 'w', encoding='utf-8') as f:
+                f.write('#!/bin/sh\necho LOADER DONE > "$2"\n')
+            os.chmod(runner, stat.S_IRWXU)
+            # no tiles or OCIO copy to make
+            prepared = {'key': (d, 't.json', 'c.ocio'), 'inputs': (d, 'c.ocio')}
+            with mock.patch.dict(os.environ, {'REFHOST_RUN': runner}), \
+                    mock.patch.dict(rd._PREPARED, prepared, clear=True), \
+                    contextlib.redirect_stdout(io.StringIO()):
+                rc = rd.run_loader(args, 'probe', ['Read1', 'Grade1'],
+                                   [1, 2], 'ref.log')
+            self.assertEqual(rc, 0)
+            self.assertEqual(sorted(os.listdir(out)), sorted(kept))
 
 
 if __name__ == '__main__':

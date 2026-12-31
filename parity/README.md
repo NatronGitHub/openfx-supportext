@@ -142,20 +142,23 @@ directory (or a TCL expression for it), and `refhost_diff.py` replaces the
 `refhost_diff.py` renders the script in the reference host and compares it
 with the host under test, node by node. For every node on the rendered path,
 the reference host writes `WORK/out/ref_<node>.<frame>.exr` (32-bit float,
-linear, cropped to the project format), and the host under test is expected
-to have written `WORK/out/<test>_<node>.<frame>.exr` the same way. The `cmp`
-step gives the mean and maximum absolute difference per channel of each pair,
-over the pixels that are finite in both images, counts apart the pixels that
-are not finite in one image (a NaN in both is equal), and runs `idiff` on the
-nodes of `--idiff-nodes`. It then writes `WORK/MAPPING.md`, a copy of the
-mapping table of `--mapping` with the measured differences, the non-finite
-mismatches and the missing frames in its last column; `--mapping` itself is
-left as it is. The `bake` step makes the Roto shapes of `--roto` through the
-reference host's Python roto API, writes their curves into the script and, for
-the free edition, saves its `.nknc` copy; the module docstring gives the
-schema of the `--roto` file. A caller that renders its own side can import the module and reuse its
-options (`add_arguments()`) and steps (`bake()`, `run_ref()`, `compare()`),
-as Natron-Tests does for Natron:
+linear, cropped to the project format), and the host under test is expected to
+have written `WORK/out/<test>_<node>.<frame>.exr` the same way. Before
+rendering, the `ref` step removes the reference images of the nodes and frames
+it probes, so that a probe that fails leaves a missing frame, not an image of
+an earlier run. The `cmp` step gives the mean and maximum absolute difference
+per channel of each pair, over the pixels that are finite in both images,
+counts apart the pixels that are not finite in one image (a NaN in both is
+equal), and runs `idiff` on the nodes of `--idiff-nodes`. It then writes
+`WORK/MAPPING.md`, a copy of the mapping table of `--mapping` with the
+measured differences, the non-finite mismatches and the missing frames in its
+last column; `--mapping` itself is left as it is. The `bake` step makes the
+Roto shapes of `--roto` through the reference host's Python roto API, writes
+their curves into the script and, for the free edition, saves its `.nknc`
+copy; the module docstring gives the schema of the `--roto` file. A caller
+that renders its own side can import the module and reuse its options
+(`add_arguments()`) and steps (`bake()`, `run_ref()`, `compare()`), as
+Natron-Tests does for Natron:
 
     python3 SupportExt/parity/refhost_diff.py --project-dir DIR \
         --nk SCRIPT.nk --roto ROTO.json --tiles TILES.json --ocio CONFIG \

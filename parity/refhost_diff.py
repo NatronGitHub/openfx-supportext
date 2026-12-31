@@ -22,7 +22,8 @@ This is the reference-host side of a node-by-node parity comparison, for any
 host under test. For every node on the rendered path, the reference host writes
 the node's output for each frame as a 32-bit float, linear (no colour
 conversion) OpenEXR file cropped to the project format,
-WORK/out/ref_<node>.<frame>.exr; the host under test writes
+WORK/out/ref_<node>.<frame>.exr (removed first, so that a failed probe leaves
+no image of an earlier run); the host under test writes
 WORK/out/<test>_<node>.<frame>.exr the same way (with that host's own tools).
 The images are then compared per node and per frame (mean and
 max absolute difference per channel, with idiff for the nodes of --idiff-nodes).
@@ -682,6 +683,19 @@ def baked_rotos(nk_text):
     ]
 
 
+def remove_probe_images(outdir, nodes, frames):
+    """Removes the reference images of the nodes and frames that will be probed.
+
+    The images are outdir/ref_<node>.<frame>.exr, as the probe Writes name
+    them.
+    """
+    for name in nodes:
+        for fr in frames:
+            path = '%s/ref_%s.%04d.exr' % (outdir, name, fr)
+            if os.path.exists(path):
+                os.remove(path)
+
+
 def run_loader(args, mode, nodes, frames, log, check_nodes=None):
     """Writes the reference-side script for one mode and runs it.
 
@@ -720,6 +734,9 @@ def run_loader(args, mode, nodes, frames, log, check_nodes=None):
         'FIRST_CHECK': frames[0],
         'NON_COMMERCIAL': args.non_commercial,
     }
+    # a probe that fails must leave no image of an earlier run to compare
+    if mode in ('probe', 'open'):
+        remove_probe_images(outdir, nodes, frames)
     loader = os.path.join(args.work, 'ref_%s.py' % mode)
     write_text(loader, LOADER_HEAD % repr(cfg) + LOADER)
     env = dict(os.environ)
