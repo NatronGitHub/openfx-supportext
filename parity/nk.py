@@ -2292,10 +2292,12 @@ TURBULENCE_SCALE, TURBULENCE_OFFSET = 1.2866, 0.0180
 # and translation do not change them: a size of 40 against one of 9.1 moves the
 # quantiles by about 0.006 at the ends (4 standard deviations), 0.003 against
 # the pooled entry, which is the sampling spread there. The reference is
-# measured only at the rotations of the key; on SeNoise's side, X/Y Rotate 2 to
-# 80 moves the quantiles by at most 0.005. A ColorLookup maps the first onto the
-# second instead of the Grade. For other parameters, the Grade (below) matches
-# the mean and the standard deviation only.
+# measured only at the rotations of the key, which are SeNoise version 1's
+# (senoise_quantiles_key() matches other rotations by their plane); on
+# SeNoise's side, X/Y Rotate 2 to 80 moves the quantiles by at most 0.005. A
+# ColorLookup maps the first onto the second instead of the Grade. For other
+# parameters, the Grade (below) matches the mean and the standard deviation
+# only.
 SENOISE_QUANTILES = {
     ('fbm', 10, 0.32, 2.0, 27.0, 27.0): (
         (
@@ -2356,6 +2358,54 @@ SENOISE_QUANTILES = {
         ),
     ),
 }
+
+
+def senoise_plane_normal(version, x_rotate, y_rotate):
+    """The normal of the plane of the lattice that SeNoise samples.
+
+    The noise at a pixel is that of a point of a plane through the 3D lattice;
+    X/Y Rotate turn that plane, by version (openfx-io SeNoise.cpp): version 1
+    by rotY rotX, with rotX = Rx(-X Rotate) and rotY a rotation about y with
+    permuted axes; version 2 by Rx(-X Rotate) Ry(-Y Rotate) (SupportExt's
+    noisePlane()). Two rotations with the same normal (and the same Z) sample
+    the same plane, turned about the normal: another window of the same noise,
+    for which a measured histogram holds as it does for another size or
+    translation.
+    """
+    sx, cx = math.sin(math.radians(x_rotate)), math.cos(math.radians(x_rotate))
+    sy, cy = math.sin(math.radians(y_rotate)), math.cos(math.radians(y_rotate))
+    if version < 2:
+        return (sx, cy * cx, -sy * cx)
+    return (-sy, sx * cy, cx * cy)
+
+
+def senoise_quantiles_key(ctx, node, noise_type):
+    """The SENOISE_QUANTILES key of the SeNoise node, or None.
+
+    The keys' X/Y Rotate are version 1's: a node of another version, or other
+    rotations, matches a key whose plane has the same normal (to 1e-9).
+    Animated octaves, gain or lacunarity match none (conv_senoise() refuses
+    animated rotations).
+    """
+    names = ('fbmOctaves', 'fbmGain', 'fbmLacunarity')
+    if any(ctx.animated(node, n) for n in names):
+        return None
+    params = (
+        noise_type,
+        int(ctx.v(node, 'fbmOctaves')),
+        round(ctx.v(node, 'fbmGain'), 6),
+        round(ctx.v(node, 'fbmLacunarity'), 6),
+    )
+    normal = senoise_plane_normal(
+        ctx.version(node), ctx.v(node, 'XRotate'), ctx.v(node, 'YRotate')
+    )
+    for key in SENOISE_QUANTILES:
+        if key[:4] == params and all(
+            abs(a - b) < 1e-9
+            for a, b in zip(normal, senoise_plane_normal(1, *key[4:]))
+        ):
+            return key
+    return None
 
 
 def quantile_curve(ref, senoise):
@@ -2456,21 +2506,8 @@ def conv_senoise(ctx, node):
         'scale': ctx.vec(node, 'transformScale', 2),
         'center': ctx.vec(node, 'transformCenter', 2),
     }
-    # the SENOISE_QUANTILES key; animated octaves, gain or lacunarity, or values
-    # not in the table, keep the Grade
-    key = None
-    if not any(
-        ctx.animated(node, n)
-        for n in ('fbmOctaves', 'fbmGain', 'fbmLacunarity')
-    ):
-        key = (
-            noise_type,
-            int(ctx.v(node, 'fbmOctaves')),
-            round(ctx.v(node, 'fbmGain'), 6),
-            round(ctx.v(node, 'fbmLacunarity'), 6),
-            round(ctx.v(node, 'XRotate'), 6),
-            round(ctx.v(node, 'YRotate'), 6),
-        )
+    # the SENOISE_QUANTILES key; values not in the table keep the Grade
+    key = senoise_quantiles_key(ctx, node, noise_type)
     rows = [
         '%s, size %s, z %s, octaves %s, lacunarity %s, gain %s, x/y rotate %s'
         ' %s, transform: the same values; gamma 1 (SeNoise has no'
@@ -2486,9 +2523,22 @@ def conv_senoise(ctx, node):
             knobs['yrotate'],
         )
     ]
+    if key is not None and tuple(map(fmt, key[4:])) != (
+        knobs['xrotate'],
+        knobs['yrotate'],
+    ):
+        # the reference's noise at the rotations it was measured at; the
+        # node's own sample the same plane of SeNoise's lattice
+        knobs['xrotate'], knobs['yrotate'] = map(fmt, key[4:])
+        rows.append(
+            'x/y rotate %s %s on the reference: the rotations of the measured'
+            ' histogram, whose SeNoise version 1 plane is this version %d'
+            ' node\'s (the same normal: the same noise, turned about it)'
+            % (knobs['xrotate'], knobs['yrotate'], ctx.version(node))
+        )
     g = GroupBody(0)
     g.add('noise', 'Noise', knobs, [])
-    if key in SENOISE_QUANTILES:
+    if key is not None:
         ref, senoise = SENOISE_QUANTILES[key]
         g.add(
             'histogram',

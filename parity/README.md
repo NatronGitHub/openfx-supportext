@@ -218,7 +218,12 @@ table from SeExpr's `SeNoiseTables.h`, and renders the reference host's Noise
 headless at the same parameters. Each noise is sampled at two sizes and
 sixteen z slices. The tool prints one JSON entry, with the parameters as its
 key and both noises' values at the same 26 ranks (`ref` and `senoise`). The
-reference host runs through `refhost.py`, as for `refhost_diff.py` above.
+key's X/Y Rotate are SeNoise version 1's, which turns the lattice otherwise
+than version 2: `nk.py` uses an entry for a node of either version whose
+lattice plane has the entry's normal (the same plane: the entry holds as it
+does for another size or translation), with the reference's Noise at the
+entry's rotations. The reference host runs through `refhost.py`, as for
+`refhost_diff.py` above.
 
 ## Grain statistics: grainstats.py
 

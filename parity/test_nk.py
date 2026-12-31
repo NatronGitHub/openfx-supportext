@@ -304,8 +304,11 @@ class QuantileCurveTest(unittest.TestCase):
             nk.quantile_curve([0.1, 0.1, 0.5], [0.2, 0.3, 0.4])
 
 
-def senoise_ctx(rotate):
-    """A context with one fBm SeNoise (10 octaves, gain 0.32) at X/Y Rotate."""
+def senoise_ctx(rotate, y_rotate=None, version=1):
+    """A context with one fBm SeNoise (10 octaves, gain 0.32) at X/Y Rotate.
+
+    y_rotate defaults to rotate.
+    """
     params = {
         'noiseType': ('option', 'fbm'),
         'noiseColored': [False],
@@ -315,21 +318,82 @@ def senoise_ctx(rotate):
         'fbmGain': [0.32],
         'fbmLacunarity': [2.0],
         'XRotate': [rotate],
-        'YRotate': [rotate],
+        'YRotate': [rotate if y_rotate is None else y_rotate],
         'transformTranslate': [0.0, 0.0],
         'transformRotate': [0.0],
         'transformScale': [1.0, 1.0],
         'transformCenter': [0.0, 0.0],
     }
-    return DictCtx({'SeNoise1': ('net.sf.openfx.SeNoise', params, {})})
+    return DefaultsCtx({'SeNoise1': ('net.sf.openfx.SeNoise', params, {})},
+                       {'SeNoise1': version}, {})
+
+
+def senoise_rotation(version, x_rotate, y_rotate):
+    """The rotation of SeNoise's noise lattice (rows), as openfx-io SeNoise.cpp.
+
+    Version 1: rotY rotX; version 2: SupportExt's noisePlane(), applied to the
+    unit vectors.
+    """
+    ax, ay = math.radians(x_rotate), math.radians(y_rotate)
+    if version < 2:
+        sx, cx, sy, cy = math.sin(ax), math.cos(ax), math.sin(ay), math.cos(ay)
+        rot_x = ((1, 0, 0), (0, cx, sx), (0, -sx, cx))
+        rot_y = ((0, 1, 0), (sy, 0, cy), (cy, 0, -sy))
+        return [[sum(rot_y[i][k] * rot_x[k][j] for k in range(3))
+                 for j in range(3)] for i in range(3)]
+    sy, cy = math.sin(-ay), math.cos(-ay)
+    sx, cx = math.sin(-ax), math.cos(-ax)
+    cols = []
+    for x, y, z in ((1, 0, 0), (0, 1, 0), (0, 0, 1)):
+        x1, z1 = cy * x + sy * z, -sy * x + cy * z
+        cols.append((x1, cx * y - sx * z1, sx * y + cx * z1))
+    return [[cols[j][i] for j in range(3)] for i in range(3)]
 
 
 class SeNoiseTest(unittest.TestCase):
     """The histogram table is used only at the parameters it was measured at."""
 
-    def classes(self, rotate):
-        group = nk.conv_senoise(senoise_ctx(rotate), 'SeNoise1')[1]['_g']
-        return [cls for _, cls, _, _ in group.nodes]
+    def classes(self, rotate, y_rotate=None, version=1):
+        knobs = nk.conv_senoise(senoise_ctx(rotate, y_rotate, version),
+                                'SeNoise1')[1]
+        return [cls for _, cls, _, _ in knobs['_g'].nodes]
+
+    def test_plane_normal(self):
+        # the image of the z axis by each version's rotation
+        for version in (1, 2):
+            for xr, yr in ((27, 27), (117, -27), (10, 70)):
+                with self.subTest(version=version, rotate=(xr, yr)):
+                    rot = senoise_rotation(version, xr, yr)
+                    normal = nk.senoise_plane_normal(version, xr, yr)
+                    for i in range(3):
+                        self.assertAlmostEqual(normal[i], rot[i][2], places=12)
+
+    def test_version_2_rotations_of_the_table(self):
+        # version 2's X Rotate 117 and Y Rotate -27 sample version 1's plane of
+        # 27 and 27 (the Natron 2.6 upgrade of Natron-Tests' BayMax): the
+        # table, with the reference's Noise at its measured rotations
+        self.assertEqual(self.classes(117.0, -27.0, 2),
+                         ['Noise', 'ColorLookup'])
+        knobs = nk.conv_senoise(senoise_ctx(117.0, -27.0, 2), 'SeNoise1')[1]
+        noise = knobs['_g'].nodes[0][2]
+        self.assertEqual((noise['xrotate'], noise['yrotate']), ('27', '27'))
+        # version 2 at 27 and 27 is another plane: the Grade
+        self.assertEqual(self.classes(27.0, 27.0, 2), ['Noise', 'Grade'])
+        # version 1 at the table's rotations keeps them
+        noise = nk.conv_senoise(senoise_ctx(27.0), 'SeNoise1')[1][
+            '_g'].nodes[0][2]
+        self.assertEqual((noise['xrotate'], noise['yrotate']), ('27', '27'))
+        # an animated X or Y Rotate is refused; an animated gain matches no
+        # entry
+        for name in ('XRotate', 'YRotate', 'fbmGain'):
+            with self.subTest(animated=name):
+                ctx = senoise_ctx(117.0, -27.0, 2)
+                ctx.animated = lambda node, n, dim=0, a=name: n == a
+                if name == 'fbmGain':
+                    self.assertIsNone(nk.senoise_quantiles_key(
+                        ctx, 'SeNoise1', 'fbm'))
+                else:
+                    assert_refused(self, ctx, 'SeNoise1', name)
 
     def test_measured_rotation_uses_the_table(self):
         self.assertEqual(self.classes(27.0), ['Noise', 'ColorLookup'])
