@@ -878,6 +878,21 @@ class MergeOperatorTest(unittest.TestCase):
                         any('Merge 1 and 2 differ' in r for r in rows),
                         version < 3 and exact != 'exact')
 
+    def test_operators_not_in_the_reference_refused(self):
+        # the plug-in's operators that the reference's Merge2 lacks
+        # (openfx-misc tests/nuke/cases/Merge.py lists the reference's)
+        for op in ('freeze', 'grain-extract', 'grain-merge', 'pinlight',
+                   'reflect', 'hue', 'saturation', 'color', 'luminosity'):
+            with self.subTest(operation=op):
+                assert_refused(self, merge_ctx(operation=('option', op)), 'M',
+                               'operation %s' % op)
+        self.assertEqual(len(nk.MERGE_REFERENCE_OPERATORS), 30)
+        for op in ('over', 'plus', 'difference', 'hypot', 'xor'):
+            with self.subTest(operation=op):
+                self.assertEqual(
+                    nk.convert(merge_ctx(operation=('option', op)), 'M')[0],
+                    'Merge2')
+
 
 class MergeChannelsTest(unittest.TestCase):
     """Unchecked channels: zeroed by an Expression, or refused."""

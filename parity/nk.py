@@ -401,6 +401,44 @@ def merge_expression(ctx, node, op):
     )
 
 
+# The reference's Merge2 operations, as openfx-misc's reference cases list them
+# (tests/nuke/cases/Merge.py, MERGE_OPERATORS); the plug-in's other operators
+# (freeze, grain-extract, grain-merge, pinlight, reflect, and the HSL modes hue,
+# saturation, color and luminosity) have no counterpart
+MERGE_REFERENCE_OPERATORS = (
+    'atop',
+    'average',
+    'color-burn',
+    'color-dodge',
+    'conjoint-over',
+    'copy',
+    'difference',
+    'disjoint-over',
+    'divide',
+    'exclusion',
+    'from',
+    'geometric',
+    'hard-light',
+    'hypot',
+    'in',
+    'mask',
+    'matte',
+    'max',
+    'min',
+    'minus',
+    'multiply',
+    'out',
+    'over',
+    'overlay',
+    'plus',
+    'screen',
+    'soft-light',
+    'stencil',
+    'under',
+    'xor',
+)
+
+
 # Merge 1 and 2's operators whose formula differs from the reference's (and
 # Merge 3's) outside [0, 1], and those whose alpha weighs the inputs, which
 # Merge 3 and the reference clamp to [0, 1] there (openfx-misc Merge.cpp, its
@@ -459,6 +497,11 @@ def merge_v12_differences(op, masking):
 def conv_merge(ctx, node):
     """Converts a net.sf.openfx.MergePlugin node (see the module docstring)."""
     op = ctx.opt(node, 'operation')
+    if op not in MERGE_REFERENCE_OPERATORS:
+        raise Refused(
+            'Merge operation %s not converted (no reference operator): %s'
+            % (op, node)
+        )
     version = ctx.version(node)
     if op in MERGE_EXPRESSIONS and version < 3:
         return merge_expression(ctx, node, op)
