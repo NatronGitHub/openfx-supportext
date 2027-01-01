@@ -747,9 +747,9 @@ set_tests_properties(functional_gpu_kernel_headers_planted_include PROPERTIES
                      PASS_REGULAR_EXPRESSION "ofxsGPUResample.h: includes ofxsGPUTransformNone.h\n")
 set_tests_properties(functional_gpu_kernel_headers_planted_basics PROPERTIES
                      PASS_REGULAR_EXPRESSION "ofxsGPUBasics.h:[ \n]+ofxsGPUCopyMaskMix;[^\n]*ofxsGPUTransformFeline")
-set_tests_properties(functional_gpu_kernel_headers_planted_empty PROPERTIES PASS_REGULAR_EXPRESSION "/empty:[ \n]+no header")
+set_tests_properties(functional_gpu_kernel_headers_planted_empty PROPERTIES PASS_REGULAR_EXPRESSION "/empty:[ \n]+no[ \n]+header")
 set_tests_properties(functional_gpu_kernel_headers_planted_missing PROPERTIES
-                     PASS_REGULAR_EXPRESSION "/missing:[ \n]+no header")
+                     PASS_REGULAR_EXPRESSION "/missing:[ \n]+no[ \n]+header")
 
 # functional_gpu_one_writer: no SupportExt source writes or names the GPU "supported" properties outside
 # ofxsGPUDescribe and GPUInstanceDecision (gpu_one_writer.cmake, doc/gpu-filters.md Section 9.4);
