@@ -32,6 +32,7 @@
 //   RectangleInteract's Shift and Control corner drags, and TrackerRegionInteract's Control offset drag. They fail if
 //   an overlay stops taking the modifiers from the Support library (counting the modifier keyDown/keyUp itself), or
 //   reads the wrong bit.
+// - Show Interact of TransformInteract (transformInteractOpen): a change of it redraws the overlay and renders nothing.
 // - key-action modifiers (OFX 1.4 hosts, no kOfxInteractPropKeyModifiers): Shift and Control from the key actions
 //   alone, during a drag too, their redraws, and their reset by loseFocus (testKeyActionModifiers).
 // The tracker doesn't round (its params are written unrounded), so it has no sub-pixel cases.
@@ -53,11 +54,13 @@
 // then gets the pen actions with their inArgs.
 //
 // Prints one line per failed check, and exits with 0 if all passed.
+#include <algorithm>
 #include <cfloat>
 #include <cmath>
 #include <cstdio>
 #include <memory>
 #include <string>
+#include <vector>
 
 #include "MockInteract.h"
 #include "SxCheck.h"
@@ -1021,12 +1024,179 @@ testRampOwnParams(OfxPluginEntryPoint* entry)
     }
 }
 
+// whether the fake host has kOfxParamPropGroupOpen (introduced in OFX 1.2)
+bool gHasGroupOpen = true;
+
+// paramDefine of the fake host (which has none): a param of the effect's param set, enabled and not secret
+OfxStatus
+paramDefine(OfxParamSetHandle paramSet,
+            const char* paramType,
+            const char* name,
+            OfxPropertySetHandle* propertySet)
+{
+    std::unique_ptr<SxMock::Param>& p = reinterpret_cast<SxMock::ParamSet*>(paramSet)->params[name];
+    p.reset(new SxMock::Param);
+    p->name = name;
+    p->type = paramType;
+    p->props.s[kOfxParamPropType] = { paramType };
+    p->props.s[kOfxPropName] = { name };
+    p->props.s[kOfxParamPropChoiceOption]; // dimension 0: no option yet
+    p->props.i[kOfxParamPropEnabled] = { 1 };
+    p->props.i[kOfxParamPropSecret] = { 0 };
+    p->props.i[kOfxParamPropEvaluateOnChange] = { 1 };
+    *propertySet = p->props.handle();
+
+    return kOfxStatOK;
+}
+
+// propSetInt of a host that may lack kOfxParamPropGroupOpen
+OfxStatus
+propSetInt(OfxPropertySetHandle h,
+           const char* name,
+           int index,
+           int value)
+{
+    if ( !gHasGroupOpen && (std::string(name) == kOfxParamPropGroupOpen) ) {
+        return kOfxStatErrUnknown;
+    }
+
+    return SxMock::propSetInt(h, name, index, value);
+}
+
+// The draw calls of a V2 draw on the fake host's DrawSuite: counted only (points_draw.cpp checks what is drawn)
+int gDrawCalls = 0;
+
+void
+installDrawSuite()
+{
+    static OfxDrawSuiteV1 ds;
+    ds.getColour = [](OfxDrawContextHandle, OfxStandardColour, OfxRGBAColourF* c) -> OfxStatus { *c = OfxRGBAColourF{1.f, 1.f, 1.f, 1.f}; return kOfxStatOK; };
+    ds.setColour = [](OfxDrawContextHandle, const OfxRGBAColourF*) -> OfxStatus { return kOfxStatOK; };
+    ds.setLineWidth = [](OfxDrawContextHandle, float) -> OfxStatus { return kOfxStatOK; };
+    ds.setLineStipple = [](OfxDrawContextHandle, OfxDrawLineStipplePattern) -> OfxStatus { return kOfxStatOK; };
+    ds.draw = [](OfxDrawContextHandle, OfxDrawPrimitive, const OfxPointD*, int) -> OfxStatus { ++gDrawCalls; return kOfxStatOK; };
+    ds.drawText = [](OfxDrawContextHandle, const char*, const OfxPointD*, int) -> OfxStatus { ++gDrawCalls; return kOfxStatOK; };
+    OFX::Private::gDrawSuite = &ds;
+}
+
+// The entry point of TransformInteract's V2 overlay, which draws with the DrawSuite
+OfxPluginEntryPoint*
+transformEntryV2()
+{
+    static OFX::TransformOverlayDescriptorV2 desc;
+    desc.setRegisteredAsV2(true);
+    OFX::Private::setOverlayInteractV2( desc.getMainEntry() );
+
+    return desc.getMainEntry();
+}
+
+// A session on the params that a describe function defines, at their defaults, with the center handle at (100, 100)
+class DescribedSession
+    : public SxMock::InteractSession
+{
+public:
+    DescribedSession(const std::string& id,
+                     OfxPluginEntryPoint* entry,
+                     void (*describe)(OFX::ImageEffectDescriptor&))
+        : SxMock::InteractSession(id, entry)
+    {
+        {
+            OFX::ImageEffectDescriptor desc( effect().handle() );
+            describe(desc);
+        }
+        for (auto& it : effect().params.params) {
+            SxMock::Param& p = *it.second;
+            p.value.resize( SxMock::dimension(p.type) ); // 0 without a default
+            const auto d = p.props.d.find(kOfxParamPropDefault);
+            const auto i = p.props.i.find(kOfxParamPropDefault);
+            for (size_t c = 0; c < p.value.size(); ++c) {
+                if ( d != p.props.d.end() ) {
+                    p.value[c] = d->second.at(c);
+                } else if ( i != p.props.i.end() ) {
+                    p.value[c] = i->second.at(c);
+                }
+            }
+        }
+        setValue(kParamTransformCenter, 100., 100.);
+        // the plug-in's effect, for the plug-in side (TransformGroupFolds)
+        _plugin.reset( new SxMock::OverlayEffect( effect().handle() ) );
+        create();
+    }
+
+    bool has(const char* param) { return effect().params.params.count(param) != 0; }
+
+    SxMock::Props& props(const char* param) { return effect().params.params.at(param)->props; }
+
+    // -1 if the param doesn't have the property
+    int prop(const char* param, const char* name)
+    {
+        const std::vector<int>& v = props(param).i[name];
+
+        return v.empty() ? -1 : v[0];
+    }
+
+    void setShowInteract(bool v) { effect().params.params.at(kParamTransformInteractOpen)->value = V{v ? 1. : 0.}; }
+
+    OFX::ImageEffect& plugin() { return *_plugin; }
+
+    // whether the overlay is shown: drawn, highlighted under the pen and picked, which must agree
+    bool shown()
+    {
+        SxMock::Props in = args();
+        int drawContext = 0; // only its address, the handle
+        in.p[kOfxInteractPropDrawContext] = { (void*)&drawContext };
+        gDrawCalls = 0;
+        send(kOfxInteractActionDraw, in);
+        const bool drawn = gDrawCalls > 0;
+        motion(1000., 1000.);
+        const int redraws = host().redraws;
+        motion(101., 100.);
+        const bool highlighted = host().redraws > redraws;
+        const bool picked = down(101., 100.) == kOfxStatOK;
+        up(101., 100.);
+        check(highlighted == drawn && picked == drawn, id(), "drawn, highlighted and picked, or none of them");
+
+        return drawn;
+    }
+
+private:
+    std::unique_ptr<SxMock::OverlayEffect> _plugin;
+};
+
+void
+describeTransformParams(OFX::ImageEffectDescriptor& desc)
+{
+    OFX::ofxsTransformDescribeParams(desc, nullptr, nullptr, /*isOpen=*/ true, /*oldParams=*/ false, /*hasAmount=*/ false, /*noTranslate=*/ false);
+}
+
+void
+testTransformShowInteract()
+{
+    const std::string id = "transform/show_interact";
+    DescribedSession t(id, transformEntryV2(), describeTransformParams);
+    check(t.prop(kParamTransformInteractOpen, kOfxParamPropEvaluateOnChange) == 0, id, "a change renders nothing");
+    const std::vector<std::string>& slaves = t.slaves();
+    check(std::find(slaves.begin(), slaves.end(), kParamTransformInteractOpen) != slaves.end(), id, "a change redraws the overlay");
+    check(t.prop(kParamTransformInteractOpen, kOfxParamPropSecret) == 1 && t.prop(kParamTransformInteractOpen, kOfxParamPropEnabled) == 0 &&
+          t.prop(kParamTransformInteractOpen, kOfxParamPropDefault) == 1, id, "secret, disabled, and the default given");
+    check(t.shown(), id, "shown if it is checked");
+    t.setShowInteract(false);
+    check(!t.shown(), id, "hidden if not");
+}
+
 } // namespace
 
 int
 main()
 {
     SxMock::install();
+    static OfxParameterSuiteV1 prs = *OFX::Private::gParamSuite;
+    prs.paramDefine = paramDefine;
+    OFX::Private::gParamSuite = &prs;
+    static OfxPropertySuiteV1 ps = *OFX::Private::gPropSuite;
+    ps.propSetInt = propSetInt;
+    OFX::Private::gPropSuite = &ps;
+    installDrawSuite();
     const Subject subjects[] = {
         // the point at (100, 50), pressed 2 pixels right; at pen up, Interactive Update
         // delivers the drag end (PointsInteract::setPointValue)
@@ -1060,6 +1230,7 @@ main()
     testRampUnknownType( OFX::RampOverlayDescriptor().getMainEntry() );
     testRampOldParams( OFX::RampOverlayDescriptorOldParams().getMainEntry() );
     testRampOwnParams( OwnParamsRampOverlayDescriptor().getMainEntry() );
+    testTransformShowInteract();
 
     return SxCheck::summary("overlay pen");
 }

@@ -276,6 +276,7 @@ ofxsTransformDescribeParams(ImageEffectDescriptor &desc,
         param->setDefault(isOpen); // open by default
         param->setIsSecretAndDisabled(true); // secret by default, but this can be changed for specific hosts
         param->setAnimates(false);
+        param->setEvaluateOnChange(false); // it only shows or hides the overlay: nothing to render
         if (group) {
             param->setParent(*group);
         }
@@ -401,6 +402,7 @@ TransformInteractHelper::TransformInteractHelper(ImageEffect* effect,
     if (_invert) {
         _interact->addParamToSlaveTo(_invert);
     }
+    _interact->addParamToSlaveTo(_interactOpen);
     _centerMode = !_translate || !centerIsPivot;
 }
 
