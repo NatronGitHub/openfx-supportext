@@ -18,7 +18,7 @@ readonly GLAD_SHA256=43e7ead2a232828eaffd7ff51d33f2be9e0bc8b355eb4bce5f64b16e6e8
 readonly SETUPTOOLS_VERSION=80.9.0
 readonly SETUPTOOLS_SHA256=062d34222ad13e0cc312a4c02d73f059e86a4acbfbdea8f8f76b28c99f306922  # py3-none-any wheel
 # --reproducible: the specification and khrplatform.h packaged with glad, not the latest ones
-readonly GLAD_ARGS=(--reproducible --profile="compatibility" --api="gl=2.1" --generator="c" --spec="gl"
+readonly GLAD_ARGS=(--reproducible --profile="compatibility" --api="gl=3.3" --generator="c" --spec="gl"
   --extensions="GL_APPLE_vertex_array_object,GL_ARB_framebuffer_object,GL_ARB_pixel_buffer_object,GL_ARB_texture_float,GL_ARB_texture_rg,GL_ARB_vertex_array_object,GL_ARB_vertex_buffer_object,GL_EXT_framebuffer_object")
 readonly FILES=(glad.h glad.cpp KHR/khrplatform.h)
 
