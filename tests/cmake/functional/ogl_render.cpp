@@ -1041,7 +1041,8 @@ struct Plugin
     OGLContext& context;
     bool core; // its code is for a core profile
     bool hasSwizzle; // else, for eKindLegacy, a red texture is read as Alpha in a copy
-    mutable bool hasCopy = false; // for eKindLegacy: that one is made
+    bool inHostContext; // it renders there, not in its own context
+    mutable int copies = 0; // of inputs, that the last render has left in the host's context
     std::unique_ptr<OddState> odd; // what it leaves after a render
     GLuint programs[2] = {0, 0}; // for GL_TEXTURE_2D and GL_TEXTURE_RECTANGLE
     GLuint chainPrograms[2] = {0, 0}; // the same: twice the input's pixel at gl_FragCoord + offset, plus 1
@@ -1054,6 +1055,7 @@ struct Plugin
         : context(c)
         , core(kind == OGLContext::eKindCore)
         , hasSwizzle(c.version() >= 33 || c.extensions().find("_texture_swizzle ") != std::string::npos)
+        , inHostContext( c.isCurrent() && c.version() == glVersion() )
     {
         const OGLRender render(context);
         check(bool(render), "a render that only makes objects");
@@ -1081,6 +1083,15 @@ struct Plugin
         glBindFramebuffer(GL_FRAMEBUFFER, passFramebuffer);
     }
 
+    // Before a render that needs count copies of its inputs: how many textures it adds to those of the host's context.
+    int newCopies(int count) const
+    {
+        const int before = copies;
+        copies = inHostContext ? count : 0;
+
+        return copies - before;
+    }
+
     // A node of a chain: its output is the window of the size (width, height) at (x,y) of an image, and its input is that image.
     // It has nothing to wait for.
     bool renderNode(const OGLInput& input,
@@ -1089,6 +1100,7 @@ struct Plugin
                     int width,
                     int height) const
     {
+        newCopies(core && input.target == GL_TEXTURE_RECTANGLE);
         OGLRender render( context, width, height, std::vector<OGLInput>(1, input) );
         if (!render) {
             return false;
@@ -1223,8 +1235,7 @@ testRender(const std::string& name,
     inputs[0].index = host.texture;
     inputs[0].isAlpha = (c.format == GL_ALPHA || c.format == GL_RED);
     const bool converted = c.format == GL_RED && !plugin.hasSwizzle;
-    const bool newCopy = converted && !plugin.hasCopy;
-    plugin.hasCopy = plugin.hasCopy || converted;
+    const int newCopies = plugin.newCopies( converted || (plugin.core && host.target == GL_TEXTURE_RECTANGLE) );
     glEnable(GL_FRONT); // an error of the host is not one of the render
     {
         OGLRender render(plugin.context, host.width, host.height, inputs);
@@ -1260,7 +1271,7 @@ testRender(const std::string& name,
             check(render.bindInput(0) == 0 && render.bindInput(1) == 0, name, "no input after the end");
         }
     }
-    checkRestored(name, before, host.target, host.texture, newCopy);
+    checkRestored(name, before, host.target, host.texture, newCopies);
     if (finish) {
         compare(host.read(), host.expected(image), c.scale, name);
     }
@@ -1270,8 +1281,7 @@ testRender(const std::string& name,
 void
 testMipmap(const std::string& name,
            const Plugin& plugin,
-           GLenum hostTarget,
-           bool inHostContext)
+           GLenum hostTarget)
 {
     Pixels image(4 * 4 * 4);
     double mean = 0.;
@@ -1280,13 +1290,14 @@ testMipmap(const std::string& name,
         mean += image[i] / image.size();
     }
     const HostImages host(hostTarget, GL_RGBA32F, GL_RGBA, 4, 4, image);
-    const bool inPlace = inHostContext && hostTarget == GL_TEXTURE_2D;
+    const bool inPlace = plugin.inHostContext && hostTarget == GL_TEXTURE_2D;
     std::vector<OGLInput> inputs(1);
     inputs[0].target = host.target;
     inputs[0].index = host.texture;
     // the host's texture, or its copy, is used again: in the last render, it has the levels of the second one
     for (int i = 0; i < 3; ++i) {
         inputs[0].mipmap = (i == 1);
+        const int newCopies = plugin.newCopies(!inPlace);
         glBindFramebuffer(GL_FRAMEBUFFER, host.framebuffer);
         glViewport(kBorderX, kBorderY, 1, 1);
         const State before(host.target, host.texture);
@@ -1298,7 +1309,7 @@ testMipmap(const std::string& name,
             plugin.draw(target, 1, 1);
             check(render.finish(), name, "the render ends");
         }
-        checkRestored(name, before, host.target, host.texture, i == 0 && inHostContext && !inPlace); // the copy is kept
+        checkRestored(name, before, host.target, host.texture, newCopies);
         const Pixels got = host.read();
         const float value = got[(static_cast<std::size_t>(kBorderY) * (4 + 2 * kBorderX) + kBorderX) * 4];
         const double expected = inputs[0].mipmap ? mean : image[(2 * 4 + 2) * 4]; // (the pixel at the upper right of the center)
@@ -1314,11 +1325,99 @@ testMipmap(const std::string& name,
     check(width == (inPlace ? 2 : 0), name, "the host's texture has mipmaps, unless they are in a copy");
 }
 
+// An Alpha image in an RGBA texture whose other channels are not 0 is read as (0,0,0,a); the next render, where it is an RGBA
+// image, reads it as it is.
+void
+testAlpha(const std::string& name,
+          const Plugin& plugin,
+          GLenum hostTarget)
+{
+    Pixels image(64);
+    Pixels alpha(64, 0.f);
+    for (std::size_t i = 0; i < image.size(); ++i) {
+        image[i] = (i % 16 == 1) ? std::numeric_limits<float>::infinity() : i / 8.f - 2.f;
+        if (i % 4 == 3) {
+            alpha[i] = image[i];
+        }
+    }
+    const HostImages host(hostTarget, GL_RGBA32F, GL_RGBA, 4, 4, image);
+    std::vector<OGLInput> inputs(1);
+    inputs[0].target = hostTarget;
+    inputs[0].index = host.texture;
+    for (bool isAlpha : {true, false}) {
+        const std::string what = name + (isAlpha ? ", as Alpha" : ", then as RGBA");
+        const int newCopies = plugin.newCopies( (isAlpha && !plugin.hasSwizzle) || (plugin.core && hostTarget == GL_TEXTURE_RECTANGLE) );
+        inputs[0].isAlpha = isAlpha;
+        host.bind();
+        const State before(hostTarget, host.texture);
+        {
+            OGLRender render(plugin.context, 4, 4, inputs);
+            const GLenum target = render.bindInput(0);
+            glTexParameteri(target, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+            plugin.draw(target, 4, 4);
+            check(render.finish(), what, "the render ends");
+        }
+        checkRestored(what, before, hostTarget, host.texture, newCopies);
+        compare(host.read(), host.expected(isAlpha ? alpha : image), 0., what);
+    }
+}
+
+// The same RGBA texture is the image of an RGBA input and of an Alpha one, in both orders, and both are bound at once: each
+// reads its own.
+void
+testAlphaShared(const std::string& name,
+                const Plugin& plugin,
+                GLenum hostTarget)
+{
+    Pixels image(64);
+    Pixels alpha(64, 0.f);
+    for (std::size_t i = 0; i < image.size(); ++i) {
+        image[i] = i / 8.f - 2.f;
+        if (i % 4 == 3) {
+            alpha[i] = image[i];
+        }
+    }
+    const HostImages host(hostTarget, GL_RGBA32F, GL_RGBA, 4, 4, image);
+    std::vector<OGLInput> inputs(2);
+    for (int first : {0, 1}) { // the Alpha input
+        for (int i = 0; i < 2; ++i) {
+            inputs[i].target = hostTarget;
+            inputs[i].index = host.texture;
+            inputs[i].isAlpha = (i == first);
+        }
+        host.bind();
+        check(OGLRender(plugin.context, 4, 4, inputs).finish(), name, "the render that makes the copies");
+        plugin.newCopies(plugin.core && hostTarget == GL_TEXTURE_RECTANGLE ? 2 : 1);
+        for (int drawn : {0, 1}) {
+            const std::string what = name + (first ? ", RGBA and Alpha" : ", Alpha and RGBA") + ", input " + std::to_string(drawn);
+            host.bind();
+            const State before(hostTarget, host.texture);
+            {
+                OGLRender render(plugin.context, 4, 4, inputs);
+                GLenum targets[2];
+                for (int i = 0; i < 2; ++i) {
+                    glActiveTexture(GL_TEXTURE0 + i);
+                    targets[i] = render.bindInput(i);
+                    glTexParameteri(targets[i], GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+                    plugin.setParameters(targets[i]);
+                }
+                const GLuint program = plugin.programs[targets[drawn] == GL_TEXTURE_RECTANGLE];
+                glUseProgram(program);
+                glUniform1i(glGetUniformLocation(program, "image"), drawn);
+                plugin.drawAsIs(targets[drawn], 4, 4);
+                glUniform1i(glGetUniformLocation(program, "image"), 0);
+                check(render.finish(), what, "the render ends");
+            }
+            checkRestored(what, before, hostTarget, host.texture);
+            compare(host.read(), host.expected(drawn == first ? alpha : image), 0., what);
+        }
+    }
+}
+
 // Each of several inputs is its own image, also if one has no image, if two have the same one, and if the targets differ.
 void
 testInputs(const std::string& name,
-           const Plugin& plugin,
-           bool inHostContext)
+           const Plugin& plugin)
 {
     const HostImages first( GL_TEXTURE_2D, GL_RGBA32F, GL_RGBA, 4, 4, Pixels(64, 1.f) );
     const HostImages second( GL_TEXTURE_2D, GL_RGBA16F, GL_RGBA, 2, 2, Pixels(16, 2.f) );
@@ -1333,7 +1432,7 @@ testInputs(const std::string& name,
         }
     }
     inputs[2].mipmap = true; // without its mipmaps, it would be read as 0
-    int newObjects = inHostContext && plugin.core; // the copy of the rectangle texture
+    int newObjects = plugin.newCopies(plugin.core); // the copy of the rectangle texture
     for (std::size_t i = 0; i < 5; ++i) {
         if (!images[i]) {
             continue;
@@ -1386,6 +1485,7 @@ testOutput(const std::string& name,
     std::vector<OGLInput> inputs(1);
     inputs[0].target = host.target;
     inputs[0].index = host.texture;
+    plugin.newCopies(0);
     for (bool draws : {true, false}) {
         host.bind();
         OGLRender render(plugin.context, 4, 4, inputs);
@@ -1432,6 +1532,7 @@ testClientArrays(const std::string& name,
             const State defaultBefore(GL_TEXTURE_2D, host.texture);
             glBindVertexArray(hostArray);
             const State before(GL_TEXTURE_2D, host.texture);
+            const int newCopies = plugin.newCopies(0);
             {
                 OGLRender render( plugin.context, 4, 4, std::vector<OGLInput>() );
                 check(bool(render), id, "the render starts");
@@ -1455,9 +1556,9 @@ testClientArrays(const std::string& name,
                 }
                 check(render.finish(), id, "the render ends");
             }
-            checkRestored(id, before, GL_TEXTURE_2D, host.texture);
+            checkRestored(id, before, GL_TEXTURE_2D, host.texture, newCopies);
             glBindVertexArray(0);
-            checkRestored(id + ", the arrays of the default vertex array", defaultBefore, GL_TEXTURE_2D, host.texture);
+            checkRestored(id + ", the arrays of the default vertex array", defaultBefore, GL_TEXTURE_2D, host.texture, newCopies);
             glBindVertexArray(hostArray);
             compare(host.read(), host.expected( Pixels(64, .25f) ), 0., id);
         }
@@ -1479,6 +1580,7 @@ testAllocations(const std::string& name,
     inputs[1].target = rectangle.target;
     inputs[1].index = rectangle.texture;
     image.bind();
+    plugin.newCopies(plugin.core);
     for (bool newContext : {true, false}) {
         int failed = 0;
         for (int n = -1;; ++n) { // the first one doesn't fail, and makes the objects that are kept
@@ -1767,6 +1869,7 @@ testSrgb(const std::string& name,
     glViewport(0, 0, 4, 4);
     glEnable(GL_FRAMEBUFFER_SRGB);
     {
+        plugin.newCopies(0);
         OGLRender render( plugin.context, 4, 4, std::vector<OGLInput>() );
         glClearColor(.25f, .25f, .25f, .25f);
         glClear(GL_COLOR_BUFFER_BIT);
@@ -1818,12 +1921,13 @@ testFailures(const std::string& name,
     {
         const State before(GL_TEXTURE_2D, host.texture);
         inputs[0].index = host.texture;
+        const int newCopies = plugin.newCopies(0);
         {
             OGLRender render(plugin.context, 4, 4, inputs);
             check(!render || !render.finish(), name, "a framebuffer that is not complete");
             check(render.error().find("host's framebuffer") != std::string::npos, name + ", a framebuffer that is not complete: " + render.error());
         }
-        checkRestored(name + ", a framebuffer that is not complete", before, GL_TEXTURE_2D, host.texture);
+        checkRestored(name + ", a framebuffer that is not complete", before, GL_TEXTURE_2D, host.texture, newCopies);
     }
     glDeleteFramebuffers(1, &framebuffer);
     host.bind();
@@ -2070,11 +2174,15 @@ testHost(ProfileEnum profile)
         plugins.emplace_back( new Plugin(*context, kind, coreRenders) );
         contexts.push_back( std::move(context) );
         Plugin& plugin = *plugins.back();
-        testMipmap(name + ", mipmaps", plugin, GL_TEXTURE_2D, coreRenders == coreContext);
+        testMipmap(name + ", mipmaps", plugin, GL_TEXTURE_2D);
         if (core) { // (a rectangle texture has no mipmaps, but its copy has)
-            testMipmap(name + ", mipmaps, rectangle", plugin, GL_TEXTURE_RECTANGLE, coreRenders == coreContext);
+            testMipmap(name + ", mipmaps, rectangle", plugin, GL_TEXTURE_RECTANGLE);
         }
-        testInputs(name + ", inputs", plugin, coreRenders == coreContext);
+        testInputs(name + ", inputs", plugin);
+        testAlpha(name + ", RGBA texture", plugin, GL_TEXTURE_2D);
+        testAlpha(name + ", RGBA rectangle texture", plugin, GL_TEXTURE_RECTANGLE);
+        testAlphaShared(name + ", one texture", plugin, GL_TEXTURE_2D);
+        testAlphaShared(name + ", one rectangle texture", plugin, GL_TEXTURE_RECTANGLE);
         testMemory(name + ", in memory", plugin);
         testOutput(name + ", output", plugin);
         testAllocations(name + ", bad_alloc", plugin);

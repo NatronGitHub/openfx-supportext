@@ -689,6 +689,7 @@ struct TextureInfo
     GLint width = 0;
     GLint height = 0;
     bool half = false; // half floats hold its values exactly
+    bool hasRed = false;
     bool redOnly = false;
 
     // the texture bound to target
@@ -702,7 +703,8 @@ struct TextureInfo
         glGetTexLevelParameteriv(target, 0, GL_TEXTURE_RED_SIZE, &red);
         glGetTexLevelParameteriv(target, 0, GL_TEXTURE_GREEN_SIZE, &green);
         glGetTexLevelParameteriv(target, 0, GL_TEXTURE_ALPHA_SIZE, &alpha);
-        redOnly = red > 0 && green == 0 && alpha == 0;
+        hasRed = red > 0;
+        redOnly = hasRed && green == 0 && alpha == 0;
         // an RGB or a red texture, or one that a core profile doesn't have: Alpha, luminance or intensity
         const GLenum channels[][2] = {{GL_TEXTURE_RED_SIZE, GL_TEXTURE_RED_TYPE}, {GL_TEXTURE_ALPHA_SIZE, GL_TEXTURE_ALPHA_TYPE},
                                       {GL_TEXTURE_LUMINANCE_SIZE, GL_TEXTURE_LUMINANCE_TYPE}, {GL_TEXTURE_INTENSITY_SIZE, GL_TEXTURE_INTENSITY_TYPE}};
@@ -714,6 +716,9 @@ struct TextureInfo
         }
         half = bits > 0 && ( bits <= 10 || (bits == 16 && type == GL_FLOAT) );
     }
+
+    // the channel that holds the values of an Alpha image, or 0 if the texture is read as (0,0,0,a) as it is
+    GLenum alphaChannel() const { return redOnly ? GL_RED : hasRed ? GL_ALPHA : 0; }
 };
 
 // A new framebuffer, bound to target during its lifetime, with this texture as its color buffer. Then the previous one is
@@ -972,8 +977,8 @@ createCoreContext()
 }
 #endif // __APPLE__
 
-// Draws the texture of unit 0 on the whole viewport. In OpenGL 3.3, it is a GL_TEXTURE_RECTANGLE, drawn as it is. Before (GLSL
-// 1.20), it has any of the two targets, and its red is drawn as alpha; size is that of the texture, or 1 for a rectangle one.
+// Draws the texture of unit 0, of any of the two targets, on the whole viewport: as it is, or for code for OpenGL 2.1 (legacy,
+// GLSL 1.20), its alpha, or its red, as alpha, and the rest as 0; size is that of the texture, or 1 for a rectangle one.
 GLuint
 makeCopyProgram(bool legacy,
                 bool rectangle)
@@ -981,12 +986,14 @@ makeCopyProgram(bool legacy,
     const GLchar* const sources[] = {
         legacy ? "#version 120\nvoid main() { gl_Position = gl_Vertex; }\n" :
         "#version 330\nvoid main() { gl_Position = vec4(vec2(gl_VertexID % 2, gl_VertexID / 2) * 4. - 1., 0., 1.); }\n",
-        !legacy ? "#version 330\nuniform sampler2DRect image;\nout vec4 color;\n"
+        !legacy && rectangle ? "#version 330\nuniform sampler2DRect image;\nout vec4 color;\n"
         "void main() { color = texelFetch(image, ivec2(gl_FragCoord.xy)); }\n" :
-        rectangle ? "#version 120\n#extension GL_ARB_texture_rectangle : enable\nuniform sampler2DRect image;\nuniform vec2 size;\n"
-        "void main() { gl_FragColor = vec4(0., 0., 0., texture2DRect(image, gl_FragCoord.xy / size).r); }\n" :
-        "#version 120\nuniform sampler2D image;\nuniform vec2 size;\n"
-        "void main() { gl_FragColor = vec4(0., 0., 0., texture2D(image, gl_FragCoord.xy / size).r); }\n"
+        !legacy ? "#version 330\nuniform sampler2D image;\nout vec4 color;\n"
+        "void main() { color = texelFetch(image, ivec2(gl_FragCoord.xy), 0); }\n" :
+        rectangle ? "#version 120\n#extension GL_ARB_texture_rectangle : enable\nuniform sampler2DRect image;\nuniform vec2 size;\nuniform bool red;\n"
+        "void main() { vec4 c = texture2DRect(image, gl_FragCoord.xy / size); gl_FragColor = vec4(0., 0., 0., red ? c.r : c.a); }\n" :
+        "#version 120\nuniform sampler2D image;\nuniform vec2 size;\nuniform bool red;\n"
+        "void main() { vec4 c = texture2D(image, gl_FragCoord.xy / size); gl_FragColor = vec4(0., 0., 0., red ? c.r : c.a); }\n"
     };
     const GLuint program = glCreateProgram();
     for (int i = 0; i < 2; ++i) {
@@ -1163,7 +1170,7 @@ struct OGLRender::Implementation
         GLuint index = 0;
         bool copy = false;
         bool mipmap = false;
-        bool redAsAlpha = false; // (by the swizzle)
+        GLenum alphaChannel = 0; // read as (0,0,0,a) by the swizzle, from this channel
     };
     std::vector<Bound> inputs;
     std::unique_ptr<SavedState> state;
@@ -1227,6 +1234,13 @@ struct OGLRender::Implementation
             return false;
         }
         if (hostImages) {
+            // the copies that this render doesn't need (in the plug-in's context, each image is one)
+            for (std::size_t i = 0; i < context.copies.size(); ++i) {
+                if ( i >= inputs.size() || !(context.own ? inputs[i].target != 0 : inputs[i].copy) ) {
+                    glDeleteTextures(1, &context.copies[i]); // (0 is ignored)
+                    context.copies[i] = 0;
+                }
+            }
             hasOutput = true;
             startOutput();
         }
@@ -1280,13 +1294,6 @@ struct OGLRender::Implementation
             }
         }
         if (hostImages) {
-            // the textures of inputs that are not used any more, as their shared images (copyFromHost())
-            for (std::size_t i = 0; i < context.copies.size(); ++i) {
-                if (i >= inputs.size() || !inputs[i].target) {
-                    glDeleteTextures(1, &context.copies[i]);
-                    context.copies[i] = 0;
-                }
-            }
             if ( !context.sharedOutput.setSize(false, width, height) ) {
                 error = copyError("the output", width, height);
 
@@ -1337,11 +1344,15 @@ struct OGLRender::Implementation
             bound.target = input.target;
             bound.index = input.index;
             bound.mipmap = input.mipmap && input.target == GL_TEXTURE_2D;
-            const bool redAsAlpha = input.isAlpha && info.redOnly && !hostTextures[saved].isSwizzled();
+            const GLenum alphaChannel = ( input.isAlpha && !hostTextures[saved].isSwizzled() ) ? info.alphaChannel() : 0;
             ++saved;
-            bound.redAsAlpha = redAsAlpha && context.info.hasSwizzle;
+            // the swizzle is the texture's: an input that reads the same one as it is would get it too
+            const bool shared = alphaChannel && std::any_of(hostInputs.begin(), hostInputs.end(), [&](const OGLInput& other) {
+                return other.index == input.index && !other.isAlpha;
+            });
             // code for a core profile gets a GL_TEXTURE_2D
-            bound.copy = (core && input.target == GL_TEXTURE_RECTANGLE) || (redAsAlpha && !context.info.hasSwizzle);
+            bound.copy = (core && input.target == GL_TEXTURE_RECTANGLE) || (alphaChannel && !context.info.hasSwizzle) || shared;
+            bound.alphaChannel = (bound.copy && !core) ? 0 : alphaChannel; // (that copy is already (0,0,0,a))
             if (bound.copy) {
                 bound.mipmap = input.mipmap;
                 if ( !copyInContext(i, info) ) {
@@ -1362,7 +1373,7 @@ struct OGLRender::Implementation
     bool copyInContext(std::size_t i,
                        const TextureInfo& info)
     {
-        const bool legacy = (context.info.version < 33);
+        const bool legacy = (context.kind == OGLContext::eKindLegacy);
         const GLenum target = inputs[i].target;
         const bool rectangle = (target == GL_TEXTURE_RECTANGLE);
         GLuint& program = context.copyPrograms[rectangle];
@@ -1380,18 +1391,19 @@ struct OGLRender::Implementation
             }
             glViewport(0, 0, info.width, info.height);
             glUseProgram(program);
+            glBindTexture(target, inputs[i].index); // (not the copy, if this is a GL_TEXTURE_2D)
+            glTexParameteri(target, GL_TEXTURE_BASE_LEVEL, 0);
+            glTexParameteri(target, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+            glTexParameteri(target, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
             if (legacy) {
-                glBindTexture(target, inputs[i].index); // (not the copy, if this is a GL_TEXTURE_2D)
-                glTexParameteri(target, GL_TEXTURE_BASE_LEVEL, 0);
-                glTexParameteri(target, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
-                glTexParameteri(target, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
                 glUniform2f(glGetUniformLocation(program, "size"), rectangle ? 1.f : static_cast<GLfloat>(info.width),
                             rectangle ? 1.f : static_cast<GLfloat>(info.height));
+                glUniform1i(glGetUniformLocation(program, "red"), info.redOnly);
                 glRectf(-1.f, -1.f, 1.f, 1.f);
-                bindCopy(i);
             } else {
                 glDrawArrays(GL_TRIANGLES, 0, 3);
             }
+            bindCopy(i);
             glUseProgram(0);
         }
         finishCopy(i);
@@ -1433,10 +1445,10 @@ struct OGLRender::Implementation
             glTexParameteri(bound.target, GL_TEXTURE_BASE_LEVEL, 0);
             glTexParameteri(bound.target, GL_TEXTURE_MAX_LEVEL, bound.mipmap ? 1000 : 0);
         }
-        if ( bound.redAsAlpha || (bound.copy && context.info.hasSwizzle) ) { // (the copies are used again for other images)
-            const GLint asAlpha[] = {GL_ZERO, GL_ZERO, GL_ZERO, GL_RED};
+        if ( bound.alphaChannel || (bound.copy && context.info.hasSwizzle) ) { // (the copies are used again for other images)
+            const GLint asAlpha[] = {GL_ZERO, GL_ZERO, GL_ZERO, static_cast<GLint>(bound.alphaChannel)};
             const GLint asIs[] = {GL_RED, GL_GREEN, GL_BLUE, GL_ALPHA};
-            glTexParameteriv(bound.target, GL_TEXTURE_SWIZZLE_RGBA, bound.redAsAlpha ? asAlpha : asIs);
+            glTexParameteriv(bound.target, GL_TEXTURE_SWIZZLE_RGBA, bound.alphaChannel ? asAlpha : asIs);
         }
 
         return bound.target;
@@ -1493,7 +1505,7 @@ struct OGLRender::Implementation
             inputs[i].target = input.target;
             inputs[i].copy = true;
             inputs[i].mipmap = input.mipmap;
-            inputs[i].redAsAlpha = input.isAlpha && texture.redOnly;
+            inputs[i].alphaChannel = input.isAlpha ? texture.alphaChannel() : 0;
         }
 
         return true;
