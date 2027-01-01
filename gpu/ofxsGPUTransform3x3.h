@@ -179,16 +179,23 @@ ofxsGPUMotionBlurPixel(OFXS_GPU_CONSTANT const OfxsGPUMotionBlurParams* p,
     for (int b = 0; (b < p->batch) && (k < target); ++b) {
         const int ti = ofxsGPUMotionBlurIndex(k, seed0 + (unsigned int)k, p->matrices, p->minIt);
         const OfxsGPUTransformMatrix mat = table[ti];
-        float v[4];
-        ofxsGPUMotionBlurSample(t, &mat, src, path, p->plain, x, y, n, v);
-        // the limits of a NaN plain sample: the limit-aware sample (the CPU's replay)
+        float v[4] = { 0.f, 0.f, 0.f, 0.f };
+        float l[4] = { 0.f, 0.f, 0.f, 0.f };
+        // the sample v, then, where it is a plain sample with a NaN, its limits l: the limit-aware sample (the CPU's
+        // replay). One call in a loop, since each call is a copy of the path's whole code in the kernel, which the
+        // driver compiles; a loop of two passes, since Metal on an Apple M5 Pro (macOS 27.3) gave wrong sums with a
+        // for (;;) that the pixels leave at different passes
         int nan = 0;
-        for (int c = 0; c < n; ++c) {
-            nan = nan || isnan(v[c]);
-        }
-        float l[4] = { v[0], v[1], v[2], v[3] };
-        if (nan && p->plain) {
-            ofxsGPUMotionBlurSample(t, &mat, src, path, 0, x, y, n, l);
+        for (int pass = 0; pass < 2; ++pass) {
+            if ( (pass == 0) || (nan && p->plain) ) {
+                ofxsGPUMotionBlurSample(t, &mat, src, path, (pass == 0) ? p->plain : 0, x, y, n, l);
+            }
+            if (pass == 0) {
+                for (int c = 0; c < n; ++c) {
+                    v[c] = l[c];
+                    nan = nan || isnan(v[c]);
+                }
+            }
         }
         for (int c = 0; c < n; ++c) {
             const float s = v[c];

@@ -747,9 +747,9 @@ set_tests_properties(functional_gpu_kernel_headers_planted_include PROPERTIES
                      PASS_REGULAR_EXPRESSION "ofxsGPUResample.h: includes ofxsGPUTransformNone.h\n")
 set_tests_properties(functional_gpu_kernel_headers_planted_basics PROPERTIES
                      PASS_REGULAR_EXPRESSION "ofxsGPUBasics.h:[ \n]+ofxsGPUCopyMaskMix;[^\n]*ofxsGPUTransformFeline")
-set_tests_properties(functional_gpu_kernel_headers_planted_empty PROPERTIES PASS_REGULAR_EXPRESSION "/empty:[ \n]+no header")
+set_tests_properties(functional_gpu_kernel_headers_planted_empty PROPERTIES PASS_REGULAR_EXPRESSION "/empty:[ \n]+no[ \n]+header")
 set_tests_properties(functional_gpu_kernel_headers_planted_missing PROPERTIES
-                     PASS_REGULAR_EXPRESSION "/missing:[ \n]+no header")
+                     PASS_REGULAR_EXPRESSION "/missing:[ \n]+no[ \n]+header")
 
 # functional_gpu_one_writer: no SupportExt source writes or names the GPU "supported" properties outside
 # ofxsGPUDescribe and GPUInstanceDecision (gpu_one_writer.cmake, doc/gpu-filters.md Section 9.4);
@@ -808,6 +808,43 @@ foreach(_backend IN LISTS _sx_gpu_dialects)
                    -P "${CMAKE_CURRENT_SOURCE_DIR}/gpu_dialect.cmake")
   set_tests_properties(functional_gpu_dialect_${_backend} PROPERTIES SKIP_REGULAR_EXPRESSION "SKIPPED: ")
 endforeach()
+# functional_gpu_embedding: the script that embeds the kernels, compressed (cmake/SupportExtGPUKernels.cmake), run on
+# files made here, and their decompression (ofxsGPUKernelSource.cpp): whole, damaged, and by several threads at once
+# (gpu_embedding.cpp); needs no device
+set(_embed "${CMAKE_CURRENT_BINARY_DIR}/gpu_embedding")
+file(MAKE_DIRECTORY "${_embed}")
+set(_i 0)
+foreach(_size 1 7 8 9 65535 65536 1000000) # words of 8 bytes, stored blocks of at most 65535, repeats past 32 kB
+  math(EXPR _n "${_i} / 2")
+  math(EXPR _odd "${_i} % 2")
+  string(REPEAT "the same PTX line, again and again;\n" 30000 _text)
+  string(SUBSTRING "${_text}" 0 ${_size} _text)
+  if(_odd)
+    file(WRITE "${_embed}/hip${_n}" "${_text}")
+  else()
+    file(WRITE "${_embed}/cuda${_n}" "${_text}")
+  endif()
+  math(EXPR _i "${_i} + 1")
+endforeach()
+# (data that deflate can't compress: compressed data, of which CMake can write no other)
+string(RANDOM LENGTH 200000 RANDOM_SEED 532 _text)
+file(WRITE "${_embed}/random" "${_text}")
+file(ARCHIVE_CREATE OUTPUT "${_embed}/hip3" PATHS "${_embed}/random" FORMAT raw COMPRESSION GZip)
+file(WRITE "${_embed}/text.h" "// @ @_sx_at@ @ONLY@ \${x} \\ \\n ; ;; [ ]] \"\n\n\tint a[2]; // the last line\n")
+sx_test_program(functional_gpu_embedding gpu_embedding.cpp "${SX_SUPPORTEXT_DIR}/ofxsGPUKernelSource.cpp")
+foreach(_n 0 1 2 3)
+  add_custom_command(OUTPUT "${_embed}/embed${_n}.cpp"
+    COMMAND "${CMAKE_COMMAND}" "-DOUTPUT=${_embed}/embed${_n}.cpp" "-DDEPFILE=${_embed}/embed${_n}.d" "-DNAME=sxEmbed${_n}"
+            "-DSOURCES=${_embed}/text.h" "-DINCLUDE_DIRECTORIES=${_embed}" "-DGPU_DIR=${SX_SUPPORTEXT_DIR}/gpu"
+            "-DCUDA_BINARY=${_embed}/cuda${_n}" "-DHIP_BINARY=${_embed}/hip${_n}"
+            -P "${SX_SUPPORTEXT_DIR}/cmake/SupportExtGPUKernels.cmake"
+    DEPENDS "${SX_SUPPORTEXT_DIR}/cmake/SupportExtGPUKernels.cmake" "${_embed}/text.h" "${_embed}/cuda${_n}" "${_embed}/hip${_n}"
+    VERBATIM)
+  target_sources(functional_gpu_embedding PRIVATE "${_embed}/embed${_n}.cpp")
+endforeach()
+target_include_directories(functional_gpu_embedding PRIVATE "${SX_SUPPORTEXT_DIR}")
+target_compile_definitions(functional_gpu_embedding PRIVATE "SX_EMBED_DIR=\"${_embed}\"")
+target_link_libraries(functional_gpu_embedding PRIVATE Threads::Threads)
 # functional_gpu_runtime: the component GPU and supportext_gpu_kernels() on a real device, Metal on Apple's platforms
 # and OpenCL elsewhere (see gpu_runtime.cpp): the embedded kernels, the API of a render and the "supported"
 # properties, ofxsGPUCopyMaskMix, the two passes of a separable filter, the 2D gather and the pixel functions against
@@ -909,8 +946,8 @@ if(SX_GPU_CUDA AND NOT APPLE)
                          FAIL_REGULAR_EXPRESSION "ptx" RESOURCE_LOCK sx_build_tree
                          FIXTURES_REQUIRED functional_gpu_runtime_cuda)
   endif()
-  # functional_gpu_ptx: what the PTX that the plug-ins ship is made of, and that it is the same whatever the build
-  # machine, Windows included (../ptx/check.cmake); needs no device (Ninja: the depfiles)
+  # functional_gpu_ptx: what the PTX that the plug-ins ship is made of, that it is what they embed, decompressed, and
+  # that it is the same whatever the build machine, Windows included (../ptx/check.cmake); needs no device (Ninja: the depfiles)
   if(CMAKE_GENERATOR MATCHES "Ninja" AND NOT SUPPORTEXT_USE_NVCC)
     add_test(NAME functional_gpu_ptx
              COMMAND "${CMAKE_COMMAND}" "-DWORK=${CMAKE_CURRENT_BINARY_DIR}/gpu_ptx" "-DCXX=${CMAKE_CXX_COMPILER}"
@@ -1120,7 +1157,7 @@ foreach(_d IN LISTS _sx_resample_devices)
   supportext_add_sources(${_t3} COMPONENTS GPU ${_component} TRANSFORM3X3 TRANSFORM3X3_GPU GPU_REFERENCE)
   target_compile_definitions(${_t3} PRIVATE SX_TRANSFORM3X3_DEVICE=1)
   if(_component STREQUAL "GPU_CUDA")
-    target_compile_definitions(${_t3} PRIVATE SX_TRANSFORM3X3_CUDA=1 $<$<NOT:$<BOOL:${SUPPORTEXT_USE_NVCC}>>:SX_TRANSFORM3X3_PTX=1>)
+    target_compile_definitions(${_t3} PRIVATE SX_TRANSFORM3X3_CUDA=1 $<$<NOT:$<BOOL:${SUPPORTEXT_USE_NVCC}>>:SX_TRANSFORM3X3_PTX="${CMAKE_CURRENT_BINARY_DIR}/supportext_gpu_kernels/${_t3}_ofxsTransform3x3Kernels">)
   endif()
   if(_component MATCHES "GPU_HIP|GPU_SYCL")
     target_compile_definitions(${_t3} PRIVATE OFXS_GPU_PROVISIONAL_APIS=1)

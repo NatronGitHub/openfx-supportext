@@ -50,6 +50,7 @@ typedef struct CUstream_st* CUstream;
 typedef struct CUmod_st* CUmodule;
 typedef struct CUfunc_st* CUfunction;
 typedef struct CUevent_st* CUevent;
+typedef struct CUmemPoolHandle_st* CUmemoryPool;
 typedef unsigned long long CUdeviceptr;
 typedef std::size_t (OFXS_CU_API * CUoccupancyB2DSize)(int);
 
@@ -78,6 +79,25 @@ const int CU_DEVICE_ATTRIBUTE_MEMORY_POOLS_SUPPORTED = 115; // cuMemAllocAsync a
 // pointer attributes (CUpointer_attribute)
 const int CU_POINTER_ATTRIBUTE_CONTEXT = 1;
 
+// stream-ordered memory pools (Stream Ordered Memory Allocator, CUDA 11.2): the attributes (CUmemPool_attribute), and
+// CUmemPoolProps, for pinned memory on a device, without an export handle
+const int CU_MEMPOOL_ATTR_RELEASE_THRESHOLD = 4; // (a cuuint64_t, as the next one)
+const int CU_MEMPOOL_ATTR_RESERVED_MEM_CURRENT = 5;
+const int CU_MEM_ALLOCATION_TYPE_PINNED = 1;
+const int CU_MEM_LOCATION_TYPE_DEVICE = 1;
+struct CUmemPoolProps
+{
+    int allocType; // CUmemAllocationType
+    int handleTypes; // CUmemAllocationHandleType: 0, none
+    int locationType; // CUmemLocation
+    int locationId;
+    void* win32SecurityAttributes;
+    std::size_t maxSize; // 0: the system's default
+    unsigned short usage;
+    unsigned char reserved[54];
+};
+static_assert(sizeof(CUmemPoolProps) == 88, "CUmemPoolProps layout");
+
 // event flags (CUevent_flags) and the legacy default stream (CU_STREAM_LEGACY: the NULL stream's synchronizing
 // semantics, whatever the compilation's per-thread default)
 const unsigned int CU_EVENT_DISABLE_TIMING = 0x2;
@@ -99,7 +119,11 @@ typedef CUresult (OFXS_CU_API * PFN_cuCtxGetId)(CUcontext, unsigned long long*);
 typedef CUresult (OFXS_CU_API * PFN_cuStreamGetCtx)(CUstream, CUcontext*);
 typedef CUresult (OFXS_CU_API * PFN_cuStreamSynchronize)(CUstream);
 typedef CUresult (OFXS_CU_API * PFN_cuMemGetAddressRange)(CUdeviceptr*, std::size_t*, CUdeviceptr); // _v2
-typedef CUresult (OFXS_CU_API * PFN_cuMemAllocAsync)(CUdeviceptr*, std::size_t, CUstream);
+typedef CUresult (OFXS_CU_API * PFN_cuMemPoolCreate)(CUmemoryPool*, const CUmemPoolProps*);
+typedef CUresult (OFXS_CU_API * PFN_cuMemPoolSetAttribute)(CUmemoryPool, int, void*);
+typedef CUresult (OFXS_CU_API * PFN_cuMemPoolGetAttribute)(CUmemoryPool, int, void*);
+typedef CUresult (OFXS_CU_API * PFN_cuMemPoolTrimTo)(CUmemoryPool, std::size_t);
+typedef CUresult (OFXS_CU_API * PFN_cuMemAllocFromPoolAsync)(CUdeviceptr*, std::size_t, CUmemoryPool, CUstream);
 typedef CUresult (OFXS_CU_API * PFN_cuMemFreeAsync)(CUdeviceptr, CUstream);
 typedef CUresult (OFXS_CU_API * PFN_cuModuleLoadData)(CUmodule*, const void*);
 typedef CUresult (OFXS_CU_API * PFN_cuModuleUnload)(CUmodule);
@@ -131,7 +155,11 @@ struct Functions
     PFN_cuStreamGetCtx streamGetCtx;
     PFN_cuStreamSynchronize streamSynchronize; // only for a render without a stream (Section 6.5)
     PFN_cuMemGetAddressRange memGetAddressRange;
-    PFN_cuMemAllocAsync memAllocAsync;
+    PFN_cuMemPoolCreate memPoolCreate;
+    PFN_cuMemPoolSetAttribute memPoolSetAttribute;
+    PFN_cuMemPoolGetAttribute memPoolGetAttribute; // for the tests
+    PFN_cuMemPoolTrimTo memPoolTrimTo;
+    PFN_cuMemAllocFromPoolAsync memAllocFromPoolAsync;
     PFN_cuMemFreeAsync memFreeAsync;
     PFN_cuModuleLoadData moduleLoadData;
     PFN_cuModuleUnload moduleUnload;

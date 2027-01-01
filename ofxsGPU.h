@@ -50,6 +50,7 @@
 #include "ofxGPURender.h" // the statuses and properties of GPU renders
 #include "ofxsImageEffect.h"
 #include "ofxsGPUApi.h" // GPUApiEnum, GPUApiSet
+#include "ofxsGPUKernelSource.h" // GPUKernelSource, OFXS_GPU_DECLARE_KERNELS
 #include "ofxsMaskMix.h" // the enums whose codes the blocks carry
 
 #include "gpu/ofxsGPUParams.h"
@@ -263,52 +264,6 @@ ofxsGPUSeparableFirstPass(const OfxRectI& renderWindow,
 
     return window;
 }
-/// A device binary of a kernel source, compiled ahead of time by supportext_gpu_kernels() (Section 5): a CUDA fat
-/// binary (PTX and machine code), a HIP code object bundle, or null and 0 where the target doesn't build it
-struct GPUDeviceBinary
-{
-    const unsigned char* data;
-    std::size_t size;
-};
-
-/// A SYCL kernel of a kernel source (the component GPU_SYCL, Section 6.7): its name, and the function that submits it
-/// on an in-order sycl::queue* over width by height, with args the device copy of the parameter block and the
-/// buffers, writing its sycl::event to *event; it returns 0, or 1 if nArgs is not the kernel's number of pointers
-struct GPUSYCLKernel
-{
-    const char* name;
-    int (*submit)(void* queue, void* const* args, unsigned int nArgs, int width, int height, void* event);
-};
-
-/// The SYCL kernels of a kernel source, compiled with the plug-in by the SYCL compiler (Section 6.7)
-struct GPUSYCLKernels
-{
-    const GPUSYCLKernel* kernels;
-    unsigned int count;
-};
-
-/// The binaries of a kernel source for the backends that compile ahead of time (Sections 5, 6.5 to 6.7)
-struct GPUKernelBinaries
-{
-    GPUDeviceBinary cuda; ///< the component GPU_CUDA: clang's PTX, or nvcc's fat binary with SUPPORTEXT_USE_NVCC
-    GPUDeviceBinary hip; ///< the component GPU_HIP: hipcc's code object bundle (AMD), or nvcc's fat binary (NVIDIA)
-    const GPUSYCLKernels* sycl; ///< the component GPU_SYCL: the kernels' submissions, or null
-};
-
-/// A kernel source embedded by supportext_gpu_kernels() (Section 5): the text with its includes inlined, its length
-/// without the final NUL, the SHA-256 of the text in hexadecimal, which keys the program caches, and the binaries
-/// built from it ahead of time (null: none)
-struct GPUKernelSource
-{
-    const char* text;
-    std::size_t length;
-    const char* sha256;
-    const GPUKernelBinaries* binaries;
-};
-
-/// Declares OFX::GPUKernels::name, embedded by supportext_gpu_kernels(<target> name SOURCES ...); at global scope
-#define OFXS_GPU_DECLARE_KERNELS(name) \
-    namespace OFX { namespace GPUKernels { extern const ::OFX::GPUKernelSource name; } }
 
 /// A GPU render that can't be done, with kOfxStatGPURenderFailed or kOfxStatGPUOutOfMemory (Section 7): the Support
 /// library returns the status to the host, which then renders on the CPU
@@ -334,8 +289,8 @@ void ofxsGPULoad();
 void ofxsGPUUnload();
 
 /// Called from each plug-in's purgeCaches(): releases the GPU buffers that the layer keeps for reuse and the finished
-/// renders' events (OpenCL; Metal keeps no buffers). It may wait in the driver (NVIDIA's release of a buffer waits for
-/// its queue's queued work), and runs no code of the plug-in after it returns
+/// renders' events (OpenCL and CUDA; Metal keeps no buffers). It may wait in the driver (NVIDIA's release of an OpenCL
+/// buffer waits for its queue's queued work), and runs no code of the plug-in after it returns
 void ofxsGPUPurge();
 
 /// The APIs of apis that this build has (OpenCL on platforms other than Apple's, Metal on Apple's, and the components

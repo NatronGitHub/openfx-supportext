@@ -129,6 +129,8 @@ void failCUDAAllocations(int n);
 /// for the tests: the next n polls of a render's event, or waits after a kernel of a render without a stream,
 /// report CUDA_ERROR_LAUNCH_FAILED
 void failCUDAPolls(int n);
+/// for the tests: the device memory that the layer's pools hold (Section 6.5)
+std::size_t cudaPoolBytes();
 /// for the tests: how many events the layer dropped without calling into their context, having found that the host
 /// had destroyed or reset it (its id changed)
 unsigned long staleCUDAPlaces();
@@ -267,6 +269,10 @@ void keepSubmission(GPUApiEnum api, void* handle);
 /// The number of submissions kept, over every backend (for the tests)
 std::size_t pendingSubmissions();
 
+/// The bytes of e, one of source's (its text, or a binary), decompressed (ofxsGPUKernelSource.h); what names them in
+/// the error. Throws a GPUError, kOfxStatGPURenderFailed if they are corrupt (logged once) and kOfxStatGPUOutOfMemory
+/// without the memory, which no backend remembers: the next render tries again
+std::string embeddedBytes(const GPUKernelSource& source, const GPUEmbedded& e, const std::string& what);
 /// "#define OFXS_GPU_BACKEND_<backend> 1" followed by the embedded text, for the run-time compilers
 std::string sourceWithBackend(const GPUKernelSource& source, const char* backend);
 } // namespace GPUDetail

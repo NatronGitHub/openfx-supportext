@@ -763,8 +763,8 @@ private:
 
                 return e;
             }
+            const std::string text = sourceWithBackend(source, "OPENCL"); // (throws: not remembered)
             ++gBuilds;
-            const std::string text = sourceWithBackend(source, "OPENCL");
             const char* s = text.c_str();
             const std::size_t n = text.size();
             CLPtr<cl_program> program = own(_f->createProgramWithSource(_context, 1, &s, &n, &err), _f->releaseProgram);

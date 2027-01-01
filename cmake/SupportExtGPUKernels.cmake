@@ -7,15 +7,15 @@
 # ofxsGPUCompatHIP.h and ofxsGPUCompatSYCL.h, which no run-time compiler reads (a run-time CUDA or HIP compile would
 # lift that exclusion, and inline the C++-family base too), surrounds each inlined file with #line directives naming it
 # relative to its directory,
-# and writes a C++ source that defines OFX::GPUKernels::<NAME>, an OFX::GPUKernelSource with the text as bytes
-# ending in a NUL, its length and its SHA-256, the device binaries that were built ahead of time (CUDA_BINARY: clang's
-# PTX or nvcc's fat binary, for the component GPU_CUDA; HIP_BINARY, for GPU_HIP), each followed by a NUL, which PTX
-# text needs and the size leaves out, and a depfile that lists every file read. With
+# and writes a C++ source that defines OFX::GPUKernels::<NAME>, an OFX::GPUKernelSource (ofxsGPUKernelSource.h) with the
+# text, its SHA-256 and the device binaries that were built ahead of time (CUDA_BINARY: clang's PTX or nvcc's fat
+# binary, for the component GPU_CUDA; HIP_BINARY, for GPU_HIP), the text and the binaries compressed (_sx_compress()
+# below), each with its size and its CRC-32, and a depfile that lists every file read. With
 # SYCL_OUTPUT (the component GPU_SYCL), it also writes the SYCL source of the kernels, which the SYCL compiler builds:
 # the text after ofxsGPUCompatSYCL.h, inside namespace OFX::GPUDevice, and the table of the submissions of its
 # kernels, OFX::GPUSYCLTables::<NAME>, one for each line that begins with OFXS_GPU_KERNEL(name), indented or not
 # (doc/gpu-layer.md, Section 6.7), which the kernel source refers to; a source with no such line is an error.
-cmake_minimum_required(VERSION 3.16)
+cmake_minimum_required(VERSION 3.19) # (file(ARCHIVE_CREATE ... COMPRESSION_LEVEL))
 
 foreach(_v OUTPUT DEPFILE NAME SOURCES GPU_DIR)
   if(NOT DEFINED ${_v} OR "${${_v}}" STREQUAL "")
@@ -114,51 +114,70 @@ string(REPLACE "${_backslash}" "\\" _all "${_all}")
 
 string(SHA256 _hash "${_all}")
 string(LENGTH "${_all}" _length)
-file(WRITE "${OUTPUT}.txt" "${_all}")
-file(READ "${OUTPUT}.txt" _hex HEX)
-file(REMOVE "${OUTPUT}.txt")
-string(REGEX REPLACE "([0-9a-f][0-9a-f])" "0x\\1," _bytes "${_hex}")
-# file(WRITE) writes in text mode, so on Windows each newline came back as CR LF; the text has no CR (removed
-# above), so every CR read back is one of those (string(HEX), which needs no file, is CMake 3.18)
-string(REPLACE "0x0d,0x0a," "0x0a," _bytes "${_bytes}")
-string(LENGTH "${_bytes}" _nbytes)
-math(EXPR _nbytes "${_nbytes} / 5")
-if(NOT _nbytes EQUAL _length)
-  message(FATAL_ERROR "supportext_gpu_kernels(${NAME}): ${_nbytes} bytes embedded for a text of ${_length}")
-endif()
-string(REGEX REPLACE "((0x[0-9a-f][0-9a-f],){24})" "\\1\n" _bytes "${_bytes}")
 
-# a binary file, then at least one NUL, as the body of an array of 8-byte words, in OUT: bytes would be 8 times as many
-# initializers, which take most of a compiler's time on the megabytes of PTX. The words are little-endian, as every
-# host of CUDA and HIP; the generated source refuses another target
-function(_sx_words FILE OUT)
-  file(READ "${FILE}" _hex HEX)
-  string(APPEND _hex "00")
-  string(LENGTH "${_hex}" _n)
-  math(EXPR _n "(16 - ${_n} % 16) % 16")
-  string(SUBSTRING "00000000000000" 0 ${_n} _pad)
+# FILE, compressed, as the body of an array of 8-byte words, in WORDS, and as the members of an OFX::GPUEmbedded after
+# the array's name, in MEMBERS. CMake writes a gzip file (RFC 1952: a header of 10 bytes, which holds the time, the
+# deflate stream, then the CRC-32 and the size of FILE, little-endian), of which only the stream is embedded, so that
+# the same file gives the same bytes with a given CMake (another release's zlib may compress it otherwise). Words,
+# because bytes would be 8 times as many initializers, which take most of a compiler's time on the larger programs.
+# They are little-endian, as every host of the GPU layer; the generated source refuses another target
+function(_sx_compress FILE WORDS MEMBERS)
+  set(_gz "${OUTPUT}.gz")
+  file(REMOVE "${_gz}")
+  file(ARCHIVE_CREATE OUTPUT "${_gz}" PATHS "${FILE}" FORMAT raw COMPRESSION GZip COMPRESSION_LEVEL 9)
+  file(SIZE "${FILE}" _size)
+  file(SIZE "${_gz}" _n)
+  file(READ "${_gz}" _hex HEX)
+  file(REMOVE "${_gz}")
+  math(EXPR _n "${_n} - 18")
+  if(NOT _hex MATCHES "^1f8b0800" OR _n LESS 1)
+    message(FATAL_ERROR "supportext_gpu_kernels(${NAME}): CMake ${CMAKE_VERSION} did not compress ${FILE} into a plain gzip file")
+  endif()
+  math(EXPR _stream "2 * ${_n}")
+  math(EXPR _trailer "20 + ${_stream}")
+  string(SUBSTRING "${_hex}" ${_trailer} 16 _end)
+  string(REGEX REPLACE "^(..)(..)(..)(..)(..)(..)(..)(..)$" "0x\\4\\3\\2\\1" _crc "${_end}")
+  string(REGEX REPLACE "^(..)(..)(..)(..)(..)(..)(..)(..)$" "0x\\8\\7\\6\\5" _gzsize "${_end}")
+  math(EXPR _gzsize "${_gzsize}")
+  if(NOT _gzsize EQUAL _size)
+    message(FATAL_ERROR "supportext_gpu_kernels(${NAME}): ${_gzsize} bytes compressed of the ${_size} of ${FILE}")
+  endif()
+  string(SUBSTRING "${_hex}" 20 ${_stream} _hex)
+  math(EXPR _pad "(16 - ${_stream} % 16) % 16")
+  string(SUBSTRING "00000000000000" 0 ${_pad} _pad)
   string(REGEX REPLACE "(..)(..)(..)(..)(..)(..)(..)(..)" "0x\\8\\7\\6\\5\\4\\3\\2\\1,\n" _w "${_hex}${_pad}")
-  set(${OUT} "${_w}" PARENT_SCOPE)
+  set(${WORDS} "${_w}" PARENT_SCOPE)
+  set(${MEMBERS} "${_n}u, ${_size}u, ${_crc}u" PARENT_SCOPE)
 endfunction()
 
+# the text in a file, with LF line ends: file(WRITE) writes CR LF on Windows, and configure_file() rewrites them (each
+# @ becomes a reference to a variable that holds an @, since it replaces no other)
+set(_sx_at "@")
+string(REPLACE "@" "@_sx_at@" _protected "${_all}")
+file(WRITE "${OUTPUT}.in" "${_protected}")
+configure_file("${OUTPUT}.in" "${OUTPUT}.txt" @ONLY NEWLINE_STYLE LF)
+file(SHA256 "${OUTPUT}.txt" _filehash)
+if(NOT _filehash STREQUAL _hash)
+  message(FATAL_ERROR "supportext_gpu_kernels(${NAME}): the file written for the text of ${_length} bytes differs from it")
+endif()
+_sx_compress("${OUTPUT}.txt" _words _text_members)
+file(REMOVE "${OUTPUT}.in" "${OUTPUT}.txt")
+
 set(_cpp "// Generated by supportext_gpu_kernels() (cmake/SupportExt.cmake): the GPU kernels ${NAME}. Do not edit.\n")
-string(APPEND _cpp "#include \"ofxsGPU.h\"\n\nnamespace {\nconst unsigned char kText[] = {\n${_bytes}\n0x00\n};\n")
+string(APPEND _cpp "#include \"ofxsGPUKernelSource.h\"\n\n")
+string(APPEND _cpp "#if defined(__BYTE_ORDER__) && (__BYTE_ORDER__ != __ORDER_LITTLE_ENDIAN__)\n"
+  "#error \"the GPU kernels ${NAME} are embedded as little-endian words\"\n#endif\n\n")
+string(APPEND _cpp "namespace {\nconst unsigned long long kText[] = {\n${_words}};\n")
 set(_binaries "nullptr")
-# (a binary is read in place by cuModuleLoadData or hipModuleLoadData: aligned as the compilers' own embedding aligns
-# it)
 set(_entries "")
 foreach(_api CUDA HIP)
   if(DEFINED ${_api}_BINARY AND NOT ${_api}_BINARY STREQUAL "")
-    file(SIZE "${${_api}_BINARY}" _size)
-    _sx_words("${${_api}_BINARY}" _b)
-    string(APPEND _cpp "#if defined(__BYTE_ORDER__) && (__BYTE_ORDER__ != __ORDER_LITTLE_ENDIAN__)\n#error \"${NAME}: the "
-      "${_api} binary is embedded as little-endian words\"\n#endif\n")
-    string(APPEND _cpp "alignas(64) const unsigned long long k${_api}[] = {\n${_b}};\n")
-    string(APPEND _cpp "static_assert(sizeof(k${_api}) > ${_size}u, \"${NAME}: the ${_api} binary and its NUL\");\n")
-    list(APPEND _entries "{ reinterpret_cast<const unsigned char*>(k${_api}), ${_size}u }")
+    _sx_compress("${${_api}_BINARY}" _words _members)
+    string(APPEND _cpp "const unsigned long long k${_api}[] = {\n${_words}};\n")
+    list(APPEND _entries "{ k${_api}, ${_members} }")
     set(_binaries "&kBinaries")
   else()
-    list(APPEND _entries "{ nullptr, 0u }")
+    list(APPEND _entries "{ nullptr, 0u, 0u, 0u }")
   endif()
 endforeach()
 if(DEFINED SYCL_OUTPUT AND NOT SYCL_OUTPUT STREQUAL "")
@@ -201,7 +220,7 @@ if(_binaries STREQUAL "&kBinaries")
 endif()
 string(APPEND _cpp "}\n\n")
 string(APPEND _cpp "namespace OFX {\nnamespace GPUKernels {\nextern const ::OFX::GPUKernelSource ${NAME};\n")
-string(APPEND _cpp "const ::OFX::GPUKernelSource ${NAME} = { reinterpret_cast<const char*>(kText), ${_length}u, \"${_hash}\", ${_binaries} };\n")
+string(APPEND _cpp "const ::OFX::GPUKernelSource ${NAME} = { { kText, ${_text_members} }, \"${_hash}\", ${_binaries} };\n")
 string(APPEND _cpp "} // namespace GPUKernels\n} // namespace OFX\n")
 file(WRITE "${OUTPUT}" "${_cpp}")
 

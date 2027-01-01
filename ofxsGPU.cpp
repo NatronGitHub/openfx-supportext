@@ -255,14 +255,33 @@ programBuilds()
 }
 
 std::string
+embeddedBytes(const GPUKernelSource& source,
+              const GPUEmbedded& e,
+              const std::string& what)
+{
+    std::string bytes;
+    bool ok = false;
+
+    try {
+        ok = decompress(e, &bytes);
+    } catch (const std::exception&) { // std::bad_alloc, std::length_error
+        throw GPUError(kOfxStatGPUOutOfMemory, "no memory to decompress " + what);
+    }
+    if (!ok) {
+        const std::string message = what + " embedded in the plug-in are corrupt";
+        logOnce("embedded " + what + source.sha256, message);
+        fail(message);
+    }
+
+    return bytes;
+}
+
+std::string
 sourceWithBackend(const GPUKernelSource& source,
                   const char* backend)
 {
-    std::string s = std::string("#define OFXS_GPU_BACKEND_") + backend + " 1\n";
-
-    s.append(source.text, source.length);
-
-    return s;
+    return std::string("#define OFXS_GPU_BACKEND_") + backend + " 1\n" +
+           embeddedBytes(source, source.text, "the GPU kernels' source text");
 }
 } // namespace GPUDetail
 

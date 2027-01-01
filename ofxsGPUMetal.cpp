@@ -535,9 +535,9 @@ private:
         {
             std::lock_guard<std::mutex> lock(library->mutex);
             if (!library->built) {
+                const Ref s = nsString( sourceWithBackend(source, "METAL") ); // (throws: not remembered)
                 library->built = true;
                 ++gBuilds;
-                const Ref s = nsString( sourceWithBackend(source, "METAL") );
                 id error = nil; // (autoreleased)
                 if (s && options.options) {
                     library->object = Ref::adopt( msg().newLibraryWithSource(_device.get(), s.get(), options.options.get(), &error) );

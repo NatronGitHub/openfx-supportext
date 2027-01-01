@@ -6,6 +6,7 @@
 #   library that they link in is LLVM libc's math, which the first compile makes (their commands: a depfile doesn't
 #   list the bitcode that clang links in, which is how it links libdevice); and the PTX names no function of libdevice;
 # - that the PTX has no comment and no CR;
+# - that this PTX is what the plug-ins embed: the generated source, compiled (embedded.cpp), decompresses to it;
 # - except on Windows, where making a link needs a privilege, that the PTX is the same, byte for byte, with clang on
 #   Windows, MSVC's and MinGW's: links to clang named <target>-clang++, whose default target is then that one (Clang,
 #   "Cross-compilation using Clang"). Without a host given on the kernels' command, those compiles fail.
@@ -115,6 +116,15 @@ foreach(_re "//" "\r") # (SupportExtPTXCheck.cmake refused libdevice's names)
     message(FATAL_ERROR "the PTX has '${_re}'")
   endif()
 endforeach()
+
+# the PTX checked above is the one embedded, compressed (a plug-in's file can't be searched for names)
+execute_process(COMMAND "${CMAKE_COMMAND}" --build "${WORK}/host" --target ptx_embedded RESULT_VARIABLE _rc)
+if(_rc EQUAL 0)
+  execute_process(COMMAND "${WORK}/host/ptx_embedded" "${WORK}/host/supportext_gpu_kernels/ptx_kernels.ptx" RESULT_VARIABLE _rc)
+endif()
+if(NOT _rc EQUAL 0)
+  message(FATAL_ERROR "the generated source doesn't embed the PTX checked here (${_rc})")
+endif()
 
 if(NOT CMAKE_HOST_WIN32)
   get_filename_component(_real "${CLANG}" REALPATH)

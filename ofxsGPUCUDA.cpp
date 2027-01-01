@@ -26,10 +26,14 @@
 
 #include "ofxsGPUCUDAAPI.h"
 
+#include <algorithm>
 #include <atomic>
+#include <map>
+#include <mutex>
 #include <string>
 
 #include "ofxsGPUCUDAFamily.h"
+#include "ofxsGPUPool.h"
 
 // LoadLibraryExW, GetProcAddress
 #ifdef _WIN32
@@ -93,7 +97,10 @@ loadFunctions()
         lookUp(lib, "cuCtxGetDevice", &f.ctxGetDevice) && lookUp(lib, "cuCtxGetId", &f.ctxGetId) &&
         lookUp(lib, "cuStreamGetCtx", &f.streamGetCtx) && lookUp(lib, "cuStreamSynchronize", &f.streamSynchronize) &&
         lookUp(lib, "cuMemGetAddressRange_v2", &f.memGetAddressRange) &&
-        lookUp(lib, "cuMemAllocAsync", &f.memAllocAsync) && lookUp(lib, "cuMemFreeAsync", &f.memFreeAsync) &&
+        lookUp(lib, "cuMemPoolCreate", &f.memPoolCreate) &&
+        lookUp(lib, "cuMemPoolSetAttribute", &f.memPoolSetAttribute) &&
+        lookUp(lib, "cuMemPoolGetAttribute", &f.memPoolGetAttribute) && lookUp(lib, "cuMemPoolTrimTo", &f.memPoolTrimTo) &&
+        lookUp(lib, "cuMemAllocFromPoolAsync", &f.memAllocFromPoolAsync) && lookUp(lib, "cuMemFreeAsync", &f.memFreeAsync) &&
         lookUp(lib, "cuModuleLoadData", &f.moduleLoadData) && lookUp(lib, "cuModuleUnload", &f.moduleUnload) &&
         lookUp(lib, "cuModuleGetFunction", &f.moduleGetFunction) &&
         lookUp(lib, "cuOccupancyMaxPotentialBlockSize", &f.occupancyMaxPotentialBlockSize) &&
@@ -127,6 +134,113 @@ cu()
     return *functions(); // (only after CUDAAdapter::load())
 }
 
+// the layer's memory pools, one per device, from which its stream-ordered allocations come (Section 6.5). The device's
+// default pool gives freed memory back to the system at the next synchronization, and each render then maps its scratch
+// buffers again, about 4 ms for one of 4K; its threshold is the host's to set, so the layer has pools of its own, whose
+// release threshold is the other backends' bound (poolCap()). A pool belongs to the device: it outlives the contexts
+class Pools
+{
+public:
+    // an allocation on the stream, from the device's pool
+    CUresult allocate(CUdevice device,
+                      CUdeviceptr* p,
+                      std::size_t bytes,
+                      CUstream s)
+    {
+        CUmemoryPool pool = nullptr;
+        {
+            std::lock_guard<std::mutex> lock(_mutex);
+            Pool& e = _pools[device];
+            if (!e.pool) {
+                const CUresult err = create(device, &e.pool);
+                if (err != CUDA_SUCCESS) {
+                    return err;
+                }
+            }
+            pool = e.pool;
+        }
+
+        return cu().memAllocFromPoolAsync(p, bytes, pool, s); // (a pool is never destroyed)
+    }
+
+    // at the end of a render, before its frees: what the device's pool keeps past the next synchronization
+    void keep(CUdevice device,
+              std::size_t workingSet,
+              std::uint64_t deviceMemory)
+    {
+        std::lock_guard<std::mutex> lock(_mutex);
+        Pool& e = _pools[device];
+        if (e.pool && (workingSet > e.largestSet) ) {
+            e.largestSet = workingSet;
+            std::uint64_t cap = poolCap(workingSet, deviceMemory);
+            cu().memPoolSetAttribute(e.pool, CU_MEMPOOL_ATTR_RELEASE_THRESHOLD, &cap);
+        }
+    }
+
+    // gives the free memory back to the system, without waiting: what the driver knows to be free now, and the rest,
+    // such as a render's that no synchronization has followed, at the next one. The last unload does no more, and a pool
+    // is never destroyed: the process was seen to crash in cuMemPoolDestroy, called while frees were still queued, at
+    // the second load of a plug-in binary (functional_gpu_unload_cuda, driver 580.196.11, on two GPUs; no smaller case
+    // reproduced it). The cost is one empty pool per device for each binary that the process unloads; the same binary
+    // uses its pool again if it stays loaded
+    void trim()
+    {
+        std::lock_guard<std::mutex> lock(_mutex);
+        for (auto& e : _pools) {
+            if (e.second.pool) {
+                std::uint64_t none = 0;
+                cu().memPoolSetAttribute(e.second.pool, CU_MEMPOOL_ATTR_RELEASE_THRESHOLD, &none);
+                cu().memPoolTrimTo(e.second.pool, 0);
+            }
+            e.second.largestSet = 0; // (the next render sets the threshold anew)
+        }
+    }
+
+    // the memory that the pools hold, in use or not (for the tests)
+    std::size_t bytes()
+    {
+        std::lock_guard<std::mutex> lock(_mutex);
+        std::size_t n = 0;
+        for (auto& e : _pools) {
+            std::uint64_t v = 0;
+            if ( e.second.pool && (cu().memPoolGetAttribute(e.second.pool, CU_MEMPOOL_ATTR_RESERVED_MEM_CURRENT, &v) == CUDA_SUCCESS) ) {
+                n += static_cast<std::size_t>(v);
+            }
+        }
+
+        return n;
+    }
+
+private:
+    struct Pool
+    {
+        CUmemoryPool pool = nullptr;
+        std::size_t largestSet = 0;
+    };
+
+    static CUresult create(CUdevice device,
+                           CUmemoryPool* pool)
+    {
+        CUmemPoolProps props = {};
+        props.allocType = CU_MEM_ALLOCATION_TYPE_PINNED;
+        props.locationType = CU_MEM_LOCATION_TYPE_DEVICE;
+        props.locationId = device;
+
+        return cu().memPoolCreate(pool, &props);
+    }
+
+    std::mutex _mutex;
+    std::map<CUdevice, Pool> _pools;
+};
+
+Pools&
+pools()
+{
+    static auto* p = new Pools; // never destroyed: emptied at the last ofxsGPUUnload()
+
+    return *p;
+}
+
 // the CUDA side of the family's adapter (ofxsGPUCUDAFamily.h): work goes to a context
 struct CUDAAdapter
 {
@@ -136,6 +250,7 @@ struct CUDAAdapter
     // a host that doesn't support streams: OFX's "the plug-in SHOULD ensure that any asynchronous operations it
     // enqueues have completed before returning from the render action" (ofxGPURender.h, kOfxImageEffectPropCudaStream)
     static constexpr bool kAllowsNoStream = true;
+    static constexpr bool kModuleReadsImage = false; // cuModuleLoadData compiles or copies it before it returns
     static constexpr int kNotReady = CUDA_ERROR_NOT_READY;
     static constexpr int kOutOfMemory = CUDA_ERROR_OUT_OF_MEMORY;
     static constexpr int kLaunchFailed = CUDA_ERROR_LAUNCH_FAILED;
@@ -333,12 +448,13 @@ struct CUDAAdapter
         return err;
     }
 
-    static int mallocAsync(std::uint64_t* p,
+    static int mallocAsync(const Place& place,
+                           std::uint64_t* p,
                            std::size_t bytes,
                            Stream s)
     {
         CUdeviceptr d = 0;
-        const CUresult err = cu().memAllocAsync(&d, bytes, s);
+        const CUresult err = pools().allocate(place.device, &d, bytes, s);
         *p = d;
 
         return err;
@@ -347,9 +463,15 @@ struct CUDAAdapter
     static void freeAsync(std::uint64_t p,
                           Stream s) noexcept { cu().memFreeAsync(p, s); }
 
+    static void keepMemory(const Place& p,
+                           std::size_t workingSet,
+                           std::uint64_t deviceMemory) { pools().keep(p.device, workingSet, deviceMemory); }
+
+    static void trimMemory() { pools().trim(); }
+
     static int streamSynchronize(Stream s) { return cu().streamSynchronize(s); }
 
-    static const GPUDeviceBinary& binaryOf(const GPUKernelBinaries& b) { return b.cuda; }
+    static const GPUEmbedded& binaryOf(const GPUKernelBinaries& b) { return b.cuda; }
 
     static int moduleLoad(Module* m,
                           const void* image) { return cu().moduleLoadData(m, image); }
@@ -406,6 +528,12 @@ void
 failCUDAPolls(int n)
 {
     CUDA::pollFailures() = n;
+}
+
+std::size_t
+cudaPoolBytes()
+{
+    return pools().bytes();
 }
 
 unsigned long
