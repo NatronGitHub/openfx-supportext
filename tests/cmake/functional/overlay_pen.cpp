@@ -32,6 +32,8 @@
 //   RectangleInteract's Shift and Control corner drags, and TrackerRegionInteract's Control offset drag. They fail if
 //   an overlay stops taking the modifiers from the Support library (counting the modifier keyDown/keyUp itself), or
 //   reads the wrong bit.
+// - a drag of TransformInteract, RampInteract, RectangleInteract and GeneratorInteract ends at the first motion or press
+//   while the overlay is hidden or disabled, and doesn't go on once it is shown again (testHiddenDrag).
 // - Show Interact of TransformInteract (transformInteractOpen): a change of it redraws the overlay and renders nothing.
 // - ofxsTransformDescribePage(), described on the fake host: in Natron, a page, whose enabled state shows the overlay
 //   (shown if the host lacks the property), whatever Show Interact is, and whose closing stops a drag; in the other
@@ -72,6 +74,7 @@
 #include "MockInteract.h"
 #include "SxCheck.h"
 
+#include "ofxsGenerator.h"
 #include "ofxsPositionInteract.h"
 #include "ofxsRamp.h"
 #include "ofxsRectangleInteract.h"
@@ -168,6 +171,15 @@ rampParams(SxMock::Effect& e,
 }
 
 void
+generatorParams(SxMock::Effect& e,
+                bool interactive,
+                double dx)
+{
+    rectangleParams(e, interactive, dx);
+    e.addParam(kParamGeneratorExtent, kOfxParamTypeChoice, V{(double)eGeneratorExtentSize});
+}
+
+void
 trackerParams(SxMock::Effect& e,
               bool /*interactive*/,
               double dx)
@@ -197,6 +209,8 @@ public:
         addParams(effect(), interactive, dx);
         create();
     }
+
+    SxMock::Param& param(const char* name) { return *effect().params.params.at(name); }
 
     // the redraws the overlay has requested so far
     int redraws() { return host().redraws; }
@@ -341,6 +355,52 @@ testSubject(const Subject& s)
                   "the drag continues: moved by the whole pen motion");
             if (!interactive) {
                 check(t.writes(s.dragged) == 1, id, "written once, at penUp");
+            }
+        }
+    }
+}
+
+// An overlay hidden or disabled during a drag, then shown again before the pen up (or the pen up never came): a motion
+// or a press in between abandons the drag, which sets nothing more.
+void
+testHiddenDrag()
+{
+    struct Case
+    {
+        const char* id;
+        OfxPluginEntryPoint* entry;
+        void (*addParams)(SxMock::Effect& e, bool interactive, double dx);
+        OfxPointD handle;
+        void (*show)(Session& t, bool shown);
+    };
+    const Case cases[] = {
+        { "transform/hidden_drag/show_interact", OFX::TransformOverlayDescriptor().getMainEntry(), transformParams, { 101., 100. },
+          [](Session& t, bool shown) { t.param(kParamTransformInteractOpen).value[0] = shown; } },
+        { "ramp/hidden_drag/show_interact", OFX::RampOverlayDescriptor().getMainEntry(), rampParams, { 101., 100. },
+          [](Session& t, bool shown) { t.param(kParamRampInteractOpen).value[0] = shown; } },
+        { "ramp/hidden_drag/type_none", OFX::RampOverlayDescriptor().getMainEntry(), rampParams, { 101., 100. },
+          [](Session& t, bool shown) { t.param(kParamRampType).value[0] = shown ? OFX::eRampTypeLinear : OFX::eRampTypeNone; } },
+        { "rectangle/hidden_drag/disabled", OFX::RectangleOverlayDescriptor().getMainEntry(), rectangleParams, { 51., 30. },
+          [](Session& t, bool shown) { t.param(kParamRectangleInteractSize).props.i[kOfxParamPropEnabled] = { shown }; } },
+        { "generator/hidden_drag/extent", OFX::GeneratorOverlayDescriptor().getMainEntry(), generatorParams, { 51., 30. },
+          [](Session& t, bool shown) { t.param(kParamGeneratorExtent).value[0] = shown ? eGeneratorExtentSize : eGeneratorExtentDefault; } },
+    };
+    for (const Case& c : cases) {
+        for (int interactive = 0; interactive < 2; ++interactive) {
+            for (int press = 0; press < 2; ++press) {
+                const std::string id = std::string(c.id) + (press ? "/press" : "/motion") + (interactive ? "/interactive" : "");
+                Session t(id, c.entry, c.addParams, interactive != 0, 0.);
+                check(t.down(c.handle.x, c.handle.y) == kOfxStatOK, id, "penDown on the handle is trapped");
+                t.motion(c.handle.x + 10., c.handle.y);
+                const int writes = t.writes();
+                check( (writes > 0) == (interactive != 0), id, "the drag sets the params with Interactive Update only" );
+                c.show(t, false);
+                const OfxStatus st = press ? t.down(1000., 1000.) : t.motion(1000., 1000.);
+                check(st == kOfxStatReplyDefault, id, "not trapped while hidden");
+                c.show(t, true);
+                t.motion(c.handle.x + 20., c.handle.y);
+                t.up(c.handle.x + 20., c.handle.y);
+                check(t.writes() == writes, id, "the drag doesn't go on once shown again");
             }
         }
     }
@@ -1543,6 +1603,7 @@ main()
     for (size_t k = 0; k < sizeof(subjects) / sizeof(subjects[0]); ++k) {
         testSubject(subjects[k]);
     }
+    testHiddenDrag();
     testRotationBar( OFX::TransformOverlayDescriptor().getMainEntry() );
     testTransformPressureOnlyOffGrid( OFX::TransformOverlayDescriptor().getMainEntry() );
     testTransformRefusedWrite( OFX::TransformOverlayDescriptor().getMainEntry() );

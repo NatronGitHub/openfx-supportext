@@ -362,8 +362,9 @@ RectangleInteract::penMotion(const PenArgs &args)
     if ( _btmLeft->getIsSecret() || _size->getIsSecret() ||
          !_btmLeft->getIsEnable() || !_size->getIsEnable() ||
          ( _enable && !_enable->getValueAtTime(args.time) ) ) {
-        // the interact is disabled: give the cursor back if we had set it
-        releaseCursor();
+        // the interact is disabled: give the cursor back if we had set it, and abandon the drag (if any), which must
+        // not go on if the interact is enabled again before pen up
+        abandonDrag();
 
         return false;
     }
@@ -614,6 +615,9 @@ RectangleInteract::penDown(const PenArgs &args)
     if ( _btmLeft->getIsSecret() || _size->getIsSecret() ||
          !_btmLeft->getIsEnable() || !_size->getIsEnable() ||
          ( _enable && !_enable->getValueAtTime(args.time) ) ) {
+        // the interact was disabled during a drag whose pen up never came (if any): abandon it
+        abandonDrag();
+
         return false;
     }
 

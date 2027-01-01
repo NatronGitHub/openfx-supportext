@@ -218,9 +218,9 @@ protected:
 
     /**
      * @brief Give the cursor back to the host if this interact had set one.
-     * Subclasses that skip RectangleInteract::penMotion() (e.g. when their
-     * rectangle is disabled) should call it on that path, so that a handle
-     * cursor does not stay displayed.
+     * It does not end a drag: a subclass that skips RectangleInteract's
+     * penMotion() or penDown() while its rectangle is hidden or disabled calls
+     * abandonDrag() there instead, which also gives the cursor back.
      **/
     void releaseCursor()
     {

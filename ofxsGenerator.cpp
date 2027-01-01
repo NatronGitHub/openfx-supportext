@@ -636,6 +636,9 @@ GeneratorInteract::penMotion(const PenArgs &args)
     GeneratorExtentEnum extent = extentOf(_extent);
 
     if (extent != eGeneratorExtentSize) {
+        // the extent changed during the drag (if any): abandon it
+        abandonDrag();
+
         return false;
     }
 
@@ -648,6 +651,9 @@ GeneratorInteract::penDown(const PenArgs &args)
     GeneratorExtentEnum extent = extentOf(_extent);
 
     if (extent != eGeneratorExtentSize) {
+        // the extent changed during the drag (if any): abandon it
+        abandonDrag();
+
         return false;
     }
 
