@@ -23,9 +23,9 @@
  * API that each backend defines:
  * - the kernels come compiled ahead of time, a binary embedded compressed next to their text (GPUKernelBinaries), which
  *   the layer decompresses and the driver loads as a module, once per context (CUDA) or device (HIP) and source;
- * - the parameter blocks and the tables reach the device through the module's upload kernel (ofxsGPUUploadWords,
- *   gpu/ofxsGPUCompatCUDA.h), whose launch copies the words, never through a copy from host memory, which the driver
- *   may make wait for the stream;
+ * - a launch copies its parameter block, an argument by value (OfxsGPUBlock, gpu/ofxsGPUCompatCUDA.h), and the tables
+ *   reach the device through the module's upload kernel (ofxsGPUUploadWords, there too), whose launch copies the words,
+ *   never through a copy from host memory, which the driver may make wait for the stream;
  * - scratch and uploaded buffers are stream-ordered allocations of the host's stream, freed on it at the end of the
  *   render, so that nothing waits for the stream;
  * - with a stream, the render records an event at its end and keeps it until a later render or the last unload
@@ -437,7 +437,7 @@ public:
         void launch(const GPUKernelSource& source,
                     const char* kernelName,
                     const void* params,
-                    std::size_t paramBytes,
+                    std::size_t /*paramBytes*/, // (the kernel's argument has the block's type, so its size)
                     const std::vector<void*>& buffers,
                     int width,
                     int height) override
@@ -448,25 +448,22 @@ public:
             }
             const std::shared_ptr<ModuleEntry> m = moduleFor(source);
             const Kernel k = kernelOf(*m, kernelName);
-            const Kernel upload = kernelOf(*m, "ofxsGPUUploadWords");
-            // the tables uploaded so far, then the parameter block (Section 4.1), by the module's upload kernel
-            for (auto& u : _pending) {
-                write(upload, u.first, u.second);
+            // the tables uploaded so far, by the module's upload kernel
+            if ( !_pending.empty() ) {
+                const Kernel upload = kernelOf(*m, "ofxsGPUUploadWords");
+                for (auto& u : _pending) {
+                    write(upload, u.first, u.second);
+                }
+                _pending.clear();
             }
-            _pending.clear();
-            std::vector<unsigned int> block( (paramBytes + 3) / 4, 0u );
-            std::memcpy(block.data(), params, paramBytes);
-            const std::uint64_t b = allocate(scope, paramBytes);
-            write(upload, b, block);
-            // argument 0 the block, then the buffers (0 for an absent image)
-            std::vector<std::uint64_t> values(1 + buffers.size(), 0);
-            values[0] = b;
+            // argument 0 the parameter block, by value (Section 4.1), then the buffers (0 for an absent image): the
+            // launch copies them all
+            std::vector<std::uint64_t> values(buffers.size(), 0);
+            std::vector<void*> args( 1 + buffers.size() );
+            args[0] = const_cast<void*>(params);
             for (std::size_t i = 0; i < buffers.size(); ++i) {
-                values[i + 1] = reinterpret_cast<std::uintptr_t>(buffers[i]);
-            }
-            std::vector<void*> args( values.size() );
-            for (std::size_t i = 0; i < values.size(); ++i) {
-                args[i] = &values[i];
+                values[i] = reinterpret_cast<std::uintptr_t>(buffers[i]);
+                args[i + 1] = &values[i];
             }
             const unsigned int gx = static_cast<unsigned int>( (static_cast<std::uint64_t>(width) + k.blockX - 1) / k.blockX );
             const std::uint64_t gy = (static_cast<std::uint64_t>(height) + k.blockY - 1) / k.blockY;

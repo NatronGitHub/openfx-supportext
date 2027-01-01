@@ -23,7 +23,7 @@
  * every device language read it as it is, with the same layout: 4-byte members only (int, unsigned int, float,
  * and fixed-size arrays and nested structs of them), no bool, pointer, double, 8-byte integer or vector, no
  * padding. The host checks the sizes and offsets (ofxsGPU.h). Every block begins with its launch window win, and
- * stays under 4 KB.
+ * has at most kGPUParamsMaxBytes (3856) bytes.
  */
 
 #ifndef openfx_supportext_gpu_ofxsGPUParams_h

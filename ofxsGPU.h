@@ -90,9 +90,14 @@ static_assert(sizeof(OfxsGPUGather2DParams) == 108 && offsetof(OfxsGPUGather2DPa
               offsetof(OfxsGPUGather2DParams, nTaps) == 100 && offsetof(OfxsGPUGather2DParams, scaleUp) == 104,
               "OfxsGPUGather2DParams layout");
 static_assert(sizeof(OfxsGPUProbeParams) == 16 && offsetof(OfxsGPUProbeParams, win) == 0, "OfxsGPUProbeParams layout");
-// Apple's guidance for setBytes, and far within OpenCL's minimum constant buffer size (64 KB)
-static_assert(sizeof(OfxsGPUCopyParams) < 4096 && sizeof(OfxsGPUFilter1DParams) < 4096 &&
-              sizeof(OfxsGPUGather2DParams) < 4096, "parameter blocks under 4 KB");
+namespace OFX {
+/// The largest parameter block: a CUDA launch takes the block by value, and a kernel's arguments fit in 4 KB in all, with
+/// the pointers of its buffers, at most 30 (Metal has 31 buffer arguments, one for the block): 4096 - 30 * 8 bytes. That
+/// is within Apple's guidance for setBytes (4 KB) and OpenCL's minimum constant buffer size (64 KB) too (Section 4.1)
+constexpr std::size_t kGPUParamsMaxBytes = 3856;
+} // namespace OFX
+static_assert(sizeof(OfxsGPUCopyParams) <= OFX::kGPUParamsMaxBytes && sizeof(OfxsGPUFilter1DParams) <= OFX::kGPUParamsMaxBytes &&
+              sizeof(OfxsGPUGather2DParams) <= OFX::kGPUParamsMaxBytes, "parameter blocks of at most kGPUParamsMaxBytes");
 
 // the codes of OfxsGPUMaskMixParams are the values of the CPU enums
 static_assert(static_cast<int>(OFX::PremultRuleEnum::ePremultRuleLegacy) == OFXS_GPU_PREMULT_RULE_LEGACY &&
@@ -453,7 +458,7 @@ public:
                       "a parameter block of gpu/ofxsGPUParams.h");
         static_assert(std::is_same<decltype(params.win), OfxsGPUWindow>::value && (offsetof(P, win) == 0),
                       "a parameter block begins with its window");
-        static_assert(sizeof(P) < 4096, "parameter blocks under 4 KB");
+        static_assert(sizeof(P) <= kGPUParamsMaxBytes, "a parameter block of at most kGPUParamsMaxBytes");
         params.win.x1 = window.x1;
         params.win.y1 = window.y1;
         params.win.x2 = window.x2;
