@@ -33,6 +33,10 @@ using namespace OFX::GPUOpenCL;
 typedef cl_event (OFXS_CL_API * PFN_clCreateUserEvent)(cl_context, cl_int*);
 typedef cl_int (OFXS_CL_API * PFN_clSetUserEventStatus)(cl_event, cl_int);
 typedef cl_int (OFXS_CL_API * PFN_clRetainEvent)(cl_event);
+// OpenCL 1.2, Sections 5.10 and 5.13
+typedef cl_int (OFXS_CL_API * PFN_clEnqueueMarkerWithWaitList)(cl_command_queue, cl_uint, const cl_event*, cl_event*);
+typedef cl_int (OFXS_CL_API * PFN_clEnqueueBarrierWithWaitList)(cl_command_queue, cl_uint, const cl_event*, cl_event*);
+typedef cl_int (OFXS_CL_API * PFN_clFlush)(cl_command_queue);
 
 struct UserEvents
 {
@@ -132,6 +136,29 @@ public:
     void* queue() override { return _queue; }
     void* outOfOrderQueue() override { return _outOfOrder; }
     void* otherQueue() override { return _other; }
+
+    bool canOrderQueues() const override { return true; }
+
+    bool orderQueues(void* queue,
+                     void* after) override
+    {
+        PFN_clEnqueueMarkerWithWaitList marker = nullptr;
+        PFN_clEnqueueBarrierWithWaitList barrier = nullptr;
+        PFN_clFlush flush = nullptr;
+        lookUp("clEnqueueMarkerWithWaitList", &marker);
+        lookUp("clEnqueueBarrierWithWaitList", &barrier);
+        lookUp("clFlush", &flush);
+        cl_event e = nullptr;
+        if ( !marker || !barrier || !flush || (marker(static_cast<cl_command_queue>(after), 0, nullptr, &e) != CL_SUCCESS) ) {
+            return false;
+        }
+        // (Section 5.13: a queue must be flushed before another one waits for its events)
+        const bool ordered = (flush( static_cast<cl_command_queue>(after) ) == CL_SUCCESS) &&
+                             (barrier(static_cast<cl_command_queue>(queue), 1, &e, nullptr) == CL_SUCCESS);
+        _f->releaseEvent(e);
+
+        return ordered;
+    }
 
     bool gpu() override
     {

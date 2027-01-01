@@ -41,9 +41,11 @@ class MetalDevice
 {
 public:
     MetalDevice(id<MTLDevice> device,
-                id<MTLCommandQueue> queue)
+                id<MTLCommandQueue> queue,
+                id<MTLCommandQueue> other)
         : _device(device)
         , _queue(queue)
+        , _other(other)
     {
     }
 
@@ -51,6 +53,7 @@ public:
     {
         @autoreleasepool {
             _queue = nil;
+            _other = nil;
             _device = nil;
         }
     }
@@ -61,7 +64,26 @@ public:
     OFX::GPUApiEnum api() const override { return OFX::GPUApiEnum::eGPUApiMetal; }
     void* queue() override { return (__bridge void*)_queue; }
     void* outOfOrderQueue() override { return nullptr; }
-    void* otherQueue() override { return nullptr; }
+    void* otherQueue() override { return (__bridge void*)_other; }
+
+    bool canOrderQueues() const override { return true; }
+
+    bool orderQueues(void* queue,
+                     void* after) override
+    {
+        @autoreleasepool {
+            id<MTLEvent> event = [_device newEvent];
+            id<MTLCommandBuffer> signal = [(__bridge id<MTLCommandQueue>)after commandBuffer];
+            [signal encodeSignalEvent:event value:1];
+            [signal commit];
+            id<MTLCommandBuffer> wait = [(__bridge id<MTLCommandQueue>)queue commandBuffer];
+            [wait encodeWaitForEvent:event value:1];
+            [wait commit];
+
+            return event && signal && wait;
+        }
+    }
+
     bool gpu() override { return true; }
 
     void* newBuffer(std::size_t bytes,
@@ -153,6 +175,7 @@ public:
 private:
     id<MTLDevice> _device;
     id<MTLCommandQueue> _queue;
+    id<MTLCommandQueue> _other;
 };
 } // namespace
 
@@ -173,13 +196,14 @@ openDevice(std::string* why)
             return nullptr;
         }
         id<MTLCommandQueue> queue = [device newCommandQueue];
-        if (!queue) {
+        id<MTLCommandQueue> other = [device newCommandQueue];
+        if (!queue || !other) {
             *why = "no Metal command queue";
 
             return nullptr;
         }
 
-        return std::unique_ptr<Device>( new MetalDevice(device, queue) );
+        return std::unique_ptr<Device>( new MetalDevice(device, queue, other) );
     }
 }
 } // namespace SxGPU

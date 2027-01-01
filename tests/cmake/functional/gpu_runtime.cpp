@@ -25,7 +25,8 @@
 //   and source, a failed build remembered, a rebuild after the last unload); the OpenCL build options;
 // - the submissions of the past renders, which the layer polls instead of registering a driver callback: kept,
 //   released once finished, bounded, a failure logged at the next render, all released at the last unload;
-// - a render that returns before its kernel has run, timed on a busy kernel.
+// - a render that returns before its kernel has run, timed on a busy kernel;
+// - a chain of renders, each reading what the one before writes, on a held queue and on two queues: none waits.
 // With --disabled (run with OFXS_GPU_DISABLE set), it checks that the layer declares and accepts no API instead.
 // On Apple's platforms, it prints its main thread, on which it renders, as "main thread: <pthread_self()>", for
 // functional_gpu_runtime_pools (missing_pools.cmake), which fails if the Objective-C runtime reports an object
@@ -204,6 +205,15 @@ struct DeviceImage
     DeviceImage(SxGPU::Device& d,
                 const std::vector<PIX>& values)
         : DeviceImage(d, OfxRectI{ 0, 0, (int)values.size(), 1 }, 1, values, -1)
+    {
+    }
+
+    // the given samples, laid out as host
+    DeviceImage(SxGPU::Device& d,
+                const OfxRectI& b,
+                int nComponents,
+                const std::vector<PIX>& samples)
+        : DeviceImage(d, b, nComponents, samples, -1)
     {
     }
 
@@ -1359,6 +1369,99 @@ checkFailedRenderAndCache(SxGPU::Device& dev,
 #endif
 }
 
+// a chain: each render reads the image that the one before writes, in two images used in turn, while the queue is held, so
+// that no render has run when the last one returns. The result is that of the same renders with a wait after each, bit for
+// bit. Each render is a separable filter with its own weights, in a scratch buffer and an uploaded one, which the layer may
+// take back from the render before. The chain is on one queue, then on two in turn, which the host orders on the device
+void
+checkChain(SxGPU::Device& dev,
+           const Args& args)
+{
+    const int count = 7; // (odd: the last render is on the first queue)
+    const OfxRectI window = { 0, 0, 317, 211 };
+    const int radius = 2;
+    std::vector<float> samples( (std::size_t)(window.x2 * 4 + 2) * window.y2 );
+    for (std::size_t i = 0; i < samples.size(); ++i) {
+        samples[i] = pick( (int)i, 3, 4, 77 ) % 1024 / 1024.f;
+    }
+    void* const queues[2] = { dev.queue(), dev.otherQueue() };
+    const Args queueArgs[2] = { args, renderArgs(dev, queues[1]) };
+    const auto render = [&](const Args& a, int i, DeviceImage<float>& src, DeviceImage<float>& dst) {
+        const std::vector<double> w = { 0.1 + 0.01 * i, 0.2, 0.4 - 0.03 * i, 0.15, 0.15 + 0.02 * i };
+        const std::optional<OFX::GPUWeightTable> table = OFX::ofxsGPUWeightTable(w);
+        OFX::GPURender r = gpuRender(dev.api(), a);
+        OFX::GPUImage s( src.image.get() ), d( dst.image.get() );
+        OFX::GPUBuffer scratch = r.scratch(window, 4);
+        OFX::GPUBuffer weights = r.upload( table->weights.data(), table->weights.size() );
+        OfxsGPUFilter1DParams p;
+        std::memset( &p, 0, sizeof(p) );
+        p.srcDesc = s.desc();
+        p.dstDesc = scratch.desc();
+        p.edgeRect = { window.x1, window.y1, window.x2, window.y2 };
+        p.edge = OFXS_GPU_EDGE_NEAREST;
+        p.radius = radius;
+        p.reduction = OFXS_GPU_REDUCE_SUM;
+        p.scaleUp = table->scaleUp;
+        r.launch( OFX::GPUKernels::sxGPUTestKernels, "ofxsGPUFilter1D", p, { s, weights, OFX::ofxsGPUOutput(scratch) }, window );
+        p.srcDesc = scratch.desc();
+        p.dstDesc = d.desc();
+        p.axis = 1;
+        r.launch( OFX::GPUKernels::sxGPUTestKernels, "ofxsGPUFilter1D", p, { scratch, weights, OFX::ofxsGPUOutput(d) }, window );
+    };
+    std::vector<float> expected;
+    {
+        DeviceImage<float> a(dev, window, 4, samples), b(dev, window, 4, -1);
+        for (int i = 0; i < count; ++i) {
+            DeviceImage<float>& dst = (i % 2) ? a : b;
+            render(args, i, (i % 2) ? b : a, dst);
+            expected = dst.readBack(); // (waits for the render)
+        }
+    }
+    const auto distinct = std::minmax_element( expected.begin(), expected.end() );
+    check(*distinct.second > *distinct.first && std::isfinite(*distinct.second), "a chain of renders: the renders one at a time");
+    for (int nQueues = 1; nQueues <= 2; ++nQueues) {
+        const std::string name = (nQueues == 1) ? "a chain of renders on a held queue" : "a chain of renders on two queues, the first one held";
+        if ( (nQueues == 2) && !dev.canOrderQueues() ) {
+            std::printf( "%s: not tested with this API\n", name.c_str() );
+            break;
+        }
+        bool ordered = true;
+        bool held = false;
+        for (int factor = 1; (factor <= 2) && !held && ordered; factor *= 2) { // (see checkSubmissions())
+            DeviceImage<float> a(dev, window, 4, samples), b(dev, window, 4, -1);
+            // (on NVIDIA, the first kernel that takes an OpenCL buffer made with CL_MEM_COPY_HOST_PTR, as the test's are,
+            // waits for the queue: doc/gpu-layer.md, Section 6.3)
+            render(args, 0, a, b);
+            b.readBack();
+            void* gate = dev.holdQueue(factor);
+            check(gate != nullptr, name + ": the test holds the queue");
+            if (!gate) {
+                return;
+            }
+            SxGPU::GateWatchdog watchdog(dev, gate);
+            const auto t0 = std::chrono::steady_clock::now();
+            for (int i = 0; i < count && ordered; ++i) {
+                const int q = i % nQueues;
+                if ( (nQueues == 2) && (i > 0) ) {
+                    ordered = dev.orderQueues(queues[q], queues[1 - q]);
+                }
+                if (ordered) {
+                    render(queueArgs[q], i, (i % 2) ? b : a, (i % 2) ? a : b);
+                }
+            }
+            const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+            held = !watchdog.open();
+            const std::vector<float> got = ( (count % 2) ? b : a ).readBack();
+            check(ordered, name + ": the test orders the queues");
+            if (ordered) {
+                std::printf("%s: %d renders returned in %.3f ms\n", name.c_str(), count, ms);
+                check(std::memcmp( got.data(), expected.data(), got.size() * sizeof(float) ) == 0, name + ": the result of the renders one at a time");
+            }
+        }
+        check(held || !ordered, name + ": no render waits for the one before");
+    }
+}
+
 // the submissions of the past renders, which replace a driver callback (doc/gpu-layer.md, Section 7): a render keeps
 // its submission, and the next render polls them without waiting for those still queued (a held queue), releases the
 // finished ones and logs a failed one; at most Submissions::kMax are kept; the last ofxsGPUUnload() releases them all
@@ -2080,6 +2183,7 @@ main(int argc,
     guarded("the math functions", [&] { checkMath(*dev, args); });
     guarded("the errors", [&] { checkErrors(*dev, args); });
     guarded("a failed render and the program cache", [&] { checkFailedRenderAndCache(*dev, args); });
+    guarded("a chain of renders", [&] { checkChain(*dev, args); });
     guarded("the submissions of the past renders", [&] { checkSubmissions(*dev, args); });
     guarded("the return of a render", [&] { checkReturnTime(*dev, args); });
 #ifndef __APPLE__

@@ -52,6 +52,7 @@ typedef CUresult (*PFN_cuMemHostAlloc)(void**, std::size_t, unsigned int);
 typedef CUresult (*PFN_cuMemHostGetDevicePointer)(CUdeviceptr*, void*, unsigned int); // _v2
 typedef CUresult (*PFN_cuMemFreeHost)(void*);
 typedef CUresult (*PFN_cuStreamWaitValue32)(CUstream, CUdeviceptr, unsigned int, unsigned int); // _v2
+typedef CUresult (*PFN_cuStreamWaitEvent)(CUstream, CUevent, unsigned int);
 
 const unsigned int CU_STREAM_NON_BLOCKING = 0x1;
 const unsigned int CU_MEMHOSTALLOC_PORTABLE = 0x1;
@@ -76,6 +77,7 @@ struct TestFunctions
     PFN_cuMemHostGetDevicePointer hostDevicePointer = nullptr;
     PFN_cuMemFreeHost freeHost = nullptr;
     PFN_cuStreamWaitValue32 waitValue = nullptr;
+    PFN_cuStreamWaitEvent waitEvent = nullptr;
 };
 
 template <class F>
@@ -112,7 +114,8 @@ testFunctions(TestFunctions* t)
            lookUp(lib, "cuMemAlloc_v2", &t->memAlloc) && lookUp(lib, "cuMemFree_v2", &t->memFree) &&
            lookUp(lib, "cuMemcpyHtoD_v2", &t->htoD) && lookUp(lib, "cuMemcpyDtoH_v2", &t->dtoH) &&
            lookUp(lib, "cuMemHostAlloc", &t->hostAlloc) && lookUp(lib, "cuMemHostGetDevicePointer_v2", &t->hostDevicePointer) &&
-           lookUp(lib, "cuMemFreeHost", &t->freeHost) && lookUp(lib, "cuStreamWaitValue32_v2", &t->waitValue);
+           lookUp(lib, "cuMemFreeHost", &t->freeHost) && lookUp(lib, "cuStreamWaitValue32_v2", &t->waitValue) &&
+           lookUp(lib, "cuStreamWaitEvent", &t->waitEvent);
 }
 
 // a stream held until its word of mapped host memory is set
@@ -165,6 +168,23 @@ public:
     void* queue() override { return _stream; }
     void* outOfOrderQueue() override { return nullptr; } // (a CUDA stream is in order)
     void* otherQueue() override { return _other; }
+
+    bool canOrderQueues() const override { return true; }
+
+    bool orderQueues(void* queue,
+                     void* after) override
+    {
+        CUevent e = nullptr;
+        if (_f->eventCreate(&e, CU_EVENT_DISABLE_TIMING) != CUDA_SUCCESS) {
+            return false;
+        }
+        const bool ordered = (_f->eventRecord( e, static_cast<CUstream>(after) ) == CUDA_SUCCESS) &&
+                             (_t.waitEvent(static_cast<CUstream>(queue), e, 0) == CUDA_SUCCESS);
+        _f->eventDestroy(e); // (released once it has completed: CUDA Driver API, cuEventDestroy)
+
+        return ordered;
+    }
+
     bool gpu() override { return true; }
 
     void* newBuffer(std::size_t bytes,
