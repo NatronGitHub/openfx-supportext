@@ -37,7 +37,8 @@
 //   (shown if the host lacks the property), whatever Show Interact is, and whose closing stops a drag; in the other
 //   hosts, a group folded at first, whose folds set Show Interact, which the user can set too, and which corrects a fold
 //   that the host didn't tell of; on a host without kOfxParamPropGroupOpen, shown at first. With its two halves, a
-//   plug-in's own param comes before the transform's, and the rest is the same.
+//   plug-in's own param comes before the transform's, and the rest is the same. A subclass that overrides isShown() and
+//   abandonDrag() hides the overlay, and ends its own drag state, in every action.
 //   ofxsTransformDescribeParams() alone defines no page and no group, and its overlay follows Show Interact only.
 // - key-action modifiers (OFX 1.4 hosts, no kOfxInteractPropKeyModifiers): Shift and Control from the key actions
 //   alone, during a drag too, their redraws, and their reset by loseFocus (testKeyActionModifiers).
@@ -1085,16 +1086,74 @@ installDrawSuite()
     OFX::Private::gDrawSuite = &ds;
 }
 
-// The entry point of TransformInteract's V2 overlay, which draws with the DrawSuite
+// The entry point of a V2 overlay, TransformInteract's by default, which draws with the DrawSuite
+template <class Descriptor = OFX::TransformOverlayDescriptorV2>
 OfxPluginEntryPoint*
 transformEntryV2()
 {
-    static OFX::TransformOverlayDescriptorV2 desc;
+    static Descriptor desc;
     desc.setRegisteredAsV2(true);
     OFX::Private::setOverlayInteractV2( desc.getMainEntry() );
 
     return desc.getMainEntry();
 }
+
+// A plug-in's overlay that hides the handles for a reason of its own ("autoSize") and keeps a drag state of its own, which
+// its pen up sets a param from ("own"), as openfx-arena's Text does: isShown() and abandonDrag() say it once each, and
+// draw(), penMotion(), penDown() and loseFocus() don't repeat it.
+bool gOwnDrag = false;
+
+class OwnHiddenTransformInteractHelper
+    : public OFX::TransformInteractHelper
+{
+public:
+    OwnHiddenTransformInteractHelper(OFX::ImageEffect* effect,
+                                     OFX::Interact* interact)
+        : OFX::TransformInteractHelper(effect, interact)
+        , _autoSize( effect->fetchBooleanParam("autoSize") )
+        , _own( effect->fetchBooleanParam("own") )
+    {
+        interact->addParamToSlaveTo(_autoSize);
+    }
+
+    bool penDown(const OFX::PenArgs& args) override
+    {
+        const bool ret = OFX::TransformInteractHelper::penDown(args);
+        gOwnDrag = gOwnDrag || (_mouseState != eReleased);
+
+        return ret;
+    }
+
+    bool penUp(const OFX::PenArgs& args) override
+    {
+        if ( gOwnDrag && isShown(args.time) ) {
+            _own->setValue(true);
+            gOwnDrag = false;
+        }
+
+        return OFX::TransformInteractHelper::penUp(args);
+    }
+
+private:
+    bool isShown(double time) const override
+    {
+        return OFX::TransformInteractHelper::isShown(time) && !_autoSize->getValueAtTime(time);
+    }
+
+    void abandonDrag() override
+    {
+        gOwnDrag = false;
+        OFX::TransformInteractHelper::abandonDrag();
+    }
+
+    OFX::BooleanParam* _autoSize;
+    OFX::BooleanParam* _own;
+};
+
+class OwnHiddenTransformOverlayDescriptorV2
+    : public OFX::DefaultEffectOverlayDescriptorV2<OwnHiddenTransformOverlayDescriptorV2, OFX::OverlayInteractFromHelper<OwnHiddenTransformInteractHelper> >
+{
+};
 
 // A session on the params that a describe function defines, at their defaults, with the center handle at (100, 100)
 class DescribedSession
@@ -1305,6 +1364,46 @@ testTransformPageOwnFirst(bool isNatron)
 }
 
 void
+testTransformOwnHidden()
+{
+    const std::string id = "transform_page/own_hidden";
+    OFX::getImageEffectHostDescription()->isNatron = true;
+    DescribedSession t(id, transformEntryV2<OwnHiddenTransformOverlayDescriptorV2>(), [](OFX::ImageEffectDescriptor& desc) {
+        describeTransformPage(desc);
+        desc.defineBooleanParam("autoSize");
+        desc.defineBooleanParam("own");
+    });
+    OFX::getImageEffectHostDescription()->isNatron = false;
+    SxMock::Props& page = t.props(kParamTransformPage);
+    for (int enabled = 0; enabled < 2; ++enabled) {
+        for (int autoSize = 0; autoSize < 2; ++autoSize) {
+            page.i[kOfxParamPropEnabled] = { enabled };
+            t.setParam("autoSize", autoSize);
+            check(t.shown() == (enabled && !autoSize), id, "shown if the page is open and the plug-in doesn't hide it");
+        }
+    }
+    t.setParam("autoSize", 0);
+    t.setParam(kParamTransformInteractive, 0);
+    // a whole drag, then one that the plug-in's reason interrupts, and one that the loss of focus does
+    for (int end = 0; end < 3; ++end) {
+        const int own = t.writes("own");
+        const int translate = t.writes(kParamTransformTranslate);
+        t.down(t.value(kParamTransformTranslate) + 101., 100.);
+        t.motion(t.value(kParamTransformTranslate) + 121., 100.);
+        check(gOwnDrag, id, "a drag");
+        t.setParam("autoSize", end == 1);
+        if (end == 2) {
+            t.loseFocus();
+        }
+        t.up(t.value(kParamTransformTranslate) + 121., 100.);
+        t.setParam("autoSize", 0);
+        check(!gOwnDrag, id, "the plug-in's drag ends with the helper's");
+        check(t.writes("own") - own == (end == 0) && t.writes(kParamTransformTranslate) - translate == (end == 0), id,
+              "set by the whole drag only");
+    }
+}
+
+void
 testTransformGroup(bool hasGroupOpen)
 {
     const std::string id = hasGroupOpen ? "transform_page/group" : "transform_page/group_without_open";
@@ -1431,6 +1530,7 @@ main()
     testTransformPage();
     testTransformPageOwnFirst(true);
     testTransformPageOwnFirst(false);
+    testTransformOwnHidden();
     testTransformGroup(true);
     testTransformGroup(false);
 

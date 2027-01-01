@@ -357,9 +357,25 @@ protected:
     /// Whether the overlay is shown: while the page of ofxsTransformDescribePage() is enabled (the default of
     /// kOfxParamPropEnabled, for a host without it), or without that page, as Show Interact says. A subclass calls it
     /// rather than read Show Interact, which isn't used with the page.
-    bool isShown(double time) const
+    ///
+    /// draw() and the pen actions call it. A subclass that hides the overlay for a reason of its own overrides it: the
+    /// override returns false if the base's does, and the subclass makes the interact a slave of the params that it reads
+    /// (addParamToSlaveTo()), so that their changes redraw. A subclass whose pen actions set params itself does so only
+    /// if isShown() is true, and calls the base's action in any case: that is what abandons the drag.
+    virtual bool isShown(double time) const
     {
         return _page ? _page->getIsEnable() : _interactOpen->getValueAtTime(time);
+    }
+
+    /// Abandon a drag in progress without setting the params, and clear the hover state and the
+    /// cursor (as RectangleInteract::abandonDrag()): the overlay hidden, or the focus lost.
+    /// A subclass with a drag state of its own overrides it to clear that state too, and calls the base's.
+    virtual void abandonDrag()
+    {
+        _mouseState = eReleased;
+        _drawState = eInActive;
+        _interactiveDrag = false;
+        _cursor.release(_interact);
     }
 
 private:
@@ -370,16 +386,6 @@ private:
     TransformParams roundedDragParams(const OfxPointD& pscale) const;
 
     void getTransformParams(double time, TransformParams& tp);
-
-    /// Abandon a drag in progress without setting the params, and clear the hover state and the
-    /// cursor (as RectangleInteract::abandonDrag()): the overlay hidden, or the focus lost.
-    void abandonDrag()
-    {
-        _mouseState = eReleased;
-        _drawState = eInActive;
-        _interactiveDrag = false;
-        _cursor.release(_interact);
-    }
 
     /// Set the six params of a drag, in one EditBlock: penMotion with Interactive Update,
     /// penUp without.
