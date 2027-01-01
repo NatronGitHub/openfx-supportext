@@ -304,6 +304,43 @@ ofxsTransformDescribeParams(ImageEffectDescriptor &desc,
     hiDPIDescribeParams(desc, group, page);
 } // ofxsTransformDescribeParams
 
+TransformPageDescriptor
+ofxsTransformDescribePage(ImageEffectDescriptor &desc,
+                          PageParamDescriptor *page,
+                          bool oldParams,
+                          bool hasAmount,
+                          bool noTranslate)
+{
+    TransformPageDescriptor ret = { page, NULL };
+    bool isOpen = false; // not used with the page of Natron, see TransformInteractHelper::isShown()
+
+    if ( getImageEffectHostDescription()->isNatron ) {
+        ret.page = desc.definePageParam(kParamTransformPage);
+        ret.page->setLabel(kParamTransformPageLabel);
+        ret.page->setHint(kParamTransformPageHint);
+    } else {
+        ret.group = desc.defineGroupParam(kParamTransformGroup);
+        ret.group->setLabel(kParamTransformPageLabel);
+        ret.group->setHint(kParamTransformGroupHint);
+        ret.group->setOpen(false);
+        // on a host without the property, the group isn't known to be folded: show the overlay
+        isOpen = ret.group->getPropertySet().propGetDimension(kOfxParamPropGroupOpen, false) <= 0;
+        if (page) {
+            page->addChild(*ret.group);
+        }
+    }
+    ofxsTransformDescribeParams(desc, ret.page, ret.group, isOpen, oldParams, hasAmount, noTranslate);
+    if (ret.group) {
+        ParamDescriptor* param = desc.getParamDescriptor(kParamTransformInteractOpen);
+        assert(param);
+        if (param) {
+            param->setIsSecretAndDisabled(false);
+        }
+    }
+
+    return ret;
+} // ofxsTransformDescribePage
+
 ////////////////////////////////////////////////////////////////////////////////
 // stuff for the interact
 
@@ -336,6 +373,7 @@ TransformInteractHelper::TransformInteractHelper(ImageEffect* effect,
     , _center(NULL)
     , _invert(NULL)
     , _interactOpen(NULL)
+    , _page(NULL)
     , _interactive(NULL)
     , _hiDPI(NULL)
     , _drawMode( ofxsOverlayDrawModeForNewInteract() )
@@ -371,6 +409,9 @@ TransformInteractHelper::TransformInteractHelper(ImageEffect* effect,
         _interactive = _effect->fetchBooleanParam(kParamTransformInteractive);
     }
     _interactOpen = _effect->fetchBooleanParam(kParamTransformInteractOpen);
+    if ( _effect->paramExists(kParamTransformPage) ) {
+        _page = _effect->fetchPageParam(kParamTransformPage);
+    }
     if ( _effect->paramExists(kParamTransform3x3Invert) ) {
         _invert = _effect->fetchBooleanParam(kParamTransform3x3Invert);
     }
@@ -804,7 +845,7 @@ drawRotationBar(OverlayDraw& d,
 bool
 TransformInteractHelper::draw(const DrawArgs &args)
 {
-    if ( !_interactOpen->getValueAtTime(args.time) ) {
+    if ( !isShown(args.time) ) {
         return false;
     }
 
@@ -1284,7 +1325,7 @@ TransformInteractHelper::roundedDragParams(const OfxPointD& pscale) const
 bool
 TransformInteractHelper::penMotion(const PenArgs &args)
 {
-    if ( !_interactOpen->getValueAtTime(args.time) ) {
+    if ( !isShown(args.time) ) {
         // the overlay is hidden: give the cursor back if we had set it
         _cursor.release(_interact);
 
@@ -1549,7 +1590,7 @@ TransformInteractHelper::penMotion(const PenArgs &args)
 bool
 TransformInteractHelper::penDown(const PenArgs &args)
 {
-    if ( !_interactOpen->getValueAtTime(args.time) ) {
+    if ( !isShown(args.time) ) {
         return false;
     }
 
@@ -1655,7 +1696,7 @@ TransformInteractHelper::penDown(const PenArgs &args)
 bool
 TransformInteractHelper::penUp(const PenArgs &args)
 {
-    if ( !_interactOpen->getValueAtTime(args.time) ) {
+    if ( !isShown(args.time) ) {
         // the overlay was hidden during the drag (if any): abandon it, so that the next hover
         // does not drag a handle
         abandonDrag();

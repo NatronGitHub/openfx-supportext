@@ -33,6 +33,11 @@
 //   an overlay stops taking the modifiers from the Support library (counting the modifier keyDown/keyUp itself), or
 //   reads the wrong bit.
 // - Show Interact of TransformInteract (transformInteractOpen): a change of it redraws the overlay and renders nothing.
+// - ofxsTransformDescribePage(), described on the fake host: in Natron, a page, whose enabled state shows the overlay
+//   (shown if the host lacks the property), whatever Show Interact is, and whose closing stops a drag; in the other
+//   hosts, a group folded at first, whose folds set Show Interact, which the user can set too, and which corrects a fold
+//   that the host didn't tell of; on a host without kOfxParamPropGroupOpen, shown at first.
+//   ofxsTransformDescribeParams() alone defines no page and no group, and its overlay follows Show Interact only.
 // - key-action modifiers (OFX 1.4 hosts, no kOfxInteractPropKeyModifiers): Shift and Control from the key actions
 //   alone, during a drag too, their redraws, and their reset by loseFocus (testKeyActionModifiers).
 // The tracker doesn't round (its params are written unrounded), so it has no sub-pixel cases.
@@ -1135,7 +1140,9 @@ public:
         return v.empty() ? -1 : v[0];
     }
 
-    void setShowInteract(bool v) { effect().params.params.at(kParamTransformInteractOpen)->value = V{v ? 1. : 0.}; }
+    void setParam(const char* param, double v) { effect().params.params.at(param)->value = V{v}; }
+
+    void setShowInteract(bool v) { setParam(kParamTransformInteractOpen, v); }
 
     OFX::ImageEffect& plugin() { return *_plugin; }
 
@@ -1182,6 +1189,143 @@ testTransformShowInteract()
     check(t.shown(), id, "shown if it is checked");
     t.setShowInteract(false);
     check(!t.shown(), id, "hidden if not");
+    check(!t.has(kParamTransformPage) && !t.has(kParamTransformGroup), id, "no page and no group unless the plug-in asks for them");
+}
+
+void
+describeTransformPage(OFX::ImageEffectDescriptor& desc)
+{
+    OFX::PageParamDescriptor* page = desc.definePageParam("Controls");
+    const OFX::TransformPageDescriptor d = OFX::ofxsTransformDescribePage(desc, page, /*oldParams=*/ false, /*hasAmount=*/ false, /*noTranslate=*/ false);
+    const bool isNatron = OFX::getImageEffectHostDescription()->isNatron;
+    check(d.page && (d.page == page) == !isNatron && (d.group == nullptr) == isNatron, "transform_page", "the page and the group returned");
+}
+
+// whether the page lists the param (kOfxParamPropPageChild)
+bool
+isOnPage(DescribedSession& t,
+         const char* page,
+         const char* param)
+{
+    const std::vector<std::string>& children = t.props(page).s[kOfxParamPropPageChild];
+
+    return std::find(children.begin(), children.end(), param) != children.end();
+}
+
+void
+testTransformPage()
+{
+    const std::string id = "transform_page/natron";
+    OFX::getImageEffectHostDescription()->isNatron = true;
+    DescribedSession t(id, transformEntryV2(), describeTransformPage);
+    OFX::getImageEffectHostDescription()->isNatron = false;
+    check(t.has(kParamTransformPage) && !t.has(kParamTransformGroup), id, "a page and no group");
+    check(isOnPage(t, kParamTransformPage, kParamTransformTranslate) && isOnPage(t, kParamTransformPage, kParamTransformInteractOpen) &&
+          t.props("Controls").s[kOfxParamPropPageChild].empty(), id, "the params are on that page, not on the plug-in's");
+    check(t.prop(kParamTransformInteractOpen, kOfxParamPropSecret) == 1, id, "Show Interact is secret");
+    SxMock::Props& page = t.props(kParamTransformPage);
+    for (int checked = 0; checked < 2; ++checked) { // Show Interact, e.g. from an old project
+        t.setShowInteract(checked);
+        page.i[kOfxParamPropEnabled] = { 1 };
+        check(t.shown(), id, "shown while the page is enabled");
+        page.i[kOfxParamPropEnabled] = { 0 };
+        check(!t.shown(), id, "hidden while it isn't");
+        page.i.erase(kOfxParamPropEnabled);
+        check(t.shown(), id, "shown if the host doesn't tell");
+    }
+    // the tab closed during a drag: the drag is abandoned, and sets nothing more
+    for (int interactive = 0; interactive < 2; ++interactive) {
+        t.setParam(kParamTransformInteractive, interactive);
+        page.i[kOfxParamPropEnabled] = { 1 };
+        const int before = t.writes();
+        t.down(101., 100.);
+        t.motion(121., 110.);
+        const int writes = t.writes();
+        check( (writes > before) == (interactive != 0), id, "the drag sets the params with Interactive Update only" );
+        page.i[kOfxParamPropEnabled] = { 0 };
+        t.motion(126., 115.);
+        t.up(131., 120.);
+        page.i[kOfxParamPropEnabled] = { 1 };
+        t.motion(141., 130.);
+        check(t.writes() == writes, id, "a drag that the tab's closing interrupts sets nothing more");
+    }
+}
+
+void
+testTransformGroup(bool hasGroupOpen)
+{
+    const std::string id = hasGroupOpen ? "transform_page/group" : "transform_page/group_without_open";
+    gHasGroupOpen = hasGroupOpen;
+    DescribedSession t(id, transformEntryV2(), describeTransformPage);
+    check(!t.has(kParamTransformPage) && t.has(kParamTransformGroup), id, "a group and no page");
+    check(t.props(kParamTransformTranslate).s[kOfxParamPropParent] == std::vector<std::string>{ kParamTransformGroup }, id, "the params are in the group");
+    check(isOnPage(t, "Controls", kParamTransformGroup) && isOnPage(t, "Controls", kParamTransformTranslate), id, "on the plug-in's page");
+    check(t.prop(kParamTransformInteractOpen, kOfxParamPropSecret) == 0 && t.prop(kParamTransformInteractOpen, kOfxParamPropEnabled) == 1, id,
+          "Show Interact is there");
+    if (hasGroupOpen) {
+        check(t.prop(kParamTransformGroup, kOfxParamPropGroupOpen) == 0, id, "the group is folded at first");
+    }
+    bool unfolded = !hasGroupOpen;
+    check(t.shown() == unfolded, id, "at first, hidden if the group is folded, shown if that isn't known");
+    OFX::TransformGroupFolds folds( t.plugin() );
+    OFX::InstanceChangedArgs args = { OFX::eChangeUserEdit, 0., { 1., 1. }, false };
+    for (int i = 0; i < 3; ++i) {
+        check(folds.changedParam(args, kParamTransformGroup), id, "a fold is handled");
+        unfolded = !unfolded;
+        check(t.shown() == unfolded, id, "shown while the group is unfolded");
+    }
+    // Show Interact changes, as the host reports it (reason): the next folds still give the state of the group
+    const auto setShowInteract = [&](bool v, OFX::InstanceChangeReason reason) {
+        t.setShowInteract(v);
+        args.reason = reason;
+        check(!folds.changedParam(args, kParamTransformInteractOpen), id, "a change of Show Interact is left to the plug-in");
+        args.reason = OFX::eChangeUserEdit;
+        check(t.shown() == v, id, "Show Interact shows or hides it");
+    };
+    const auto fold = [&]() {
+        folds.changedParam(args, kParamTransformGroup);
+        unfolded = !unfolded;
+        check(t.shown() == unfolded, id, "the next fold gives the state of the group");
+    };
+    if (!unfolded) {
+        fold();
+    }
+    setShowInteract(false, OFX::eChangeUserEdit); // the user, in the unfolded group
+    fold();
+    fold();
+    setShowInteract(false, OFX::eChangeUserEdit);
+    setShowInteract(true, OFX::eChangeUserEdit);
+    fold();
+    setShowInteract(false, OFX::eChangeUserEdit); // a reset, in the folded group
+    fold();
+    fold();
+    setShowInteract(true, OFX::eChangePluginEdit); // the plug-in, in the folded group
+    fold();
+    fold();
+    // a fold that the host doesn't tell of (or an undo that it reports as one): the count is wrong, until the user
+    // checks Show Interact in the unfolded group
+    unfolded = !unfolded;
+    t.setShowInteract(false);
+    setShowInteract(true, OFX::eChangeUserEdit);
+    for (int i = 0; i < 3; ++i) {
+        fold();
+    }
+    args.reason = OFX::eChangePluginEdit;
+    check(!folds.changedParam(args, kParamTransformGroup), id, "not a fold by the user");
+    args.reason = OFX::eChangeUserEdit;
+    check(!folds.changedParam(args, kParamTransformTranslate), id, "another param");
+    check(t.shown() == unfolded, id, "which changes nothing");
+    // a loaded project, saved with the overlay shown: its group is folded, or as it was saved if the host tells
+    for (int open = 0; open < (hasGroupOpen ? 2 : 0); ++open) {
+        t.props(kParamTransformGroup).i[kOfxParamPropGroupOpen] = { open };
+        t.setShowInteract(true);
+        OFX::TransformGroupFolds loaded( t.plugin() );
+        loaded.changedParam(args, kParamTransformGroup);
+        check(t.shown() == !open, id, "a loaded project: the first fold gives the state of the group");
+        loaded.changedParam(args, kParamTransformGroup);
+        check(t.shown() == (open != 0), id, "and the second");
+    }
+    gHasGroupOpen = true;
 }
 
 } // namespace
@@ -1231,6 +1375,9 @@ main()
     testRampOldParams( OFX::RampOverlayDescriptorOldParams().getMainEntry() );
     testRampOwnParams( OwnParamsRampOverlayDescriptor().getMainEntry() );
     testTransformShowInteract();
+    testTransformPage();
+    testTransformGroup(true);
+    testTransformGroup(false);
 
     return SxCheck::summary("overlay pen");
 }
