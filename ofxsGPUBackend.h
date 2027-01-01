@@ -269,6 +269,10 @@ void keepSubmission(GPUApiEnum api, void* handle);
 /// The number of submissions kept, over every backend (for the tests)
 std::size_t pendingSubmissions();
 
+/// The bytes of e, one of source's (its text, or a binary), decompressed (ofxsGPUKernelSource.h); what names them in
+/// the error. Throws a GPUError, kOfxStatGPURenderFailed if they are corrupt (logged once) and kOfxStatGPUOutOfMemory
+/// without the memory, which no backend remembers: the next render tries again
+std::string embeddedBytes(const GPUKernelSource& source, const GPUEmbedded& e, const std::string& what);
 /// "#define OFXS_GPU_BACKEND_<backend> 1" followed by the embedded text, for the run-time compilers
 std::string sourceWithBackend(const GPUKernelSource& source, const char* backend);
 } // namespace GPUDetail

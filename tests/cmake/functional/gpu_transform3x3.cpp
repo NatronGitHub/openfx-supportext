@@ -62,6 +62,8 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <fstream>
+#include <iterator>
 #include <map>
 #include <memory>
 #include <string>
@@ -1415,7 +1417,8 @@ void checkMotionBlurs();
 std::vector<std::string>
 kernelsOf(const OFX::GPUKernelSource& source)
 {
-    const std::string text(source.text, source.length);
+    std::string text;
+    check(OFX::GPUDetail::decompress(source.text, &text), "programs: the text decompresses");
     const std::string tag = "OFXS_GPU_KERNEL(";
     std::vector<std::string> names;
     for (std::size_t i = text.find(tag); i != std::string::npos; i = text.find(tag, i + 1)) {
@@ -1576,12 +1579,16 @@ main()
                                "ofxsGPUTransformMotionBlurSuper", "ofxsGPUTransformMotionBlurExact",
                                "ofxsGPUTransformMotionBlurFeline" }) {
             const OFX::GPUKernelBinaries* const b = OFX::transform3x3Kernels(k).binaries;
-            SxCheck::check(apis.contains(OFX::GPUApiEnum::eGPUApiCUDA) == (b && b->cuda.data && b->cuda.size > 0),
+            SxCheck::check(apis.contains(OFX::GPUApiEnum::eGPUApiCUDA) == (b && b->cuda.words),
                            std::string("Transform3x3GPUApis() has CUDA exactly where the build embeds ") + k + " for CUDA");
 #ifdef SX_TRANSFORM3X3_PTX
-            // embedded as words, read as bytes: PTX text of that size up to its NUL, where the driver stops
-            const std::string ptx(b && b->cuda.data ? reinterpret_cast<const char*>(b->cuda.data) : "");
-            SxCheck::check( b && (ptx.size() == b->cuda.size) && (ptx.find("\n.address_size 64\n") != std::string::npos) &&
+            // what the driver gets is the PTX file that SupportExtPTXCheck.cmake checked, byte for byte
+            const std::string kernel = std::string(k).substr( std::string("ofxsGPUTransform").size() );
+            std::ifstream f(SX_TRANSFORM3X3_PTX + (kernel == "None" ? std::string() : kernel) + ".ptx", std::ios::binary);
+            const std::string file{ std::istreambuf_iterator<char>(f), std::istreambuf_iterator<char>() };
+            std::string ptx;
+            SxCheck::check( b && OFX::GPUDetail::decompress(b->cuda, &ptx) && (ptx == file) &&
+                            (ptx.find("\n.address_size 64\n") != std::string::npos) &&
                             (ptx.find(std::string(".entry ") + k + "(") != std::string::npos),
                             std::string(k) + "'s PTX is embedded whole" );
 #endif

@@ -21,8 +21,8 @@
  * The backends of SupportExt's GPU layer for the CUDA family (doc/gpu-layer.md, Sections 6.5, 6.8 and 7): CUDA
  * (ofxsGPUCUDA.cpp) and HIP (ofxsGPUHIP.cpp), which share their host flow, written once here over a driver adapter
  * API that each backend defines:
- * - the kernels come compiled ahead of time, a fat binary embedded next to their text (GPUKernelBinaries), which the
- *   driver loads as a module, once per context (CUDA) or device (HIP) and source;
+ * - the kernels come compiled ahead of time, a binary embedded compressed next to their text (GPUKernelBinaries), which
+ *   the layer decompresses and the driver loads as a module, once per context (CUDA) or device (HIP) and source;
  * - the parameter blocks and the tables reach the device through the module's upload kernel (ofxsGPUUploadWords,
  *   gpu/ofxsGPUCompatCUDA.h), whose launch copies the words, never through a copy from host memory, which the driver
  *   may make wait for the stream;
@@ -102,6 +102,7 @@ public:
         bool loaded = false;
         Place place{};
         typename API::Module module{};
+        std::string image; // the decompressed binary while the driver may read it (API::kModuleReadsImage), else empty
         std::map<std::string, Kernel> kernels;
     };
 
@@ -268,11 +269,20 @@ public:
         std::lock_guard<std::mutex> lock(c.mutex);
         for (auto it = c.modules.begin(); it != c.modules.end();) {
             if ( it->first.first == API::placeId(place) ) {
+                bool erase = !API::kModuleReadsImage;
                 try {
+                    if (!erase) {
+                        keepModuleForever(it->second);
+                        erase = true;
+                    }
                     dropped.push_back(it->second);
                 } catch (...) {
                 }
-                it = c.modules.erase(it);
+                if (erase) {
+                    it = c.modules.erase(it);
+                } else {
+                    ++it; // (out of memory: the entry holds the image that the driver may read)
+                }
             } else {
                 ++it;
             }
@@ -569,11 +579,18 @@ public:
             }
             // a source without this API's binary (a build without the component GPU_CUDA or GPU_HIP) fails as a load
             // does, and is remembered
-            const GPUDeviceBinary* bin = source.binaries ? &API::binaryOf(*source.binaries) : nullptr;
-            const bool noBinary = !bin || !bin->data || (bin->size == 0);
+            const GPUEmbedded* bin = source.binaries ? &API::binaryOf(*source.binaries) : nullptr;
+            const bool noBinary = !bin || !bin->words;
+            if (!noBinary) {
+                // (under this module's mutex only, as its load: the renders that need another module go on)
+                e->image = embeddedBytes(source, *bin, std::string("the ") + API::kName + " kernels");
+            }
             ++builds();
             typename API::Module m{};
-            const int err = noBinary ? 0 : API::moduleLoad(&m, bin->data);
+            const int err = noBinary ? 0 : API::moduleLoad( &m, e->image.c_str() );
+            if ( (err != 0) || !API::kModuleReadsImage ) {
+                std::string().swap(e->image); // (an assignment may keep the memory)
+            }
             if ( (err != 0) && API::isOutOfMemory(err) ) {
                 failWith(err, std::string("the ") + API::kName + " module"); // (not remembered: the host's retry loads it)
             }
@@ -666,23 +683,26 @@ public:
                 continue;
             }
             if (keep) {
-                keepModuleForever(e.module);
+                keepModuleForever(m.second);
                 continue;
             }
             typename API::Scope scope(e.place);
             if ( scope.ok() ) {
                 API::moduleUnload(e.module);
+            } else if (API::kModuleReadsImage) {
+                keepModuleForever(m.second);
             }
         }
         API::trimMemory();
     }
 
-    // a module whose kernels may run after the last unload: never unloaded (at most one per place and source per last
-    // unload that finds work in flight)
-    static void keepModuleForever(typename API::Module m)
+    // a module whose kernels may run after the last unload, or that was dropped without an unload while the driver may
+    // read its image: never unloaded (at most one per place and source per last unload that finds work in flight, and
+    // per kernel's fault)
+    static void keepModuleForever(const std::shared_ptr<ModuleEntry>& m)
     {
         static std::mutex mutex;
-        static auto* kept = new std::vector<typename API::Module>; // never destroyed
+        static auto* kept = new std::vector<std::shared_ptr<ModuleEntry> >; // never destroyed
         std::lock_guard<std::mutex> lock(mutex);
         kept->push_back(m);
     }

@@ -133,6 +133,7 @@ struct HIPAdapter
     static constexpr const char* kKey = "hip";
     // the provisional kOfxImageEffectPropHIPStream is required, as OpenCL's queue is
     static constexpr bool kAllowsNoStream = false;
+    static constexpr bool kModuleReadsImage = true; // AMD's runtime keeps the pointer, without a copy (Section 6.6)
     static constexpr int kNotReady = hipErrorNotReady;
     static constexpr int kOutOfMemory = hipErrorOutOfMemory;
     static constexpr int kLaunchFailed = hipErrorLaunchFailure;
@@ -304,7 +305,7 @@ struct HIPAdapter
     // (never called: HIP renders always have the host's stream, kAllowsNoStream)
     static int streamSynchronize(Stream) { return hipErrorInvalidValue; }
 
-    static const GPUDeviceBinary& binaryOf(const GPUKernelBinaries& b) { return b.hip; }
+    static const GPUEmbedded& binaryOf(const GPUKernelBinaries& b) { return b.hip; }
 
     static int moduleLoad(Module* m,
                           const void* image) { return hip().moduleLoadData(m, image); }

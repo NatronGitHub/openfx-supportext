@@ -59,7 +59,9 @@
 #   OGL_RENDER          ofxsOGLRender.cpp, OpenGL renders in the kind of context that the plug-in asks for, 2.1 or core
 #                       profile: the host's, or on macOS a core-profile one that shares images with it in GPU memory;
 #                       brings in OPENGL, and on macOS links the IOSurface and CoreFoundation frameworks; not in ALL
-#   GPU                 ofxsGPU.cpp and its backend, the GPU layer's device interface (ofxsGPU.h, doc/gpu-layer.md):
+#   GPU                 ofxsGPU.cpp and its backend, the GPU layer's device interface (ofxsGPU.h, doc/gpu-layer.md),
+#                       and ofxsGPUKernelSource.cpp, which decompresses the embedded kernels (with puff, of zlib,
+#                       third_party/puff: compiled in, with no symbol of its own, and no zlib linked):
 #                       ofxsGPUMetal.cpp on Apple's platforms (C++ over the Objective-C runtime's C API, with no
 #                       Objective-C metadata, so that macOS can unload the plug-in; links the Metal, Foundation and
 #                       CoreFoundation frameworks and libobjc; no OBJCXX language), ofxsGPUOpenCL.cpp
@@ -69,12 +71,12 @@
 #                       and OFXS_GPU_BACKEND_CPP; the compiler's default contraction (no -ffp-contract option, as
 #                       for the plug-ins); not in ALL
 #   GPU_CUDA            ofxsGPUCUDA.cpp, the CUDA backend (+ GPU; the CUDA driver loaded at run time), and the kernels
-#                       of supportext_gpu_kernels() compiled ahead of time, embedded next to their text: by default by
-#                       clang into PTX for SUPPORTEXT_CUDA_PTX_ARCHITECTURE, with no file of NVIDIA's (-nocudalib
-#                       -nocudainc) and LLVM libc's float math (third_party/llvm-libc): needs a clang 18 or later with
-#                       the NVPTX target (SUPPORTEXT_CUDA_CLANG: the C++ compiler if it is such a clang, else clang++
-#                       on the PATH or, on Windows, in %ProgramFiles%/LLVM/bin), which the driver compiles for
-#                       its GPU when the plug-in first loads the kernels;
+#                       of supportext_gpu_kernels() compiled ahead of time, embedded, compressed, next to their
+#                       text: by default by clang into PTX for SUPPORTEXT_CUDA_PTX_ARCHITECTURE, with no file of
+#                       NVIDIA's (-nocudalib -nocudainc) and LLVM libc's float math (third_party/llvm-libc): needs a
+#                       clang 18 or later with the NVPTX target (SUPPORTEXT_CUDA_CLANG: the C++ compiler if it is
+#                       such a clang, else clang++ on the PATH or, on Windows, in %ProgramFiles%/LLVM/bin), which the
+#                       driver compiles for its GPU when the plug-in first loads the kernels;
 #                       or, with -DSUPPORTEXT_USE_NVCC=ON, only for private builds, by nvcc into a fat binary (PTX and
 #                       machine code for SUPPORTEXT_CUDA_ARCHITECTURES): SUPPORTEXT_NVCC, found on the PATH, in
 #                       $CUDA_PATH/bin or $CUDA_HOME/bin; nvcc links NVIDIA's device library (libdevice) into the
@@ -82,13 +84,14 @@
 #                       none at run time; on platforms other than Apple's; call supportext_add_sources() with it
 #                       before supportext_gpu_kernels(); not in ALL
 #   GPU_HIP             ofxsGPUHIP.cpp, the HIP backend (+ GPU; HIP's runtime, ROCm 7's amdhip64, loaded at run time),
-#                       and the kernels of supportext_gpu_kernels() compiled ahead of time for HIP, embedded next to
-#                       their text: by hipcc for SUPPORTEXT_HIP_ARCHITECTURES (SUPPORTEXT_HIP_PLATFORM amd, the
-#                       default), or by nvcc with HIP's headers (nvidia, for SUPPORTEXT_CUDA_ARCHITECTURES, which
-#                       needs -DSUPPORTEXT_USE_NVCC=ON and is for private builds only, as above); OFX has
-#                       no HIP properties yet: the target must define OFXS_GPU_PROVISIONAL_APIS, the draft names of
-#                       ofxsGPUProvisional.h, which only hosts that use them answer; on platforms other than Apple's; call
-#                       supportext_add_sources() with it before supportext_gpu_kernels(); not in ALL
+#                       and the kernels of supportext_gpu_kernels() compiled ahead of time for HIP, embedded,
+#                       compressed, next to their text: by hipcc for SUPPORTEXT_HIP_ARCHITECTURES
+#                       (SUPPORTEXT_HIP_PLATFORM amd, the default), or by nvcc with HIP's headers
+#                       (nvidia, for SUPPORTEXT_CUDA_ARCHITECTURES, which needs -DSUPPORTEXT_USE_NVCC=ON and is for
+#                       private builds only, as above); OFX has no HIP properties yet: the target must define
+#                       OFXS_GPU_PROVISIONAL_APIS, the draft names of ofxsGPUProvisional.h, which only hosts that use
+#                       them answer; on platforms other than Apple's; call supportext_add_sources() with it before
+#                       supportext_gpu_kernels(); not in ALL
 #   GPU_SYCL            ofxsGPUSYCL.cpp, the SYCL backend (+ GPU), and the kernels of supportext_gpu_kernels() compiled
 #                       into the plug-in as SYCL kernels, single source: needs AdaptiveCpp (find_package(AdaptiveCpp
 #                       CONFIG), AdaptiveCpp_DIR; its targets from ACPP_TARGETS, e.g. generic), whose acpp then compiles
@@ -124,8 +127,9 @@
 # supportext_gpu_kernels(<target> <name> SOURCES <kernel source>... [INCLUDE_DIRECTORIES <dir>...]) embeds the kernel
 # sources, concatenated in order, in <target> as the OFX::GPUKernelSource OFX::GPUKernels::<name> (a C++ identifier;
 # declare it with OFXS_GPU_DECLARE_KERNELS(<name>) of ofxsGPU.h): their #include "file" lines are inlined at build
-# time from the include directories, then SupportExt's gpu/ (cmake/SupportExtGPUKernels.cmake, doc/gpu-layer.md
-# Section 5). <target> also needs the component GPU. With the component GPU_CUDA, clang also compiles them into PTX
+# time from the include directories, then SupportExt's gpu/, and the text and the binaries below are compressed
+# (cmake/SupportExtGPUKernels.cmake, doc/gpu-layer.md Section 5), which needs CMake 3.19 or later. <target> also needs
+# the component GPU. With the component GPU_CUDA, clang also compiles them into PTX
 # (SUPPORTEXT_CUDA_PTX_ARCHITECTURE, one compute capability, 50 by default, at most 90: the PTX must be of ISA 8.0 or
 # older, which every driver that the layer supports loads; SUPPORTEXT_CUDA_CLANG_FLAGS adds options to both of clang's
 # commands, LLVM libc's and the kernels', never fast math), or, with SUPPORTEXT_USE_NVCC, nvcc into a fat binary (SUPPORTEXT_CUDA_ARCHITECTURES, a list of compute
@@ -457,9 +461,9 @@ function(supportext_add_sources TARGET)
   set(_OPENMP_DEPENDS             PIN_LIBRARY)
   set(_GRAINFIT_SOURCES           ofxsGrainFit.cpp)
   if(APPLE)
-    set(_GPU_SOURCES              ofxsGPU.cpp ofxsGPUMetal.cpp)
+    set(_GPU_SOURCES              ofxsGPU.cpp ofxsGPUKernelSource.cpp ofxsGPUMetal.cpp)
   else()
-    set(_GPU_SOURCES              ofxsGPU.cpp ofxsGPUOpenCL.cpp)
+    set(_GPU_SOURCES              ofxsGPU.cpp ofxsGPUKernelSource.cpp ofxsGPUOpenCL.cpp)
   endif()
   set(_GPU_CUDA_SOURCES           ofxsGPUCUDA.cpp)
   set(_GPU_CUDA_DEPENDS           GPU)
@@ -1126,6 +1130,9 @@ endfunction()
 function(supportext_gpu_kernels TARGET NAME)
   if(NOT TARGET ${TARGET})
     message(FATAL_ERROR "supportext_gpu_kernels: ${TARGET} is not a target")
+  endif()
+  if(CMAKE_VERSION VERSION_LESS 3.19)
+    message(FATAL_ERROR "supportext_gpu_kernels(${TARGET}): CMake ${CMAKE_VERSION} can't compress the kernels, 3.19 can")
   endif()
   if(NOT NAME MATCHES "^[A-Za-z_][A-Za-z0-9_]*$")
     message(FATAL_ERROR "supportext_gpu_kernels(${TARGET}): ${NAME} is not a C++ identifier")

@@ -250,6 +250,7 @@ struct CUDAAdapter
     // a host that doesn't support streams: OFX's "the plug-in SHOULD ensure that any asynchronous operations it
     // enqueues have completed before returning from the render action" (ofxGPURender.h, kOfxImageEffectPropCudaStream)
     static constexpr bool kAllowsNoStream = true;
+    static constexpr bool kModuleReadsImage = false; // cuModuleLoadData compiles or copies it before it returns
     static constexpr int kNotReady = CUDA_ERROR_NOT_READY;
     static constexpr int kOutOfMemory = CUDA_ERROR_OUT_OF_MEMORY;
     static constexpr int kLaunchFailed = CUDA_ERROR_LAUNCH_FAILED;
@@ -470,7 +471,7 @@ struct CUDAAdapter
 
     static int streamSynchronize(Stream s) { return cu().streamSynchronize(s); }
 
-    static const GPUDeviceBinary& binaryOf(const GPUKernelBinaries& b) { return b.cuda; }
+    static const GPUEmbedded& binaryOf(const GPUKernelBinaries& b) { return b.cuda; }
 
     static int moduleLoad(Module* m,
                           const void* image) { return cu().moduleLoadData(m, image); }

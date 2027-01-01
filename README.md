@@ -147,12 +147,14 @@ their sources and what they link.
 - GPU: [ofxsGPU.h](ofxsGPU.h) (`GPU`), OpenCL and Metal renders on the
   host's queue, with OpenCL loaded at run time and no GPU SDK at build time;
   `supportext_gpu_kernels()` embeds the kernel sources of
-  [gpu/](gpu/) into the plug-in, and `GPU_REFERENCE` builds the same kernels
-  as C++ for tests. The Metal backend is C++ too: no `OBJCXX` is needed. The
+  [gpu/](gpu/) into the plug-in, compressed (CMake 3.19 or later), and
+  `GPU_REFERENCE` builds the same kernels as C++ for tests. The Metal backend is C++ too: no `OBJCXX` is needed. The
   optional CUDA backend (`GPU_CUDA`) compiles its kernels with clang into
   PTX, with no file of NVIDIA's, and takes their float math from LLVM libc,
   of which [third_party/llvm-libc](third_party/llvm-libc) holds a subset
-  (Apache License v2.0 with LLVM Exceptions, its `LICENSE.TXT`). See
+  (Apache License v2.0 with LLVM Exceptions, its `LICENSE.TXT`). The
+  embedded kernels are decompressed by puff, from zlib, in
+  [third_party/puff](third_party/puff) (zlib licence, in its `puff.h`). See
   [doc/gpu-layer.md](doc/gpu-layer.md).
 
 Contributing

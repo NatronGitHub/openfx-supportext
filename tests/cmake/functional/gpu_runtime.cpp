@@ -61,6 +61,7 @@
 #include "MockHost.h"
 #include "SxCheck.h"
 #include "gpu_compare.h"
+#include "gpu_embedded.h"
 
 #include "ofxsGPU.h"
 #include "ofxsGPUProvisional.h" // the HIP properties (OFXS_GPU_PROVISIONAL_APIS)
@@ -390,8 +391,8 @@ void
 checkEmbedding()
 {
     const OFX::GPUKernelSource& k = OFX::GPUKernels::sxGPUTestKernels;
-    const std::string text(k.text);
-    check(text.size() == k.length, "supportext_gpu_kernels: the length is that of the text");
+    std::string text;
+    check(OFX::GPUDetail::decompress(k.text, &text), "supportext_gpu_kernels: the text decompresses");
     check(std::strlen(k.sha256) == 64 && std::string(k.sha256).find_first_not_of("0123456789abcdef") == std::string::npos,
           "supportext_gpu_kernels: a SHA-256 in hexadecimal");
     check(text.find("#include \"ofxsGPUDialect.h\"") == std::string::npos && text.find("#include \"ofxsGPUBasics.h\"") == std::string::npos,
@@ -1199,14 +1200,43 @@ checkErrors(SxGPU::Device& dev,
     half.s[kOfxImageEffectPropPixelDepth] = { kOfxBitDepthHalf };
     OFX::Image halfImage( half.handle() );
     check(statusOf([&] { OFX::GPUImage h(&halfImage); }) == kOfxStatGPURenderFailed, "a half-float image fails");
-    static const char bad[] = "this is not a kernel";
-    const OFX::GPUKernelSource badSource = { bad, sizeof(bad) - 1, "0000000000000000000000000000000000000000000000000000000000000bad", nullptr };
+    const SxGPU::StoredText bad("this is not a kernel");
+    const OFX::GPUKernelSource badSource = { bad.embedded(), "0000000000000000000000000000000000000000000000000000000000000bad", nullptr };
     for (int i = 0; i < 2; ++i) {
         check(statusOf([&] {
             OFX::GPURender r = gpuRender(dev.api(), args);
             OFX::GPUImage s( src.image.get() ), d( dst.image.get() );
             r.launch( badSource, "ofxsGPUCopyMaskMix", p, { s, OFX::GPUImage(nullptr), OFX::GPUImage(nullptr), OFX::ofxsGPUOutput(d) }, OfxRectI{ 0, 0, 16, 16 } );
         }) == kOfxStatGPURenderFailed, i ? "a build failure is remembered" : "a build failure fails");
+    }
+    OFX::GPUKernelSource damaged = OFX::GPUKernels::sxGPUTestKernels;
+    OFX::GPUKernelBinaries binaries = damaged.binaries ? *damaged.binaries : OFX::GPUKernelBinaries{};
+    const bool fromText = (dev.api() == GPUApiEnum::eGPUApiOpenCL) || (dev.api() == GPUApiEnum::eGPUApiMetal);
+    OFX::GPUEmbedded& used = fromText ? damaged.text : (dev.api() == GPUApiEnum::eGPUApiCUDA) ? binaries.cuda : binaries.hip;
+    if (used.words) { // (null on SYCL, whose kernels are the plug-in's own code)
+        // damaged embedded data fails the render before the driver sees any of it, and a size that no memory holds is a
+        // shortage of memory; neither is a build
+        damaged.sha256 = "000000000000000000000000000000000000000000000000000000000000dada";
+        damaged.binaries = &binaries;
+        const OFX::GPUEmbedded whole = used;
+        const unsigned long builds = OFX::GPUDetail::programBuilds();
+        const auto launched = [&] {
+            return statusOf([&] {
+                OFX::GPURender r = gpuRender(dev.api(), args);
+                OFX::GPUImage s( src.image.get() ), d( dst.image.get() );
+                r.launch( damaged, "ofxsGPUCopyMaskMix", p, { s, OFX::GPUImage(nullptr), OFX::GPUImage(nullptr), OFX::ofxsGPUOutput(d) }, OfxRectI{ 0, 0, 16, 16 } );
+            });
+        };
+        used.crc32 ^= 1u;
+        check(launched() == kOfxStatGPURenderFailed, "embedded kernels with another CRC-32 fail");
+        used = whole;
+        used.compressedSize /= 2;
+        check(launched() == kOfxStatGPURenderFailed, "embedded kernels cut short fail");
+        used = whole;
+        used.size = (std::numeric_limits<std::size_t>::max)();
+        check(launched() == kOfxStatGPUOutOfMemory, "embedded kernels without the memory to decompress them: out of "
+              "memory (and the failures before were not remembered)");
+        check(OFX::GPUDetail::programBuilds() == builds, "embedded kernels that don't decompress are not built");
     }
     check(statusOf([&] {
         OFX::GPURender r = gpuRender(dev.api(), args);
@@ -1300,8 +1330,8 @@ checkFailedRenderAndCache(SxGPU::Device& dev,
                   OfxRectI{ 0, 0, 16, 16 } );
     }
     check(OFX::GPUDetail::programBuilds() == b0, "the program cache: no second build of a source on a device");
-    static const char bad[] = "this is not a kernel either";
-    const OFX::GPUKernelSource badSource = { bad, sizeof(bad) - 1, "00000000000000000000000000000000000000000000000000000000000bad02", nullptr };
+    const SxGPU::StoredText bad("this is not a kernel either");
+    const OFX::GPUKernelSource badSource = { bad.embedded(), "00000000000000000000000000000000000000000000000000000000000bad02", nullptr };
     for (int i = 0; i < 2; ++i) {
         statusOf([&] {
             OFX::GPURender r = gpuRender(dev.api(), args);
