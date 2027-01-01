@@ -421,6 +421,9 @@ public:
             }
             glClientActiveTexture(_clientActiveTexture); // (it belongs to no vertex array)
             glPopAttrib(); // also the matrix mode, the active texture unit and the texture bindings
+            // Again: on macOS, glPopAttrib() can leave the host's next glReadPixels() clamped to [0,1], for a float image too,
+            // until the read framebuffer is bound (measured). GL_CLAMP_READ_COLOR doesn't show it.
+            glBindFramebuffer( GL_READ_FRAMEBUFFER, static_cast<GLuint>(_readFramebuffer) );
         }
         if (_info.hasVertexArrays) {
             glBindVertexArray( static_cast<GLuint>(_vertexArray) );

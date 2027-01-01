@@ -2273,6 +2273,62 @@ testHost(ProfileEnum profile)
     return true;
 }
 
+// A host that never calls glClampColor() reads a float output as it is after a render, without binding its framebuffer again;
+// also after a render to an 8-bit one. (HostImages::read() would hide a clamped read.)
+void
+testHostRead(ProfileEnum profile)
+{
+    for (OGLContext::KindEnum kind : {OGLContext::eKindLegacy, OGLContext::eKindCore}) {
+        const HostContext host(profile);
+        if (!host) {
+            return;
+        }
+        std::string error;
+        const std::unique_ptr<OGLContext> context = OGLContext::create(kind, 2, 1, error);
+        if (!context) {
+            continue;
+        }
+        const std::string name = std::string("the host's read, ") + profileName(profile) + " host, " + (kind == OGLContext::eKindCore ? "core" : "2.1") + " code, ";
+        GLuint textures[3] = {};
+        GLuint framebuffers[3] = {};
+        glGenTextures(3, textures);
+        glGenFramebuffers(3, framebuffers);
+        const auto checkRead = [&](const std::string& what, bool isFloat) {
+                                   GLfloat got[4] = {};
+                                   glReadPixels(1, 1, 1, 1, GL_RGBA, GL_FLOAT, got);
+                                   check(got[0] == (isFloat ? 2.f : 1.f) && got[1] == (isFloat ? -2.f : 0.f), name + what + ": " +
+                                         std::to_string(got[0]) + ' ' + std::to_string(got[1]));
+                               };
+        for (int i = 0; i < 3; ++i) {
+            const bool isFloat = (i != 1);
+            glBindTexture(GL_TEXTURE_2D, textures[i]);
+            glTexImage2D(GL_TEXTURE_2D, 0, isFloat ? GL_RGBA32F : GL_RGBA8, 4, 4, 0, GL_RGBA, GL_FLOAT, nullptr);
+            glBindTexture(GL_TEXTURE_2D, 0);
+            glBindFramebuffer(GL_FRAMEBUFFER, framebuffers[i]);
+            glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, textures[i], 0);
+            glViewport(0, 0, 4, 4);
+            const GLint clamp = getInteger(GL_CLAMP_READ_COLOR);
+            clearErrors();
+            {
+                OGLRender render( *context, 4, 4, std::vector<OGLInput>() );
+                glClearColor(2.f, -2.f, 0.f, 1.f);
+                glClear(GL_COLOR_BUFFER_BIT);
+                check(render.finish(), name, "the render ends");
+            }
+            check(getInteger(GL_CLAMP_READ_COLOR) == clamp, name, "the host's clamp is restored");
+            clearErrors();
+            checkRead("image " + std::to_string(i), isFloat);
+        }
+        for (int i : {1, 0}) {
+            glBindFramebuffer(GL_FRAMEBUFFER, framebuffers[i]);
+            checkRead("image " + std::to_string(i) + " again", i != 1);
+        }
+        glBindFramebuffer(GL_FRAMEBUFFER, 0);
+        glDeleteFramebuffers(3, framebuffers);
+        glDeleteTextures(3, textures);
+    }
+}
+
 // An OGLContext destroyed in another context than the host's leaves that one alone, and keeps its objects in the host's. In
 // the host's, it deletes them.
 void
@@ -2510,6 +2566,9 @@ main(int argc,
     std::thread([] { testHost(eProfileOld); }).join();
     for (ProfileEnum profile : {eProfileOld, eProfileCompatibility, eProfileCore}) {
         testSharedChain(profile);
+    }
+    for (ProfileEnum profile : {eProfileOld, eProfileCompatibility, eProfileCore}) {
+        testHostRead(profile);
     }
     testDestruction(eProfileCompatibility);
     testDestruction(eProfileCore);
