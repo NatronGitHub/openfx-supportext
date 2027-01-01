@@ -26,6 +26,7 @@
 #define openfx_supportext_ofxsTransformInteract_h
 
 #include <cmath>
+#include <string>
 
 #include "ofxsImageEffect.h"
 #include "ofxsMacros.h"
@@ -69,6 +70,13 @@
 #define kParamTransformInteractive "transformInteractive"
 #define kParamTransformInteractiveLabel "Interactive Update"
 #define kParamTransformInteractiveHint "If checked, update the parameter values during interaction with the image viewer, else update the values when pen is released."
+
+// the page or the group of the transform, see ofxsTransformDescribePage()
+#define kParamTransformPage "transformPage"
+#define kParamTransformPageHint "The transform. Its handles are shown in the Viewer while this tab is open."
+#define kParamTransformGroup "transformGroup"
+#define kParamTransformGroupHint "The transform. Its handles are shown in the Viewer while this group is unfolded, or as set by Show Interact."
+#define kParamTransformPageLabel "Transform"
 
 // old parameter names (Transform DirBlur and GodRays only)
 #define kParamTransformTranslateOld "translate"
@@ -128,6 +136,80 @@ ofxsTransformGetScale(const OfxPointD &scaleParam,
 
 /// add Transform params. page and group are optional
 void ofxsTransformDescribeParams(OFX::ImageEffectDescriptor &desc, OFX::PageParamDescriptor *page, OFX::GroupParamDescriptor *group, bool isOpen, bool oldParams, bool hasAmount, bool noTranslate);
+
+/// Where ofxsTransformDescribePage() put the transform: the page of its params, and their group, NULL in Natron.
+/// The plug-in adds its other transform params there (setParent() if there is a group, then addChild()).
+struct TransformPageDescriptor
+{
+    OFX::PageParamDescriptor* page;
+    OFX::GroupParamDescriptor* group;
+};
+
+/// Add the Transform params apart from the others, with an overlay that is shown only while they are:
+/// - in Natron, on a page of their own (kParamTransformPage), which is a tab. Natron enables (kOfxParamPropEnabled) only
+///   the page whose tab is open;
+/// - in the other hosts, in a group (kParamTransformGroup) of page (optional), folded at first, with Show Interact
+///   visible in it. OpenFX has no property for the current state of a group (kOfxParamPropGroupOpen is the initial one),
+///   so Show Interact follows the folds that the host tells of, and the user can set it where the host tells of none. On
+///   a host without kOfxParamPropGroupOpen (before OFX 1.2), which can't fold the group at first, it is checked at first.
+///
+/// TransformInteractHelper finds the page by itself. For the group, the plug-in also has a TransformGroupFolds: without
+/// it, nothing is missing in Natron, but in the other hosts the overlay stays hidden when the user unfolds the group,
+/// until Show Interact is checked. The other arguments are those of ofxsTransformDescribeParams().
+TransformPageDescriptor ofxsTransformDescribePage(OFX::ImageEffectDescriptor &desc, OFX::PageParamDescriptor *page, bool oldParams, bool hasAmount, bool noTranslate);
+
+/// Sets Show Interact from the folds of the group of ofxsTransformDescribePage(). A member of the effect, which calls its
+/// changedParam() from its own. Does nothing in Natron, which has no such group.
+///
+/// It counts the folds that the host reports, from the state of the group when the instance is created. The count is
+/// wrong, and the overlay is then shown while the group is folded and hidden while it is unfolded:
+/// - if the host unfolds the group of a saved project, or folds or unfolds it later, without telling;
+/// - if an undo, a preset or a reset reports the group without folding it, or checks Show Interact while the group is
+///   folded: a host may report these as user edits (kOfxChangeUserEdited, ofxCore.h).
+/// The user corrects it by checking Show Interact in the unfolded group: the next folds are then right.
+class TransformGroupFolds
+{
+public:
+    explicit TransformGroupFolds(OFX::ImageEffect &effect)
+        : _interactOpen( effect.fetchBooleanParam(kParamTransformInteractOpen) )
+        // as the instance says, or if the host has no kOfxParamPropGroupOpen (getIsOpen() is then false), as described:
+        // the default of Show Interact
+        , _unfolded( ( effect.paramExists(kParamTransformGroup) && effect.fetchGroupParam(kParamTransformGroup)->getIsOpen() ) ||
+                     _interactOpen->getDefault() )
+    {
+    }
+
+    /// Returns true if the change was a fold of the group, which needs nothing else. A change of Show Interact returns
+    /// false, as any other param.
+    bool changedParam(const OFX::InstanceChangedArgs &args,
+                      const std::string &paramName)
+    {
+        if (args.reason != OFX::eChangeUserEdit) {
+            return false;
+        }
+        if (paramName == kParamTransformInteractOpen) {
+            // Show Interact is in the group, so the user who checks it has unfolded the group. Unchecking it says less: a
+            // reset does it in a folded group too.
+            if ( _interactOpen->getValue() ) {
+                _unfolded = true;
+            }
+
+            return false;
+        }
+        if (paramName != kParamTransformGroup) {
+            return false;
+        }
+        // counted here, not read from Show Interact, which the user may have changed since the last fold
+        _unfolded = !_unfolded;
+        _interactOpen->setValue(_unfolded);
+
+        return true;
+    }
+
+private:
+    OFX::BooleanParam* _interactOpen;
+    bool _unfolded;
+};
 
 /// Call it last in the constructor of an effect whose parameters come from
 /// ofxsTransformDescribeParams(): on a host that ignores normalised defaults (OFX 1.1 hosts, e.g.
@@ -263,6 +345,14 @@ protected:
     /// and with OpenGL only in V1 draws, and draws no shadow if d.usesDrawSuite().
     virtual bool drawOverlay(OFX::OverlayDraw &d, const OFX::DrawArgs &args);
 
+    /// Whether the overlay is shown: while the page of ofxsTransformDescribePage() is enabled (the default of
+    /// kOfxParamPropEnabled, for a host without it), or without that page, as Show Interact says. A subclass calls it
+    /// rather than read Show Interact, which isn't used with the page.
+    bool isShown(double time) const
+    {
+        return _page ? _page->getIsEnable() : _interactOpen->getValueAtTime(time);
+    }
+
 private:
     /// The copy of the drag values (_tpDrag) that a drag writes to the params: the translate of
     /// a translate drag, or the center of a center drag (with the translate that compensates
@@ -313,6 +403,7 @@ private:
     OFX::Double2DParam* _center;
     OFX::BooleanParam* _invert;
     OFX::BooleanParam* _interactOpen;
+    OFX::PageParam* _page; // of ofxsTransformDescribePage(), NULL without it, see isShown()
     OFX::BooleanParam* _interactive;
     OFX::BooleanParam* _hiDPI;
     OFX::OverlayDrawModeEnum _drawMode; // set by the descriptor that created the interact, see ofxsOverlayDraw.h

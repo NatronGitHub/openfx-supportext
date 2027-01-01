@@ -6,6 +6,7 @@
 
 #include <memory>
 #include <string>
+#include <vector>
 
 #include "MockHost.h"
 #include "SxCheck.h"
@@ -124,6 +125,9 @@ public:
 
         return n;
     }
+
+    // the params whose changes redraw the overlay (kOfxInteractPropSlaveToParam)
+    const std::vector<std::string>& slaves() { return _interact.props.s[kOfxInteractPropSlaveToParam]; }
 
 protected:
     // the effect made from the params added to effect(), then its interact, created through the entry point
