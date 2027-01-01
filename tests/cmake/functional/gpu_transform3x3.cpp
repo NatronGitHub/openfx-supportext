@@ -1578,6 +1578,13 @@ main()
             const OFX::GPUKernelBinaries* const b = OFX::transform3x3Kernels(k).binaries;
             SxCheck::check(apis.contains(OFX::GPUApiEnum::eGPUApiCUDA) == (b && b->cuda.data && b->cuda.size > 0),
                            std::string("Transform3x3GPUApis() has CUDA exactly where the build embeds ") + k + " for CUDA");
+#ifdef SX_TRANSFORM3X3_PTX
+            // embedded as words, read as bytes: PTX text of that size up to its NUL, where the driver stops
+            const std::string ptx(b && b->cuda.data ? reinterpret_cast<const char*>(b->cuda.data) : "");
+            SxCheck::check( b && (ptx.size() == b->cuda.size) && (ptx.find("\n.address_size 64\n") != std::string::npos) &&
+                            (ptx.find(std::string(".entry ") + k + "(") != std::string::npos),
+                            std::string(k) + "'s PTX is embedded whole" );
+#endif
         }
 #ifdef SX_TRANSFORM3X3_CUDA
         SxCheck::check(apis.contains(OFX::GPUApiEnum::eGPUApiCUDA), "Transform3x3GPUApis() has CUDA with GPU_CUDA");
