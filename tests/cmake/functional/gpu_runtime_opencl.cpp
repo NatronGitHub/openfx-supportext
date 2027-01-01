@@ -247,16 +247,21 @@ private:
         if (!_hold || !_holdOut) {
             return false;
         }
-        // longer until it takes 100 ms, then scaled to 1.5 s
+        // longer until it takes 100 ms, then scaled to 1.5 s. Each time is the shorter of two launches: a driver may
+        // compile the kernel at its first launch (PoCL does), and a loaded machine may delay one, either of which can
+        // take more than 100 ms for a kernel of a fraction of a millisecond
         const double target = 1500.;
         cl_uint steps = 1u << 16;
         double ms = 0.;
         for (;;) {
-            const auto t0 = std::chrono::steady_clock::now();
-            if ( !enqueueHold(steps, nullptr) || (_f->finish(_queue) != CL_SUCCESS) ) {
-                return false;
+            for (int i = 0; i < 2; ++i) {
+                const auto t0 = std::chrono::steady_clock::now();
+                if ( !enqueueHold(steps, nullptr) || (_f->finish(_queue) != CL_SUCCESS) ) {
+                    return false;
+                }
+                const double t = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+                ms = (i == 0) ? t : std::min(ms, t);
             }
-            ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
             if ( (ms >= 100.) || (steps >= (1u << 30)) ) {
                 break;
             }
