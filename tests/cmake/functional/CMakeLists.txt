@@ -778,8 +778,8 @@ set_tests_properties(functional_gpu_one_writer_planted_layer PROPERTIES
 # gather against the CPU filters' 1D rule and its limit arithmetic, the parameter blocks, the IEEE semantics and the
 # subnormal probe; header-only, built with -O2. functional_gpu_dialect_opencl and functional_gpu_dialect_metal: the same
 # kernels compile as OpenCL C 1.2 and (on macOS only) MSL 3.0, warnings as errors (gpu_dialect.cmake); each is defined
-# only where its compiler is found (a test that always skips would only be noise: the Windows MSYS2 job has no clang,
-# the MSVC job finds the runner's), and skips where that compiler can't compile a trivial kernel
+# only where its compiler is found (a test that always skips would only be noise: on Windows, the MSYS2 job has
+# MSYS2's clang, and the MSVC job the runner's), and skips where that compiler can't compile a trivial kernel
 sx_test_program(functional_gpu_reference gpu_reference.cpp)
 supportext_add_sources(functional_gpu_reference COMPONENTS GPU_REFERENCE)
 sx_test_optimise(functional_gpu_reference)
@@ -880,11 +880,11 @@ endif()
 # for the host's), the kernels compiled as the component compiles them (clang to PTX, or nvcc with
 # SUPPORTEXT_USE_NVCC) and checked against the C++ reference build as on the other devices, LLVM libc's float math
 # included; defined with -DSX_GPU_CUDA=ON (an error without that compiler: cmake/SupportExt.cmake, GPU_CUDA), never
-# on Apple's platforms or Windows; "SKIPPED: " without a CUDA driver or device (a failure with
+# on Apple's platforms, and the unload test not on Windows; "SKIPPED: " without a CUDA driver or device (a failure with
 # SX_GPU_REQUIRE_DEVICE=1, which the Linux x86-64 and MSYS2 CI jobs set; the cuda CI job sets SX_GPU_CUDA but not
 # SX_GPU_REQUIRE_DEVICE, so these tests skip there, and it checks that they skip for want of a driver)
 option(SX_GPU_CUDA "the CUDA tests (functional_gpu_runtime_cuda, functional_gpu_unload_cuda)" OFF)
-if(SX_GPU_CUDA AND NOT APPLE AND NOT WIN32)
+if(SX_GPU_CUDA AND NOT APPLE)
   sx_test_program(functional_gpu_runtime_cuda gpu_runtime.cpp gpu_runtime_cuda.cpp)
   supportext_add_sources(functional_gpu_runtime_cuda COMPONENTS GPU GPU_CUDA GPU_REFERENCE)
   supportext_gpu_kernels(functional_gpu_runtime_cuda sxGPUTestKernels SOURCES gpu_test_kernels.h
@@ -906,6 +906,15 @@ if(SX_GPU_CUDA AND NOT APPLE AND NOT WIN32)
                          FAIL_REGULAR_EXPRESSION "ptx" RESOURCE_LOCK sx_build_tree
                          FIXTURES_REQUIRED functional_gpu_runtime_cuda)
   endif()
+  # functional_gpu_ptx: what the PTX that the plug-ins ship is made of, and that it is the same whatever the build
+  # machine, Windows included (../ptx/check.cmake); needs no device (Ninja: the depfiles)
+  if(CMAKE_GENERATOR MATCHES "Ninja" AND NOT SUPPORTEXT_USE_NVCC)
+    add_test(NAME functional_gpu_ptx
+             COMMAND "${CMAKE_COMMAND}" "-DWORK=${CMAKE_CURRENT_BINARY_DIR}/gpu_ptx" "-DCXX=${CMAKE_CXX_COMPILER}"
+                     "-DCLANG=${SUPPORTEXT_CUDA_CLANG}" -P "${CMAKE_CURRENT_SOURCE_DIR}/../ptx/check.cmake")
+  endif()
+endif()
+if(SX_GPU_CUDA AND NOT APPLE AND NOT WIN32) # (the unload test is a POSIX one: dlclose)
   sx_test_module(functional_gpu_unload_cuda_module gpu_unload_module.cpp)
   supportext_add_sources(functional_gpu_unload_cuda_module COMPONENTS GPU GPU_CUDA)
   supportext_gpu_kernels(functional_gpu_unload_cuda_module sxGPUTestKernels SOURCES gpu_test_kernels.h
@@ -920,6 +929,13 @@ if(SX_GPU_CUDA AND NOT APPLE AND NOT WIN32)
   target_link_libraries(functional_gpu_unload_cuda PRIVATE ${CMAKE_DL_LIBS} Threads::Threads)
   add_dependencies(functional_gpu_unload_cuda functional_gpu_unload_cuda_module)
   set_tests_properties(functional_gpu_unload_cuda PROPERTIES SKIP_REGULAR_EXPRESSION "SKIPPED: " TIMEOUT 900)
+endif()
+if(SX_GPU_CUDA AND NOT APPLE)
+  # functional_objects_gpu_cuda: functional_objects_gpu (4c above) with GPU_CUDA, on the same shared objects; no device
+  sx_test_program(functional_objects_gpu_cuda objects_gpu.cpp)
+  supportext_add_sources(functional_objects_gpu_cuda OBJECTS functional_objects
+                         COMPONENTS THREADS TRANSFORM3X3 TRANSFORM3X3_GPU GPU_CUDA)
+  target_compile_definitions(functional_objects_gpu_cuda PRIVATE SX_OBJECTS_GPU=1 SX_OBJECTS_CUDA=1)
 endif()
 # functional_gpu_runtime_hip and functional_gpu_unload_hip: the same programs with the component GPU_HIP, on a HIP
 # device (gpu_runtime_hip.cpp), with the provisional HIP properties (OFXS_GPU_PROVISIONAL_APIS, which only tests
@@ -1050,10 +1066,10 @@ endif()
 # GPU_SYCL, on the devices of functional_gpu_runtime_cuda, _hip and _sycl, defined with SX_GPU_CUDA, SX_GPU_HIP and
 # SX_GPU_SYCL as they are; each writes its own report (gpu_resample_device_report_<backend>.json)
 set(_sx_resample_devices "|${_sx_gpu_device}|")
+if(SX_GPU_CUDA AND NOT APPLE)
+  list(APPEND _sx_resample_devices "_cuda|gpu_runtime_cuda.cpp|GPU_CUDA")
+endif()
 if(NOT APPLE AND NOT WIN32)
-  if(SX_GPU_CUDA)
-    list(APPEND _sx_resample_devices "_cuda|gpu_runtime_cuda.cpp|GPU_CUDA")
-  endif()
   if(SX_GPU_HIP)
     list(APPEND _sx_resample_devices "_hip|gpu_runtime_hip.cpp|GPU_HIP")
   endif()
@@ -1096,6 +1112,9 @@ foreach(_d IN LISTS _sx_resample_devices)
   sx_test_program(${_t3} gpu_transform3x3.cpp ${_file})
   supportext_add_sources(${_t3} COMPONENTS GPU ${_component} TRANSFORM3X3 TRANSFORM3X3_GPU GPU_REFERENCE)
   target_compile_definitions(${_t3} PRIVATE SX_TRANSFORM3X3_DEVICE=1)
+  if(_component STREQUAL "GPU_CUDA")
+    target_compile_definitions(${_t3} PRIVATE SX_TRANSFORM3X3_CUDA=1 $<$<NOT:$<BOOL:${SUPPORTEXT_USE_NVCC}>>:SX_TRANSFORM3X3_PTX=1>)
+  endif()
   if(_component MATCHES "GPU_HIP|GPU_SYCL")
     target_compile_definitions(${_t3} PRIVATE OFXS_GPU_PROVISIONAL_APIS=1)
   endif()

@@ -14,7 +14,17 @@
 #include <string>
 #include <vector>
 
+#ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#else
 #include <dlfcn.h>
+#endif
 
 #include "ofxsGPUBackend.h" // failCUDAPolls()
 #include "ofxsGPUCUDAAPI.h"
@@ -74,7 +84,12 @@ lookUp(void* lib,
        const char* name,
        F* f)
 {
+#ifdef _WIN32
+    // Through void (*)(), which -Wcast-function-type exempts: MinGW GCC rejects the direct cast from FARPROC.
+    *f = reinterpret_cast<F>( reinterpret_cast<void (*)()>( GetProcAddress(static_cast<HMODULE>(lib), name) ) );
+#else
     *f = reinterpret_cast<F>( dlsym(lib, name) );
+#endif
 
     return *f != nullptr;
 }
@@ -82,7 +97,11 @@ lookUp(void* lib,
 bool
 testFunctions(TestFunctions* t)
 {
+#ifdef _WIN32
+    void* lib = reinterpret_cast<void*>( LoadLibraryExW(L"nvcuda.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32) );
+#else
     void* lib = dlopen("libcuda.so.1", RTLD_NOW | RTLD_LOCAL); // (the layer's, already loaded)
+#endif
 
     return lib && lookUp(lib, "cuDevicePrimaryCtxRetain", &t->primaryRetain) &&
            lookUp(lib, "cuDevicePrimaryCtxRelease_v2", &t->primaryRelease) &&
@@ -371,7 +390,7 @@ openDevice(std::string* why)
     const Functions* f = functions();
     TestFunctions t;
     if ( !f || !testFunctions(&t) ) {
-        *why = "no CUDA driver (libcuda.so.1) with the functions that the test needs";
+        *why = "no CUDA driver (libcuda.so.1, nvcuda.dll) with the functions that the test needs";
 
         return nullptr;
     }
