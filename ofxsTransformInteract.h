@@ -137,7 +137,7 @@ ofxsTransformGetScale(const OfxPointD &scaleParam,
 /// add Transform params. page and group are optional
 void ofxsTransformDescribeParams(OFX::ImageEffectDescriptor &desc, OFX::PageParamDescriptor *page, OFX::GroupParamDescriptor *group, bool isOpen, bool oldParams, bool hasAmount, bool noTranslate);
 
-/// Where ofxsTransformDescribePage() put the transform: the page of its params, and their group, NULL in Natron.
+/// Where ofxsTransformDefinePage() puts the transform: the page of its params, and their group, NULL in Natron.
 /// The plug-in adds its other transform params there (setParent() if there is a group, then addChild()).
 struct TransformPageDescriptor
 {
@@ -155,8 +155,17 @@ struct TransformPageDescriptor
 ///
 /// TransformInteractHelper finds the page by itself. For the group, the plug-in also has a TransformGroupFolds: without
 /// it, nothing is missing in Natron, but in the other hosts the overlay stays hidden when the user unfolds the group,
-/// until Show Interact is checked. The other arguments are those of ofxsTransformDescribeParams().
+/// until Show Interact is checked. The other arguments are those of ofxsTransformDescribeParams(). To put params of the
+/// plug-in before the Transform params, see ofxsTransformDefinePage() below.
 TransformPageDescriptor ofxsTransformDescribePage(OFX::ImageEffectDescriptor &desc, OFX::PageParamDescriptor *page, bool oldParams, bool hasAmount, bool noTranslate);
+
+/// The two halves of ofxsTransformDescribePage(), for a plug-in that puts params of its own before the Transform params:
+/// define the page or the group, add those params to it, then add the Transform params to it. where is what
+/// ofxsTransformDefinePage() returned, and the group must stay folded, since the overlay is hidden at first. The second
+/// half replaces ofxsTransformDescribeParams(), which would leave Show Interact secret in the group. In the other hosts
+/// than Natron, the page returned is the one given, which may be NULL.
+TransformPageDescriptor ofxsTransformDefinePage(OFX::ImageEffectDescriptor &desc, OFX::PageParamDescriptor *page);
+void ofxsTransformDescribePageParams(OFX::ImageEffectDescriptor &desc, const TransformPageDescriptor &where, bool oldParams, bool hasAmount, bool noTranslate);
 
 /// Sets Show Interact from the folds of the group of ofxsTransformDescribePage(). A member of the effect, which calls its
 /// changedParam() from its own. Does nothing in Natron, which has no such group.
@@ -348,9 +357,25 @@ protected:
     /// Whether the overlay is shown: while the page of ofxsTransformDescribePage() is enabled (the default of
     /// kOfxParamPropEnabled, for a host without it), or without that page, as Show Interact says. A subclass calls it
     /// rather than read Show Interact, which isn't used with the page.
-    bool isShown(double time) const
+    ///
+    /// draw() and the pen actions call it. A subclass that hides the overlay for a reason of its own overrides it: the
+    /// override returns false if the base's does, and the subclass makes the interact a slave of the params that it reads
+    /// (addParamToSlaveTo()), so that their changes redraw. A subclass whose pen actions set params itself does so only
+    /// if isShown() is true, and calls the base's action in any case: that is what abandons the drag.
+    virtual bool isShown(double time) const
     {
         return _page ? _page->getIsEnable() : _interactOpen->getValueAtTime(time);
+    }
+
+    /// Abandon a drag in progress without setting the params, and clear the hover state and the
+    /// cursor (as RectangleInteract::abandonDrag()): the overlay hidden, or the focus lost.
+    /// A subclass with a drag state of its own overrides it to clear that state too, and calls the base's.
+    virtual void abandonDrag()
+    {
+        _mouseState = eReleased;
+        _drawState = eInActive;
+        _interactiveDrag = false;
+        _cursor.release(_interact);
     }
 
 private:
@@ -361,16 +386,6 @@ private:
     TransformParams roundedDragParams(const OfxPointD& pscale) const;
 
     void getTransformParams(double time, TransformParams& tp);
-
-    /// Abandon a drag in progress without setting the params, and clear the hover state and the
-    /// cursor (as RectangleInteract::abandonDrag()): the overlay hidden, or the focus lost.
-    void abandonDrag()
-    {
-        _mouseState = eReleased;
-        _drawState = eInActive;
-        _interactiveDrag = false;
-        _cursor.release(_interact);
-    }
 
     /// Set the six params of a drag, in one EditBlock: penMotion with Interactive Update,
     /// penUp without.

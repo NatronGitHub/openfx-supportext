@@ -305,14 +305,10 @@ ofxsTransformDescribeParams(ImageEffectDescriptor &desc,
 } // ofxsTransformDescribeParams
 
 TransformPageDescriptor
-ofxsTransformDescribePage(ImageEffectDescriptor &desc,
-                          PageParamDescriptor *page,
-                          bool oldParams,
-                          bool hasAmount,
-                          bool noTranslate)
+ofxsTransformDefinePage(ImageEffectDescriptor &desc,
+                        PageParamDescriptor *page)
 {
     TransformPageDescriptor ret = { page, NULL };
-    bool isOpen = false; // not used with the page of Natron, see TransformInteractHelper::isShown()
 
     if ( getImageEffectHostDescription()->isNatron ) {
         ret.page = desc.definePageParam(kParamTransformPage);
@@ -323,23 +319,48 @@ ofxsTransformDescribePage(ImageEffectDescriptor &desc,
         ret.group->setLabel(kParamTransformPageLabel);
         ret.group->setHint(kParamTransformGroupHint);
         ret.group->setOpen(false);
-        // on a host without the property, the group isn't known to be folded: show the overlay
-        isOpen = ret.group->getPropertySet().propGetDimension(kOfxParamPropGroupOpen, false) <= 0;
         if (page) {
             page->addChild(*ret.group);
         }
     }
-    ofxsTransformDescribeParams(desc, ret.page, ret.group, isOpen, oldParams, hasAmount, noTranslate);
-    if (ret.group) {
+
+    return ret;
+} // ofxsTransformDefinePage
+
+void
+ofxsTransformDescribePageParams(ImageEffectDescriptor &desc,
+                                const TransformPageDescriptor &where,
+                                bool oldParams,
+                                bool hasAmount,
+                                bool noTranslate)
+{
+    // on a host without the property, the group isn't known to be folded: show the overlay. Not used with the page of
+    // Natron, see TransformInteractHelper::isShown()
+    const bool isOpen = where.group && (where.group->getPropertySet().propGetDimension(kOfxParamPropGroupOpen, false) <= 0);
+
+    ofxsTransformDescribeParams(desc, where.page, where.group, isOpen, oldParams, hasAmount, noTranslate);
+    if (where.group) {
         ParamDescriptor* param = desc.getParamDescriptor(kParamTransformInteractOpen);
         assert(param);
         if (param) {
             param->setIsSecretAndDisabled(false);
         }
     }
+} // ofxsTransformDescribePageParams
+
+TransformPageDescriptor
+ofxsTransformDescribePage(ImageEffectDescriptor &desc,
+                          PageParamDescriptor *page,
+                          bool oldParams,
+                          bool hasAmount,
+                          bool noTranslate)
+{
+    const TransformPageDescriptor ret = ofxsTransformDefinePage(desc, page);
+
+    ofxsTransformDescribePageParams(desc, ret, oldParams, hasAmount, noTranslate);
 
     return ret;
-} // ofxsTransformDescribePage
+}
 
 ////////////////////////////////////////////////////////////////////////////////
 // stuff for the interact
@@ -1326,8 +1347,9 @@ bool
 TransformInteractHelper::penMotion(const PenArgs &args)
 {
     if ( !isShown(args.time) ) {
-        // the overlay is hidden: give the cursor back if we had set it
-        _cursor.release(_interact);
+        // the overlay is hidden: give the cursor back if we had set it, and abandon the drag (if any), which must not go
+        // on if the overlay is shown again before pen up
+        abandonDrag();
 
         return false;
     }
@@ -1591,6 +1613,9 @@ bool
 TransformInteractHelper::penDown(const PenArgs &args)
 {
     if ( !isShown(args.time) ) {
+        // the overlay was hidden during a drag whose pen up never came (if any): abandon it
+        abandonDrag();
+
         return false;
     }
 

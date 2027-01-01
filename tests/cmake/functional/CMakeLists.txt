@@ -399,7 +399,7 @@ add_subdirectory(otherdir)
 #      cases that keep the params.
 sx_test_program(functional_overlay_pen overlay_pen.cpp)
 supportext_add_sources(functional_overlay_pen COMPONENTS POSITION_INTERACT TRANSFORM_INTERACT
-                       RECTANGLE_INTERACT RAMP TRACKING)
+                       RECTANGLE_INTERACT GENERATOR RAMP TRACKING)
 sx_test_program(functional_points_draw points_draw.cpp)
 supportext_add_sources(functional_points_draw COMPONENTS POSITION_INTERACT TRANSFORM_INTERACT)
 # its gl* functions and its current OpenGL context are found by the Support library's dlsym()
@@ -542,7 +542,7 @@ if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU" AND NOT WIN32)
   supportext_add_sources(functional_transform3x3_roi_sanitize COMPONENTS TRANSFORM3X3)
   sx_test_program(functional_overlay_pen_sanitize overlay_pen.cpp)
   supportext_add_sources(functional_overlay_pen_sanitize COMPONENTS POSITION_INTERACT TRANSFORM_INTERACT
-                         RECTANGLE_INTERACT RAMP TRACKING)
+                         RECTANGLE_INTERACT GENERATOR RAMP TRACKING)
   sx_test_program(functional_generator_choices_sanitize generator_choices.cpp)
   supportext_add_sources(functional_generator_choices_sanitize COMPONENTS GENERATOR)
   foreach(_t functional_transform3x3_roi_sanitize functional_overlay_pen_sanitize functional_generator_choices_sanitize)

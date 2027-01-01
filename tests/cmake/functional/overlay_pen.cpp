@@ -32,11 +32,15 @@
 //   RectangleInteract's Shift and Control corner drags, and TrackerRegionInteract's Control offset drag. They fail if
 //   an overlay stops taking the modifiers from the Support library (counting the modifier keyDown/keyUp itself), or
 //   reads the wrong bit.
+// - a drag of TransformInteract, RampInteract, RectangleInteract and GeneratorInteract ends at the first motion or press
+//   while the overlay is hidden or disabled, and doesn't go on once it is shown again (testHiddenDrag).
 // - Show Interact of TransformInteract (transformInteractOpen): a change of it redraws the overlay and renders nothing.
 // - ofxsTransformDescribePage(), described on the fake host: in Natron, a page, whose enabled state shows the overlay
 //   (shown if the host lacks the property), whatever Show Interact is, and whose closing stops a drag; in the other
 //   hosts, a group folded at first, whose folds set Show Interact, which the user can set too, and which corrects a fold
-//   that the host didn't tell of; on a host without kOfxParamPropGroupOpen, shown at first.
+//   that the host didn't tell of; on a host without kOfxParamPropGroupOpen, shown at first. With its two halves, a
+//   plug-in's own param comes before the transform's, and the rest is the same. A subclass that overrides isShown() and
+//   abandonDrag() hides the overlay, and ends its own drag state, in every action.
 //   ofxsTransformDescribeParams() alone defines no page and no group, and its overlay follows Show Interact only.
 // - key-action modifiers (OFX 1.4 hosts, no kOfxInteractPropKeyModifiers): Shift and Control from the key actions
 //   alone, during a drag too, their redraws, and their reset by loseFocus (testKeyActionModifiers).
@@ -45,6 +49,8 @@
 // RampInteractHelper also works with a plug-in's own params (RampInteractParams: other names, another None option,
 // no Show Interact or Interactive Update param).
 // RampInteractHelperOldParams (openfx-misc's Ramp) drives the old param names.
+// A change of a param that only concerns the overlay (Show Interact, Interactive Update, HiDPI), as
+// ofxsRampDescribeParamsInteract() describes it, doesn't render again.
 // And a V1 draw action without a current OpenGL context (the host's error: the spec requires one)
 // returns kOfxStatReplyDefault and draws nothing, without any OpenGL call: legacy OpenGL calls
 // without a context crash (macOS) (#325).
@@ -70,6 +76,7 @@
 #include "MockInteract.h"
 #include "SxCheck.h"
 
+#include "ofxsGenerator.h"
 #include "ofxsPositionInteract.h"
 #include "ofxsRamp.h"
 #include "ofxsRectangleInteract.h"
@@ -166,6 +173,15 @@ rampParams(SxMock::Effect& e,
 }
 
 void
+generatorParams(SxMock::Effect& e,
+                bool interactive,
+                double dx)
+{
+    rectangleParams(e, interactive, dx);
+    e.addParam(kParamGeneratorExtent, kOfxParamTypeChoice, V{(double)eGeneratorExtentSize});
+}
+
+void
 trackerParams(SxMock::Effect& e,
               bool /*interactive*/,
               double dx)
@@ -195,6 +211,8 @@ public:
         addParams(effect(), interactive, dx);
         create();
     }
+
+    SxMock::Param& param(const char* name) { return *effect().params.params.at(name); }
 
     // the redraws the overlay has requested so far
     int redraws() { return host().redraws; }
@@ -339,6 +357,52 @@ testSubject(const Subject& s)
                   "the drag continues: moved by the whole pen motion");
             if (!interactive) {
                 check(t.writes(s.dragged) == 1, id, "written once, at penUp");
+            }
+        }
+    }
+}
+
+// An overlay hidden or disabled during a drag, then shown again before the pen up (or the pen up never came): a motion
+// or a press in between abandons the drag, which sets nothing more.
+void
+testHiddenDrag()
+{
+    struct Case
+    {
+        const char* id;
+        OfxPluginEntryPoint* entry;
+        void (*addParams)(SxMock::Effect& e, bool interactive, double dx);
+        OfxPointD handle;
+        void (*show)(Session& t, bool shown);
+    };
+    const Case cases[] = {
+        { "transform/hidden_drag/show_interact", OFX::TransformOverlayDescriptor().getMainEntry(), transformParams, { 101., 100. },
+          [](Session& t, bool shown) { t.param(kParamTransformInteractOpen).value[0] = shown; } },
+        { "ramp/hidden_drag/show_interact", OFX::RampOverlayDescriptor().getMainEntry(), rampParams, { 101., 100. },
+          [](Session& t, bool shown) { t.param(kParamRampInteractOpen).value[0] = shown; } },
+        { "ramp/hidden_drag/type_none", OFX::RampOverlayDescriptor().getMainEntry(), rampParams, { 101., 100. },
+          [](Session& t, bool shown) { t.param(kParamRampType).value[0] = shown ? OFX::eRampTypeLinear : OFX::eRampTypeNone; } },
+        { "rectangle/hidden_drag/disabled", OFX::RectangleOverlayDescriptor().getMainEntry(), rectangleParams, { 51., 30. },
+          [](Session& t, bool shown) { t.param(kParamRectangleInteractSize).props.i[kOfxParamPropEnabled] = { shown }; } },
+        { "generator/hidden_drag/extent", OFX::GeneratorOverlayDescriptor().getMainEntry(), generatorParams, { 51., 30. },
+          [](Session& t, bool shown) { t.param(kParamGeneratorExtent).value[0] = shown ? eGeneratorExtentSize : eGeneratorExtentDefault; } },
+    };
+    for (const Case& c : cases) {
+        for (int interactive = 0; interactive < 2; ++interactive) {
+            for (int press = 0; press < 2; ++press) {
+                const std::string id = std::string(c.id) + (press ? "/press" : "/motion") + (interactive ? "/interactive" : "");
+                Session t(id, c.entry, c.addParams, interactive != 0, 0.);
+                check(t.down(c.handle.x, c.handle.y) == kOfxStatOK, id, "penDown on the handle is trapped");
+                t.motion(c.handle.x + 10., c.handle.y);
+                const int writes = t.writes();
+                check( (writes > 0) == (interactive != 0), id, "the drag sets the params with Interactive Update only" );
+                c.show(t, false);
+                const OfxStatus st = press ? t.down(1000., 1000.) : t.motion(1000., 1000.);
+                check(st == kOfxStatReplyDefault, id, "not trapped while hidden");
+                c.show(t, true);
+                t.motion(c.handle.x + 20., c.handle.y);
+                t.up(c.handle.x + 20., c.handle.y);
+                check(t.writes() == writes, id, "the drag doesn't go on once shown again");
             }
         }
     }
@@ -1084,16 +1148,74 @@ installDrawSuite()
     OFX::Private::gDrawSuite = &ds;
 }
 
-// The entry point of TransformInteract's V2 overlay, which draws with the DrawSuite
+// The entry point of a V2 overlay, TransformInteract's by default, which draws with the DrawSuite
+template <class Descriptor = OFX::TransformOverlayDescriptorV2>
 OfxPluginEntryPoint*
 transformEntryV2()
 {
-    static OFX::TransformOverlayDescriptorV2 desc;
+    static Descriptor desc;
     desc.setRegisteredAsV2(true);
     OFX::Private::setOverlayInteractV2( desc.getMainEntry() );
 
     return desc.getMainEntry();
 }
+
+// A plug-in's overlay that hides the handles for a reason of its own ("autoSize") and keeps a drag state of its own, which
+// its pen up sets a param from ("own"), as openfx-arena's Text does: isShown() and abandonDrag() say it once each, and
+// draw(), penMotion(), penDown() and loseFocus() don't repeat it.
+bool gOwnDrag = false;
+
+class OwnHiddenTransformInteractHelper
+    : public OFX::TransformInteractHelper
+{
+public:
+    OwnHiddenTransformInteractHelper(OFX::ImageEffect* effect,
+                                     OFX::Interact* interact)
+        : OFX::TransformInteractHelper(effect, interact)
+        , _autoSize( effect->fetchBooleanParam("autoSize") )
+        , _own( effect->fetchBooleanParam("own") )
+    {
+        interact->addParamToSlaveTo(_autoSize);
+    }
+
+    bool penDown(const OFX::PenArgs& args) override
+    {
+        const bool ret = OFX::TransformInteractHelper::penDown(args);
+        gOwnDrag = gOwnDrag || (_mouseState != eReleased);
+
+        return ret;
+    }
+
+    bool penUp(const OFX::PenArgs& args) override
+    {
+        if ( gOwnDrag && isShown(args.time) ) {
+            _own->setValue(true);
+            gOwnDrag = false;
+        }
+
+        return OFX::TransformInteractHelper::penUp(args);
+    }
+
+private:
+    bool isShown(double time) const override
+    {
+        return OFX::TransformInteractHelper::isShown(time) && !_autoSize->getValueAtTime(time);
+    }
+
+    void abandonDrag() override
+    {
+        gOwnDrag = false;
+        OFX::TransformInteractHelper::abandonDrag();
+    }
+
+    OFX::BooleanParam* _autoSize;
+    OFX::BooleanParam* _own;
+};
+
+class OwnHiddenTransformOverlayDescriptorV2
+    : public OFX::DefaultEffectOverlayDescriptorV2<OwnHiddenTransformOverlayDescriptorV2, OFX::OverlayInteractFromHelper<OwnHiddenTransformInteractHelper> >
+{
+};
 
 // A session on the params that a describe function defines, at their defaults, with the center handle at (100, 100)
 class DescribedSession
@@ -1130,7 +1252,17 @@ public:
 
     bool has(const char* param) { return effect().params.params.count(param) != 0; }
 
-    SxMock::Props& props(const char* param) { return effect().params.params.at(param)->props; }
+    // a failed check and no property if there is no such param
+    SxMock::Props& props(const char* param)
+    {
+        if ( has(param) ) {
+            return effect().params.params[param]->props;
+        }
+        check(false, id(), (std::string("no param ") + param).c_str());
+        _none = SxMock::Props();
+
+        return _none;
+    }
 
     // -1 if the param doesn't have the property
     int prop(const char* param, const char* name)
@@ -1168,6 +1300,7 @@ public:
 
 private:
     std::unique_ptr<SxMock::OverlayEffect> _plugin;
+    SxMock::Props _none;
 };
 
 void
@@ -1248,6 +1381,116 @@ testTransformPage()
         page.i[kOfxParamPropEnabled] = { 1 };
         t.motion(141., 130.);
         check(t.writes() == writes, id, "a drag that the tab's closing interrupts sets nothing more");
+        // closed, and opened again before pen up: the drag doesn't go on
+        t.down(t.value(kParamTransformTranslate) + 101., t.value(kParamTransformTranslate, 1) + 100.);
+        t.motion(151., 140.);
+        const int before2 = t.writes();
+        page.i[kOfxParamPropEnabled] = { 0 };
+        t.motion(156., 145.);
+        page.i[kOfxParamPropEnabled] = { 1 };
+        t.motion(161., 150.);
+        t.up(161., 150.);
+        check(t.writes() == before2, id, "nor if the tab is opened again during the drag");
+    }
+}
+
+// A plug-in's own param, before the Transform params in the page or the group
+void
+describeTransformPageOwnFirst(OFX::ImageEffectDescriptor& desc)
+{
+    const OFX::TransformPageDescriptor d = OFX::ofxsTransformDefinePage( desc, desc.definePageParam("Controls") );
+    OFX::BooleanParamDescriptor* own = desc.defineBooleanParam("own");
+    if (d.group) {
+        own->setParent(*d.group);
+    }
+    d.page->addChild(*own);
+    OFX::ofxsTransformDescribePageParams(desc, d, /*oldParams=*/ false, /*hasAmount=*/ false, /*noTranslate=*/ false);
+}
+
+void
+testTransformPageOwnFirst(bool isNatron)
+{
+    const std::string id = std::string("transform_page/own_first/") + (isNatron ? "natron" : "group");
+    const char* const page = isNatron ? kParamTransformPage : "Controls";
+    OFX::getImageEffectHostDescription()->isNatron = isNatron;
+    std::vector<std::string> expected;
+    SxMock::Props showInteract;
+    { // (one session at a time)
+        DescribedSession whole(id, transformEntryV2(), describeTransformPage);
+        expected = whole.props(page).s[kOfxParamPropPageChild];
+        showInteract = whole.props(kParamTransformInteractOpen);
+    }
+    DescribedSession t(id, transformEntryV2(), describeTransformPageOwnFirst);
+    OFX::getImageEffectHostDescription()->isNatron = false;
+    std::vector<std::string> children = t.props(page).s[kOfxParamPropPageChild];
+    const auto own = std::find(children.begin(), children.end(), "own");
+    check(own - children.begin() == (isNatron ? 0 : 1) && own != children.end(), id, "first on the page, after the group if there is one");
+    if ( own != children.end() ) {
+        children.erase(own);
+    }
+    check(children == expected, id, "then the params of ofxsTransformDescribePage(), in its order");
+    check(t.has(kParamTransformGroup) == !isNatron, id, "a group, but in Natron");
+    check(t.props(kParamTransformInteractOpen).i == showInteract.i, id, "the same Show Interact");
+    t.setShowInteract(true);
+    check(t.shown(), id, "the overlay works");
+}
+
+void
+testTransformOwnHidden()
+{
+    const std::string id = "transform_page/own_hidden";
+    OFX::getImageEffectHostDescription()->isNatron = true;
+    DescribedSession t(id, transformEntryV2<OwnHiddenTransformOverlayDescriptorV2>(), [](OFX::ImageEffectDescriptor& desc) {
+        describeTransformPage(desc);
+        desc.defineBooleanParam("autoSize");
+        desc.defineBooleanParam("own");
+    });
+    OFX::getImageEffectHostDescription()->isNatron = false;
+    SxMock::Props& page = t.props(kParamTransformPage);
+    for (int enabled = 0; enabled < 2; ++enabled) {
+        for (int autoSize = 0; autoSize < 2; ++autoSize) {
+            page.i[kOfxParamPropEnabled] = { enabled };
+            t.setParam("autoSize", autoSize);
+            check(t.shown() == (enabled && !autoSize), id, "shown if the page is open and the plug-in doesn't hide it");
+        }
+    }
+    t.setParam("autoSize", 0);
+    t.setParam(kParamTransformInteractive, 0);
+    // a whole drag, then one that the plug-in's reason interrupts, and one that the loss of focus does
+    for (int end = 0; end < 3; ++end) {
+        const int own = t.writes("own");
+        const int translate = t.writes(kParamTransformTranslate);
+        t.down(t.value(kParamTransformTranslate) + 101., 100.);
+        t.motion(t.value(kParamTransformTranslate) + 121., 100.);
+        check(gOwnDrag, id, "a drag");
+        t.setParam("autoSize", end == 1);
+        if (end == 2) {
+            t.loseFocus();
+        }
+        t.up(t.value(kParamTransformTranslate) + 121., 100.);
+        t.setParam("autoSize", 0);
+        check(!gOwnDrag, id, "the plug-in's drag ends with the helper's");
+        check(t.writes("own") - own == (end == 0) && t.writes(kParamTransformTranslate) - translate == (end == 0), id,
+              "set by the whole drag only");
+    }
+    // hidden during a drag whose pen up never comes: a motion or a press there ends it, and it doesn't go on once shown again
+    for (int press = 0; press < 2; ++press) {
+        const int writes = t.writes();
+        const double x = t.value(kParamTransformTranslate) + 101.;
+        t.down(x, 100.);
+        t.motion(x + 20., 100.);
+        check(gOwnDrag, id, "a drag");
+        t.setParam("autoSize", 1);
+        if (press) {
+            t.down(x + 200., 300.);
+        } else {
+            t.motion(x + 200., 300.);
+        }
+        check(!gOwnDrag, id, "a pen action while hidden ends the plug-in's drag");
+        t.setParam("autoSize", 0);
+        t.motion(x + 300., 100.);
+        t.up(x + 300., 100.);
+        check(t.writes() == writes, id, "the drag doesn't go on once shown again");
     }
 }
 
@@ -1328,6 +1571,24 @@ testTransformGroup(bool hasGroupOpen)
     gHasGroupOpen = true;
 }
 
+// The params that only concern the overlay have kOfxParamPropEvaluateOnChange 0 (its default is 1).
+void
+testRampDescribe()
+{
+    for (bool oldParams : { false, true }) {
+        SxMock::Effect mock(NULL);
+        OFX::ImageEffectDescriptor desc( mock.handle() );
+        OFX::ofxsRampDescribeParamsInteract(desc, NULL, NULL, true, oldParams);
+        for (const char* name : { kParamRampInteractOpen, oldParams ? kParamRampInteractiveOld : kParamRampInteractive, kParamHiDPI }) {
+            const auto param = mock.params.params.find(name);
+            check(param != mock.params.params.end(), name, "the ramp's param is described");
+            if ( param != mock.params.params.end() ) {
+                check(param->second->props.i[kOfxParamPropEvaluateOnChange] == std::vector<int>{ 0 }, name, "its changes don't render again");
+            }
+        }
+    }
+}
+
 } // namespace
 
 int
@@ -1362,6 +1623,7 @@ main()
     for (size_t k = 0; k < sizeof(subjects) / sizeof(subjects[0]); ++k) {
         testSubject(subjects[k]);
     }
+    testHiddenDrag();
     testRotationBar( OFX::TransformOverlayDescriptor().getMainEntry() );
     testTransformPressureOnlyOffGrid( OFX::TransformOverlayDescriptor().getMainEntry() );
     testTransformRefusedWrite( OFX::TransformOverlayDescriptor().getMainEntry() );
@@ -1374,8 +1636,12 @@ main()
     testRampUnknownType( OFX::RampOverlayDescriptor().getMainEntry() );
     testRampOldParams( OFX::RampOverlayDescriptorOldParams().getMainEntry() );
     testRampOwnParams( OwnParamsRampOverlayDescriptor().getMainEntry() );
+    testRampDescribe();
     testTransformShowInteract();
     testTransformPage();
+    testTransformPageOwnFirst(true);
+    testTransformPageOwnFirst(false);
+    testTransformOwnHidden();
     testTransformGroup(true);
     testTransformGroup(false);
 

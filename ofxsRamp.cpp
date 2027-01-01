@@ -303,8 +303,9 @@ RampInteractHelper::penMotion(const PenArgs &args)
     const double time = args.time;
 
     if ( !isShown(time) ) {
-        // the overlay is hidden, or there is no ramp: give the cursor back if we had set it
-        _cursor.release(_interact);
+        // the overlay is hidden, or there is no ramp: give the cursor back if we had set it, and abandon the drag (if
+        // any), which must not go on if the overlay is shown again before pen up
+        abandonDrag();
 
         return false;
     }
@@ -365,6 +366,9 @@ RampInteractHelper::penDown(const PenArgs &args)
     const double time = args.time;
 
     if ( !isShown(time) ) {
+        // the overlay was hidden during a drag whose pen up never came (if any): abandon it
+        abandonDrag();
+
         return false;
     }
 
@@ -599,6 +603,7 @@ ofxsRampDescribeParamsInteract(ImageEffectDescriptor &desc,
         param->setDefault(isOpen); // open by default
         param->setIsSecretAndDisabled(true); // secret by default, but this can be changed for specific hosts
         param->setAnimates(false);
+        param->setEvaluateOnChange(false); // it only shows or hides the overlay: nothing to render
         if (group) {
             param->setParent(*group);
         }
