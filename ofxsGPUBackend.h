@@ -129,6 +129,8 @@ void failCUDAAllocations(int n);
 /// for the tests: the next n polls of a render's event, or waits after a kernel of a render without a stream,
 /// report CUDA_ERROR_LAUNCH_FAILED
 void failCUDAPolls(int n);
+/// for the tests: the device memory that the layer's pools hold (Section 6.5)
+std::size_t cudaPoolBytes();
 /// for the tests: how many events the layer dropped without calling into their context, having found that the host
 /// had destroyed or reset it (its id changed)
 unsigned long staleCUDAPlaces();

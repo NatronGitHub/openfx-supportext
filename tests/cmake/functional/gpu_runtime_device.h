@@ -55,6 +55,8 @@ public:
     /// version, whose release carries the driver; CUDA: the driver's CUDA version and the compute capability), for the
     /// device report
     virtual std::string driverVersion() = 0;
+    /// CUDA: the device's memory, in bytes; 0 on the other APIs
+    virtual std::uint64_t memory() { return 0; }
     /// CUDA: a stream of a context that the device creates (cuCtxCreate) and makes current, standing in for a host's
     /// context that the host later destroys (destroyTransient()); null on the other APIs
     virtual void* transientQueue() { return nullptr; }

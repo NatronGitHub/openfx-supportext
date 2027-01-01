@@ -280,7 +280,8 @@ struct HIPAdapter
         return err;
     }
 
-    static int mallocAsync(std::uint64_t* p,
+    static int mallocAsync(const Place&,
+                           std::uint64_t* p,
                            std::size_t bytes,
                            Stream s)
     {
@@ -293,6 +294,12 @@ struct HIPAdapter
 
     static void freeAsync(std::uint64_t p,
                           Stream s) noexcept { hip().freeAsync(reinterpret_cast<void*>( static_cast<std::uintptr_t>(p) ), s); }
+
+    // (the allocations come from the device's default pool, which the driver trims: nothing is kept for reuse)
+    static void keepMemory(const Place&,
+                           std::size_t,
+                           std::uint64_t) {}
+    static void trimMemory() {}
 
     // (never called: HIP renders always have the host's stream, kAllowsNoStream)
     static int streamSynchronize(Stream) { return hipErrorInvalidValue; }

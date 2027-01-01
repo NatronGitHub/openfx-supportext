@@ -337,8 +337,11 @@ public:
             // at the last unload; without one, the render waits for its work, as OFX asks (Sections 6.5 and 7)
             typename API::Scope scope(_place);
             if ( !scope.ok() ) {
-                return; // (nothing can be released without the place: the driver releases it with the context)
+                // nothing can be released without the place. The host destroyed the context during the render, which OFX
+                // doesn't allow: the render's buffers stay in the device's pool until the process ends (Section 6.5)
+                return;
             }
+            API::keepMemory(_place, _workingSet, _info.totalMemory);
             for (std::uint64_t p : _owned) {
                 API::freeAsync(p, _stream);
             }
@@ -513,11 +516,12 @@ public:
             _owned.reserve(_owned.size() + 1); // (nothing throws once the allocation is made)
             std::uint64_t p = 0;
             const int err = takeFailure( allocationFailures() ) ? API::kOutOfMemory :
-                            API::mallocAsync( &p, (std::max)(bytes, std::size_t(4)), _stream );
+                            API::mallocAsync( _place, &p, (std::max)(bytes, std::size_t(4)), _stream );
             if (err != 0) {
                 failWith(err, std::string("a ") + API::kName + " buffer");
             }
             _owned.push_back(p);
+            _workingSet += bytes;
 
             return p;
         }
@@ -622,6 +626,7 @@ public:
         Place _place{};
         DeviceInfo _info;
         std::vector<std::uint64_t> _owned; // the render's allocations, freed on its stream at its end
+        std::size_t _workingSet = 0; // the bytes of _owned
         std::vector<std::pair<std::uint64_t, std::vector<unsigned int> > > _pending; // uploads written at the next launch
         unsigned long _launched = 0;
     };
@@ -640,8 +645,8 @@ public:
         submissions().retire(done, all, dropUnfinished);
     }
 
-    // (stream-ordered allocations go back to the driver's pool, which the driver trims: nothing is kept for reuse)
-    static void purge() {}
+    // the free memory that the layer's pools keep (CUDA) goes back to the system (Section 6.5)
+    static void purge() { API::trimMemory(); }
 
     // the last unload: the modules are unloaded, unless a render was still running at the unload (retire(true) has just
     // released its event), whose kernels may still be running: those modules are kept, never unloaded
@@ -669,6 +674,7 @@ public:
                 API::moduleUnload(e.module);
             }
         }
+        API::trimMemory();
     }
 
     // a module whose kernels may run after the last unload: never unloaded (at most one per place and source per last

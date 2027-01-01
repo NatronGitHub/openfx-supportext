@@ -19,8 +19,8 @@
 
 /*
  * The buffer pool of the GPU layer's backends whose release of a buffer may wait for the device (doc/gpu-layer.md,
- * Section 4.3): OpenCL's (NVIDIA's clReleaseMemObject) and SYCL's (sycl::free). Internal to the components GPU and
- * GPU_SYCL, not for plug-ins.
+ * Section 4.3): OpenCL's (NVIDIA's clReleaseMemObject) and SYCL's (sycl::free); and the bound of what a pool keeps, CUDA's
+ * too. Internal to the components GPU, GPU_CUDA and GPU_SYCL, not for plug-ins.
  */
 
 #ifndef openfx_supportext_ofxsGPUPool_h
@@ -38,6 +38,15 @@
 
 namespace OFX {
 namespace GPUDetail {
+/// The bytes that a pool keeps for reuse at most (Section 4.3): the larger of 256 MB and twice the largest working set of
+/// a render, and at most 1/8 of the device's memory
+inline std::uint64_t
+poolCap(std::size_t largestSet,
+        std::uint64_t deviceMemory)
+{
+    return (std::min<std::uint64_t>)( (std::max)(std::size_t(256) << 20, 2 * largestSet), deviceMemory / 8 );
+}
+
 /// The buffers of the finished renders, per context, for the later renders on the same queue to reuse instead of
 /// allocating (Section 4.3): a release of a buffer that waited for the device's queued work, the host's included, at a
 /// later render's start would make that render wait for the host's work. The sizes are rounded up to classes 2^(1/2)
@@ -51,8 +60,6 @@ template <class Context, class Buffer>
 class BufferPool
 {
 public:
-    static constexpr std::size_t kFloor = std::size_t(256) << 20;
-
     /// the size of the class of bytes: the smallest of 2^n and 2^n * 2^(1/2) (rounded up to 256 bytes) that holds it
     static std::size_t sizeClass(std::size_t bytes)
     {
@@ -116,7 +123,7 @@ public:
                 f->total += b.bytes;
                 f->buffers.push_back( std::move(b) );
             }
-            const std::uint64_t cap = (std::min<std::uint64_t>)( (std::max)(kFloor, 2 * f->largestSet), deviceMemory / 8 );
+            const std::uint64_t cap = poolCap(f->largestSet, deviceMemory);
             while ( (f->total > cap) && !f->buffers.empty() ) {
                 f->total -= f->buffers.front().bytes;
                 evicted.push_back( std::move( f->buffers.front() ) );

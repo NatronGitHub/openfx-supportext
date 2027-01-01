@@ -64,6 +64,7 @@
 
 #include "ofxsGPU.h"
 #include "ofxsGPUProvisional.h" // the HIP properties (OFXS_GPU_PROVISIONAL_APIS)
+#include "ofxsGPUPool.h" // GPUDetail::poolCap(): internal, for these tests
 #include "ofxsGPUBackend.h" // GPUDetail::programBuilds(), openCLBuildOptions(), the submissions: internal, for these tests
 
 #include "ofxsGPUReference.h"
@@ -1031,6 +1032,19 @@ mathVerdict(int k,
     return v;
 }
 
+// poolCap(), without a device: the larger of 256 MB and twice the largest working set, and at most 1/8 of the memory
+void
+checkPoolCap()
+{
+    using OFX::GPUDetail::poolCap;
+    const std::uint64_t MB = std::uint64_t(1) << 20;
+    const std::uint64_t large = 16384 * MB;
+    check(poolCap(0, large) == 256 * MB && poolCap(128 * MB, large) == 256 * MB, "poolCap: at least 256 MB");
+    check(poolCap(129 * MB, large) == 258 * MB && poolCap(1000 * MB, large) == 2000 * MB, "poolCap: twice a larger working set");
+    check(poolCap(1025 * MB, large) == 2048 * MB, "poolCap: at most 1/8 of the device's memory");
+    check(poolCap(0, 1024 * MB) == 128 * MB, "poolCap: 1/8 of a small device's memory, below 256 MB");
+}
+
 // mathVerdict() on the CPU, without a device: on a device that flushes subnormals, a result flushed to 0 where the
 // reference is a small normal float (an exp that underflows early) fails the ulp bound, and the model's 0 for a
 // subnormal input passes
@@ -1692,6 +1706,64 @@ settledSubmissions(const DeviceImage<float>& dst)
     return OFX::GPUDetail::pendingSubmissions();
 }
 
+// CUDA: the layer's memory pool (doc/gpu-layer.md, Section 6.5): the device memory of a finished render's buffers stays
+// with the pool when the host synchronizes, all of it even past the floor of 256 MB, and the next renders reuse it;
+// ofxsGPUPurge() and the last unload give it back; a shortage of memory fails the render with kOfxStatGPUOutOfMemory,
+// and the next one renders
+void
+checkCUDAPool(SxGPU::Device& dev,
+              const Args& args)
+{
+    using OFX::GPUDetail::cudaPoolBytes;
+    const OfxRectI window = { 0, 0, 3840, 2160 };
+    const std::size_t kBuffer = std::size_t(3840) * 2160 * 16; // (bytes: 133 MB)
+    DeviceImage<float> probe(dev, { 0, 0, 1, 1 }, 1, -1);
+    const auto render = [&](int buffers) {
+        OFX::GPURender r = gpuRender(dev.api(), args);
+        R::SxGPUBusyParams p;
+        p.iterations = 1;
+        for (int i = 0; i < buffers; ++i) {
+            OFX::GPUBuffer out = r.scratch(window, 4);
+            r.launch( OFX::GPUKernels::sxGPUTestKernels, "sxGPUTestBusy", p, { OFX::ofxsGPUOutput(out) }, window );
+        }
+    };
+    const auto megabytes = [](std::size_t bytes) { return static_cast<double>(bytes) / 1e6; };
+    probe.readBack(); // (waits for the past renders)
+    OFX::ofxsGPUPurge();
+    check(cudaPoolBytes() == 0, fmt("ofxsGPUPurge() empties the pool (%g MB kept)", megabytes( cudaPoolBytes() )));
+    for (int buffers : { 1, 3 }) { // (3: 398 MB, more than the floor)
+        // (the driver may hold a little more than the buffers)
+        const std::uint64_t cap = OFX::GPUDetail::poolCap( buffers * kBuffer, dev.memory() );
+        if (cap < buffers * kBuffer * 9 / 8) {
+            std::printf("the pool with %g MB of buffers: not checked, its bound on this device is %g MB\n",
+                        megabytes(buffers * kBuffer), megabytes( static_cast<std::size_t>(cap) ));
+            continue;
+        }
+        render(buffers);
+        probe.readBack();
+        const std::size_t kept = cudaPoolBytes();
+        check(kept >= buffers * kBuffer, fmt("the pool keeps a finished render's buffers (%g MB)", megabytes(kept)));
+        for (int i = 0; i < 4; ++i) {
+            render(buffers);
+            probe.readBack();
+        }
+        check(cudaPoolBytes() == kept, fmt("the next renders reuse them (%g MB)", megabytes( cudaPoolBytes() )));
+    }
+    OFX::GPUDetail::failCUDAAllocations(1);
+    check(statusOf([&] { render(1); }) == kOfxStatGPUOutOfMemory, "an allocation that fails: kOfxStatGPUOutOfMemory");
+    check(statusOf([&] { render(1); }) == 0, "the next render finds the memory");
+    probe.readBack();
+    OFX::ofxsGPUPurge();
+    check(cudaPoolBytes() == 0, fmt("ofxsGPUPurge() gives the memory back (%g MB kept)", megabytes( cudaPoolBytes() )));
+    render(1);
+    probe.readBack();
+    OFX::ofxsGPUUnload();
+    check(cudaPoolBytes() == 0, "the last ofxsGPUUnload() empties the pool");
+    OFX::ofxsGPULoad();
+    check(statusOf([&] { render(1); }) == 0, "a render after that unload");
+    probe.readBack();
+}
+
 // CUDA: a host may destroy a context after the layer has kept a render's submission and its module there, and
 // render again in another context (doc/gpu-layer.md, Section 6.5, "Context"): the layer drops them without calling
 // into the destroyed context, at the next render and at the last unload; and a render without a stream whose kernel
@@ -1924,6 +1996,7 @@ main(int argc,
     checkEmbedding();
     checkFlushToZero();
     checkMathVerdict();
+    checkPoolCap();
     std::string why;
     std::unique_ptr<SxGPU::Device> dev = SxGPU::openDevice(&why);
     if (!dev) {
@@ -1986,6 +2059,7 @@ main(int argc,
 #endif
 #ifdef OFXS_GPU_HAVE_CUDA
     if (dev->api() == GPUApiEnum::eGPUApiCUDA) {
+        guarded("the CUDA memory pool", [&] { checkCUDAPool(*dev, args); });
         // (last on CUDA: the reset releases the context's buffers and streams, which the device makes again; first the
         // reset, whose check fails without the layer's context-id check, which the destroyed context can then crash)
         guarded("a reset of the host's context", [&] { checkResetContext(*dev, args); });

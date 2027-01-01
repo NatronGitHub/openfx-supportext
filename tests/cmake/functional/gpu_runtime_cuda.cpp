@@ -262,6 +262,13 @@ public:
         return "CUDA " + std::to_string(v / 1000) + "." + std::to_string( (v % 1000) / 10 ) + ", sm_" + std::to_string(major) + std::to_string(minor);
     }
 
+    std::uint64_t memory() override
+    {
+        std::size_t bytes = 0;
+
+        return (_f->deviceTotalMem(&bytes, _device) == CUDA_SUCCESS) ? bytes : 0;
+    }
+
     void* transientQueue() override
     {
         if ( _transient || (_t.ctxCreate(&_transient, 0, _device) != CUDA_SUCCESS) ) { // (current once created)
