@@ -226,11 +226,13 @@ architectures).
   ```
 - Every change to the CUDA kernels (`gpu/*.h`) or to the CUDA dialect is tested
   on a machine with an NVIDIA GPU before its push, and the kernels are tested
-  again before each release, because CI's CUDA tests can only skip: CI has no
-  NVIDIA GPU, and its `cuda` job checks that the CUDA tests skip without a
-  driver (and `functional_gpu_ptx`, which needs none, what the PTX is made of).
+  again before each release, because CI's CUDA tests that render can only skip:
+  CI has no NVIDIA GPU, and its `cuda` job checks that they skip without a
+  driver (`functional_gpu_ptx`, which needs none, checks what the PTX is made
+  of, and `functional_gpu_runtime_cuda_driver` what is logged without one).
   The test runs every CUDA test, `ctest -R "_cuda"`
-  (`functional_gpu_runtime_cuda`, `functional_gpu_unload_cuda`,
+  (`functional_gpu_runtime_cuda`, `functional_gpu_runtime_cuda_driver`,
+  `functional_gpu_unload_cuda`,
   `functional_gpu_resample_device_cuda` and
   `functional_gpu_transform3x3_device_cuda`, with `tests/cmake` configured with
   `-DSX_GPU_CUDA=ON` and `-DSUPPORTEXT_CUDA_CLANG=<clang++>`), and the pull

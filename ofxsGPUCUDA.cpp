@@ -73,8 +73,22 @@ lookUp(void* lib,
     return *f != nullptr;
 }
 
-const Functions*
-loadFunctions()
+// "12.4" for 12040, as cuDriverGetVersion gives it
+std::string
+versionName(int v)
+{
+    return std::to_string(v / 1000) + "." + std::to_string( (v % 1000) / 10 );
+}
+
+// the driver, or why there is none
+struct Driver
+{
+    const Functions* functions = nullptr;
+    std::string error;
+};
+
+Driver
+loadDriver()
 {
 #ifdef _WIN32
     // the system's driver only, never a library next to the host's executable (Section 6.2)
@@ -83,44 +97,90 @@ loadFunctions()
     void* lib = dlopen("libcuda.so.1", RTLD_NOW | RTLD_LOCAL); // the driver, that the host loaded
 #endif
     if (!lib) {
-        return nullptr;
+#ifdef _WIN32
+        const std::string why = "nvcuda.dll: Windows error " + std::to_string( GetLastError() );
+#else
+        const char* e = dlerror(); // (names the file)
+        const std::string why = e ? e : "libcuda.so.1";
+#endif
+
+        return { nullptr, "the NVIDIA driver library can't be loaded: " + why };
     }
     static Functions f;
+    const char* missing = nullptr; // the first function that the driver lacks
+    const auto get = [&](const char* name, auto* function) {
+        if ( lookUp(lib, name, function) ) {
+            return true;
+        }
+        missing = name;
+
+        return false;
+    };
     // the _v2 names are the current ABI of the functions whose first version took 32-bit sizes or pointers (the
     // driver's cuda.h maps the plain names to them)
     const bool ok =
-        lookUp(lib, "cuInit", &f.init) && lookUp(lib, "cuDriverGetVersion", &f.driverGetVersion) &&
-        lookUp(lib, "cuGetErrorName", &f.getErrorName) && lookUp(lib, "cuDeviceGet", &f.deviceGet) &&
-        lookUp(lib, "cuDeviceGetName", &f.deviceGetName) && lookUp(lib, "cuDeviceGetAttribute", &f.deviceGetAttribute) &&
-        lookUp(lib, "cuDeviceTotalMem_v2", &f.deviceTotalMem) && lookUp(lib, "cuCtxGetCurrent", &f.ctxGetCurrent) &&
-        lookUp(lib, "cuCtxPushCurrent_v2", &f.ctxPushCurrent) && lookUp(lib, "cuCtxPopCurrent_v2", &f.ctxPopCurrent) &&
-        lookUp(lib, "cuCtxGetDevice", &f.ctxGetDevice) && lookUp(lib, "cuCtxGetId", &f.ctxGetId) &&
-        lookUp(lib, "cuStreamGetCtx", &f.streamGetCtx) && lookUp(lib, "cuStreamSynchronize", &f.streamSynchronize) &&
-        lookUp(lib, "cuMemGetAddressRange_v2", &f.memGetAddressRange) &&
-        lookUp(lib, "cuMemPoolCreate", &f.memPoolCreate) &&
-        lookUp(lib, "cuMemPoolSetAttribute", &f.memPoolSetAttribute) &&
-        lookUp(lib, "cuMemPoolGetAttribute", &f.memPoolGetAttribute) && lookUp(lib, "cuMemPoolTrimTo", &f.memPoolTrimTo) &&
-        lookUp(lib, "cuMemAllocFromPoolAsync", &f.memAllocFromPoolAsync) && lookUp(lib, "cuMemFreeAsync", &f.memFreeAsync) &&
-        lookUp(lib, "cuModuleLoadData", &f.moduleLoadData) && lookUp(lib, "cuModuleUnload", &f.moduleUnload) &&
-        lookUp(lib, "cuModuleGetFunction", &f.moduleGetFunction) &&
-        lookUp(lib, "cuOccupancyMaxPotentialBlockSize", &f.occupancyMaxPotentialBlockSize) &&
-        lookUp(lib, "cuLaunchKernel", &f.launchKernel) && lookUp(lib, "cuEventCreate", &f.eventCreate) &&
-        lookUp(lib, "cuEventRecord", &f.eventRecord) && lookUp(lib, "cuEventQuery", &f.eventQuery) &&
-        lookUp(lib, "cuEventDestroy_v2", &f.eventDestroy);
-    if ( !ok || (f.init(0) != CUDA_SUCCESS) ) {
-        return nullptr; // (the library stays loaded)
+        get("cuInit", &f.init) && get("cuDriverGetVersion", &f.driverGetVersion) &&
+        get("cuGetErrorName", &f.getErrorName) && get("cuDeviceGet", &f.deviceGet) &&
+        get("cuDeviceGetName", &f.deviceGetName) && get("cuDeviceGetAttribute", &f.deviceGetAttribute) &&
+        get("cuDeviceTotalMem_v2", &f.deviceTotalMem) && get("cuCtxGetCurrent", &f.ctxGetCurrent) &&
+        get("cuCtxPushCurrent_v2", &f.ctxPushCurrent) && get("cuCtxPopCurrent_v2", &f.ctxPopCurrent) &&
+        get("cuCtxGetDevice", &f.ctxGetDevice) && get("cuCtxGetId", &f.ctxGetId) &&
+        get("cuStreamGetCtx", &f.streamGetCtx) && get("cuStreamSynchronize", &f.streamSynchronize) &&
+        get("cuMemGetAddressRange_v2", &f.memGetAddressRange) &&
+        get("cuMemPoolCreate", &f.memPoolCreate) &&
+        get("cuMemPoolSetAttribute", &f.memPoolSetAttribute) &&
+        get("cuMemPoolGetAttribute", &f.memPoolGetAttribute) && get("cuMemPoolTrimTo", &f.memPoolTrimTo) &&
+        get("cuMemAllocFromPoolAsync", &f.memAllocFromPoolAsync) && get("cuMemFreeAsync", &f.memFreeAsync) &&
+        get("cuModuleLoadData", &f.moduleLoadData) && get("cuModuleUnload", &f.moduleUnload) &&
+        get("cuModuleGetFunction", &f.moduleGetFunction) &&
+        get("cuOccupancyMaxPotentialBlockSize", &f.occupancyMaxPotentialBlockSize) &&
+        get("cuLaunchKernel", &f.launchKernel) && get("cuEventCreate", &f.eventCreate) &&
+        get("cuEventRecord", &f.eventRecord) && get("cuEventQuery", &f.eventQuery) &&
+        get("cuEventDestroy_v2", &f.eventDestroy);
+    // (on a failure, the library stays loaded)
+    if (!ok) {
+        int v = 0; // (unknown if the driver doesn't say)
+        if ( !lookUp(lib, "cuDriverGetVersion", &f.driverGetVersion) || (f.driverGetVersion(&v) != CUDA_SUCCESS) ) {
+            v = 0;
+        }
+        const std::string cuda = (v > 0) ? "CUDA " + versionName(v) : std::string("an unknown version of CUDA");
+        if (v >= 12000) {
+            return { nullptr, "the NVIDIA driver, which supports " + cuda + ", lacks the function " + missing };
+        }
+
+        return { nullptr, "the NVIDIA driver is too old: it supports " + cuda +
+                 ", and CUDA 12.0 (driver branch 525) or later is needed" };
+    }
+    const CUresult err = f.init(0);
+    if (err != CUDA_SUCCESS) {
+        const char* s = nullptr;
+
+        return { nullptr, "the NVIDIA driver doesn't initialize: cuInit error " +
+                 ( (f.getErrorName(err, &s) == CUDA_SUCCESS) && s ? std::string(s) : std::to_string(err) ) };
     }
 
-    return &f;
+    return { &f, std::string() };
+}
+
+const Driver&
+driver()
+{
+    static const Driver* d = new Driver( loadDriver() ); // (thread-safe: C++11 static initialization); never destroyed
+
+    return *d;
 }
 } // namespace
 
 const Functions*
 functions()
 {
-    static const Functions* f = loadFunctions(); // (thread-safe: C++11 static initialization)
+    return driver().functions;
+}
 
-    return f;
+std::string
+driverError()
+{
+    return driver().error;
 }
 } // namespace GPUCUDA
 
@@ -331,6 +391,7 @@ struct CUDAAdapter
     }
 
     static bool load() { return functions() != nullptr; }
+    static std::string loadError() { return driverError(); }
 
     static std::string errorName(int err)
     {
@@ -349,7 +410,7 @@ struct CUDAAdapter
         int v = 0;
         cu().driverGetVersion(&v);
 
-        return "CUDA driver " + std::to_string(v / 1000) + "." + std::to_string( (v % 1000) / 10 );
+        return "CUDA driver " + versionName(v);
     }
 
     // the host's stream, or the legacy default stream when the host gave none

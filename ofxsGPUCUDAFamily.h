@@ -307,7 +307,9 @@ public:
             , _synchronous(stream == nullptr)
         {
             if ( !API::load() ) {
-                fail(std::string("the ") + API::kName + " driver does not load");
+                // (only a render that asks for the API comes here: a host that never enables it logs nothing)
+                logOnce( std::string(API::kKey) + "-driver", std::string(API::kName) + ": " + API::loadError() );
+                fail( std::string(API::kName) + ": " + API::loadError() );
             }
             if (_synchronous && !API::kAllowsNoStream) {
                 fail(std::string("no ") + API::kName + " stream in the render arguments");
