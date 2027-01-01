@@ -294,9 +294,40 @@ A render builds at most one slow program, that of its path, with or without moti
 
 Building the small program after the path's launch was enqueued has two effects that one program didn't have. A failed build of it fails the render after work was enqueued, which the layer unwinds as it does any later failure ([doc/gpu-layer.md](gpu-layer.md), Section 6.8), and that work writes only a scratch buffer. On CUDA, the load of the second module waits for the first launch to finish ([doc/gpu-layer.md](gpu-layer.md), Section 6.5, "The waits that remain"), once per context.
 
-Metal and CUDA use the same programs. On an Apple M5 Pro, Metal compiled each library from source in 0.13 to 0.36 s, and the pipeline of each slow kernel in 0.7 to 1.3 s, as before the split, since Metal already made a pipeline only for a kernel that a render launches: the split saves it about 0.1 to 0.2 s of library. CUDA's driver compiles the PTX that the build embedded at the first load of each program's module: on the A10G, with the driver's cache disabled and a busy host, the one module of all the kernels took 285 s, and the modules now take 0.8 s (the small kernels), 5.9, 8.9 and 25.5 s (Supersampling, Exact and Feline), and 2.4, 16.8, 26.6 and 94.4 s (the motion blur of None, Supersampling, Exact and Feline).
+Metal and CUDA use the same programs. On an Apple M5 Pro, Metal compiled each library from source in 0.13 to 0.36 s, and the pipeline of each slow kernel in 0.7 to 1.3 s, as before the split, since Metal already made a pipeline only for a kernel that a render launches: the split saves it about 0.1 to 0.2 s of library. CUDA's driver compiles the PTX that the build embedded at the first load of each program's module: on the A10G, with the driver's cache disabled and a busy host, the one module of all the kernels took 285 s, and the modules after the split from 0.8 s (the small kernels) to 94.4 s (the motion blur of Feline).
 
-The output is the same: with the same inputs, the renders of every path, with and without motion blur, mask and Mix, on low range, high range and special-value plates (2,444 renders, the high range plate without motion blur only), and every buffer that the transform3x3 and resampling device tests read back, motion blur on high range included, gave the same floats, bit for bit, before and after the split, on Metal (Apple M5 Pro), OpenCL and CUDA (A10G).
+**One sample per motion blur kernel.** The CUDA kernels' helpers are forced inline ([doc/gpu-layer.md](gpu-layer.md), Section 3.2), so a helper called at two places is in the kernel twice. The motion blur kernels called the sample, with all of its path's code, at two places; they now call it at one. The table gives each program's PTX, and the processor time of the driver's compilation of it, on the A10G (driver 580.196.11, clang 18.1.3), with the driver's cache disabled, before and after the change, two runs each in turn on a host that other jobs loaded: compare the columns, not the times with other machines'.
+
+| Program | PTX before | PTX now | Compiled before | Compiled now |
+| --- | ---: | ---: | ---: | ---: |
+| None, the pixel map's copy, the basic kernels | 194 KB | 194 KB | 0.8, 0.8 s | the same PTX |
+| Supersampling | 665 KB | 665 KB | 5.2, 5.4 s | the same PTX |
+| Exact | 927 KB | 927 KB | 8.4, 8.4 s | the same PTX |
+| Feline | 2,140 KB | 2,140 KB | 23.5, 23.5 s | the same PTX |
+| motion blur, None | 279 KB | 168 KB | 2.2, 2.3 s | 1.0, 1.0 s |
+| motion blur, Supersampling | 1,402 KB | 718 KB | 16.0, 15.9 s | 7.2, 7.1 s |
+| motion blur, Exact | 1,915 KB | 965 KB | 25.4, 25.5 s | 10.3, 10.2 s |
+| motion blur, Feline | 4,377 KB | 2,174 KB | 64.0, 84.7 s | 26.7, 32.5 s |
+| the eight programs together | 11.9 MB | 8.0 MB | | |
+
+clang's own compilation of the eight programs takes 45 s of processor time instead of 76 s (clang 18.1.3, the same host). NVIDIA's OpenCL compiler gains little: the first render of a 3840x2160 frame, one run each, took 11.8 s instead of 13.2 s for the motion blur of Supersampling and 22.4 s instead of 23.7 s for Exact's. Feline's varied too much between runs, on a host that other jobs loaded, to show a difference.
+
+The plug-ins share the driver's cache: the sources, the PTX and the compile options of a program depend on neither the plug-in nor its parameters, which the kernels take as arguments. On the A10G, with a cache that was empty before the first of them, the first render of Transform with Feline took 14.6 s on CUDA and 32.1 s on OpenCL, and then, each in a new process, CornerPin with Feline 0.9 s on both, and Transform with Feline, another filter and other settings 1.5 and 1.9 s, with nothing added to the cache (measured with an earlier version of these kernels).
+
+The smaller kernels render as fast, except Feline's motion blur, which is 3 to 5 % slower on CUDA and about 1 % on OpenCL. Transform rendered three frames of 3840x2160 with a large motion on the A10G, before and after the change in turn, on a shared host; the times are the sums of each frame's median, and include about 0.8 s per frame in which the test host draws its source:
+
+| Motion blur | CUDA before | CUDA now | OpenCL before | OpenCL now |
+| --- | ---: | ---: | ---: | ---: |
+| None | 3.2 s | 3.4 s | 3.3 s | 3.3 s |
+| Supersampling | 9.9 s | 10.0 s | 10.4 s | 10.4 s |
+| Exact | 9.7 s | 9.5 s | 10.6 s | 10.4 s |
+| Feline | 25.8 s | 26.9 s | 25.2 s | 25.4 s |
+
+None's times are mostly the drawing of the source, and vary from run to run by as much as they differ here. None, Supersampling and Exact, here and in the OpenCL first renders above, were measured with an earlier version of this change, whose programs differ only in a function of Feline, which these three don't call.
+
+The output is the same, bit for bit, in every buffer that the resampling and transform3x3 device tests read back, on CUDA and OpenCL (A10G) and on Metal (Apple M5 Pro), and in the frames of the timings above.
+
+The split's output is the same: with the same inputs, the renders of every path, with and without motion blur, mask and Mix, on low range, high range and special-value plates (2,444 renders, the high range plate without motion blur only), and every buffer that the transform3x3 and resampling device tests read back, motion blur on high range included, gave the same floats, bit for bit, before and after the split, on Metal (Apple M5 Pro), OpenCL and CUDA (A10G).
 
 ## 8. The Transform3x3 path
 
