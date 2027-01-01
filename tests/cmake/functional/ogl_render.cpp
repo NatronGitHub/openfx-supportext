@@ -11,17 +11,19 @@
 //    after a std::bad_alloc, for each allocation in turn;
 // 3. several inputs, mipmaps, in the host's texture or in a copy, a render in memory, an sRGB output, the output before the
 //    first draw, and the destruction of an OGLContext in the host's context, in another one or in none;
-// 4. what can't be rendered fails before anything changes, and says why, with the version found if it is too old;
-// 5. macOS: the lock of the context, a failed switch, and the memory of the shared images;
-// 6. the loader: a function that the first context doesn't have is null, until a later context has it. With the argument
+// 4. chains: each render reads the texture that the one before drew, with no wait, in one context or in two of a share group,
+//    and gives what the same renders give when each output goes through memory;
+// 5. what can't be rendered fails before anything changes, and says why, with the version found if it is too old;
+// 6. macOS: the lock of the context, a failed switch, and the memory of the shared images;
+// 7. the loader: a function that the first context doesn't have is null, until a later context has it. With the argument
 //    core_first (functional_ogl_render_core_first), the first context has a core profile. On macOS, another thread calls
 //    OpenGL during a second load, and with the argument no_loader (functional_ogl_render_no_loader), this part is left out:
 //    the first core profile is then that of an OGLContext, which has to load its functions.
 // SX_GL_REQUIRE_CONTEXT, in the environment, names the contexts that the system is expected to make, such as "default
-// compatibility core" (CI): each one that is missing is a failure. Without it, the test prints "SKIPPED: " if there is none of
-// OpenGL 2.1 or later. On Linux, the contexts are EGL's, without a display; Mesa's environment variable
-// MESA_GL_VERSION_OVERRIDE=2.1 (functional_ogl_render_2_1) gives one of OpenGL 2.1, which drivers no longer make: then only the
-// default one is expected, of that version.
+// compatibility core" (CI): each one that is missing, or that can't share its textures with another one, is a failure.
+// Without it, the test prints "SKIPPED: " if there is none of OpenGL 2.1 or later. On Linux, the contexts are EGL's, without
+// a display; Mesa's environment variable MESA_GL_VERSION_OVERRIDE=2.1 (functional_ogl_render_2_1) gives one of OpenGL 2.1,
+// which drivers no longer make: then only the default one is expected, of that version.
 #include <algorithm>
 #include <atomic>
 #include <chrono>
@@ -189,11 +191,22 @@ profileName(ProfileEnum profile)
     return names[profile];
 }
 
-// A context of a host, current during its lifetime; then none is. It is null if the system can't make it.
+// SX_GL_REQUIRE_CONTEXT, or Mesa's override of the version, says that the system can make this context.
+bool
+isRequired(ProfileEnum profile)
+{
+    const char* const require = std::getenv("SX_GL_REQUIRE_CONTEXT");
+    const std::string required = std::getenv("MESA_GL_VERSION_OVERRIDE") ? "default" : require ? require : "";
+
+    return required.find( profileName(profile) ) != std::string::npos;
+}
+
+// A context of a host, current during its lifetime; then none is. It is null if the system can't make it. It shares the
+// textures of another one of the same profile, if there is one.
 class HostContext
 {
 public:
-    explicit HostContext(ProfileEnum profile);
+    explicit HostContext(ProfileEnum profile, const HostContext* share = nullptr);
     ~HostContext();
 
     void setCurrent(bool current) const;
@@ -216,7 +229,8 @@ private:
 };
 
 #if defined(__APPLE__)
-HostContext::HostContext(ProfileEnum profile)
+HostContext::HostContext(ProfileEnum profile,
+                         const HostContext* share)
 {
     if (profile == eProfileCompatibility) {
         return;
@@ -231,7 +245,7 @@ HostContext::HostContext(ProfileEnum profile)
         CGLChoosePixelFormat(any, &format, &count);
     }
     if (format) {
-        CGLCreateContext(format, nullptr, &_context);
+        CGLCreateContext(format, share ? share->_context : nullptr, &_context);
         CGLReleasePixelFormat(format);
     }
     setCurrent(true);
@@ -252,7 +266,8 @@ HostContext::setCurrent(bool current) const
 }
 
 #elif defined(_WIN32)
-HostContext::HostContext(ProfileEnum profile)
+HostContext::HostContext(ProfileEnum profile,
+                         const HostContext* share)
 {
     _window = CreateWindowA("STATIC", "", WS_POPUP, 0, 0, 8, 8, nullptr, nullptr, GetModuleHandleA(nullptr), nullptr);
     _device = _window ? GetDC(_window) : nullptr;
@@ -267,6 +282,11 @@ HostContext::HostContext(ProfileEnum profile)
     }
     _context = wglCreateContext(_device);
     if (!_context || profile == eProfileOld) {
+        if ( _context && share && !wglShareLists(share->_context, _context) ) {
+            std::printf( "context: wglShareLists() failed: error %lu\n", GetLastError() );
+            wglDeleteContext(_context);
+            _context = nullptr;
+        }
         setCurrent(true);
 
         return;
@@ -278,7 +298,7 @@ HostContext::HostContext(ProfileEnum profile)
     wglDeleteContext(_context);
     // WGL_CONTEXT_MAJOR_VERSION_ARB, WGL_CONTEXT_MINOR_VERSION_ARB, WGL_CONTEXT_PROFILE_MASK_ARB
     const int attributes[] = {0x2091, 3, 0x2092, 3, 0x9126, profile == eProfileCore ? 1 : 2, 0};
-    _context = create ? create(_device, nullptr, attributes) : nullptr;
+    _context = create ? create(_device, share ? share->_context : nullptr, attributes) : nullptr;
     setCurrent(true);
 }
 
@@ -353,7 +373,8 @@ egl()
     return instance;
 }
 
-HostContext::HostContext(ProfileEnum profile)
+HostContext::HostContext(ProfileEnum profile,
+                         const HostContext* share)
 {
     const Egl& e = egl();
     if (!e.display) {
@@ -367,7 +388,7 @@ HostContext::HostContext(ProfileEnum profile)
     // EGL_CONTEXT_MAJOR_VERSION, EGL_CONTEXT_MINOR_VERSION, EGL_CONTEXT_OPENGL_PROFILE_MASK
     const int attributes[] = {0x3098, 3, 0x30FB, 3, 0x30FD, profile == eProfileCore ? 1 : 2, 0x3038};
     const int none[] = {0x3038};
-    _context = e.get<void* (*)(void*, void*, void*, const int*)>("eglCreateContext")(e.display, count ? config : nullptr, nullptr,
+    _context = e.get<void* (*)(void*, void*, void*, const int*)>("eglCreateContext")(e.display, count ? config : nullptr, share ? share->_context : nullptr,
                                                                                      profile == eProfileOld ? none : attributes);
     setCurrent(true);
 }
@@ -1022,6 +1043,7 @@ struct Plugin
     mutable bool hasCopy = false; // for eKindLegacy: that one is made
     std::unique_ptr<OddState> odd; // what it leaves after a render
     GLuint programs[2] = {0, 0}; // for GL_TEXTURE_2D and GL_TEXTURE_RECTANGLE
+    GLuint chainPrograms[2] = {0, 0}; // the same: twice the input's pixel at gl_FragCoord + offset, plus 1
     GLuint passTexture = 0;
     GLuint passFramebuffer = 0;
 
@@ -1043,11 +1065,55 @@ struct Plugin
                 makeProgram("#version 120\nuniform vec2 size;\nvoid main() { gl_TexCoord[0].xy = gl_Vertex.xy * size; gl_Position = gl_ModelViewProjectionMatrix * gl_Vertex; }\n",
                             "#version 120\n" + std::string(rectangle ? "#extension GL_ARB_texture_rectangle : enable\n" : "") +
                             "uniform sampler2D" + sampler + " image;\nvoid main() { gl_FragColor = texture2D" + sampler + "(image, gl_TexCoord[0].xy); }\n");
+            chainPrograms[rectangle] =
+                core ? makeProgram("#version 330\nvoid main() { gl_Position = vec4(vec2(gl_VertexID % 2, gl_VertexID / 2) * 4. - 1., 0., 1.); }\n",
+                                   "#version 330\nuniform sampler2D image;\nuniform vec2 offset;\nout vec4 color;\n"
+                                   "void main() { color = texelFetch(image, ivec2(gl_FragCoord.xy + offset), 0) * 2. + 1.; }\n") :
+                makeProgram("#version 120\nvoid main() { gl_Position = gl_Vertex; }\n",
+                            "#version 120\n" + std::string(rectangle ? "#extension GL_ARB_texture_rectangle : enable\n" : "") + "uniform sampler2D" + sampler +
+                            " image;\nuniform vec2 offset;\nuniform vec2 size;\nvoid main() { gl_FragColor = texture2D" + sampler +
+                            "(image, (gl_FragCoord.xy + offset) / size) * 2. + 1.; }\n");
         }
         glGenTextures(1, &passTexture);
         glBindTexture(GL_TEXTURE_2D, passTexture); // (this makes it)
         glGenFramebuffers(1, &passFramebuffer);
         glBindFramebuffer(GL_FRAMEBUFFER, passFramebuffer);
+    }
+
+    // A node of a chain: its output is the window of the size (width, height) at (x,y) of an image, and its input is that image.
+    // It has nothing to wait for.
+    bool renderNode(const OGLInput& input,
+                    int x,
+                    int y,
+                    int width,
+                    int height) const
+    {
+        OGLRender render( context, width, height, std::vector<OGLInput>(1, input) );
+        if (!render) {
+            return false;
+        }
+        const GLenum target = render.bindInput(0);
+        const bool rectangle = (target == GL_TEXTURE_RECTANGLE);
+        setParameters(target);
+        glTexParameteri(target, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+        GLint size[2] = {1, 1};
+        if (!rectangle) {
+            glGetTexLevelParameteriv(target, 0, GL_TEXTURE_WIDTH, &size[0]);
+            glGetTexLevelParameteriv(target, 0, GL_TEXTURE_HEIGHT, &size[1]);
+        }
+        GLint viewport[4]; // gl_FragCoord is that of the framebuffer
+        glGetIntegerv(GL_VIEWPORT, viewport);
+        const GLuint program = chainPrograms[rectangle];
+        glUseProgram(program);
+        glUniform2f( glGetUniformLocation(program, "offset"), static_cast<GLfloat>(x - viewport[0]), static_cast<GLfloat>(y - viewport[1]) );
+        if (core) {
+            glDrawArrays(GL_TRIANGLES, 0, 3);
+        } else {
+            glUniform2f( glGetUniformLocation(program, "size"), static_cast<GLfloat>(size[0]), static_cast<GLfloat>(size[1]) );
+            glRectf(-1.f, -1.f, 1.f, 1.f);
+        }
+
+        return render.finish();
     }
 
     // draws the texture bound to target on the whole viewport
@@ -1489,6 +1555,200 @@ testMemory(const std::string& name,
     check(render.finish(), name, "the render ends");
 }
 
+int gWaits = 0; // the calls that wait for the GPU, while a WaitCounter lives
+
+// Counts the calls of OGLRender, and of the plug-in, to the OpenGL functions that wait for the GPU: glad.h calls these instead.
+class WaitCounter
+{
+public:
+    WaitCounter()
+    {
+        gWaits = 0;
+        glad_glFinish = [] { ++gWaits; };
+        glad_glReadPixels = [](GLint, GLint, GLsizei, GLsizei, GLenum, GLenum, void*) { ++gWaits; };
+        glad_glGetTexImage = [](GLenum, GLint, GLenum, GLenum, void*) { ++gWaits; };
+        glad_glClientWaitSync = [](GLsync, GLbitfield, GLuint64) -> GLenum {
+                                    ++gWaits;
+
+                                    return GL_ALREADY_SIGNALED;
+                                };
+    }
+
+    ~WaitCounter()
+    {
+        glad_glFinish = _finish;
+        glad_glReadPixels = _readPixels;
+        glad_glGetTexImage = _getTexImage;
+        glad_glClientWaitSync = _clientWaitSync;
+    }
+
+    WaitCounter(const WaitCounter&) = delete;
+    WaitCounter& operator=(const WaitCounter&) = delete;
+
+private:
+    const PFNGLFINISHPROC _finish = glad_glFinish;
+    const PFNGLREADPIXELSPROC _readPixels = glad_glReadPixels;
+    const PFNGLGETTEXIMAGEPROC _getTexImage = glad_glGetTexImage;
+    const PFNGLCLIENTWAITSYNCPROC _clientWaitSync = glad_glClientWaitSync;
+};
+
+// a node, and the host's context that it renders in
+struct ChainNode
+{
+    const HostContext& host;
+    const Plugin& plugin;
+};
+
+// The output of the last of count nodes, which are those of nodes in turn. The host has two textures: each node reads the one
+// that the node before has just drawn, and draws in the other one, whose reader has returned but may not have run. With
+// throughMemory, each output goes through memory instead, to a new texture. The render windows get smaller, so that each node
+// reads pixels that the host has cleared.
+Pixels
+renderChain(const std::string& name,
+            const std::vector<ChainNode>& nodes,
+            int count,
+            GLenum target,
+            GLint internalFormat,
+            bool throughMemory)
+{
+    const int width = 613;
+    const int height = 407;
+    Pixels pixels(static_cast<std::size_t>(width) * height * 4);
+    for (std::size_t i = 0; i < pixels.size(); ++i) {
+        pixels[i] = (i * 7 % 61) / 64.f; // (exact in half float, after all the nodes too)
+    }
+    const auto makeTexture = [&](const float* data) {
+                                 GLuint texture = 0;
+                                 glGenTextures(1, &texture);
+                                 glBindTexture(target, texture);
+                                 glTexImage2D(target, 0, internalFormat, width, height, 0, GL_RGBA, GL_FLOAT, data);
+                                 glBindTexture(target, 0);
+
+                                 return texture;
+                             };
+    const PFNGLFINISHPROC finish = glad_glFinish;
+    const HostContext* current = &nodes[0].host;
+    current->setCurrent(true);
+    GLuint textures[2] = { makeTexture( pixels.data() ), makeTexture(nullptr) };
+    std::unique_ptr<WaitCounter> waits(throughMemory ? nullptr : new WaitCounter);
+    for (int i = 0; i < count; ++i) {
+        const ChainNode& node = nodes[static_cast<std::size_t>(i) % nodes.size()];
+        if (&node.host != current) { // the GPU waits, where OpenGL can
+            const GLsync fence = glad_glFenceSync ? glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0) : nullptr;
+            if (fence) {
+                glFlush();
+            } else {
+                finish();
+            }
+            current = &node.host;
+            current->setCurrent(true);
+            if (fence) {
+                glWaitSync(fence, 0, GL_TIMEOUT_IGNORED);
+                glDeleteSync(fence);
+            }
+        }
+        GLuint framebuffer = 0;
+        glGenFramebuffers(1, &framebuffer);
+        glBindFramebuffer(GL_FRAMEBUFFER, framebuffer);
+        glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, target, textures[1], 0);
+        glClearColor(0.f, 0.f, 0.f, 0.f);
+        glClear(GL_COLOR_BUFFER_BIT);
+        const int x = 2 * i;
+        const int y = i;
+        const int w = width - 5 * i;
+        const int h = height - 3 * i;
+        glViewport(x, y, w, h);
+        OGLInput input;
+        input.target = target;
+        input.index = textures[0];
+        check(node.plugin.renderNode(input, x, y, w, h), name, "a node renders");
+        if (throughMemory || i == count - 1) {
+            if (waits) {
+                check(gWaits == 0, name + ": the renders wait for the GPU, or read it, " + std::to_string(gWaits) + " times");
+                waits.reset();
+            }
+            glPixelStorei(GL_PACK_ALIGNMENT, 1);
+            setClamp(GL_CLAMP_READ_COLOR, GL_FALSE);
+            glReadPixels( 0, 0, width, height, GL_RGBA, GL_FLOAT, pixels.data() );
+        }
+        glBindFramebuffer(GL_FRAMEBUFFER, 0);
+        glDeleteFramebuffers(1, &framebuffer);
+        if (throughMemory) {
+            glDeleteTextures(2, textures);
+            textures[0] = makeTexture( pixels.data() );
+            textures[1] = makeTexture(nullptr);
+        } else {
+            std::swap(textures[0], textures[1]);
+        }
+    }
+    glDeleteTextures(2, textures);
+    check(glGetError() == GL_NO_ERROR, name, "no OpenGL error in the chain");
+    nodes[0].host.setCurrent(true);
+
+    return pixels;
+}
+
+void
+testChain(const std::string& name,
+          const std::vector<ChainNode>& nodes)
+{
+    const int count = 5;
+    const struct
+    {
+        const char* name;
+        GLenum target;
+        GLint format;
+    } images[] = {{", half float", GL_TEXTURE_2D, GL_RGBA16F}, {", float", GL_TEXTURE_2D, GL_RGBA32F}, {", float, rectangle", GL_TEXTURE_RECTANGLE, GL_RGBA32F}};
+    for (const auto& image : images) {
+        const Pixels expected = renderChain(name + image.name, nodes, count, image.target, image.format, true);
+        // all the nodes have drawn: x = 32 x + 31, and the pixels at the corner are outside the last render window
+        const std::size_t center = (static_cast<std::size_t>(200) * 613 + 300) * 4;
+        check(expected[center] == (center * 7 % 61) / 64.f * 32.f + 31.f && expected[0] == 0.f, name + image.name, "the nodes, one at a time");
+        compare(renderChain(name + image.name, nodes, count, image.target, image.format, false), expected, 0., name + image.name);
+    }
+}
+
+// The nodes of a chain are in turn in two contexts of a share group, each with its own plug-in objects. This checks the
+// result, not that the host's fence is needed: a driver may order the contexts without it, as Apple's does, but the
+// specification doesn't promise it (OpenGL 3.3, Section D.3).
+void
+testSharedChain(ProfileEnum profile)
+{
+    const HostContext first(profile);
+    if (!first || glVersion() < 21) {
+        return;
+    }
+    const HostContext second(profile, &first);
+    if (!second) {
+        std::printf("context: no share group: %s\n", profileName(profile));
+        check(!isRequired(profile), std::string("no share group of contexts: ") + profileName(profile));
+
+        return;
+    }
+    for (OGLContext::KindEnum kind : {OGLContext::eKindLegacy, OGLContext::eKindCore}) {
+        const bool core = (kind == OGLContext::eKindCore);
+        std::unique_ptr<OGLContext> contexts[2];
+        std::unique_ptr<Plugin> plugins[2];
+        for (int i = 0; i < 2; ++i) {
+            (i ? second : first).setCurrent(true);
+            std::string error;
+            contexts[i] = OGLContext::create(kind, 2, 1, error);
+            if (contexts[i]) {
+#ifdef __APPLE__
+                plugins[i].reset( new Plugin(*contexts[i], kind, core || profile == eProfileCore) );
+#else
+                plugins[i].reset( new Plugin(*contexts[i], kind, profile == eProfileCore) );
+#endif
+            }
+        }
+        if (plugins[0] && plugins[1]) {
+            testChain( std::string(profileName(profile)) + " hosts, " + (core ? "core" : "2.1") + " code, a chain in two contexts",
+                       { ChainNode{first, *plugins[0]}, ChainNode{second, *plugins[1]} } );
+        }
+    }
+    second.setCurrent(false);
+}
+
 // The values go as they are to an output that the host would convert to sRGB.
 void
 testSrgb(const std::string& name,
@@ -1771,6 +2031,12 @@ testHost(ProfileEnum profile)
             testOwnContext(plugin);
         }
 #endif
+    }
+    for (const auto& plugin : plugins) {
+        testChain( hostName + (plugin->core ? ", core code" : ", 2.1 code") + ", a chain", { ChainNode{hostContext, *plugin} } );
+    }
+    if (plugins.size() == 2) {
+        testChain( hostName + ", a chain of 2.1 and core code", { ChainNode{hostContext, *plugins[0]}, ChainNode{hostContext, *plugins[1]} } );
     }
     for (int i = 0; i < 2; ++i) {
         for (std::size_t k = 0; k < runs[i].size(); ++k) {
@@ -2060,8 +2326,7 @@ main(int argc,
     }
     for (ProfileEnum profile : {eProfileOld, eProfileCompatibility, eProfileCore}) {
         const bool tested = testHost(profile);
-        const bool expected = (version ? std::string("default") : required).find(profileName(profile)) != std::string::npos;
-        check(tested || !expected, std::string("no context of OpenGL 2.1 or later: ") + profileName(profile));
+        check(tested || !isRequired(profile), std::string("no context of OpenGL 2.1 or later: ") + profileName(profile));
         any = any || tested;
     }
     if (!any && SxCheck::gFailures == 0) {
@@ -2070,6 +2335,9 @@ main(int argc,
         return 0;
     }
     std::thread([] { testHost(eProfileOld); }).join();
+    for (ProfileEnum profile : {eProfileOld, eProfileCompatibility, eProfileCore}) {
+        testSharedChain(profile);
+    }
     testDestruction(eProfileCompatibility);
     testDestruction(eProfileCore);
 
