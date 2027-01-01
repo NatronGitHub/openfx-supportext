@@ -69,7 +69,8 @@
 #                       clang into PTX for SUPPORTEXT_CUDA_PTX_ARCHITECTURE, with no file of NVIDIA's (-nocudalib
 #                       -nocudainc) and LLVM libc's float math (third_party/llvm-libc): needs a clang 18 or later with
 #                       the NVPTX target (SUPPORTEXT_CUDA_CLANG: the C++ compiler if it is such a clang, else clang++
-#                       on the PATH), which the driver compiles for its GPU when the plug-in first loads the kernels;
+#                       on the PATH or, on Windows, in %ProgramFiles%/LLVM/bin), which the driver compiles for
+#                       its GPU when the plug-in first loads the kernels;
 #                       or, with -DSUPPORTEXT_USE_NVCC=ON, only for private builds, by nvcc into a fat binary (PTX and
 #                       machine code for SUPPORTEXT_CUDA_ARCHITECTURES): SUPPORTEXT_NVCC, found on the PATH, in
 #                       $CUDA_PATH/bin or $CUDA_HOME/bin; nvcc links NVIDIA's device library (libdevice) into the
@@ -787,14 +788,15 @@ function(_supportext_clang_check CLANG VERSION WHY)
 endfunction()
 
 # _supportext_cuda_clang(<found> [REQUIRED]): SUPPORTEXT_CUDA_CLANG, a clang 18 or later that has the NVPTX target
-# (the C++ compiler if it is one, else the newest one of clang++-22 to clang++-18 and clang++ on the PATH),
+# (the C++ compiler if it is one, but not clang-cl, which takes cl's options; else the newest one of clang++-22 to
+# clang++-18 and clang++ on the PATH and, on Windows, clang++ in LLVM's default directory),
 # SUPPORTEXT_CUDA_PTX_ARCHITECTURE and SUPPORTEXT_CUDA_CLANG_FLAGS in the cache; <found> is FALSE if there is none, an
 # error with REQUIRED
 function(_supportext_cuda_clang FOUND)
   set(_why "")
   if(NOT SUPPORTEXT_CUDA_CLANG)
     set(_candidates "")
-    if(CMAKE_CXX_COMPILER_ID STREQUAL "Clang")
+    if(CMAKE_CXX_COMPILER_ID STREQUAL "Clang" AND NOT CMAKE_CXX_COMPILER_FRONTEND_VARIANT STREQUAL "MSVC")
       list(APPEND _candidates "${CMAKE_CXX_COMPILER}")
     endif()
     foreach(_n clang++-22 clang++-21 clang++-20 clang++-19 clang++-18 clang++)
@@ -805,6 +807,11 @@ function(_supportext_cuda_clang FOUND)
       endif()
     endforeach()
     unset(_supportext_clang_candidate CACHE)
+    # (a candidate of its own: a clang++ on the PATH that is too old would hide it from find_program())
+    if(CMAKE_HOST_WIN32 AND EXISTS "$ENV{ProgramFiles}/LLVM/bin/clang++.exe")
+      file(TO_CMAKE_PATH "$ENV{ProgramFiles}/LLVM/bin/clang++.exe" _c)
+      list(APPEND _candidates "${_c}")
+    endif()
     set(_best "")
     set(_best_version 0)
     foreach(_c ${_candidates})
@@ -945,7 +952,10 @@ endfunction()
 # Both commands name an empty directory as the CUDA installation (--cuda-path), so that a CUDA Toolkit on the build
 # machine is never read and never changes the PTX (clang looks for one whatever -nocudainc and -nocudalib say, and
 # picks its PTX ISA from it), and turn jump tables off (-fno-jump-tables): clang 20 writes them into LLVM libc's code,
-# and they need PTX ISA 6.0, which it doesn't raise for sm_50, so that the driver would refuse the module
+# and they need PTX ISA 6.0, which it doesn't raise for sm_50, so that the driver would refuse the module.
+# The kernels' command names one host for every build machine (--target): device code takes its types from the host's
+# target, and Windows' 2-byte wchar_t conflicts with LLVM libc's bitcode ("linking module flags 'wchar_size': IDs have
+# conflicting values"). Nothing of that host is read, and the PTX is the same whatever the build machine
 function(_supportext_cuda_ptx TARGET NAME PTX WRAPPER SOURCES DIRS GPU_DIR)
   get_property(_dir GLOBAL PROPERTY SUPPORTEXT_DIR)
   set(_w "#define OFXS_GPU_CUDA_CLANG 1\n")
@@ -992,14 +1002,15 @@ function(_supportext_cuda_ptx TARGET NAME PTX WRAPPER SOURCES DIRS GPU_DIR)
   if(_depargs)
     # the depfile's target is the custom command's OUTPUT, not the intermediate file that clang writes: Ninja otherwise
     # finds the depfile naming another output and runs the command at every build
-    list(APPEND _depargs -MT "${PTX}")
+    list(APPEND _depargs -MQ "${PTX}")
   endif()
   # precise math, each option at clang's CUDA default but spelled out: subnormals kept, no approximate
   # transcendental functions, contraction into fma as nvcc's -fmad=true; division and the square root are the
   # correctly rounded div.rn and sqrt.rn, clang's default; never fast math
   add_custom_command(OUTPUT "${PTX}"
-    COMMAND "${SUPPORTEXT_CUDA_CLANG}" -x cuda --cuda-device-only -nocudalib -nocudainc --cuda-gpu-arch=${_arch} -S -O3
-            -std=c++17 -fno-gpu-flush-denormals-to-zero -fno-gpu-approx-transcendentals -ffp-contract=fast ${_common}
+    COMMAND "${SUPPORTEXT_CUDA_CLANG}" --target=x86_64-unknown-linux-gnu -x cuda --cuda-device-only -nocudalib
+            -nocudainc --cuda-gpu-arch=${_arch} -S -O3 -std=c++17 -fno-gpu-flush-denormals-to-zero
+            -fno-gpu-approx-transcendentals -ffp-contract=fast ${_common}
             -Xclang -mlink-builtin-bitcode -Xclang "${_libm}" ${_inc} ${_depargs} -o "${PTX}.raw" "${WRAPPER}"
     COMMAND "${CMAKE_COMMAND}" "-DINPUT=${PTX}.raw" "-DOUTPUT=${PTX}" -P "${_dir}/cmake/SupportExtPTXCheck.cmake"
     DEPENDS ${_depends} "${WRAPPER}" "${_libm}" "${_dir}/cmake/SupportExtPTXCheck.cmake"

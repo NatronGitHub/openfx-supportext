@@ -25,6 +25,8 @@
 #                pocketfft/source_line.cmake: the SUPPORTEXT_POCKETFFT_SOURCE line (functional_pocketfft_source)
 #   objects/     the errors of supportext_object_library() and supportext_add_sources(OBJECTS), one configure
 #                per case (functional_objects_twice, _refused, _static, _noname, _notobjects, _gpustatic, _cudalate)
+#   ptx/         the PTX of the CUDA kernels (functional_gpu_ptx, with SX_GPU_CUDA): what it is made of, and that it
+#                doesn't depend on the build machine
 #   download/    retry.cmake: cmake/SupportExtDownload.cmake's retries and fallback URLs, on file://
 #                URLs (functional_download)
 #   regression/  contrived layouts that reproduced a specific failure of a past version

@@ -906,6 +906,13 @@ if(SX_GPU_CUDA AND NOT APPLE AND NOT WIN32)
                          FAIL_REGULAR_EXPRESSION "ptx" RESOURCE_LOCK sx_build_tree
                          FIXTURES_REQUIRED functional_gpu_runtime_cuda)
   endif()
+  # functional_gpu_ptx: what the PTX that the plug-ins ship is made of, and that it is the same whatever the build
+  # machine, Windows included (../ptx/check.cmake); needs no device (Ninja: the depfiles)
+  if(CMAKE_GENERATOR MATCHES "Ninja" AND NOT SUPPORTEXT_USE_NVCC)
+    add_test(NAME functional_gpu_ptx
+             COMMAND "${CMAKE_COMMAND}" "-DWORK=${CMAKE_CURRENT_BINARY_DIR}/gpu_ptx" "-DCXX=${CMAKE_CXX_COMPILER}"
+                     "-DCLANG=${SUPPORTEXT_CUDA_CLANG}" -P "${CMAKE_CURRENT_SOURCE_DIR}/../ptx/check.cmake")
+  endif()
   sx_test_module(functional_gpu_unload_cuda_module gpu_unload_module.cpp)
   supportext_add_sources(functional_gpu_unload_cuda_module COMPONENTS GPU GPU_CUDA)
   supportext_gpu_kernels(functional_gpu_unload_cuda_module sxGPUTestKernels SOURCES gpu_test_kernels.h
