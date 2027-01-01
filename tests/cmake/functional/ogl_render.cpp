@@ -14,7 +14,8 @@
 // 4. chains: each render reads the texture that the one before drew, with no wait, in one context or in two of a share group,
 //    and gives what the same renders give when each output goes through memory;
 // 5. what can't be rendered fails before anything changes, and says why, with the version found if it is too old;
-// 6. macOS: the lock of the context, a failed switch, and the memory of the shared images;
+// 6. macOS: the lock of the context, a failed switch, the memory of the shared images, and renders in a row that overlap on the
+//    GPU;
 // 7. the loader: a function that the first context doesn't have is null, until a later context has it. With the argument
 //    core_first (functional_ogl_render_core_first), the first context has a core profile. On macOS, another thread calls
 //    OpenGL during a second load, and with the argument no_loader (functional_ogl_render_no_loader), this part is left out:
@@ -1933,6 +1934,69 @@ testOwnContext(const Plugin& plugin)
     second.join();
     check(entered, "then it has the context");
 }
+
+// Renders in a row with one OGLContext, whose shared images each render writes again, with nothing waited for: the next
+// render writes an image that the GPU may still have to read for this one. Each render has another image and draws slowly in
+// its own texture, where the host has drawn slowly too, so that both contexts are late. All are compared at the end.
+// Apple doesn't document the order of a read and a later write in two contexts: this test tells if the system keeps it.
+void
+testOverlap(const Plugin& plugin)
+{
+    const int count = 16;
+    const int size = 256;
+    const std::string loop = "; float v = number; for (int i = 0; i < steps; ++i) { v = fract(sin(v * 1.3 + gl_FragCoord.x) * 1.7); } ";
+    const GLuint hostProgram = makeProgram("#version 120\nvoid main() { gl_Position = gl_Vertex; }\n",
+                                           "#version 120\nuniform int steps;\nuniform float number;\nvoid main() { float unused" + loop + "gl_FragColor = vec4(v); }\n");
+    GLuint program = 0;
+    {
+        const OGLRender render(plugin.context);
+        program = makeProgram("#version 330\nvoid main() { gl_Position = vec4(vec2(gl_VertexID % 2, gl_VertexID / 2) * 4. - 1., 0., 1.); }\n",
+                              "#version 330\nuniform sampler2D image;\nuniform int steps;\nuniform float number;\nout vec4 color;\n"
+                              "void main() { vec4 c = texelFetch(image, ivec2(gl_FragCoord.xy), 0)" + loop + "color = vec4(c.rgb, v < 2. ? number : -1.); }\n");
+    }
+    const std::string renderer = reinterpret_cast<const char*>( glGetString(GL_RENDERER) );
+    const int steps = (renderer.find("Software") != std::string::npos) ? 10 : 20000; // (6 ms on the GPU of an M5 Pro)
+    const auto start = [&](GLuint slowProgram, int number) {
+                           glUseProgram(slowProgram);
+                           glUniform1i(glGetUniformLocation(slowProgram, "steps"), steps);
+                           glUniform1f( glGetUniformLocation(slowProgram, "number"), static_cast<GLfloat>(number) );
+                       };
+    std::vector<Pixels> images;
+    std::vector<std::unique_ptr<HostImages> > hosts;
+    for (int i = 0; i < count; ++i) {
+        images.emplace_back(static_cast<std::size_t>(size) * size * 4);
+        for (std::size_t j = 0; j < images.back().size(); ++j) {
+            images.back()[j] = (j % 4 == 3) ? i : i + (j % 251) / 256.f;
+        }
+        hosts.emplace_back( new HostImages(GL_TEXTURE_2D, GL_RGBA32F, GL_RGBA, size, size, images.back()) );
+    }
+    glFinish();
+    {
+        const WaitCounter waits;
+        for (int i = 0; i < count; ++i) {
+            hosts[i]->bind();
+            start(hostProgram, i);
+            glRectf(-1.f, -1.f, 1.f, 1.f);
+            glUseProgram(0);
+            std::vector<OGLInput> inputs(1);
+            inputs[0].target = GL_TEXTURE_2D;
+            inputs[0].index = hosts[i]->texture;
+            OGLRender render(plugin.context, size, size, inputs);
+            render.bindInput(0);
+            start(program, i);
+            glDrawArrays(GL_TRIANGLES, 0, 3);
+            check(render.finish(), "overlapping renders: a render");
+        }
+        check(gWaits == 0, "overlapping renders: no wait");
+    }
+    for (int i = 0; i < count; ++i) {
+        compare( hosts[i]->read(), hosts[i]->expected(images[i]), 0., "overlapping renders: render " + std::to_string(i) );
+    }
+    glBindFramebuffer(GL_FRAMEBUFFER, 0);
+    glDeleteProgram(hostProgram);
+    const OGLRender render(plugin.context);
+    glDeleteProgram(program);
+}
 #endif
 
 // All the renders in one context of a host. False if it has none, or one older than OpenGL 2.1 (that of Windows without a
@@ -2029,6 +2093,7 @@ testHost(ProfileEnum profile)
 #ifdef __APPLE__
         if (core && !coreContext) {
             testOwnContext(plugin);
+            testOverlap(plugin);
         }
 #endif
     }
