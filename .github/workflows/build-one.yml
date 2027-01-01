@@ -70,7 +70,8 @@ jobs:
       - name: Setup MSYS2 UCRT64
         # python and python-numpy: the Python of the twin tests (functional_grain_fit_twin needs numpy,
         # functional_sector_star_twin only Python); pocl: a CPU OpenCL device for functional_gpu_runtime (registered
-        # below); clang: the CUDA kernels' compiler (the step "CUDA kernels"), and functional_gpu_dialect_opencl's
+        # below); clang: the CUDA kernels' compiler (the step "CUDA kernels"), and functional_gpu_dialect_opencl's;
+        # mesa: OpenGL on the CPU for functional_ogl_render (the runner only has OpenGL 1.1)
         id: msys2
         if: runner.os == 'Windows'
         uses: msys2/setup-msys2@v2
@@ -82,6 +83,7 @@ jobs:
             git base-devel mingw-w64-ucrt-x86_64-cc mingw-w64-ucrt-x86_64-cmake mingw-w64-ucrt-x86_64-ninja
             mingw-w64-ucrt-x86_64-expat mingw-w64-ucrt-x86_64-ccache mingw-w64-ucrt-x86_64-python
             mingw-w64-ucrt-x86_64-python-numpy mingw-w64-ucrt-x86_64-pocl mingw-w64-ucrt-x86_64-clang
+            mingw-w64-ucrt-x86_64-mesa
       - name: PoCL as an OpenCL device (Windows)
         # ofxsGPUOpenCL.cpp loads OpenCL.dll from System32 only (doc/gpu-layer.md, Section 6.2): the runner's Khronos ICD
         # loader, which finds its devices in the registry (HKLM\SOFTWARE\Khronos\OpenCL\Vendors, a DWORD 0 named by
@@ -224,7 +226,19 @@ jobs:
           if [ "$RUNNER_OS" = Linux ] || [ "$RUNNER_OS" = Windows ]; then
             require=1
           fi
-          CMAKE_BUILD_PARALLEL_LEVEL="$n" SX_GPU_REQUIRE_DEVICE="$require" \
+          # functional_ogl_render needs OpenGL contexts: macOS's, or Mesa's, on Linux through EGL (libegl-dev brings it
+          # in), and on Windows by its opengl32.dll next to this program (the system's is found before the Path's), which
+          # has its own directory, so that the other tests keep the system's. It fails without one of those named here
+          contexts="default compatibility core"
+          if [ "$RUNNER_OS" = macOS ]; then
+            contexts="default core"
+          elif [ "$RUNNER_OS" = Windows ]; then
+            dir="$(cygpath -u "$RUNNER_TEMP")/supportext-cmake-tests/functional/ogl_render"
+            mkdir -p "$dir"
+            cp "$MINGW_PREFIX/bin/opengl32.dll" "$dir/"
+            export GALLIUM_DRIVER=llvmpipe
+          fi
+          CMAKE_BUILD_PARALLEL_LEVEL="$n" SX_GPU_REQUIRE_DEVICE="$require" SX_GL_REQUIRE_CONTEXT="$contexts" \
             ctest --test-dir "$RUNNER_TEMP/supportext-cmake-tests" -R functional_ -j "$n" --timeout 900 --output-on-failure --no-tests=error
       - name: CUDA kernels, by MSYS2's clang (Windows)
         # functional_gpu_ptx alone (the cuda and msvc jobs of ci.yml build the CUDA tests): the PTX that a plug-in built
@@ -279,13 +293,14 @@ jobs:
         # functional_gpu_runtime's device (PoCL on Linux, the paravirtual Metal device on macOS), its subnormal probe and
         # pairing (the XFAIL line on a device that flushes), the samples that its cancellation terms accept, the time of
         # its first render (the program build, doc/gpu-layer.md Section 13), or why it skipped, from ctest's log of the
-        # run above: a second run would find the drivers' caches warm
+        # run above: a second run would find the drivers' caches warm. Also, the OpenGL contexts of
+        # functional_ogl_render, with their renderers
         if: ${{ !cancelled() && steps.functional.outcome != 'skipped' }}
         timeout-minutes: 2
         run: |
           set -eo pipefail
           tmp=$(cygpath -u "$RUNNER_TEMP" 2>/dev/null || echo "$RUNNER_TEMP")
-          grep -E "^device: |^first render|^subnormal pairing: |^XFAIL: |cancellation term$|^gpu runtime: |^SKIPPED: |^FAIL: no GPU device|^renders of varying windows|^the plug-in binary was unloaded|^the plug-in binary was loaded again" "$tmp/supportext-cmake-tests/Testing/Temporary/LastTest.log"
+          grep -E "^device: |^first render|^subnormal pairing: |^XFAIL: |cancellation term$|^gpu runtime: |^SKIPPED: |^FAIL: no GPU device|^renders of varying windows|^the plug-in binary was unloaded|^the plug-in binary was loaded again|^context: " "$tmp/supportext-cmake-tests/Testing/Temporary/LastTest.log"
       - name: GPU device report name
         # the artifact's name, from the job's name as a slug (as the ccache step's), since an artifact name may not
         # contain / (the weekly macOS job's name does), \ : < > | * ? " or line breaks

@@ -138,6 +138,12 @@ their sources and what they link.
   function tables of [ofxsOGLFunctions.h](ofxsOGLFunctions.h)
   (`OGL_FUNCTIONS`, and the `OSMESA` option; see
   [ofxsOGLFunctions-README.md](ofxsOGLFunctions-README.md)).
+  [ofxsOGLRender.h](ofxsOGLRender.h) (`OGL_RENDER`, not in `ALL`) renders in an
+  OpenGL 2.1 or a core-profile context, whichever the plug-in asks for: the
+  host's, or on macOS, where the host's has OpenGL 2.1, a core-profile one that
+  shares images with it in GPU memory. On Linux, the loader needs `EGL/egl.h`
+  at build time: `libegl-dev` on Ubuntu, `libglvnd-devel` on Rocky Linux 9,
+  which `mesa-libGL-devel` brings in.
 - GPU: [ofxsGPU.h](ofxsGPU.h) (`GPU`), OpenCL and Metal renders on the
   host's queue, with OpenCL loaded at run time and no GPU SDK at build time;
   `supportext_gpu_kernels()` embeds the kernel sources of

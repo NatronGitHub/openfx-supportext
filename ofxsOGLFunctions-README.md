@@ -40,6 +40,14 @@ The function *ofxsLoadOpenGLOnce()* is thread-safe and will do the work only onc
 
 Note that in that case you don't need to prefix your gl calls by **GL_GPU** you will directly use the functions loaded by GLAD. Using the **GL_GPU** prefix would just require 1 function pointer dereference which is slower than calling the function directly.
 
+If the plug-in renders in contexts of several versions, for example with
+[ofxsOGLRender.h](ofxsOGLRender.h), *ofxsLoadOpenGLOnce()* only has the
+functions of the first one. *ofxsLoadOpenGLForContext()* also loads those of the
+current context, up to OpenGL 3.3, and the same code with glad.h then works in
+each of them, on macOS too; *OFX::OGLContext::create()* calls it. See
+[ofxsOGLUtilities.h](ofxsOGLUtilities.h) for its limits. Don't use **GL_GPU**
+there: it keeps the functions of its first use.
+
 When using **GL_GPU**, call *ofxsLoadOpenGLOnce()* successfully before the
 first **GL_GPU::** call. **GL_GPU** copies the GLAD function pointers on its
 first use and does not refresh them. If GLAD has not been initialized yet,
