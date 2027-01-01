@@ -49,6 +49,8 @@
 // RampInteractHelper also works with a plug-in's own params (RampInteractParams: other names, another None option,
 // no Show Interact or Interactive Update param).
 // RampInteractHelperOldParams (openfx-misc's Ramp) drives the old param names.
+// A change of a param that only concerns the overlay (Show Interact, Interactive Update, HiDPI), as
+// ofxsRampDescribeParamsInteract() describes it, doesn't render again.
 // And a V1 draw action without a current OpenGL context (the host's error: the spec requires one)
 // returns kOfxStatReplyDefault and draws nothing, without any OpenGL call: legacy OpenGL calls
 // without a context crash (macOS) (#325).
@@ -1569,6 +1571,24 @@ testTransformGroup(bool hasGroupOpen)
     gHasGroupOpen = true;
 }
 
+// The params that only concern the overlay have kOfxParamPropEvaluateOnChange 0 (its default is 1).
+void
+testRampDescribe()
+{
+    for (bool oldParams : { false, true }) {
+        SxMock::Effect mock(NULL);
+        OFX::ImageEffectDescriptor desc( mock.handle() );
+        OFX::ofxsRampDescribeParamsInteract(desc, NULL, NULL, true, oldParams);
+        for (const char* name : { kParamRampInteractOpen, oldParams ? kParamRampInteractiveOld : kParamRampInteractive, kParamHiDPI }) {
+            const auto param = mock.params.params.find(name);
+            check(param != mock.params.params.end(), name, "the ramp's param is described");
+            if ( param != mock.params.params.end() ) {
+                check(param->second->props.i[kOfxParamPropEvaluateOnChange] == std::vector<int>{ 0 }, name, "its changes don't render again");
+            }
+        }
+    }
+}
+
 } // namespace
 
 int
@@ -1616,6 +1636,7 @@ main()
     testRampUnknownType( OFX::RampOverlayDescriptor().getMainEntry() );
     testRampOldParams( OFX::RampOverlayDescriptorOldParams().getMainEntry() );
     testRampOwnParams( OwnParamsRampOverlayDescriptor().getMainEntry() );
+    testRampDescribe();
     testTransformShowInteract();
     testTransformPage();
     testTransformPageOwnFirst(true);
