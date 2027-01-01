@@ -277,7 +277,9 @@ transform3x3ProcessGPU(const Transform3x3ProcessorBase& t,
 GPUApiSet
 Transform3x3GPUApis()
 {
-    return ofxsGPUAvailable( GPUApiSet{ GPUApiEnum::eGPUApiOpenCL, GPUApiEnum::eGPUApiMetal } );
+    // (the component GPU_CUDA defines OFXS_GPU_HAVE_CUDA, which ofxsGPUAvailable() sees, and embeds the kernels' CUDA
+    // binaries, on the same target: supportext_add_sources() refuses it after the kernels are embedded)
+    return ofxsGPUAvailable( GPUApiSet{ GPUApiEnum::eGPUApiOpenCL, GPUApiEnum::eGPUApiMetal, GPUApiEnum::eGPUApiCUDA } );
 }
 
 namespace {

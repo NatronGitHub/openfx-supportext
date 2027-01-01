@@ -8,7 +8,9 @@
 # - static: OBJECTS on a STATIC library, which would pass the objects on to its own consumers;
 # - noname: OBJECTS with no name after it;
 # - notobjects: OBJECTS naming a target that supportext_object_library() didn't make;
-# - gpustatic: TRANSFORM3X3_GPU on a STATIC library, whose link would leave out the object that registers the GPU render.
+# - gpustatic: TRANSFORM3X3_GPU on a STATIC library, whose link would leave out the object that registers the GPU render;
+# - cudalate: GPU_CUDA after TRANSFORM3X3_GPU has embedded its kernels, which would declare CUDA with no kernel for it
+#   (on Apple's platforms, GPU_CUDA itself is refused).
 cmake_minimum_required(VERSION 3.16)
 project(SupportExtObjectsTest CXX)
 include("${CMAKE_CURRENT_SOURCE_DIR}/../../../cmake/SupportExt.cmake")
@@ -36,6 +38,10 @@ elseif(CASE STREQUAL "noname")
 elseif(CASE STREQUAL "gpustatic")
   add_library(objects_gpustatic STATIC "${_src}")
   supportext_add_sources(objects_gpustatic COMPONENTS TRANSFORM3X3_GPU)
+elseif(CASE STREQUAL "cudalate")
+  add_library(objects_cudalate MODULE "${_src}")
+  supportext_add_sources(objects_cudalate COMPONENTS TRANSFORM3X3_GPU)
+  supportext_add_sources(objects_cudalate COMPONENTS GPU_CUDA)
 elseif(CASE STREQUAL "notobjects")
   add_library(objects_other MODULE "${_src}")
   supportext_add_sources(objects_other OBJECTS objects_like)

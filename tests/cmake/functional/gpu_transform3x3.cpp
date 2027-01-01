@@ -38,8 +38,9 @@
 //   ofxsGPUCopyMaskMix, within R12 and the mix's term (SxGPUCompare::closeMix); an 8-bit output refused with
 //   kOfxStatGPURenderFailed; and each path's kernel on a 61 x 53 window, which PoCL's CPU device would run as one
 //   work-group if the layer let it choose, at once and in bands of 4 rows, bit for bit (a failed launch a failed
-//   check); and, before the device opens, Transform3x3GPUApis() has OpenCL and Metal where the build has them, and
-//   never CUDA, and ofxsGPUDescribe() declares exactly that set; and the programs (transform3x3Kernels): each of the
+//   check); and, before the device opens, Transform3x3GPUApis() has OpenCL, Metal and CUDA where the build has them,
+//   CUDA exactly where the kernels' programs hold a CUDA binary (functional_gpu_transform3x3_device_cuda, and not
+//   functional_gpu_transform3x3_device), and ofxsGPUDescribe() declares exactly that set; and the programs (transform3x3Kernels): each of the
 //   per-pixel paths but None and each motion blur's kernel alone in its program, the small kernels (None, the pixel
 //   map's copy, the mask and Mix's copy and the other basic kernels) together, so that a render builds only what it
 //   launches (Section 7.4);
@@ -1561,8 +1562,8 @@ main()
     };
     {
         // Transform3x3GPUApis(), the one set that a plug-in version gives to ofxsGPUDescribe() and to its instances'
-        // GPU decision, which needs no device (so that it runs where the device test skips): OpenCL and Metal, those
-        // of them that the build has, and never CUDA
+        // GPU decision, which needs no device (so that it runs where the device test skips): OpenCL, Metal and CUDA,
+        // those of them that the build has
         const OFX::GPUApiSet apis = OFX::Transform3x3GPUApis();
         const OFX::GPUApiSet built = OFX::ofxsGPUAvailable( OFX::GPUApiSet{ OFX::GPUApiEnum::eGPUApiOpenCL,
                                                                             OFX::GPUApiEnum::eGPUApiMetal } );
@@ -1570,7 +1571,19 @@ main()
                        "Transform3x3GPUApis() has OpenCL where the build has it");
         SxCheck::check(apis.contains(OFX::GPUApiEnum::eGPUApiMetal) == built.contains(OFX::GPUApiEnum::eGPUApiMetal),
                        "Transform3x3GPUApis() has Metal where the build has it");
-        SxCheck::check(!apis.contains(OFX::GPUApiEnum::eGPUApiCUDA), "Transform3x3GPUApis() has no CUDA");
+        for (const char* k : { "ofxsGPUTransformNone", "ofxsGPUTransformSuper", "ofxsGPUTransformExact",
+                               "ofxsGPUTransformFeline", "ofxsGPUTransformMotionBlurNone",
+                               "ofxsGPUTransformMotionBlurSuper", "ofxsGPUTransformMotionBlurExact",
+                               "ofxsGPUTransformMotionBlurFeline" }) {
+            const OFX::GPUKernelBinaries* const b = OFX::transform3x3Kernels(k).binaries;
+            SxCheck::check(apis.contains(OFX::GPUApiEnum::eGPUApiCUDA) == (b && b->cuda.data && b->cuda.size > 0),
+                           std::string("Transform3x3GPUApis() has CUDA exactly where the build embeds ") + k + " for CUDA");
+        }
+#ifdef SX_TRANSFORM3X3_CUDA
+        SxCheck::check(apis.contains(OFX::GPUApiEnum::eGPUApiCUDA), "Transform3x3GPUApis() has CUDA with GPU_CUDA");
+#else
+        SxCheck::check(!apis.contains(OFX::GPUApiEnum::eGPUApiCUDA), "Transform3x3GPUApis() has no CUDA without GPU_CUDA");
+#endif
         checkPrograms();
         // the describe declares exactly that set
         SxMock::Effect d(NULL);
@@ -1579,7 +1592,8 @@ main()
         const std::vector<std::string> yes{ "true" };
         SxCheck::check( apis.contains(OFX::GPUApiEnum::eGPUApiOpenCL) == (d.props.s[kOfxImageEffectPropOpenCLRenderSupported] == yes) &&
                         apis.contains(OFX::GPUApiEnum::eGPUApiMetal) == (d.props.s[kOfxImageEffectPropMetalRenderSupported] == yes) &&
-                        d.props.s[kOfxImageEffectPropCudaRenderSupported] != yes,
+                        apis.contains(OFX::GPUApiEnum::eGPUApiCUDA) == (d.props.s[kOfxImageEffectPropCudaRenderSupported] == yes) &&
+                        apis.contains(OFX::GPUApiEnum::eGPUApiCUDA) == (d.props.s[kOfxImageEffectPropCudaStreamSupported] == yes),
                         "ofxsGPUDescribe(desc, Transform3x3GPUApis()) declares that set" );
     }
     std::string why;

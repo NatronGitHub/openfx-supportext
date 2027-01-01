@@ -370,15 +370,14 @@ void Transform3x3Describe(OFX::ImageEffectDescriptor &desc, bool masked);
 
 #ifdef OFXS_TRANSFORM3X3_GPU
 // The GPU render of Transform3x3Plugin (ofxsTransform3x3GPU.cpp, in the TRANSFORM3X3_GPU component, which defines
-// OFXS_TRANSFORM3X3_GPU). Transform3x3GPUApis() is the one list of its APIs: OpenCL and Metal, of which it keeps those
-// that the build has and OFXS_GPU_DISABLE leaves on (ofxsGPUAvailable()). Not CUDA, although the render runs on it:
-// the plug-ins build no GPU_CUDA, and whether they will (the CUDA toolchain and its licence) is still to be decided.
+// OFXS_TRANSFORM3X3_GPU). Transform3x3GPUApis() is the one list of its APIs: OpenCL, Metal and CUDA, of which it keeps
+// those that the build has and OFXS_GPU_DISABLE leaves on (ofxsGPUAvailable()). The build has CUDA where the target that
+// has TRANSFORM3X3_GPU also has GPU_CUDA, which needs a clang with the NVPTX target and doesn't exist on Apple's
+// platforms (cmake/SupportExt.cmake); without it, the plug-in declares OpenCL or Metal only.
 // A plug-in version that renders on the GPU gives one set, Transform3x3GPUApis(), to ofxsGPUDescribe() in its describe
 // and to the Transform3x3Plugin constructor of its instances, whose GPU decision then declares those APIs on the
 // instance unless its parameters need the CPU, and refuses a GPU render of any other API; the other versions give
-// the empty set to their instances. A plug-in that builds GPU_CUDA may add CUDA to that one set, through
-// ofxsGPUAvailable() as Transform3x3GPUApis() does (the GPU decision doesn't filter the set that it is given), and
-// give it to both.
+// the empty set to their instances.
 OFX::GPUApiSet Transform3x3GPUApis();
 #endif
 

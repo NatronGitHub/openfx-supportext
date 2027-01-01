@@ -162,8 +162,10 @@ jobs:
           cmake -S tests/cmake -B "$RUNNER_TEMP/t" -G Ninja -DOPENFX_DIR="$PWD/openfx" -DSX_GPU_CUDA=ON \
             -DSUPPORTEXT_CUDA_CLANG="$(command -v clang++-${{ matrix.clang }})"
           cmake --build "$RUNNER_TEMP/t" -j"$(nproc)" --target functional_gpu_runtime_cuda functional_gpu_unload_cuda \
-            functional_gpu_unload_cuda_module functional_gpu_resample_device_cuda functional_gpu_transform3x3_device_cuda
-          ctest --test-dir "$RUNNER_TEMP/t" -R 'functional_gpu_(runtime|unload|resample_device|transform3x3_device)_cuda' \
+            functional_gpu_unload_cuda_module functional_gpu_resample_device_cuda functional_gpu_transform3x3_device_cuda \
+            functional_objects_gpu functional_objects_gpu_cuda
+          ctest --test-dir "$RUNNER_TEMP/t" \
+            -R 'functional_gpu_(runtime|unload|resample_device|transform3x3_device)_cuda|functional_objects_(gpu|cudalate)' \
             --output-on-failure --no-tests=error
           # the runner has no NVIDIA driver: the runtime, unload, resampling and Transform3x3 tests skip for that reason
           # only, and for no other

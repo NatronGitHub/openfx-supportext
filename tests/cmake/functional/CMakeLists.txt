@@ -920,6 +920,11 @@ if(SX_GPU_CUDA AND NOT APPLE AND NOT WIN32)
   target_link_libraries(functional_gpu_unload_cuda PRIVATE ${CMAKE_DL_LIBS} Threads::Threads)
   add_dependencies(functional_gpu_unload_cuda functional_gpu_unload_cuda_module)
   set_tests_properties(functional_gpu_unload_cuda PROPERTIES SKIP_REGULAR_EXPRESSION "SKIPPED: " TIMEOUT 900)
+  # functional_objects_gpu_cuda: functional_objects_gpu (4c above) with GPU_CUDA, on the same shared objects; no device
+  sx_test_program(functional_objects_gpu_cuda objects_gpu.cpp)
+  supportext_add_sources(functional_objects_gpu_cuda OBJECTS functional_objects
+                         COMPONENTS THREADS TRANSFORM3X3 TRANSFORM3X3_GPU GPU_CUDA)
+  target_compile_definitions(functional_objects_gpu_cuda PRIVATE SX_OBJECTS_GPU=1 SX_OBJECTS_CUDA=1)
 endif()
 # functional_gpu_runtime_hip and functional_gpu_unload_hip: the same programs with the component GPU_HIP, on a HIP
 # device (gpu_runtime_hip.cpp), with the provisional HIP properties (OFXS_GPU_PROVISIONAL_APIS, which only tests
@@ -1096,6 +1101,9 @@ foreach(_d IN LISTS _sx_resample_devices)
   sx_test_program(${_t3} gpu_transform3x3.cpp ${_file})
   supportext_add_sources(${_t3} COMPONENTS GPU ${_component} TRANSFORM3X3 TRANSFORM3X3_GPU GPU_REFERENCE)
   target_compile_definitions(${_t3} PRIVATE SX_TRANSFORM3X3_DEVICE=1)
+  if(_component STREQUAL "GPU_CUDA")
+    target_compile_definitions(${_t3} PRIVATE SX_TRANSFORM3X3_CUDA=1)
+  endif()
   if(_component MATCHES "GPU_HIP|GPU_SYCL")
     target_compile_definitions(${_t3} PRIVATE OFXS_GPU_PROVISIONAL_APIS=1)
   endif()
