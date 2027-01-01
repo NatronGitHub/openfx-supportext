@@ -51,7 +51,8 @@ existing projects in all four repositories.
   [tools/glad/README.md](tools/glad/README.md)), except the hand-written
   `gladegl.*`; `ofxsOGLFunctions*` (see
   [ofxsOGLFunctions-README.md](ofxsOGLFunctions-README.md)),
-  `ofxsOGLTextRenderer`, `ofxsOGLUtilities`.
+  `ofxsOGLTextRenderer`, `ofxsOGLUtilities`, `ofxsOGLRender` (renders in an
+  OpenGL 2.1 or a core-profile context).
 - **Threads**: `ofxsThreadSuite` (a fallback multithread suite with C++11
   threads, and the OpenMP runtime pin of `ofxsOpenMP.cpp`), `ofxsPinLibrary`
   (keeps a shared library loaded after the plug-in is unloaded).

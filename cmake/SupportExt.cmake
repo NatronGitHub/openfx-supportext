@@ -47,7 +47,8 @@
 #   TRACKING            ofxsTracking.cpp (+ OVERLAY: its header includes ofxsOverlayDraw.h)
 #   OGL_FUNCTIONS       ofxsOGLFunctions_gl.cpp (the GL_GPU function table, + glad)
 #   EGL                 glad/gladegl.cpp, the EGL loader (links ${CMAKE_DL_LIBS}); it is
-#                       an empty file on Windows, Cygwin, macOS and Haiku
+#                       an empty file on Windows, Cygwin, macOS and Haiku. Elsewhere, it needs EGL/egl.h at build time:
+#                       libegl-dev on Ubuntu, libglvnd-devel (which mesa-libGL-devel brings in) on Rocky Linux 9
 #   PIN_LIBRARY         ofxsPinLibrary.cpp, OFX::ofxsPinLibraryOf() of ofxsPinLibrary.h, which keeps a shared
 #                       library loaded after the plug-in is unloaded (links ${CMAKE_DL_LIBS})
 #   OPENMP              ofxsOpenMP.cpp, OFX::ofxsPinOpenMPRuntime() of ofxsThreadSuite.h (+ PIN_LIBRARY);
@@ -55,6 +56,9 @@
 #   GRAINFIT            ofxsGrainFit.cpp (grain parameter fitting, OFX::GrainFit; no OFX dependency),
 #                       with pocketfft (supportext_pocketfft() below, NO_MULTITHREADING); its OFX side,
 #                       the header-only ofxsGrainAnalyze.h (analyzeSample(), describeFit()...), needs openfx::Support
+#   OGL_RENDER          ofxsOGLRender.cpp, OpenGL renders in the kind of context that the plug-in asks for, 2.1 or core
+#                       profile: the host's, or on macOS a core-profile one that shares images with it in GPU memory;
+#                       brings in OPENGL, and on macOS links the IOSurface and CoreFoundation frameworks; not in ALL
 #   GPU                 ofxsGPU.cpp and its backend, the GPU layer's device interface (ofxsGPU.h, doc/gpu-layer.md):
 #                       ofxsGPUMetal.cpp on Apple's platforms (C++ over the Objective-C runtime's C API, with no
 #                       Objective-C metadata, so that macOS can unload the plug-in; links the Metal, Foundation and
@@ -104,7 +108,7 @@
 #                       registering object the linker would leave out; give GPU_CUDA, GPU_HIP and GPU_SYCL in the
 #                       same supportext_add_sources() call or an earlier one; not in ALL
 # Options:
-#   ALL     every component above but GPU and GPU_REFERENCE, plus OPENGL (not OSMESA); GRAINFIT downloads pocketfft
+#   ALL     every component above but those said not to be in it, plus OPENGL (not OSMESA); GRAINFIT downloads pocketfft
 #           unless -DSUPPORTEXT_POCKETFFT=<path> gives it (offline builds)
 #   OPENGL  the OpenGL loader: glad/glad.cpp ofxsOGLUtilities.cpp, plus EGL, which
 #           ofxsOGLUtilities uses on Linux and the BSDs (Wayland)
@@ -416,7 +420,7 @@ function(supportext_add_sources TARGET)
       OGL_FUNCTIONS EGL PIN_LIBRARY OPENMP GRAINFIT)
   set(_internal GLAD OPENGL OSMESA)
   # components that ALL leaves out
-  set(_optional GPU GPU_REFERENCE GPU_CUDA GPU_HIP GPU_SYCL TRANSFORM3X3_GPU)
+  set(_optional OGL_RENDER GPU GPU_REFERENCE GPU_CUDA GPU_HIP GPU_SYCL TRANSFORM3X3_GPU)
   set(_THREADS_SOURCES            ofxsThreadSuite.cpp)
   set(_FILEOPEN_SOURCES           ofxsFileOpen.cpp)
   set(_LUT_SOURCES                ofxsLut.cpp)
@@ -446,6 +450,8 @@ function(supportext_add_sources TARGET)
   set(_OPENGL_DEPENDS             GLAD EGL)
   set(_EGL_SOURCES                glad/gladegl.cpp)
   set(_OSMESA_SOURCES             ofxsOGLFunctions_mesa.cpp)
+  set(_OGL_RENDER_SOURCES         ofxsOGLRender.cpp)
+  set(_OGL_RENDER_DEPENDS         OPENGL)
   set(_PIN_LIBRARY_SOURCES        ofxsPinLibrary.cpp)
   set(_OPENMP_SOURCES             ofxsOpenMP.cpp)
   set(_OPENMP_DEPENDS             PIN_LIBRARY)
@@ -533,6 +539,11 @@ function(supportext_add_sources TARGET)
   if("GRAINFIT" IN_LIST _done AND NOT "GRAINFIT" IN_LIST _added)
     # the analysis needs no thread, and the plug-ins stay unloadable on every platform
     supportext_pocketfft(${TARGET} NO_MULTITHREADING)
+  endif()
+
+  if("OGL_RENDER" IN_LIST _done AND APPLE)
+    _supportext_link(${TARGET} "-framework IOSurface")
+    _supportext_link(${TARGET} "-framework CoreFoundation")
   endif()
 
   if("GPU" IN_LIST _done AND NOT "GPU" IN_LIST _added AND APPLE)

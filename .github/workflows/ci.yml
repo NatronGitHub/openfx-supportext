@@ -236,7 +236,9 @@ jobs:
             -DCMAKE_CXX_COMPILER=g++-14 -DSX_REQUIRE_UNLOAD_TEST=ON -DSX_REQUIRE_VECTOR_KERNEL=ON -DSX_REQUIRE_TWINS=ON
           # the tests run in parallel; the ones that build share the build tree and take turns (RESOURCE_LOCK)
           n="$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 4)"
+          # SX_GL_REQUIRE_CONTEXT: the contexts of Mesa (through EGL) that functional_ogl_render fails without
           CMAKE_BUILD_PARALLEL_LEVEL="$n" SX_GPU_EXPECT_REFUSAL=CL_FP_CORRECTLY_ROUNDED_DIVIDE_SQRT \
+            SX_GL_REQUIRE_CONTEXT="default compatibility core" \
             ctest --test-dir "$RUNNER_TEMP/supportext-cmake-tests" -R functional_ -j "$n" --timeout 900 --output-on-failure --no-tests=error
       - name: Renders that differ in NaN signs only
         # transform3x3_paths compares the two-pass render (scalar) with the per-pixel one (the vector kernel here)
@@ -249,6 +251,11 @@ jobs:
         run: |
           grep -E "^[0-9]+/[0-9]+ Testing: functional_transform3x3_paths|NaN signs only|^infinite samples:|^transform3x3 paths: [0-9]+ checks" \
             "$RUNNER_TEMP/supportext-cmake-tests/Testing/Temporary/LastTest.log"
+      - name: OpenGL contexts of functional_ogl_render
+        if: ${{ !cancelled() }}
+        timeout-minutes: 2
+        run: |
+          grep -E "^context: |^loader: " "$RUNNER_TEMP/supportext-cmake-tests/Testing/Temporary/LastTest.log"
       - name: Transform3x3 motion blur twins
         # as build-one.yml's step of the same name
         if: ${{ !cancelled() }}
@@ -416,6 +423,16 @@ jobs:
           $m = Select-String -Path "$env:RUNNER_TEMP/supportext-cmake-tests/Testing/Temporary/LastTest.log" `
             -Pattern '^[0-9]+/[0-9]+ Testing: functional_gpu_transform3x3|twin: [1-9]|, [1-9][0-9]* of its class past R12|^XFAIL: motion blur|^motion blur twins:|^Feline on the special plate:'
           if (-not $m) { echo "::error::no Transform3x3 motion blur twins in ctest's log"; exit 1 }
+          $m | ForEach-Object { $_.Line }
+      - name: OpenGL contexts of functional_ogl_render
+        # the runner should only have OpenGL 1.1: the test then checks that the renders are refused, and skips
+        if: ${{ !cancelled() && steps.functional.outcome != 'skipped' }}
+        timeout-minutes: 2
+        shell: pwsh
+        run: |
+          $m = Select-String -Path "$env:RUNNER_TEMP/supportext-cmake-tests/Testing/Temporary/LastTest.log" `
+            -Pattern '^context: |^loader: |^SKIPPED: no context of OpenGL'
+          if (-not $m) { echo "::error::no OpenGL contexts in ctest's log"; exit 1 }
           $m | ForEach-Object { $_.Line }
       - name: GPU reference cancellation counts
         # as build-one.yml's step of the same name

@@ -58,6 +58,8 @@ endif()
 #      below (section 8): on macOS, its Metal backend must leave no Objective-C metadata,
 #      which can keep an image loaded (dyld never unloads a dylib that has it;
 #      functional_gpu_no_objc checks the sections too).
+#    - ogl_render_plugin: OGL_RENDER, which ALL leaves out too, in a plug-in, with the same checks of its unload
+#      (functional_ogl_render_no_objc); THREADS brings in the OFX entry points, which it doesn't call.
 #    <name>|<sources>|<calls>|<expected>
 set(_cases
   "position_interact_brings_text|position.cpp|COMPONENTS POSITION_INTERACT|POSITION_INTERACT OVERLAY TEXT"
@@ -69,6 +71,7 @@ set(_cases
   "options_inside_components|opengl.cpp text.cpp|COMPONENTS THREADS OPENGL EGL TEXT FILEOPEN|THREADS OPENGL EGL TEXT FILEOPEN GLAD"
   "option_before_components_two_calls|opengl.cpp|OPENGL COMPONENTS LUT,COMPONENTS MULTIPLANE EGL|OPENGL GLAD EGL LUT MULTIPLANE"
   "openmp|openmp.cpp|COMPONENTS OPENMP|OPENMP PIN_LIBRARY"
+  "ogl_render_plugin|component_only.cpp|COMPONENTS THREADS OGL_RENDER|OGL_RENDER"
   "gpu_plugin|component_only.cpp|COMPONENTS GPU|GPU")
 foreach(_case IN LISTS _cases)
   string(REPLACE "|" ";" _fields "${_case}")
@@ -1054,8 +1057,12 @@ if(APPLE)
                      "-DBINARIES=$<TARGET_FILE:functional_gpu_unload_module>;$<TARGET_FILE:functional_gpu_plugin>"
                      -P "${CMAKE_CURRENT_SOURCE_DIR}/no_objc.cmake")
     set_tests_properties(functional_gpu_no_objc PROPERTIES FIXTURES_REQUIRED "functional_gpu_unload_module;functional_gpu_plugin")
+    add_test(NAME functional_ogl_render_no_objc
+             COMMAND "${CMAKE_COMMAND}" "-DOTOOL=${SX_OTOOL}" "-DBINARIES=$<TARGET_FILE:functional_ogl_render_plugin>"
+                     -P "${CMAKE_CURRENT_SOURCE_DIR}/no_objc.cmake")
+    set_tests_properties(functional_ogl_render_no_objc PROPERTIES FIXTURES_REQUIRED functional_ogl_render_plugin)
   else()
-    message(STATUS "functional_gpu_no_objc: no otool, not defined")
+    message(STATUS "functional_gpu_no_objc, functional_ogl_render_no_objc: no otool, not defined")
   endif()
 endif()
 # functional_gpu_resample_device: the same checks with the kernel on the device (Metal on Apple's platforms, OpenCL
@@ -1143,6 +1150,35 @@ supportext_add_sources(functional_choice_by_id COMPONENTS SHUTTER RAMP TRANSFORM
 find_package(Threads REQUIRED)
 target_link_libraries(functional_transform3x3_paths PRIVATE Threads::Threads)
 
+# functional_ogl_render: renders in the host's contexts that this system can make (OpenGL 2.1 or compatibility, and core
+# profile), for each kind that a plug-in can ask for (component OGL_RENDER): exact values both ways, the host's OpenGL
+# state and current context restored; and the loader, in contexts of several versions (see ogl_render.cpp).
+# "SKIPPED: " where the system can't make a context of OpenGL 2.1 or later (Windows without a driver or Mesa), unless the
+# environment variable SX_GL_REQUIRE_CONTEXT names the contexts that it is expected to make. In its own directory, where the
+# MinGW job puts Mesa's opengl32.dll: the other programs keep the system's.
+sx_test_program(functional_ogl_render ogl_render.cpp)
+supportext_add_sources(functional_ogl_render COMPONENTS OGL_RENDER)
+target_compile_definitions(functional_ogl_render PRIVATE $<$<BOOL:${APPLE}>:GL_SILENCE_DEPRECATION>)
+target_link_libraries(functional_ogl_render PRIVATE Threads::Threads)
+set_target_properties(functional_ogl_render PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/ogl_render")
+set_tests_properties(functional_ogl_render PROPERTIES SKIP_REGULAR_EXPRESSION "SKIPPED: ")
+# the same with a core-profile context as the first one that the loader sees
+add_test(NAME functional_ogl_render_core_first COMMAND functional_ogl_render core_first)
+set_tests_properties(functional_ogl_render_core_first PROPERTIES SKIP_REGULAR_EXPRESSION "SKIPPED: "
+                     FIXTURES_REQUIRED functional_ogl_render)
+# the renders alone: the first core-profile context is then the one that OGL_RENDER makes, and loads the functions of
+if(APPLE)
+  add_test(NAME functional_ogl_render_no_loader COMMAND functional_ogl_render no_loader)
+  set_tests_properties(functional_ogl_render_no_loader PROPERTIES SKIP_REGULAR_EXPRESSION "SKIPPED: "
+                       FIXTURES_REQUIRED functional_ogl_render)
+endif()
+# the same with Mesa's OpenGL 2.1, where a core profile is refused and the functions of OpenGL 3 are null pointers
+if(UNIX AND NOT APPLE)
+  add_test(NAME functional_ogl_render_2_1 COMMAND functional_ogl_render)
+  set_tests_properties(functional_ogl_render_2_1 PROPERTIES SKIP_REGULAR_EXPRESSION "SKIPPED: "
+                       FIXTURES_REQUIRED functional_ogl_render ENVIRONMENT "MESA_GL_VERSION_OVERRIDE=2.1")
+endif()
+
 # functional_pin_library: OFX::ofxsPinLibraryOf() (component PIN_LIBRARY) keeps a library loaded after the module that
 # pinned it is unloaded, while the module itself unloads; without the pin, the library is unloaded with the module (see
 # pin_library.cpp). The library is functional_pin_library_target, which only the module uses; the module pins it by
@@ -1175,4 +1211,5 @@ add_dependencies(functional_pin_library functional_pin_library_module)
 #    alone, no OFX::ImageEffect code: no entry points), and are left out.
 sx_test_unload(functional_parent functional_position_interact_brings_text functional_transform_interact_brings_text
                functional_all_with_opengl functional_options_inside_components
-               functional_option_before_components_two_calls functional_sibling_b functional_gpu_plugin)
+               functional_option_before_components_two_calls functional_sibling_b functional_gpu_plugin
+               functional_ogl_render_plugin)

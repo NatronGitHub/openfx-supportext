@@ -24,12 +24,14 @@
 namespace OFX {
 /**
  * @brief Loads OpenGL functions using GLAD so that they are available if using glad.h or ofxsOGLFunctions.h
- * Note: once loading succeeds, subsequent calls to this function do nothing (a failed load is retried).
+ * Note: once loading succeeds, subsequent calls to this function do nothing (a failed load is retried). On macOS, if only a
+ * core-profile context was loaded, the first call in an OpenGL 2.1 one also loads what that one has.
  * This is thread-safe (protected by a mutex).
  * An OpenGL context MUST be bound when calling this function. A good place to call it is in the
  * draw function of an interact (if you only use interacts) or in the contextAttached action of your
  * plug-in if you support OpenGL rendering.
- * Note that the OpenGL version loaded is the one specified when generating glad.h
+ * Note that the OpenGL version loaded is the one specified when generating glad.h (3.3), or that of the context if it
+ * is lower: the functions of later versions are null pointers.
  * @returns true if OpenGL was load successfully, false otherwise.
  * Reasons for failure might be:
  * - opengl32.dll was not found, or libGL.so was not found or OpenGL.framework was not found
@@ -41,15 +43,32 @@ namespace OFX {
 bool ofxsLoadOpenGLOnce();
 
 /**
+ * @brief ofxsLoadOpenGLOnce(), then, if the current context has a later OpenGL version than the contexts loaded before,
+ * loads its functions too (up to 3.3). Nothing is unloaded: what an earlier context had stays, and a later context of a
+ * lower version loses nothing. Code that uses glad.h then works in each of these contexts, with the functions of its version,
+ * in any order: on macOS, glBindVertexArray() and the three functions that go with it are those of the current context.
+ * An OpenGL context MUST be current at each call.
+ * @returns false if there is no current context, or if functions of its version (up to 3.3) are missing.
+ * Limits of a second load:
+ * - other threads can call OpenGL meanwhile where a function has one address for all contexts: GLX, EGL and macOS. On Windows,
+ *   an address belongs to a pixel format, and two contexts of different drivers can't share glad's functions;
+ * - meanwhile, the variables GLVersion and GLAD_GL_* of glad.h may be 0: use the functions below, which wait for the load;
+ * - GL_GPU (ofxsOGLFunctions.h) copies the functions at its first use, and gets none of a later load.
+ **/
+bool ofxsLoadOpenGLForContext();
+
+/**
  * @brief Returns the OpenGL major version loaded by GLAD. This is the version of the client driver
- * and may differ from the version for which GLAD was generated.
+ * and may differ from the version for which GLAD was generated. With several contexts, this is that of the first one (on
+ * macOS, that of the OpenGL 2.1 one, if any).
  * Note: ofxsLoadOpenGLOnce() must have been called at least once prior to calling this function.
  **/
 int getOpenGLMajorVersion();
 
 /**
  * @brief Returns the OpenGL minor version loaded by GLAD. This is the version of the client driver
- * and may differ from the version for which GLAD was generated.
+ * and may differ from the version for which GLAD was generated. With several contexts, this is that of the first one (on
+ * macOS, that of the OpenGL 2.1 one, if any).
  * Note: ofxsLoadOpenGLOnce() must have been called at least once prior to calling this function.
  **/
 int getOpenGLMinorVersion();
