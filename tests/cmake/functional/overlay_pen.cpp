@@ -1319,6 +1319,16 @@ testTransformPage()
         page.i[kOfxParamPropEnabled] = { 1 };
         t.motion(141., 130.);
         check(t.writes() == writes, id, "a drag that the tab's closing interrupts sets nothing more");
+        // closed, and opened again before pen up: the drag doesn't go on
+        t.down(t.value(kParamTransformTranslate) + 101., t.value(kParamTransformTranslate, 1) + 100.);
+        t.motion(151., 140.);
+        const int before2 = t.writes();
+        page.i[kOfxParamPropEnabled] = { 0 };
+        t.motion(156., 145.);
+        page.i[kOfxParamPropEnabled] = { 1 };
+        t.motion(161., 150.);
+        t.up(161., 150.);
+        check(t.writes() == before2, id, "nor if the tab is opened again during the drag");
     }
 }
 
@@ -1400,6 +1410,25 @@ testTransformOwnHidden()
         check(!gOwnDrag, id, "the plug-in's drag ends with the helper's");
         check(t.writes("own") - own == (end == 0) && t.writes(kParamTransformTranslate) - translate == (end == 0), id,
               "set by the whole drag only");
+    }
+    // hidden during a drag whose pen up never comes: a motion or a press there ends it, and it doesn't go on once shown again
+    for (int press = 0; press < 2; ++press) {
+        const int writes = t.writes();
+        const double x = t.value(kParamTransformTranslate) + 101.;
+        t.down(x, 100.);
+        t.motion(x + 20., 100.);
+        check(gOwnDrag, id, "a drag");
+        t.setParam("autoSize", 1);
+        if (press) {
+            t.down(x + 200., 300.);
+        } else {
+            t.motion(x + 200., 300.);
+        }
+        check(!gOwnDrag, id, "a pen action while hidden ends the plug-in's drag");
+        t.setParam("autoSize", 0);
+        t.motion(x + 300., 100.);
+        t.up(x + 300., 100.);
+        check(t.writes() == writes, id, "the drag doesn't go on once shown again");
     }
 }
 
