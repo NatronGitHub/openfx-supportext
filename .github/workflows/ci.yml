@@ -122,10 +122,10 @@ jobs:
 
   # The CUDA backend's kernels, compiled by Ubuntu's clang 18, 19 and 20 (the matrix) into PTX, with LLVM libc's float
   # math (third_party/llvm-libc) and no file of NVIDIA's (doc/gpu-layer.md, Section 6.5); nothing is downloaded from
-  # NVIDIA. No release builds these backends yet. The runner has no NVIDIA GPU or driver: the CUDA tests build (with the
-  # PTX check: no external symbol, PTX ISA 8.0 or older) and skip ("SKIPPED: no CUDA driver"), which checks the
-  # backend's path on a host without the driver. Also checks that the vendored LLVM libc files are the complete closure
-  # of their wrapper.
+  # NVIDIA. functional_gpu_ptx checks that, and that the PTX is the same on a Windows host. The runner has no NVIDIA
+  # GPU or driver: the CUDA tests build (with the PTX check: no external symbol, PTX ISA 8.0 or older) and skip
+  # ("SKIPPED: no CUDA driver"), which checks the backend's path on a host without the driver. Also checks that the
+  # vendored LLVM libc files are the complete closure of their wrapper.
   cuda:
     name: Ubuntu 24.04 (CUDA kernels, clang ${{ matrix.clang }} to PTX)
     # not on drafts, nor on pull requests labelled ci:skip (only Windows runs then)
@@ -165,15 +165,15 @@ jobs:
             functional_gpu_unload_cuda_module functional_gpu_resample_device_cuda functional_gpu_transform3x3_device_cuda \
             functional_objects_gpu functional_objects_gpu_cuda
           ctest --test-dir "$RUNNER_TEMP/t" \
-            -R 'functional_gpu_(runtime|unload|resample_device|transform3x3_device)_cuda|functional_objects_(gpu|cudalate)' \
+            -R 'functional_gpu_(runtime|unload|resample_device|transform3x3_device)_cuda|functional_objects_(gpu|cudalate)|functional_gpu_ptx' \
             --output-on-failure --no-tests=error
           # the runner has no NVIDIA driver: the runtime, unload, resampling and Transform3x3 tests skip for that reason
           # only, and for no other
           log="$RUNNER_TEMP/t/Testing/Temporary/LastTest.log"
           # (the tests' own lines start with "SKIPPED: "; ctest's "Skip regular expression found" lines don't)
           grep '^SKIPPED: ' "$log"
-          test "$(grep -c '^SKIPPED: .*no CUDA driver (libcuda.so.1)' "$log")" -eq 4
-          if grep '^SKIPPED: ' "$log" | grep -v 'no CUDA driver (libcuda.so.1)'; then exit 1; fi
+          test "$(grep -c '^SKIPPED: .*no CUDA driver (libcuda.so.1' "$log")" -eq 4
+          if grep '^SKIPPED: ' "$log" | grep -v 'no CUDA driver (libcuda.so.1'; then exit 1; fi
 
   # GCC 14 on arm64 (aarch64), the compiler of Natron's Linux aarch64 packages, where ofxsFilter.h enables the
   # float RGBA vector kernel: the CMake helper tests only (tests/cmake, whose functional_vector_identity compares that
@@ -367,12 +367,15 @@ jobs:
         # NatronGitHub/Natron#2949): every C and C++ compile of the tree (ninja -t commands: the test
         # targets, the SupportExt sources in them, openfx's; the compiles are the commands with
         # "-c <source>", which cl accepts as /c, not the custom commands that name a source, such as
-        # the GPU kernel embedding) must have it; none is left out.
+        # the GPU kernel embedding) must have it; none is left out. With SX_GPU_CUDA, the CUDA kernels too, made into
+        # PTX by the runner's LLVM (its official Windows build has the NVPTX target) as the plug-ins' Windows builds
+        # make them, and compiled into the tests by cl; no NVIDIA driver here, so the device tests skip
         run: |
           cmake -S tests/cmake -B "$env:RUNNER_TEMP/supportext-cmake-tests" -G Ninja -DOPENFX_DIR="$PWD/openfx" `
             -DCMAKE_CXX_COMPILER=cl -DCMAKE_BUILD_TYPE=Release -DOFX_X86_64_V2=ON `
             -DSX_REQUIRE_CMAKE3=ON "-DSX_CMAKE3=$env:RUNNER_TEMP/cmake3/Scripts/cmake.exe" `
-            -DSX_REQUIRE_TWINS=ON "-DPython3_EXECUTABLE=$env:RUNNER_TEMP/cmake3/Scripts/python.exe"
+            -DSX_REQUIRE_TWINS=ON "-DPython3_EXECUTABLE=$env:RUNNER_TEMP/cmake3/Scripts/python.exe" `
+            -DSX_GPU_CUDA=ON "-DSUPPORTEXT_CUDA_CLANG=$($env:ProgramFiles.Replace('\', '/'))/LLVM/bin/clang++.exe"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $cmds = @(ninja -C "$env:RUNNER_TEMP/supportext-cmake-tests" -t commands | Where-Object { $_ -match ' -c [^ ]+\.(c|cpp)( |$)' })
           $v2 = @($cmds | Where-Object { $_.Contains('/arch:SSE4.2') })
@@ -382,6 +385,11 @@ jobs:
           $env:CMAKE_BUILD_PARALLEL_LEVEL = "$env:NUMBER_OF_PROCESSORS"
           ctest --test-dir "$env:RUNNER_TEMP/supportext-cmake-tests" -R functional_ -j $env:NUMBER_OF_PROCESSORS --timeout 900 --output-on-failure --no-tests=error
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          # the runtime, resampling and Transform3x3 tests on CUDA skip, for want of a driver and for no other reason
+          $skips = @(Select-String -Path "$env:RUNNER_TEMP/supportext-cmake-tests/Testing/Temporary/LastTest.log" -Pattern '^SKIPPED: .*CUDA')
+          $skips | ForEach-Object { $_.Line }
+          $nodriver = @($skips | Where-Object { $_.Line.Contains('no CUDA driver (') })
+          if ($skips.Count -ne 3 -or $nodriver.Count -ne 3) { echo "::error::not the 3 skips of the CUDA tests for want of a driver"; exit 1 }
       - name: Rows against the reference host
         # as build-one.yml's step of the same name
         if: ${{ !cancelled() && steps.functional.outcome != 'skipped' }}

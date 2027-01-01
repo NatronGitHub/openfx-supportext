@@ -70,7 +70,7 @@ jobs:
       - name: Setup MSYS2 UCRT64
         # python and python-numpy: the Python of the twin tests (functional_grain_fit_twin needs numpy,
         # functional_sector_star_twin only Python); pocl: a CPU OpenCL device for functional_gpu_runtime (registered
-        # below)
+        # below); clang: the CUDA kernels' compiler (the step "CUDA kernels"), and functional_gpu_dialect_opencl's
         id: msys2
         if: runner.os == 'Windows'
         uses: msys2/setup-msys2@v2
@@ -81,7 +81,7 @@ jobs:
           install: >-
             git base-devel mingw-w64-ucrt-x86_64-cc mingw-w64-ucrt-x86_64-cmake mingw-w64-ucrt-x86_64-ninja
             mingw-w64-ucrt-x86_64-expat mingw-w64-ucrt-x86_64-ccache mingw-w64-ucrt-x86_64-python
-            mingw-w64-ucrt-x86_64-python-numpy mingw-w64-ucrt-x86_64-pocl
+            mingw-w64-ucrt-x86_64-python-numpy mingw-w64-ucrt-x86_64-pocl mingw-w64-ucrt-x86_64-clang
       - name: PoCL as an OpenCL device (Windows)
         # ofxsGPUOpenCL.cpp loads OpenCL.dll from System32 only (doc/gpu-layer.md, Section 6.2): the runner's Khronos ICD
         # loader, which finds its devices in the registry (HKLM\SOFTWARE\Khronos\OpenCL\Vendors, a DWORD 0 named by
@@ -226,6 +226,11 @@ jobs:
           fi
           CMAKE_BUILD_PARALLEL_LEVEL="$n" SX_GPU_REQUIRE_DEVICE="$require" \
             ctest --test-dir "$RUNNER_TEMP/supportext-cmake-tests" -R functional_ -j "$n" --timeout 900 --output-on-failure --no-tests=error
+      - name: CUDA kernels, by MSYS2's clang (Windows)
+        # functional_gpu_ptx alone (the cuda and msvc jobs of ci.yml build the CUDA tests): the PTX that a plug-in built
+        # with MSYS2 embeds, made by its clang, the newest release, before Linux has it
+        if: ${{ !cancelled() && runner.os == 'Windows' && steps.functional.outcome != 'skipped' }}
+        run: cmake "-DWORK=$(cygpath -m "$RUNNER_TEMP")/ptx" -DCXX=g++ "-DCLANG=$(cygpath -m "$(command -v clang++)")" -P tests/cmake/ptx/check.cmake
       - name: Rows against the reference host
         # functional_rows_reference's and functional_rows_compat's largest difference per scene, from which their twins
         # are set (just above the largest over the CI platforms): printed here, since ctest shows a passing test's
