@@ -36,7 +36,8 @@
 // - ofxsTransformDescribePage(), described on the fake host: in Natron, a page, whose enabled state shows the overlay
 //   (shown if the host lacks the property), whatever Show Interact is, and whose closing stops a drag; in the other
 //   hosts, a group folded at first, whose folds set Show Interact, which the user can set too, and which corrects a fold
-//   that the host didn't tell of; on a host without kOfxParamPropGroupOpen, shown at first.
+//   that the host didn't tell of; on a host without kOfxParamPropGroupOpen, shown at first. With its two halves, a
+//   plug-in's own param comes before the transform's, and the rest is the same.
 //   ofxsTransformDescribeParams() alone defines no page and no group, and its overlay follows Show Interact only.
 // - key-action modifiers (OFX 1.4 hosts, no kOfxInteractPropKeyModifiers): Shift and Control from the key actions
 //   alone, during a drag too, their redraws, and their reset by loseFocus (testKeyActionModifiers).
@@ -1130,7 +1131,17 @@ public:
 
     bool has(const char* param) { return effect().params.params.count(param) != 0; }
 
-    SxMock::Props& props(const char* param) { return effect().params.params.at(param)->props; }
+    // a failed check and no property if there is no such param
+    SxMock::Props& props(const char* param)
+    {
+        if ( has(param) ) {
+            return effect().params.params[param]->props;
+        }
+        check(false, id(), (std::string("no param ") + param).c_str());
+        _none = SxMock::Props();
+
+        return _none;
+    }
 
     // -1 if the param doesn't have the property
     int prop(const char* param, const char* name)
@@ -1168,6 +1179,7 @@ public:
 
 private:
     std::unique_ptr<SxMock::OverlayEffect> _plugin;
+    SxMock::Props _none;
 };
 
 void
@@ -1249,6 +1261,47 @@ testTransformPage()
         t.motion(141., 130.);
         check(t.writes() == writes, id, "a drag that the tab's closing interrupts sets nothing more");
     }
+}
+
+// A plug-in's own param, before the Transform params in the page or the group
+void
+describeTransformPageOwnFirst(OFX::ImageEffectDescriptor& desc)
+{
+    const OFX::TransformPageDescriptor d = OFX::ofxsTransformDefinePage( desc, desc.definePageParam("Controls") );
+    OFX::BooleanParamDescriptor* own = desc.defineBooleanParam("own");
+    if (d.group) {
+        own->setParent(*d.group);
+    }
+    d.page->addChild(*own);
+    OFX::ofxsTransformDescribePageParams(desc, d, /*oldParams=*/ false, /*hasAmount=*/ false, /*noTranslate=*/ false);
+}
+
+void
+testTransformPageOwnFirst(bool isNatron)
+{
+    const std::string id = std::string("transform_page/own_first/") + (isNatron ? "natron" : "group");
+    const char* const page = isNatron ? kParamTransformPage : "Controls";
+    OFX::getImageEffectHostDescription()->isNatron = isNatron;
+    std::vector<std::string> expected;
+    SxMock::Props showInteract;
+    { // (one session at a time)
+        DescribedSession whole(id, transformEntryV2(), describeTransformPage);
+        expected = whole.props(page).s[kOfxParamPropPageChild];
+        showInteract = whole.props(kParamTransformInteractOpen);
+    }
+    DescribedSession t(id, transformEntryV2(), describeTransformPageOwnFirst);
+    OFX::getImageEffectHostDescription()->isNatron = false;
+    std::vector<std::string> children = t.props(page).s[kOfxParamPropPageChild];
+    const auto own = std::find(children.begin(), children.end(), "own");
+    check(own - children.begin() == (isNatron ? 0 : 1) && own != children.end(), id, "first on the page, after the group if there is one");
+    if ( own != children.end() ) {
+        children.erase(own);
+    }
+    check(children == expected, id, "then the params of ofxsTransformDescribePage(), in its order");
+    check(t.has(kParamTransformGroup) == !isNatron, id, "a group, but in Natron");
+    check(t.props(kParamTransformInteractOpen).i == showInteract.i, id, "the same Show Interact");
+    t.setShowInteract(true);
+    check(t.shown(), id, "the overlay works");
 }
 
 void
@@ -1376,6 +1429,8 @@ main()
     testRampOwnParams( OwnParamsRampOverlayDescriptor().getMainEntry() );
     testTransformShowInteract();
     testTransformPage();
+    testTransformPageOwnFirst(true);
+    testTransformPageOwnFirst(false);
     testTransformGroup(true);
     testTransformGroup(false);
 

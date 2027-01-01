@@ -137,7 +137,7 @@ ofxsTransformGetScale(const OfxPointD &scaleParam,
 /// add Transform params. page and group are optional
 void ofxsTransformDescribeParams(OFX::ImageEffectDescriptor &desc, OFX::PageParamDescriptor *page, OFX::GroupParamDescriptor *group, bool isOpen, bool oldParams, bool hasAmount, bool noTranslate);
 
-/// Where ofxsTransformDescribePage() put the transform: the page of its params, and their group, NULL in Natron.
+/// Where ofxsTransformDefinePage() puts the transform: the page of its params, and their group, NULL in Natron.
 /// The plug-in adds its other transform params there (setParent() if there is a group, then addChild()).
 struct TransformPageDescriptor
 {
@@ -155,8 +155,17 @@ struct TransformPageDescriptor
 ///
 /// TransformInteractHelper finds the page by itself. For the group, the plug-in also has a TransformGroupFolds: without
 /// it, nothing is missing in Natron, but in the other hosts the overlay stays hidden when the user unfolds the group,
-/// until Show Interact is checked. The other arguments are those of ofxsTransformDescribeParams().
+/// until Show Interact is checked. The other arguments are those of ofxsTransformDescribeParams(). To put params of the
+/// plug-in before the Transform params, see ofxsTransformDefinePage() below.
 TransformPageDescriptor ofxsTransformDescribePage(OFX::ImageEffectDescriptor &desc, OFX::PageParamDescriptor *page, bool oldParams, bool hasAmount, bool noTranslate);
+
+/// The two halves of ofxsTransformDescribePage(), for a plug-in that puts params of its own before the Transform params:
+/// define the page or the group, add those params to it, then add the Transform params to it. where is what
+/// ofxsTransformDefinePage() returned, and the group must stay folded, since the overlay is hidden at first. The second
+/// half replaces ofxsTransformDescribeParams(), which would leave Show Interact secret in the group. In the other hosts
+/// than Natron, the page returned is the one given, which may be NULL.
+TransformPageDescriptor ofxsTransformDefinePage(OFX::ImageEffectDescriptor &desc, OFX::PageParamDescriptor *page);
+void ofxsTransformDescribePageParams(OFX::ImageEffectDescriptor &desc, const TransformPageDescriptor &where, bool oldParams, bool hasAmount, bool noTranslate);
 
 /// Sets Show Interact from the folds of the group of ofxsTransformDescribePage(). A member of the effect, which calls its
 /// changedParam() from its own. Does nothing in Natron, which has no such group.
