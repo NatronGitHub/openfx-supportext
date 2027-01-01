@@ -209,6 +209,8 @@ A kernel source does not use:
 
   None of these names may be used for a variable, field or function.
 
+**Copies of large structs.** A kernel may copy a `struct` from its parameter block or from a buffer by assignment. One of 128 bytes or more needs a copy constructor and an assignment operator of its own for CUDA and HIP, as `OfxsGPUTransformMatrix` has in `gpu/ofxsGPUParams.h`, which copy it member by member. Without them, clang compiles the copy for CUDA into a loop over single bytes ([LLVM's NVPTX copies](#ref-llvm-aggr)), and a copy from the parameter block makes it copy the whole block to the stack first. The result is the same, only slower, so no test fails. For this matrix, of 184 bytes, they take 28 % off the time of Exact's kernel with Cubic on a Tesla T4, and 14 % with Lanczos6. They are compiled in device code only, so that the host's `struct` stays trivially copyable.
+
 SYCL 2020 device code accepts everything above, and adds rules that OpenCL C 1.2 doesn't enforce itself ([SYCL](#ref-sycl), §5.4, "Language restrictions for device functions"). A kernel source therefore also has:
 
 - no function-local `static` variable. SYCL allows a variable of static storage duration only if it is `const` or `constexpr` and constant-initialized; the dialect has no use for even those;
@@ -1305,6 +1307,8 @@ The NatronGitHub fork, https://github.com/NatronGitHub/openfx at 0da426945cb8ff6
 <a id="ref-deflate"></a>**[RFC 1951]** P. Deutsch, *DEFLATE Compressed Data Format Specification version 1.3*, RFC 1951, 1996, https://www.rfc-editor.org/rfc/rfc1951, and *GZIP file format specification version 4.3*, RFC 1952, 1996, https://www.rfc-editor.org/rfc/rfc1952. ↩ [§5](#5-embedding-the-kernels-with-cmake)
 
 <a id="ref-puff"></a>**[puff]** M. Adler, *puff*, version 2.3, `contrib/puff/` of zlib 1.4, https://github.com/madler/zlib at commit 99623ef7097352da7993ba614161fd6a311e046e, zlib licence. ↩ [§5](#5-embedding-the-kernels-with-cmake)
+
+<a id="ref-llvm-aggr"></a>**[LLVM's NVPTX copies]** LLVM Project, `llvm/lib/Target/NVPTX/NVPTXLowerAggrCopies.cpp` at tag llvmorg-18.1.3, https://github.com/llvm/llvm-project/blob/llvmorg-18.1.3/llvm/lib/Target/NVPTX/NVPTXLowerAggrCopies.cpp (`MaxAggrCopySize = 128`: a larger or equal copy becomes a loop), and the loop's default type, `i8`, `TargetTransformInfoImplBase::getMemcpyLoopLoweringType` in `llvm/include/llvm/Analysis/TargetTransformInfoImpl.h` at the same tag. ↩ [§3.1](#31-the-language-subset)
 
 <a id="ref-llvm-libc"></a>**[LLVM libc]** The LLVM Project, LLVM libc, `libc/` of https://github.com/llvm/llvm-project at commit 030dab6fb7fee30e87fab64d9ba34ddbc280e89a (2026-12-27), Apache License v2.0 with LLVM Exceptions (https://llvm.org/LICENSE.txt): the header-only shared math (`libc/shared/math/*.h`, over `libc/src/__support/math/`), and its GPU documentation, https://libc.llvm.org/gpu/using.html. ↩ [§6.5](#65-cuda)
 
