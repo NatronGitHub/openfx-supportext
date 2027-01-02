@@ -377,7 +377,7 @@ The split's output is the same: with the same inputs, the renders of every path,
 
 **How the CUDA kernels read their parameters.** Two changes to the CUDA dialect make these kernels faster, with the same sources and the same output, bit for bit: each copies its transform's matrix member by member, where clang copied it one byte at a time ([doc/gpu-layer.md](gpu-layer.md), Section 3.1), and takes its parameter block by value, in constant memory, instead of from a buffer ([doc/gpu-layer.md](gpu-layer.md), Section 6.5). They also shrink the eight programs' PTX from 8.0 to 7.0 MB. The table gives the time of one launch over 1920x1080 on the Tesla T4 (RGBA float, 15 degrees, scale 1, Black Outside; driver 580.196.11, clang 18.1.3), the median of 10 launches, the same within 2 % in a second run:
 
-| Kernel | Filter | OpenCL | CUDA before | CUDA now |
+| Kernel | Filter | OpenCL | CUDA before | CUDA after |
 | --- | --- | ---: | ---: | ---: |
 | None | Cubic | 2.99 ms | 2.95 ms | 2.92 ms |
 | None | Lanczos6 | 12.4 ms | 15.4 ms | 12.5 ms |
@@ -390,7 +390,7 @@ The split's output is the same: with the same inputs, the renders of every path,
 
 The motion blur gains too. The table gives the time of the kernels of three frames of 1920x1080, with a large motion, scale 0.5 and Cubic, on the same T4: the median of four rounds, in which the versions ran in turn. "Two samples" is the version before each motion blur kernel called the sample at one place (above):
 
-| Motion blur | CUDA, two samples | CUDA before | CUDA now | OpenCL before | OpenCL now |
+| Motion blur | CUDA, two samples | CUDA before | CUDA after | OpenCL before | OpenCL after |
 | --- | ---: | ---: | ---: | ---: | ---: |
 | None | 0.52 s | 0.53 s | 0.43 s | 0.50 s | 0.50 s |
 | Supersampling | 3.00 s | 3.05 s | 1.75 s | 2.63 s | 2.62 s |
@@ -398,6 +398,17 @@ The motion blur gains too. The table gives the time of the kernels of three fram
 | Feline | 7.80 s | 7.81 s | 6.09 s | 7.58 s | 7.36 s |
 
 The host was shared: Feline's rounds and OpenCL's Exact vary by up to about 20 % from one to the next. By the fastest round of each, CUDA's times drop by 19 to 20 %, and by 43 % with Supersampling, and OpenCL's stay within 1 %. The frames of each API are the same, bit for bit, in the three versions. The buffers that the resampling and transform3x3 device tests read back are the same too, before and after the two changes, on CUDA and OpenCL.
+
+**The separable filters keep no array of samples.** The kernels stored the samples of each row, then the sums of the rows, in private arrays indexed in loops to the filter's support, which is known only at run time, so the arrays stayed in the stack's memory. They now add each sample to a running sum as they read it, in the same order, and remember the two nearest samples, which Deringing needs (`OfxsGPUPass` in `gpu/ofxsGPUResample.h`). With Lanczos6, the largest of these filters and the one measured, every kernel but Feline's gains from it. The table gives the time of one launch with Lanczos6, in the conditions of the first table above, the median of three rounds in which the versions ran in turn:
+
+| Kernel | OpenCL before | OpenCL after | CUDA before | CUDA after |
+| --- | ---: | ---: | ---: | ---: |
+| None | 12.3 ms | 9.67 ms | 12.4 ms | 9.67 ms |
+| Supersampling | 14.5 ms | 12.1 ms | 15.5 ms | 14.0 ms |
+| Exact | 14.4 ms | 12.1 ms | 15.6 ms | 13.9 ms |
+| Feline | 42.0 ms | 41.6 ms | 33.8 ms | 33.6 ms |
+
+On Metal (Apple M5 Pro), None, Exact and Supersampling take 5, 6 and 11 % less. With Cubic, every kernel's time stays within 1.5 % on the three APIs. The output is the same, bit for bit, in every buffer that the resampling and transform3x3 device tests read back, on the three APIs.
 
 ## 8. The Transform3x3 path
 
