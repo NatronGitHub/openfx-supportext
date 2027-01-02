@@ -524,6 +524,11 @@ sx_test_optimise(functional_rows_buffer)
 sx_test_program(functional_transform3x3_clamp transform3x3_clamp.cpp)
 target_include_directories(functional_transform3x3_clamp PRIVATE "${SX_SUPPORTEXT_DIR}")
 target_link_libraries(functional_transform3x3_clamp PRIVATE openfx::Support)
+# functional_transform3x3_placement: where a Transform is worth the GPU (ofxsTransform3x3Placement.h), on the timings of
+# both platforms whatever this one is: the timed transforms, those between and beyond them, and a transform that varies
+sx_test_program(functional_transform3x3_placement transform3x3_placement.cpp "${SX_SUPPORTEXT_DIR}/ofxsTransform3x3Placement.cpp")
+target_include_directories(functional_transform3x3_placement PRIVATE "${SX_SUPPORTEXT_DIR}")
+target_link_libraries(functional_transform3x3_placement PRIVATE openfx::Support)
 sx_test_program(functional_transform3x3_roi transform3x3_roi.cpp)
 supportext_add_sources(functional_transform3x3_roi COMPONENTS TRANSFORM3X3)
 # The *_sanitize programs: the same programs, built with -fsanitize=enum, which makes the load of an enum
