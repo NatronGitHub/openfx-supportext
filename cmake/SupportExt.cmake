@@ -30,8 +30,9 @@
 #   GPU_DECISION        ofxsGPUDecision.cpp, OFX::GPUInstanceDecision (the instance's GPU "supported" properties
 #                       and the render's check, doc/gpu-filters.md Section 9; needs no GPU backend)
 #   TRANSFORM3X3        ofxsTransform3x3.cpp ofxsTransform3x3Describe.cpp ofxsTransform3x3Render1.cpp to
-#                       ofxsTransform3x3Render4.cpp, Transform3x3Plugin, its render (one source per number
-#                       of components, compiled in parallel) and its describe helpers (+ SHUTTER, GPU_DECISION;
+#                       ofxsTransform3x3Render4.cpp ofxsTransform3x3Placement.cpp, Transform3x3Plugin, its
+#                       render (one source per number of components, compiled in parallel), its describe
+#                       helpers and where it is worth the GPU (+ SHUTTER, GPU_DECISION;
 #                       adds /bigobj with MSVC, -Wa,-mbig-obj with MinGW GCC); several plug-in targets can
 #                       share one compilation of it (supportext_object_library(), below)
 #   TEXT                ofxsOGLTextRenderer.cpp ofxsOGLFontData.cpp (ofxsOGLTextRenderer.h)
@@ -431,7 +432,8 @@ function(supportext_add_sources TARGET)
   set(_MULTIPLANE_SOURCES         ofxsMultiPlane.cpp ofxsMaskFromInput.cpp)
   set(_SHUTTER_SOURCES            ofxsShutter.cpp)
   set(_TRANSFORM3X3_SOURCES       ofxsTransform3x3.cpp ofxsTransform3x3Describe.cpp ofxsTransform3x3Render1.cpp
-                                  ofxsTransform3x3Render2.cpp ofxsTransform3x3Render3.cpp ofxsTransform3x3Render4.cpp)
+                                  ofxsTransform3x3Render2.cpp ofxsTransform3x3Render3.cpp ofxsTransform3x3Render4.cpp
+                                  ofxsTransform3x3Placement.cpp)
   set(_GPU_DECISION_SOURCES       ofxsGPUDecision.cpp)
   set(_TRANSFORM3X3_DEPENDS       SHUTTER GPU_DECISION)
   set(_TEXT_SOURCES               ofxsOGLTextRenderer.cpp ofxsOGLFontData.cpp)

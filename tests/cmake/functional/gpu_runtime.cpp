@@ -442,6 +442,26 @@ checkApis(SxGPU::Device& dev)
             check(d.props.s[kOfxImageEffectPropCudaStreamSupported] == std::vector<std::string>{ "true" }, "ofxsGPUDescribe declares CUDA streams");
         }
     }
+    // ofxsGPUDescribeOnlyInChain: the same APIs, with the property, or nothing on a host that refuses it (or with an
+    // openfx that lacks it)
+    for (bool takes : { true, false }) {
+        const char* const name = "NatronOfxImageEffectPropGPUPreference";
+        if (!takes) {
+            SxMock::refusedIntProperties().insert(name);
+        }
+#if defined(OFX_EXTENSIONS_NATRON) && defined(kNatronOfxImageEffectPropGPUPreference)
+        const bool chains = takes;
+#else
+        const bool chains = false;
+#endif
+        SxMock::Effect d(NULL);
+        OFX::ImageEffectDescriptor desc( d.handle() );
+        check(OFX::ofxsGPUDescribeOnlyInChain(desc, allApis()) == chains, "ofxsGPUDescribeOnlyInChain tells whether it declared");
+        check( (d.props.s[supportedProperty(api)] == std::vector<std::string>{ "true" }) == chains &&
+               (d.props.i[name] == std::vector<int>{ 1 }) == chains, "ofxsGPUDescribeOnlyInChain: the API and the property, or neither" );
+        check(!OFX::ofxsGPUDescribeOnlyInChain( desc, OFX::GPUApiSet() ), "ofxsGPUDescribeOnlyInChain without an API declares nothing");
+        SxMock::refusedIntProperties().clear();
+    }
     check(OFX::ofxsGPUApiFromArgs(a) == (inArgs ? api : GPUApiEnum::eGPUApiNone), "the API that the host enabled");
     OFX::RenderArguments two = a;
     two.isEnabledOpenCLRender = two.isEnabledMetalRender = two.isEnabledCudaRender = true;

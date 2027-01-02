@@ -27,6 +27,28 @@
 #include "ofxsGPUProvisional.h" // the HIP and SYCL properties, with OFXS_GPU_PROVISIONAL_APIS
 
 namespace OFX {
+namespace {
+// Sets kNatronOfxImageEffectPropGPUPreference on the instance. Returns whether the host took it: false too where openfx
+// lacks it, or without the Natron extensions
+bool
+setPreference(ImageEffect& effect,
+              GPUPlacementEnum placement)
+{
+#if defined(OFX_EXTENSIONS_NATRON) && defined(kNatronOfxImageEffectPropGPUPreference)
+    static_assert( (static_cast<int>(GPUPlacementEnum::eGPUPlacementGPU) == eGPUPreferenceAlone) &&
+                   (static_cast<int>(GPUPlacementEnum::eGPUPlacementOnlyInChain) == eGPUPreferenceInChain) &&
+                   (static_cast<int>(GPUPlacementEnum::eGPUPlacementCPU) == eGPUPreferenceCPU), "the same values" );
+
+    return effect.setGPUPreference( static_cast<GPUPreferenceEnum>(placement) );
+#else
+    (void)effect;
+    (void)placement;
+
+    return false;
+#endif
+}
+} // namespace
+
 GPUInstanceDecision::GPUInstanceDecision(ImageEffect& effect,
                                          const GPUApiSet& apis)
     : _effect(&effect)
@@ -61,10 +83,21 @@ GPUInstanceDecision::cpuWhen(std::initializer_list<ValueParam*> params,
     _rules.push_back( std::move(r) );
 }
 
-bool
-GPUInstanceDecision::varies(const Rule& r)
+void
+GPUInstanceDecision::placeWith(const std::vector<ValueParam*>& params,
+                               std::function<GPUPlacementEnum(double)> placement)
 {
-    for (ValueParam* param : r.params) {
+    _placementParams = params;
+    _placement = std::move(placement);
+}
+
+bool
+GPUInstanceDecision::varies(const std::vector<ValueParam*>& params)
+{
+    for (ValueParam* param : params) {
+        if (!param) {
+            continue;
+        }
         // a host that doesn't know kOfxParamPropIsAnimating: the parameter may vary (the decision is conservative)
         bool animating = true;
         try {
@@ -92,7 +125,14 @@ GPUInstanceDecision::update(double time)
         return;
     }
     // a rule turns the GPU off only while its own parameters are constant, so the time doesn't matter then
-    const bool on = std::none_of( _rules.begin(), _rules.end(), [time](const Rule& r) { return !varies(r) && r.needs(time); } );
+    bool on = std::none_of( _rules.begin(), _rules.end(), [time](const Rule& r) { return !varies(r.params) && r.needs(time); } );
+    if (_placement) {
+        // a slower GPU render is no reason for "false", which says that the GPU can't render: the host gets the hint, and
+        // chooses. Only a host that doesn't take the hint gets "false"
+        const GPUPlacementEnum placement = on ? _placement(time) : GPUPlacementEnum::eGPUPlacementGPU;
+        const bool hinted = setPreference(*_effect, placement);
+        on = on && ( hinted || (placement == GPUPlacementEnum::eGPUPlacementGPU) );
+    }
     // written whether the host gave the instance the descriptor's value, its own default or no property at all (the
     // setters don't throw then): what the plug-in declared, not what the instance holds, is what may be on
     if ( _apis.contains(GPUApiEnum::eGPUApiOpenCL) ) {
@@ -122,14 +162,12 @@ void
 GPUInstanceDecision::changedParam(const InstanceChangedArgs& args,
                                   const std::string& name)
 {
-    for (const Rule& r : _rules) {
-        for (const ValueParam* param : r.params) {
-            if (param->getName() == name) {
-                update(args.time);
-
-                return;
-            }
-        }
+    const auto reads = [&name](const std::vector<ValueParam*>& params) {
+        return std::any_of( params.begin(), params.end(), [&name](const ValueParam* p) { return p && (p->getName() == name); } );
+    };
+    if ( reads(_placementParams) ||
+         std::any_of( _rules.begin(), _rules.end(), [&reads](const Rule& r) { return reads(r.params); } ) ) {
+        update(args.time);
     }
 }
 

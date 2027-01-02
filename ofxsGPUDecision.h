@@ -30,6 +30,9 @@
  * know the property). A host may ignore the write (OFX 1.4) or keep the descriptor's value, so the render's
  * check, checkRender(), is the guarantee: it fails a GPU render that a rule refuses at its time, or of an API that the
  * plug-in didn't declare, with kOfxStatGPURenderFailed, before any image is fetched.
+ *
+ * A plug-in may also tell the host where the GPU is worth it (placeWith(), GPUPlacementEnum). It is a hint: the host
+ * chooses the device. It never says whether the GPU can render, and checkRender() doesn't look at it.
  */
 
 #ifndef openfx_supportext_ofxsGPUDecision_h
@@ -65,6 +68,16 @@ static_assert(ofxsGPUDecisionDetail::HasInstanceSetters<ImageEffect>::value,
               "SupportExt needs NatronGitHub openfx 74a419e9 (2026-12-26) or later, whose Support library has the "
               "instance setters ImageEffect::setSupportsOpenCLRender() and the others");
 
+/// Where an instance that the GPU can render is worth rendering (GPUInstanceDecision::placeWith()): a hint to the host,
+/// which chooses, in kNatronOfxImageEffectPropGPUPreference (ofxNatron.h), whose values these are
+enum class GPUPlacementEnum
+{
+    eGPUPlacementGPU = 0, ///< on the GPU, even alone between CPU effects
+    /// on the GPU only next to effects that render there: alone, the copies to the GPU and back cost more than it saves
+    eGPUPlacementOnlyInChain = 1,
+    eGPUPlacementCPU = 2, ///< on the CPU: slower on the GPU even next to GPU effects
+};
+
 class GPUInstanceDecision
 {
 public:
@@ -82,11 +95,37 @@ public:
     /// say) is followed by changedClip().
     void cpuWhen(std::initializer_list<ValueParam*> params, std::function<bool(double)> needs);
 
+    /// Where the instance is worth rendering, for a plug-in whose answer depends on its parameters. At most one placement per
+    /// instance, given in the constructor, before its update(). cpuWhen() wins: where a rule needs the CPU, placement is
+    /// not asked. One answer for every declared API, since the property has one value.
+    /// params: the parameters that placement reads, whose changes changedParam() follows (null entries are left out;
+    /// none for a constant answer). What it reads of a clip is followed by changedClip().
+    /// placement(time): update() calls it once, with its own time (that of the change, or what the constructor gives),
+    /// and the answer holds for the whole instance, at every time, until the next change. So where one of its
+    /// parameters varies(), it answers for all the values, or eGPUPlacementOnlyInChain if it can't tell. Some frames
+    /// may still be worth another answer: those where nothing moves, in a shot with motion blur.
+    void placeWith(const std::vector<ValueParam*>& params, std::function<GPUPlacementEnum(double)> placement);
+
+    /// placeWith() for a plug-in that is worth the GPU only next to GPU effects, whatever its parameters. Its describe
+    /// calls ofxsGPUDescribeOnlyInChain() (ofxsGPU.h) with the same APIs
+    void placeOnlyInChain() { placeWith( {}, [](double) { return GPUPlacementEnum::eGPUPlacementOnlyInChain; } ); }
+
+    /// Whether one of params (null entries left out) may vary with time: animated (kOfxParamPropIsAnimating, which a
+    /// host may also set for an expression or a link), keyed, or on a host that doesn't know the property. False for an
+    /// expression or a link that the host doesn't report so: a placement is then that of one time.
+    static bool varies(const std::vector<ValueParam*>& params);
+
     /// Sets the instance's properties of the declared APIs: "false" while a rule whose own parameters don't vary
-    /// matches at time, else "true" (CUDA: its stream too). Nothing without declared APIs.
+    /// matches at time, else "true" (CUDA: its stream too). With a placement, kNatronOfxImageEffectPropGPUPreference
+    /// is set to it too, or to 0 where the APIs are "false". A host that refuses that property (or a build whose openfx
+    /// lacks it) gets no hint: the APIs are then "false" unless the placement is eGPUPlacementGPU, though a host that
+    /// reads the descriptor only still renders on the GPU. Without one, it isn't written. Nothing without declared
+    /// APIs. OpenGL is not one of these APIs: a plug-in's own OpenGL render keeps its "supported" property, but
+    /// kNatronOfxImageEffectPropGPUPreference applies to it too.
+    /// Call it from the constructor, changedParam() and changedClip() only (the two functions below), never in a render.
     void update(double time);
 
-    /// update(args.time) if name is the name of a rule's parameter
+    /// update(args.time) if name is the name of a parameter of a rule or of the placement
     void changedParam(const InstanceChangedArgs& args, const std::string& name);
 
     /// update(args.time), for the plug-in's changedClip(): a predicate may read the clips
@@ -112,12 +151,11 @@ private:
         std::function<bool(double)> needs;
     };
 
-    // whether one of the rule's parameters varies with time
-    static bool varies(const Rule& r);
-
     ImageEffect* _effect; // (not owned; a pointer, so that the decision copies and moves: C.12)
     GPUApiSet _apis;
     std::vector<Rule> _rules;
+    std::vector<ValueParam*> _placementParams; // (not owned)
+    std::function<GPUPlacementEnum(double)> _placement; // empty: none
 };
 } // namespace OFX
 

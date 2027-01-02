@@ -168,7 +168,7 @@ public:
     // nothing. A derived class that overrides it MUST call this method too
     virtual void purgeCaches() OVERRIDE;
 
-    // this method must be called by the derived class when the transform was changed
+    // this method must be called by the derived class when the transform was changed (setGPUPlacement() follows it)
     void changedTransform(const OFX::InstanceChangedArgs &args);
 
 protected:
@@ -252,6 +252,19 @@ protected:
     {
         _mixClamp = mixClamp;
     }
+
+    // Tells the host where the GPU is worth it, by the timings of ofxsTransform3x3Placement.h: even alone, only next
+    // to GPU effects, or nowhere (GPUInstanceDecision::placeWith(), doc/gpu-filters.md, Section 9.6). The host
+    // chooses. Off by default: a plug-in whose scale comes from its input or a camera (Reformat, Card3D), or with its
+    // own kernels (GodRays), doesn't call it. Call it once, last in the subclass's constructor: it calls
+    // getInverseTransformCanonical(). Null entries are left out.
+    // position: the parameters that only move the image (a translation, the centre of a rotation), which count only for
+    // whether motion blur applies; shape: the other parameters that getInverseTransformCanonical() reads (Invert is the
+    // base class's); perspective: whether they can give a perspective. The subclass calls changedTransform(), or this
+    // class's changedParam(), when one of them changes.
+    void setGPUPlacement(const std::vector<OFX::ValueParam*>& position,
+                         const std::vector<OFX::ValueParam*>& shape,
+                         bool perspective);
 
 private:
     /* internal render function */
@@ -357,12 +370,17 @@ protected:
     bool processesSomeChannelsOnly(double time) const;
 
 private:
+    // the answer of setGPUPlacement(), whose arguments it takes
+    OFX::GPUPlacementEnum getGPUPlacement(double time, const std::vector<OFX::ValueParam*>& position,
+                                          const std::vector<OFX::ValueParam*>& shape, bool perspective) const;
+
     // whether the mask and Mix keep the source in the render window (isIdentity)
     bool keepsSource(const OFX::IsIdentityArguments &args) const;
 
     bool _exactRoDMargins; // see setExactRoDMargins()
     MaskClampEnum _maskClamp; // see setMaskClamp()
     MixClampEnum _mixClamp; // see setMixClamp()
+    bool _placedByTimings; // setGPUPlacement() was called
 };
 
 // The describe helpers (ofxsTransform3x3Describe.cpp, in the TRANSFORM3X3 component).

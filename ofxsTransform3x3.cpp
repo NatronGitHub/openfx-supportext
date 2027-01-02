@@ -62,6 +62,7 @@
 #include <algorithm>
 
 #include "ofxsTransform3x3.h"
+#include "ofxsTransform3x3Placement.h"
 #include "ofxsTransform3x3Processor.h"
 #include "ofxsTransform3x3Render.h"
 #include "ofxsParamHelpers.h"
@@ -146,6 +147,7 @@ Transform3x3Plugin::Transform3x3Plugin(OfxImageEffectHandle handle,
     , _exactRoDMargins(false)
     , _maskClamp(MaskClampEnum::eMaskClampNone)
     , _mixClamp(MixClampEnum::eMixClamp)
+    , _placedByTimings(false)
 {
     // an unconnected clip has the components kOfxImageComponentNone (ofxImageEffect.h), and at
     // createInstance even the mandatory clips are unconnected (and in Natron, an Output with no
@@ -251,6 +253,50 @@ Transform3x3Plugin::Transform3x3Plugin(OfxImageEffectHandle handle,
 
 Transform3x3Plugin::~Transform3x3Plugin()
 {
+}
+
+void
+Transform3x3Plugin::setGPUPlacement(const std::vector<ValueParam*>& position,
+                                    const std::vector<ValueParam*>& shape,
+                                    bool perspective)
+{
+    std::vector<ValueParam*> params = { _filter, _downscale, _motionblur, _shutter, _invert };
+    params.insert( params.end(), position.begin(), position.end() );
+    params.insert( params.end(), shape.begin(), shape.end() );
+    _gpu.placeWith(params, [this, position, shape, perspective](double time) {
+        return getGPUPlacement(time, position, shape, perspective);
+    });
+    _placedByTimings = true;
+    _gpu.update(0.); // (one placement for all the frames)
+}
+
+GPUPlacementEnum
+Transform3x3Plugin::getGPUPlacement(double time,
+                                    const std::vector<ValueParam*>& position,
+                                    const std::vector<ValueParam*>& shape,
+                                    bool perspective) const
+{
+    if ( GPUInstanceDecision::varies({ _filter, _downscale, _motionblur, _shutter }) ) {
+        return GPUPlacementEnum::eGPUPlacementOnlyInChain;
+    }
+    const Transform3x3TimingsEnum timings = transform3x3PlatformTimings();
+    const FilterDownscaleEnum downscale = getDownscale(time);
+    const FilterEnum filter = getRegionFilter(time);
+    const bool shapeVaries = GPUInstanceDecision::varies(shape) || GPUInstanceDecision::varies({ _invert });
+    // a transform that never moves renders once, whatever the shutter; one that moves counts as blurred for the whole shot,
+    // though its frames where nothing moves render once too
+    const bool motionBlur = _shutter && (_shutter->getValueAtTime(time) != 0.) &&
+                            _motionblur && (_motionblur->getValueAtTime(time) != 0.) &&
+                            ( shapeVaries || GPUInstanceDecision::varies(position) );
+    if (shapeVaries) {
+        return transform3x3PlacementVarying(downscale, filter, motionBlur, perspective, timings);
+    }
+    Matrix3x3 H;
+    if ( !getInverseTransformCanonicalSnapped(time, 0, 1., _invert && _invert->getValueAtTime(time), &H) ) {
+        return GPUPlacementEnum::eGPUPlacementOnlyInChain; // nothing to transform: a black image
+    }
+
+    return transform3x3Placement(H, downscale, filter, motionBlur, timings);
 }
 
 bool
@@ -1855,6 +1901,8 @@ Transform3x3Plugin::changedParam(const InstanceChangedArgs &args,
 void
 Transform3x3Plugin::changedTransform(const InstanceChangedArgs &args)
 {
-    (void)args;
+    if (_placedByTimings) {
+        _gpu.update(args.time);
+    }
 }
 } // namespace OFX

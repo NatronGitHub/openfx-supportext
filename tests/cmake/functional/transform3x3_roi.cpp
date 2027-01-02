@@ -141,6 +141,9 @@ public:
 
     bool isIdentity(double time) OVERRIDE { return identity && ( (time == 0.) || (offTimeShift == 0.) ); }
 
+    // setGPUPlacement(), as a plug-in calls it, with the parameters "position" and "shape"
+    void placeOnGPU(bool perspective) { setGPUPlacement({ fetchDoubleParam("position"), nullptr }, { fetchDoubleParam("shape") }, perspective); }
+
     // setExactRoDMargins(true), for the RoD check of an unknown filter
     void exactRoDMargins() { setExactRoDMargins(true); }
 
@@ -4075,6 +4078,95 @@ testGPUDecision()
     }
 }
 
+// Where the GPU is worth it (setGPUPlacement(), doc/gpu-filters.md Section 9.6): an instance that calls it follows its
+// transform (changedTransform()), its Downscale Filtering and its motion blur, on a host that takes
+// kNatronOfxImageEffectPropGPUPreference and on one that refuses it; one that doesn't (Reformat, Card3D and GodRays)
+// keeps the GPU, and never writes the property. The cases have the same answer on both platforms' timings; the answers
+// themselves are functional_transform3x3_placement's.
+void
+testGPUPlacement()
+{
+    const char* const name = "NatronOfxImageEffectPropGPUPreference";
+#if defined(OFX_EXTENSIONS_NATRON) && defined(kNatronOfxImageEffectPropGPUPreference)
+    const bool known = true;
+#else
+    const bool known = false;
+#endif
+    for (bool takes : { true, false }) {
+        if (!takes) {
+            SxMock::refusedIntProperties().insert(name);
+        }
+        for (bool placed : { true, false }) {
+            const std::string what = std::string("GPU placement, ") + (takes ? "property taken, " : "property refused, ") + (placed ? "placed: " : "not placed: ");
+            Instance in(false, true);
+            in.mock.addParam("position", kOfxParamTypeDouble, V{0.});
+            in.mock.addParam("shape", kOfxParamTypeDouble, V{0.});
+            for (const auto& p : in.mock.params.params) {
+                p.second->props.i[kOfxParamPropIsAnimating] = { 0 };
+            }
+            in.gpu = OFX::GPUApiSet{ OFX::GPUApiEnum::eGPUApiOpenCL };
+            in.setDownscale(OFX::eFilterDownscaleSupersampling);
+            in.construct(false, true);
+            OFX::InstanceChangedArgs c = OFX::InstanceChangedArgs();
+            c.reason = OFX::eChangeUserEdit;
+            // G: on the GPU, C: only in a chain, P: on the CPU, N: the GPU can't render it
+            const auto expect = [&](char e, const std::string& when) {
+                const bool chains = takes && known;
+                const auto it = in.mock.props.i.find(name);
+                const int v = ( it == in.mock.props.i.end() || it->second.empty() ) ? -1 : it->second[0];
+                const bool on = !placed || (e == 'G') || ( (e != 'N') && chains );
+                SxCheck::check( in.mock.props.s[kOfxImageEffectPropOpenCLRenderSupported] == std::vector<std::string>{ on ? "true" : "false" } &&
+                                v == ( (placed && chains) ? ( (e == 'C') ? 1 : (e == 'P') ? 2 : 0 ) : -1 ), what + when );
+            };
+            const auto transform = [&](double scale, double rotation) {
+                in.plugin->inverse = OFX::ofxsMatInverseTransformCanonical(0., 0., scale, scale, 0., 0., false, rotation, 0., 0.);
+                in.plugin->changedTransform(c);
+            };
+            const auto animate = [&](const char* param, bool on) {
+                in.mock.params.params[param]->props.i[kOfxParamPropIsAnimating] = { on ? 1 : 0 };
+                in.plugin->changedParam(c, param);
+            };
+            in.plugin->inverse = OFX::ofxsMatInverseTransformCanonical(0., 0., 1., 1., 0., 0., false, 0., 0., 0.);
+            if (placed) {
+                in.plugin->placeOnGPU(true);
+            }
+            expect('C', "at creation, no transform (a shutter without a move is no motion blur)");
+            transform(0.5, 0.);
+            expect('G', "1/2, Supersampling");
+            in.setDownscale(OFX::eFilterDownscaleNone);
+            in.plugin->changedParam(c, kParamFilterDownscale);
+            expect('C', "1/2, None");
+            in.setDownscale(OFX::eFilterDownscaleExact);
+            transform(1. / 64, 0.);
+            expect('P', "1/64, Exact, slower on the GPU even in a chain: a hint, not a refusal");
+            transform(1., 0.3);
+            expect('G', "a rotation, Exact");
+            animate("position", true);
+            in.mock.params.params[kParamShutter]->value[0] = 0.;
+            in.plugin->changedParam(c, kParamShutter);
+            expect('G', "a rotation, with a position that varies and no shutter");
+            animate("position", false);
+            in.setDownscale(OFX::eFilterDownscaleNone);
+            animate("shape", true);
+            expect('C', "a shape that varies");
+            animate("shape", false);
+            expect('G', "a constant shape again");
+            animate(kParamFilterType, true);
+            expect('C', "a filter that varies");
+            animate(kParamFilterType, false);
+            in.setBool(kParamTransform3x3DirectionalBlur, true);
+            in.plugin->changedParam(c, kParamTransform3x3DirectionalBlur);
+            if (placed) {
+                expect('N', "Directional Blur, which the GPU doesn't render");
+            }
+            in.setBool(kParamTransform3x3DirectionalBlur, false);
+            in.plugin->changedParam(c, kParamTransform3x3DirectionalBlur);
+            expect('G', "no Directional Blur again");
+        }
+    }
+    SxMock::refusedIntProperties().clear();
+}
+
 // purgeCaches (Transform3x3Plugin's): it calls the GPU layer's purge (Transform3x3Detail::gGPU.purge, ofxsGPUPurge() in a
 // binary with TRANSFORM3X3_GPU, which this test lacks: a counter stands in for it) on an instance constructed with a GPU
 // API, once per call, whatever the instance's properties hold, and never on one constructed with none, even where the
@@ -4209,6 +4301,7 @@ main()
     testFieldedSupportRoI();
     testBoxRoICoversCorners();
     testGPUDecision();
+    testGPUPlacement();
     testGPUDispatch();
     testPurgeCaches();
     return SxCheck::summary("transform3x3 roi");
