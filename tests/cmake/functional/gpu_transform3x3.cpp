@@ -36,6 +36,9 @@
 //   Black Outside and with Clamp's clip, give the CPU's copy bit for bit, NaN and -0 included;
 // - Feline on the whole-degree rotations at scale 1, which it doesn't scale down whatever their rounding
 //   (checkFelineRotations);
+// - the choice of None's kernel where the whole render gives None's output (renderedPath, checkRenderedPath): it is the
+//   CPU's, and the output there is that of the path's own kernel within a few ulp, and the CPU's within R12, without and
+//   with Black Outside; with motion blur too;
 // - with _device, the entry point (transform3x3ProcessGPU): the motion blur, with the launches' budget and with one
 //   that takes several batches on several bands, bit for bit against the launches; the copy bit for bit against the
 //   CPU's; the renders without motion blur on each path bit for bit against a direct launch of the path's kernel, and
@@ -1511,6 +1514,208 @@ checkFelineRotations()
     check(above > 0, "Feline at scale 1: no angle whose cos^2 + sin^2 rounds above 1");
 }
 
+// Where the whole render gives None's output (Transform3x3ProcessorBase::renderedPath), the GPU launches None's kernel, as
+// the CPU takes None's paths:
+// - the choice is the CPU's: for an affine transform, exactly where no pixel of the window is scaled down by the test of
+//   the path's own per-pixel render; under a perspective, only where that holds, and for Exact on an enlargement; with
+//   motion blur, where every transform of the shutter qualifies;
+// - there, without and with Black Outside (the window reaches beyond the source), on a plate in [0, 1] and one with NaN
+//   and infinite samples: the CPU's render is the path's per-pixel render within a few ulp, the GPU's (the entry point,
+//   or in the reference build None's kernel) is that of the path's own kernel within a few ulp, and the CPU's within R12
+void
+checkRenderedPath()
+{
+    const double c = std::cos(0.3), s = std::sin(0.3);
+    OFX::Matrix3x3 nearer(0.6, 0., 20., 0., 0.6, 15., 2e-4, 1e-4, 1.), tilted(1., 0., 2., 0., 1., 3., -2e-3, 0., 1.);
+    struct
+    {
+        const char* name;
+        OFX::Matrix3x3 H; // output to source
+        bool enlarges; // a perspective that enlarges the whole window
+    } const transforms[] = {
+        { "move by a fraction", OFX::Matrix3x3(1., 0., 0.3, 0., 1., -0.2, 0., 0., 1.), false },
+        { "scale 1.5", OFX::Matrix3x3(1. / 1.5, 0., 0.3, 0., 1. / 1.5, 0.2, 0., 0., 1.), false },
+        { "rotation", OFX::Matrix3x3(c, -s, 12., s, c, -9., 0., 0., 1.), false },
+        { "rotation, scale 1.5", OFX::Matrix3x3(c / 1.5, -s / 1.5, 12., s / 1.5, c / 1.5, 2., 0., 0., 1.), false },
+        { "half turn", OFX::Matrix3x3(-1., 0., 96.3, 0., -1., 72.2, 0., 0., 1.), false },
+        { "quarter turn", OFX::Matrix3x3(0., -1., 80.3, 1., 0., 0.2, 0., 0., 1.), false },
+        { "scale 1.2 x 0.8", OFX::Matrix3x3(1. / 1.2, 0., 0.3, 0., 1. / 0.8, 0.2, 0., 0., 1.), false },
+        { "scale 1/1.5", OFX::Matrix3x3(1.5, 0., 0.3, 0., 1.5, 0.2, 0., 0., 1.), false },
+        { "rotation, scale 1/2", OFX::Matrix3x3(2. * c, -2. * s, 12., 2. * s, 2. * c, -9., 0., 0., 1.), false },
+        // the rows of J shorter than 1, a singular value of 1.15: Exact doesn't scale down, Feline does
+        { "skew", OFX::Matrix3x3(0.95, 0.2, 0.3, 0.2, 0.95, 0.2, 0., 0., 1.), false },
+        { "perspective, enlarged", nearer, true },
+        { "perspective", tilted, false },
+        // one source axis at half its step, so that only the other is scaled down, where it nears the horizon
+        { "perspective, scaled down in x", OFX::Matrix3x3(1., 0., 2., 0., 0.5, 3., -2e-3, 0., 1.), false },
+        { "perspective, scaled down in y", OFX::Matrix3x3(0.5, 0., 2., 0., 1., 3., 0., -2e-3, 1.), false },
+    };
+    const OfxRectI win = { -7, -6, 110, 84 };
+    Plate plates[2] = { Plate(kSrc), Plate(kSrc) };
+    fillPlate(plates[0], PlateKind::eLDR);
+    fillPlate(plates[1], PlateKind::eSpecial);
+    const double ulps = 8. * FLT_EPSILON;
+    int chosen = 0, kept = 0;
+    for (const auto& t : transforms) {
+        for (OFX::FilterDownscaleEnum path : { OFX::eFilterDownscaleSupersampling, OFX::eFilterDownscaleExact, OFX::eFilterDownscaleFeline }) {
+            for (OFX::FilterEnum filter : { OFX::eFilterImpulse, OFX::eFilterBox, OFX::eFilterCubic, OFX::eFilterKeys, OFX::eFilterLanczos4 }) {
+                const std::string what = std::string("rendered path, ") + t.name + ", " + pathName(path) + " " + filterName(filter);
+                // the per-pixel render's own test, at every pixel of the window
+                bool down = false;
+                for (int y = win.y1; y < win.y2; ++y) {
+                    for (int x = win.x1; x < win.x2; ++x) {
+                        double fx, fy, J[4];
+                        OFX::OfxsFilterFelineFootprint fp;
+                        if ( !OFX::ofxsFilterTransformPixel(t.H, x, y, OFX::kOfxsFilterAnywhere, false, &fx, &fy, J) ) {
+                            continue;
+                        }
+                        down = down || ( (path == OFX::eFilterDownscaleExact) ? OFX::ofxsFilterScalesDown(J) :
+                                         (path == OFX::eFilterDownscaleFeline) ?
+                                         OFX::ofxsFilterFelineFootprint(filter, J[0], J[1], J[2], J[3], &fp) :
+                                         (OFX::ofxsFilterSuperLevel(J[0] * J[0] + J[2] * J[2]) > 0) ||
+                                         (OFX::ofxsFilterSuperLevel(J[1] * J[1] + J[3] * J[3]) > 0) );
+                    }
+                }
+                const bool affine = OFX::ofxsFilterIsAffine(t.H);
+                const bool expected = (filter == OFX::eFilterImpulse) ||
+                                      ( (filter != OFX::eFilterBox) && !down &&
+                                        ( affine || (t.enlarges && (path == OFX::eFilterDownscaleExact)) ) );
+                const std::vector<OFX::Matrix3x3> one(1, t.H);
+                bool none = false;
+                for (int blackOutside = 0; blackOutside < 2; ++blackOutside) {
+                    const Case cs = { filter, path, blackOutside != 0, false, true, !affine };
+                    std::unique_ptr<Processor> proc = processorOf(cs, false);
+                    proc->setRenderWindow( win, OfxPointD{ 1., 1. } );
+                    proc->setValues(one.data(), nullptr, 1, cs.blackOutside, 0., 1.);
+                    none = (proc->renderedPath() == OFX::eFilterDownscaleNone);
+                    check(none == expected, what + ( none ? ": renders as None, where a pixel needs the path" :
+                                                     ": doesn't render as None, where no pixel needs the path" ));
+                    check(!(none && down) || (filter == OFX::eFilterImpulse), what + ": renders as None, and a pixel is scaled down");
+                    // the shutter: the same transform twice, and with one that scales down by 4
+                    for (bool mixed : { false, true }) {
+                        const std::vector<OFX::Matrix3x3> two = { t.H, mixed ? OFX::Matrix3x3(4., 0., 0., 0., 4., 0., 0., 0., 1.) : t.H };
+                        proc->setValues(two.data(), nullptr, 2, cs.blackOutside, 1., 1.);
+                        const bool blurred = (proc->renderedPath() == OFX::eFilterDownscaleNone);
+                        check(blurred == (none && ( !mixed || (filter == OFX::eFilterImpulse) )), what + ", motion blur" +
+                              (mixed ? " with a transform that scales down" : "") + ": the choice of every transform");
+                    }
+                    if (!none) {
+                        ++kept;
+                        continue;
+                    }
+                    ++chosen;
+                    for (int special = 0; special < 2; ++special) {
+                        const Plate& src = plates[special];
+                        const std::string where = what + ", Black Outside " + std::to_string(blackOutside) + (special ? ", special plate" : "");
+                        const double floorOf = special ? kHugeFloor : ulps;
+                        // the CPU's render against the path's per-pixel one
+                        Plate cpu(win), pixel(win);
+                        cpuRender(*proc, one, 0., cs.blackOutside, 1., src.image.get(), cpu.image.get(), win);
+                        const Sampler sp = samplerOf(cs, one, src);
+                        for (int y = win.y1; y < win.y2; ++y) {
+                            sp.interpolate( sp.s, t.H, y, win.x1, win.x2, &pixel.at(win.x1, y, 0) );
+                        }
+                        // the GPU's against the path's kernel
+                        const std::vector<float> own = launchPath(cs, path, one, 0., src, win);
+#ifdef SX_TRANSFORM3X3_DEVICE
+                        DeviceImage si(*gDev, src.bounds, src.data.data());
+                        DeviceImage di(*gDev, win, nullptr);
+                        std::unique_ptr<Processor> gp = processorOf(cs, false);
+                        gp->setSrcImg( si.image.get() );
+                        gp->setDstImg( di.image.get() );
+                        gp->setRenderWindow( win, OfxPointD{ 1., 1. } );
+                        gp->setValues(one.data(), nullptr, 1, cs.blackOutside, 0., 1.);
+                        OFX::transform3x3ProcessGPU(*gp, gArgs);
+                        std::vector<float> g(di.bytes / sizeof(float));
+                        gDev->read( di.buffer, di.bytes, g.data() );
+#else
+                        const std::vector<float> g = launchPath(cs, OFX::eFilterDownscaleNone, one, 0., src, win);
+#endif
+                        long cpuDiffers = 0, ownDiffers = 0, gpuDiffers = 0;
+                        for (std::size_t i = 0; i < g.size(); ++i) {
+                            cpuDiffers += !SxGPUCompare::closeFloat(cpu.data[i], pixel.data[i], ulps, floorOf);
+                            ownDiffers += !SxGPUCompare::closeFloat(g[i], own[i], ulps, ulps);
+                            gpuDiffers += !SxGPUCompare::closeFloat(g[i], cpu.data[i], 1e-5, special ? kHugeFloor : 1e-6);
+                        }
+                        check(cpuDiffers == 0, where + ": the CPU's render is the path's (" + std::to_string(cpuDiffers) + " differ)");
+                        check(ownDiffers == 0, where + ": the GPU's render is the path's kernel's (" + std::to_string(ownDiffers) + " differ)");
+                        check(gpuDiffers == 0, where + ": the GPU's render is the CPU's (" + std::to_string(gpuDiffers) + " differ)");
+                    }
+                }
+            }
+        }
+    }
+    std::printf("rendered path: None's in %d renders, the path's own in %d\n", chosen, kept);
+    // the motion blur with None's kernel and the path's samples, on two shutters: one that enlarges, rotates and moves, and
+    // one that moves by whole pixels, whose samples are on the centres of the source's pixels. There, a tap of weight 0 on
+    // an infinite pixel is a NaN to Bilinear and Cubic, unless they take their limit, as with Exact and Feline
+    std::vector<OFX::Matrix3x3> shutters[2] = { std::vector<OFX::Matrix3x3>(kTransforms), std::vector<OFX::Matrix3x3>(kTransforms) };
+    for (int i = 0; i < kTransforms; ++i) {
+        const double u = i / (double)(kTransforms - 1), a = 0.3 * u, k = 1. / 1.05;
+        shutters[0][i] = OFX::Matrix3x3(k * std::cos(a), -k * std::sin(a), 5. + 7. * u, k * std::sin(a), k * std::cos(a), 3. * u, 0., 0., 1.);
+        shutters[1][i] = OFX::Matrix3x3(1., 0., 5. + i % 8, 0., 1., i % 3, 0., 0., 1.);
+    }
+    const OfxRectI blurWin = { -7, -6, 41, 30 };
+    for (OFX::FilterDownscaleEnum path : { OFX::eFilterDownscaleSupersampling, OFX::eFilterDownscaleExact, OFX::eFilterDownscaleFeline }) {
+        for (int whole = 0; whole < 2; ++whole) {
+            const std::vector<OFX::Matrix3x3>& H = shutters[whole];
+            for (OFX::FilterEnum filter : { OFX::eFilterCubic, whole ? OFX::eFilterBilinear : OFX::eFilterLanczos4 }) {
+                for (int option = 0; option < 4; ++option) {
+                    const Case cs = { filter, path, (option & 1) != 0, false, true, false };
+                    const Plate& src = plates[option >> 1];
+                    const std::string what = std::string("rendered path, motion blur 10") + (whole ? " by whole pixels, " : ", ") +
+                                             pathName(path) + " " + filterName(filter) +
+                                             ", Black Outside " + std::to_string(option & 1) + ( (option >> 1) ? ", special plate" : "" );
+                    std::unique_ptr<Processor> gp = processorOf(cs, false);
+                    gp->setRenderWindow( blurWin, OfxPointD{ 1., 1. } );
+                    gp->setValues(H.data(), nullptr, H.size(), cs.blackOutside, 10., 1.);
+                    check(gp->renderedPath() == OFX::eFilterDownscaleNone, what + ": renders as None");
+                    const std::vector<float> own = launchPath(cs, path, H, 10., src, blurWin);
+#ifdef SX_TRANSFORM3X3_DEVICE
+                    DeviceImage si(*gDev, src.bounds, src.data.data());
+                    DeviceImage di(*gDev, blurWin, nullptr);
+                    gp->setSrcImg( si.image.get() );
+                    gp->setDstImg( di.image.get() );
+                    OFX::transform3x3ProcessGPU(*gp, gArgs);
+                    std::vector<float> g(di.bytes / sizeof(float));
+                    gDev->read( di.buffer, di.bytes, g.data() );
+#else
+                    const std::vector<float> g = launchPath(cs, OFX::eFilterDownscaleNone, H, 10., src, blurWin);
+#endif
+                    long differs = 0;
+                    for (std::size_t i = 0; i < g.size(); ++i) {
+                        differs += !SxGPUCompare::closeFloat(g[i], own[i], ulps, ulps);
+                    }
+                    check(differs == 0, what + ": the GPU's render is the path's kernel's (" + std::to_string(differs) + " differ)");
+                }
+            }
+        }
+    }
+#ifdef SX_TRANSFORM3X3_DEVICE
+    // the entry point launches the kernel of the choice: with Impulse and Exact at 1/8, a pixel of None's kernel fits a
+    // budget of 40 taps and one of Exact's doesn't, so that the cost cap would fail the render
+    const std::vector<OFX::Matrix3x3> eighth(2, OFX::Matrix3x3(8., 0., 0., 0., 8., 0., 0., 0., 1.));
+    const OfxRectI corner = { 0, 0, 12, 9 };
+    for (double mb : { 0., 1. }) {
+        const Case cs = { OFX::eFilterImpulse, OFX::eFilterDownscaleExact, false, false, true, false };
+        DeviceImage si(*gDev, plates[0].bounds, plates[0].data.data());
+        DeviceImage di(*gDev, corner, nullptr);
+        std::unique_ptr<Processor> gp = processorOf(cs, false);
+        gp->setSrcImg( si.image.get() );
+        gp->setDstImg( di.image.get() );
+        gp->setRenderWindow( corner, OfxPointD{ 1., 1. } );
+        gp->setValues(eighth.data(), nullptr, (mb > 0.) ? 2 : 1, false, mb, 1.);
+        bool launched = true;
+        try {
+            OFX::transform3x3ProcessGPU(*gp, gArgs, 40.);
+        } catch (const OFX::Exception::Suite&) {
+            launched = false;
+        }
+        check(launched, "rendered path: the entry launches None's kernel, motion blur " + std::to_string( (int)mb ));
+    }
+#endif
+}
+
 // the tie recogniser (Oracle::tie) on ties made on purpose: None Bilinear, Motion Blur 10, the bright plate (a case
 // without ties of its own), the GPU's e^2 times 1 + 2^-5, which moves each target by at most 2^-5 N_max, 12.5
 void
@@ -1870,6 +2075,7 @@ runChecks()
     checkOneGroup();
 #endif
     checkFelineRotations();
+    checkRenderedPath();
     checkMotionBlurs();
 }
 

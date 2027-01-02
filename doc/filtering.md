@@ -698,7 +698,8 @@ With one sample per axis (no axis scaled below 1/√3), the pixel is that
 centre sample alone, None's render: for an affine transform without motion
 blur, where that holds at every pixel, Transform3x3 then renders None, in two
 passes where the transform is axis-aligned or swaps the axes, with the same
-output (except with Box, below).
+output (except with Box, below). Exact and Feline render None too where they
+scale nothing down, so that a rotation at scale 1 takes None's time.
 
 Two filters are not sampled on that grid:
 - **Box** integrates the source over the axis-aligned bounding box of the
