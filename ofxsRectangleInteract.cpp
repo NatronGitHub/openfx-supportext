@@ -195,7 +195,7 @@ RectangleInteract::draw(const DrawArgs &args)
     screenPixelRatio = d.overlayScreenPixelRatio(screenPixelRatio); // DrawSuite: 1 if <= 0
     //TextRenderer::Font font = hiDPI ? TextRenderer::FONT_TIMES_ROMAN_24 : TextRenderer::FONT_HELVETICA_12;
 
-    OfxRGBColourD color = { 0.8, 0.8, 0.8 };
+    OfxRGBColourD color = _defaultColour;
     getSuggestedColour(color);
     const OfxPointD& pscale = args.pixelScale;
     GLdouble projection[16];

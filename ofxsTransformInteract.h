@@ -346,6 +346,11 @@ public:
 
     virtual void loseFocus(const FocusArgs &args) OVERRIDE;
 
+    /// The colour of the overlay where the host suggests none (kOfxInteractPropSuggestedColour), light grey by default.
+    /// For a plug-in whose output hides light grey, such as a black and white pattern: a subclass, or the overlay
+    /// that holds this helper, calls it in its constructor. The colours of a hovered or dragged handle don't change.
+    void setDefaultColour(const OfxRGBColourD& colour) { _defaultColour = colour; }
+
 protected:
     /// The drawing of draw(), which calls it with the OverlayDraw of this draw action once
     /// d.canDraw() is true. A subclass that draws more, or changes the modelview matrix
@@ -422,6 +427,7 @@ private:
     OFX::BooleanParam* _interactive;
     OFX::BooleanParam* _hiDPI;
     OFX::OverlayDrawModeEnum _drawMode; // set by the descriptor that created the interact, see ofxsOverlayDraw.h
+    OfxRGBColourD _defaultColour = { 0.8, 0.8, 0.8 }; // see setDefaultColour()
 };
 
 typedef OverlayInteractFromHelper<TransformInteractHelper> TransformInteract;

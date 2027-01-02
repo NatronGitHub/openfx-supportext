@@ -150,7 +150,10 @@ public:
     virtual void loseFocus(const FocusArgs &args) OVERRIDE;
 
 protected:
-
+    /// The colour of the overlay where the host suggests none (kOfxInteractPropSuggestedColour), light grey by default.
+    /// For a plug-in whose output hides light grey, such as a black and white pattern: a subclass calls it
+    /// in its constructor. The colours of a hovered or dragged handle don't change.
+    void setDefaultColour(const OfxRGBColourD& colour) { _defaultColour = colour; }
 
     /**
      * @brief This method returns the bottom left point. The base implementation just returns the value
@@ -271,6 +274,7 @@ private:
     OFX::DoubleParam* _angle; // optional rotation angle, in degrees
     OFX::InteractCursor _cursor;
     OFX::OverlayDrawModeEnum _drawMode; // set by the descriptor that created the interact, see ofxsOverlayDraw.h
+    OfxRGBColourD _defaultColour = { 0.8, 0.8, 0.8 }; // see setDefaultColour()
     OfxPointD _btmLeftDragPos;
     OfxPointD _sizeDrag;
     // While dragging, the rectangle (_btmLeftDragPos,_sizeDrag) is expressed in the frame rotated
