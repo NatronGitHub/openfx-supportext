@@ -213,6 +213,15 @@ A kernel source does not use:
 
 **Loops over the components.** For NVIDIA's GPUs, clang keeps a private array that is indexed in a loop to a run-time count in the stack's memory, on the device, and each access is a load or a store: `ofxsGPUCopyMaskMix` had a 64-byte stack array, with 45 loads and stores (clang 20), and has none now. The times below suggest the same of NVIDIA's OpenCL compiler. A small loop that indexes a private array by the component, as in the copy, the mask and the mix, is therefore written with `OFXS_GPU_FOR_COMPONENTS(c, n) { ... }` (`gpu/ofxsGPUDialect.h`), a loop to the constant 4 with the test `c < n` inside, which the compiler can unroll, so that the array's elements become registers. In a larger loop, measure it first. In all the loops of the resampling kernels at once, it made Exact with Lanczos6 19 % slower on OpenCL, and Feline 9 to 17 % faster, but Feline's own loops alone gained at most 1 %; on CUDA, the times changed by less than 2 %. These kernels therefore loop to `n`.
 
+The table gives the time of `ofxsGPUCopyMaskMix` over 3840x2160, float, on a Tesla T4 (driver 580.196.11, clang 18.1.3), the median of three rounds in which the versions ran in turn. "After" includes the early return of the mix ([Section 8.3](#83-the-mix-near-the-float-overflow)). On Metal (Apple M5 Pro), where only the early return gains, the copy takes 11 to 22 % less with a mask or a Mix below 1, and about the same time without.
+
+| Components | Mask, Mix | OpenCL before | OpenCL after | CUDA before | CUDA after |
+| ---: | --- | ---: | ---: | ---: | ---: |
+| 1 | mask, 0.7 | 1.63 ms | 1.00 ms | 3.05 ms | 0.97 ms |
+| 3 | mask, 0.7 | 3.37 ms | 1.99 ms | 4.79 ms | 2.02 ms |
+| 4 | mask, 0.7 | 3.69 ms | 2.56 ms | 5.46 ms | 2.55 ms |
+| 4 | no mask, 1 | 3.64 ms | 2.26 ms | 5.04 ms | 2.15 ms |
+
 SYCL 2020 device code accepts everything above, and adds rules that OpenCL C 1.2 doesn't enforce itself ([SYCL](#ref-sycl), §5.4, "Language restrictions for device functions"). A kernel source therefore also has:
 
 - no function-local `static` variable. SYCL allows a variable of static storage duration only if it is `const` or `constexpr` and constant-initialized; the dialect has no use for even those;
@@ -899,6 +908,8 @@ The tests report both cases separately ([Section 13](#13-decisions)).
 | B | Not A; one exact product is infinite (an infinite factor times a non-zero one), or both are, with the same sign; and neither is NaN. | That infinity. The float expression gives it too, except where the other product is finite but overflows in float to the opposite infinity: $\infty - \infty$ then gives a NaN, so 0, where the compiler rounds each product, and the infinity where it fuses one product into the sum. Deciding the case from the exact products, on both sides, removes that dependence. |
 | C | Not A or B; neither exact product is infinite; and at least one of them is at least $2^{128} - 2^{103}$ in magnitude, so that its float product overflows although its factors are finite. | The exact sum, rounded once to float: $\pm\infty$ beyond the float range, and $0$ if it is NaN. |
 | D | Otherwise | The float expression $t\alpha + \beta s$, and $0$ if it is NaN. |
+
+The kernel computes both float products first. Where both are finite, none of the cases A, B and C applies, since each has a product that is infinite in float, and the float expression of case D is the result. Only the other samples go through the tests below.
 
 In float, case B is detected from the signs of the infinite exact products, as case A is, and from whether the other exact product is NaN (a NaN factor, or an infinite factor times 0). Case C is detected as: $t$, $\alpha$, $s$ and $\beta$ all finite, and $t\alpha$ or $s\beta$ infinite in float. Round to nearest makes a float product infinite exactly when its exact value reaches the threshold.
 

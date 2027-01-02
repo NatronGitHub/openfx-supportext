@@ -294,6 +294,11 @@ ofxsGPUMixValue(float tmp,
                 float alpha)
 {
     const float beta = 1.f - alpha;
+    const float p1 = tmp * alpha;
+    const float p2 = src * beta;
+    if ( isfinite(p1) && isfinite(p2) ) {
+        return tmp * alpha + beta * src; // case D: written as at the end, for the same fused operations
+    }
     const int s1 = ofxsGPUInfiniteProductSign(tmp, alpha);
     const int s2 = ofxsGPUInfiniteProductSign(src, beta);
 
@@ -306,8 +311,6 @@ ofxsGPUMixValue(float tmp,
     if ( ( (s1 != 0) || (s2 != 0) ) && !ofxsGPUProductIsNaN(tmp, alpha) && !ofxsGPUProductIsNaN(src, beta) ) {
         return ( ( (s1 != 0) ? s1 : s2 ) > 0 ) ? OFXS_GPU_INFINITY : -OFXS_GPU_INFINITY;
     }
-    const float p1 = tmp * alpha;
-    const float p2 = src * beta;
     if ( isfinite(tmp) && isfinite(alpha) && isfinite(src) && isfinite(beta) && ( isinf(p1) || isinf(p2) ) ) {
         const float down = 2.7105054312137610850e-20f; // 2^-65
         const float up = 36893488147419103232.f; // 2^65
