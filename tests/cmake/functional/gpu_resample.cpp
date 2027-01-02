@@ -319,6 +319,24 @@ writeReport(const std::string& device)
 }
 #endif
 
+// The taps that Box reads at the output pixel (x, y) under a perspective, the limits' second pass included: twice the
+// source pixels of the box of the pixel's projected corners; 0 where a corner is beyond the horizon
+double
+boxCornersTaps(const OFX::Matrix3x3& H,
+               int x,
+               int y,
+               const OfxRectI& b)
+{
+    OfxRectD r;
+    if ( !OFX::ofxsFilterPixelCornersBox(H, x, y, &r) ) {
+        return 0.;
+    }
+    const double w = (std::min)(std::floor(r.x2) + 1., (double)b.x2) - (std::max)(std::floor(r.x1), (double)b.x1);
+    const double h = (std::min)(std::floor(r.y2) + 1., (double)b.y2) - (std::max)(std::floor(r.y1), (double)b.y1);
+
+    return 2. * (std::max)(w, 0.) * (std::max)(h, 0.);
+}
+
 // p's window rendered by one launch per band
 void
 bandedRender(const OfxsGPUTransformParams& p,
@@ -1873,12 +1891,24 @@ runChecks()
     std::printf("%ld samples past R12 alone (accepted by the path's term), largest error %.3g R12\n", pastR12, maxRatio);
 }
 
+// how many values are not 0
+long
+nonZero(const std::vector<float>& v)
+{
+    return (long)v.size() - (long)std::count(v.begin(), v.end(), 0.f);
+}
+
 // The bands and the cost cap (doc/gpu-filters.md, Section 7.3, ofxsGPUTransformBands): the rows' bounds of |J| and
 // |det J| hold at every pixel in front of the camera, and a row reported behind it has no such pixel; Feline's count
 // covers the CPU's probes and Gaussian taps at every pixel; the bands cover the window once, from the bottom row and
 // each row from the left, and each reads at most the budget by its own rows' bounds; a budget under one pixel's bound
 // is the cost cap; and a render launched over bands, each in its own group, gives the one launch's output bit for bit
 // (the kernels' positions are from p's origin, whatever the band)
+//
+// On a device, every launch here must be short: a system stops one that runs for too long, and its output is then wrong.
+// Rows' Lanczos6 at its full width on both axes reads 387 x 387 taps per pixel, and took 320 ms for the window of the case
+// "horizon" on an Apple M5 Pro, in one launch. There, a device only checks its bands, and the reference build renders them.
+// A device renders it in the case "horizon across x", which widens one axis only: 16 ms.
 void
 runBandChecks()
 {
@@ -1888,13 +1918,18 @@ runBandChecks()
         const char* name;
         OfxRectI win;
         OFX::Matrix3x3 H;
+        bool wide; // Rows reads its largest count of taps along both axes
     };
     const BandCase bandCases[] = {
-        { "rotation 17 degrees, scale 1/5", OfxRectI{ -4, -4, 30, 26 }, rotation(17., 1.3, -2.1, 0., 0., 0.2) },
-        { "perspective, scale 1/3", OfxRectI{ -4, -4, 36, 30 }, OFX::Matrix3x3(3., 0.2, 0., 0.1, 3., 0., 0.002, 0.003, 1.) },
-        { "perspective", OfxRectI{ -6, -5, 50, 40 }, perspective(48., 40.) },
+        { "rotation 17 degrees, scale 1/5", OfxRectI{ -4, -4, 30, 26 }, rotation(17., 1.3, -2.1, 0., 0., 0.2), false },
+        { "perspective, scale 1/3", OfxRectI{ -4, -4, 36, 30 }, OFX::Matrix3x3(3., 0.2, 0., 0.1, 3., 0., 0.002, 0.003, 1.), false },
+        { "perspective", OfxRectI{ -6, -5, 50, 40 }, perspective(48., 40.), false },
+        // a plane seen nearly edge-on: det H = 1e-9 (1 - 0.001), whose rounding w's margin doesn't cover
+        { "nearly edge-on", OfxRectI{ -6, -5, 50, 40 }, OFX::Matrix3x3(1., 0.5, 0.1, 0.7, 0.35 + 1e-9, 0.07, 0.01, 0.02, 1.), false },
         // a horizon that crosses the rows: w = 0.3 + 0.01 x + 0.02 y
-        { "horizon", OfxRectI{ -40, -30, 40, 30 }, OFX::Matrix3x3(1., 0., 0., 0., 1., 0., 0.01, 0.02, 0.3) },
+        { "horizon", OfxRectI{ -40, -30, 40, 30 }, OFX::Matrix3x3(1., 0., 0., 0., 1., 0., 0.01, 0.02, 0.3), true },
+        // one that crosses every row, w = 0.3 + 0.01 x, where the derivatives by y are at most 2
+        { "horizon across x", OfxRectI{ -40, -30, 40, 30 }, OFX::Matrix3x3(1., 0., 0., 0.4, 0.01, 12., 0.01, 0., 0.3), false },
     };
     const Kernel kernels[] = { eKernelNone, eKernelSuper, eKernelExact, eKernelRows, eKernelFeline };
     const OFX::FilterDownscaleEnum paths[] = { OFX::eFilterDownscaleNone, OFX::eFilterDownscaleSupersampling,
@@ -1945,6 +1980,8 @@ runBandChecks()
             pf[fi] = paramsFor(felineFilters[fi], cs.H, cs.win, src, false, false, false);
             OFX::ofxsGPUTransformDownscaleSet(pf[fi], cs.H, src.bounds, OFX::eFilterDownscaleFeline);
         }
+        // an affine transform's bounds have no margin: two orders of evaluation of its determinant differ by an ulp
+        const double detUlps = ( (cs.H(2,0) == 0.) && (cs.H(2,1) == 0.) ) ? 4. * std::numeric_limits<double>::epsilon() : 0.;
         for (int y = cs.win.y1; y < cs.win.y2; ++y) {
             for (int xa = cs.win.x1; xa < cs.win.x2; xa += 7) {
                 for (int xb : { xa + 1, xa + 9, cs.win.x2 }) {
@@ -1961,10 +1998,10 @@ runBandChecks()
                         double J[4];
                         OFX::ofxsFilterHomographyJacobian(cs.H, t, J);
                         for (int k = 0; k < 4; ++k) {
-                            jFails += ( !front || !( std::fabs(J[k]) <= jb.J[k] * (1. + 1e-12) ) ) ? 1 : 0;
+                            jFails += ( !front || !(std::fabs(J[k]) <= jb.J[k]) ) ? 1 : 0;
                         }
                         const double det = std::fabs(J[0] * J[3] - J[1] * J[2]);
-                        jFails += ( !( det >= jb.det[0] * (1. - 1e-9) ) || !( det <= jb.det[1] * (1. + 1e-9) ) ) ? 1 : 0;
+                        jFails += ( !(det >= jb.det[0] * (1. - detUlps)) || !(det <= jb.det[1] * (1. + detUlps)) ) ? 1 : 0;
                         for (int fi = 0; fi < 2; ++fi) {
                             OFX::OfxsFilterFelineFootprint fp;
                             if ( OFX::ofxsFilterFelineFootprint(felineFilters[fi], J[0], J[1], J[2], J[3], &fp) ) {
@@ -1980,6 +2017,17 @@ runBandChecks()
                 }
             }
         }
+        // Box's serial taps, which the limit of one pixel relies on
+        const OfxsGPUTransformParams pb = paramsFor(OFX::eFilterBox, cs.H, cs.win, src, false, false, false);
+        long boxFails = 0;
+        for (int y = cs.win.y1; y < cs.win.y2; ++y) {
+            double serialTaps = 0.;
+            OFX::ofxsGPUTransformRowPixelTaps(pb, OFX::eFilterDownscaleSupersampling, cs.H, y, cs.win.x1, cs.win.x2, &serialTaps);
+            for (int x = cs.win.x1; x < cs.win.x2; ++x) {
+                boxFails += ( serialTaps < boxCornersTaps(cs.H, x, y, src.bounds) ) ? 1 : 0;
+            }
+        }
+        check(boxFails == 0, std::string("bands, ") + cs.name + ": Box's serial taps cover the box of each pixel's corners");
         check(jFails == 0, std::string("bands, ") + cs.name + ": the rows' bounds of |J| and |det J| hold");
         check(felineFails == 0, std::string("bands, ") + cs.name + ": Feline's count covers its probes and Gaussians");
         for (int ki = 0; ki < 5; ++ki) {
@@ -2000,16 +2048,23 @@ runBandChecks()
                 const double width = (double)cs.win.x2 - cs.win.x1;
                 std::vector<OfxRectI> bands;
                 // one band where the budget allows; the cost cap just under one pixel's bound
-                check(OFX::ofxsGPUTransformBands(p, paths[ki], cs.H, cs.win, HUGE_VAL, &bands) && (bands.size() == 1) &&
+                check(OFX::ofxsGPUTransformBands(p, paths[ki], cs.H, cs.win, HUGE_VAL, &bands, HUGE_VAL) && (bands.size() == 1) &&
                       (bands[0].x1 == cs.win.x1) && (bands[0].y1 == cs.win.y1) && (bands[0].x2 == cs.win.x2) && (bands[0].y2 == cs.win.y2),
                       what + ": one band without a limit");
-                check(!OFX::ofxsGPUTransformBands(p, paths[ki], cs.H, cs.win, pixelMax * (1. - 1e-9), &bands) && bands.empty(),
+                check(!OFX::ofxsGPUTransformBands(p, paths[ki], cs.H, cs.win, pixelMax * (1. - 1e-9), &bands, HUGE_VAL) && bands.empty(),
                       what + ": the cost cap");
                 // bands of a few rows, and pieces of rows
+#ifdef SX_RESAMPLE_DEVICE
+                const bool renders = !( cs.wide && (gKernel == eKernelRows) && (filter == OFX::eFilterLanczos6) );
+#else
+                const bool renders = true;
+#endif
                 std::vector<float> one;
-                render(p, src, one);
+                if (renders) {
+                    render(p, src, one);
+                }
                 for (double budget : { 3.5 * pixelMax * width, 7.5 * pixelMax }) {
-                    const bool ok = OFX::ofxsGPUTransformBands(p, paths[ki], cs.H, cs.win, budget, &bands);
+                    const bool ok = OFX::ofxsGPUTransformBands(p, paths[ki], cs.H, cs.win, budget, &bands, HUGE_VAL);
                     bool order = ok && !bands.empty(), within = true;
                     std::vector<int> cover( (std::size_t)( width * (cs.win.y2 - cs.win.y1) ), 0 );
                     int ny = cs.win.y1, nx = cs.win.x1; // the next pixel, in launch order
@@ -2038,16 +2093,98 @@ runBandChecks()
                     check(order && std::all_of( cover.begin(), cover.end(), [](int c) { return c == 1; } ),
                           what + ": the bands cover the window once, in order");
                     check(within, what + ": each band within the budget");
+                    if (!renders) {
+                        continue;
+                    }
                     std::vector<float> g;
                     bandedRender(p, bands, src, g);
+                    // (the counts hint at which of the two is not complete, if the device stopped a launch)
                     check( (g.size() == one.size()) && !std::memcmp( g.data(), one.data(), g.size() * sizeof(float) ),
-                           what + ": the banded render is the one launch's, bit for bit" );
+                           what + ": the banded render is the one launch's, bit for bit (values that are not 0: " +
+                           std::to_string( nonZero(g) ) + " in " + std::to_string( bands.size() ) + " bands, " + std::to_string( nonZero(one) ) +
+                           " in one launch)" );
                 }
             }
         }
     }
     gKernel = eKernelNone;
     std::printf("bands: %ld bands, %ld of them pieces of rows\n", nBands, nPieces);
+}
+
+// The limit of one pixel's taps (kOfxsGPULaunchSerialTaps, doc/gpu-filters.md, Section 7.3) on 1920 x 1080 sources: a
+// render with a pixel that reads more taps one after another than a short launch allows is the cost cap, whatever the
+// launches' budget, which splits only the window; every other render has the bands of the budget alone
+void
+runPixelLimitChecks()
+{
+    const OfxRectI frame = { 0, 0, 1920, 1080 };
+    // scaled down by x and y along two axes that are turned by degrees
+    const auto scale = [](double x, double y, double degrees) {
+        return rotation(degrees, 960., 540., 0., 0.) * OFX::Matrix3x3(x, 0., 0., 0., y, 0., 0., 0., 1.);
+    };
+    struct LimitCase
+    {
+        const char* name;
+        OFX::Matrix3x3 H;
+        bool lanczos6, box; // within the limit with Exact and Lanczos6; with Box, on every path that scales down
+    };
+    const LimitCase limitCases[] = {
+        { "scale 1/4", scale(4., 4., 17.), true, true },
+        { "scale 1/32", scale(32., 32., 30.), true, true },
+        { "scale 1/64", scale(64., 64., 0.), false, true },
+        { "scale 1/64 by 1/4", scale(64., 4., 0.), true, true },
+        { "scale 1/400", scale(400., 400., 0.), false, false },
+        // w = 0.02 + 0.005 y: the lowest row is scaled down by 44 along both axes, and its bound is wider along x, where
+        // it is sheared
+        { "a keystone near its horizon", OFX::Matrix3x3(1., 0., 0., 0., 1., 0., 0., 0.005, 0.02), false, false },
+        { "a horizon", OFX::Matrix3x3(1., 0., 0., 0., 1., 0., 0.0002, 0.001, -0.3), false, false },
+        // w is 4e-5 at the window's corner and 0.015 at the centre of its first pixel
+        { "a horizon less than half a pixel outside", OFX::Matrix3x3(38.027781277484721, 18.310614885056626, -0.54475993376690879,
+                                                                     20.757453004290333, 9.9963856282450845, -0.38553082770332864,
+                                                                     0.0208, 0.01, 4.15e-5), false, false },
+    };
+    const OFX::FilterDownscaleEnum paths[] = { OFX::eFilterDownscaleNone, OFX::eFilterDownscaleSupersampling,
+                                               OFX::eFilterDownscaleExact, OFX::eFilterDownscaleFeline };
+    Plate src(frame);
+    {
+        // Box at the first pixel of the last case
+        const OFX::Matrix3x3& H = limitCases[std::size(limitCases) - 1].H;
+        const OfxsGPUTransformParams p = paramsFor(OFX::eFilterBox, H, frame, src, false, false, false);
+        double serialTaps = 0.;
+        OFX::ofxsGPUTransformRowPixelTaps(p, OFX::eFilterDownscaleSupersampling, H, 0, 0, 1, &serialTaps);
+        const double reads = boxCornersTaps(H, 0, 0, frame);
+        check( (reads > 1e6) && (serialTaps >= reads), "one pixel's taps, a horizon less than half a pixel outside: Box's serial taps, " +
+               std::to_string(serialTaps) + ", at least the " + std::to_string(reads) + " taps of the box of the pixel's corners" );
+        std::vector<OfxRectI> bands;
+        check(!OFX::ofxsGPUTransformBands(p, OFX::eFilterDownscaleSupersampling, H, OfxRectI{ 0, 0, 1, 1 }, OFX::kOfxsGPULaunchTapBudget, &bands),
+              "one pixel's taps, a horizon less than half a pixel outside: the cost cap of its first pixel, Box");
+    }
+    for (const LimitCase& cs : limitCases) {
+        for (OFX::FilterDownscaleEnum path : paths) {
+            for (int f = 0; f < 13; ++f) {
+                for (bool clamp : { false, true }) {
+                    const OFX::FilterEnum filter = (OFX::FilterEnum)f;
+                    const OfxsGPUTransformParams p =
+                        OFX::ofxsGPUTransformParamsOf(src.image.get(), src.desc(), src.desc(), cs.H, frame, filter, false, clamp,
+                                                      false, path, OFX::FilterClampEnum::eFilterClampNegative, true);
+                    std::vector<OfxRectI> bands, budgetBands;
+                    const bool fits = OFX::ofxsGPUTransformBands(p, path, cs.H, frame, OFX::kOfxsGPULaunchTapBudget, &bands);
+                    const bool budgetFits = OFX::ofxsGPUTransformBands(p, path, cs.H, frame, OFX::kOfxsGPULaunchTapBudget,
+                                                                       &budgetBands, HUGE_VAL);
+                    const bool expected = (path == OFX::eFilterDownscaleNone) ? true : (filter == OFX::eFilterBox) ? cs.box :
+                                          !( (path == OFX::eFilterDownscaleExact) && (filter == OFX::eFilterLanczos6) ) || cs.lanczos6;
+                    const std::string what = std::string("one pixel's taps, ") + cs.name + ", path " + std::to_string( (int)path ) +
+                                             ", " + filterName(filter) + (clamp ? ", Clamp" : "");
+                    check( fits == expected, what + (expected ? ": within the limit" : ": the cost cap") );
+                    const bool same = (bands.size() == budgetBands.size()) &&
+                                      std::equal( bands.begin(), bands.end(), budgetBands.begin(), [](const OfxRectI& a, const OfxRectI& b) {
+                        return (a.x1 == b.x1) && (a.y1 == b.y1) && (a.x2 == b.x2) && (a.y2 == b.y2);
+                    });
+                    check( fits ? (budgetFits && same) : bands.empty(), what + ": the bands of the budget alone, or none" );
+                }
+            }
+        }
+    }
 }
 
 // --study: the precision of the kernels against the CPU on 1920 x 1080 plates (Section 7.2)
@@ -2204,6 +2341,7 @@ main(int argc,
         runChecks();
         const auto t1 = std::chrono::steady_clock::now();
         runBandChecks();
+        runPixelLimitChecks();
         const auto t2 = std::chrono::steady_clock::now();
         std::printf("time | checks, %zu threads | %.1f s | bands | %.1f s\n", checkThreads(),
                     std::chrono::duration<double>(t1 - t0).count(), std::chrono::duration<double>(t2 - t1).count());

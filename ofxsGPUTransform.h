@@ -275,6 +275,12 @@ ofxsGPUTransformParamsOf(const Image* src,
 /// The taps (source pixels read, all channels at once) that one launch, or one Metal command buffer, may read, as
 /// ofxsGPUTransformPixelTaps counts them (doc/gpu-filters.md, Section 7.3)
 constexpr double kOfxsGPULaunchTapBudget = 67108864.; // 2^26
+/// The most serial taps of one pixel in one launch (ofxsGPUTransformPixelTaps). A pixel is one work item, which reads its
+/// taps one after another: however small its band, the launch lasts as long as that takes, about 0.6 us per tap with
+/// Exact or Box (0.9 us with Exact and Clamp, up to 1.1 us over the samples of a motion blur) on an Apple M5 Pro, some
+/// ten thousand times a tap's share of a full launch. The limit keeps a pixel near 100 ms there, and holds every filter
+/// of radius 2 at Exact's largest width, 64, on both axes (1.33e5)
+constexpr double kOfxsGPULaunchSerialTaps = 140000.;
 
 /// Bounds of the derivatives of the source position (fx, fy) by the output's (x, y) over some output pixels: |J|'s
 /// entries at most J (fx by x, fx by y, fy by x, fy by y; +inf where unbounded, near the horizon of a perspective), and
@@ -294,10 +300,17 @@ struct OfxsGPUJacobianBound
 /// s2 of J (from its norm and det J); each reads its Gaussian, of N <= 4 sqrt(v) taps on each side for its variance v
 /// <= c^2 (s2^2 or the cap's widening; s2^2 <= |det J|), merged with the filter's, or with Clamp, per channel, filters
 /// its 2r x 2r neighbourhood by it in two passes; its aligned footprints read Exact's taps at most.
+///
+/// *serialTaps, where asked for, bounds the time that the pixel takes alone, in taps of Exact's duration
+/// (kOfxsGPULaunchSerialTaps): it is the count of taps, but for Feline, whose count is far above what a pixel does. Its
+/// aligned footprints read at most 96 taps per axis (OFXS_GPU_FELINE_AXIS_TAPS), not Exact's, and a tap of a probe's
+/// passes with Clamp, counted per channel, takes about 1/32 of one of Exact's at the largest counts (90 ms for 3.7e6 on
+/// an Apple M5 Pro).
 inline double
 ofxsGPUTransformPixelTaps(const OfxsGPUTransformParams& p,
                           FilterDownscaleEnum path,
-                          const OfxsGPUJacobianBound& b)
+                          const OfxsGPUJacobianBound& b,
+                          double* serialTaps = nullptr)
 {
     const double* Jb = b.J;
     const FilterEnum filter = (FilterEnum)p.filter;
@@ -319,9 +332,10 @@ ofxsGPUTransformPixelTaps(const OfxsGPUTransformParams& p,
         super = 4. * std::pow(3., kx + ky) + plain;
     }
     const double wx = std::sqrt(Jb[0] * Jb[0] + Jb[1] * Jb[1]), wy = std::sqrt(Jb[2] * Jb[2] + Jb[3] * Jb[3]);
-    const double exact = (std::max)( plain, axis( width(wx, kOfxsFilterPrefilterMaxWidth) ) *
-                                     axis( width(wy, kOfxsFilterPrefilterMaxWidth) ) );
+    const double exactX = axis( width(wx, kOfxsFilterPrefilterMaxWidth) ), exactY = axis( width(wy, kOfxsFilterPrefilterMaxWidth) );
+    const double exact = (std::max)(plain, exactX * exactY);
     double taps = plain;
+    double feline = 0.; // the serial taps, where they are not the taps
     switch (path) {
     case eFilterDownscaleNone:
         break;
@@ -361,13 +375,17 @@ ofxsGPUTransformPixelTaps(const OfxsGPUTransformParams& p,
         const double N = (std::min)( std::ceil( 4. * std::sqrt(v) ), (double)OfxsFilterFelineGauss::kMaxN );
         const double n = 2. * r + 2. * N + 2.; // a probe's taps along an axis
         // with Clamp, each channel of a probe filters the 2r x 2r neighbourhood: its rows, then the column
-        const double probe = p.deringing ? (std::max)( n * n, 4. * (2. * N + 1.) * (2. * r + 2.) * (n + 2. * r + 2.) ) : n * n;
-        taps = (std::max)(exact, probes * probe);
+        const double clamped = p.deringing ? 4. * (2. * N + 1.) * (2. * r + 2.) * (n + 2. * r + 2.) : 0.;
+        taps = (std::max)( exact, probes * (std::max)(n * n, clamped) );
+        feline = (std::max)( (std::min)(exactX, 96.) * (std::min)(exactY, 96.), probes * (std::max)(n * n, clamped / 32.) );
         break;
     }
     default:
         taps = super;
         break;
+    }
+    if (serialTaps) {
+        *serialTaps = 2. * ( (feline > 0.) ? feline : taps );
     }
 
     return 2. * taps;
@@ -379,40 +397,57 @@ ofxsGPUTransformPixelTaps(const OfxsGPUTransformParams& p,
 /// = (H00 H21 - H20 H01) y + (H00 H22 - H20 H02) and e = H01 w - H21 u, linear in x alone, and the same for the second
 /// row. So over the block, each |e| is at most its largest value at the block's corner pixels, over the smallest of
 /// their w^2; det J is det H / w^3. Unbounded where w is not positive at some corner (the block crosses the horizon).
-/// False where w is not positive at any corner: the block is behind the camera, black.
+/// False where w is not positive at any corner: the block is behind the camera, black. With inset 0, over the pixels'
+/// whole squares instead of their centres.
+///
+/// Under a perspective, e may cancel almost entirely, and its rounding is then large relative to it: a pixel's J,
+/// rounded otherwise (with or without fused multiply-adds, or in the kernels' float-float), may exceed the one computed
+/// here. So each of e, w and det H takes a margin of 2^-40 of its value computed with absolute values, which is largest
+/// at a corner too. It is far above their roundings, a few 2^-53 in double and a few 2^-44 in float-float. An affine J
+/// has no such difference, and is the same at every pixel: no margin.
 inline bool
 ofxsGPUTransformBlockJacobianBound(const Matrix3x3& H,
                                    int ya,
                                    int yb,
                                    int xa,
                                    int xb,
-                                   OfxsGPUJacobianBound* b)
+                                   OfxsGPUJacobianBound* b,
+                                   double inset = 0.5)
 {
+    const double eps = ofxsFilterIsAffine(H) ? 0. : std::ldexp(1., -40);
+    const auto A = [&H](int i, int j) { return std::fabs( H(i, j) ); };
     double n[4] = { 0., 0., 0., 0. };
     double wMin = HUGE_VAL, wMax = 0.;
     int front = 0, corners = 0;
-    for (double yc : { (double)ya + 0.5, (double)yb - 0.5 }) {
-        for (double x : { (double)xa + 0.5, (double)xb - 0.5 }) {
+    for (double yc : { (double)ya + inset, (double)yb - inset }) {
+        for (double x : { (double)xa + inset, (double)xb - inset }) {
             const double u = H(0,0) * x + H(0,1) * yc + H(0,2);
             const double v = H(1,0) * x + H(1,1) * yc + H(1,2);
             const double w = H(2,0) * x + H(2,1) * yc + H(2,2);
+            const double ax = std::fabs(x), ay = std::fabs(yc);
+            const double au = A(0,0) * ax + A(0,1) * ay + A(0,2);
+            const double av = A(1,0) * ax + A(1,1) * ay + A(1,2);
+            const double aw = A(2,0) * ax + A(2,1) * ay + A(2,2);
             ++corners;
-            front += (w > 0.) ? 1 : 0;
+            front += (w + eps * aw > 0.) ? 1 : 0;
             const double e[4] = { H(0,0) * w - H(2,0) * u, H(0,1) * w - H(2,1) * u, H(1,0) * w - H(2,0) * v, H(1,1) * w - H(2,1) * v };
+            const double ae[4] = { A(0,0) * aw + A(2,0) * au, A(0,1) * aw + A(2,1) * au, A(1,0) * aw + A(2,0) * av, A(1,1) * aw + A(2,1) * av };
             for (int k = 0; k < 4; ++k) {
-                n[k] = (std::max)( n[k], std::fabs(e[k]) );
+                n[k] = (std::max)( n[k], std::fabs(e[k]) + eps * ae[k] );
             }
-            wMin = (std::min)(wMin, w);
-            wMax = (std::max)(wMax, w);
+            wMin = (std::min)(wMin, w - eps * aw);
+            wMax = (std::max)(wMax, w + eps * aw);
         }
     }
     const double det = std::fabs( H.determinant() );
-    const bool bounded = (front == corners);
+    const double detMargin = eps * ( A(0,0) * (A(1,1) * A(2,2) + A(1,2) * A(2,1)) + A(0,1) * (A(1,0) * A(2,2) + A(1,2) * A(2,0)) +
+                                     A(0,2) * (A(1,0) * A(2,1) + A(1,1) * A(2,0)) );
+    const bool bounded = (front == corners) && (wMin > 0.);
     for (int k = 0; k < 4; ++k) {
         b->J[k] = bounded ? n[k] / (wMin * wMin) : HUGE_VAL;
     }
-    b->det[0] = bounded ? det / (wMax * wMax * wMax) : 0.;
-    b->det[1] = bounded ? det / (wMin * wMin * wMin) : HUGE_VAL;
+    b->det[0] = bounded ? (std::max)(det - detMargin, 0.) / (wMax * wMax * wMax) : 0.;
+    b->det[1] = bounded ? (det + detMargin) / (wMin * wMin * wMin) : HUGE_VAL;
 
     return front > 0;
 }
@@ -428,8 +463,10 @@ ofxsGPUTransformRowJacobianBound(const Matrix3x3& H,
     return ofxsGPUTransformBlockJacobianBound(H, y, y + 1, xa, xb, b);
 }
 
-/// The taps of one pixel of the rows [ya, yb) over [xa, xb), at most: ofxsGPUTransformPixelTaps at the block's bounds,
-/// 1 behind the camera
+/// The taps of one pixel of the rows [ya, yb) over [xa, xb), at most, and its serial taps: ofxsGPUTransformPixelTaps at
+/// the block's bounds, 1 behind the camera. Under a perspective, Box integrates the box of the pixel's projected corners
+/// (ofxsGPUCornersBox), half a pixel nearer to the horizon than its centre, where w may be thousands of times smaller:
+/// its serial taps are those of the bounds over the pixels' whole squares.
 inline double
 ofxsGPUTransformBlockPixelTaps(const OfxsGPUTransformParams& p,
                                FilterDownscaleEnum path,
@@ -437,11 +474,24 @@ ofxsGPUTransformBlockPixelTaps(const OfxsGPUTransformParams& p,
                                int ya,
                                int yb,
                                int xa,
-                               int xb)
+                               int xb,
+                               double* serialTaps = nullptr)
 {
     OfxsGPUJacobianBound b;
+    if (serialTaps) {
+        *serialTaps = 1.;
+    }
 
-    return ofxsGPUTransformBlockJacobianBound(H, ya, yb, xa, xb, &b) ? ofxsGPUTransformPixelTaps(p, path, b) : 1.;
+    if ( !ofxsGPUTransformBlockJacobianBound(H, ya, yb, xa, xb, &b) ) {
+        return 1.;
+    }
+    const double taps = ofxsGPUTransformPixelTaps(p, path, b, serialTaps);
+    if ( serialTaps && (p.filter == eFilterBox) && !ofxsFilterIsAffine(H) ) {
+        ofxsGPUTransformBlockJacobianBound(H, ya, yb, xa, xb, &b, 0.);
+        ofxsGPUTransformPixelTaps(p, path, b, serialTaps);
+    }
+
+    return taps;
 }
 
 /// The taps of one pixel of the row y over [xa, xb), at most (ofxsGPUTransformBlockPixelTaps of that row)
@@ -451,9 +501,10 @@ ofxsGPUTransformRowPixelTaps(const OfxsGPUTransformParams& p,
                              const Matrix3x3& H,
                              int y,
                              int xa,
-                             int xb)
+                             int xb,
+                             double* serialTaps = nullptr)
 {
-    return ofxsGPUTransformBlockPixelTaps(p, path, H, y, y + 1, xa, xb);
+    return ofxsGPUTransformBlockPixelTaps(p, path, H, y, y + 1, xa, xb, serialTaps);
 }
 
 /// The bands of window for the taps of one of its pixels on row y, rowTaps(y): runs of whole rows, from the bottom,
@@ -516,21 +567,31 @@ ofxsGPUTransformBandsOf(const OfxRectI& window,
 /// taps at the rows' bounds of ofxsGPUTransformRowPixelTaps: runs of whole rows, from the bottom, and a row that alone
 /// exceeds budget in pieces from the left. The bands cover window once, in that order, each launched with p as it is:
 /// its origin keeps the positions of the whole window's launch, so that the output doesn't depend on the split. False,
-/// the cost cap, where one pixel alone exceeds budget: the render then returns kOfxStatGPURenderFailed before any GPU
-/// work, for the CPU to render it.
+/// the cost cap, where one pixel alone exceeds budget, or its serial taps maxSerialTaps, which no split shortens: the
+/// render then returns kOfxStatGPURenderFailed before any GPU work, for the CPU to render it.
 inline bool
 ofxsGPUTransformBands(const OfxsGPUTransformParams& p,
                       FilterDownscaleEnum path,
                       const Matrix3x3& H,
                       const OfxRectI& window,
                       double budget,
-                      std::vector<OfxRectI>* bands)
+                      std::vector<OfxRectI>* bands,
+                      double maxSerialTaps = kOfxsGPULaunchSerialTaps)
 {
     assert( (path == eFilterDownscaleNone) || ( (int)path == p.downscale ) );
+    bool serialFits = true;
+    const bool fits = ofxsGPUTransformBandsOf(window, budget, HUGE_VAL, [&](int y) {
+        double serialTaps = 0.;
+        const double taps = ofxsGPUTransformRowPixelTaps(p, path, H, y, window.x1, window.x2, &serialTaps);
+        serialFits = serialFits && (serialTaps <= maxSerialTaps);
 
-    return ofxsGPUTransformBandsOf(window, budget, HUGE_VAL, [&](int y) {
-        return ofxsGPUTransformRowPixelTaps(p, path, H, y, window.x1, window.x2);
+        return taps;
     }, bands);
+    if (!serialFits) {
+        bands->clear();
+    }
+
+    return fits && serialFits;
 }
 
 /// The most pixels of a band of the motion blur launched in several batches: its state takes 96 bytes per pixel
@@ -547,9 +608,11 @@ constexpr int kOfxsGPUMotionBlurRowBlock = 32;
 /// ofxsGPUTransformPixelTaps takes it). Each row's count of one sample's taps is the largest over the transforms of
 /// ofxsGPUTransformBlockPixelTaps, over blocks of kOfxsGPUMotionBlurRowBlock rows (one bound per transform for an
 /// affine one): *batch, the samples per pixel of each launch, is the most that leaves bands of at least
-/// kOfxsGPUMotionBlurMinBandPixels pixels (or the window) within budget, at least 1, at most samples; the bands are
-/// each launched batch after batch, and hold at most kOfxsGPUMotionBlurBandPixels pixels where a pixel takes more than
-/// one batch. False, the cost cap, where one sample of one pixel exceeds budget.
+/// kOfxsGPUMotionBlurMinBandPixels pixels (or the window) within budget, and the serial taps of a pixel's batch within
+/// maxSerialTaps (which only windows of fewer than 480 pixels reach, kOfxsGPULaunchTapBudget /
+/// kOfxsGPULaunchSerialTaps), at least 1, at most samples; the bands are each launched batch after batch, and hold at most
+/// kOfxsGPUMotionBlurBandPixels pixels where a pixel takes more than one batch. False, the cost cap, where one sample of
+/// one pixel exceeds budget, or its serial taps maxSerialTaps.
 inline bool
 ofxsGPUTransformMotionBlurBands(const OfxsGPUTransformParams& p,
                                 FilterDownscaleEnum path,
@@ -559,7 +622,8 @@ ofxsGPUTransformMotionBlurBands(const OfxsGPUTransformParams& p,
                                 int samples,
                                 double budget,
                                 int* batch,
-                                std::vector<OfxRectI>* bands)
+                                std::vector<OfxRectI>* bands,
+                                double maxSerialTaps = kOfxsGPULaunchSerialTaps)
 {
     bands->clear();
     *batch = 0;
@@ -570,12 +634,16 @@ ofxsGPUTransformMotionBlurBands(const OfxsGPUTransformParams& p,
     // every row
     const int height = window.y2 - window.y1;
     std::vector<double> rows( (std::size_t)height, 0. );
+    double serialTaps = 0.; // of one sample, the most of all
     for (std::size_t t = 0; t < n; ++t) {
         const bool affine = (H[t](2,0) == 0.) && (H[t](2,1) == 0.);
         const int block = affine ? height : kOfxsGPUMotionBlurRowBlock;
         for (int ya = window.y1; ya < window.y2; ya += block) {
             const int yb = (int)(std::min)( (long long)ya + block, (long long)window.y2 );
-            const double taps = ofxsGPUTransformBlockPixelTaps(p, path, H[t], ya, affine ? ya + 1 : yb, window.x1, window.x2);
+            double blockSerial = 0.;
+            const double taps = ofxsGPUTransformBlockPixelTaps(p, path, H[t], ya, affine ? ya + 1 : yb, window.x1, window.x2,
+                                                               &blockSerial);
+            serialTaps = (blockSerial <= serialTaps) ? serialTaps : blockSerial;
             for (int y = ya; y < yb; ++y) {
                 double& r = rows[(std::size_t)(y - window.y1)];
                 r = (taps <= r) ? r : taps; // NaN as +inf
@@ -586,11 +654,12 @@ ofxsGPUTransformMotionBlurBands(const OfxsGPUTransformParams& p,
     for (double r : rows) {
         pixel = (r <= pixel) ? pixel : r;
     }
-    if ( !(pixel <= budget) ) {
+    if ( !(pixel <= budget) || !(serialTaps <= maxSerialTaps) ) {
         return false;
     }
     const double minBand = (std::min)( kOfxsGPUMotionBlurMinBandPixels, (double)(window.x2 - window.x1) * height );
-    *batch = (int)(std::min)( (double)samples, (std::max)( 1., std::floor( budget / (pixel * minBand) ) ) );
+    const double most = (std::min)(budget / (pixel * minBand), maxSerialTaps / serialTaps);
+    *batch = (int)(std::min)( (double)samples, (std::max)( 1., std::floor(most) ) );
     const double k = (double)*batch;
 
     return ofxsGPUTransformBandsOf(window, budget, (*batch < samples) ? kOfxsGPUMotionBlurBandPixels : HUGE_VAL, [&](int y) {
