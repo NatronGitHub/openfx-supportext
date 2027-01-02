@@ -1891,12 +1891,24 @@ runChecks()
     std::printf("%ld samples past R12 alone (accepted by the path's term), largest error %.3g R12\n", pastR12, maxRatio);
 }
 
+// how many values are not 0
+long
+nonZero(const std::vector<float>& v)
+{
+    return (long)v.size() - (long)std::count(v.begin(), v.end(), 0.f);
+}
+
 // The bands and the cost cap (doc/gpu-filters.md, Section 7.3, ofxsGPUTransformBands): the rows' bounds of |J| and
 // |det J| hold at every pixel in front of the camera, and a row reported behind it has no such pixel; Feline's count
 // covers the CPU's probes and Gaussian taps at every pixel; the bands cover the window once, from the bottom row and
 // each row from the left, and each reads at most the budget by its own rows' bounds; a budget under one pixel's bound
 // is the cost cap; and a render launched over bands, each in its own group, gives the one launch's output bit for bit
 // (the kernels' positions are from p's origin, whatever the band)
+//
+// On a device, every launch here must be short: a system stops one that runs for too long, and its output is then wrong.
+// Rows' Lanczos6 at its full width on both axes reads 387 x 387 taps per pixel, and took 320 ms for the window of the case
+// "horizon" on an Apple M5 Pro, in one launch. There, a device only checks its bands, and the reference build renders them.
+// A device renders it in the case "horizon across x", which widens one axis only: 16 ms.
 void
 runBandChecks()
 {
@@ -1906,15 +1918,18 @@ runBandChecks()
         const char* name;
         OfxRectI win;
         OFX::Matrix3x3 H;
+        bool wide; // Rows reads its largest count of taps along both axes
     };
     const BandCase bandCases[] = {
-        { "rotation 17 degrees, scale 1/5", OfxRectI{ -4, -4, 30, 26 }, rotation(17., 1.3, -2.1, 0., 0., 0.2) },
-        { "perspective, scale 1/3", OfxRectI{ -4, -4, 36, 30 }, OFX::Matrix3x3(3., 0.2, 0., 0.1, 3., 0., 0.002, 0.003, 1.) },
-        { "perspective", OfxRectI{ -6, -5, 50, 40 }, perspective(48., 40.) },
+        { "rotation 17 degrees, scale 1/5", OfxRectI{ -4, -4, 30, 26 }, rotation(17., 1.3, -2.1, 0., 0., 0.2), false },
+        { "perspective, scale 1/3", OfxRectI{ -4, -4, 36, 30 }, OFX::Matrix3x3(3., 0.2, 0., 0.1, 3., 0., 0.002, 0.003, 1.), false },
+        { "perspective", OfxRectI{ -6, -5, 50, 40 }, perspective(48., 40.), false },
         // a plane seen nearly edge-on: det H = 1e-9 (1 - 0.001), whose rounding w's margin doesn't cover
-        { "nearly edge-on", OfxRectI{ -6, -5, 50, 40 }, OFX::Matrix3x3(1., 0.5, 0.1, 0.7, 0.35 + 1e-9, 0.07, 0.01, 0.02, 1.) },
+        { "nearly edge-on", OfxRectI{ -6, -5, 50, 40 }, OFX::Matrix3x3(1., 0.5, 0.1, 0.7, 0.35 + 1e-9, 0.07, 0.01, 0.02, 1.), false },
         // a horizon that crosses the rows: w = 0.3 + 0.01 x + 0.02 y
-        { "horizon", OfxRectI{ -40, -30, 40, 30 }, OFX::Matrix3x3(1., 0., 0., 0., 1., 0., 0.01, 0.02, 0.3) },
+        { "horizon", OfxRectI{ -40, -30, 40, 30 }, OFX::Matrix3x3(1., 0., 0., 0., 1., 0., 0.01, 0.02, 0.3), true },
+        // one that crosses every row, w = 0.3 + 0.01 x, where the derivatives by y are at most 2
+        { "horizon across x", OfxRectI{ -40, -30, 40, 30 }, OFX::Matrix3x3(1., 0., 0., 0.4, 0.01, 12., 0.01, 0., 0.3), false },
     };
     const Kernel kernels[] = { eKernelNone, eKernelSuper, eKernelExact, eKernelRows, eKernelFeline };
     const OFX::FilterDownscaleEnum paths[] = { OFX::eFilterDownscaleNone, OFX::eFilterDownscaleSupersampling,
@@ -2039,8 +2054,15 @@ runBandChecks()
                 check(!OFX::ofxsGPUTransformBands(p, paths[ki], cs.H, cs.win, pixelMax * (1. - 1e-9), &bands, HUGE_VAL) && bands.empty(),
                       what + ": the cost cap");
                 // bands of a few rows, and pieces of rows
+#ifdef SX_RESAMPLE_DEVICE
+                const bool renders = !( cs.wide && (gKernel == eKernelRows) && (filter == OFX::eFilterLanczos6) );
+#else
+                const bool renders = true;
+#endif
                 std::vector<float> one;
-                render(p, src, one);
+                if (renders) {
+                    render(p, src, one);
+                }
                 for (double budget : { 3.5 * pixelMax * width, 7.5 * pixelMax }) {
                     const bool ok = OFX::ofxsGPUTransformBands(p, paths[ki], cs.H, cs.win, budget, &bands, HUGE_VAL);
                     bool order = ok && !bands.empty(), within = true;
@@ -2071,10 +2093,16 @@ runBandChecks()
                     check(order && std::all_of( cover.begin(), cover.end(), [](int c) { return c == 1; } ),
                           what + ": the bands cover the window once, in order");
                     check(within, what + ": each band within the budget");
+                    if (!renders) {
+                        continue;
+                    }
                     std::vector<float> g;
                     bandedRender(p, bands, src, g);
+                    // (the counts hint at which of the two is not complete, if the device stopped a launch)
                     check( (g.size() == one.size()) && !std::memcmp( g.data(), one.data(), g.size() * sizeof(float) ),
-                           what + ": the banded render is the one launch's, bit for bit" );
+                           what + ": the banded render is the one launch's, bit for bit (values that are not 0: " +
+                           std::to_string( nonZero(g) ) + " in " + std::to_string( bands.size() ) + " bands, " + std::to_string( nonZero(one) ) +
+                           " in one launch)" );
                 }
             }
         }
