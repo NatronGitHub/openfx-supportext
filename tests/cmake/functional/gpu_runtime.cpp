@@ -17,6 +17,7 @@
 // - the parameter blocks' layout and IEEE semantics on the device, and determinism (two renders, bit-identical);
 // - the math functions of the dialect that aren't exact, and sqrt, on 2^20 inputs each, against the CPU's in double
 //   (R12, the same NaN and infinity class);
+// - the power of a float-float number, ofxsGPUFFPow (gpu/ofxsGPUPow.h), against the double power (gpu_pow_cases.h);
 // - the errors: an output that doesn't contain the window, a buffer smaller than its image's bounds, bad row bytes, a
 //   build failure, an unknown kernel, an empty table, a scratch buffer above the allocation limit or whose size wraps,
 //   an out-of-order OpenCL queue, a half-float image, a Metal texture render; a CUDA render without a stream, which
@@ -74,6 +75,7 @@ OFXS_GPU_REFERENCE_BEGIN
 #include "gpu_test_kernels.h"
 OFXS_GPU_REFERENCE_END
 
+#include "gpu_pow_cases.h"
 #include "gpu_rounding_cases.h"
 #include "gpu_runtime_device.h"
 
@@ -1165,6 +1167,50 @@ checkMath(SxGPU::Device& dev,
     }
 }
 
+// ofxsGPUFFPow (gpu/ofxsGPUPow.h) on the device against the double power, on the cases of gpu_pow_cases.h: within the 16
+// ulp that OpenCL and Metal allow the device's pow, each at most 2^-23 of the result, plus the 1e-7 of the correction.
+// The plain pow(x.hi, y.hi) is past that bound at an exponent of 100, which the test checks. Then a few
+// powers that the correction leaves to the plain pow: of 0, a negative x, infinity and NaN, and an overflow.
+void
+checkPow(SxGPU::Device& dev,
+         const Args& args)
+{
+    const std::vector<SxGPUPow::Case> cases = SxGPUPow::cases();
+    static const struct { float x, xLo, y; } special[] = { { 0.f, 1e-9f, 3.f },  { -0.f, 1e-9f, 3.f }, { kInf, 1e-9f, 3.f },
+                                                          { -kInf, 1e-9f, 3.f }, { kNaN, 1e-9f, 3.f }, { -1.f, 1e-9f, 3.f },
+                                                          { 10.f, -1e-7f, 100.f } };
+    std::vector<float> xy;
+    for (const SxGPUPow::Case& c : cases) {
+        xy.insert( xy.end(), { c.xHi, c.xLo, c.yHi, c.yLo } );
+    }
+    for (const auto& s : special) {
+        xy.insert( xy.end(), { s.x, s.xLo, s.y, 1e-9f } );
+    }
+    const int n = (int)(xy.size() / 4);
+    DeviceImage<float> in(dev, xy), out(dev, OfxRectI{ 0, 0, 2 * n, 1 }, 1, -1);
+    {
+        OFX::GPURender r = gpuRender(dev.api(), args);
+        OFX::GPUImage ii( in.image.get() ), oi( out.image.get() );
+        OfxsGPUProbeParams pp;
+        r.launch( OFX::GPUKernels::sxGPUTestKernels, "sxGPUTestPow", pp, { ii, OFX::ofxsGPUOutput(oi) }, OfxRectI{ 0, 0, n, 1 } );
+    }
+    const std::vector<float> g = out.readBack();
+    const double bound = 16. * 0x1p-23 + 1e-7;
+    double worst = 0., plain = 0.;
+    for (std::size_t i = 0; i < cases.size(); ++i) {
+        worst = (std::max)( worst, SxGPUPow::error(g[2 * i], cases[i]) );
+        plain = (std::max)( plain, (std::fabs(cases[i].y) <= 101.) ? SxGPUPow::error(g[2 * i + 1], cases[i]) : 0. );
+    }
+    std::printf("ofxsGPUFFPow: relative error at most %.3g on %d powers (plain pow, up to the exponent 100: %.3g)\n", worst,
+                (int)cases.size(), plain);
+    check( worst <= bound, fmt("ofxsGPUFFPow on the device: relative error %g, at most %g", worst, bound) );
+    check( plain > bound, fmt("the plain pow on the device: relative error %g, past %g", plain, bound) );
+    for (std::size_t i = 0; i < std::size(special); ++i) {
+        const float a = g[2 * (cases.size() + i)], b = g[2 * (cases.size() + i) + 1];
+        check( (a == b) || ( std::isnan(a) && std::isnan(b) ), fmt("ofxsGPUFFPow on the device at x = %g, y = %g: the plain pow", special[i].x, special[i].y) );
+    }
+}
+
 void
 checkErrors(SxGPU::Device& dev,
             const Args& args)
@@ -2181,6 +2227,7 @@ main(int argc,
     guarded("the pixel functions", [&] { checkPixelFunctions(*dev, args); });
     guarded("the strict comparison on a device that flushes subnormals", [&] { checkSubnormalPairing(); });
     guarded("the math functions", [&] { checkMath(*dev, args); });
+    guarded("the power of a float-float number", [&] { checkPow(*dev, args); });
     guarded("the errors", [&] { checkErrors(*dev, args); });
     guarded("a failed render and the program cache", [&] { checkFailedRenderAndCache(*dev, args); });
     guarded("a chain of renders", [&] { checkChain(*dev, args); });
