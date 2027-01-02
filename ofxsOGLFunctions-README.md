@@ -48,6 +48,15 @@ each of them, on macOS too; *OFX::OGLContext::create()* calls it. See
 [ofxsOGLUtilities.h](ofxsOGLUtilities.h) for its limits. Don't use **GL_GPU**
 there: it keeps the functions of its first use.
 
+A render with [ofxsOGLRender.h](ofxsOGLRender.h) calls no function that waits
+for the GPU or reads an image back (on macOS, the driver may still wait when an
+input is copied to the core-profile context). Its input can be the texture that
+the render before has just drawn: in the same context, the host has nothing to
+do; in another context of the share group, it orders the two with
+*glFenceSync()*, *glFlush()* and *glWaitSync()*, or with *glFinish()* where
+OpenGL doesn't have them. The input's texture must not be in the framebuffer of
+the output.
+
 When using **GL_GPU**, call *ofxsLoadOpenGLOnce()* successfully before the
 first **GL_GPU::** call. **GL_GPU** copies the GLAD function pointers on its
 first use and does not refresh them. If GLAD has not been initialized yet,

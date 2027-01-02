@@ -27,8 +27,12 @@ public:
     virtual void* queue() = 0;
     /// an out-of-order queue of the same device, which the layer must refuse; null where the API has none
     virtual void* outOfOrderQueue() = 0;
-    /// another in-order queue of the same context (OpenCL: the buffer pool's tests); null on Metal
+    /// another in-order queue of the same context, or device
     virtual void* otherQueue() = 0;
+    /// whether orderQueues() is written for this API (not for HIP and SYCL)
+    virtual bool canOrderQueues() const { return false; }
+    /// queue waits, on the device, for the work that after has so far; false if that fails
+    virtual bool orderQueues(void* /*queue*/, void* /*after*/) { return false; }
     /// true for a GPU (OpenCL's CL_DEVICE_TYPE_GPU; every Metal device), false for a CPU device such as PoCL's
     virtual bool gpu() = 0;
     /// a buffer of bytes, a copy of init if not null, that the test reads back

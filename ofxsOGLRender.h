@@ -138,7 +138,7 @@ struct OGLInput
 {
     unsigned int target = 0; ///< GL_TEXTURE_2D or GL_TEXTURE_RECTANGLE
     unsigned int index = 0; ///< 0 if there is no image
-    bool isAlpha = false; ///< an Alpha image: it is read as (0,0,0,a), also if the host's texture is a red one
+    bool isAlpha = false; ///< an Alpha image: it is read as (0,0,0,a), also if the host's texture is a red or an RGBA one
     bool mipmap = false; ///< make its mipmaps (ignored for a GL_TEXTURE_RECTANGLE with eKindLegacy, which can't have any)
 };
 
@@ -171,10 +171,11 @@ public:
         The filters, the wrap modes and the anisotropy are for the plug-in to set. They belong to the texture: an image that
         two inputs share has only one of each. If this is the host's texture, they are restored at the end, with the levels
         and the swizzle. Mipmaps are made in it too: the host's texture keeps these levels, which its restored parameters
-        don't use. A copy is made only for the core-profile context of macOS, if a rectangle texture is for eKindCore, or if a
-        red texture must be read as Alpha in a context without texture swizzles (OpenGL 2.1 on macOS). The copy of an 8-bit
-        texture has half floats, and that of a 16-bit one 32-bit floats: when it is filtered, the result may differ from that
-        of the host's texture, by up to 1/255 or 1/65535 in the renders that were compared. */
+        don't use. A copy is made only for the core-profile context of macOS, if a rectangle texture is for eKindCore, or if
+        a red or an RGBA texture must be read as Alpha in a context without texture swizzles (OpenGL 2.1 on macOS), or while
+        another input reads the same texture as it is. The copy of an 8-bit texture has half floats, and that of a 16-bit
+        one 32-bit floats: when it is filtered, the result may differ from that of the host's texture, by up to 1/255 or
+        1/65535 in the renders that were compared. */
     unsigned int bindInput(std::size_t i);
 
     /** @brief In a render in memory: the output is this framebuffer of the plug-in, of this size. It is bound, and cleared to
