@@ -786,6 +786,11 @@ set_tests_properties(functional_gpu_one_writer_planted_layer PROPERTIES
 sx_test_program(functional_gpu_reference gpu_reference.cpp)
 supportext_add_sources(functional_gpu_reference COMPONENTS GPU_REFERENCE)
 sx_test_optimise(functional_gpu_reference)
+# functional_gpu_pow: the power of a float-float number in the kernels (gpu/ofxsGPUPow.h), built as C++, against the
+# double power (gpu_pow.cpp); functional_gpu_runtime runs the same cases on a device
+sx_test_program(functional_gpu_pow gpu_pow.cpp)
+supportext_add_sources(functional_gpu_pow COMPONENTS GPU_REFERENCE)
+sx_test_optimise(functional_gpu_pow)
 find_program(SX_OPENCL_CLANG NAMES clang clang-22 clang-21 clang-20 clang-19 clang-18 DOC "a clang that compiles OpenCL C, for functional_gpu_dialect_opencl")
 set(_sx_gpu_dialects opencl)
 if(APPLE) # (no Metal compiler elsewhere)

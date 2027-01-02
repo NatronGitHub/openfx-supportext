@@ -13,11 +13,13 @@
 //   an OFXS_GPU_CONSTANT pointer, so that a table that a backend stores or reads wrongly fails;
 // - sxGPUTestMath: the math functions of the dialect that aren't exact (exp, exp2, log, log2, pow, sin, cos, atan2,
 //   fmod, sinpi, cospi) and sqrt, on an array of inputs, against the CPU's (gpu_runtime.cpp);
+// - sxGPUTestPow: ofxsGPUFFPow (gpu/ofxsGPUPow.h) and the plain pow, on an array of inputs (gpu_pow_cases.h);
 // - sxGPUTestBusy: a loop of a given length per pixel, for the time of a render's return against its kernel's.
 #ifndef SX_TEST_GPU_TEST_KERNELS_H
 #define SX_TEST_GPU_TEST_KERNELS_H
 
 #include "ofxsGPUBasics.h"
+#include "ofxsGPUPow.h"
 
 typedef struct SxGPUPixelParams
 {
@@ -268,6 +270,23 @@ OFXS_GPU_KERNEL(sxGPUTestMath)(OFXS_GPU_ARG_PARAMS(OfxsGPUProbeParams, p),
     r[10] = x / y;
     r[11] = sinpi(x);
     r[12] = cospi(x);
+}
+
+// buffers: 1 the inputs, 4 floats (x.hi, x.lo, y.hi, y.lo) per pixel of the window, rows of its width; 2 for each,
+// ofxsGPUFFPow(x, y) and pow(x.hi, y.hi)
+OFXS_GPU_KERNEL(sxGPUTestPow)(OFXS_GPU_ARG_PARAMS(OfxsGPUProbeParams, p),
+                              OFXS_GPU_ARG_BUFFER(const float, xy, 1),
+                              OFXS_GPU_ARG_BUFFER(float, out, 2) OFXS_GPU_KERNEL_IDS)
+{
+    const int w = p->win.x2 - p->win.x1;
+
+    if ( (OFXS_GPU_ID_X >= w) || (OFXS_GPU_ID_Y >= p->win.y2 - p->win.y1) ) {
+        return;
+    }
+    const int i = OFXS_GPU_ID_Y * w + OFXS_GPU_ID_X;
+    OFXS_GPU_GLOBAL const float* a = xy + 4 * i;
+    out[2 * i] = ofxsGPUFFPow( ofxsGPUMakeFF(a[0], a[1]), ofxsGPUMakeFF(a[2], a[3]) );
+    out[2 * i + 1] = pow(a[0], a[2]);
 }
 
 typedef struct SxGPUBusyParams
