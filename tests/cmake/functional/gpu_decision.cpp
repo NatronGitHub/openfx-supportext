@@ -20,7 +20,12 @@
 //   never written;
 // - predicate rules (cpuWhen with the parameters that a predicate reads): a predicate on a Boolean param follows it as
 //   the Choice rule does (changedParam(), keys), and a predicate that reads no parameter, such as the source clip's
-//   components, is followed by changedClip().
+//   components, is followed by changedClip();
+// - where the GPU is worth it (placeWith(), on a host that takes kNatronOfxImageEffectPropGPUPreference, one that
+//   refuses it, and, with an openfx that lacks it, every host): "on the GPU" writes "true" and 0, "only in a chain"
+//   "true" and 1, and "on the CPU" "true" and 2, or both "false" where refused, back and forth; a rule that needs the
+//   CPU wins, and the placement is not asked; it is asked once per update, at its time; the render's check ignores
+//   it; without a placement, or without declared APIs, the property isn't written; varies().
 // Why: a host that reads the instance's properties renders on the CPU where a compat option has no GPU path; the
 // render's check keeps a host that ignores them (OFX 1.4) from a GPU render that the plug-in can't do; and a host that
 // doesn't copy the descriptor's properties to the instance (OFX 1.5.1 doesn't ask it to) still gets GPU renders.
@@ -90,6 +95,41 @@ public:
 private:
     void render(const OFX::RenderArguments& /*args*/) OVERRIDE {}
 };
+
+// where the GPU is worth it: "filter" is the GPUPlacementEnum, and the CPU is needed where "flag" is true
+class PlacedEffect
+    : public OFX::ImageEffect
+{
+public:
+    PlacedEffect(OfxImageEffectHandle handle,
+                 const OFX::GPUApiSet& apis)
+        : OFX::ImageEffect(handle)
+        , gpu(*this, apis)
+    {
+        OFX::BooleanParam* flag = fetchBooleanParam("flag");
+        OFX::ChoiceParam* filter = fetchChoiceParam("filter");
+        gpu.cpuWhen( { flag }, [flag](double time) { return flag->getValueAtTime(time); } );
+        gpu.placeWith( { filter, nullptr }, [this, filter](double time) {
+            ++asked;
+            lastTime = time;
+            if ( OFX::GPUInstanceDecision::varies({ filter }) ) {
+                return OFX::GPUPlacementEnum::eGPUPlacementOnlyInChain;
+            }
+
+            return static_cast<OFX::GPUPlacementEnum>( filter->getValueAtTime(time) );
+        } );
+    }
+
+    OFX::GPUInstanceDecision gpu;
+    int asked = 0;
+    double lastTime = -1.;
+
+private:
+    void render(const OFX::RenderArguments& /*args*/) OVERRIDE {}
+};
+
+// (its name also where openfx doesn't have it)
+const char* const kPreference = "NatronOfxImageEffectPropGPUPreference";
 
 // the instance of a plug-in that declared apis: held[i] is what the host put in kModes[i] on the instance ("" for no
 // property)
@@ -342,6 +382,100 @@ main()
         e.gpu.changedClip(a);
         check(modes() == kAll, "predicates: the Boolean param keyed and the clip predicate no longer holds, true");
     }
+
+    // where the GPU is worth it
+#if defined(OFX_EXTENSIONS_NATRON) && defined(kNatronOfxImageEffectPropGPUPreference)
+    const bool known = true;
+    check(std::string(kNatronOfxImageEffectPropGPUPreference) == kPreference, "the property's name");
+#else
+    const bool known = false;
+    std::printf("gpu decision: this openfx has no kNatronOfxImageEffectPropGPUPreference, as on a host that refuses it\n");
+#endif
+    for (bool takes : { true, false }) {
+        if (!takes) {
+            SxMock::refusedIntProperties().insert(kPreference);
+        }
+        const std::string what = takes ? "placement, a host that takes the property: " : "placement, a host that refuses the property: ";
+        const bool chains = takes && known;
+        SxMock::Effect mock(NULL);
+        SxMock::Param& flag = mock.addParam("flag", kOfxParamTypeBoolean, V{0.});
+        SxMock::Param& filter = mock.addParam("filter", kOfxParamTypeChoice, V{0.});
+        flag.props.i[kOfxParamPropIsAnimating] = { 0 };
+        filter.props.i[kOfxParamPropIsAnimating] = { 0 };
+        PlacedEffect e( mock.handle(), OFX::GPUApiSet{ OFX::GPUApiEnum::eGPUApiOpenCL } );
+        OFX::InstanceChangedArgs a = OFX::InstanceChangedArgs();
+        a.reason = OFX::eChangeUserEdit;
+        a.time = 7.;
+        // the GPU "supported" property and the other one are as expected (-1: not written)
+        const auto state = [&](const char* supported, int preference, const std::string& when) {
+            const auto it = mock.props.i.find(kPreference);
+            const int v = ( it == mock.props.i.end() || it->second.empty() ) ? -1 : it->second[0];
+            check(mock.props.s[kOfxImageEffectPropOpenCLRenderSupported] == std::vector<std::string>{ supported } &&
+                  v == (chains ? preference : -1), what + when);
+        };
+        e.gpu.update(3.);
+        state("true", 0, "on the GPU");
+        check(e.asked == 1 && e.lastTime == 3., what + "asked once, at the time of the update");
+        const struct { double value; const char* supported; int preference; const char* when; } steps[] = {
+            { 1., chains ? "true" : "false", 1, "only in a chain" }, { 2., chains ? "true" : "false", 2, "then on the CPU" },
+            { 1., chains ? "true" : "false", 1, "then only in a chain again" }, { 0., "true", 0, "then on the GPU again" },
+            { 2., chains ? "true" : "false", 2, "then on the CPU again" },
+            { 1., chains ? "true" : "false", 1, "then only in a chain once more" },
+        };
+        for (const auto& s : steps) {
+            filter.value[0] = s.value;
+            e.gpu.changedParam(a, "filter");
+            state(s.supported, s.preference, s.when);
+            check(e.lastTime == 7. && checkStatus(e, 0., true) == 0, what + s.when + ": asked at the time of the change, and a GPU render passes the check");
+        }
+        // a rule that needs the CPU wins
+        const int asked = e.asked;
+        flag.value[0] = 1.;
+        e.gpu.changedParam(a, "flag");
+        state("false", 0, "a rule that needs the CPU wins");
+        check(e.asked == asked && checkStatus(e, 0., true) == kOfxStatGPURenderFailed, what + "a rule that needs the CPU: the placement is not asked, and a GPU render is refused");
+        flag.value[0] = 0.;
+        e.gpu.changedParam(a, "flag");
+        state(chains ? "true" : "false", 1, "the rule off again");
+        // a parameter that varies: by its keys, or as the host tells (an expression)
+        filter.value[0] = 0.;
+        filter.keys = { 0., 10. };
+        filter.rate = { 0. };
+        e.gpu.changedParam(a, "filter");
+        state(chains ? "true" : "false", 1, "a keyed parameter varies");
+        filter.keys.clear();
+        filter.rate.clear();
+        e.gpu.changedClip(a);
+        state("true", 0, "constant again, through changedClip()");
+        filter.props.i[kOfxParamPropIsAnimating] = { 1 };
+        e.gpu.changedParam(a, "filter");
+        state(chains ? "true" : "false", 1, "a parameter with an expression varies");
+        check(!OFX::GPUInstanceDecision::varies({}) && !OFX::GPUInstanceDecision::varies({ nullptr, e.fetchBooleanParam("flag") }),
+              what + "varies(): no parameter, and a constant one");
+
+        // placeOnlyInChain(): a constant answer, without parameters, set at the next update
+        SxMock::Effect constant(NULL);
+        constant.addParam("filter", kOfxParamTypeChoice, V{0.}).props.i[kOfxParamPropIsAnimating] = { 0 };
+        TestEffect always( constant.handle(), OFX::GPUApiSet{ OFX::GPUApiEnum::eGPUApiOpenCL } );
+        always.gpu.update(0.);
+        check(constant.props.i.count(kPreference) == 0, what + "not written without a placement");
+        always.gpu.placeOnlyInChain();
+        always.gpu.update(0.);
+        check( (constant.props.i[kPreference] == std::vector<int>{ 1 }) == chains &&
+               constant.props.s[kOfxImageEffectPropOpenCLRenderSupported] == std::vector<std::string>{ chains ? "true" : "false" },
+               what + "placeOnlyInChain()" );
+
+        // no declared API: nothing is written
+        SxMock::Effect old(NULL);
+        old.addParam("flag", kOfxParamTypeBoolean, V{0.});
+        old.addParam("filter", kOfxParamTypeChoice, V{1.});
+        PlacedEffect o( old.handle(), OFX::GPUApiSet() );
+        const auto ints = old.props.i;
+        const auto strings = old.props.s;
+        o.gpu.update(0.);
+        check(old.props.i == ints && old.props.s == strings, what + "nothing written without declared APIs");
+    }
+    SxMock::refusedIntProperties().clear();
 
     return SxCheck::summary("gpu decision");
 }

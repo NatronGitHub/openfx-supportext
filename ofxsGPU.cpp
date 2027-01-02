@@ -371,6 +371,24 @@ ofxsGPUDescribe(ImageEffectDescriptor& desc,
     }
 }
 
+bool
+ofxsGPUDescribeOnlyInChain(ImageEffectDescriptor& desc,
+                           const GPUApiSet& apis)
+{
+#if defined(OFX_EXTENSIONS_NATRON) && defined(kNatronOfxImageEffectPropGPUPreference)
+    if ( !ofxsGPUAvailable(apis).empty() && desc.setGPUPreference(eGPUPreferenceInChain) ) {
+        ofxsGPUDescribe(desc, apis);
+
+        return true;
+    }
+#else
+    (void)desc;
+    (void)apis;
+#endif
+
+    return false;
+}
+
 GPUApiEnum
 ofxsGPUApiFromArgs(const RenderArguments& args)
 {

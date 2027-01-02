@@ -699,7 +699,8 @@ else()
 endif()
 # functional_gpu_decision: OFX::GPUInstanceDecision (GPU_DECISION, doc/gpu-filters.md Section 9) on the fake host: the
 # instance's GPU "supported" properties follow a choice param that is constant on an option needing the CPU, a param
-# that varies keeps them, and the render's check refuses a GPU render at such a time or of an undeclared API
+# that varies keeps them, and the render's check refuses a GPU render at such a time or of an undeclared API; and where
+# the GPU is worth it (placeWith()), on a host that takes kNatronOfxImageEffectPropGPUPreference and one that refuses it
 sx_test_program(functional_gpu_decision gpu_decision.cpp)
 supportext_add_sources(functional_gpu_decision COMPONENTS GPU_DECISION)
 target_compile_definitions(functional_gpu_decision PRIVATE OFXS_GPU_PROVISIONAL_APIS=1) # (the HIP and SYCL case)
@@ -767,13 +768,14 @@ set_tests_properties(functional_gpu_one_writer_planted PROPERTIES
 file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/gpu_one_writer_planted_layer/ofxsGPU.cpp"
      "// setSupportsMetalRender: a comment\n"
      "void d(OFX::ImageEffectDescriptor& desc)\n{\n    desc.setSupportsMetalRender(true);\n}\n"
-     "void f(OFX::ImageEffect& effect)\n{\n    effect.setSupportsMetalRender(false);\n}\n")
+     "bool c(OFX::ImageEffectDescriptor& desc)\n{\n    return a && desc.setGPUPreference(OFX::eGPUPreferenceInChain);\n}\n"
+     "void f(OFX::ImageEffect& effect)\n{\n    effect.setSupportsMetalRender(false);\n    effect.setGPUPreference(desc.x);\n}\n")
 add_test(NAME functional_gpu_one_writer_planted_layer
          COMMAND "${CMAKE_COMMAND}" "-DROOT=${CMAKE_CURRENT_BINARY_DIR}/gpu_one_writer_planted_layer"
                  -P "${CMAKE_CURRENT_SOURCE_DIR}/gpu_one_writer.cmake")
 set_tests_properties(functional_gpu_one_writer_planted_layer PROPERTIES
-                     PASS_REGULAR_EXPRESSION "ofxsGPU.cpp: effect.setSupportsMetalRender.*outside the GPU layer"
-                     FAIL_REGULAR_EXPRESSION "desc.setSupportsMetalRender|a comment")
+                     PASS_REGULAR_EXPRESSION "ofxsGPU.cpp: effect.setSupportsMetalRender.*effect.setGPUPreference.*outside the GPU layer"
+                     FAIL_REGULAR_EXPRESSION "desc\\.set|a comment")
 # functional_gpu_reference: the C++ reference build of the GPU kernels (GPU_REFERENCE, doc/gpu-layer.md) against
 # SupportExt's CPU functions (see gpu_reference.cpp): ofxsGPUCopyMaskMix against PixelCopierPremultMaskMix, the pixel
 # functions against ofxsUnPremult, ofxsPremultMaskMixPix and ofxsMaskMixPix, the mask weight helpers against

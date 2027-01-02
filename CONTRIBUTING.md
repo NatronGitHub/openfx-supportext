@@ -83,6 +83,10 @@ Requirements
   - the instance setters of the GPU "supported" properties,
     `ImageEffect::setSupportsOpenCLRender()` and the others (74a419e9), for
     `GPU_DECISION` and so for ofxsTransform3x3, checked in ofxsGPUDecision.h.
+
+  One more is optional: `kNatronOfxImageEffectPropGPUPreference` and its
+  setters `setGPUPreference()` (456dade0), for `GPU_DECISION` and `GPU`.
+  Without it, the effects that aren't worth the GPU alone render on the CPU.
 - OFX 1.4 hosts must keep working (the guide's
   [OpenFX specification and ABI](https://natron.readthedocs.io/en/rb-2.6/maintainers/guidelines.html#openfx-specification-and-abi)):
   here, the overlays keep an OpenGL V1 path.

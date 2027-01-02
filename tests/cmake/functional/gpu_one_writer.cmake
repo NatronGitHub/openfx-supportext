@@ -1,6 +1,7 @@
-# The one-writer rule of the GPU "supported" properties (doc/gpu-filters.md, Section 9.4): only ofxsGPUDescribe writes
-# the descriptor's, and only GPUInstanceDecision an instance's. No source writes or names them outside the GPU layer's
-# ofxsGPU.h and ofxsGPU.cpp, where every use writes a descriptor (desc.) or is a comment, ofxsGPUProvisional.h, which
+# The one-writer rule of the GPU "supported" properties and of setGPUPreference() (doc/gpu-filters.md, Section 9.4):
+# only ofxsGPUDescribe and ofxsGPUDescribeOnlyInChain write the descriptor's, and only GPUInstanceDecision an
+# instance's. No source writes or names them outside the GPU layer's ofxsGPU.h and ofxsGPU.cpp, where every use writes a
+# descriptor (desc.set..., desc.getPropertySet().propSet...) or is a comment, ofxsGPUProvisional.h, which
 # defines the provisional HIP and SYCL names, and ofxsGPUDecision.h and ofxsGPUDecision.cpp, which write the
 # instance's.
 #     cmake -DROOT=<dir> -P gpu_one_writer.cmake
@@ -13,7 +14,7 @@
 if(NOT ROOT)
   message(FATAL_ERROR "usage: cmake -DROOT=<dir> -P gpu_one_writer.cmake")
 endif()
-set(_pattern "setSupports(OpenCL|OpenCLImages|OpenCLBuffers|Metal|MetalTexture|Cuda)Render|setSupportsCudaStream|kOfxImageEffectProp(OpenCLRender|OpenCL|MetalRender|MetalTexture|CudaRender|CudaStream|HIPRender|SYCLRender)Supported")
+set(_pattern "setSupports(OpenCL|OpenCLImages|OpenCLBuffers|Metal|MetalTexture|Cuda)Render|setSupportsCudaStream|setGPUPreference|kOfxImageEffectProp(OpenCLRender|OpenCL|MetalRender|MetalTexture|CudaRender|CudaStream|HIPRender|SYCLRender)Supported")
 file(GLOB_RECURSE _files RELATIVE "${ROOT}" "${ROOT}/*.h" "${ROOT}/*.hpp" "${ROOT}/*.c" "${ROOT}/*.cpp" "${ROOT}/*.cxx"
      "${ROOT}/*.mm")
 set(_uses "")
@@ -40,7 +41,7 @@ foreach(_f IN LISTS _files)
   foreach(_l IN LISTS _lines)
     string(STRIP "${_l}" _l)
     string(REPLACE "<sx-semicolon>" ";" _l "${_l}")
-    if(_layer AND (_l MATCHES "^//" OR _l MATCHES "^desc\\."))
+    if(_layer AND (_l MATCHES "^//" OR _l MATCHES "(^|[^A-Za-z0-9_.>])desc\\.(set|getPropertySet\\(\\)\\.propSet)"))
       continue()
     endif()
     string(APPEND _uses "${_f}: ${_l}\n")

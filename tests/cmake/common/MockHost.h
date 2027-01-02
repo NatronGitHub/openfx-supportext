@@ -17,6 +17,7 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <set>
 #include <string>
 #include <thread>
 #include <vector>
@@ -88,7 +89,21 @@ setProp(M& m, const char* name, int index, const T& v)
 inline OfxStatus propSetPointer(OfxPropertySetHandle h, const char* n, int i, void* v) { return setProp(props(h)->p, n, i, v); }
 inline OfxStatus propSetString(OfxPropertySetHandle h, const char* n, int i, const char* v) { return setProp(props(h)->s, n, i, std::string(v ? v : "")); }
 inline OfxStatus propSetDouble(OfxPropertySetHandle h, const char* n, int i, double v) { return setProp(props(h)->d, n, i, v); }
-inline OfxStatus propSetInt(OfxPropertySetHandle h, const char* n, int i, int v) { return setProp(props(h)->i, n, i, v); }
+// the int properties that the host refuses, as one that doesn't know them (none by default)
+inline std::set<std::string>&
+refusedIntProperties()
+{
+    static std::set<std::string> names;
+
+    return names;
+}
+
+inline OfxStatus
+propSetInt(OfxPropertySetHandle h, const char* n, int i, int v)
+{
+    return refusedIntProperties().count(n) ? kOfxStatErrUnknown : setProp(props(h)->i, n, i, v);
+}
+
 // The N setters set every value: the property then has c values (a variable-dimension property, such as a
 // Choice param's options, can shrink, to 0 with ChoiceParam::resetOptions())
 inline OfxStatus

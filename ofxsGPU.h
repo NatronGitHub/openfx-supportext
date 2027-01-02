@@ -307,6 +307,15 @@ GPUApiSet ofxsGPUAvailable(const GPUApiSet& apis);
 /// kOfxImageEffectPropMetalRenderSupported); the CPU render stays supported
 void ofxsGPUDescribe(ImageEffectDescriptor& desc, const GPUApiSet& apis);
 
+/// In describe, instead of ofxsGPUDescribe(), for a plug-in whose every setting is worth the GPU only next to effects
+/// that render there: sets kNatronOfxImageEffectPropGPUPreference (ofxNatron.h) to 1 on the descriptor, and declares
+/// the APIs only if the host takes it, so that a host without that hint always renders the plug-in on the CPU.
+/// Returns whether it declared an API: false too if ofxsGPUAvailable(apis) is empty, or where openfx lacks the
+/// property. The instances need not know the result: their decision gets the same apis, and placeOnlyInChain()
+/// (GPUInstanceDecision, ofxsGPUDecision.h), which finds out for itself whether the host takes the property. A
+/// plug-in with some settings that are worth the GPU alone calls ofxsGPUDescribe() and placeWith().
+bool ofxsGPUDescribeOnlyInChain(ImageEffectDescriptor& desc, const GPUApiSet& apis);
+
 /// In render: the API that the host enabled, or eGPUApiNone for a CPU render. Throws a GPUError with
 /// kOfxStatGPURenderFailed if more than one API is enabled, for a Metal texture render, and for an API that no
 /// ofxsGPUDescribe() of this binary declared or that ofxsGPUAvailable() leaves out.
