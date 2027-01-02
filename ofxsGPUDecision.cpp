@@ -62,19 +62,17 @@ GPUInstanceDecision::cpuWhen(std::initializer_list<ValueParam*> params,
 }
 
 bool
-GPUInstanceDecision::varies() const
+GPUInstanceDecision::varies(const Rule& r)
 {
-    for (const Rule& r : _rules) {
-        for (ValueParam* param : r.params) {
-            // a host that doesn't know kOfxParamPropIsAnimating: the parameter may vary (the decision is conservative)
-            bool animating = true;
-            try {
-                animating = param->getIsAnimating();
-            } catch (const Exception::PropertyUnknownToHost&) {
-            }
-            if ( animating || (param->getNumKeys() > 0) ) {
-                return true;
-            }
+    for (ValueParam* param : r.params) {
+        // a host that doesn't know kOfxParamPropIsAnimating: the parameter may vary (the decision is conservative)
+        bool animating = true;
+        try {
+            animating = param->getIsAnimating();
+        } catch (const Exception::PropertyUnknownToHost&) {
+        }
+        if ( animating || (param->getNumKeys() > 0) ) {
+            return true;
         }
     }
 
@@ -93,8 +91,8 @@ GPUInstanceDecision::update(double time)
     if ( _apis.empty() ) {
         return;
     }
-    // the parameters are constant when this turns the GPU off, so the time doesn't matter then
-    const bool on = varies() || !needsCPU(time);
+    // a rule turns the GPU off only while its own parameters are constant, so the time doesn't matter then
+    const bool on = std::none_of( _rules.begin(), _rules.end(), [time](const Rule& r) { return !varies(r) && r.needs(time); } );
     // written whether the host gave the instance the descriptor's value, its own default or no property at all (the
     // setters don't throw then): what the plug-in declared, not what the instance holds, is what may be on
     if ( _apis.contains(GPUApiEnum::eGPUApiOpenCL) ) {
