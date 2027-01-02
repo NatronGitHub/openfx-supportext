@@ -34,6 +34,8 @@
 //   frames on the CPU and on the GPU (its second table), in one;
 // - the copy of a pixel map (ofxsGPUTransformPixelMap): integer translations, a quarter turn and a flip, plain, with
 //   Black Outside and with Clamp's clip, give the CPU's copy bit for bit, NaN and -0 included;
+// - Feline on the whole-degree rotations at scale 1, which it doesn't scale down whatever their rounding
+//   (checkFelineRotations);
 // - with _device, the entry point (transform3x3ProcessGPU): the motion blur, with the launches' budget and with one
 //   that takes several batches on several bands, bit for bit against the launches; the copy bit for bit against the
 //   CPU's; the renders without motion blur on each path bit for bit against a direct launch of the path's kernel, and
@@ -1417,6 +1419,98 @@ checkOneGroup()
 }
 #endif
 
+// The render of cs with the transforms H (motion blur mb, or 0) over win by the kernels of path, launched on their own, in
+// the reference build or on the device; the motion blur's samples take their limit where those of cs.path do
+std::vector<float>
+launchPath(const Case& cs,
+           OFX::FilterDownscaleEnum path,
+           const std::vector<OFX::Matrix3x3>& H,
+           double mb,
+           const Plate& src,
+           const OfxRectI& win)
+{
+    std::vector<float> out;
+    OfxsGPUTransformParams p = OFX::ofxsGPUTransformParamsOf(src.image.get(), src.desc(), src.desc(), H[0], win, cs.filter,
+                                                              cs.blackOutside, cs.clampsRange(), cs.clips(), path, Case::kMode, true);
+    if (mb > 0.) {
+        OfxsGPUMotionBlurParams mbp;
+        const int samples = OFX::ofxsGPUTransformMotionBlurSet(mbp, p, H.size(), mb, cs.path);
+        mbp.path = (path == OFX::eFilterDownscaleNone) ? OFXS_GPU_DOWNSCALE_NONE : (int)path;
+        mbp.batch = samples;
+        launchMotionBlur(mbp, OFX::ofxsGPUTransformMotionBlurTable(H.data(), H.size(), win.x1, win.y1, src.bounds, cs.filter, path,
+                                                                   true, cs.blackOutside), { win }, samples, src, win, out);
+
+        return out;
+    }
+#ifdef SX_TRANSFORM3X3_DEVICE
+    DeviceImage si(*gDev, src.bounds, src.data.data());
+    DeviceImage di(*gDev, win, nullptr);
+    OFX::GPUImage s( si.image.get() ), d( di.image.get() );
+    p.srcDesc = s.desc();
+    p.dstDesc = d.desc();
+    {
+        OFX::GPURender r = SxGPU::gpuRender(gDev->api(), gArgs);
+        r.launch(OFX::transform3x3Kernels( pathKernel(path) ), pathKernel(path), p, { s, OFX::ofxsGPUOutput(d) }, win);
+    }
+    out.resize(di.bytes / sizeof(float));
+    gDev->read( di.buffer, di.bytes, out.data() );
+#else
+    Plate dst(win);
+    p.dstDesc = dst.desc();
+    p.win = OfxsGPUWindow{ win.x1, win.y1, win.x2, win.y2 };
+    const auto kernel = (path == OFX::eFilterDownscaleExact) ? &R::ofxsGPUTransformExact :
+                        (path == OFX::eFilterDownscaleFeline) ? &R::ofxsGPUTransformFeline :
+                        (path == OFX::eFilterDownscaleSupersampling) ? &R::ofxsGPUTransformSuper : &R::ofxsGPUTransformNone;
+    const std::uint8_t* const sb = reinterpret_cast<const std::uint8_t*>( src.data.data() );
+    std::uint8_t* const db = reinterpret_cast<std::uint8_t*>( dst.data.data() );
+    R::forEachPixel(win, [&](int ix, int iy) { kernel(&p, sb, db, ix, iy); });
+    out = dst.data;
+#endif
+
+    return out;
+}
+
+// Feline at scale 1, on every whole degree of rotation: the larger singular value of the transform is 1 within its
+// rounding, and the picture isn't scaled down on either side of 1 (kOfxsFilterScalesDownTolerance). Otherwise Keys,
+// Mitchell, Parzen and Notch, which Feline and the filter alone extend differently beyond the source, jump at some
+// angles. The window straddles the source's left edge at 0 degrees, and is partly beyond the source at all of them; Keys
+// and Notch, without Black Outside, and without Deringing, which hides it with Keys: the CPU's render is None's within a
+// few ulp, and Feline's kernel is within R12 of it
+void
+checkFelineRotations()
+{
+    Plate src(kSrc);
+    fillPlate(src, PlateKind::eLDR);
+    const double cx = 0.5 * (kSrc.x1 + kSrc.x2), cy = 0.5 * (kSrc.y1 + kSrc.y2);
+    const OfxRectI win = { kSrc.x1 - 12, (int)cy - 5, kSrc.x1 + 12, (int)cy + 5 };
+    int above = 0;
+    for (OFX::FilterEnum filter : { OFX::eFilterKeys, OFX::eFilterNotch }) {
+        const Case feline = { filter, OFX::eFilterDownscaleFeline, false, false, false, false };
+        const Case none = { filter, OFX::eFilterDownscaleNone, false, false, false, false };
+        long cpuDiffers = 0, gpuDiffers = 0;
+        for (int degrees = 0; degrees < 360; ++degrees) {
+            const double a = degrees * OFXS_PI / 180., c = std::cos(a), s = std::sin(a);
+            const OFX::Matrix3x3 H(c, -s, cx - c * cx + s * cy, s, c, cy - s * cx - c * cy, 0., 0., 1.);
+            const std::vector<OFX::Matrix3x3> one(1, H);
+            above += (c * c + s * s > 1.);
+            Plate cpu(win), plain(win);
+            std::unique_ptr<Processor> proc = processorOf(feline, false);
+            cpuRender(*proc, one, 0., false, 1., src.image.get(), cpu.image.get(), win);
+            proc = processorOf(none, false);
+            cpuRender(*proc, one, 0., false, 1., src.image.get(), plain.image.get(), win);
+            const std::vector<float> g = launchPath(feline, OFX::eFilterDownscaleFeline, one, 0., src, win);
+            for (std::size_t i = 0; i < g.size(); ++i) {
+                cpuDiffers += !SxGPUCompare::closeFloat(cpu.data[i], plain.data[i], 8. * FLT_EPSILON, 8. * FLT_EPSILON);
+                gpuDiffers += !SxGPUCompare::closeFloat(g[i], cpu.data[i], 1e-5, 1e-6);
+            }
+        }
+        const std::string what = std::string("Feline at scale 1, whole degrees, ") + filterName(filter);
+        check(cpuDiffers == 0, what + ": the CPU's render is None's (" + std::to_string(cpuDiffers) + " differ)");
+        check(gpuDiffers == 0, what + ": the kernel's render is the CPU's (" + std::to_string(gpuDiffers) + " differ)");
+    }
+    check(above > 0, "Feline at scale 1: no angle whose cos^2 + sin^2 rounds above 1");
+}
+
 // the tie recogniser (Oracle::tie) on ties made on purpose: None Bilinear, Motion Blur 10, the bright plate (a case
 // without ties of its own), the GPU's e^2 times 1 + 2^-5, which moves each target by at most 2^-5 N_max, 12.5
 void
@@ -1775,6 +1869,7 @@ runChecks()
     checkEntry();
     checkOneGroup();
 #endif
+    checkFelineRotations();
     checkMotionBlurs();
 }
 

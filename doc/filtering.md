@@ -251,10 +251,10 @@ renders with Supersampling. A value outside the options fails the render with
   With motion blur, each sample's transform has its own edge.
 
   "Scaled down" is measured in pixels, above 1 by more than 1e-9
-  (`ofxsFilterWidthScalesDown`, which the prefilter uses too), so that a
-  rotation at scale 1 is not scaled down whatever its rounding. On non-square
-  pixels, a rotation at scale 1 in canonical coordinates scales one axis down
-  (by up to the square of the pixel aspect ratio), so its edge grows. A fielded
+  (`ofxsFilterWidthScalesDown`, as for the prefilters of Exact and Feline), so
+  that a rotation at scale 1 is not scaled down whatever its rounding. On
+  non-square pixels, a rotation at scale 1 in canonical coordinates scales one
+  axis down (by up to the square of the pixel aspect ratio), so its edge grows. A fielded
   render decides on the frame's transform, as the RoD does: in field lines, a
   rotation at scale 1 scales an axis down by up to 2, and its edge would
   otherwise reach beyond the RoD. The RoD grows by the larger reach of the two fields, in
