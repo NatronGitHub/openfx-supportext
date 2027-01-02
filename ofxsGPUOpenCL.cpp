@@ -491,8 +491,8 @@ private:
     bool _completed = false;
 };
 
-// the past renders: a kernel's fault is logged at a later render or at the last unload, and the driver never gets a
-// callback
+// the past renders: an error that an event reports is logged at a later render or at the last unload, and the driver
+// never gets a callback. NVIDIA's events don't report a kernel's fault (doc/gpu-layer.md, Section 7)
 Submissions<Submission>&
 submissions()
 {
@@ -524,7 +524,7 @@ void
 logFailedKeep() noexcept
 {
     try {
-        logOnce("opencl-keep", "out of memory: an OpenCL render's fault, if any, is not logged");
+        logOnce("opencl-keep", "out of memory: an OpenCL render's error, if any, is not logged");
     } catch (...) {
     }
 }
@@ -569,7 +569,7 @@ public:
     ~OpenCLBackend() override
     {
         // the render's last event is released now, and its buffers go to the pool, if its last command has already
-        // completed; else they are kept: a fault of the kernel is logged at a later render or at the last unload, and
+        // completed; else they are kept: an error of its event is logged at a later render or at the last unload, and
         // the buffers go to the pool once it has completed, without waiting (Sections 4.3 and 6.3). Without a command,
         // no command uses the buffers. An enqueued command can't be withdrawn, so discard() has nothing to do.
         try {
@@ -579,7 +579,7 @@ public:
             } else if ( !done(s) ) {
                 submissions().add(std::move(s), done);
             }
-        } catch (...) { // (out of memory: released now, and a fault of the kernel isn't logged)
+        } catch (...) { // (out of memory: released now, and an error of the event isn't logged)
             logFailedKeep();
         }
     }
