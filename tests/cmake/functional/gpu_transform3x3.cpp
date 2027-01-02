@@ -28,7 +28,10 @@
 // - the batches (Section 7.3): the samples taken a few at a time across launches, on bands of the window that start
 //   elsewhere than its corner, give the one launch's output bit for bit; ofxsGPUTransformMotionBlurBands' bands cover
 //   the window once, of at least 2^16 pixels where the budget allows, at most 2^20 where a pixel takes several batches,
-//   and its bounds per block of rows are at least each row's (the planning time is printed);
+//   and its bounds per block of rows are at least each row's (the planning time is printed); on a window of a few
+//   pixels, a pixel's batch stays within the taps of one pixel (kOfxsGPULaunchSerialTaps). With _device and --bands, the
+//   longest launches of the plans are timed instead (Section 7.3's first table), in about 4 minutes; with --frames, whole
+//   frames on the CPU and on the GPU (its second table), in one;
 // - the copy of a pixel map (ofxsGPUTransformPixelMap): integer translations, a quarter turn and a flip, plain, with
 //   Black Outside and with Clamp's clip, give the CPU's copy bit for bit, NaN and -0 included;
 // - with _device, the entry point (transform3x3ProcessGPU): the motion blur, with the launches' budget and with one
@@ -36,14 +39,14 @@
 //   CPU's; the renders without motion blur on each path bit for bit against a direct launch of the path's kernel, and
 //   with Mix 0.6, a mask and an inverted mask, against that launch's output masked and mixed by the reference build's
 //   ofxsGPUCopyMaskMix, within R12 and the mix's term (SxGPUCompare::closeMix); an 8-bit output refused with
-//   kOfxStatGPURenderFailed; and each path's kernel on a 61 x 53 window, which PoCL's CPU device would run as one
-//   work-group if the layer let it choose, at once and in bands of 4 rows, bit for bit (a failed launch a failed
-//   check); and, before the device opens, Transform3x3GPUApis() has OpenCL, Metal and CUDA where the build has them,
-//   CUDA exactly where the kernels' programs hold a CUDA binary (functional_gpu_transform3x3_device_cuda, and not
-//   functional_gpu_transform3x3_device), and ofxsGPUDescribe() declares exactly that set; and the programs (transform3x3Kernels): each of the
-//   per-pixel paths but None and each motion blur's kernel alone in its program, the small kernels (None, the pixel
-//   map's copy, the mask and Mix's copy and the other basic kernels) together, so that a render builds only what it
-//   launches (Section 7.4);
+//   kOfxStatGPURenderFailed, and a render past the limit of one pixel's taps; and each path's kernel on a 61 x 53
+//   window, which PoCL's CPU device would run as one work-group if the layer let it choose, at once and in bands of 4
+//   rows, bit for bit (a failed launch a failed check); and, before the device opens, Transform3x3GPUApis() has OpenCL,
+//   Metal and CUDA where the build has them, CUDA exactly where the kernels' programs hold a CUDA binary
+//   (functional_gpu_transform3x3_device_cuda, and not functional_gpu_transform3x3_device), and ofxsGPUDescribe()
+//   declares exactly that set; and the programs (transform3x3Kernels): each of the per-pixel paths but None and each
+//   motion blur's kernel alone in its program, the small kernels (None, the pixel map's copy, the mask and Mix's copy
+//   and the other basic kernels) together, so that a render builds only what it launches (Section 7.4);
 // - the OpenCL launches' local size (launchLocalSize), within the device's and the kernel's limits;
 // - with _device, a GPU error is a failed check, never an abort; the one known refusal of a device, the virtual GPU of
 //   GitHub's macOS runners refusing a motion blur kernel's Metal pipeline, is reported instead: the cases of that
@@ -67,6 +70,7 @@
 #include <map>
 #include <memory>
 #include <string>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -1082,8 +1086,37 @@ checkBands()
         check(fits && (batch >= 1) && (batch <= 4000) && inside && bounded && ( pixels == (long long)windowPixels ),
               std::string(what) + ": the bands cover the window once, of at most 2^20 pixels where batched");
         check( (budget > 1e6) || (batch < 4000), std::string(what) + ": the small budget batches" );
+        // the limit of one pixel's taps changes nothing on a window of this size
+        int freeBatch = 0;
+        std::vector<OfxRectI> freeBands;
+        check( OFX::ofxsGPUTransformMotionBlurBands(p, cs.path, H.data(), H.size(), win, 4000, budget, &freeBatch, &freeBands,
+                                                    HUGE_VAL) && (freeBatch == batch) && ( freeBands.size() == bands.size() ),
+               std::string(what) + ": the same without the limit of one pixel's taps" );
         check( (budget < 1e6) || (windowPixels / bands.size() >= OFX::kOfxsGPUMotionBlurMinBandPixels / 2.),
                std::string(what) + ": the bands hold 2^15 pixels or more on average" );
+    }
+    // a window of a few pixels, whose launches the budget alone would let take every sample: a pixel's batch keeps
+    // within the taps of one pixel, as one sample does (the cost cap, here with a limit under one sample's taps)
+    for (int side : { 1, 4, 16, 64 }) {
+        const OfxRectI corner = { 0, 0, side, side };
+        double serialTaps = 0.;
+        for (const OFX::Matrix3x3& Hm : H) {
+            double d = 0.;
+            OFX::ofxsGPUTransformBlockPixelTaps(p, cs.path, Hm, 0, side, 0, side, &d);
+            serialTaps = (std::max)(serialTaps, d);
+        }
+        int batch = 0;
+        std::vector<OfxRectI> bands;
+        const bool fits = OFX::ofxsGPUTransformMotionBlurBands(p, cs.path, H.data(), H.size(), corner, 4000,
+                                                               OFX::kOfxsGPULaunchTapBudget, &batch, &bands);
+        const std::string what = "motion blur bands, a window of " + std::to_string(side) + " x " + std::to_string(side) +
+                                 ", batch " + std::to_string(batch);
+        check( fits && (batch >= 1) && (batch * serialTaps <= OFX::kOfxsGPULaunchSerialTaps), what + ": one pixel's batch within its taps" );
+        // the largest such batch, where the window is too small for the budget to bound it
+        check( (side > 16) || ( (batch + 1) * serialTaps > OFX::kOfxsGPULaunchSerialTaps ), what + ": the largest" );
+        check( !OFX::ofxsGPUTransformMotionBlurBands(p, cs.path, H.data(), H.size(), corner, 4000, OFX::kOfxsGPULaunchTapBudget,
+                                                     &batch, &bands, 0.99 * serialTaps) && bands.empty(),
+               what + ": the cost cap of one sample" );
     }
 }
 
@@ -1309,6 +1342,30 @@ checkEntry()
         check(status == kOfxStatGPURenderFailed, "entry, an 8-bit output: transform3x3ProcessGPU refuses it "
               "(kOfxStatGPURenderFailed)");
     }
+    // and the cost cap: Exact with Lanczos6 at 1/64, whose pixels read more serial taps than a launch may, without and
+    // with motion blur; the output is left as it was
+    for (double mb : { 0., 1. }) {
+        const Case cs = { OFX::eFilterLanczos6, OFX::eFilterDownscaleExact, false, false, false, false };
+        const std::vector<OFX::Matrix3x3> H(kTransforms, OFX::Matrix3x3(64., 0., 0., 0., 64., 0., 0., 0., 1.));
+        const std::vector<float> before( (std::size_t)W * Hh * 4, 0.25f );
+        DeviceImage si(*gDev, src.bounds, src.data.data());
+        DeviceImage di( *gDev, win, before.data() );
+        std::unique_ptr<Processor> gp = processorOf(cs, false);
+        gp->setSrcImg( si.image.get() );
+        gp->setDstImg( di.image.get() );
+        gp->setRenderWindow( win, OfxPointD{ 1., 1. } );
+        gp->setValues(H.data(), nullptr, (mb > 0.) ? H.size() : 1, cs.blackOutside, mb, 1.);
+        OfxStatus status = kOfxStatOK;
+        try {
+            OFX::transform3x3ProcessGPU(*gp, gArgs);
+        } catch (const OFX::Exception::Suite& e) {
+            status = e.status();
+        }
+        std::vector<float> after( before.size() );
+        gDev->read( di.buffer, di.bytes, after.data() );
+        check( (status == kOfxStatGPURenderFailed) && (after == before), "entry, Exact Lanczos6 at 1/64, motion blur " +
+               std::to_string( (int)mb ) + ": transform3x3ProcessGPU refuses it (kOfxStatGPURenderFailed), the output untouched" );
+    }
 }
 
 // A window of 61 x 53 pixels (prime sides, below the 4096 work-items that PoCL's CPU device takes as one work-group),
@@ -1461,6 +1518,252 @@ checkPrograms()
 }
 #endif
 
+#ifdef SX_TRANSFORM3X3_DEVICE
+// the transforms of --bands and --frames, on a source of W x H pixels, and the output's window
+struct View
+{
+    const char* name;
+    OFX::Matrix3x3 H;
+    OfxRectI win;
+};
+
+std::vector<View>
+timedViews(double W,
+           double Hh)
+{
+    // scaled down by k, the source's centre at the window's
+    const auto scaled = [&](double k, double degrees) {
+        return rotation(degrees, 0., 0., 0.5 * W, 0.5 * Hh) * OFX::Matrix3x3(k, 0., 0., 0., k, 0., 0., 0., 1.);
+    };
+    const auto output = [&](double k) { return OfxRectI{ 0, 0, (int)std::ceil(W / k), (int)std::ceil(Hh / k) }; };
+
+    return {
+        { "1/4", scaled(4., 17.), output(4.) },
+        { "1/40", scaled(40., 30.), output(40.) },
+        { "1/64", scaled(64., 0.), output(64.) },
+        // w = 0.02 + 0.005 y, and a horizon across the frame
+        { "keystone", OFX::Matrix3x3(1., 0., 0., 0., 1., 0., 0., 0.005, 0.02), output(1.) },
+        { "horizon", OFX::Matrix3x3(1., 0., 0., 0., 1., 0., 0.0002, 0.001, -0.3), output(1.) },
+        { "1/64 rotated", scaled(64., 30.), output(64.) },
+        { "1/300 rotated", scaled(300., 30.), output(300.) },
+    };
+}
+
+// --frames: whole frames, the processor's CPU render on every thread against the GPU's launches of the plan without the
+// limit of one pixel's taps: what the limit sends to the CPU, and the same transforms with cheaper filters
+void
+timeFrames()
+{
+    const unsigned threads = (std::max)(1u, std::thread::hardware_concurrency());
+    struct Frame
+    {
+        int view;
+        OFX::FilterDownscaleEnum path;
+        OFX::FilterEnum filter;
+    };
+    const Frame frames[] = {
+        { 3, OFX::eFilterDownscaleExact, OFX::eFilterLanczos6 }, { 3, OFX::eFilterDownscaleExact, OFX::eFilterKeys },
+        { 2, OFX::eFilterDownscaleExact, OFX::eFilterLanczos6 }, { 5, OFX::eFilterDownscaleExact, OFX::eFilterLanczos6 },
+        { 4, OFX::eFilterDownscaleExact, OFX::eFilterLanczos6 },
+        { 3, OFX::eFilterDownscaleSupersampling, OFX::eFilterBox }, { 4, OFX::eFilterDownscaleSupersampling, OFX::eFilterBox },
+        { 6, OFX::eFilterDownscaleSupersampling, OFX::eFilterBox },
+    };
+    for (int size : { 1, 2 }) {
+        const double W = 1920. * size, Hh = 1080. * size;
+        Plate src( OfxRectI{ 0, 0, 1920 * size, 1080 * size } );
+        fill(src, Content::eNoisy, 13u);
+        DeviceImage si(*gDev, src.bounds, src.data.data());
+        const OFX::GPUImage s( si.image.get() );
+        const std::vector<View> views = timedViews(W, Hh);
+        for (const Frame& f : frames) {
+            const View& v = views[f.view];
+            const Case cs = { f.filter, f.path, false, false, false, false };
+            const std::vector<OFX::Matrix3x3> H(1, v.H);
+            Plate cpu(v.win);
+            double cpuMs = HUGE_VAL, gpuMs = HUGE_VAL, longest = 0.;
+            SxMock::setThreads(threads);
+            for (int run = 0; run < 3; ++run) {
+                std::unique_ptr<Processor> proc = processorOf(cs, false);
+                const auto t0 = std::chrono::steady_clock::now();
+                cpuRender(*proc, H, 0., cs.blackOutside, 1., src.image.get(), cpu.image.get(), v.win);
+                cpuMs = (std::min)( cpuMs, 1e3 * std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count() );
+            }
+            SxMock::setThreads(0);
+            DeviceImage di(*gDev, v.win, nullptr);
+            const OFX::GPUImage d( di.image.get() );
+            OfxsGPUTransformParams p = OFX::ofxsGPUTransformParamsOf(src.image.get(), s.desc(), d.desc(), v.H, v.win, f.filter,
+                                                                      false, false, false, f.path, Case::kMode, true);
+            double serialTaps = 0.;
+            for (int y = v.win.y1; y < v.win.y2; ++y) {
+                double row = 0.;
+                OFX::ofxsGPUTransformRowPixelTaps(p, f.path, v.H, y, v.win.x1, v.win.x2, &row);
+                serialTaps = (std::max)(serialTaps, row);
+            }
+            std::vector<OfxRectI> bands;
+            check( OFX::ofxsGPUTransformBands(p, f.path, v.H, v.win, OFX::kOfxsGPULaunchTapBudget, &bands, HUGE_VAL),
+                   std::string(v.name) + ": a plan" );
+            // the whole frame, as transform3x3ProcessGPU launches it, then each band on its own
+            for (int run = 0; run < 3; ++run) {
+                const auto t0 = std::chrono::steady_clock::now();
+                {
+                    OFX::GPURender r = SxGPU::gpuRender(gDev->api(), gArgs);
+                    for (const OfxRectI& b : bands) {
+                        r.launch(OFX::transform3x3Kernels( pathKernel(f.path) ), pathKernel(f.path), p, { s, OFX::ofxsGPUOutput(d) }, b);
+                        r.endGroup();
+                    }
+                }
+                std::vector<float> g(di.bytes / sizeof(float));
+                gDev->read( di.buffer, di.bytes, g.data() );
+                gpuMs = (std::min)( gpuMs, 1e3 * std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count() );
+            }
+            for (const OfxRectI& b : bands) {
+                const auto t0 = std::chrono::steady_clock::now();
+                {
+                    OFX::GPURender r = SxGPU::gpuRender(gDev->api(), gArgs);
+                    r.launch(OFX::transform3x3Kernels( pathKernel(f.path) ), pathKernel(f.path), p, { s, OFX::ofxsGPUOutput(d) }, b);
+                }
+                float first[4];
+                gDev->read( di.buffer, sizeof(first), first );
+                longest = (std::max)( longest, 1e3 * std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count() );
+            }
+            std::printf("frame | %.0f x %.0f | %s, %s, %s | CPU %.1f ms on %u threads | GPU %.1f ms in %zu bands, the longest "
+                        "%.1f ms | serial taps %.3g%s\n", W, Hh, pathName(f.path), filterName(f.filter), v.name, cpuMs, threads, gpuMs,
+                        bands.size(), longest, serialTaps, (serialTaps > OFX::kOfxsGPULaunchSerialTaps) ? ", the cost cap" : "");
+            std::fflush(stdout);
+        }
+    }
+}
+
+// --bands: the longest launches of the plans (Section 7.3), on sources of 1920 x 1080 and 3840 x 2160, for each path,
+// without and with motion blur, each filter, without and with Clamp: of each plan, the 4 bands whose pixels read the
+// most taps and 4 others spread over the window, each timed alone (the shorter of two launches, read back). maxSerialTaps is
+// the limit of one pixel's taps, and sizes 1 for the smaller source only
+void
+timeBands(double maxSerialTaps,
+          int sizes)
+{
+    struct Longest
+    {
+        double ms = 0.;
+        std::string what;
+        int capped = 0, plans = 0;
+    };
+    for (int size = 1; size <= sizes; ++size) {
+        const double W = 1920. * size, Hh = 1080. * size;
+        Plate src( OfxRectI{ 0, 0, 1920 * size, 1080 * size } );
+        fill(src, Content::eNoisy, 13u);
+        DeviceImage si(*gDev, src.bounds, src.data.data());
+        const OFX::GPUImage s( si.image.get() );
+        std::vector<View> views = timedViews(W, Hh);
+        views.resize(5); // (the others are --frames')
+        for (OFX::FilterDownscaleEnum path : { OFX::eFilterDownscaleNone, OFX::eFilterDownscaleSupersampling,
+                                               OFX::eFilterDownscaleExact, OFX::eFilterDownscaleFeline }) {
+            for (bool blur : { false, true }) {
+                Longest all[2];
+                for (int f = 0; f < 13; ++f) {
+                    const OFX::FilterEnum filter = (OFX::FilterEnum)f;
+                    for (int clamp = 0; clamp < 2; ++clamp) {
+                        Longest longest;
+                        for (const View& v : views) {
+                            // the shutter: the view, moved by up to (20, 10) output pixels
+                            std::vector<OFX::Matrix3x3> H(blur ? 100 : 1, v.H);
+                            for (std::size_t i = 1; i < H.size(); ++i) {
+                                const double t = i / (double)(H.size() - 1);
+                                H[i] = v.H * OFX::Matrix3x3(1., 0., 20. * t, 0., 1., 10. * t, 0., 0., 1.);
+                            }
+                            DeviceImage di(*gDev, v.win, nullptr);
+                            const OFX::GPUImage d( di.image.get() );
+                            const OfxsGPUTransformParams p =
+                                OFX::ofxsGPUTransformParamsOf(src.image.get(), s.desc(), d.desc(), H[0], v.win, filter, false,
+                                                              clamp != 0, false, path, Case::kMode, true);
+                            OfxsGPUMotionBlurParams mb;
+                            const int samples = blur ? OFX::ofxsGPUTransformMotionBlurSet(mb, p, H.size(), 100., path) : 0;
+                            int batch = 1;
+                            std::vector<OfxRectI> bands;
+                            const bool fits = blur ? OFX::ofxsGPUTransformMotionBlurBands(p, path, H.data(), H.size(), v.win, samples,
+                                                                                          OFX::kOfxsGPULaunchTapBudget, &batch, &bands,
+                                                                                          maxSerialTaps) :
+                                              OFX::ofxsGPUTransformBands(p, path, H[0], v.win, OFX::kOfxsGPULaunchTapBudget, &bands,
+                                                                         maxSerialTaps);
+                            ++longest.plans;
+                            if (!fits) {
+                                ++longest.capped;
+                                continue;
+                            }
+                            std::vector<std::pair<double, std::size_t> > order;
+                            for (std::size_t i = 0; i < bands.size(); ++i) {
+                                const OfxRectI& b = bands[i];
+                                double serialTaps = 0.;
+                                OFX::ofxsGPUTransformBlockPixelTaps(p, path, H[0], b.y1, b.y2, b.x1, b.x2, &serialTaps);
+                                order.push_back( { -serialTaps, i } );
+                            }
+                            std::vector<double> serials; // of one pixel in one launch
+                            for (const auto& o : order) {
+                                serials.push_back(-o.first * batch);
+                            }
+                            std::stable_sort( order.begin(), order.end() );
+                            std::vector<std::size_t> picked;
+                            for (std::size_t i = 0; i < 4; ++i) {
+                                picked.push_back( order[(std::min)( i, order.size() - 1 )].second );
+                                picked.push_back( (2 * i + 1) * bands.size() / 8 );
+                            }
+                            std::sort( picked.begin(), picked.end() );
+                            picked.erase( std::unique( picked.begin(), picked.end() ), picked.end() );
+                            const std::vector<OfxsGPUTransformMatrix> table =
+                                OFX::ofxsGPUTransformMotionBlurTable(H.data(), blur ? H.size() : 0, v.win.x1, v.win.y1, src.bounds,
+                                                                     filter, path, true, false);
+                            for (std::size_t i : picked) {
+                                double ms = HUGE_VAL;
+                                for (int run = 0; run < 2; ++run) {
+                                    const auto t0 = std::chrono::steady_clock::now();
+                                    {
+                                        OFX::GPURender r = SxGPU::gpuRender(gDev->api(), gArgs);
+                                        if (blur) {
+                                            mb.batch = batch;
+                                            const OFX::GPUBuffer matrices = r.upload( table.data(), table.size() );
+                                            OFX::transform3x3MotionBlurLaunches(r, mb, s, d, matrices, { bands[i] }, batch);
+                                        } else {
+                                            OfxsGPUTransformParams q = p;
+                                            r.launch(OFX::transform3x3Kernels( pathKernel(path) ), pathKernel(path), q,
+                                                     { s, OFX::ofxsGPUOutput(d) }, bands[i]);
+                                        }
+                                    }
+                                    float first[4];
+                                    gDev->read( di.buffer, sizeof(first), first );
+                                    ms = (std::min)( ms, 1e3 * std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count() );
+                                }
+                                if (ms > longest.ms) {
+                                    longest.ms = ms;
+                                    longest.what = std::string(filterName(filter)) + ", " + v.name + ", " + std::to_string( bands.size() ) +
+                                                   " bands" + ( blur ? ", batch " + std::to_string(batch) : std::string() ) +
+                                                   ", serial taps " + std::to_string( (long)serials[i] );
+                                }
+                            }
+                        }
+                        std::printf("bands | %.0f x %.0f | %s%s | %s%s | %.1f ms | %s | %d of %d plans capped\n", W, Hh, pathName(path),
+                                    blur ? ", motion blur" : "", filterName(filter), clamp ? ", Clamp" : "", longest.ms,
+                                    longest.what.c_str(), longest.capped, longest.plans);
+                        std::fflush(stdout);
+                        Longest& a = all[clamp];
+                        a.capped += longest.capped;
+                        a.plans += longest.plans;
+                        if (longest.ms > a.ms) {
+                            a.ms = longest.ms;
+                            a.what = longest.what;
+                        }
+                    }
+                }
+                for (int clamp = 0; clamp < 2; ++clamp) {
+                    std::printf("longest | %.0f x %.0f | %s%s%s | %.1f ms | %s | %d of %d plans capped\n", W, Hh, pathName(path),
+                                blur ? ", motion blur" : "", clamp ? ", Clamp" : "", all[clamp].ms, all[clamp].what.c_str(),
+                                all[clamp].capped, all[clamp].plans);
+                }
+            }
+        }
+    }
+}
+#endif
+
 void
 runChecks()
 {
@@ -1533,7 +1836,8 @@ checkMotionBlurs()
 } // namespace
 
 int
-main()
+main(int argc,
+     char** argv)
 {
     SxMock::install();
     SxMock::Host host;
@@ -1637,12 +1941,21 @@ main()
     const auto t0 = std::chrono::steady_clock::now();
 #ifdef SX_TRANSFORM3X3_DEVICE
     try {
-        runChecks();
+        if ( (argc > 1) && !std::strcmp(argv[1], "--bands") ) {
+            // --bands [the limit of one pixel's taps [1: the smaller source only]]
+            timeBands( (argc > 2) ? std::atof(argv[2]) : OFX::kOfxsGPULaunchSerialTaps, (argc > 3) ? std::atoi(argv[3]) : 2 );
+        } else if ( (argc > 1) && !std::strcmp(argv[1], "--frames") ) {
+            timeFrames();
+        } else {
+            runChecks();
+        }
     } catch (const OFX::GPUError& e) {
         // a check that a GPU error ended is a failed check, not an abort
         check(false, std::string("a GPU error ended the checks: ") + e.what());
     }
 #else
+    (void)argc;
+    (void)argv;
     runChecks();
 #endif
     std::printf( "time | %.1f s\n", std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count() );

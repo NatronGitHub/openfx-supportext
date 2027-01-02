@@ -36,12 +36,12 @@
 
 namespace OFX {
 /// The render of processor's settings on the GPU API that args enable (Transform3x3Plugin::setupAndProcess calls it
-/// instead of processor.process()), each launch reading at most budget taps (the tests give smaller ones): the pixel
-/// map's copy, the per-pixel paths, or the motion blur, then the mask and Mix. Throws kOfxStatGPURenderFailed, before
-/// any GPU work, for what the GPU doesn't render: the directional blur's weights, Rows and Rows (compat), a channel
-/// selector that leaves channels out, an image that isn't float RGBA, RGB or Alpha, and the cost cap
-/// (doc/gpu-filters.md, Section 7.3); the GPUInstanceDecision of Transform3x3Plugin sends the frames of all but the
-/// last to the CPU before any GPU render (Section 9).
+/// instead of processor.process()), each launch reading at most budget taps (the tests give smaller ones), of which one
+/// pixel at most kOfxsGPULaunchSerialTaps: the pixel map's copy, the per-pixel paths, or the motion blur, then the mask
+/// and Mix. Throws kOfxStatGPURenderFailed, before any GPU work, for what the GPU doesn't render: the directional
+/// blur's weights, Rows and Rows (compat), a channel selector that leaves channels out, an image that isn't float RGBA,
+/// RGB or Alpha, and the cost cap (doc/gpu-filters.md, Section 7.3); the GPUInstanceDecision of Transform3x3Plugin
+/// sends the frames of all but the last to the CPU before any GPU render (Section 9).
 void transform3x3ProcessGPU(const Transform3x3ProcessorBase& processor, const RenderArguments& args,
                             double budget = kOfxsGPULaunchTapBudget);
 
