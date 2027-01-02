@@ -895,7 +895,7 @@ TransformInteractHelper::drawOverlay(OverlayDraw &d,
     screenPixelRatio = d.overlayScreenPixelRatio(screenPixelRatio); // DrawSuite: 1 if <= 0
     //TextRenderer::Font font = hiDPI ? TextRenderer::FONT_TIMES_ROMAN_24 : TextRenderer::FONT_HELVETICA_12;
 
-    OfxRGBColourD color = { 0.8, 0.8, 0.8 };
+    OfxRGBColourD color = _defaultColour;
     _interact->getSuggestedColour(color);
     GLdouble projection[16];
     d.glGetDoublev( GL_PROJECTION_MATRIX, projection);

@@ -63,6 +63,9 @@ public:
     // the next actions, as a host that supports the property does; by default, the host doesn't pass them
     void setKeyModifiers(int modifiers) { _keyModifiers = modifiers; }
 
+    // the colour that the host suggests for the overlay (kOfxInteractPropSuggestedColour), none by default
+    void setSuggestedColour(const OfxRGBColourD& c) { _interact.props.d[kOfxInteractPropSuggestedColour] = { c.r, c.g, c.b }; }
+
     OfxStatus down(double x, double y, double pressure = 1.) { return pen(kOfxInteractActionPenDown, x, y, pressure); }
     OfxStatus motion(double x, double y, double pressure = 1.) { return pen(kOfxInteractActionPenMotion, x, y, pressure); }
     OfxStatus up(double x, double y, double pressure = 1.) { return pen(kOfxInteractActionPenUp, x, y, pressure); }

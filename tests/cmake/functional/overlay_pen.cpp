@@ -42,6 +42,8 @@
 //   plug-in's own param comes before the transform's, and the rest is the same. A subclass that overrides isShown() and
 //   abandonDrag() hides the overlay, and ends its own drag state, in every action.
 //   ofxsTransformDescribeParams() alone defines no page and no group, and its overlay follows Show Interact only.
+// - setDefaultColour() of TransformInteract and RectangleInteract: the handles have the plug-in's colour, light grey
+//   without one, and the host's suggested colour wins over both (testDefaultColour).
 // - key-action modifiers (OFX 1.4 hosts, no kOfxInteractPropKeyModifiers): Shift and Control from the key actions
 //   alone, during a drag too, their redraws, and their reset by loseFocus (testKeyActionModifiers).
 // The tracker doesn't round (its params are written unrounded), so it has no sub-pixel cases.
@@ -1132,15 +1134,17 @@ propSetInt(OfxPropertySetHandle h,
     return SxMock::propSetInt(h, name, index, value);
 }
 
-// The draw calls of a V2 draw on the fake host's DrawSuite: counted only (points_draw.cpp checks what is drawn)
+// The draw calls of a V2 draw on the fake host's DrawSuite: counted only (points_draw.cpp checks what is drawn), and the
+// colours set
 int gDrawCalls = 0;
+std::vector<OfxRGBAColourF> gDrawColours;
 
 void
 installDrawSuite()
 {
     static OfxDrawSuiteV1 ds;
     ds.getColour = [](OfxDrawContextHandle, OfxStandardColour, OfxRGBAColourF* c) -> OfxStatus { *c = OfxRGBAColourF{1.f, 1.f, 1.f, 1.f}; return kOfxStatOK; };
-    ds.setColour = [](OfxDrawContextHandle, const OfxRGBAColourF*) -> OfxStatus { return kOfxStatOK; };
+    ds.setColour = [](OfxDrawContextHandle, const OfxRGBAColourF* c) -> OfxStatus { gDrawColours.push_back(*c); return kOfxStatOK; };
     ds.setLineWidth = [](OfxDrawContextHandle, float) -> OfxStatus { return kOfxStatOK; };
     ds.setLineStipple = [](OfxDrawContextHandle, OfxDrawLineStipplePattern) -> OfxStatus { return kOfxStatOK; };
     ds.draw = [](OfxDrawContextHandle, OfxDrawPrimitive, const OfxPointD*, int) -> OfxStatus { ++gDrawCalls; return kOfxStatOK; };
@@ -1589,6 +1593,102 @@ testRampDescribe()
     }
 }
 
+// a plug-in's yellow handles
+const OfxRGBColourD kYellow = { 1., 1., 0. };
+
+class YellowTransformInteractHelper
+    : public OFX::TransformInteractHelper
+{
+public:
+    YellowTransformInteractHelper(OFX::ImageEffect* effect,
+                                  OFX::Interact* interact)
+        : OFX::TransformInteractHelper(effect, interact)
+    {
+        setDefaultColour(kYellow);
+    }
+};
+
+class YellowTransformOverlayDescriptorV2
+    : public OFX::DefaultEffectOverlayDescriptorV2<YellowTransformOverlayDescriptorV2, OFX::OverlayInteractFromHelper<YellowTransformInteractHelper> >
+{
+};
+
+class YellowRectangleInteract
+    : public OFX::RectangleInteract
+{
+public:
+    YellowRectangleInteract(OfxInteractHandle handle,
+                            OFX::ImageEffect* effect)
+        : OFX::RectangleInteract(handle, effect)
+    {
+        setDefaultColour(kYellow);
+    }
+};
+
+class YellowRectangleOverlayDescriptorV2
+    : public OFX::DefaultEffectOverlayDescriptorV2<YellowRectangleOverlayDescriptorV2, YellowRectangleInteract>
+{
+};
+
+class ColourSession
+    : public SxMock::InteractSession
+{
+public:
+    ColourSession(const std::string& id,
+                  OfxPluginEntryPoint* entry,
+                  void (*addParams)(SxMock::Effect&, bool, double))
+        : SxMock::InteractSession(id, entry)
+    {
+        addParams(effect(), true, 0.);
+        create();
+    }
+
+    // whether a V2 draw, without the pen over a handle, sets colour c and no other
+    bool drawsIn(const OfxRGBColourD& c)
+    {
+        SxMock::Props in = args();
+        int drawContext = 0; // only its address, the handle
+        in.p[kOfxInteractPropDrawContext] = { (void*)&drawContext };
+        gDrawColours.clear();
+        send(kOfxInteractActionDraw, in);
+        bool found = false;
+        for (const OfxRGBAColourF& d : gDrawColours) {
+            const bool same = (d.r == (float)c.r) && (d.g == (float)c.g) && (d.b == (float)c.b);
+            if (!same) {
+                return false;
+            }
+            found = true;
+        }
+
+        return found;
+    }
+};
+
+// The colour of the handles: the plug-in's (setDefaultColour()), or light grey without one, unless the host suggests one
+void
+testDefaultColour()
+{
+    const OfxRGBColourD grey = { 0.8, 0.8, 0.8 }, blue = { 0., 0.25, 1. };
+    const struct
+    {
+        const char* id;
+        OfxPluginEntryPoint* entry;
+        void (*addParams)(SxMock::Effect&, bool, double);
+        OfxRGBColourD colour;
+    } cases[] = {
+        { "colour/transform", transformEntryV2(), transformParams, grey },
+        { "colour/transform/yellow", transformEntryV2<YellowTransformOverlayDescriptorV2>(), transformParams, kYellow },
+        { "colour/rectangle", transformEntryV2<OFX::RectangleOverlayDescriptorV2>(), rectangleParams, grey },
+        { "colour/rectangle/yellow", transformEntryV2<YellowRectangleOverlayDescriptorV2>(), rectangleParams, kYellow },
+    };
+
+    for (const auto& c : cases) {
+        ColourSession t(c.id, c.entry, c.addParams);
+        check(t.drawsIn(c.colour), c.id, "the plug-in's colour, or light grey, where the host suggests none");
+        t.setSuggestedColour(blue);
+        check(t.drawsIn(blue), c.id, "the host's suggested colour wins");
+    }
+}
 } // namespace
 
 int
@@ -1644,6 +1744,7 @@ main()
     testTransformOwnHidden();
     testTransformGroup(true);
     testTransformGroup(false);
+    testDefaultColour();
 
     return SxCheck::summary("overlay pen");
 }
