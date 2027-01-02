@@ -537,24 +537,39 @@ ofxsGPUInterpolateExt(OFXS_GPU_CONSTANT const OfxsGPUTransformParams* p,
     return ofxsGPUExtToFloat(ofxsGPUPassExt(ky, rows, ty->n, clamp), 8.f);
 }
 
-// One pass of a separable filter in float, in the CPU's order (ofxsFilterWeightedSum), then Deringing's clamp to the
-// two nearest samples; *finite is cleared where the raw sum isn't finite
-OFXS_GPU_FUNC float
-ofxsGPUPass(OFXS_GPU_PRIVATE const float* w,
-            OFXS_GPU_PRIVATE const float* v,
-            int n,
-            int clamp,
-            OFXS_GPU_PRIVATE int* finite)
+// One pass of a separable filter in float, in the CPU's order (ofxsFilterWeightedSum), fed one sample at a time, so that
+// the samples need no array, which the compilers keep in memory: its sum, and the two nearest samples, for Deringing
+typedef struct OfxsGPUPass
 {
-    float I = 0.f; // 0 + w[0] v[0] is exact
-    for (int i = 0; i < n; ++i) {
-        I += w[i] * v[i];
-    }
-    if ( !isfinite(I) ) {
+    float I;
+    float v0;
+    float v1;
+} OfxsGPUPass;
+
+// adds the sample v of index i of n, of weight w
+OFXS_GPU_FUNC void
+ofxsGPUPassAdd(OFXS_GPU_PRIVATE OfxsGPUPass* s,
+               float w,
+               float v,
+               int i,
+               int n)
+{
+    s->I += w * v; // (0 + w v is exact)
+    s->v0 = (i == n / 2 - 1) ? v : s->v0;
+    s->v1 = (i == n / 2) ? v : s->v1;
+}
+
+// the sum, then Deringing's clamp to the two nearest samples; *finite is cleared where the raw sum isn't finite
+OFXS_GPU_FUNC float
+ofxsGPUPassEnd(OFXS_GPU_PRIVATE const OfxsGPUPass* s,
+               int clamp,
+               OFXS_GPU_PRIVATE int* finite)
+{
+    if ( !isfinite(s->I) ) {
         *finite = 0;
     }
 
-    return clamp ? ofxsGPUClampVal(I, v[n / 2 - 1], v[n / 2]) : I;
+    return clamp ? ofxsGPUClampVal(s->I, s->v0, s->v1) : s->I;
 }
 
 // The footprint of an interpolation at the source position (fx, fy): its axes and, for the separable filters, their
@@ -677,15 +692,15 @@ ofxsGPUInterpolateAs(OFXS_GPU_CONSTANT const OfxsGPUTransformParams* p,
         }
     } else {
         const int clamp = p->deringing && ofxsGPUFilterUsesClamp(filter);
-        float rows[OFXS_GPU_RESAMPLE_MAX_TAPS];
+        OfxsGPUPass column = OFXS_GPU_ZERO;
         for (int j = 0; j < fp->ty.n; ++j) {
-            float v[OFXS_GPU_RESAMPLE_MAX_TAPS];
+            OfxsGPUPass row = OFXS_GPU_ZERO;
             for (int i = 0; i < fp->tx.n; ++i) {
-                v[i] = ofxsGPUResampleTap(p, src, fp->tx.first + i, fp->ty.first + j, c);
+                ofxsGPUPassAdd(&row, fp->tx.w[i], ofxsGPUResampleTap(p, src, fp->tx.first + i, fp->ty.first + j, c), i, fp->tx.n);
             }
-            rows[j] = ofxsGPUPass(fp->tx.w, v, fp->tx.n, clamp, &finite);
+            ofxsGPUPassAdd(&column, fp->ty.w[j], ofxsGPUPassEnd(&row, clamp, &finite), j, fp->ty.n);
         }
-        I = ofxsGPUPass(fp->ty.w, rows, fp->ty.n, clamp, &finite);
+        I = ofxsGPUPassEnd(&column, clamp, &finite);
     }
 
     return finite ? I : ofxsGPUInterpolateExt(p, src, filter, fp->ax, fp->ay, &fp->tx, &fp->ty, c);

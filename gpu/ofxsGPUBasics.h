@@ -57,7 +57,7 @@ OFXS_GPU_KERNEL(ofxsGPUCopyMaskMix)(OFXS_GPU_ARG_PARAMS(OfxsGPUCopyParams, p),
     float unp[4];
     if ( !ofxsGPUFetchPixel(&p->srcDesc, src, x, y, edge, ofxsGPUImageRect(&p->srcDesc), unp) ) {
         // no source pixel: black and transparent, with no mask or mix
-        for (int c = 0; c < n; ++c) {
+        OFXS_GPU_FOR_COMPONENTS(c, n) {
             ofxsGPUStore(&p->dstDesc, dst, x, y, c, 0.f);
         }
 
@@ -84,7 +84,7 @@ OFXS_GPU_KERNEL(ofxsGPUCopyMaskMix)(OFXS_GPU_ARG_PARAMS(OfxsGPUCopyParams, p),
             res[3] = (maxValue == 1.f) ? inputAlpha : inputAlpha * maxValue;
         }
     }
-    for (int c = 0; c < n; ++c) {
+    OFXS_GPU_FOR_COMPONENTS(c, n) {
         ofxsGPUStore(&p->dstDesc, dst, x, y, c, res[c]);
     }
 }

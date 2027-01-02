@@ -57,6 +57,11 @@
 #include "ofxsGPUCompatSYCL.h"
 #endif
 
+// A loop over the n components of a pixel (n <= 4), OFXS_GPU_FOR_COMPONENTS(c, n) { ... }, to the constant 4 with a test:
+// the compiler can unroll it, and keep the private arrays that c indexes in registers instead of the stack's memory.
+// Use it where a small loop indexes a private array by c. In a larger loop, measure it first: it can cost time.
+#define OFXS_GPU_FOR_COMPONENTS(c, n) for (int c = 0; c < 4; ++c) if ( c < (n) )
+
 // std::min(a, b), NaN included: std::min(NaN, 1) is NaN, std::min(1, NaN) is 1
 OFXS_GPU_FUNC float
 ofxsGPUMinF(float a,

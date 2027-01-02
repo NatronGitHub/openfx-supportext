@@ -154,7 +154,7 @@ ofxsGPUPremult(OFXS_GPU_PRIVATE const float* unp,
     }
     if ( (premultRule == OFXS_GPU_PREMULT_RULE_REFERENCE) && premult && hasInputAlpha ) {
         const float b = ofxsGPUPremultReferenceFactor(inputAlpha, premultInvert);
-        for (int c = 0; c < nColour; ++c) {
+        OFXS_GPU_FOR_COMPONENTS(c, nColour) {
             tmp[c] = (b > 0.f) ? ( (b < 1.f) ? unp[c] * b * maxValue : unp[c] * maxValue ) : 0.f;
         }
         if (nComponents == 4) {
@@ -165,7 +165,7 @@ ofxsGPUPremult(OFXS_GPU_PRIVATE const float* unp,
     }
     // the reference rule without an input alpha is the legacy one without premult
     if ( !premult || (premultRule == OFXS_GPU_PREMULT_RULE_REFERENCE) ) {
-        for (int c = 0; c < nComponents; ++c) {
+        OFXS_GPU_FOR_COMPONENTS(c, nComponents) {
             tmp[c] = unp[c] * maxValue;
         }
 
@@ -182,7 +182,7 @@ ofxsGPUPremult(OFXS_GPU_PRIVATE const float* unp,
     }
     // by alpha <= 0: a signed zero; by an infinite alpha as by FLT_MAX
     const float alpha = ofxsGPUMinF(ofxsGPUMaxF(0.f, unp[3]), OFXS_GPU_FLT_MAX);
-    for (int c = 0; c < nColour; ++c) {
+    OFXS_GPU_FOR_COMPONENTS(c, nColour) {
         tmp[c] = (alpha == 0.f) ? copysign(0.f, unp[c]) : unp[c] * alpha * maxValue;
     }
     if (nComponents >= 4) {
@@ -294,6 +294,11 @@ ofxsGPUMixValue(float tmp,
                 float alpha)
 {
     const float beta = 1.f - alpha;
+    const float p1 = tmp * alpha;
+    const float p2 = src * beta;
+    if ( isfinite(p1) && isfinite(p2) ) {
+        return tmp * alpha + beta * src; // case D: written as at the end, for the same fused operations
+    }
     const int s1 = ofxsGPUInfiniteProductSign(tmp, alpha);
     const int s2 = ofxsGPUInfiniteProductSign(src, beta);
 
@@ -306,8 +311,6 @@ ofxsGPUMixValue(float tmp,
     if ( ( (s1 != 0) || (s2 != 0) ) && !ofxsGPUProductIsNaN(tmp, alpha) && !ofxsGPUProductIsNaN(src, beta) ) {
         return ( ( (s1 != 0) ? s1 : s2 ) > 0 ) ? OFXS_GPU_INFINITY : -OFXS_GPU_INFINITY;
     }
-    const float p1 = tmp * alpha;
-    const float p2 = src * beta;
     if ( isfinite(tmp) && isfinite(alpha) && isfinite(src) && isfinite(beta) && ( isinf(p1) || isinf(p2) ) ) {
         const float down = 2.7105054312137610850e-20f; // 2^-65
         const float up = 36893488147419103232.f; // 2^65
@@ -348,7 +351,7 @@ ofxsGPUMaskMixPix(OFXS_GPU_CONSTANT const OfxsGPUMaskMixParams* mm,
 {
     const float alpha = ofxsGPUMaskMixWeight(mm, maskValue);
 
-    for (int c = 0; c < nComponents; ++c) {
+    OFXS_GPU_FOR_COMPONENTS(c, nComponents) {
         if (alpha == 0.f) {
             out[c] = hasSrc ? src[c] : 0.f;
         } else if (alpha == 1.f) {
