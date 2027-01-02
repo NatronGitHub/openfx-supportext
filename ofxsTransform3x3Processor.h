@@ -79,27 +79,51 @@ protected:
     bool _rowsFormat; // setRowsFormat was called
     OfxRectI _rowsFormatBox; // the output format in pixels (Rows (compat) in perspective)
 
-    // Whether the render without motion blur of the inverse transform H renders None: with None, and with Supersampling
-    // whose grid is its centre sample alone at every pixel (#459): an affine inverse transform H, whose
-    // derivatives are the same everywhere, that scales no output axis below 1/sqrt(3) (ofxsFilterSuperLevel 0 on both),
-    // with a filter other than Box (which Supersampling integrates over the footprint). ofxsFilterInterpolate2DSuper is
-    // then the chosen filter's interpolation at the pixel's centre, None's render (within a few units in the last place
-    // where None renders in two passes), with Black Outside too
-    // (functional_transform3x3_paths, testNone): the render takes None's paths, which don't compute the derivatives.
+    // Whether the render of the inverse transform H gives None's output at every pixel (within a few units in the last
+    // place where None renders in two passes), so that the CPU takes None's paths, which don't compute the derivatives,
+    // and the GPU None's kernel (renderedPath):
+    // - None, and Impulse with every path but Rows: it reads one pixel at every scale;
+    // - Exact, where no pixel is scaled down (ofxsFilterScalesDown): it is then the filter's interpolation at the pixel's
+    //   centre, at the edge with Black Outside too (ofxsFilterEdgeCovers). An affine H has the same derivatives
+    //   everywhere; under a perspective, their bound over the render window decides (ofxsFilterPrefilterWidthsBound);
+    // - Feline, for an affine H, where its own test finds no scaling down (ofxsFilterFelineScalesDown);
+    // - Supersampling, for an affine H, where its grid is its centre sample alone (#459): it scales no output axis below
+    //   1/sqrt(3) (ofxsFilterSuperLevel 0 on both).
+    // Box integrates an area at every scale, except with None.
+    // (functional_transform3x3_paths, testNone; functional_gpu_transform3x3, checkRenderedPath)
     bool rendersAsNone(const OFX::Matrix3x3& H) const
     {
         if (_downscale == eFilterDownscaleNone) {
             return true;
         }
-        if ( _prefilter || (_downscale != eFilterDownscaleSupersampling) || (_filter == eFilterBox) || !ofxsFilterIsAffine(H) ) {
+        if ( ofxsFilterDownscaleIsRows(_downscale) || (_filter == eFilterBox) ) {
             return false;
+        }
+        if (_filter == eFilterImpulse) {
+            return true;
+        }
+        if ( !ofxsFilterIsAffine(H) ) {
+            if (_downscale != eFilterDownscaleExact) {
+                return false;
+            }
+            const OfxRectD window = { (double)_renderWindow.x1, (double)_renderWindow.y1,
+                                      (double)_renderWindow.x2, (double)_renderWindow.y2 };
+            const OfxPointD w = ofxsFilterPrefilterWidthsBound(H, window);
+
+            return !ofxsFilterWidthScalesDown(w.x) && !ofxsFilterWidthScalesDown(w.y);
         }
         double fx, fy, J[4];
         if ( !ofxsFilterTransformPixel(H, 0, 0, kOfxsFilterAnywhere, false, &fx, &fy, J) ) {
             return false;
         }
-
-        return (ofxsFilterSuperLevel(J[0] * J[0] + J[2] * J[2]) == 0) && (ofxsFilterSuperLevel(J[1] * J[1] + J[3] * J[3]) == 0);
+        switch (_downscale) {
+        case eFilterDownscaleExact:
+            return !ofxsFilterScalesDown(J);
+        case eFilterDownscaleFeline:
+            return !ofxsFilterFelineScalesDown( ofxsFilterFelineNorm(J[0], J[1], J[2], J[3]) );
+        default: // Supersampling
+            return (ofxsFilterSuperLevel(J[0] * J[0] + J[2] * J[2]) == 0) && (ofxsFilterSuperLevel(J[1] * J[1] + J[3] * J[3]) == 0);
+        }
     }
 
     // the GPU render of the processor's settings (ofxsTransform3x3GPU.h, which gives budget its default)
@@ -107,6 +131,20 @@ protected:
                                        double budget);
 
 public:
+
+    // The path whose output the whole render gives, for the GPU: None where every inverse transform that it reads (with
+    // motion blur, every sample's) renders as None, else the Downscale Filtering as it is
+    FilterDownscaleEnum renderedPath() const
+    {
+        const std::size_t n = ( (_motionblur == 0.) || _passThrough ) ? 1 : _invtransformsize;
+        for (std::size_t i = 0; i < n; ++i) {
+            if ( !rendersAsNone(_invtransform[i]) ) {
+                return _downscale;
+            }
+        }
+
+        return eFilterDownscaleNone;
+    }
 
     Transform3x3ProcessorBase(OFX::ImageEffect &instance,
                               FilterEnum filter,
@@ -274,7 +312,7 @@ struct Transform3x3Sampling
     bool rowsCompat = false; // with rows: Rows (compat) (OfxsFilterRowsCompatTraits)
     bool rowsFormat = false; // with rowsCompat: format is set (setRowsFormat)
     OfxRectI format = {0, 0, 0, 0}; // the output format in pixels: Rows (compat) in perspective depends on it
-    bool none = false; // without prefilter: ofxsFilterInterpolate2D at every scale (None), instead of supersampling
+    bool none = false; // ofxsFilterInterpolate2D at every scale: None, and the options that render as None (rendersAsNone)
     // clamp's neighbourhood (FilterClampEnum): eFilterClampNegative's Deringing is separable in Exact and Rows
     FilterClampEnum clampMode = FilterClampEnum::eFilterClampSourceRange;
     // eFilterClampNegative's Clamp: Rows sets its first pass to 0 where negative (the caller clips the output)
@@ -1403,7 +1441,7 @@ private:
         return _effect.abort();
     }
 
-    // What the interpolation reads, for the inverse transform H: None also where Supersampling renders as None
+    // What the interpolation reads, for the inverse transform H: None also where the downscale filtering renders as None
     // (rendersAsNone), which the renders without motion blur decide here, once; with motion blur (no H), the
     // downscale filtering as it is
     Transform3x3Sampling sampling(const OFX::Matrix3x3* H = nullptr) const
@@ -1484,8 +1522,8 @@ private:
         // beyond it (the same output within a few ulp). T is a conservative bound: per pixel also computes the T^2
         // weights at every pixel, so the sinc filters stay faster in two passes up to about d = 2T. Measured with Cubic
         // (T = 2) and Lanczos6 (T = 6): at 1/2, Lanczos6 in two passes is 7x faster than per pixel; at 1/32, per pixel
-        // is 6x (Lanczos6) to 21x (Cubic) faster than two passes. Supersampling whose grid is its centre sample alone
-        // renders as None (rendersAsNone).
+        // is 6x (Lanczos6) to 21x (Cubic) faster than two passes. The other options render as None where they scale
+        // nothing down (rendersAsNone).
         const Transform3x3Sampling sH = sampling(&H);
         const bool none = sH.none &&
                           ( ofxsFilterIsAxisAligned(H) ||

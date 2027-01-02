@@ -2902,8 +2902,8 @@ constexpr double kOfxsFilterScalesDownTolerance = 1e-9;
 
 // Whether a prefilter width (ofxsFilterPrefilterWidth, or a bound of it) scales the image down: above 1 by more than
 // kOfxsFilterScalesDownTolerance, so that a rounded rotation at scale 1 renders as an exact one. Exact's prefilter
-// (ofxsFilterInterpolate2DPrefilter) and the antialiased edge of Supersampling, Exact, Feline and Rows
-// (ofxsFilterEdgeBox) decide with it. False for a NaN.
+// (ofxsFilterInterpolate2DPrefilter), Feline's (ofxsFilterFelineScalesDown) and the antialiased edge of Supersampling,
+// Exact, Feline and Rows (ofxsFilterEdgeBox) decide with it. False for a NaN.
 inline bool
 ofxsFilterWidthScalesDown(double w)
 {
@@ -6647,10 +6647,40 @@ ofxsFilterFelineAxisTaps(FilterEnum filter,
     return ofxsFilterFelineTaps(filter, f, line, g, blackOutside, b1, b2, r1, r2, taps);
 }
 
+// J J^T, [[a, b], [b, c]], whose eigenvalues m + d and m - d are the squares of the singular values of J
+struct OfxsFilterFelineNorm
+{
+    double a, b, c, m, d;
+};
+
+inline OfxsFilterFelineNorm
+ofxsFilterFelineNorm(double Jxx,
+                     double Jxy,
+                     double Jyx,
+                     double Jyy)
+{
+    OfxsFilterFelineNorm n;
+    n.a = Jxx * Jxx + Jxy * Jxy;
+    n.b = Jxx * Jyx + Jxy * Jyy;
+    n.c = Jyx * Jyx + Jyy * Jyy;
+    n.m = 0.5 * (n.a + n.c);
+    n.d = std::sqrt(0.25 * (n.a - n.c) * (n.a - n.c) + n.b * n.b);
+
+    return n;
+}
+
+// Whether Feline scales down for the derivatives of norm n: a singular value of J is above 1, with the tolerance of
+// ofxsFilterWidthScalesDown (squared here), so that a rounded rotation at scale 1 renders as an exact one
+inline bool
+ofxsFilterFelineScalesDown(const OfxsFilterFelineNorm& n)
+{
+    return n.m + n.d > (1. + kOfxsFilterScalesDownTolerance) * (1. + kOfxsFilterScalesDownTolerance);
+}
+
 // Feline's footprint for the derivatives J, where it scales down (false otherwise: both singular values of J at
-// most 1): its line of probes along the major axis (ux, uy), from the radii of the singular values
-// (ofxsFilterFelineLine). Aligned (the rows of J orthogonal, to 1e-12 of their norms): the singular values are
-// the norms of the rows, and the major axis is an axis.
+// most 1, with the tolerance of ofxsFilterWidthScalesDown): its line of probes along the major axis (ux, uy), from
+// the radii of the singular values (ofxsFilterFelineLine). Aligned (the rows of J orthogonal, to 1e-12 of their
+// norms): the singular values are the norms of the rows, and the major axis is an axis.
 struct OfxsFilterFelineFootprint
 {
     bool aligned;
@@ -6666,14 +6696,11 @@ ofxsFilterFelineFootprint(FilterEnum filter,
                           double Jyy,
                           OfxsFilterFelineFootprint* fp)
 {
-    const double a = Jxx * Jxx + Jxy * Jxy;
-    const double b = Jxx * Jyx + Jxy * Jyy;
-    const double c = Jyx * Jyx + Jyy * Jyy;
-    const double m = 0.5 * (a + c);
-    const double d = std::sqrt(0.25 * (a - c) * (a - c) + b * b);
-    if ( !(m + d > 1.) ) {
+    const OfxsFilterFelineNorm norm = ofxsFilterFelineNorm(Jxx, Jxy, Jyx, Jyy);
+    if ( !ofxsFilterFelineScalesDown(norm) ) {
         return false;
     }
+    const double a = norm.a, b = norm.b, c = norm.c, m = norm.m, d = norm.d;
     double R1, R2;
     fp->aligned = std::abs(b) <= 1e-12 * (a + c);
     if (fp->aligned) {

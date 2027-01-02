@@ -2531,8 +2531,8 @@ ofxsGPUFelineRadius(OfxsGPUFF s)
 }
 
 // Feline's footprint for the derivatives J (ofxsFilterFelineFootprint), 0 where it doesn't scale down (both singular
-// values at most 1): whether it is aligned (the rows of J orthogonal, to 1e-12 of their norms), the major axis (ux, uy)
-// and the line of its probes
+// values at most 1, with the tolerance of ofxsGPUScalesDown): whether it is aligned (the rows of J orthogonal, to 1e-12
+// of their norms), the major axis (ux, uy) and the line of its probes
 typedef struct OfxsGPUFelineFootprint
 {
     int aligned;
@@ -2541,7 +2541,7 @@ typedef struct OfxsGPUFelineFootprint
 } OfxsGPUFelineFootprint;
 
 OFXS_GPU_FUNC int
-ofxsGPUFelineFootprintOf(int filter,
+ofxsGPUFelineFootprintOf(OFXS_GPU_CONSTANT const OfxsGPUTransformParams* p,
                          OFXS_GPU_PRIVATE const OfxsGPUFF* J,
                          OFXS_GPU_PRIVATE OfxsGPUFelineFootprint* fp)
 {
@@ -2555,7 +2555,7 @@ ofxsGPUFelineFootprintOf(int filter,
     const OfxsGPUFF d = ofxsGPUFFSqrt( ofxsGPUFFAdd( ofxsGPUFFScale(ofxsGPUFFMul(amc, amc), 0.25f), ofxsGPUFFMul(b, b) ) );
     const OfxsGPUFF l = ofxsGPUFFAdd(m, d);
 
-    if ( !ofxsGPUFFLess(one, l) ) {
+    if ( !ofxsGPUFFLess(ofxsGPUMakeFF(p->scalesDown2[0], p->scalesDown2[1]), l) ) {
         return 0;
     }
     OfxsGPUFF R1, R2;
@@ -2581,7 +2581,7 @@ ofxsGPUFelineFootprintOf(int filter,
         fp->ux = ofxsGPUFFMul(first ? b : x2, inv);
         fp->uy = ofxsGPUFFMul(first ? y1 : b, inv);
     }
-    ofxsGPUFelineLineOf(R1, R2, ofxsGPUFelineRecon(filter), &fp->line);
+    ofxsGPUFelineLineOf(R1, R2, ofxsGPUFelineRecon(p->filter), &fp->line);
 
     return 1;
 }
@@ -2889,7 +2889,7 @@ ofxsGPUFeline(OFXS_GPU_CONSTANT const OfxsGPUTransformParams* p,
     const int filter = p->filter;
     OfxsGPUFelineFootprint fp = OFXS_GPU_ZERO;
 
-    if ( (ofxsGPUFilterRadius(filter) == 0) || !ofxsGPUFelineFootprintOf(filter, J, &fp) ) {
+    if ( (ofxsGPUFilterRadius(filter) == 0) || !ofxsGPUFelineFootprintOf(p, J, &fp) ) {
         ofxsGPUExact(p, m, src, x, y, fx, fy, J, jcase, 1, n, v);
 
         return;

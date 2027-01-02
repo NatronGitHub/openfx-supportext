@@ -185,8 +185,7 @@ transform3x3ProcessGPU(const Transform3x3ProcessorBase& t,
     const Matrix3x3* const H = t._invtransform;
     const bool blur = (t._motionblur != 0.) && !t._passThrough;
     // (no source: every pixel is 0, by the path None)
-    const FilterDownscaleEnum path = !src || (t._downscale == eFilterDownscaleNone) || ( !blur && t.rendersAsNone(H[0]) ) ?
-                                     eFilterDownscaleNone : t._downscale;
+    const FilterDownscaleEnum path = src ? t.renderedPath() : eFilterDownscaleNone;
     // the pixel map's copy: the pass-through, and without blur, an integer translation, a quarter turn or a flip with a
     // filter that copies pixels (renderPixelCopy)
     Transform3x3PixelMap map = { 1, 0, 0, 1, 0, 0 };
@@ -200,6 +199,9 @@ transform3x3ProcessGPU(const Transform3x3ProcessorBase& t,
                                                         t._clipNegative, path, t._clampMode, t._edgeGrows);
     OfxsGPUMotionBlurParams mb;
     const int samples = blur ? ofxsGPUTransformMotionBlurSet(mb, p, t._invtransformsize, t._motionblur, path) : 0;
+    if (t._prefilter) {
+        mb.plain = 0; // also with None's kernel: Exact's and Feline's samples take their limit, as the CPU's do
+    }
     if (!copies) {
         const bool fits = blur ? ofxsGPUTransformMotionBlurBands(p, path, H, t._invtransformsize, window, samples,
                                                                  budget, &batch, &bands) :
