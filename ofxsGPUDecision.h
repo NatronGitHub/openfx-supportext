@@ -25,9 +25,9 @@
  *
  * The APIs come from the plug-in, as its describe declared them (its version's GPUApiSet), never from the instance:
  * OFX 1.5.1 defines the "supported" properties on the descriptor only, and a host may give the instance its own
- * default or none. The instance turns its GPU APIs off only while no rule's parameter varies (neither animated, keyed
- * nor driven by an expression: kOfxParamPropIsAnimating, keys, or a host that doesn't know the property) and a rule
- * matches, and on otherwise. A host may ignore the write (OFX 1.4) or keep the descriptor's value, so the render's
+ * default or none. The rules turn its GPU APIs off while one of them matches and none of that rule's own parameters
+ * varies (neither animated, keyed nor driven by an expression: kOfxParamPropIsAnimating, keys, or a host that doesn't
+ * know the property). A host may ignore the write (OFX 1.4) or keep the descriptor's value, so the render's
  * check, checkRender(), is the guarantee: it fails a GPU render that a rule refuses at its time, or of an API that the
  * plug-in didn't declare, with kOfxStatGPURenderFailed, before any image is fetched.
  */
@@ -76,13 +76,13 @@ public:
     /// The CPU is needed where param has one of these option indices
     void cpuWhen(ChoiceParam& param, std::initializer_list<int> options);
 
-    /// The CPU is needed where needs(time) is true. params: the parameters that needs reads, which keep the GPU
-    /// declared while one of them varies, and whose changes changedParam() follows (null entries, parameters that the
-    /// plug-in doesn't have, are left out). A predicate that reads a clip (its components, say) is followed by
-    /// changedClip().
+    /// The CPU is needed where needs(time) is true. params: the parameters that needs reads, whose changes
+    /// changedParam() follows (null entries, parameters that the plug-in doesn't have, are left out). While one of them
+    /// varies, this rule doesn't turn the GPU off, but another one can. A predicate that reads a clip (its components,
+    /// say) is followed by changedClip().
     void cpuWhen(std::initializer_list<ValueParam*> params, std::function<bool(double)> needs);
 
-    /// Sets the instance's properties of the declared APIs: "false" while no rule's parameter varies and a rule
+    /// Sets the instance's properties of the declared APIs: "false" while a rule whose own parameters don't vary
     /// matches at time, else "true" (CUDA: its stream too). Nothing without declared APIs.
     void update(double time);
 
@@ -112,7 +112,8 @@ private:
         std::function<bool(double)> needs;
     };
 
-    bool varies() const;
+    // whether one of the rule's parameters varies with time
+    static bool varies(const Rule& r);
 
     ImageEffect* _effect; // (not owned; a pointer, so that the decision copies and moves: C.12)
     GPUApiSet _apis;

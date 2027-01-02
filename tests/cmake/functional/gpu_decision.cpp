@@ -334,6 +334,13 @@ main()
         e.gpu.update(0.);
         check(modes() == kAll, "predicates: the Boolean param keyed, the GPU stays declared");
         check(e.gpu.needsCPU(0.) && !e.gpu.needsCPU(6.), "predicates: keyed, needsCPU follows the time");
+        // the keyed param's rule can't turn the GPU off, but the other one does: no frame can render there
+        e.gray = true;
+        e.gpu.changedClip(a);
+        check(modes() == declaredModes(kAll, "false"), "predicates: the Boolean param keyed and the clip predicate holds, false");
+        e.gray = false;
+        e.gpu.changedClip(a);
+        check(modes() == kAll, "predicates: the Boolean param keyed and the clip predicate no longer holds, true");
     }
 
     return SxCheck::summary("gpu decision");
