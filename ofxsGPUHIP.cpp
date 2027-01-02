@@ -184,6 +184,7 @@ struct HIPAdapter
     static void dropped(int) noexcept {}
 
     static bool load() { return functions() != nullptr; }
+    static std::string loadError() { return "no HIP runtime of ROCm 7 found, or it lacks a function or doesn't initialize"; }
 
     static std::string errorName(int err)
     {

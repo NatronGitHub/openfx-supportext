@@ -23,7 +23,7 @@
  * every device language read it as it is, with the same layout: 4-byte members only (int, unsigned int, float,
  * and fixed-size arrays and nested structs of them), no bool, pointer, double, 8-byte integer or vector, no
  * padding. The host checks the sizes and offsets (ofxsGPU.h). Every block begins with its launch window win, and
- * stays under 4 KB.
+ * has at most kGPUParamsMaxBytes (3856) bytes.
  */
 
 #ifndef openfx_supportext_gpu_ofxsGPUParams_h
@@ -188,6 +188,35 @@ typedef struct OfxsGPUTransformMatrix
     int affine; // 1: the last row of the transform is (0, 0, z): J and the levels are the host's
     int edgeCut; // 1: Black Outside's antialiased edge (transform3x3EdgeCutOf), with edgeBox and the RoD
     OfxsGPUWindow edgeBox; // the output pixels that may get the filter at the edge (OfxsFilterEdge::box)
+#if defined(OFXS_GPU_BACKEND_CUDA) || defined(OFXS_GPU_BACKEND_HIP)
+    // A kernel copies the matrix to private memory: member by member here, since clang compiles the default copy of a
+    // struct of 128 bytes or more for CUDA into a loop over single bytes, and copies a whole parameter block to the
+    // stack for it (doc/gpu-layer.md, Section 3.1). A new member is copied here too. In device code only: the host's
+    // struct stays trivially copyable
+    OfxsGPUTransformMatrix() = default;
+    __device__ __attribute__( (always_inline) ) OfxsGPUTransformMatrix(const OfxsGPUTransformMatrix& o) { *this = o; }
+    __device__ __attribute__( (always_inline) ) OfxsGPUTransformMatrix& operator=(const OfxsGPUTransformMatrix& o)
+    {
+        for (int i = 0; i < 6; ++i) {
+            p0[i] = o.p0[i];
+            hx[i] = o.hx[i];
+            hy[i] = o.hy[i];
+            h2[i] = o.h2[i];
+        }
+        for (int i = 0; i < 8; ++i) {
+            J[i] = o.J[i];
+            levels[i] = o.levels[i];
+        }
+        affine = o.affine;
+        edgeCut = o.edgeCut;
+        edgeBox.x1 = o.edgeBox.x1;
+        edgeBox.y1 = o.edgeBox.y1;
+        edgeBox.x2 = o.edgeBox.x2;
+        edgeBox.y2 = o.edgeBox.y2;
+
+        return *this;
+    }
+#endif
 } OfxsGPUTransformMatrix;
 
 typedef struct OfxsGPUTransformParams

@@ -123,8 +123,9 @@ jobs:
   # The CUDA backend's kernels, compiled by Ubuntu's clang 18, 19 and 20 (the matrix) into PTX, with LLVM libc's float
   # math (third_party/llvm-libc) and no file of NVIDIA's (doc/gpu-layer.md, Section 6.5); nothing is downloaded from
   # NVIDIA. functional_gpu_ptx checks that, and that the PTX is the same on a Windows host. The runner has no NVIDIA
-  # GPU or driver: the CUDA tests build (with the PTX check: no external symbol, PTX ISA 8.0 or older) and skip
-  # ("SKIPPED: no CUDA driver"), which checks the backend's path on a host without the driver. Also checks that the
+  # GPU or driver: the CUDA tests build (with the PTX check: no external symbol, PTX ISA 8.0 or older), and those that
+  # render skip ("SKIPPED: no CUDA driver"), which checks the backend's path on a host without the driver; those of the
+  # driver's message (functional_gpu_runtime_cuda_driver) run, on stand-in libraries. Also checks that the
   # vendored LLVM libc files are the complete closure of their wrapper.
   cuda:
     name: Ubuntu 24.04 (CUDA kernels, clang ${{ matrix.clang }} to PTX)

@@ -31,6 +31,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <string>
 
 // the calling convention of the driver API: CUDAAPI, __stdcall on Windows, the default elsewhere
 #ifdef _WIN32
@@ -175,6 +176,10 @@ struct Functions
 /// The functions of the system's CUDA driver, initialized (cuInit), or null if it can't be loaded, lacks one or
 /// doesn't initialize (ofxsGPUCUDA.cpp)
 const Functions* functions();
+
+/// Why functions() is null: the driver's library can't be loaded, it is too old for the functions above (CUDA 12.0, for
+/// cuCtxGetId) or lacks one, or cuInit failed. Empty if it isn't
+std::string driverError();
 } // namespace GPUCUDA
 } // namespace OFX
 

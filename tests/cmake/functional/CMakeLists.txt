@@ -970,6 +970,34 @@ if(SX_GPU_CUDA AND NOT APPLE AND NOT WIN32) # (the unload test is a POSIX one: d
   add_dependencies(functional_gpu_unload_cuda functional_gpu_unload_cuda_module)
   set_tests_properties(functional_gpu_unload_cuda PROPERTIES SKIP_REGULAR_EXPRESSION "SKIPPED: " TIMEOUT 900)
 endif()
+if(SX_GPU_CUDA AND NOT APPLE AND NOT WIN32) # (LD_LIBRARY_PATH)
+  # functional_gpu_runtime_cuda_driver, _old, _lacks and _nodevice: a CUDA render where the driver doesn't load says why
+  # (gpu_cuda_driver.cpp), with a stand-in libcuda.so.1: a file that is no library, a driver of CUDA 11.8, one of
+  # CUDA 12.4 that lacks a function, and one without a device; needs no driver
+  sx_test_program(functional_gpu_runtime_cuda_driver gpu_cuda_driver.cpp)
+  supportext_add_sources(functional_gpu_runtime_cuda_driver COMPONENTS GPU GPU_CUDA)
+  target_link_libraries(functional_gpu_runtime_cuda_driver PRIVATE ${CMAKE_DL_LIBS} Threads::Threads)
+  set(_sx_standin "${CMAKE_CURRENT_BINARY_DIR}/cuda_standin")
+  file(WRITE "${_sx_standin}/none/libcuda.so.1" "not a library\n")
+  foreach(_d old lacks nodevice)
+    add_library(sx_cuda_standin_${_d} SHARED gpu_cuda_driver_standin.cpp)
+    set_target_properties(sx_cuda_standin_${_d} PROPERTIES OUTPUT_NAME cuda SOVERSION 1 LIBRARY_OUTPUT_DIRECTORY "${_sx_standin}/${_d}")
+    target_compile_definitions(sx_cuda_standin_${_d} PRIVATE SX_CUDA_VERSION=$<IF:$<STREQUAL:${_d},old>,11080,12040>)
+    add_dependencies(functional_gpu_runtime_cuda_driver sx_cuda_standin_${_d})
+  endforeach()
+  target_compile_definitions(sx_cuda_standin_nodevice PRIVATE SX_ALL_FUNCTIONS)
+  set_property(TEST functional_gpu_runtime_cuda_driver PROPERTY ENVIRONMENT "LD_LIBRARY_PATH=${_sx_standin}/none")
+  add_test(NAME functional_gpu_runtime_cuda_driver_old
+           COMMAND functional_gpu_runtime_cuda_driver "too old: it supports CUDA 11.8, and CUDA 12.0")
+  add_test(NAME functional_gpu_runtime_cuda_driver_lacks
+           COMMAND functional_gpu_runtime_cuda_driver "which supports CUDA 12.4, lacks the function cuInit")
+  add_test(NAME functional_gpu_runtime_cuda_driver_nodevice
+           COMMAND functional_gpu_runtime_cuda_driver "cuInit error 100")
+  foreach(_d old lacks nodevice)
+    set_tests_properties(functional_gpu_runtime_cuda_driver_${_d} PROPERTIES FIXTURES_REQUIRED functional_gpu_runtime_cuda_driver
+                         ENVIRONMENT "LD_LIBRARY_PATH=${_sx_standin}/${_d}")
+  endforeach()
+endif()
 if(SX_GPU_CUDA AND NOT APPLE)
   # functional_objects_gpu_cuda: functional_objects_gpu (4c above) with GPU_CUDA, on the same shared objects; no device
   sx_test_program(functional_objects_gpu_cuda objects_gpu.cpp)

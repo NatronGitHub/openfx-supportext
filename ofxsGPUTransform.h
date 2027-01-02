@@ -57,7 +57,7 @@ static_assert(sizeof(OfxsGPUTransformMatrix) == 184 && offsetof(OfxsGPUTransform
               offsetof(OfxsGPUTransformMatrix, J) == 96 && offsetof(OfxsGPUTransformMatrix, levels) == 128 &&
               offsetof(OfxsGPUTransformMatrix, affine) == 160 && offsetof(OfxsGPUTransformMatrix, edgeCut) == 164 &&
               offsetof(OfxsGPUTransformMatrix, edgeBox) == 168,
-              "OfxsGPUTransformMatrix layout");
+              "OfxsGPUTransformMatrix layout (a new member is also copied in its copy assignment, gpu/ofxsGPUParams.h)");
 static_assert(sizeof(OfxsGPUTransformParams) == 480 && offsetof(OfxsGPUTransformParams, srcDesc) == 16 &&
               offsetof(OfxsGPUTransformParams, dstDesc) == 48 && offsetof(OfxsGPUTransformParams, bounds) == 80 &&
               offsetof(OfxsGPUTransformParams, bc) == 96 && offsetof(OfxsGPUTransformParams, filter) == 224 &&

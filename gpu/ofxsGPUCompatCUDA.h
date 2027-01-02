@@ -36,10 +36,11 @@
  * sqrt.rn: clang's default, nvcc's -prec-div=true and -prec-sqrt=true); no wrapper calls an intrinsic (__fdividef,
  * __expf...).
  *
+ * A kernel takes its parameter block by value, as the launch copies it (OfxsGPUBlock, Section 6.5).
+ *
  * The layer's upload kernel, ofxsGPUUploadWords, is defined here, once per module: the host passes up to
  * OFXS_GPU_UPLOAD_WORDS words by value, which the launch copies, and the kernel writes them to a device buffer, so
- * that a parameter block or a table reaches the device without a copy from host memory, which may wait
- * (Section 6.5).
+ * that a table reaches the device without a copy from host memory, which may wait (Section 6.5).
  */
 
 #ifndef openfx_supportext_gpu_ofxsGPUCompatCUDA_h
@@ -73,6 +74,18 @@
 #define OFXS_GPU_TABLE static __device__ constexpr
 #define OFXS_GPU_INFINITY OFXS_GPU_CUDA_INT_AS_FLOAT(0x7f800000)
 #define OFXS_GPU_NAN OFXS_GPU_CUDA_INT_AS_FLOAT(0x7fffffff)
+
+// the parameter block, passed by value, which the kernel's body uses as the other backends' pointer: p->member, and p
+// as an argument of a helper that takes an OFXS_GPU_CONSTANT const T*
+template <class T>
+struct OfxsGPUBlock
+{
+    T block;
+    OFXS_GPU_FUNC operator const T*() const { return &block; }
+    OFXS_GPU_FUNC const T* operator->() const { return &block; }
+};
+#undef OFXS_GPU_ARG_PARAMS
+#define OFXS_GPU_ARG_PARAMS(type, name) const OfxsGPUBlock<type> name
 
 // the words of one upload launch: with the destination pointer and the count, the launch's parameters stay under the
 // 4 KB that every device of the CUDA family accepts

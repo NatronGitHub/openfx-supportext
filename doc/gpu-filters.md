@@ -298,7 +298,7 @@ Metal and CUDA use the same programs. On an Apple M5 Pro, Metal compiled each li
 
 **One sample per motion blur kernel.** The CUDA kernels' helpers are forced inline ([doc/gpu-layer.md](gpu-layer.md), Section 3.2), so a helper called at two places is in the kernel twice. The motion blur kernels called the sample, with all of its path's code, at two places; they now call it at one. The table gives each program's PTX, and the processor time of the driver's compilation of it, on the A10G (driver 580.196.11, clang 18.1.3), with the driver's cache disabled, before and after the change, two runs each in turn on a host that other jobs loaded: compare the columns, not the times with other machines'.
 
-| Program | PTX before | PTX now | Compiled before | Compiled now |
+| Program | PTX before | PTX after | Compiled before | Compiled after |
 | --- | ---: | ---: | ---: | ---: |
 | None, the pixel map's copy, the basic kernels | 194 KB | 194 KB | 0.8, 0.8 s | the same PTX |
 | Supersampling | 665 KB | 665 KB | 5.2, 5.4 s | the same PTX |
@@ -316,7 +316,7 @@ The plug-ins share the driver's cache: the sources, the PTX and the compile opti
 
 The smaller kernels render as fast, except Feline's motion blur, which is 3 to 5 % slower on CUDA and about 1 % on OpenCL. Transform rendered three frames of 3840x2160 with a large motion on the A10G, before and after the change in turn, on a shared host; the times are the sums of each frame's median, and include about 0.8 s per frame in which the test host draws its source:
 
-| Motion blur | CUDA before | CUDA now | OpenCL before | OpenCL now |
+| Motion blur | CUDA before | CUDA after | OpenCL before | OpenCL after |
 | --- | ---: | ---: | ---: | ---: |
 | None | 3.2 s | 3.4 s | 3.3 s | 3.3 s |
 | Supersampling | 9.9 s | 10.0 s | 10.4 s | 10.4 s |
@@ -328,6 +328,30 @@ None's times are mostly the drawing of the source, and vary from run to run by a
 The output is the same, bit for bit, in every buffer that the resampling and transform3x3 device tests read back, on CUDA and OpenCL (A10G) and on Metal (Apple M5 Pro), and in the frames of the timings above.
 
 The split's output is the same: with the same inputs, the renders of every path, with and without motion blur, mask and Mix, on low range, high range and special-value plates (2,444 renders, the high range plate without motion blur only), and every buffer that the transform3x3 and resampling device tests read back, motion blur on high range included, gave the same floats, bit for bit, before and after the split, on Metal (Apple M5 Pro), OpenCL and CUDA (A10G).
+
+**How the CUDA kernels read their parameters.** Two changes to the CUDA dialect make these kernels faster, with the same sources and the same output, bit for bit: each copies its transform's matrix member by member, where clang copied it one byte at a time ([doc/gpu-layer.md](gpu-layer.md), Section 3.1), and takes its parameter block by value, in constant memory, instead of from a buffer ([doc/gpu-layer.md](gpu-layer.md), Section 6.5). They also shrink the eight programs' PTX from 8.0 to 7.0 MB. The table gives the time of one launch over 1920x1080 on the Tesla T4 (RGBA float, 15 degrees, scale 1, Black Outside; driver 580.196.11, clang 18.1.3), the median of 10 launches, the same within 2 % in a second run:
+
+| Kernel | Filter | OpenCL | CUDA before | CUDA now |
+| --- | --- | ---: | ---: | ---: |
+| None | Cubic | 2.99 ms | 2.95 ms | 2.92 ms |
+| None | Lanczos6 | 12.4 ms | 15.4 ms | 12.5 ms |
+| Supersampling | Cubic | 5.81 ms | 7.57 ms | 5.09 ms |
+| Supersampling | Lanczos6 | 14.3 ms | 18.8 ms | 15.5 ms |
+| Exact | Cubic | 5.52 ms | 7.43 ms | 4.91 ms |
+| Exact | Lanczos6 | 14.1 ms | 19.1 ms | 15.3 ms |
+| Feline | Cubic | 22.2 ms | 21.4 ms | 19.3 ms |
+| Feline | Lanczos6 | 42.0 ms | 39.9 ms | 33.8 ms |
+
+The motion blur gains too. The table gives the time of the kernels of three frames of 1920x1080, with a large motion, scale 0.5 and Cubic, on the same T4: the median of four rounds, in which the versions ran in turn. "Two samples" is the version before each motion blur kernel called the sample at one place (above):
+
+| Motion blur | CUDA, two samples | CUDA before | CUDA now | OpenCL before | OpenCL now |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| None | 0.52 s | 0.53 s | 0.43 s | 0.50 s | 0.50 s |
+| Supersampling | 3.00 s | 3.05 s | 1.75 s | 2.63 s | 2.62 s |
+| Exact | 3.54 s | 3.53 s | 2.85 s | 3.08 s | 3.11 s |
+| Feline | 7.80 s | 7.81 s | 6.09 s | 7.58 s | 7.36 s |
+
+The host was shared: Feline's rounds and OpenCL's Exact vary by up to about 20 % from one to the next. By the fastest round of each, CUDA's times drop by 19 to 20 %, and by 43 % with Supersampling, and OpenCL's stay within 1 %. The frames of each API are the same, bit for bit, in the three versions. The buffers that the resampling and transform3x3 device tests read back are the same too, before and after the two changes, on CUDA and OpenCL.
 
 ## 8. The Transform3x3 path
 
